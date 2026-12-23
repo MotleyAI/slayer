@@ -588,16 +588,16 @@ def _tagged_parent() -> SlayerDataset:
 
 def test_a_list_childs_hop_to_its_parent_is_trusted_by_construction() -> None:
     parent = _tagged_parent()
-    child = list_child(parent=parent, field=parent.fields[1])
+    child = list_child(parent=parent, field=parent.fields[1], datasets_by_name={})
     walker = importlib.import_module("slayer.core.relationship_walker")
-    back = walker._lateral_edge(parent=parent, field="tags", forward=False)
+    back = walker._lateral_edge(parent=parent, field="tags", forward=False, child=child.name)
     assert back.source_dataset == child.name
     assert trusted_to_one(edge=back, target_dataset=parent)
 
 
 def test_a_list_position_alone_is_not_a_constructed_key() -> None:
     parent = _tagged_parent()
-    child = list_child(parent=parent, field=parent.fields[1])
+    child = list_child(parent=parent, field=parent.fields[1], datasets_by_name={})
     edge = OrientedRelationship(source_dataset="orders", to=child.name, column_pairs=[("line_no", LIST_POSITION)],
                                 join_type=JoinType.LEFT, cardinality=RelationshipCardinality.MANY_TO_ONE, name=None,
                                 declaring_dataset="orders")

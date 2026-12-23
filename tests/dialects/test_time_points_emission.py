@@ -10,13 +10,13 @@ import pytest
 from sqlglot import exp
 
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1_DIALECTS
 from tests._time_points_fixtures import PinnedClock, customers_dataset, ev_dataset
 
-TIER1 = ["sqlite", "postgres", "duckdb", "mysql", "clickhouse", "tsql", "snowflake", "bigquery"]
-TYPED = [d for d in TIER1 if d not in ("sqlite", "bigquery")]
+TYPED = [d for d in TIER1_DIALECTS if d not in ("sqlite", "bigquery")]
 CANONICAL = "SLAYER_TIMESTAMP_TEXT("
 
 
@@ -38,7 +38,7 @@ async def _sql(
 
 def _literal(dialect: str, value: date) -> str:
     dt = DataType.DATETIME if isinstance(value, datetime) else DataType.DATE
-    d = get_dialect(dialect)
+    d = dialect_for_ds_type(dialect)
     return d.build_temporal_literal(value=value, dt=dt).sql(dialect=d.sqlglot_name)
 
 
@@ -46,7 +46,7 @@ def _flat(sql: str) -> str:
     return re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", re.sub(r"\s+", " ", sql)))
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_lowered_bounds_render(dialect) -> None:
     sql = await _sql(dialect, date_range="2025-Q1", filters=["ev.ts > 'last 6 hours'", "date_trunc('month', ev.ts) = date_trunc('month', ev.shipped_at)"])
     assert "2025-01-01" in sql, sql
@@ -72,7 +72,7 @@ async def test_date_operand_gets_a_date_literal(dialect) -> None:
     assert _flat(_literal(dialect, date(2025, 4, 1))) in sql, sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_one_sided_range_renders_a_single_bound(dialect) -> None:
     sql = await _sql(dialect, date_range=["2024-01-01", None], filters=[])
     assert "2024-01-01" in sql, sql
@@ -80,16 +80,16 @@ async def test_one_sided_range_renders_a_single_bound(dialect) -> None:
     assert "NULL" not in sql.upper().rsplit("ORDER BY", 1)[0], sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_granularity_call_non_literal_comparison_truncates_both_sides(dialect) -> None:
     sql = _flat(await _sql(dialect, filters=["date_trunc('month', ev.ts) = date_trunc('month', ev.shipped_at)"], granularity="day"))
-    d = get_dialect(dialect)
+    d = dialect_for_ds_type(dialect)
     for col in ("ts", "shipped_at"):
         trunc = d.build_date_trunc(col_expr=exp.column(col, table="ev"), granularity=TimeGranularity.MONTH, operand=DataType.DATETIME).sql(dialect=d.sqlglot_name)
         assert _flat(trunc) in sql, (col, sql)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_granularity_call_literal_comparison_is_a_raw_column_bound(dialect) -> None:
     sql = await _sql(dialect, filters=["date_trunc('month', ev.ts) >= '2024-03-15'"], granularity="day")
     assert "2024-04-01" in sql, sql

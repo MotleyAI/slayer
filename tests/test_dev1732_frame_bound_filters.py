@@ -42,6 +42,7 @@ from slayer.core.keys import (
     FieldSqlKey,
     LiteralKey,
     ScalarCallKey,
+    Phase,
 )
 from slayer.core.keys import TimeTruncKey
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
@@ -59,6 +60,7 @@ from tests._engine_helpers import (
 )
 from tests._trusted import trusting, trusting_all
 import slayer.engine.bundle_builder
+from slayer.ir.planned import slots_in_phase
 
 # --------------------------------------------------------------------------- #
 # Key-tree fixtures for the pure-helper tests
@@ -847,7 +849,7 @@ class TestFrameBoundColumnSet:
         )
         visible = {
             s.key.source
-            for s in plan.row_slots
+            for s in slots_in_phase(plan.slots, phase=Phase.ROW)
             if isinstance(s.key, TimeTruncKey) and not s.hidden
         }
         assert set(plan.frame_bound_fields) == visible, (
@@ -856,7 +858,7 @@ class TestFrameBoundColumnSet:
         # A hidden slot's field never leaks into the set.
         hidden_cols = {
             s.key.source
-            for s in plan.row_slots
+            for s in slots_in_phase(plan.slots, phase=Phase.ROW)
             if isinstance(s.key, TimeTruncKey) and s.hidden
         }
         assert not (set(plan.frame_bound_fields) & hidden_cols), plan.frame_bound_fields

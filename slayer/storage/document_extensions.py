@@ -93,6 +93,8 @@ def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[E
             update["expression"] = _dialect_only(content.sql, target=target)
         if content.datatype is not None:
             update["datatype"] = content.datatype
+        if content.not_null:
+            update["not_null"] = True
     elif any(getattr(content, k) is not None for k in ("expression", "filter", "granularity", "time_zone",
                                                          "allowed_aggregations")):
         notes.append(ExtensionNote(kind="field", entity=field.name, message=f"{label}: {STALE}; its definition is "
@@ -150,8 +152,11 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
                               "aggregations": list(payload.aggregations), "meta": payload.meta}
     if entry.matched:
         values["enforced_keys"] = [list(k) for k in payload.enforced_keys]
+        values["enforced_not_null"] = list(payload.enforced_not_null)
     values["fields"] = _with_extra_fields(core, payload=payload, notes=notes, target=target)
     values.update(_keys(core, payload))
+    if payload.document_index is not None:
+        values["document_index"] = payload.document_index
     time_dimension = payload.default_time_dimension
     if time_dimension is None or match_name(name=time_dimension, declared=[f.name for f in values["fields"]],
                                             quoted=False) is not None:

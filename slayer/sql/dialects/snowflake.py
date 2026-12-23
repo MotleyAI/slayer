@@ -24,9 +24,9 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
-from slayer.sql.dialects.schema_names import persisted_schema_location
+from slayer.sql.dialects.schema_names import needs_quotes, persisted_schema_location
 from slayer.sql.dialects.base import (
-    ArrayAggOrder, LIST_POSITION, LIST_VALUE, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
+    ArrayAggOrder, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
     element_lambda, lit, operand_copy, setting, text_try_cast,
     iso_text,
@@ -158,16 +158,15 @@ def _validate_unquoted_identifier(*, field: str, value: str) -> str:
     return value
 
 
-def _use_identifier(name: str) -> exp.Identifier:
-    """A live name for ``USE``: a plain one unquoted (Snowflake folds it), a ``quoted_name`` or any other exactly."""
-    exact = getattr(name, "quote", None) is True or not _SAFE_SNOWFLAKE_IDENT.match(name)
-    return exp.Identifier(this=str(name), quoted=exact)
+def _use_identifier(name: str, *, dialect: SqlDialect) -> exp.Identifier:
+    """A live name for ``USE``, quoted only where it needs quotes to read back as itself."""
+    return exp.Identifier(this=str(name), quoted=needs_quotes(name, dialect=dialect))
 
 
-def _schema_target(location: SchemaLocation) -> exp.Table:
+def _schema_target(location: SchemaLocation, *, dialect: SqlDialect) -> exp.Table:
     """``USE SCHEMA``'s target for the persisted ``schema_name``'s location."""
-    return exp.Table(this=_use_identifier(location.name),
-                     db=_use_identifier(location.catalog) if location.catalog else None)
+    return exp.Table(this=_use_identifier(location.name, dialect=dialect),
+                     db=_use_identifier(location.catalog, dialect=dialect) if location.catalog else None)
 
 
 def _plain_schema(spelling: str | None) -> str | None:
@@ -240,9 +239,11 @@ class SnowflakeDialect(SqlDialect):
     array_cast_types: ClassVar[bool] = True
     ilike_native: ClassVar[bool] = True
     identifier_folding: ClassVar[IdentifierFolding] = "upper"
+    unquoted_name: ClassVar[_re.Pattern[str] | None] = _SAFE_SNOWFLAKE_IDENT
     # INFORMATION_SCHEMA has no KEY_COLUMN_USAGE.
     primary_key_inspector_only: bool = True
     ds_type_aliases: frozenset[str] = frozenset({"snowflake"})
+    tier1: ClassVar[bool] = True
     # Its SQLAlchemy dialect sends ROLLBACK / COMMIT even in autocommit.
     transaction_mode: ClassVar[TransactionMode] = "dialect_autocommit"
     sa_backend_names: frozenset[str] = frozenset({"snowflake"})
@@ -361,6 +362,7 @@ class SnowflakeDialect(SqlDialect):
     array_agg_drops_nulls: ClassVar[bool] = True
     system_schemas: ClassVar[frozenset[str]] = frozenset({"INFORMATION_SCHEMA"})
     native_lists: ClassVar[bool] = True
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset({"ARRAY"})
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(9)`` here.
@@ -374,17 +376,20 @@ class SnowflakeDialect(SqlDialect):
     })
     extremum_propagates_null: ClassVar[bool] = True
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The connector returns an ARRAY (type code 10) as JSON text."""
         return {i: _json_list for i, d in enumerate(description) if d[1] == _ARRAY_TYPE_CODE}
 
     def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:
         """The distinct ``TYPEOF`` of an untyped ARRAY's elements, a few rows."""
+        alias = fresh_name("f", table, column)
         flattened = exp.TableFromRows(
             this=exp.Explode(this=exp.Kwarg(this=exp.var("INPUT"), expression=exp.column(column.copy()))),
-            alias=exp.TableAlias(this=exp.to_identifier("__slayer_f")),
+            alias=exp.TableAlias(this=exp.to_identifier(alias)),
         )
-        kind = anon("TYPEOF", exp.column(LIST_VALUE, table="__slayer_f"))
+        kind = anon("TYPEOF", exp.column(LIST_VALUE, table=alias))
         return exp.select(kind).distinct().from_(table.copy()).join(
             exp.Lateral(this=flattened.this, alias=flattened.args["alias"]), join_type="CROSS",
         ).limit(_TYPEOF_SAMPLE)
@@ -429,11 +434,11 @@ class SnowflakeDialect(SqlDialect):
         rows = exp.Explode(this=exp.Kwarg(this=exp.var("INPUT"), expression=_typed_elements(values, element)))
         return ListRelation(relation=exp.TableFromRows(this=rows, alias=exp.TableAlias(this=alias.copy())))
 
-    def read_column(self, column: Expression, *, zoned: bool) -> Expression:
-        """A list element's position reads as FLATTEN's own ``INDEX``."""
-        if isinstance(column, exp.Column) and column.name == LIST_POSITION:
+    def read_list_position(self, column: Expression) -> Expression:
+        """FLATTEN's own ``INDEX``."""
+        if isinstance(column, exp.Column):
             return exp.Column(this=exp.to_identifier("INDEX"), table=column.args.get("table"))
-        return super().read_column(column, zoned=zoned)
+        return column
 
     def list_exists(
         self, values: Expression, *, alias: exp.Identifier, element: Optional[DataType], predicate: Expr,
@@ -489,7 +494,9 @@ class SnowflakeDialect(SqlDialect):
         digits = anon("REGEXP_LIKE", anon("TRIM", as_text(value)), lit("[+-]?[0-9]+"))
         return case((digits, exp.Null()), default=converted)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """A FLOAT takes the exact-tie form: ``ROUND`` overflows near the maximum and is NaN past ±308 digits."""
         return self.exact_tie_round(value, digits) if floating else None
 
@@ -666,7 +673,7 @@ class SnowflakeDialect(SqlDialect):
             ]
             location = persisted_schema_location(datasource.schema_name, dialect=self, catalog=datasource.database)
             if location is not None:
-                uses.append(("SCHEMA", _schema_target(location)))
+                uses.append(("SCHEMA", _schema_target(location, dialect=self)))
             for kind, target in uses:
                 cur.execute(exp.Use(kind=exp.Var(this=kind), this=target).sql(dialect="snowflake"))
         finally:

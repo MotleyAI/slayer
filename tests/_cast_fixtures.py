@@ -124,9 +124,14 @@ TRY_CAST_TARGET_CASES: list[tuple[str, str, Any]] = [
 TRY_CAST_CASE_IDS = [f"{src}->{to}" for src, to, _ in TRY_CAST_TARGET_CASES]
 
 
-def try_cast_metrics() -> list[dict[str, str]]:
+def _try_cast_cases(*, json_text: bool) -> list[tuple[int, tuple[str, str, Any]]]:
+    """The indexed cases; ``json_text=False`` leaves out ``json_value`` over JSON text."""
+    return [(i, c) for i, c in enumerate(TRY_CAST_TARGET_CASES) if json_text or not c[0].startswith("json_value(")]
+
+
+def try_cast_metrics(*, json_text: bool = True) -> list[dict[str, str]]:
     return [{"metric": f"max(TRY_CAST({src} AS {to}))", "alias": f"c{i}"}
-            for i, (src, to, _) in enumerate(TRY_CAST_TARGET_CASES)]
+            for i, (src, to, _) in _try_cast_cases(json_text=json_text)]
 
 
 def _normalised(value: Any, *, target: str) -> Any:
@@ -135,14 +140,16 @@ def _normalised(value: Any, *, target: str) -> Any:
     return float(value) if target == "DOUBLE" else int(value)
 
 
-async def check_try_cast_targets(engine: SlayerQueryEngine, *, dataset: str) -> None:
-    """Every ``TRY_CAST_TARGET_CASES`` row in one query over any non-empty ``dataset``."""
-    resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": try_cast_metrics()}))
+async def check_try_cast_targets(engine: SlayerQueryEngine, *, dataset: str, json_text: bool = True) -> None:
+    """Every ``TRY_CAST_TARGET_CASES`` row in one query over any non-empty ``dataset``; ``json_text=False`` where
+    ``json_value`` over JSON text is refused."""
+    metrics = try_cast_metrics(json_text=json_text)
+    resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": metrics}))
     assert len(resp.data) == 1, resp.data
     row = resp.data[0]
-    got = {TRY_CAST_CASE_IDS[i]: _normalised(row[f"c{i}"], target=to)
-           for i, (_, to, _) in enumerate(TRY_CAST_TARGET_CASES)}
-    want = {TRY_CAST_CASE_IDS[i]: expected for i, (_, _, expected) in enumerate(TRY_CAST_TARGET_CASES)}
+    cases = _try_cast_cases(json_text=json_text)
+    got = {TRY_CAST_CASE_IDS[i]: _normalised(row[f"c{i}"], target=to) for i, (_, to, _) in cases}
+    want = {TRY_CAST_CASE_IDS[i]: expected for i, (_, _, expected) in cases}
     assert got == want, resp.sql
 
 

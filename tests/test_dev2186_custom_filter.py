@@ -9,18 +9,18 @@ from typing import Any
 
 import pytest
 
-from slayer.core.keys import AggregateKey, ArithmeticKey, FieldKey, LiteralKey, ValueKey
+from slayer.core.keys import AggregateKey, ArithmeticKey, FieldKey, LiteralKey, ValueKey, Phase
 from slayer.core.models import Aggregation, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine import plan
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.ir.planned import PlannedQuery, RegroupAttachPlan
+from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, slots_in_phase
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.generator import SQLGenerator
 from tests._dev2101_fixtures import (
     CUSTOM_PAID,
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     by_key,
     check_filtered_custom_aggregations,
     customers_dataset,
@@ -231,7 +231,7 @@ def _attaches(pq: PlannedQuery) -> list[RegroupAttachPlan]:
 
 
 def _aggregates(pq: PlannedQuery, agg: str) -> list[AggregateKey]:
-    return [s.key for s in pq.aggregate_slots if isinstance(s.key, AggregateKey) and s.key.agg == agg]
+    return [s.key for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE) if isinstance(s.key, AggregateKey) and s.key.agg == agg]
 
 
 class TestProducerIsolation:
@@ -341,7 +341,7 @@ class TestTyping:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("formula", ["rows(orders.amount)", "per_order(orders.amount)", "wsum(orders.price)"])
     async def test_emits(self, dialect: str, formula: str) -> None:
         await emit(q(dimensions=["orders.region"], metrics=[m(f"{formula} FILTER (WHERE {PAID})")]), dialect=dialect)

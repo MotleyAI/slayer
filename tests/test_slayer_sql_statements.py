@@ -17,7 +17,7 @@ from tests._ossie_case_scripts import QUERY, read_query_cases
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    CONFORMANCES, MODULE_LOOP, OSSIE_L2, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, parse_statement, refused,
+    CONFORMANCES, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, parse_statement, refused,
     run,
     scott_engine, scott_fixtures,
 )
@@ -27,8 +27,8 @@ backend, scott = scott_fixtures()
 EVERY_CLAUSE = ("WITH s AS (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') "
                 "SELECT DISTINCT deptno, AGG(payroll) AS p FROM s GROUP BY deptno HAVING AGG(payroll) > 0 "
                 "ORDER BY p DESC NULLS LAST LIMIT 5 OFFSET 0")
-#: Forms a later change lowers → the construct their refusal names.
-LATER = {
+#: Nested aggregates → the construct their ossie refusal names.
+NESTED = {
     "SELECT AVG(AGG(sum_sal)) FROM scott_model.emp GROUP BY deptno": "AVG",
     "SELECT SUM(COUNT(*)) FROM scott_model.emp GROUP BY deptno": "SUM",
 }
@@ -83,8 +83,8 @@ def test_a_statement_form_is_read(text: str) -> None:
     assert parse_statement(text) is not None
 
 
-@pytest.mark.parametrize("text", sorted(LATER))
-def test_forms_lowered_later_are_still_read(text: str) -> None:
+@pytest.mark.parametrize("text", sorted(NESTED))
+def test_nested_aggregates_are_read(text: str) -> None:
     assert parse_statement(text) is not None
 
 
@@ -371,11 +371,12 @@ async def test_a_join_is_not_refused(scott: SlayerQueryEngine, backend: str, con
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("conformance", CONFORMANCES)
-@pytest.mark.parametrize("text", sorted(LATER))
-async def test_a_form_lowered_later_is_refused_by_name(scott: SlayerQueryEngine, text: str, conformance: str) -> None:
-    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=conformance)
-    assert LATER[text] in refusal.construct.upper()
+@pytest.mark.parametrize("text", sorted(NESTED))
+async def test_a_nested_aggregate_runs_under_slayer_and_is_refused_under_ossie(scott: SlayerQueryEngine,
+                                                                              text: str) -> None:
+    assert (await run(scott, text)).data
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
+    assert NESTED[text] in refusal.construct.upper()
 
 
 @MODULE_LOOP
@@ -460,6 +461,87 @@ async def test_extension_words_inside_a_statement(backend: Backend, tmp_path: Pa
 @MODULE_LOOP
 async def test_no_from(scott: SlayerQueryEngine, backend: str) -> None:
     text = "SELECT AGG(emp.emp_count) AS n"
-    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, text, UNSUPPORTED_ERROR, conformance=OSSIE)
     assert "FROM" in refusal.construct.upper()
     assert_rows(await run(scott, text), [(14,)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# QUALIFY, PER, WITH FILL, EXCLUDING and UNNEST in the grammar
+# --------------------------------------------------------------------------- #
+EVERY_CLAUSE_QUALIFIED = EVERY_CLAUSE_EXTENDED.replace(
+    "HAVING AGG(payroll) > 0 ", "HAVING AGG(payroll) > 0 QUALIFY RANK() OVER (ORDER BY AGG(payroll)) > 0 ")
+UNNEST_FORMS = (
+    "SELECT u.tag FROM customers c CROSS JOIN UNNEST(c.tags) AS u(tag)",
+    "SELECT o.id FROM customers c LEFT JOIN UNNEST(c.orders) o ON TRUE",
+    "SELECT c.id FROM customers c WHERE EXISTS (SELECT 1 FROM UNNEST(c.orders) AS o)",
+)
+READ_THEN_REFUSED = (
+    "SELECT n FROM customers c CROSS JOIN UNNEST(c.tags) WITH ORDINALITY AS u(tag, n)",
+    "SELECT 1 AS x FROM customers c CROSS JOIN UNNEST(c.tags, c.codes) AS u",
+    "SELECT AVG(SUM(sal) PER (job, deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept))) AS a, "
+    "SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING job) AS t FROM scott_model.emp GROUP BY deptno, job",
+)
+
+
+def test_every_clause_with_qualify_is_read() -> None:
+    assert parse_statement(EVERY_CLAUSE_QUALIFIED) is not None
+
+
+@pytest.mark.parametrize("text", UNNEST_FORMS, ids=["cross with columns", "left on true", "a subquery's from"])
+def test_every_unnest_form_is_read(text: str) -> None:
+    assert parse_statement(text) is not None
+
+
+@pytest.mark.parametrize("text", READ_THEN_REFUSED, ids=["with ordinality", "two arguments", "per, fill, excluding"])
+def test_forms_lowered_later_or_refused_are_read(text: str) -> None:
+    assert parse_statement(text) is not None
+
+
+@pytest.mark.parametrize(("text", "at"), [
+    ("SELECT deptno FROM scott_model.emp QUALIFY", "QUALIFY"),
+    ("SELECT AVG(SUM(sal) PER ()) FROM scott_model.emp", "PER"),
+], ids=["qualify without a predicate", "per without keys"])
+def test_a_malformed_new_form_is_a_syntax_error(text: str, at: str) -> None:
+    with pytest.raises(error(SYNTAX_ERROR)) as raised:
+        parse_statement(text)
+    assert getattr(raised.value, "position") >= text.index(at)
+
+
+NEW_WORDS = ("per", "fill", "excluding", "unnest")
+KW3 = Table(name="kw3", columns=tuple((f"c_{k}", "INT") for k in NEW_WORDS), rows=((1, 2, 3, 4),))
+KW3_MODEL = document_text(name="kw3_model", datasets=[dataset(
+    "kw3", primary_key=["unnest"], fields=[field(k, f"c_{k}", datatype="Integer") for k in NEW_WORDS])])
+
+
+@pytest.mark.parametrize("word", [*NEW_WORDS, "qualify", "ordinality"])
+def test_a_native_expression_still_reads_a_new_word_as_a_field(word: str) -> None:
+    parsed = parse_expr(word)
+    assert isinstance(parsed, Ref)
+    assert parsed.name == word
+    query = SlayerQuery.model_validate({"population": "kw", "dimensions": [f"kw.{word}"], "filters": [f"kw.{word} > 0"]})
+    assert [d.field for d in query.dimensions or []] == [f"kw.{word}"]
+
+
+async def test_new_words_are_bare_fields_inside_a_statement(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=[KW3], documents=[KW3_MODEL]) as engine:
+        bare = await run(engine, "SELECT per, fill, excluding, unnest FROM kw3_model.kw3 WHERE per = 1 AND fill < unnest")
+        assert bare.columns == list(NEW_WORDS)
+        assert_rows(bare, [(1, 2, 3, 4)], backend=backend)
+        summed = await run(engine, "SELECT SUM(per) AS s, SUM(excluding) AS e FROM kw3_model.kw3")
+        assert_rows(summed, [(1, 3)], backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", ["SELECT sal AS qualify FROM scott_model.emp WHERE qualify > 0",
+                                  'SELECT sal "qualify" FROM scott_model.emp'], ids=["as", "quoted"])
+async def test_an_alias_named_qualify(scott: SlayerQueryEngine, text: str) -> None:
+    response = await run(scott, text)
+    assert response.columns == ["qualify"]
+    assert len(response.data) == 14
+
+
+def test_a_bare_implicit_alias_named_qualify_is_a_syntax_error() -> None:
+    with pytest.raises(error(SYNTAX_ERROR)) as raised:
+        parse_statement("SELECT sal qualify FROM scott_model.emp")
+    assert "QUALIFY" in str(raised.value).upper()

@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Generator, Hashable, Iterable, 
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import deprecated
 
-from slayer.core.deprecation import outside_stacklevel
+from slayer.core.deprecation import deprecated_stored_upgrade, outside_stacklevel
 from slayer.core.enums import DataType, RESERVED_NAMES, TimeGranularity
 from slayer.core.granularity import granularity_key, resolve_granularity, unknown_granularity_message
 from slayer.core.stored_rewrites import collecting_rewrites
@@ -38,6 +38,7 @@ from slayer.core.errors import (
     CaseCollisionError,
     ColonSpellingError,
     EnforcedKeyError,
+    EnforcedNotNullError,
     GranularityDefinitionError,
     IdCollisionError,
     ModelResolutionError,
@@ -61,12 +62,13 @@ from slayer.core.errors import (
 )
 from slayer.core.source_measures import MeasureRelation
 from slayer.engine.definitions import check_portable_fields
+from slayer.engine.joined import check_unnest_operands
 from slayer.engine.field_dependency import (
     check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
     check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
 )
 from slayer.core.relationship_walker import edges_between
-from slayer.core.names import check_name, folded_collisions, match_name
+from slayer.core.names import check_name, entity_reference, folded_collisions, match_name
 from slayer.core.legacy_spellings import LegacySpan, emit_deprecations
 from slayer.core.field_expression import stored_definition_text
 from slayer.core.models import (
@@ -74,6 +76,7 @@ from slayer.core.models import (
     DatasetField,
     DatasetRelationship,
     SlayerDataset,
+    checked_document_index,
     case_collisions,
     name_collision_warnings,
     is_base_field_sql,
@@ -82,7 +85,7 @@ from slayer.core.models import (
 )
 from slayer.core.query import JoinedRelation, SlayerQuery, check_joined_population, mode_a_texts
 from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, SemanticModelDocument, ossie_validity_errors
-from slayer.core.syntax import parse_expr, text_references
+from slayer.core.syntax import entity_segments, parse_expr, text_references
 from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
     SlayerUnreadConnectionFieldWarning,
@@ -776,6 +779,15 @@ def default_storage_path() -> str:
 _PATH_COMPONENT_DISALLOWED = ("/", "\\", "\x00", ".")
 
 
+def _live_member(dataset: SlayerDataset, *, name: str) -> tuple[str, str | None] | None:
+    """The kind and description of ``dataset``'s field, metric or aggregation ``name``."""
+    for kind, member in (("field", dataset.get_field(name)), ("metric", dataset.get_metric(name)),
+                         ("aggregation", dataset.get_aggregation(name))):
+        if member is not None:
+            return kind, member.description
+    return None
+
+
 def _entity_matches_cascade(
     *, entry: str, canonical_id: str, is_memory_ref: bool,
 ) -> bool:
@@ -889,11 +901,68 @@ def check_enforced_keys(dataset: SlayerDataset) -> None:
                                    reason=f"names fields that are not base columns: {computed}")
 
 
+def check_enforced_not_null(dataset: SlayerDataset) -> None:
+    """Every ``enforced_not_null`` entry names, once, a unique-key member's unfiltered base column of a table-backed
+    dataset."""
+    members = {n for k in dataset.unique_keys for n in k}
+    seen: set[str] = set()
+    for name in dataset.enforced_not_null:
+        if dataset.source_table() is None:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name,
+                                       reason="is recorded on a dataset not backed by a table (a source query or stages)")
+        if name in seen:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is named twice")
+        seen.add(name)
+        if name not in members:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is not a member of a unique key")
+        field = dataset.get_field(name, exact=True)
+        if field is None or not field.is_base:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name, reason="is not a base column")
+        if field.filter is not None:
+            raise EnforcedNotNullError(dataset=dataset.name, field=name,
+                                       reason="has a filter, which reads NULL on the rows it excludes")
+
+
 def _repointed_key_field(*, old: DatasetField | None, new: DatasetField | None) -> bool:
     """A stored base key field that is no longer a base column, or reads a different one."""
     if old is None or new is None or not old.is_base:
         return False
     return not new.is_base or new.physical_name != old.physical_name
+
+
+def _catalog_entity(canonical: str) -> bool:
+    """Whether ``canonical`` is a prefixed id the store does not hold (``help:<topic>``): not ``memory:``, not dotted."""
+    head = canonical.partition(".")[0]
+    return ":" in head and not canonical.startswith(_MEMORY_PREFIX)
+
+
+def _with_document_index(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
+    """``dataset`` keeping ``stored``'s document index when it was given none, checked by ``checked_document_index``."""
+    if "document_index" not in dataset.model_fields_set and stored is not None and stored.document_index is not None:
+        dataset = dataset.model_copy(update={"document_index": stored.document_index})
+    return checked_document_index(dataset)
+
+
+def _without_repointed_enforced_keys(dataset: SlayerDataset, *, stored: SlayerDataset | None) -> SlayerDataset:
+    """``dataset`` without the enforced keys and enforced non-null entries a changed source, or a re-pointed field,
+    leaves describing ``stored``; and without the non-null entries of fields it gives a filter."""
+    if not (dataset.enforced_keys or dataset.enforced_not_null) or stored is None:
+        return dataset
+    if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
+        return dataset.model_copy(update={"enforced_keys": [], "enforced_not_null": []})
+
+    def repointed(name: str) -> bool:
+        return _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name))
+
+    def filtered(name: str) -> bool:
+        old, new = stored.get_field(name), dataset.get_field(name)
+        return old is not None and new is not None and old.filter is None and new.filter is not None
+
+    keys = [key for key in dataset.enforced_keys if not any(repointed(name) for name in key)]
+    not_null = [name for name in dataset.enforced_not_null if not repointed(name) and not filtered(name)]
+    if (keys, not_null) == (dataset.enforced_keys, dataset.enforced_not_null):
+        return dataset
+    return dataset.model_copy(update={"enforced_keys": keys, "enforced_not_null": not_null})
 
 
 #: The 1.x methods and hooks a custom backend may still override, by their 2.0 names.
@@ -1203,6 +1272,7 @@ WRITE_OPERATIONS = (
     "edit_semantic_model", "delete_semantic_model", "save_ontology_text", "edit_ontology", "delete_ontology",
     "save_ontology_mapping_text", "edit_ontology_mapping", "delete_ontology_mapping", "save_memory", "delete_memory",
     "strip_dangling_entities_from_memories", "save_embedding", "save_embeddings", "delete_embeddings_for_canonical",
+    "replace_embeddings",
     "_save_dataset_impl", "_delete_dataset_row", "_save_datasource_impl", "_delete_datasource_row",
     "_set_datasource_priority_raw", "_save_memory_row", "_delete_memory_row", "_next_memory_seq",
     "_save_semantic_model_text_impl", "_delete_semantic_model_row", "_patch_semantic_model_text",
@@ -1431,29 +1501,26 @@ class StorageBackend(ABC):
                                   failures: DocumentLoadFailures | None) -> SlayerDataset:
         """``dataset`` in its stored spellings, checked by ``validate_for_save``."""
         check_whole(dataset)
+        stored = await self._stored_copy(dataset)
+        dataset = _with_document_index(dataset, stored=stored)
         dataset = with_portable_sql(with_canonical_spellings(dataset)[0])
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         if datasource is not None and not dataset.source_queries:
             dataset = with_converted_sql(dataset, ds_type=datasource.type)
-        dataset = await self._without_repointed_enforced_keys(dataset)
+        dataset = _without_repointed_enforced_keys(dataset, stored=stored)
         await self.validate_for_save(dataset, failures=failures)
         warn_library_shadows(dataset)
         return dataset
 
-    async def _without_repointed_enforced_keys(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` without the enforced keys a changed source, or a re-pointed key field, leaves describing the old."""
-        if not dataset.enforced_keys:
-            return dataset
-        stored = None
-        with contextlib.suppress(Exception):
-            stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
-        if stored is None:
-            return dataset
-        if (stored.ossie_source(), stored.source_queries) != (dataset.ossie_source(), dataset.source_queries):
-            return dataset.model_copy(update={"enforced_keys": []})
-        kept = [key for key in dataset.enforced_keys if not any(
-            _repointed_key_field(old=stored.get_field(name), new=dataset.get_field(name)) for name in key)]
-        return dataset if kept == dataset.enforced_keys else dataset.model_copy(update={"enforced_keys": kept})
+    async def _stored_copy(self, dataset: SlayerDataset) -> SlayerDataset | None:
+        """The stored copy a save of ``dataset`` replaces, when the save reads it (no document index given, or
+        enforced keys): the form it was read as, else read; a failed read raises."""
+        if "document_index" in dataset.model_fields_set and not (dataset.enforced_keys or dataset.enforced_not_null):
+            return None
+        base = dataset._read_as
+        if base is not None and (base.name, base.data_source) == (dataset.name, dataset.data_source):
+            return base
+        return await self.get_dataset(dataset.name, data_source=dataset.data_source)
 
     async def _owner_of(self, name: str, *, data_source: str) -> str | None:
         """The one owner lookup: the model holding dataset ``name`` (a 2.0 standalone one: its datasource model, on a
@@ -1468,8 +1535,10 @@ class StorageBackend(ABC):
         """Write a document dataset's SLayer content as ``SLAYER`` entries, leaving its document's Ossie core as it is
         but for a field's label and extended metadata, which only core holds."""
         check_whole(dataset)
-        dataset = await self._without_repointed_enforced_keys(dataset)
+        stored = await self._stored_copy(dataset)
+        dataset = _without_repointed_enforced_keys(_with_document_index(dataset, stored=stored), stored=stored)
         check_enforced_keys(dataset)
+        check_enforced_not_null(dataset)
         owner = await self._owner_of(dataset.name, data_source=dataset.data_source)
         if owner is None:
             raise ValueError(f"Dataset {dataset.name!r} is not declared by a semantic model")
@@ -1503,7 +1572,7 @@ class StorageBackend(ABC):
 
         def patch(text: str) -> str:
             current = decompose(text=text, name=document, data_source=data_source, ds_type=ds_type,
-                                granularities=granularities)
+                                granularities=granularities, stored=True)
             return edit_text(text, lambda doc: written(doc, current.datasets))
 
         if self._supports_semantic_models() and await self.get_semantic_model_text(document, data_source=data_source) is None:
@@ -1583,6 +1652,7 @@ class StorageBackend(ABC):
         _refuse_colon_metrics(dataset)
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
+        check_enforced_not_null(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
         if datasource is not None and not dataset.source_queries:
@@ -1858,8 +1928,8 @@ class StorageBackend(ABC):
                            if read is not held and name not in index.upgraded]
         index.failures.extend(failures)
         _adopt_standalone(index, standalone=standalone, data_source=data_source)
-        index.ignored += [Ignored(kind="dataset_document", name=file, reason="no semantic model references it from "
-                                  "its datasets") for file in layout.datasets if file not in layout.referenced]
+        index.ignored += [Ignored(name=file, reason="no semantic model references it from its datasets")
+                          for file in layout.datasets if file not in layout.referenced]
         read = await self._qualify_document_stages(index)
         if read is not None:
             cache[data_source] = (folder, key, read, index)
@@ -1868,22 +1938,19 @@ class StorageBackend(ABC):
         return index
 
     def _warn_ignored(self, data_source: str, ignored: list[Ignored]) -> None:
-        """One structured warning per entity loaded inert, per storage instance."""
+        """One structured warning per ignored dataset document, per storage instance."""
         for item in ignored:
-            if _mark_shown(self, "_ignored_warned", (data_source, item.kind, item.dataset, item.name)):
-                reason = item.reason if item.kind == "dataset_document" else item.message()
+            if _mark_shown(self, "_ignored_warned", (data_source, item.name)):
                 warnings.warn(SlayerIgnoredStoredEntityWarning(IgnoredStoredEntityWarning(
-                    entity_kind=item.kind, data_source=data_source, name=item.name, reason=reason)),  # type: ignore[arg-type]
-                    stacklevel=outside_stacklevel())
+                    data_source=data_source, name=item.name, reason=item.reason)), stacklevel=outside_stacklevel())
 
     async def ignored_entities(self, data_source: str) -> list[str]:
-        """Why each entity of ``data_source`` SLayer keeps as written but does not load is ignored."""
+        """Why each dataset document of ``data_source`` SLayer keeps as written but does not load is ignored."""
         if not self._supports_stored_format() and not self._supports_semantic_models():
             return []
         index = await self._document_index(data_source)
-        return [IgnoredStoredEntityWarning(entity_kind=i.kind, data_source=data_source, name=i.name,  # type: ignore[arg-type]
-                                           reason=i.reason if i.kind == "dataset_document" else i.message()
-                                           ).human_message() for i in index.ignored]
+        return [IgnoredStoredEntityWarning(data_source=data_source, name=i.name, reason=i.reason).human_message()
+                for i in index.ignored]
 
     def _unsupported(self) -> SemanticModelsUnsupportedError:
         return SemanticModelsUnsupportedError(backend=type(self).__name__)
@@ -2090,8 +2157,11 @@ class StorageBackend(ABC):
     async def save_semantic_model_text(self, *, data_source: str, name: str, text: str,
                                        warnings_out: list[SlayerWarning] | None = None) -> None:
         """Store ``text`` verbatim as document ``name`` of ``data_source`` after the Ossie validity and namespace checks;
-        replaces a stored document of that name. Its datasets' ontology mismatches go to ``warnings_out``."""
+        replaces a stored document of that name. Its datasets' ontology mismatches go to ``warnings_out``; the
+        model-scoped metrics it drops leave every memory's tags."""
+        before = await self._document_metric_names(data_source=data_source, name=name)
         datasets = await self._store_semantic_model_text(data_source=data_source, name=name, text=text)
+        await self._strip_dropped_metrics(data_source=data_source, name=name, before=before)
         report_save_warnings(warnings_out, await self.ontology_mismatches(data_source=data_source, datasets=datasets))
 
     async def _store_semantic_model_text(self, *, data_source: str, name: str, text: str) -> list[str]:
@@ -2116,6 +2186,14 @@ class StorageBackend(ABC):
         await self._save_semantic_model_text_impl(data_source=data_source, name=name, text=text)
         return [d.name for d in doc.datasets]
 
+    async def _check_document_indexes(self, *, data_source: str, name: str, text: str) -> None:
+        """Refuse ``text`` when a dataset's document index names a field the dataset lacks or has no id."""
+        try:
+            decomposed = await self._decomposed_document(data_source=data_source, name=name, text=text)
+        except Exception:  # noqa: BLE001 — a text that does not decompose is refused by the checks that read it
+            return
+        _check_decomposed_indexes(decomposed)
+
     async def _check_document_sources(self, doc: SemanticModelDocument, *, data_source: str) -> None:
         """Refuse a dataset source of ``doc`` that ``data_source``'s dialect reads as neither a name nor a query."""
         datasource = await self.get_datasource(data_source)
@@ -2128,6 +2206,8 @@ class StorageBackend(ABC):
             decomposed = await self._decomposed_document(data_source=data_source, name=name, text=text)
         except Exception:  # noqa: BLE001 — as build_index reads it
             decomposed = None
+        if decomposed is not None:
+            _check_decomposed_indexes(decomposed)
         await self._guard_dependents(change=change, data_source=data_source, changed=lambda scope: scope.with_document(
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 
@@ -2210,6 +2290,8 @@ class StorageBackend(ABC):
             return
         self._check_model_name(name)
         await self._check_document_sources(SemanticModelDocument.model_validate(document), data_source=data_source)
+        await self._check_document_indexes(data_source=data_source, name=name,
+                                           text=yaml.safe_dump(document, sort_keys=False, allow_unicode=True))
         await self._check_document_namespace(name=name, data_source=data_source,
                                              datasets=[str(d["name"]) for d in document["datasets"]],
                                              metrics=[str(m["name"]) for m in document.get("metrics") or []])
@@ -2456,7 +2538,8 @@ class StorageBackend(ABC):
                                   warnings_out: list[SlayerWarning] | None = None) -> None:
         """Edit document ``name`` in place: its description and AI context, upserted or removed model-scoped metrics and
         relationships, datasets moved into it (standalone ones; on the stored format, of any model), and its
-        ``layout`` (``flat`` or ``split``). Every model-scoped metric written is checked first."""
+        ``layout`` (``flat`` or ``split``). Every model-scoped metric written is checked first; the ones it drops leave
+        every memory's tags."""
         self._check_layout(layout)
         stored = self._supports_stored_format()
         text = await self._resolved_text(data_source=data_source, name=name)
@@ -2509,18 +2592,17 @@ class StorageBackend(ABC):
         if stored:
             await self._edit_stored_model(name, data_source=data_source, edited=edited, moved=moved, adding=adding,
                                           create=text is None, layout=layout, reader=reader)
-            report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
-                data_source=data_source, datasets=[d.name for d in members])])
-            return
+        else:
+            def patch(raw: str) -> str:
+                return edit_text(raw, lambda doc: edited(with_datasets(doc, moved, reader=reader)))
 
-        def patch(raw: str) -> str:
-            return edit_text(raw, lambda doc: edited(with_datasets(doc, moved, reader=reader)))
-
-        assert text is not None  # only the stored format's datasource model is edited before it has a text
-        await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
-                                   text=patch(text))
-        await self._moving_standalone(data_source=data_source, datasets=moved, write=lambda: self._patch_semantic_model_text(
-            data_source=data_source, name=name, patch=patch))
+            assert text is not None  # only the stored format's datasource model is edited before it has a text
+            await self._guard_document(change=f"Editing semantic model {name!r}", data_source=data_source, name=name,
+                                       text=patch(text))
+            await self._moving_standalone(data_source=data_source, datasets=moved,
+                                          write=lambda: self._patch_semantic_model_text(
+                                              data_source=data_source, name=name, patch=patch))
+        await self._strip_dropped_metrics(data_source=data_source, name=name, before=[m.name for m in current.metrics])
         report_save_warnings(warnings_out, [*spellings.report(), *await self.ontology_mismatches(
             data_source=data_source, datasets=[d.name for d in members])])
 
@@ -2547,7 +2629,8 @@ class StorageBackend(ABC):
         if text is not None:
             return decompose(text=text, name=name, data_source=data_source,
                              ds_type=datasource.type if datasource is not None else None,
-                             granularities=datasource.granularities if datasource is not None else []), adding
+                             granularities=datasource.granularities if datasource is not None else [],
+                             stored=True), adding
         if not self._supports_stored_format() or name != data_source:
             raise SemanticModelNotFoundError(name, data_source=data_source)
         index = await self._document_index(data_source)
@@ -2593,7 +2676,20 @@ class StorageBackend(ABC):
             await self.delete_embeddings_for_canonical(canonical_id_prefix=f"{data_source}.{entity}")
         for member in members:
             await self.strip_dangling_entities_from_memories(canonical_id=f"{data_source}.{member}")
+        for metric in metrics:
+            await self.strip_dangling_entities_from_memories(canonical_id=entity_reference(data_source, metric))
         return True
+
+    async def _document_metric_names(self, *, data_source: str, name: str) -> list[str]:
+        """The model-scoped metrics document ``name`` of ``data_source`` declares."""
+        return [m.name for m in await self.list_model_scoped_metrics(data_source) if m.semantic_model == name]
+
+    async def _strip_dropped_metrics(self, *, data_source: str, name: str, before: list[str]) -> None:
+        """Strip from every memory's tags each metric of ``before`` that document ``name`` no longer declares."""
+        after = {n.casefold() for n in await self._document_metric_names(data_source=data_source, name=name)}
+        for metric in before:
+            if metric.casefold() not in after:
+                await self.strip_dangling_entities_from_memories(canonical_id=entity_reference(data_source, metric))
 
     async def store_upgraded_model(self, name: str, *, data_source: str, read: dict[str, Any],
                                    upgraded: dict[str, Any]) -> bool:
@@ -2972,6 +3068,10 @@ class StorageBackend(ABC):
     async def _list_all_dataset_identities(self) -> list[tuple[str, str]]:
         """Every saved ``(data_source, name)`` pair (backends pick the cheapest enumeration)."""
 
+    async def dataset_names(self) -> set[str]:
+        """Every saved dataset's name, in any datasource."""
+        return {name for _, name in await self._list_all_dataset_identities()}
+
     @abstractmethod
     async def get_dataset(
         self,
@@ -3094,9 +3194,13 @@ class StorageBackend(ABC):
             self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="semantic_model", data_source=data_source,
                                                                  name=name))
 
-    def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning) -> None:
-        """One upgrade-needed warning per document per storage instance."""
-        if _mark_shown(self, "_upgrade_warned", (payload.document_kind, payload.data_source, payload.name)):
+    def _warn_upgrade_needed(self, payload: StoredUpgradeNeededWarning, *, pre_2_0: bool = False) -> None:
+        """One upgrade-needed warning per document per storage instance; a 3.0 deprecation for a ``pre_2_0`` form."""
+        if not _mark_shown(self, "_upgrade_warned", (payload.document_kind, payload.data_source, payload.name)):
+            return
+        if pre_2_0:
+            deprecated_stored_upgrade(payload, removal="3.0")
+        else:
             warnings.warn(SlayerStoredUpgradeNeededWarning(payload), stacklevel=outside_stacklevel())
 
     async def _cached_raw_dataset_dict(self, *, name: str, data_source: str) -> dict | None:
@@ -3302,7 +3406,7 @@ class StorageBackend(ABC):
                 warnings.warn(SlayerNameCollisionWarning(payload), stacklevel=2)
         if changes:
             self._warn_upgrade_needed(StoredUpgradeNeededWarning(
-                document_kind="dataset", data_source=data_source, name=name))
+                document_kind="dataset", data_source=data_source, name=name), pre_2_0=_mig.is_pre_2_0("SlayerModel", data))
         return dataset, changes
 
     async def _passed_dataset(self, *, name: str, data: Any, data_source: str) -> tuple[SlayerDataset, bool]:
@@ -3761,7 +3865,8 @@ class StorageBackend(ABC):
         """A stored datasource dict upgraded in memory and validated (env vars unresolved); never written back."""
         datasource, changes = await self._upgraded_datasource(name=name, data=data)
         if changes:
-            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="datasource", name=name))
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="datasource", name=name),
+                                      pre_2_0=_mig.is_pre_2_0("DatasourceConfig", data))
         return datasource
 
     async def _upgraded_datasource(self, *, name: str, data: Any) -> tuple[DatasourceConfig, bool]:
@@ -3933,9 +4038,11 @@ class StorageBackend(ABC):
     async def _memory_from_stored(self, *, memory_id: str, decode: Callable[[], Any]) -> Memory:
         """Decode, upgrade in memory and validate one stored memory inside its load boundary; never written back."""
         with stored_document_boundary(kind="memory", name=memory_id), one_upgrade_pass():
-            memory, changes = await self._upgraded_memory(memory_id=memory_id, data=decode())
+            data = decode()
+            memory, changes = await self._upgraded_memory(memory_id=memory_id, data=data)
         if changes:
-            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="memory", name=memory_id))
+            self._warn_upgrade_needed(StoredUpgradeNeededWarning(document_kind="memory", name=memory_id),
+                                      pre_2_0=_mig.is_pre_2_0("Memory", data))
         return memory
 
     async def _upgraded_memory(self, *, memory_id: str, data: Any) -> tuple[Memory, bool]:
@@ -4025,6 +4132,10 @@ class StorageBackend(ABC):
         await self._save_memory_row(memory)
         return memory
 
+    async def withheld_link_destinations(self, memory_id: str) -> frozenset[str]:  # NOSONAR(S7503) — async hook a view overrides
+        """The link destinations of stored memory ``memory_id`` this store withholds from its reader; none by default."""
+        return frozenset()
+
     async def get_memory(self, memory_id: str) -> Memory:
         row = await self._get_memory_row(memory_id)
         if row is None:
@@ -4037,9 +4148,39 @@ class StorageBackend(ABC):
         return [m.id for m in memories] + [e.name for e in errors]
 
     async def load_memories(self, *, entities: list[str] | None = None) -> Loaded[Memory]:
-        """The memories ``list_memories`` returns, and the ones that failed to load."""
+        """The memories ``list_memories`` returns, and the ones that failed to load; a memory matched by ``entities``
+        only through its links is kept when one of them names a live entity, so a link to a deleted entity matches
+        nothing (a ``help:`` topic is a surface's, not the store's, and always counts as live)."""
         with one_upgrade_pass():
-            return await self._list_memories_rows(entities=entities)
+            rows, failed = await self._list_memories_rows(entities=entities)
+        if entities is None:
+            return rows, failed
+        wanted = set(entities)
+        live = {e for e in wanted if _catalog_entity(e) or await self.live_entity(e) is not None}
+        return [m for m in rows if wanted & set(m.entities) or live & set(m.link_entities)], failed
+
+    async def live_entity(self, canonical: str) -> tuple[str, str | None] | None:
+        """The kind and description of the ``<ds>[.<dataset>[.<leaf>]]``, ``<ds>.<model-scoped metric>`` or
+        ``memory:<id>`` entity ``canonical`` names in this store; ``None`` when it names none. Looked up, never
+        resolved."""
+        if canonical.startswith(_MEMORY_PREFIX):
+            row = await self._get_memory_row(canonical[len(_MEMORY_PREFIX):])
+            return None if row is None else ("memory", row.description)
+        segments = list(entity_segments(canonical) or ())
+        if not segments or len(segments) > 3 or segments[0] not in await self.list_datasources():
+            return None
+        ds, rest = segments[0], segments[1:]
+        if not rest:
+            config = await self.get_datasource(ds)
+            return "datasource", config.description if config is not None else None
+        dataset = await self.get_dataset_or_builtin(rest[0], data_source=ds)
+        if dataset is None:
+            return await self._live_model_scoped_metric(ds, name=rest[0]) if len(rest) == 1 else None
+        return ("dataset", dataset.description) if len(rest) == 1 else _live_member(dataset, name=rest[1])
+
+    async def _live_model_scoped_metric(self, data_source: str, *, name: str) -> tuple[str, str | None] | None:
+        found = next((m for m in await self.list_model_scoped_metrics(data_source) if m.name == name), None)
+        return None if found is None else ("metric", found.description)
 
     async def list_memories(
         self, *, entities: list[str] | None = None, failures: DocumentLoadFailures | None = None,
@@ -4169,6 +4310,18 @@ class StorageBackend(ABC):
         for row in rows:
             await self.save_embedding(row)
 
+    async def get_embeddings_under(self, *, canonical_id: str, embedding_model_name: str) -> dict[str, Embedding]:
+        """The ``embedding_model_name`` rows of ``canonical_id`` and of its sections (``<canonical_id>#…``)."""
+        return {r.canonical_id: r for r in await self.list_embeddings(embedding_model_name=embedding_model_name)
+                if r.canonical_id == canonical_id or r.canonical_id.startswith(f"{canonical_id}#")}
+
+    async def replace_embeddings(self, *, rows: list[Embedding], delete: list[str]) -> None:
+        """Delete the rows of the ``delete`` canonical ids under every model, then persist ``rows``; callers pass every
+        row to keep under a deleted ``memory:<id>`` (default: deleting it cascades to its sections)."""
+        for canonical_id in delete:
+            await self.delete_embeddings_for_canonical(canonical_id_prefix=canonical_id)
+        await self.save_embeddings(rows)
+
     async def get_embeddings_for_canonical_ids(
         self,
         *,
@@ -4234,9 +4387,17 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
     return YAMLStorage(base_dir=path, read_only=read_only)
 
 
+def _check_decomposed_indexes(decomposed: Decomposition) -> None:
+    """Refuse a document one of whose datasets has a document index naming a field it lacks or no id."""
+    for dataset in decomposed.datasets:
+        checked_document_index(dataset)
+
+
 def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
-    """Each joined population of ``dataset``'s source queries reads stored datasets or sibling stages, on fields."""
+    """Each joined population of ``dataset``'s source queries reads stored datasets or sibling stages, on fields, and
+    each ``unnest`` path reaches a dataset or a list field."""
     stages = {q.name for q in dataset.source_queries or [] if q.name}
     for query in dataset.source_queries or []:
         if isinstance(query, SlayerQuery) and isinstance(query.population, JoinedRelation):
             check_joined_population(query.population, datasets=peers, stages=stages)
+            check_unnest_operands(query.population, datasets=peers, stages=stages)

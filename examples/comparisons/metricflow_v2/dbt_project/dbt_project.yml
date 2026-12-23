@@ -1,0 +1,13 @@
+name: mf2_probe
+version: 1.0.0
+config-version: 2
+profile: mf2_probe
+model-paths: ["models"]
+flags:
+  send_anonymous_usage_stats: false
+vars:
+  metricflow_publish: false
+# Every relation in the `probe` database, so the eval target can attach it read-only (C31).
+models:
+  mf2_probe:
+    +database: probe

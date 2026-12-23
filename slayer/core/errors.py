@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 from pydantic import BaseModel
 from typing_extensions import deprecated
 
+from slayer.core import value_codec  # a module reference: value_codec imports this module
 from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
@@ -23,10 +24,6 @@ class SlayerError(ValueError):
     slayer failure is caught by ``except ValueError`` / REST-400 call sites and by
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
-
-
-class ReservedQueryVariableError(SlayerError):
-    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
 
 
 class AmbiguousDatasetError(SlayerError):
@@ -88,6 +85,22 @@ class QueryExtensionError(SlayerError):
 
 class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
+
+
+class MemoryLinkError(SlayerError):
+    """A memory text's link does not resolve, resolves ambiguously, or names an unknown anchor."""
+
+    def __init__(self, link: str, reason: str) -> None:
+        self.link = link
+        super().__init__(f"memory link '{link}': {reason}")
+
+
+class DocumentIndexError(SlayerError):
+    """A dataset's document index names a field the dataset lacks, or has no id to use."""
+
+    def __init__(self, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        super().__init__(f"dataset '{dataset}' document index: {reason}")
 
 
 class DatasetNotFoundError(SlayerError):
@@ -363,6 +376,10 @@ class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
 
+class UnreadableResultValueError(SlayerError):
+    """A result cell the database sent in a form SLayer cannot read as the value it stands for."""
+
+
 class DatasetSqlValidationError(SlayerError, ValueError):
     """Raw-``sql`` dataset source rejected by its reachable datasource at save time.
 
@@ -517,18 +534,19 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
+    """A conformance the door does not take; ``statement`` marks a SLayer SQL door, which notes that Layer 3 is no
+    SQL."""
 
-    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
+    def __init__(self, value: Any, *, statement: bool = False) -> None:
         self.value = value
-        self.other = other
-        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        self.statement = statement
+        layer3 = statement and str(value).strip().lower() == "ossie-l3"
         note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
-                "take conformance 'ossie-l3'.") if layer3 else ""
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
+                "take it as a native query under conformance 'ossie'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie'.{note}")
 
     def __reduce__(self):
-        return type(self), (self.value, self.other)
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 class ResultBindingError(SlayerError):
@@ -538,8 +556,8 @@ class ResultBindingError(SlayerError):
         self.value = value
         self.misplaced = misplaced
         if misplaced:
-            message = (f"result_binding {value!r} applies only under conformance 'ossie-l3'; drop it, or run the "
-                       "query with conformance 'ossie-l3'.")
+            message = (f"result_binding {value!r} applies only under conformance 'ossie'; drop it, or run the "
+                       "query with conformance 'ossie'.")
         else:
             message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
         super().__init__(message)
@@ -572,7 +590,45 @@ class WindowDurationError(QueryTypeError):
     """A malformed ``window=`` duration."""
 
 
-class PartitionKeyError(QueryTypeError):
+class NonCellKey(BaseModel):
+    """A unique key a grain covers that is not a cell key: ``unproven`` are its members without non-null evidence."""
+
+    dataset: str
+    members: List[str]
+    unproven: List[str]
+
+
+def non_cell_keys_text(keys: Sequence[NonCellKey]) -> str:
+    """Why the grain covering ``keys`` does not pin their datasets, and how to give it the evidence; ``""`` for none."""
+    if not keys:
+        return ""
+    named = "; ".join(f"{k.dataset} unique key [{', '.join(k.members)}] (no non-null evidence for "
+                      f"{', '.join(k.unproven)})" for k in keys)
+    return (f"the grain covers a unique key that is not a cell key, so a NULL member's cell can hold several rows: "
+            f"{named}. Declare not_null on those fields, or re-ingest to record the database's NOT NULL")
+
+
+class _NonCellKeyRefusal(QueryTypeError):
+    """A refusal naming the unique keys its grain covers that are not cell keys (``non_cell_keys``)."""
+
+    def __init__(
+        self,
+        *,
+        summary: str,
+        location: str | None = None,
+        scope: str | None = None,
+        suggestion: str | None = None,
+        extras: List[Tuple[str, str]] | None = None,
+        non_cell_keys: Sequence[NonCellKey] = (),
+    ) -> None:
+        self.non_cell_keys = list(non_cell_keys)
+        explained = non_cell_keys_text(self.non_cell_keys)
+        if explained:
+            suggestion = f"{suggestion} Or: {explained}." if suggestion else f"{explained}."
+        super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras)
+
+
+class PartitionKeyError(_NonCellKeyRefusal):
     """A ``partition_by=`` key that does not resolve or is not attributable."""
 
 
@@ -600,7 +656,7 @@ class ComputedDimensionError(QueryTypeError):
     """A malformed computed (expression) dimension."""
 
 
-class AssociationError(QueryTypeError):
+class AssociationError(_NonCellKeyRefusal):
     """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
@@ -608,7 +664,7 @@ class ParameterGrainError(QueryTypeError):
     """An aggregation parameter not determined by its operand grain."""
 
 
-class ReaggregationError(QueryTypeError):
+class ReaggregationError(_NonCellKeyRefusal):
     """A re-aggregation the outer aggregation cannot express."""
 
 
@@ -690,16 +746,28 @@ class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
 
 
+def list_databases_text(names: Sequence[str]) -> str:
+    """``a database with list fields (A, B or C)``; without names, the phrase alone."""
+    phrase = "a database with list fields"
+    if not names:
+        return phrase
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    return f"{phrase} ({listed})"
+
+
 class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
     """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
 
-    def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
-        self.database, self.native_lists = database, native_lists
+    def __init__(
+        self, *, database: str, argument: str | None = None, native_lists: bool = True,
+        list_databases: Sequence[str] = (),
+    ) -> None:
+        self.database, self.native_lists, self.list_databases = database, native_lists, tuple(list_databases)
         value = argument or "x"
         suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
                       f"sorted.") if native_lists else (
-            f"{database} has no native lists, so collect({value}) does not run there either; run it on a database "
-            f"with list fields (Postgres, DuckDB, Trino, Presto or Snowflake).")
+            f"{database} has no native lists, so collect({value}) does not run there either; run it on "
+            f"{list_databases_text(self.list_databases)}.")
         super().__init__(
             summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
                     f"NULL over no rows).",
@@ -708,7 +776,8 @@ class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
 
     def with_argument(self, argument: str | None) -> "ArrayAggUnsupportedError":
         """This refusal offering ``collect`` over ``argument``."""
-        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists)
+        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists,
+                                        list_databases=self.list_databases)
 
 
 class ArrayAggOrderError(SlayerError):
@@ -733,6 +802,18 @@ class TimeOfDayValueError(SlayerError):
             f"{type(self).__name__}: column {column!r} is a time of day (Time), but the database returned "
             f"{value!r}, which is not one (00:00:00 to 23:59:59.999999). Fix the stored value, or type the field "
             f"String."
+        )
+
+
+class ResultCellError(SlayerError):
+    """A result cell the driver returned as text that does not read as its column's type."""
+
+    def __init__(self, *, column: str, value: str, type_name: str, database: str) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} is {type_name} on {database}, but the driver returned "
+            f"{value!r}, which does not read as one."
         )
 
 
@@ -930,6 +1011,16 @@ class EnforcedKeyError(SlayerError):
         self.dataset = dataset
         self.key = list(key)
         super().__init__(f"Dataset {dataset!r}: enforced key {list(key)} {reason}.")
+
+
+class EnforcedNotNullError(SlayerError):
+    """A dataset's ``enforced_not_null`` entry that names no unique-key member's base column, is named twice, or sits
+    on a source other than a table."""
+
+    def __init__(self, *, dataset: str, field: str, reason: str) -> None:
+        self.dataset = dataset
+        self.field = field
+        super().__init__(f"Dataset {dataset!r}: enforced_not_null entry {field!r} {reason}.")
 
 
 class DuplicateMetricNameError(NameCollisionError):
@@ -2421,6 +2512,36 @@ if TYPE_CHECKING:
 
 
 from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+def encode_error(error: BaseException) -> dict[str, Any]:
+    """REST's body for a SLayer error: its message, class name and public attributes, never its cause."""
+    attributes = {k: value_codec.json_value(v) for k, v in vars(error).items()
+                  if not k.startswith("_") and not isinstance(v, BaseException)}
+    return {"detail": str(error), "error": type(error).__name__, "attributes": attributes}
+
+
+def _error_classes(cls: type[SlayerError]) -> list[type[SlayerError]]:
+    found = [cls]
+    for sub in cls.__subclasses__():
+        found += _error_classes(sub)
+    return found
+
+
+def decode_error(body: dict[str, Any]) -> SlayerError:
+    """The SLayer error ``body`` names (``encode_error``'s form), without re-running its constructor; a
+    ``SlayerError`` when SLayer has no class of that name."""
+    name, detail = body.get("error"), str(body.get("detail", ""))
+    cls = next((c for c in _error_classes(SlayerError) if isinstance(name, str) and c.__name__ == name
+                and not name.startswith("_") and c.__module__.startswith("slayer.")), SlayerError)
+    if cls is SlayerError:
+        return SlayerError(detail)
+    error = cls.__new__(cls)
+    Exception.__init__(error, detail)
+    attributes = body.get("attributes")
+    if isinstance(attributes, dict):
+        error.__dict__.update({k: v for k, v in attributes.items() if isinstance(k, str) and not k.startswith("_")})
+    return error
 
 
 _RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})

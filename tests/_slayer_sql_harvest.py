@@ -20,10 +20,12 @@ from slayer.core.query import SlayerQuery, query_list_entry
 from slayer.core.warnings import NormalizationWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._emitted_reparse_law import outside_execution
-from tests._slayer_sql_roundtrip import round_trip_problem
+from tests._slayer_sql_roundtrip import round_trip_problem, to_slayer_sql
 
 ENV = "SLAYER_SQL_HARVEST"
 _inside: ContextVar[bool] = ContextVar("slayer_sql_harvest_inside", default=False)
+#: Per active strict harvest, innermost last: whether a printed statement must also return its query's rows.
+_compare_rows: list[bool] = []
 _recorders: list[Callable[[str], None]] = []  # the active harvests, innermost last
 
 
@@ -35,7 +37,7 @@ def harvesting_now() -> bool:
 def _harvestable(arguments: dict[str, Any]) -> bool:
     """A run of query objects, not a saved query, refinement, plan or strict run."""
     return (not isinstance(arguments["query"], str) and arguments["refine"] is None and not arguments["explain"]
-            and parse_conformance(arguments["conformance"]) is Conformance.SLAYER)
+            and parse_conformance(arguments["conformance"]).conformance is Conformance.SLAYER)
 
 
 def _selects(query: Any) -> bool:
@@ -58,6 +60,37 @@ def harvesting(record: Callable[[str], None]) -> Generator[None]:
                 yield
     finally:
         _recorders.pop()
+
+
+@contextlib.contextmanager
+def strict_round_trip(*, rows: bool = False) -> Generator[None]:
+    """Every query run successfully inside the block round-trips (and, with ``rows``, its printed statement returns
+    its rows), else the block fails naming each problem."""
+    problems: list[str] = []
+    _compare_rows.append(rows)
+    try:
+        with harvesting(problems.append):
+            yield
+    finally:
+        _compare_rows.pop()
+    assert not problems, "SLayer SQL round trip failed\n\n" + "\n\n".join(problems)
+
+
+def _row_key(row: Any) -> str:
+    return repr(row)
+
+
+async def _rows_problem(engine: SlayerQueryEngine, query: Any, response: Any, arguments: dict[str, Any]) -> str | None:
+    """Why the printed statement of ``query`` returns other rows than ``response``; ``None`` when it does not."""
+    printed = await engine.execute_slayer_sql(to_slayer_sql(query), arguments["variables"],
+                                              data_source=arguments["data_source"])
+    want = [tuple(r[c] for c in response.columns) for r in response.data]
+    got = [tuple(r[c] for c in printed.columns) for r in printed.data]
+    final = query[-1] if isinstance(query, list) else query
+    ordered = bool(final.get("order") if isinstance(final, dict) else getattr(final, "order", None))
+    if (want if ordered else sorted(want, key=_row_key)) == (got if ordered else sorted(got, key=_row_key)):
+        return None
+    return f"the printed statement returns other rows\n--- native\n{want}\n--- statement\n{got}"
 
 
 @contextlib.contextmanager
@@ -88,6 +121,9 @@ def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
                                                    data_source=arguments["data_source"],
                                                    execute=functools.partial(original, self)) \
                     if _selects(arguments["query"]) else None
+                if problem is None and _compare_rows and _compare_rows[-1] and _selects(arguments["query"]) \
+                        and not arguments.get("dry_run"):
+                    problem = await _rows_problem(self, arguments["query"], response, arguments)
         except Exception as exc:  # noqa: BLE001 — any failure of the round trip is the finding
             problem = f"{type(exc).__name__}: {exc}"
         finally:

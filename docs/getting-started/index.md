@@ -1,45 +1,111 @@
-# Getting Started
+# Quickstart
 
-SLayer is a semantic layer that sits between your database and whatever consumes the data — AI agents, apps, scripts, or dashboards. You define your datasets once (or let SLayer auto-generate them), and consumers query using metrics, dimensions, and filters instead of writing SQL.
+In about five minutes, your agent answers questions on a demo database. Then you teach it one of your own terms.
 
-## Which interface is right for you?
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and an AI agent that supports MCP. The
+commands here use Claude Code.
 
-| I want to... | Use | Guide |
-|---|---|---|
-| Connect an AI agent (Claude, Cursor) to my database | **MCP Server** | [MCP Setup](mcp.md) |
-| Query from the terminal or scripts | **CLI** | [CLI Setup](cli.md) |
-| Build an app that queries data (any language) | **REST API** | [REST API Setup](rest-api.md) |
-| Build an app with a typed, introspectable API | **GraphQL** | [GraphQL API](../reference/graphql.md) |
-| Use SLayer as a Python library | **Python SDK** | [Python Setup](python.md) |
-| Connect a BI tool or any SQL client | **SQL API / Flight SQL** | [SQL Interfaces](sql-interfaces.md) |
-| Find prior context (memories) and discover datasets / fields | **All four** | [Search](../concepts/search.md) · [Memories](../concepts/memories.md) |
+## 1. Install SLayer
 
-All four interfaces use the same query language and the same datasets — pick the one that fits your workflow. You can use multiple interfaces simultaneously (e.g., MCP for your agent + REST API for your dashboard).
+```bash
+uv tool install 'motley-slayer[all]'
+```
 
-## Supported Databases
+This adds the `slayer` command. If your shell cannot find it, run `uv tool update-shell` and reopen the terminal.
 
-SLayer works with most SQL databases. The base install includes SQLite support (no extras needed).
+## 2. Add it to your agent
 
-| Database | Install | Status |
-|---|---|---|
-| SQLite | included | Fully tested |
-| PostgreSQL | `motley-slayer[postgres]` | Fully tested |
-| MySQL / MariaDB | `motley-slayer[mysql]` | Fully tested |
-| ClickHouse | `motley-slayer[clickhouse]` | Fully tested |
-| Trino | `motley-slayer[trino]` | Fully tested |
-| DuckDB | included | Fully tested |
-| Snowflake, BigQuery, Redshift, Databricks, MS SQL, Oracle | Covered by sqlglot | SQL generation tested |
+```bash
+claude mcp add slayer -- slayer mcp --demo
+```
 
-DuckDB ships by default rather than behind an extra: the bundled
-`slayer datasources create demo` datasource and the SQL API both
-require it, so `pip install motley-slayer` alone gives you a working driver.
+Your agent now starts SLayer by itself. `--demo` adds a small
+[demo database](../configuration/datasources.md#the-demo-database), with datasets for its orders, customers and
+stores. Run `claude mcp list` to see `slayer` connected.
 
-## Next Steps
+??? note "Another agent"
 
-After setting up your interface, explore:
+    Add this to your agent's MCP settings:
 
-- [Glossary](../concepts/terminology.md) — key terms and concepts
-- [Datasets](../concepts/datasets.md) — define custom dimensions and metrics
-- [Queries](../concepts/queries.md) — query structure and parameters
-- [Expressions](../concepts/expressions.md) — transforms, arithmetic, filters
-- [Examples](../examples/01_dynamic/dynamic.md) — interactive notebooks
+    ```json
+    {"mcpServers": {"slayer": {"command": "slayer", "args": ["mcp", "--demo"]}}}
+    ```
+
+## 3. Ask a question
+
+Start your agent and ask:
+
+> What is our revenue by store?
+
+The first answer takes about half a minute, because SLayer builds the demo database. Your agent looks up "revenue"
+in the datasets, then sends a query like this one:
+
+```json
+{
+  "metrics": ["orders.total_revenue"],
+  "dimensions": ["stores.name"]
+}
+```
+
+SLayer writes the SQL, joins orders to stores and returns the rows:
+
+| stores.name | orders.total_revenue |
+|-------------|----------------------|
+| Brooklyn | $1.45M |
+| Chicago | $149.11K |
+| Philadelphia | $1.30M |
+| San Francisco | $121.97K |
+
+## 4. Teach it a term
+
+The demo's `total_revenue` also counts refunded and cancelled orders. Say your company counts only completed orders.
+Tell your agent:
+
+> Add a metric `completed_revenue` to orders: revenue from completed orders only.
+
+The agent saves a metric like this one on the `orders` dataset. Run `slayer datasets show orders` to see it:
+
+```yaml
+metrics:
+  - name: completed_revenue
+    expression: sum(order_total) FILTER (WHERE status = 'completed')
+    description: Revenue from completed orders only, in dollars.
+```
+
+Nothing restarts. Now ask for completed revenue by store. Your agent finds the metric by its description and uses
+it, in this session and in every later one:
+
+| stores.name | orders.completed_revenue |
+|-------------|--------------------------|
+| Brooklyn | 1309624.07 |
+| Chicago | 134984.22 |
+| Philadelphia | 1171292.62 |
+| San Francisco | 109532.81 |
+
+This is how you work with SLayer. You decide what a term means and save it on a dataset. Every later answer uses it.
+
+## 5. Connect your own database
+
+```bash
+slayer datasources create 'postgresql://user:${DB_PASSWORD}@host/dbname' --ingest
+```
+
+SLayer connects and drafts one dataset for each table, with its columns and foreign-key joins. Your agent sees them
+at once. A draft knows nothing about your terms yet, so add metrics and descriptions as in step 4.
+
+[Datasources](../configuration/datasources.md) covers passwords and the other databases.
+
+## Next
+
+- **[Datasets](../concepts/datasets.md)**: fields, metrics, relationships and descriptions.
+- **[Queries](../concepts/queries.md)**: what your agent can ask.
+- **[MCP server](../reference/mcp.md)**: the tools your agent gets.
+
+The same query works outside your agent:
+
+| From | Read |
+|------|------|
+| The terminal | [CLI](cli.md) |
+| An app, in any language | [REST API](rest-api.md) |
+| Python | [Python](python.md) |
+| A BI tool or SQL client | [SQL interfaces](sql-interfaces.md) |

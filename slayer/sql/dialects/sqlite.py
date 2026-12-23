@@ -676,26 +676,26 @@ def _compiled(pattern: str, flags: str) -> "re.Pattern[str]":
     return re.compile(pattern, re.DOTALL | (re.IGNORECASE if "i" in flags else 0))
 
 
-def _regexp_like(value, pattern, flags):
+def python_regexp_like(value, pattern, flags):
     if value is None or pattern is None:
         return None
     return int(_compiled(pattern, flags or "").search(str(value)) is not None)
 
 
-def _regexp_count(value, pattern, flags):
+def python_regexp_count(value, pattern, flags):
     if value is None or pattern is None:
         return None
     return sum(1 for _ in _compiled(pattern, flags or "").finditer(str(value)))
 
 
-def _regexp_extract(value, pattern, group):
+def python_regexp_extract(value, pattern, group):
     if value is None or pattern is None or group is None:
         return None
     match = _compiled(pattern, "").search(str(value))
     return None if match is None else match.group(int(group)) or ""
 
 
-def _regexp_replace(value, pattern, replacement, flags):
+def python_regexp_replace(value, pattern, replacement, flags):
     """``replacement`` is portable text: ``\\1``-``\\9`` insert a group, ``\\\\`` a backslash."""
     if value is None or pattern is None or replacement is None:
         return None
@@ -762,10 +762,10 @@ _TEXT_UDFS: dict = {
     "slayer_concat_ws": (-1, lambda sep, *args: None if sep is None else str(sep).join(
         str(a) for a in args if a is not None)),
     "slayer_like_glob": (1, like_to_glob),
-    "slayer_regexp_like": (3, _regexp_like),
-    "slayer_regexp_extract": (3, _regexp_extract),
-    "slayer_regexp_replace": (4, _regexp_replace),
-    "slayer_regexp_count": (3, _regexp_count),
+    "slayer_regexp_like": (3, python_regexp_like),
+    "slayer_regexp_extract": (3, python_regexp_extract),
+    "slayer_regexp_replace": (4, python_regexp_replace),
+    "slayer_regexp_count": (3, python_regexp_count),
     # SQLAlchemy's pysqlite registers ``floor`` as ``math.floor``, which fails on NULL.
     "floor": (1, _nulls(lambda x: float(math.floor(x)) if isinstance(x, float) else math.floor(x))),
     "slayer_fmod": (2, _fmod),
@@ -880,19 +880,45 @@ def _pragma(
     return fetch(connection, query, dialect="sqlite")
 
 
-def _primary_key(connection: CatalogConnection | None, *, table: str, schema: str) -> list[str]:
-    rows = _pragma(
-        connection, "pragma_table_xinfo", table, schema, columns=["name"],
+def _primary_key_members(connection: CatalogConnection | None, *, table: str, schema: str) -> list[tuple[str, int]]:
+    """The declared primary key's ``(name, notnull)`` members, in key order."""
+    return [(name, notnull) for name, notnull in _pragma(
+        connection, "pragma_table_xinfo", table, schema, columns=["name", "notnull"],
         where=exp.GT(this=exp.column(exp.to_identifier("pk", quoted=True)), expression=exp.Literal.number(0)),
         order_by=["pk"],
+    )]
+
+
+def _primary_key(connection: CatalogConnection | None, *, table: str, schema: str) -> list[str]:
+    """The declared primary key, NULL-safe or not."""
+    return [name for name, _ in _primary_key_members(connection, table=table, schema=schema)]
+
+
+def _is_rowid_alias(connection: CatalogConnection | None, *, table: str, schema: str) -> bool:
+    """Whether the primary key is the rowid alias: the one primary key SQLite backs by no index."""
+    origin = exp.column(exp.to_identifier("origin", quoted=True))
+    return not _pragma(
+        connection, "pragma_index_list", table, schema, columns=["name"],
+        where=exp.EQ(this=origin, expression=exp.Literal.string("pk")),
     )
-    return [name for (name,) in rows]
+
+
+def _split_primary_key(
+    connection: CatalogConnection | None, *, table: str, schema: str,
+) -> tuple[list[str], list[list[str]]]:
+    """``(primary key, [demoted set])``: the declared key is the primary key only when SQLite keeps it non-NULL,
+    else one unique set."""
+    members = _primary_key_members(connection, table=table, schema=schema)
+    key = [name for name, _ in members]
+    if not key or all(notnull for _, notnull in members) or _is_rowid_alias(connection, table=table, schema=schema):
+        return key, []
+    return [], [key]
 
 
 def _foreign_keys(
     connection: CatalogConnection | None, *, table: str, schema: str, referred_schema: str | None,
 ) -> list[ReflectedForeignKey]:
-    """FKs grouped by id; an FK naming no parent columns refers to the parent's primary key."""
+    """FKs grouped by id; an FK naming no parent columns refers to the parent's declared primary key."""
     groups: dict[int, tuple[str, list[str], list[str | None]]] = {}
     for fk_id, referred, column, target in _pragma(
         connection, "pragma_foreign_key_list", table, schema, columns=["id", "table", "from", "to"],
@@ -947,6 +973,7 @@ class SqliteDialect(SqlDialect):
     # Any type name is a column affinity on SQLite.
     vendor_cast_types: ClassVar[frozenset[DType]] = VENDOR_ONLY_CAST_TYPES
     ds_type_aliases: frozenset[str] = frozenset({"sqlite"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"sqlite"})
     probes_integer_affinity: bool = True
     temporal_text_compatible: bool = True
@@ -975,7 +1002,7 @@ class SqliteDialect(SqlDialect):
     ) -> list[ReflectedColumn]:
         """``pragma_table_xinfo``'s columns, hidden ones skipped, typed by SQLite's affinity rules."""
         rows = _pragma(
-            connection, "pragma_table_xinfo", table, schema or "main", columns=["name", "type", "hidden"],
+            connection, "pragma_table_xinfo", table, schema or "main", columns=["name", "type", "hidden", "notnull"],
             order_by=["cid"],
         )
         return [
@@ -985,8 +1012,9 @@ class SqliteDialect(SqlDialect):
                     (_GENERATED_TYPE_WORDS.sub("", declared) if hidden else declared).upper().strip(),
                 ),
                 zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types, sa_dialect=_SA_SQLITE,
+                nullable={0: True, 1: False}.get(notnull),
             )
-            for name, declared, hidden in rows
+            for name, declared, hidden, notnull in rows
             if hidden != 1
         ]
 
@@ -994,18 +1022,24 @@ class SqliteDialect(SqlDialect):
         self, *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
         table: str, schema: str | None, catalog: str | None,  # NOSONAR(S1172) — hook signature
     ) -> TableKeys:
-        """PK, FKs and unique key sets from SQLite's own catalog; each read best-effort, a failure listed."""
+        """PK, FKs and unique key sets from SQLite's own catalog; each read best-effort, a failure listed. A primary
+        key SQLite does not keep non-NULL is a unique set."""
         scope = schema or "main"
 
         def read(what: str, fn: Callable[[], list[Any]]) -> tuple[list[Any], KeyReadFailure | None]:
             return best_effort(fn, connection=connection, default=[], table=table, what=what)
 
+        (primary_key, demoted), pk_failure = best_effort(
+            lambda: _split_primary_key(connection, table=table, schema=scope),
+            connection=connection, default=([], []), table=table, what="primary key",
+        )
         return keys_of_reads(
-            primary_key=read("primary key", lambda: _primary_key(connection, table=table, schema=scope)),
+            primary_key=(primary_key, pk_failure),
             foreign_keys=read("foreign keys", lambda: _foreign_keys(
                 connection, table=table, schema=scope, referred_schema=schema,
             )),
             unique_sets=[
+                (demoted, None),
                 read("unique constraints", lambda: _unique_sets(connection, table=table, schema=scope, origin="u")),
                 read("unique indexes", lambda: _unique_sets(connection, table=table, schema=scope, origin="c")),
             ],
@@ -1089,7 +1123,9 @@ class SqliteDialect(SqlDialect):
     def truncate(self, value: Expression) -> Expression:
         return anon("slayer_trunc", value)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """``ROUND`` ignores a negative digits argument and rounds a REAL just below a tie up: a registered one stands
         in unless the digits are known non-negative and the value is exact."""
         known = literal_int(digits)

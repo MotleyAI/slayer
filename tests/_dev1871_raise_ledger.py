@@ -530,17 +530,23 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_EE, function='check_unrelated_row_read', exc='UnrelatedDatasetError',
          message='… reads …, which no relationship path reaches from the population …: it meets … as a product, so it is read only through aggregates.\n  at …\n  suggestion: …',
          category="checker", family='unrelated-datasets', user=True, owner="checker"),
-    _row(module=_PL, function="_iter_slot_deps", exc="TypeError",
-         message="_iter_slot_deps has no case for …: classify the kind explicitly (slot-worthy, inlined composite, or never slottable).",
+    _row(module=_PL, function="_slot_reads", exc="TypeError",
+         message="_slot_reads has no case for …: classify the kind explicitly (slot-worthy, inlined composite, or never slottable).",
          category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_SP, function='_forward_lateral', exc='_PushBlocked',
          message="a list child's hop back to its parent is its own row",
          category='control', family='positions', user=False, owner='compiler'),
+    _row(module=_SP, function='_fill_cells', exc='misplaced_fill_key_error', message='',
+         category='compiler', family='local-partitioned', user=True, owner='compiler', sites=2),
+    _row(module=_EE, function='check_comparable_fill', exc='PartitionKeyError',
+         message="fill(…, …): its values are …, the member it fills is …; a fill set's values must compare with "
+         "its member's." + SUGGEST + "Fill from a field of the member's type.",
+         category='checker', family='local-partitioned', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ArrayAggUnsupportedError', message='',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ListTypeError',
          message='… needs a database with native lists; … has none.'
-         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
+         + SUGGEST + 'Run the query on ….',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_literal', exc='ListTypeError',
          message="The list literal … holds a NULL element; a list's elements are its non-NULL elements."
@@ -600,7 +606,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_dimension', exc='ListTypeError',
          message='Grouping by the list dimension … needs a database with native lists; … has none.'
-         + SUGGEST + 'Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino or Presto).',
+         + SUGGEST + 'Run the query on ….',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_order_key', exc='ListTypeError',
          message='Order key … is a list, which has no sort order.'

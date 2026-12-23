@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from enum import Enum
+from typing import AbstractSet, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -11,10 +12,12 @@ from slayer.core.format import NumberFormat
 from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.elaborate_env import check_duplicate_metric_name
 from slayer.core.keys import (
+    display_token,
     AggregateKey,
     ArithmeticKey,
     ArrayLiteralKey,
     AttachedKey,
+    EdgeRole,
     FieldKey,
     FieldSqlKey,
     InKey,
@@ -22,7 +25,9 @@ from slayer.core.keys import (
     LiteralKey,
     Phase,
     REGROUP_LEAF_PREFIX,
+    child_edges,
     is_slot_composite,
+    map_child_edges,
     CastKey,
     ListSetKey,
     ScalarCallKey,
@@ -42,9 +47,43 @@ __all__ = [
     "OrderSpec",
     "ProjectionPlan",
     "ProjectionPlanner",
+    "ReadPosition",
     "ValueRegistry",
     "filter_referenced_slot_ids",
+    "phase_at",
 ]
+
+
+class ReadPosition(Enum):
+    """Where a value is read: at each row, or after aggregation."""
+
+    PER_ROW = "per_row"
+    AFTER_AGGREGATION = "after_aggregation"
+
+    def through(self, role: EdgeRole) -> "ReadPosition":
+        """The position a child reached through an edge of ``role`` is read at."""
+        return ReadPosition.PER_ROW if role.row_phase else self
+
+
+#: An attached value read after aggregation, as the aggregate it answers.
+_AGGREGATE_READ = AggregateKey(source=StarKey(), agg="count")
+
+
+def phase_at(key: ValueKey, *, position: ReadPosition, dims: AbstractSet[ValueKey]) -> Phase:
+    """``key``'s phase read at ``position``; a bare attached value is ROW, the placeholder every phase shares."""
+    if isinstance(key, AttachedKey):
+        return Phase.ROW
+    return _as_read(key, position=position, dims=dims).phase
+
+
+def _as_read(key: ValueKey, *, position: ReadPosition, dims: AbstractSet[ValueKey]) -> ValueKey:
+    """``key`` with each attached value read after aggregation as an aggregate; a dimension reads its own column."""
+    if position is ReadPosition.PER_ROW or key in dims:
+        return key
+    if isinstance(key, AttachedKey):
+        return _AGGREGATE_READ
+    return map_child_edges(key, lambda c, role: _as_read(c, position=position.through(role), dims=dims))
+
 
 # ValueRegistry
 
@@ -67,8 +106,9 @@ def _fill_missing_metadata(
 class ValueRegistry:
     """Interns ``ValueKey``s by structural identity into ``ValueSlot``s."""
 
-    def __init__(self, *, typing: SlotTyping) -> None:
+    def __init__(self, *, typing: SlotTyping, dims: FrozenSet[ValueKey] = frozenset()) -> None:
         self._typing = typing
+        self._dims = dims
         self._slots: Dict[SlotId, ValueSlot] = {}
         self._by_key: Dict[ValueKey, SlotId] = {}
         self._declared_names: Dict[str, SlotId] = {}
@@ -87,6 +127,11 @@ class ValueRegistry:
             if name:
                 self._taken_names.add(name)
 
+    @property
+    def taken_names(self) -> AbstractSet[str]:
+        """Every alias name the registry holds."""
+        return self._taken_names
+
     def _unique_hidden_name(self, declared_name: str) -> str:
         """``declared_name`` suffixed ``_2``/``_3``/… if taken — structural hidden names collide by construction (``cumsum(a)+cumsum(b)`` both ``_cumsum_inner``)."""
         if declared_name not in self._taken_names:
@@ -101,7 +146,7 @@ class ValueRegistry:
         *,
         key: ValueKey,
         declared_name: str,
-        phase: Phase,
+        position: ReadPosition,
         public_name: Optional[str] = None,
         hidden: bool = False,
         type: Optional[DataType] = None,
@@ -159,7 +204,7 @@ class ValueRegistry:
             public_name=public_name,
             public_aliases=public_aliases,
             hidden=hidden,
-            phase=phase,
+            phase=phase_at(key, position=position, dims=self._dims),
             type=slot_type,
             element_type=element_type,
             type_is_explicit=type_is_explicit,
@@ -266,55 +311,50 @@ class ProjectionPlan(BaseModel):
 _SLOTTABLE_KIND = tuple(k for k in VALUE_KEY_TYPES if KIND_POLICY[k].slottable)
 
 
-def _iter_slot_deps(key: ValueKey):
-    """Yield only ``ValueKey``s needing a materialised slot. Deliberately
+def _iter_slot_deps(key: ValueKey) -> Iterator[ValueKey]:
+    """Yield only ``ValueKey``s needing a materialised slot (:func:`_slot_reads`)."""
+    return (dep for dep, _ in _slot_reads(key, position=ReadPosition.AFTER_AGGREGATION))
+
+
+def _slot_reads(key: ValueKey, *, position: ReadPosition) -> Iterator[Tuple[ValueKey, ReadPosition]]:
+    """Each ``ValueKey`` needing a materialised slot, with the position it is read at. Deliberately
     asymmetric kind-dispatch (any unclassified kind raises): stops at
     ``AggregateKey``, and yields ``TimeTruncKey`` without its inner field (a
     time dimension must not auto-add the raw field)."""
     if isinstance(key, AggregateKey):
-        yield key
+        yield key, position
         return
     if isinstance(key, (TransformKey, WindowKey)):
         # input / partition_keys / time_key (a window's operands and keys) get their own slots so the generator
         # renders PARTITION BY / ORDER BY against named projections.
-        yield key
-        for child in key.children():
-            yield from _iter_slot_deps(child)
+        yield key, position
+        for child, role in child_edges(key):
+            yield from _slot_reads(child, position=position.through(role))
         if isinstance(key, TransformKey):
             # A partition key is read by name in PARTITION BY, a composite one too.
-            yield from (pk for pk in key.partition_keys if is_slot_composite(pk))
+            yield from ((pk, ReadPosition.PER_ROW) for pk in key.partition_keys if is_slot_composite(pk))
         return
     if is_slot_composite(key):
         # Inlined composites: surface their slot-worthy children.
-        for child in key.children():
-            yield from _iter_slot_deps(child)
+        for child, role in child_edges(key):
+            yield from _slot_reads(child, position=position.through(role))
         return
     if isinstance(key, (FieldKey, FieldSqlKey, TimeTruncKey, AttachedKey)):
-        yield key
+        yield key, position
         return
     if isinstance(key, (StarKey, LiteralKey, ArrayLiteralKey)):
         return  # never slottable on their own
     raise TypeError(
-        f"_iter_slot_deps has no case for {type(key).__name__!r}: classify the "
+        f"_slot_reads has no case for {type(key).__name__!r}: classify the "
         f"kind explicitly (slot-worthy, inlined composite, or never slottable)."
     )
-
-
-def _attached_composite_phase(value_key: ValueKey) -> Optional[Phase]:
-    """AGGREGATE phase for a composite reading only attached values (it renders at the combined SELECT), else None."""
-    if not is_slot_composite(value_key):
-        return None
-    deps = list(_iter_slot_deps(value_key))
-    if not deps or not all(isinstance(dep, AttachedKey) for dep in deps):
-        return None
-    return Phase.AGGREGATE
 
 
 class ProjectionPlanner:
     """Allocate slots for declared metrics + hidden slots for order/filter-only refs."""
 
     @staticmethod
-    def intern_hidden(registry: "ValueRegistry", key: ValueKey) -> SlotId:
+    def intern_hidden(registry: "ValueRegistry", key: ValueKey, *, position: ReadPosition) -> SlotId:
         """``key``'s slot, interned hidden unless it already has one (the shared hidden-slot rule)."""
         found = registry.find_by_key(key)
         if found is not None:
@@ -323,7 +363,7 @@ class ProjectionPlanner:
             key=key,
             declared_name=_canonical_name(key),
             hidden=True,
-            phase=key.phase,
+            position=position,
         )
 
     def plan(  # NOSONAR(S3776) — one sequential allocation pass (reserve names → intern metrics → filter/order deps) sharing the same registry + hidden-slot rule; splitting the loops scatters that shared mutation invariant.
@@ -333,8 +373,10 @@ class ProjectionPlanner:
         filters: List[BoundFilter],
         order: List[OrderSpec],
         typing: SlotTyping,
+        filter_positions: Sequence[ReadPosition],
     ) -> ProjectionPlan:
-        registry = ValueRegistry(typing=typing)
+        """``filter_positions``: each filter's read position, aligned with ``filters``."""
+        registry = ValueRegistry(typing=typing, dims=frozenset(m.bound.value_key for m in metrics if m.is_dimension))
         # Claim every declared name before interning so hidden-name uniquification
         # is order-independent.
         registry.reserve_public_names(
@@ -344,19 +386,12 @@ class ProjectionPlanner:
         )
         public_projection: List[SlotId] = []
         for m in metrics:
-            # An all-placeholder regroup composite metric is AGGREGATE-phase, not
-            # the ROW phase its leaves imply; a computed dimension is excluded.
-            phase = m.bound.phase
-            if not m.is_dimension:
-                phase = (
-                    _attached_composite_phase(m.bound.value_key)
-                    or phase
-                )
+            position = ReadPosition.PER_ROW if m.is_dimension else ReadPosition.AFTER_AGGREGATION
             sid = registry.intern(
                 key=m.bound.value_key,
                 declared_name=m.declared_name,
                 public_name=m.public_name,
-                phase=phase,
+                position=position,
                 type=m.datatype,
                 element_type=m.element_type,
                 type_is_explicit=m.type_is_explicit,
@@ -369,24 +404,25 @@ class ProjectionPlanner:
             public_projection.append(sid)
             # Materialise the metric's aux deps (inner aggregate, partition/time
             # fields) as hidden slots — rendered but not publicly projected.
-            for dep in _iter_slot_deps(m.bound.value_key):
+            for dep, at in _slot_reads(m.bound.value_key, position=position):
                 if dep != m.bound.value_key:
-                    self.intern_hidden(registry, dep)
+                    self.intern_hidden(registry, dep, position=at)
 
         # Filter and order: intern each slot-worthy dep as a hidden slot.
-        for f in filters:
-            for dep in _iter_slot_deps(f.value_key):
-                self.intern_hidden(registry, dep)
+        for f, position in zip(filters, filter_positions, strict=True):
+            for dep, at in _slot_reads(f.value_key, position=position):
+                self.intern_hidden(registry, dep, position=at)
 
+        after = ReadPosition.AFTER_AGGREGATION
         for o in order:
-            for dep in _iter_slot_deps(o.bound.value_key):
-                self.intern_hidden(registry, dep)
-            # _iter_slot_deps yields a composite's operands but not the composite
+            for dep, at in _slot_reads(o.bound.value_key, position=after):
+                self.intern_hidden(registry, dep, position=at)
+            # _slot_reads yields a composite's operands but not the composite
             # itself, so an ORDER BY on a composite had no slot and was silently
             # dropped. Intern the top-level key here (order only — a filter's
             # top-level composite renders inline into WHERE/HAVING).
             if is_slot_composite(o.bound.value_key):
-                self.intern_hidden(registry, o.bound.value_key)
+                self.intern_hidden(registry, o.bound.value_key, position=after)
 
         occurrences: Dict[SlotId, int] = {}
         columns: List[ProjectionColumn] = []
@@ -408,11 +444,11 @@ class ProjectionPlanner:
 def _canonical_name(key: ValueKey) -> str:  # NOSONAR(S3776) — sequential isinstance dispatch over the closed ValueKey union; each branch is the per-type canonical-name contract. Extracting per-type helpers would scatter the contract.
     """Best-effort canonical name for a hidden slot (``sum(revenue)`` → ``revenue_sum``, ``customers.regions.name`` → ``customers__regions__name``)."""
     if isinstance(key, FieldKey):
-        return "__".join(key.path + (key.leaf,))
+        return "__".join((*map(display_token, key.path), key.leaf))
     if isinstance(key, AttachedKey):
         return f"{REGROUP_LEAF_PREFIX}{key.attach}"
     if isinstance(key, FieldSqlKey):
-        prefix = "__".join(key.path) + "__" if key.path else ""
+        prefix = "__".join(map(display_token, key.path)) + "__" if key.path else ""
         return f"{prefix}{key.field_name}"
     if isinstance(key, TimeTruncKey):
         # Granularity lives in the SQL DATE_TRUNC, not the alias.

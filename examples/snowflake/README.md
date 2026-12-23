@@ -42,7 +42,7 @@ This drops + recreates the four canonical tables (`regions`, `customers`,
 ## 4. Register the datasource and ingest
 
 ```bash
-slayer datasources create "snowflake://?connection_name=default" --name sf --ingest
+slayer datasources create "snowflake://?connection_name=default" --name demo --ingest
 ```
 
 Auto-ingestion walks the schema and creates one `SlayerDataset` per table.
@@ -68,8 +68,8 @@ The `connection_name=` URL is the recommended path — auth credentials stay in
 transparently. An inline form is also supported:
 
 ```yaml
-# datasources/sf.yaml
-name: sf
+# datasources/demo.yaml
+name: demo
 type: snowflake
 host: jp13593           # Snowflake "account" goes in `host`
 username: YOUR_USER

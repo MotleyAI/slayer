@@ -683,11 +683,7 @@ class TestDateRangeHiddenSlot:
 
         # Public projection: exactly one slot — the TimeTruncKey.
         assert len(planned.projection) == 1
-        all_slots = (
-            planned.row_slots
-            + planned.aggregate_slots
-            + planned.combined_expression_slots
-        )
+        all_slots = planned.slots
         td_slots = [s for s in all_slots if isinstance(s.key, TimeTruncKey)]
         col_slots = [
             s for s in all_slots

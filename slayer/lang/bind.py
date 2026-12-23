@@ -7,14 +7,16 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
+from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
-    SUBQUERY_NODES, AggCall, AggOf, DottedRef, Literal, NamedArg, Ref, SqlName, StarSource, TransformCall, WindowCall,
-    canonical_metric_text, map_refs,
+    SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
+    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs,
 )
+from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
-    Column, OuterScope, Resolved, Source, qualifier_of, reference_names, refuse_hidden, resolve, resolve_outer,
-    same_name, unknown_column, written_name,
+    Column, Measure, OuterScope, Resolved, Source, qualifier_of, reference_names, refuse_hidden, resolve,
+    resolve_outer, same_name, unknown_column, written_name,
 )
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
@@ -22,6 +24,9 @@ Reading = Callable[[str, str, str, Optional[str]], None]
 _GROUP_BY = "GROUP BY"
 _WHERE = "WHERE"
 _HAVING = "HAVING"
+_NESTED = "an aggregate over aggregates is read only under the slayer conformance"
+_EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
+_PATH_READING = "a relationship path is read only under the slayer conformance"
 
 
 class Use(BaseModel):
@@ -61,6 +66,8 @@ class GroupingCall(BaseModel):
 SubqueryHook = Callable[[Any, "Binder", Use], Awaitable[Any]]
 #: Whether dotted reference parts name a dataset metric, as a native query reads them.
 MetricHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
+#: A ``WITH FILL FROM (query)``'s subquery node → the native reference to its one column's values.
+FillHook = Callable[[Any], Awaitable[Any]]
 
 
 def text_of(node: Any) -> str:
@@ -74,6 +81,14 @@ def measure_hint(argument: Any) -> str:
 
 def _call(node: Any, name: str) -> bool:
     return isinstance(node, AggCall) and node.agg.upper() == name
+
+
+def _inner(definition: Any) -> Any:
+    """A measure's definition read inside an aggregate: a dataset metric as the native ``<aggregate>(<metric>)`` reads
+    it, any other definition as the nested aggregate it is."""
+    if isinstance(definition, (Ref, DottedRef)) and definition.evaluated:
+        return definition.model_copy(update={"evaluated": False})
+    return definition
 
 
 def partitioned(node: AggCall) -> bool:
@@ -90,7 +105,8 @@ class Binder:
 
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
-                 aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None) -> None:
+                 aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None,
+                 fills: Optional[FillHook] = None) -> None:
         self.source = source
         self.clause = clause
         self.reading = reading
@@ -99,8 +115,11 @@ class Binder:
         self.conjunct = conjunct
         self.aliases = aliases or {}
         self.metrics = metrics
+        self.fills = fills
         #: The ordinary aggregate whose arguments are being bound, as written.
         self.aggregate: Optional[str] = None
+        #: Inside a ``PER``'s expression: each measure there is written out as its aggregates.
+        self.per = 0
 
     async def bind(self, node: Any, use: Use) -> Any:
         return await self._node(node, use=use, enclosing=None, window=False)
@@ -136,11 +155,13 @@ class Binder:
     async def _call(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         """An aggregate, transform or window call and its arguments."""
         if isinstance(node, AggCall):
+            if node.per:
+                return await self._per(node, use=use, enclosing=enclosing, window=window)
             if partitioned(node):
                 use.partitioned = True
                 return await self._children(node, use=use, enclosing=node.agg, window=True)
             if enclosing is not None and not window:
-                raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over an aggregate")
+                self.nested(enclosing)
             if not window:
                 use.aggregate = True
             outer, self.aggregate = self.aggregate, text_of(node)
@@ -153,6 +174,65 @@ class Binder:
         use.window = True
         return await self._window(node, use=use, enclosing=enclosing)
 
+    async def _per(self, node: AggCall, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """``<aggregate>(<expr> PER (<key>, …))``: each aggregate of ``<expr>`` grouped by the context grain plus the
+        keys."""
+        filled = any(k.fill for k in node.per)
+        self.reading(WITH_FILL if filled else PER, self.clause, _EXTENSION, None)
+        bound_keys = []
+        for key in node.per:
+            bound_keys.append(await self._per_key(key))
+        keys = tuple(bound_keys)
+        self.per += 1
+        try:
+            bound = await self._call(node.model_copy(update={"per": ()}), use=use, enclosing=enclosing, window=window)
+        finally:
+            self.per -= 1
+        source, held = with_grain(bound.source, RelativeGrain(op="plus", keys=keys))
+        if not held:
+            raise MeasureTypeError(construct=f"{PER} in {text_of(node)}", clause=self.clause,
+                                   reason=f"{PER} groups the aggregates of its expression, and it holds none",
+                                   hint=f"Aggregate inside it, e.g. AVG(SUM(x) {PER} (k))")
+        return bound.model_copy(update={"source": source})
+
+    async def _per_key(self, key: PerKey) -> Any:
+        """A ``PER`` key bound as a grouping key; a filled one as its native ``fill(k, V)``."""
+        inner = Use()
+        bound = await self._node(key.key, use=inner, enclosing=None, window=False)
+        written = text_of(key.key)
+        if inner.aggregate:
+            raise MeasureTypeError(construct=f"{PER} ({written})", clause=self.clause,
+                                   reason=f"a {PER} key is a grouping key, and an aggregate is none",
+                                   hint="Group by fields")
+        if inner.outer:
+            refuse_correlation(written, f"a correlated {PER} key")
+        if not key.fill:
+            return bound
+        if key.values is not None:
+            if self.fills is None:
+                raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")
+            return FillKey(key=bound, values=await self.fills(key.values))
+        field = bound.value if isinstance(bound, DateTrunc) else bound
+        if field == DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)):
+            return bound  # a spine bucket: natively filled within the spine's bounds
+        if isinstance(field, DottedRef) and not field.evaluated and len(field.parts) > 1:
+            return FillKey(key=bound, values=DottedRef(parts=field.parts[-2:]))
+        raise MeasureTypeError(construct=f"{written} {WITH_FILL}", clause=self.clause,
+                               reason=f"{WITH_FILL} without FROM fills a time-spine bucket from the spine, and a field "
+                                      "or a bucket of one from its own values",
+                               hint=f"Write {written} {WITH_FILL} FROM (<query>)")
+
+    def _inside(self, measure: Optional[Measure], definition: Any) -> Any:
+        """A measure read inside an aggregate; inside ``PER``, a dataset metric written out as its aggregates."""
+        if self.per and measure is not None and measure.dataset is not None and isinstance(definition, DottedRef) \
+                and definition.evaluated:
+            return metric_definition(definition, dataset=measure.dataset, clause=self.clause)
+        return _inner(definition)
+
+    def nested(self, enclosing: str) -> None:
+        """An aggregate over aggregates: the native nested aggregation, under ``slayer`` only."""
+        self.reading(self.aggregate or enclosing, self.clause, _NESTED, None)
+
     def _counted(self, node: AggCall) -> AggCall:
         """SQL's ``COUNT(*)`` counts the relation's rows: natively, those of the population it names."""
         population = self.source.population
@@ -163,29 +243,36 @@ class Binder:
     async def _window(self, node: WindowCall, *, use: Use, enclosing: Optional[str]) -> Any:
         """``function OVER (…)``: an aggregate as the window function aggregates the rows it frames, so it is no group
         aggregate; its arguments, partition keys and order keys bind as plain expressions."""
+        if node.excluding:
+            self.reading(EXCLUDING, self.clause, _EXTENSION, None)
+        inner = Use()
         function = node.function
         if isinstance(function, AggCall):
-            function = await self._children(function, use=use, enclosing=enclosing, window=False)
+            function = await self._children(function, use=inner, enclosing=enclosing, window=False)
         else:
-            function = await self._node(function, use=use, enclosing=enclosing, window=False)
+            function = await self._node(function, use=inner, enclosing=enclosing, window=False)
         partition, order = [], []
         for key in node.partition:
-            partition.append(await self._node(key, use=use, enclosing=enclosing, window=False))
+            partition.append(await self._node(key, use=inner, enclosing=enclosing, window=False))
         for item in node.order:
-            value = await self._node(item.value, use=use, enclosing=enclosing, window=False)
+            value = await self._node(item.value, use=inner, enclosing=enclosing, window=False)
             order.append(item.model_copy(update={"value": value}))
-        return node.model_copy(update={"function": function, "partition": tuple(partition), "order": tuple(order)})
+        _merge(use, inner)
+        if node.excluding:
+            if not inner.aggregate:
+                raise MeasureTypeError(construct=EXCLUDING, clause=self.clause,
+                                       reason="EXCLUDING leaves keys out of the grain of a window over aggregates; a "
+                                              "row-level window has none", hint="Write PARTITION BY <keys>")
+            partition = [RelativeGrain(op="except", keys=tuple(partition))]
+        return node.model_copy(update={"function": function, "partition": tuple(partition), "order": tuple(order),
+                                       "excluding": False})
 
     async def _transform(self, node: TransformCall, *, use: Use, window: bool) -> Any:
         """A transform aggregates, save over per-partition aggregates only: then it is a per-row value too."""
         inner = Use()
         bound = await self._children(node, use=inner, enclosing=None, window=window)
-        use.aggregate = use.aggregate or inner.aggregate or not inner.partitioned
-        use.partitioned = use.partitioned or inner.partitioned
-        use.window = use.window or inner.window
-        use.fields += inner.fields
-        use.measures += inner.measures
-        use.outer += inner.outer
+        _merge(use, inner)
+        use.aggregate = use.aggregate or not inner.partitioned
         return bound
 
     async def _children(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
@@ -241,7 +328,7 @@ class Binder:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
         if column.measure is not None:
             return self._bare_measure(column.measure.evaluated(), written=written, use=use, enclosing=enclosing,
-                                      window=window)
+                                      window=window, measure=column.measure)
         if enclosing is None or window:
             use.fields.append((written, column.value))
         return column.value
@@ -256,6 +343,10 @@ class Binder:
                 return self._outer(hit[0], depth=hit[1], written=written, use=use)
         if self._reached(found):
             return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+        path = self._relationship_path(found.rest) if node.evaluated and found.qualified else None
+        if path is not None:
+            self.reading(written, self.clause, _PATH_READING, None)
+            return await self._native(path, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window)
         if found.alias is not None:
@@ -281,24 +372,22 @@ class Binder:
             raise MeasureTypeError(construct=written, clause=self.clause, reason="AGG takes a measure, not a field",
                                    hint=f"Aggregate the field instead, e.g. SUM({written})")
         if enclosing is not None and not window:
-            raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over AGG results")
+            self.nested(enclosing)
+            return self._inside(column.measure, column.measure.evaluated())
         if not window:
             use.aggregate = True
         return column.measure.evaluated()
 
-    def _bare_measure(self, definition: Any, *, written: str, use: Use, enclosing: Optional[str], window: bool) -> Any:
+    def _bare_measure(self, definition: Any, *, written: str, use: Use, enclosing: Optional[str], window: bool,
+                      measure: Optional[Measure] = None) -> Any:
         if self.clause == _GROUP_BY:
             raise MeasureTypeError(construct=written, clause=self.clause, reason="a measure is no grouping key",
                                    hint="Group by fields; evaluate the measure with AGG in the select list")
         if enclosing is not None and not window:
-            if not (isinstance(definition, (Ref, DottedRef)) and definition.evaluated):
-                raise MeasureTypeError(construct=written, clause=self.clause,
-                                       reason="an aggregate cannot read a measure", hint=f"Write AGG({written})")
-            # A dataset metric: the aggregate reads it as the native ``<aggregate>(<dataset>.<metric>)`` does.
             self.reading(self.aggregate or f"{enclosing}({written})", self.clause,
                          "an ordinary aggregate over a measure is read only under the slayer conformance",
                          f"AGG({written})")
-            return definition.model_copy(update={"evaluated": False})
+            return self._inside(measure, definition)
         hint = "HAVING" if self.clause == _WHERE else f"AGG({written})"
         self.reading(written, self.clause, "a bare measure is evaluated as AGG of it only under the slayer conformance",
                      hint)
@@ -310,11 +399,21 @@ class Binder:
     def _joined_path(self, *, alias: str, rest: Tuple[SqlName, ...], written: str, use: Use,
                      enclosing: Optional[str]) -> Any:
         """A relationship path beyond a joined relation's alias."""
-        self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+        self.reading(written, self.clause, _PATH_READING, None)
         path = DottedRef(parts=(alias, *(n.name for n in rest)))
         if enclosing is None:
             use.fields.append((written, path))
         return path
+
+    def _relationship_path(self, rest: Tuple[SqlName, ...]) -> Optional[DottedRef]:
+        """``AGG`` of a metric reached by a relationship path of the relation's dataset, as a native query reads it."""
+        dataset = self.source.dataset
+        if dataset is None or self.source.population != dataset.name or len(rest) < 2:
+            return None
+        head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
+        if head is None:
+            return None
+        return DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])), evaluated=True)
 
     def _reached(self, found: Resolved) -> bool:
         """An unqualified dotted name whose head a native query reaches from the relation."""
@@ -329,7 +428,8 @@ class Binder:
                                                "conformance", None)
         if node.evaluated:
             if enclosing is not None and not window:
-                raise UnsupportedSlayerSqlError(construct=enclosing, reason="an aggregate over AGG results")
+                self.nested(enclosing)
+                return _inner(node)
             if not window:
                 use.aggregate = True
         elif (enclosing is None or window) and isinstance(node, DottedRef) and self.metrics is not None \
@@ -397,11 +497,20 @@ class Binder:
             head = self._field_path(rest[0], written=written)
         if head is None:
             raise unknown_column(self.source, written)
-        self.reading(written, self.clause, "a relationship path is read only under the slayer conformance", None)
+        self.reading(written, self.clause, _PATH_READING, None)
         path = DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])))
         if enclosing is None:
             use.fields.append((written, path))
         return path
+
+
+def _merge(use: Use, inner: Use) -> None:
+    use.aggregate = use.aggregate or inner.aggregate
+    use.window = use.window or inner.window
+    use.partitioned = use.partitioned or inner.partitioned
+    use.fields += inner.fields
+    use.measures += inner.measures
+    use.outer += inner.outer
 
 
 def _walk(node: Any) -> List[Any]:

@@ -24,6 +24,7 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, addresses_alone, canonical_token, graph_memoised, neighbors, observe_enumerated, ossie_step,
     provably_to_one,
 )
+from slayer.core.keys import PathToken, path_order, token_order
 from slayer.core.models import SlayerDataset
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 
@@ -60,11 +61,11 @@ class Route(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     edges: tuple[OrientedRelationship, ...] = ()
-    tokens: tuple[str, ...] = ()
+    tokens: tuple[PathToken, ...] = ()
     fanning: int = 0
 
-    def rank(self) -> tuple[int, int, tuple[str, ...]]:
-        return len(self.edges), self.fanning, self.tokens
+    def rank(self) -> tuple[int, int, tuple[tuple[int, str, str], ...]]:
+        return len(self.edges), self.fanning, path_order(self.tokens)
 
 
 class UnaddressablePair(BaseModel):
@@ -86,7 +87,7 @@ class _Hop(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     edge: OrientedRelationship
-    token: str
+    token: PathToken
     to_one: bool
     addressable: bool
     ossie: bool
@@ -120,7 +121,7 @@ class _Graph:
             hops.append(_Hop(edge=e, token=canonical_token(e), to_one=provably_to_one(edge=e, target_dataset=target),
                              addressable=addresses_alone(edge=e, incident=edges),
                              ossie=ossie_step(edge=e, datasets_by_name=self.datasets)))
-        hops.sort(key=lambda h: (h.token, h.edge.to))
+        hops.sort(key=lambda h: (token_order(h.token), h.edge.to))
         return tuple(hops), tuple(e.to for e in edges)
 
     def hops(self, name: str, hop_filter: HopFilter) -> list[_Hop]:
@@ -391,7 +392,7 @@ def _class_search(
         return []
     found = _Found()
     seen: dict[tuple[str, _Term], list[_Seen]] = {}
-    heap: list[tuple[tuple[int, int, tuple[str, ...]], int, _State]] = [
+    heap: list[tuple[tuple[int, int, tuple[tuple[int, str, str], ...]], int, _State]] = [
         ((0, 0, ()), 0, _State.model_construct(route=Route(), node=root, term=_ROOT, visited=frozenset((root,))))]
     tie = itertools.count(1)
     while heap and len(found.routes) < cap:

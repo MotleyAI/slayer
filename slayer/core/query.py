@@ -50,7 +50,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.names import (
-    RESERVED_NAME_PREFIX, check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
+    check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
     written_name,
 )
 from slayer.core.strict_flag import strict_flag, without_strict
@@ -561,13 +561,6 @@ def extract_dataset_variables(dataset: SlayerDataset, *, fields: bool = True) ->
     return DatasetVariables(
         required=sorted(required), optional=sorted(optional)
     )
-
-
-def reserved_query_variable(dataset: SlayerDataset) -> str | None:
-    """The first of ``dataset``'s query variables, declared or referenced, that starts with ``__slayer_``."""
-    referenced = extract_dataset_variables(dataset)
-    names = sorted({*dataset.query_variables, *referenced.required, *referenced.optional})
-    return next((name for name in names if name.startswith(RESERVED_NAME_PREFIX)), None)
 
 
 def declared_variable_specs(dataset: SlayerDataset) -> dict[str, dict]:
@@ -1487,14 +1480,18 @@ def merged_key(left: str, right: str, *, kind: str) -> str:
 
 
 class RelationJoin(QueryInput):
-    """One join of a joined population: an operand (``dataset``, ``alias``) or a nested ``relation``, and its
-    condition (``on``, ``using`` or ``natural``; none for ``cross``)."""
+    """One join: an operand (``dataset``, ``unnest`` or ``relation``) and its condition (``on``, ``using`` or
+    ``natural``; none for ``cross``)."""
 
     _WHAT: ClassVar[str] = "a join"
 
     type: RelationJoinType = Field(description="inner, left, right, full or cross.")
     dataset: str | None = Field(default=None, description="A stored dataset or sibling stage.")
+    unnest: str | None = Field(default=None, description=(
+        "Instead of `dataset`: `alias.path` from an earlier alias; per row of it, the rows a relationship reaches "
+        "or a list's elements. Needs `alias`; cross, inner or left."))
     alias: str | None = Field(default=None, description="Defaults to the dataset's name.")
+    column: str | None = Field(default=None, description="An `unnest` list's element column; defaults to the alias.")
     relation: JoinedRelation | None = Field(default=None, description="A parenthesised join, instead of `dataset`.")
     on: str | None = Field(default=None, description="A boolean expression over fields, each `alias.field`.")
     using: list[str] | None = Field(default=None, description="Fields both sides have, joined on equality.")
@@ -1511,14 +1508,21 @@ class RelationJoin(QueryInput):
     @model_validator(mode="after")
     def _check_shape(self) -> RelationJoin:
         name = self.name
-        if (self.dataset is None) == (self.relation is None):
-            raise JoinedRelationError(name=name, detail="a join takes exactly one of `dataset` and `relation`")
+        if sum(v is not None for v in (self.dataset, self.unnest, self.relation)) != 1:
+            raise JoinedRelationError(name=name, detail=(
+                "a join takes exactly one of `dataset`, `unnest` and `relation`"))
         if self.relation is not None and self.alias is not None:
             raise JoinedRelationError(name=name, detail="a parenthesised join takes no `alias`")
+        if self.unnest is not None:
+            self._check_unnest()
+        elif self.column is not None:
+            raise JoinedRelationError(name=name, detail="`column` names an `unnest` list's element column")
         conditions = [k for k in ("on", "using", "natural") if getattr(self, k) not in (None, False)]
         if self.type == "cross":
             if conditions:
                 raise JoinedRelationError(name=name, detail=f"a cross join takes no `{conditions[0]}`")
+        elif self.unnest is not None and conditions != ["on"]:
+            raise JoinedRelationError(name=name, detail=f"an {self.type} join of an `unnest` operand takes `on`")
         elif len(conditions) != 1:
             raise JoinedRelationError(name=name, detail=(
                 f"a {self.type} join takes exactly one of `on`, `using` and `natural`"))
@@ -1526,12 +1530,32 @@ class RelationJoin(QueryInput):
             raise JoinedRelationError(name=name, detail="`using` names at least one field")
         return self
 
+    def _check_unnest(self) -> None:
+        assert self.unnest is not None
+        if self.alias is None:
+            raise JoinedRelationError(name=self.unnest, detail="an `unnest` operand takes `alias`")
+        if self.type not in ("cross", "inner", "left"):
+            raise JoinedRelationError(name=self.alias, detail=(
+                f"an `unnest` operand joins cross, inner or left, not {self.type}"))
+        if len(self.unnest_path()) < 2:
+            raise JoinedRelationError(name=self.unnest, detail="`unnest` is a path `alias.path` from an alias")
+
+    def unnest_path(self) -> tuple[tuple[str, bool], ...]:
+        """The ``unnest`` path's segments, each with whether it is quoted; empty when it is no path."""
+        try:
+            parsed = parse_expr(self.unnest or "")
+        except ValueError:
+            return ()
+        if not isinstance(parsed, DottedRef):
+            return ()
+        return tuple((part, parsed.quoted_at(i)) for i, part in enumerate(parsed.parts))
+
     @property
     def name(self) -> str:
         """How messages name the join: its alias, else its operand, else its nested relation's first alias."""
         if self.relation is not None:
             return self.relation.name
-        return self.alias or self.dataset or "?"
+        return self.alias or self.dataset or self.unnest or "?"
 
     def aliases(self) -> list[str]:
         """The aliases this join introduces."""
@@ -1541,7 +1565,7 @@ class RelationJoin(QueryInput):
 def _join_name(data: dict[str, Any]) -> str:
     relation = data.get("relation")
     nested = relation.get("alias") or relation.get("dataset") if isinstance(relation, dict) else None
-    return str(data.get("alias") or data.get("dataset") or nested or "?")
+    return str(data.get("alias") or data.get("dataset") or data.get("unnest") or nested or "?")
 
 
 class JoinedRelation(QueryInput):
@@ -1562,6 +1586,11 @@ class JoinedRelation(QueryInput):
             if dup is not None:
                 raise JoinedRelationError(name=dup, detail=(
                     "the alias is used twice; aliases are unique in a population, ignoring case"))
+            if step.unnest is not None:
+                head, quoted = step.unnest_path()[0]
+                if not match_name(name=head, declared=seen, quoted=quoted):
+                    raise JoinedRelationError(name=head, detail=(
+                        f"`unnest` of join {step.name!r} starts at {head!r}, no alias to its left"))
             if step.on is not None:
                 _check_on(step.on, visible=[*seen, *own], name=step.name)
             seen.extend(own)
@@ -1576,10 +1605,23 @@ class JoinedRelation(QueryInput):
         return [self.name, *(a for step in self.joins for a in step.aliases())]
 
     def operands(self) -> list[str]:
-        """Every operand's dataset or stage name, nested joins included, left to right."""
+        """Every operand's dataset or stage name, nested joins included, left to right; an ``unnest`` names none."""
         out = [self.dataset]
         for step in self.joins:
-            out.extend(step.relation.operands() if step.relation is not None else [step.dataset or ""])
+            if step.relation is not None:
+                out.extend(step.relation.operands())
+            elif step.dataset:
+                out.append(step.dataset)
+        return out
+
+    def named_operands(self) -> list[tuple[str, str]]:
+        """``(alias, operand)`` of every alias reading a dataset or stage, nested joins included, left to right."""
+        out = [(self.name, self.dataset)]
+        for step in self.joins:
+            if step.relation is not None:
+                out.extend(step.relation.named_operands())
+            elif step.dataset is not None:
+                out.append((step.name, step.dataset))
         return out
 
     def respelled(self, rename: Callable[[str], str]) -> JoinedRelation:
@@ -1599,7 +1641,7 @@ def check_joined_population(
 ) -> None:
     """A stored joined population reads stored datasets or sibling stages, and joins on fields, never metrics."""
     operands: dict[str, SlayerDataset | None] = {}
-    for alias, name in zip(relation.aliases(), relation.operands()):
+    for alias, name in relation.named_operands():
         if name in stages:
             operands[alias] = None
             continue
@@ -1733,7 +1775,7 @@ class SlayerQuery(QueryInput):
             "result's columns with dotted paths flattened to __: an inner dimension "
             "customers.regions.name is customers__regions__name outside; a metric keeps its "
             "name. More: "
-            'inspect(reference=["memory:help.queries"], entity_type="memory").'
+            'inspect(reference=["help:queries"], entity_type="help").'
         ),
     )
     population: PopulationSpec | None = Field(
@@ -1750,8 +1792,8 @@ class SlayerQuery(QueryInput):
             "the rows: every dimension combination some metric's rows reach (the dimension values "
             "alone with no metrics, one row with no dimensions), reported in the response. "
             "A saved dataset or stage name, or a joined relation: {\"dataset\": \"emp\", \"alias\": \"e\", "
-            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]} "
-            "(types inner, left, right, full, cross; `on`, `using` or `natural`). Its rows are SQL's rows: a plain "
+            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]}. "
+            "Its rows are SQL's rows: a plain "
             "aggregate such as sum(m.sal) counts them, a metric through an alias such as m.sum_sal counts each of "
             "that alias's rows once. "
             "Write a per-query field as an expression in the position that uses it (a "
@@ -1804,7 +1846,8 @@ class SlayerQuery(QueryInput):
             "spell its keys exactly like the query's dimensions; a dataset's rows (customers.*) are its primary "
             "key. Share of group: "
             "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name); share of "
-            "the grand total: sum(orders.amount) / sum(orders.amount, partition_by=[]).\n"
+            "the grand total: sum(orders.amount) / sum(orders.amount, partition_by=[]); "
+            "partition_by=plus(k)/except(k): enclosing grain +/- k.\n"
             "- window= turns any aggregation into a trailing time window ending at each time "
             "bucket, in compact durations only ('90d', '3m', '1y'; never '3 months'): "
             "count_distinct(orders.customer_id, window='90d').\n"
@@ -1818,7 +1861,8 @@ class SlayerQuery(QueryInput):
             "bucket's value ('year' as a third argument for year-over-year); lag(x, n) / "
             "lead(x, n) n rows back / ahead; rank(x, direction='desc') / "
             "dense_rank(x, direction='asc') with direction required and partition_by= to rank "
-            "within groups; ntile(x, n=4) buckets, lowest first; "
+            "within groups; ntile(x, n=4) buckets, lowest first; tie-breaks as sort keys, "
+            "rank(order_by=[desc(sum(orders.amount)), asc(customers.name)]); "
             "consecutive_periods(sum(orders.amount) > 0) trailing run length.\n"
             "- A joined dataset's aggregate such as sum(customers.credit) from orders is computed "
             "over that dataset's own rows, each customer once. Sliced by a dimension it cannot "
@@ -1834,8 +1878,8 @@ class SlayerQuery(QueryInput):
             "time dimension), with an unrelated_dataset warning: rooted at customers, "
             "count(events.id) / count(customers.*).\n"
             "More (every aggregation, empty-input values, nesting and transform rules): "
-            'inspect(reference=["memory:help.aggregations", "memory:help.transforms"], '
-            'entity_type="memory").'
+            'inspect(reference=["help:aggregations", "help:transforms"], '
+            'entity_type="help").'
         ),
     )
 
@@ -1923,10 +1967,9 @@ class SlayerQuery(QueryInput):
         default=None,
         json_schema_extra=_advertise_string_time_dimensions,
         description=(
-            "Time-bucketed group-bys — one result row per bucket. Each entry is a "
-            "TimeDimension dict or the string date_trunc('<unit>', expr), e.g. "
-            "\"date_trunc('month', orders.created_at)\"; the field may be any date or time expression, with an "
-            "optional alias. Buckets without rows are absent. To return every bucket, "
+            "Time-bucketed group-bys, one result row per bucket: a TimeDimension, or a string such as "
+            "date_trunc('month', orders.created_at) over any date or time expression. Buckets without rows are absent. "
+            "To return every bucket, "
             "empty ones included, bucket time_spine.timestamp with a lower date_range bound and "
             "aggregate datasets by dotted path: "
             '{"field": "time_spine.timestamp", "granularity": "month", "date_range": "2025"} '
@@ -1965,9 +2008,8 @@ class SlayerQuery(QueryInput):
             "'year to date'. order_date >= '2025-Q1' starts at the period, <= ends with it, "
             "order_date in '2025-Q1' is inside it. A date '2025-03-01' is its midnight; "
             "created_at in '2025-03-01' is the whole day.\n"
-            "- {variable} placeholders take literal values from variables.\n"
-            'More: inspect(reference=["memory:help.time", "memory:help.relationships"], '
-            'entity_type="memory").'
+            'More: inspect(reference=["help:time", "help:relationships"], '
+            'entity_type="help").'
         ),
     )
     # The effective variables a whole-``IN`` placeholder left unwritten by binding reads (``parse_bound_expr``).
@@ -1984,6 +2026,19 @@ class SlayerQuery(QueryInput):
     def date_variables(self) -> dict[tuple[tuple[str, ...], str, str, bool], tuple[str, ...]]:
         return self._date_variables
 
+    # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
+    _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
+
+    @property
+    def row_filters(self) -> dict[str, tuple[str, ...]]:
+        return self._row_filters
+
+    def with_row_filters(self, filters: Mapping[str, Sequence[str]]) -> "SlayerQuery":
+        """A copy reading each dataset of ``filters`` under its row filters, beside its own."""
+        out = self.model_copy()
+        out._row_filters = {**self._row_filters, **{k: tuple(v) for k, v in filters.items() if v}}
+        return out
+
     variables: dict[str, Any] | None = Field(
         default=None,
         description=(
@@ -1998,8 +2053,7 @@ class SlayerQuery(QueryInput):
     order: OrderField = Field(
         default=None,
         description=(
-            'Sort keys, [{"field": ..., "direction": "asc" | "desc", "nulls": "first" | "last"}] '
-            "(nulls optional). field is a result column name or any aggregate or transform "
+            "Sort keys. field is a result column name or any aggregate or transform "
             "expression, displayed or not: with "
             'metrics ["count(orders.*)"], [{"field": "sum(orders.amount)", "direction": "desc"}] sorts by '
             "an amount it does not return. Add limit for the top N. Return only the columns the "
@@ -2025,11 +2079,9 @@ class SlayerQuery(QueryInput):
     distinct_dimension_values: bool = Field(
         default=True,
         description=(
-            "Default true: dimension-only queries return distinct dimension "
-            "combinations (GROUP BY the projected dimensions). Set false for "
-            "raw per-record rows — requires empty `metrics` and no metric "
-            "reference in `filters`/`order`. For rows plus a count, keep the "
-            "default and add `count(<dataset>.*)`."
+            "Dimension-only queries return distinct dimension combinations; false returns raw "
+            "per-record rows and needs empty `metrics` and no metric reference in `filters`/`order`. "
+            "For rows plus a count, keep the default and add `count(<dataset>.*)`."
         ),
     )
 
@@ -2038,11 +2090,8 @@ class SlayerQuery(QueryInput):
         default=None,
         json_schema_extra=_offered_modes,
         description=(
-            "What happens when an aggregation is sliced by a dimension not "
-            "attributable to it. Omitted (default) or associate: aggregate per cell "
-            "over the distinct associated rows, e.g. per list element tags.value | "
-            "error (refuse). To repeat a value across the cells, give the aggregate "
-            "partition_by= with the dimensions it is attributable to."
+            "An aggregation sliced by a dimension not attributable to it: associate (default) "
+            "aggregates each cell over its distinct associated rows (see metrics); error refuses."
         ),
     )
     time_zone: str | None = Field(

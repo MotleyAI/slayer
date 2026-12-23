@@ -45,7 +45,7 @@ from tests._graphql_fixtures import (
     serving,
     variable_orders,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 def _save(storage: YAMLStorage, dataset: SlayerDataset) -> YAMLStorage:
@@ -301,9 +301,14 @@ def _with_regions(**update: Any) -> SlayerDataset:
 def _placeholder(storage: YAMLStorage, *, database: str) -> YAMLStorage:
     """``storage`` with datasource ``shop`` of type ``database``; typing reads no database, so it connects nowhere."""
     if database not in ("sqlite", "duckdb"):
+        # Presto names a catalog and schema, Oracle a service, Spark a schema, not a database; Presto sends a password
+        # only over TLS.
+        places = {"presto": {"catalog": "c", "schema_name": "s"}, "oracle": {"service_name": "s", "password": "p"},
+                  "spark": {"schema_name": "s"}}
+        place = places.get(database, {"database": "d", "password": "p"})
         asyncio.run(storage.save_datasource(DatasourceConfig.model_validate({
-            "name": "shop", "type": database, "host": "h", "database": "d", "username": "u", "password": "p",
-            "account": "a", "project": "p"})))
+            "name": "shop", "type": database, "host": "h", "username": "u", "account": "a", "project": "p",
+            **place})))
     return storage
 
 
@@ -443,14 +448,15 @@ def test_a_variable_only_inside_a_block_gets_no_stand_in(tmp_path: Path) -> None
 
 
 def test_a_reserved_variable_gets_no_stand_in(tmp_path: Path) -> None:
+    """Spec scenario (title kept): a ``__slayer_`` variable gets the stand-in ``0`` like any other."""
     storage = build_parameter_shop(tmp_path, orders=variable_orders(),
                                    customers=parameter_customers(filters=["region = '{__slayer_region}'"]))
     _, queries = _typing(storage)
     for variables in _variables(queries, population="orders"):
-        assert variables == {"max_amount": 0, "wanted": 0}
+        assert variables == {"max_amount": 0, "wanted": 0, "__slayer_region": 0}
 
 
-@pytest.mark.parametrize("database", TIER1)
+@pytest.mark.parametrize("database", TIER1_DIALECTS)
 def test_every_tier1_database(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, database: str,
 ) -> None:

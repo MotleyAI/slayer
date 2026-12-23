@@ -27,7 +27,15 @@ from typing import AbstractSet, Any, Callable, Dict, Iterable, Iterator, List, M
 import pyparsing as pp
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.direction import normalize_direction
+from slayer.core.direction import (
+    SORT_ITEMS,
+    bare_sort_item,
+    empty_order_by,
+    normalize_direction,
+    order_by_conflict,
+    rank_direction,
+    sort_item_outside_order_by,
+)
 from slayer.core.enums import (
     ALL_TRANSFORMS,
     AMBIGUOUS_WEEKDAY_NAMES,
@@ -36,6 +44,7 @@ from slayer.core.enums import (
     GRANULARITY_NAMES,
     PART_ONLY_WORDS,
     AGG_FUNCTION,
+    RANK_FAMILY_TRANSFORMS,
     SHADOWABLE_PART_CALLS,
     RESERVED_NAMES,
     WEEKDAY_CALLS,
@@ -53,6 +62,7 @@ from slayer.core.errors import (
     SlayerError,
     SlayerSqlParameterError,
     SlayerSqlSyntaxError,
+    TransformArgumentError,
     UnknownFunctionError,
     VariableError,
 )
@@ -176,6 +186,16 @@ class AggCall(_BaseNode):
     # ``ARRAY_AGG``'s leading ``DISTINCT`` and in-call ``ORDER BY``.
     distinct: bool = False
     order: Tuple["OrderItem", ...] = ()
+    #: A statement's ``PER (…)`` ending the argument.
+    per: Tuple["PerKey", ...] = ()
+
+
+class PerKey(_BaseNode):
+    """A statement's ``PER`` key: ``key [WITH FILL [FROM (query)]]``; ``values`` is the ``FROM`` subquery."""
+
+    key: Any
+    fill: bool = False
+    values: Any = None
 
 
 class TransformCall(_BaseNode):
@@ -303,12 +323,33 @@ class WindowCall(_BaseNode):
     partition: Tuple[Any, ...] = ()
     order: Tuple[OrderItem, ...] = ()
     frame: Optional[WindowFrame] = None
+    #: A statement's ``PARTITION BY EXCLUDING``: ``partition`` lists the keys left out.
+    excluding: bool = False
+
+
+class RelativeGrain(_BaseNode):
+    """A relative partition value ``plus(k, …)`` / ``except(k, …)``: the context grain with ``keys`` added or removed."""
+
+    op: str
+    keys: Tuple[Any, ...] = ()
+
+
+class FillKey(_BaseNode):
+    """A filled partition member ``fill(k, V)``: ``key`` filled from the distinct values of ``values``."""
+
+    key: Any
+    values: Any
+
+
+#: The relative partition spellings.
+RELATIVE_OPS = frozenset({"plus", "except"})
+FILL_CALL = "fill"
 
 
 ParsedExpr = Union[
     Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, TupleLit, ArrayLit, BoundVariable,
     AggCall, TransformCall, ScalarCall, DateTrunc, NamedArg, Cast,
-    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered, RelativeGrain, FillKey,
 ]
 
 #: Ossie's ranking and offset window functions with their argument counts; under ``OVER`` they stay undispatched.
@@ -348,8 +389,6 @@ def unwindowable_reason(function: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-# The ``__slayer_`` prefix is reserved from user input (P3).
-_RESERVED_EXPR_PREFIX = "__slayer_"
 # Masked ``{name}`` placeholders: the braces become private-use sentinels, so offsets hold.
 _PH_OPEN, _PH_CLOSE = "", ""
 _VAR_NAME = r"(?a:[A-Za-z_]\w*)"
@@ -565,6 +604,8 @@ class _State:
         self.compared: Optional[Dict[int, Any]] = None
         #: While ``filtered_spans`` reads: each ``Filtered`` node by id, with its offsets.
         self.filtered: Optional[Dict[int, Tuple[Any, "FilteredSpan"]]] = None
+        #: While ``respell_portable`` reads: arithmetic operand offsets and the constructs it respells.
+        self.portable: Optional["_PortableSpans"] = None
         #: While a statement's expression reads: an ill-formed ``AGG`` call becomes ``AggOf`` for the analysis to refuse.
         self.statement = False
         #: While a statement's expression reads or is judged: the spellings only a statement reads are read.
@@ -587,6 +628,14 @@ def _spelled(kind: str) -> None:
 def _spelled_call(kind: str, node: Any) -> Any:
     _spelled(kind)
     return node
+
+
+class _Marker:
+    """A keyword read where its presence alone matters (``EXCLUDING``)."""
+
+
+def _in_statement() -> bool:
+    return _STATE.statement
 
 
 def _record_failure(_s: str, loc: int, _expr: Any, _err: Any) -> None:
@@ -638,20 +687,11 @@ class _Word:
         self.quoted = quoted
 
 
-def _check_reserved(name: str) -> None:
-    if name.startswith(_RESERVED_EXPR_PREFIX):
-        raise _Problem(
-            f"the identifier {name!r} uses the reserved {_RESERVED_EXPR_PREFIX!r} prefix, which is "
-            f"reserved for SLayer-internal names."
-        )
-
-
 def _bare_word(s: str, loc: int, toks: pp.ParseResults) -> _Word:
     raw = _first(toks)
     name = unicodedata.normalize("NFKC", raw)
     if not name.isidentifier():
         raise pp.ParseException(s, loc, f"{raw!r} is not an identifier")
-    _check_reserved(name)
     return _Word(raw=raw, name=name, quoted=False)
 
 
@@ -660,7 +700,6 @@ def _quoted_word(toks: List[Any]) -> _Word:
     name = raw[1:-1].replace('""', '"')
     if not name:
         raise _Problem('an empty quoted identifier "" names nothing.')
-    _check_reserved(name)
     return _Word(raw=raw, name=name, quoted=True)
 
 
@@ -850,8 +889,18 @@ _ORDER = _on(
     lambda toks: ("order", tuple(toks[0])),
 )
 
+_PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>)]]."
+_FILL = _on(pp.Suppress(_kw("with")) + _need(pp.Suppress(_kw("fill")), _PER_FORM)
+            + pp.Optional(pp.Suppress(_kw("from")) + _need(expr, _PER_FORM)),
+            lambda toks: ("fill", toks[0] if toks else None))
+_PER_KEY = _on(expr + pp.Optional(_FILL), lambda toks: PerKey(key=toks[0], fill=len(toks) > 1,
+                                                              values=toks[1][1] if len(toks) > 1 else None))
+# Read only in a statement: ``<aggregate>(<expr> PER (<key>, …))``.
+_PER = _on(pp.Suppress(_kw("per").add_condition(_in_statement) + pp.FollowedBy(LPAR)) + LPAR
+           + _need(pp.Group(pp.DelimitedList(_PER_KEY)), "PER needs a key.") + _need(RPAR, _PER_FORM),
+           lambda toks: ("per", tuple(toks[0])))
 _SCALAR_CALL = _PATH.copy().add_condition(_callee_is_scalar) + LPAR + _arg_list(_POSITIONAL_ARG, _POSITIONAL_ARG) + RPAR
-_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + RPAR
+_OTHER_CALL = _PATH + LPAR + _arg_list(_ANY_ARG, _ANY_ARG) + pp.Optional(_ORDER) + pp.Optional(_PER) + RPAR
 _CALL = _SCALAR_CALL | _OTHER_CALL
 
 
@@ -880,16 +929,18 @@ class _PendingCall:
     """A parsed call at ``text[start:end]``, dispatched once its postfix is known (a trailing ``OVER (`` rejects
     first, or picks a window function's reading)."""
 
-    __slots__ = ("words", "items", "start", "end", "order")
+    __slots__ = ("words", "items", "start", "end", "order", "per")
 
     def __init__(self, words: List[_Word], items: List[Any], start: int, end: int,
-                 order: Optional[Tuple[OrderItem, ...]] = None) -> None:
+                 order: Optional[Tuple[OrderItem, ...]] = None, per: Tuple[PerKey, ...] = ()) -> None:
         self.words = words
         self.items = items
         self.start = start
         self.end = end
         #: An in-call ``ORDER BY``, read only by ``ARRAY_AGG``.
         self.order = order
+        #: A statement's ``PER (…)``, read only by an aggregate.
+        self.per = per
 
 
 def _resolve(node: Any) -> Any:
@@ -909,7 +960,19 @@ def _is_array_agg(words: List[_Word]) -> bool:
     return len(words) == 1 and words[0].name.lower() == ARRAY_AGG
 
 
+_PER_ONLY = "PER ends the argument of an aggregate call, e.g. AVG(SUM(x) PER (k))"
+
+
 def _dispatch_pending(call: _PendingCall) -> Any:
+    node = _dispatched_pending(call)
+    if call.per:
+        if not isinstance(node, AggCall) or isinstance(node.source, StarSource):
+            raise _Problem(f"{_PER_ONLY}.")
+        node = node.model_copy(update={"per": call.per})
+    return node
+
+
+def _dispatched_pending(call: _PendingCall) -> Any:
     words = call.words
     name = words[-1].name
     args, kwargs, distinct = _split_args(call.items, call=name)
@@ -968,8 +1031,9 @@ def _differs_unrooted(key: Any, source: Any) -> bool:
 
 def _pending_call(toks: List[Any]) -> _PendingCall:
     words, items, *rest = toks[1]
+    tagged = dict(rest)
     return _PendingCall(words=list(words), items=list(items), start=toks[0], end=toks[2],
-                        order=rest[0][1] if rest else None)
+                        order=tagged.get("order"), per=tagged.get("per", ()))
 
 
 _CALL_ATOM = _on(pp.Located(_CALL), _pending_call)
@@ -1193,7 +1257,10 @@ def _interval_node(toks: List[Any]) -> ScalarCall:
     if unit is None:
         accepted = ", ".join(g.value for g in TimeGranularity)
         raise _Problem(f"unknown interval unit {word!r}; accepted: {accepted}.")
-    return ScalarCall(name="interval", args=(_interval_count(count), Literal(value=unit)))
+    node = ScalarCall(name="interval", args=(_interval_count(count), Literal(value=unit)))
+    if _STATE.portable is not None:
+        _STATE.portable.intervals[id(node)] = node
+    return node
 
 
 _on(_INTERVAL, _interval_node)
@@ -1237,10 +1304,14 @@ _FILTER_CLAUSE = _on(pp.Located(
 
 _OVER = pp.Suppress(_kw("over") + pp.FollowedBy(LPAR))
 _WINDOW_FORM = "a window is OVER ([PARTITION BY …] [ORDER BY …] [ROWS|RANGE frame])."
+# ``EXCLUDING`` heads the keys only where a key follows it; else it is a field named excluding.
+_EXCLUDING = _on(_kw("excluding").add_condition(_in_statement)
+                 + ~pp.FollowedBy(_sym(r"[,)]", "',' or ')'") | _kw("order", "rows", "range")),
+                 lambda _toks: _Marker())
 _PARTITION = _on(
     pp.Suppress(_kw("partition")) + _need(pp.Suppress(_kw("by")), "PARTITION needs BY.")
-    + _need(pp.Group(pp.DelimitedList(expr)), "PARTITION BY needs a value."),
-    lambda toks: ("partition", tuple(toks[0])),
+    + pp.Optional(_EXCLUDING) + _need(pp.Group(pp.DelimitedList(expr)), "PARTITION BY needs a value."),
+    lambda toks: ("excluding" if isinstance(toks[0], _Marker) else "partition", tuple(toks[-1])),
 )
 
 
@@ -1275,11 +1346,12 @@ _FRAME = _on(
 class _Window:
     """A parsed ``OVER (…)`` clause, applied to its call in ``_primary_node``."""
 
-    __slots__ = ("partition", "order", "frame")
+    __slots__ = ("partition", "excluding", "order", "frame")
 
     def __init__(self, items: List[Any]) -> None:
         parts = {i[0]: i[1] for i in items if isinstance(i, tuple)}
-        self.partition: Tuple[Any, ...] = parts.get("partition", ())
+        self.excluding = "excluding" in parts
+        self.partition: Tuple[Any, ...] = parts.get("excluding", parts.get("partition", ()))
         self.order: Tuple[OrderItem, ...] = parts.get("order", ())
         self.frame = next((i for i in items if isinstance(i, WindowFrame)), None)
 
@@ -1312,7 +1384,7 @@ _PRIMARY = pp.Located(
 def _ordered_set(call: Any, within: _WithinGroup) -> AggCall:
     """SQL ``PERCENTILE_CONT|DISC(p) WITHIN GROUP (ORDER BY x)`` as ``percentile|percentile_disc(x, p=p)``."""
     name = call.words[0].name.lower() if isinstance(call, _PendingCall) and len(call.words) == 1 else None
-    if name not in _ORDERED_SET_CALLS or call.order is not None:
+    if name not in _ORDERED_SET_CALLS or call.order is not None or (isinstance(call, _PendingCall) and call.per):
         raise _Problem(f"{_ORDERED_SET_ONLY}.")
     try:
         args, _, distinct = _split_args(call.items, call=name)
@@ -1332,6 +1404,8 @@ def _window_function(call: _PendingCall) -> ScalarCall:
     """An Ossie ranking or offset call under ``OVER``, undispatched."""
     word = call.words[0]
     name = word.name.lower()
+    if call.per:
+        raise _Problem(f"{_PER_ONLY}.")
     if call.order is not None:
         raise _Problem(f"{_CALL_ORDER_ONLY}.")
     args, _, distinct = _split_args(call.items, call=word.name)
@@ -1394,6 +1468,13 @@ class _Parenthesised:
 
 
 def _primary_node(located: List[Any]) -> Any:
+    node = _primary_tree(located)
+    if _STATE.portable is not None:
+        _STATE.portable.note(node, start=located[0], end=located[2])
+    return node
+
+
+def _primary_tree(located: List[Any]) -> Any:
     start, toks, _end = located
     window = toks[-1] if isinstance(toks[-1], _Window) else None
     items = toks[:-1] if window is not None else toks
@@ -1413,7 +1494,9 @@ def _primary_node(located: List[Any]) -> Any:
         raise _Problem("a windowed percentile takes its fraction: PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x) OVER (…).")
     if window.frame is not None:
         _check_frame(window.frame, order=window.order)
-    return WindowCall(function=node, partition=window.partition, order=window.order, frame=window.frame)
+    partition = tuple(partition_member(p) for p in window.partition)
+    return WindowCall(function=node, partition=partition, order=window.order, frame=window.frame,
+                      excluding=window.excluding)
 
 
 def _with_filters(node: Any, clauses: List[Any], *, parenthesised: bool, start: int) -> Any:
@@ -1441,31 +1524,106 @@ def _trimmed(start: int, end: int) -> Tuple[int, int]:
 _on(_PRIMARY, _primary_node)
 
 
-def _fold_casts(toks: Sequence[Sequence[Any]]) -> Any:
-    items = list(toks[0])
+class _Respelling(BaseModel):
+    """A construct ``respell_portable`` rewrites: its whole span, its base or cast operand's, and a cast's type's."""
+
+    model_config = ConfigDict(frozen=True)
+
+    whole: Tuple[int, int]
+    inner: Tuple[int, int]
+    type_span: Optional[Tuple[int, int]] = None
+
+
+class _PortableSpans:
+    """Per-parse spans for ``respell_portable``: each arithmetic operand's, the ``INTERVAL`` literals read, and the
+    interval arithmetic and ``::`` casts to respell, all keyed by node id."""
+
+    def __init__(self, masked: str) -> None:
+        self.masked = masked
+        self.spans: Dict[int, Tuple[Any, Tuple[int, int]]] = {}
+        self.intervals: Dict[int, Any] = {}
+        self.constructs: Dict[int, Tuple[Any, _Respelling]] = {}
+
+    def span(self, node: Any) -> Optional[Tuple[int, int]]:
+        found = self.spans.get(id(node))
+        return found[1] if found is not None and found[0] is node else None
+
+    def note(self, node: Any, *, start: int, end: int) -> None:
+        """``node`` at ``[start, end)``, trailing whitespace and comments trimmed."""
+        self.spans[id(node)] = (node, (start, start + len(self.masked[start:end].rstrip())))
+
+    def joined(self, node: Any, *, first: Any, last: Any) -> Optional[Tuple[int, int]]:
+        """Note ``node`` from ``first``'s start to ``last``'s end; its span, when both are known."""
+        a, b = self.span(first), self.span(last)
+        if a is None or b is None:
+            return None
+        self.spans[id(node)] = (node, (a[0], b[1]))
+        return a[0], b[1]
+
+    def written_interval(self, node: Any) -> bool:
+        """Whether ``node`` is an ``INTERVAL`` literal read here, alone or scaled by ``*``."""
+        def literal(n: Any) -> bool:
+            return _is_interval(n) and self.intervals.get(id(n)) is n
+        return literal(node) or (isinstance(node, Arith) and node.op == "*" and (literal(node.left) or literal(node.right)))
+
+    def arith(self, node: Any, *, left: Any, right: Any) -> None:
+        whole = self.joined(node, first=left, last=right)
+        if whole is None or not (isinstance(node, ScalarCall) and node.name == "date_add"):
+            return
+        base = right if self.written_interval(left) else left
+        inner = self.span(base)
+        if inner is not None and self.written_interval(left if base is right else right):
+            self.constructs[id(node)] = (node, _Respelling(whole=whole, inner=inner))
+
+    def cast(self, node: Any, *, operand: Any, type_span: Tuple[int, int]) -> None:
+        inner = self.span(operand)
+        if inner is None:
+            return
+        written = self.masked[type_span[0]:type_span[1]]
+        start = type_span[0] + len(written) - len(written.lstrip())
+        whole = (inner[0], type_span[0] + len(written.rstrip()))
+        self.spans[id(node)] = (node, whole)
+        self.constructs[id(node)] = (node, _Respelling(whole=whole, inner=inner, type_span=(start, whole[1])))
+
+
+def _fold_casts(node: Any, casts: Sequence["_CastTo"]) -> Any:
     _spelled("::")
-    node = items[0]
-    for type_text in items[1:]:
-        node = Cast(source=node, type_text=type_text)
+    for cast_to in casts:
+        operand, node = node, Cast(source=node, type_text=str(cast_to))
+        if _STATE.portable is not None:
+            _STATE.portable.cast(node, operand=operand, type_span=cast_to.span)
     return node
 
 
 def _signed(toks: Sequence[Sequence[Any]]) -> Any:
     sign, node = toks[0]
-    return UnaryOp(op="-", operand=node) if sign == "-" else node
+    start = cast(_Op, sign).start
+    if sign != "-":
+        return node
+    signed = UnaryOp(op="-", operand=node)
+    table = _STATE.portable
+    if table is not None and (span := table.span(node)) is not None:
+        table.spans[id(signed)] = (signed, (start, span[1]))
+    return signed
 
 
 def _pow(toks: Sequence[Sequence[Any]]) -> Any:
     _spelled("**")
     left, right = toks[0]
-    return ScalarCall(name="pow", args=(left, right))
+    node = ScalarCall(name="pow", args=(left, right))
+    if _STATE.portable is not None:
+        _STATE.portable.joined(node, first=left, last=right)
+    return node
 
 
 def _fold_arith(toks: Sequence[Sequence[Any]]) -> Any:
     items = list(toks[0])
     node = items[0]
     for op, right in zip(items[1::2], items[2::2]):
-        node = _interval_as_date_add(op=op, left=node, right=right) or Arith(op=op, left=node, right=right)
+        left = node
+        node = _interval_as_date_add(op=op, left=left, right=right) or Arith(op=op, left=left, right=right)
+        if _STATE.portable is not None:
+            _STATE.portable.arith(node, left=left, right=right)
     return node
 
 
@@ -1515,15 +1673,32 @@ def _fold_concat(toks: Sequence[Sequence[Any]]) -> Any:
 
 
 class _Op(str):
-    """An operator token in a flat operand/operator sequence."""
+    """An operator token in a flat operand/operator sequence, with its offset."""
+
+    start = 0
 
 
 class _CastTo(str):
-    """A ``::`` cast's type, trailing its operand in a flat sequence."""
+    """A ``::`` cast's type, trailing its operand in a flat sequence, with its offsets."""
+
+    span = (0, 0)
+
+
+def _op_at(loc: int, toks: pp.ParseResults) -> _Op:
+    op = _Op(str(toks[0]).lower())
+    op.start = loc
+    return op
+
+
+def _cast_to(toks: pp.ParseResults) -> _CastTo:
+    start, value, end = toks
+    cast_to = _CastTo(value[0])
+    cast_to.span = (start, end)
+    return cast_to
 
 
 def _op(element: pp.ParserElement) -> pp.ParserElement:
-    return element.add_parse_action(lambda toks: _Op(str(toks[0]).lower()))
+    return element.add_parse_action(lambda _s, loc, toks: _op_at(loc, toks))
 
 
 #: ``(kind, operators, fold)``; an ``operand`` level's "operators" is the marker type of its trailing tokens.
@@ -1591,7 +1766,7 @@ def _sequence(element: pp.ParserElement, levels: Sequence[_Level]) -> pp.ParserE
 _FLOORDIV = _sym("//", "'//'") + _fail("'//' is not an operator; use div(a, b) or floor(a / b).")
 _PIPE = _sym(r"\|(?!\|)", "'|'") + _fail("'|' is not an operator; use || to concatenate strings.")
 _SIGN = _op(_sym(r"\+|-(?!>)", "'-' or '+'"))
-_CAST = (DCOLON + _need(_TYPE_SPEC, "'::' needs a type.")).add_parse_action(lambda toks: _CastTo(toks[0]))
+_CAST = (DCOLON + pp.Located(_need(_TYPE_SPEC, "'::' needs a type."))).add_parse_action(_cast_to)
 _ARITH_OP = _op(_FLOORDIV | _sym(r"\*\*|\*(?!\*)|/(?!/)|%|\+|-(?!>)|\|\||->>|->", "operator") | _PIPE)
 _ARITH_LEVELS: Tuple[_Level, ...] = (
     ("left", {"||", "->", "->>"}, _fold_concat),
@@ -1599,7 +1774,7 @@ _ARITH_LEVELS: Tuple[_Level, ...] = (
     ("left", {"*", "/", "%"}, _fold_arith),
     ("prefix", {"+", "-"}, _signed),
     ("right", {"**"}, _pow),
-    ("operand", _CastTo, lambda node, tail: _fold_casts([[node, *(str(t) for t in tail)]])),
+    ("operand", _CastTo, _fold_casts),
 )
 _ARITH_OPERAND = pp.ZeroOrMore(_SIGN) + _PRIMARY + pp.ZeroOrMore(_CAST)
 # ``~_ARITH_OP``: an operator with no operand after it fails the level instead of ending it.
@@ -2495,6 +2670,9 @@ def _metric_refs(node: Any, *, scope: _MetricScope) -> Tuple[set, Optional[str]]
     if isinstance(node, Filtered):
         refs, problem = _metric_refs(node.operand, scope=scope)
         return refs, problem or _inputs_problem([node.condition], reader="FILTER", scope=scope)
+    keys = [i.source if is_sort_item(i) else i for i in order_by_items(node)] if isinstance(node, TransformCall) else []
+    if keys:
+        return _sort_key_refs(keys, scope=scope, declared=declared)
     refs: set = set()
     for child in _metric_children(node):
         found, problem = _metric_refs(child, scope=scope)
@@ -2523,6 +2701,32 @@ def _not_a_metric(name: str, *, scope: _MetricScope) -> str:
         f"'{name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
         f"aggregate a field (e.g., 'sum({name})'). For COUNT(*), use 'count(*)'."
     )
+
+
+def _sort_key_refs(keys: List[Any], *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
+    """A rank's sort keys' peer metrics and first problem: the first key judged like a positional input."""
+    refs, problem = _metric_refs(keys[0], scope=scope)
+    for key in keys[1:]:
+        if problem is not None:
+            break
+        found, problem = _tie_break_refs(key, scope=scope, declared=declared)
+        refs |= found
+    return refs, problem
+
+
+def _tie_break_refs(node: Any, *, scope: _MetricScope, declared: set[str]) -> Tuple[set, Optional[str]]:
+    """A later rank sort key's peer metrics and first problem: any other name it reads is a field read."""
+    refs: set = set()
+    for leaf in walk_parsed_refs(node):
+        if isinstance(leaf, Ref) and leaf.name in scope.names:
+            refs.add(leaf.name)
+            continue
+        found, problem = (_leaf_metric_refs(leaf, scope=scope, declared=declared) if isinstance(leaf, AggCall)
+                          else (set(), _inputs_problem([leaf], reader="sort key", scope=scope)))
+        if problem is not None:
+            return refs, problem
+        refs |= found
+    return refs, None
 
 
 def _metric_children(node: Any) -> List[Any]:
@@ -2569,7 +2773,7 @@ def walk_parsed_refs(
     of a tree — scope-free name extraction for schema-drift / memory tagging.
 
     ``AggCall`` is yielded whole (args/kwargs/filter opaque); ``TransformCall``
-    descends ``input`` only; a ``Filtered`` term's condition only under ``conditions``;
+    descends its value (a rank's ``order_by=`` sort keys) only; a ``Filtered`` term's condition only under ``conditions``;
     every other composite descends its operands. A shared node is visited once.
     """
     yield from _walk_parsed_refs(parsed, conditions=conditions, seen=set())
@@ -2583,7 +2787,7 @@ def _walk_parsed_refs(parsed: Any, *, conditions: bool, seen: set) -> Iterator[R
         yield parsed
         return
     if isinstance(parsed, TransformCall):
-        children: List[Any] = [parsed.input]
+        children: List[Any] = [i.source if is_sort_item(i) else i for i in order_by_items(parsed)] or [parsed.input]
     elif isinstance(parsed, Filtered):
         children = [parsed.operand, parsed.condition] if conditions else [parsed.operand]
     elif isinstance(parsed, WindowCall):
@@ -2724,7 +2928,7 @@ class _OntoPath:
 
 
 #: A transform argument that binds references; its others are scalars.
-_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by"})
+_TRANSFORM_REFERENCE_ARGUMENTS = frozenset({"partition_by", "order_by"})
 #: A keyword whose value is a word, never a reference.
 _WORD_ARGUMENTS = frozenset({"direction"})
 
@@ -2906,7 +3110,46 @@ def _aggregation_candidate(
 _SCALAR_MIN_MAX = {"min": "least", "max": "greatest"}
 
 
-def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin functional aggregation → transform → scalar → date-part alias → unknown-name AggCall deferral); each rung IS the documented dispatch order and splitting them hides it.
+def partition_member(node: Any) -> Any:
+    """A partition key as written: ``plus`` / ``except`` its relative node, ``fill(k, V)`` its filled member."""
+    if isinstance(node, AggCall) and not (node.kwargs or node.filter is not None or node.distinct or node.order):
+        name = node.agg.lower()
+        if name in RELATIVE_OPS:
+            return RelativeGrain(op=name, keys=tuple(partition_member(k) for k in (node.source, *node.args)))
+        if name == FILL_CALL and len(node.args) == 1 and not isinstance(node.args[0], NamedArg):
+            return FillKey(key=node.source, values=node.args[0])
+    return node
+
+
+def _partition_value(value: Any) -> Any:
+    return tuple(partition_member(v) for v in value) if isinstance(value, tuple) else partition_member(value)
+
+
+def _with_partition_values(node: Any) -> Any:
+    """A call with its ``partition_by=`` value read as partition keys."""
+    if not isinstance(node, (AggCall, TransformCall)):
+        return node
+    if isinstance(node, TransformCall) and isinstance(node.input, NamedArg) and \
+            node.input.name.lower() == "partition_by":
+        node = node.model_copy(update={"input": node.input.model_copy(
+            update={"value": _partition_value(node.input.value)})})
+    args = tuple(a.model_copy(update={"value": _partition_value(a.value)})
+                 if isinstance(a, NamedArg) and a.name.lower() == "partition_by" else a for a in node.args)
+    kwargs = tuple((k, _partition_value(v) if k.lower() == "partition_by" else v) for k, v in node.kwargs)
+    if args == node.args and kwargs == node.kwargs:
+        return node
+    return node.model_copy(update={"args": args, "kwargs": kwargs})
+
+
+def _dispatch_call(
+    func_name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...], original: str,
+) -> ParsedExpr:
+    if func_name.lower() in RELATIVE_OPS and not args and not kwargs:
+        return RelativeGrain(op=func_name.lower())
+    return _with_partition_values(_dispatched_call(func_name, args=args, kwargs=kwargs, original=original))
+
+
+def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin functional aggregation → transform → scalar → date-part alias → unknown-name AggCall deferral); each rung IS the documented dispatch order and splitting them hides it.
     func_name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...], original: str,
 ) -> ParsedExpr:
     # ``agg`` stores the RAW token; ``first``/``last`` dispatch at bind by the operand's type.
@@ -3016,6 +3259,10 @@ def _dispatch_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builtin 
         return ScalarCall(name="date_part", args=(Literal(value=part.value), args[0]), written=func_name,
                           written_args=args)
 
+    # A sort item wraps any one value, a transform included; the binder judges where it stands.
+    if func_name.lower() in SORT_ITEMS and len(args) == 1 and not kwargs and not isinstance(
+            args[0], (NamedArg, StarSource)):
+        return AggCall(source=args[0], agg=func_name)
     # Unknown name with an aggregatable first arg → AggCall candidate, validated at binding.
     if args and isinstance(args[0], _AGG_SOURCE_KINDS) and not _contains_agg_or_transform(args[0]):
         return AggCall(source=args[0], agg=func_name, args=args[1:], kwargs=kwargs)
@@ -3242,6 +3489,62 @@ def _named_comparison(item: NamedArg, *, call: str) -> Cmp:
     return Cmp(op="==", left=Ref(name=item.name), right=item.value, single_eq=True)
 
 
+class RankSortKeys(BaseModel):
+    """A rank-family call's sort keys as written: each value and its direction, the first the ranked value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    values: Tuple[Any, ...]
+    descending: Tuple[bool, ...]
+
+
+def is_sort_item(node: Any) -> bool:
+    """``node`` is an ``asc(…)`` / ``desc(…)`` sort item."""
+    return isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and not (
+        node.args or node.kwargs or node.filter is not None or node.distinct or node.order)
+
+
+def rank_sort_keys(*, op: str, value: Any, keywords: Sequence[Tuple[str, Any]]) -> RankSortKeys:
+    """A rank-family call's sort keys from its positional ``value`` (``None`` when absent) and keywords."""
+    direction = [v for k, v in keywords if k == "direction"]
+    order_by = [v for k, v in keywords if k == "order_by"]
+    if not order_by:
+        if value is None:
+            raise TransformArgumentError(summary=f"Transform {op!r} requires the value to transform first.")
+        literal = direction[0].value if direction and isinstance(direction[0], Literal) else None
+        resolved = rank_direction(op=op, given=bool(direction), value=literal)
+        return RankSortKeys(values=(value,), descending=(resolved == "desc",))
+    if direction or value is not None:
+        raise order_by_conflict(op=op, positional=value is not None, direction=bool(direction))
+    items = order_by[0] if isinstance(order_by[0], tuple) else (order_by[0],)
+    if not items:
+        raise empty_order_by(op=op)
+    for item in items:
+        if not is_sort_item(item):
+            raise bare_sort_item(op=op, written=canonical_metric_text(item))
+    return RankSortKeys(values=tuple(i.source for i in items), descending=tuple(i.agg.lower() == "desc" for i in items))
+
+
+def order_by_items(call: TransformCall) -> Tuple[Any, ...]:
+    """The ``order_by=`` items of a rank-family call, as written (empty when it has none)."""
+    if call.op not in RANK_FAMILY_TRANSFORMS:
+        return ()
+    named = [*((a.name, a.value) for a in (call.input, *call.args) if isinstance(a, NamedArg)), *call.kwargs]
+    found = [v for k, v in named if k.lower() == "order_by"]
+    if not found:
+        return ()
+    return found[0] if isinstance(found[0], tuple) else (found[0],)
+
+
+def refuse_stray_sort_items(tree: Any) -> None:
+    """Refuse an ``asc(…)`` / ``desc(…)`` anywhere but a rank-family ``order_by=`` item."""
+    nodes = list(walk_parsed(tree))
+    items = {id(i) for n in nodes if isinstance(n, TransformCall) for i in order_by_items(n) if is_sort_item(i)}
+    for node in nodes:
+        if isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and id(node) not in items:
+            raise sort_item_outside_order_by(written=canonical_metric_text(node))
+
+
 # Position of the count argument of the date-offset calls.
 _COUNT_ARG = {"date_add": 1, "interval": 0}
 
@@ -3376,8 +3679,8 @@ def _walk_parsed(node: Any, *, seen: set) -> Iterator[Any]:
 
 def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
                   judged: Callable[[AggCall], bool] = lambda _call: True) -> List[str]:
-    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity
-    or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
+    """The names, as written, of ``expr``'s calls SLayer does not know: not built in, a library function, a granularity,
+    a sort item or in ``declared`` (case-folded), and ``judged``; a text the reader refuses for one names it, else none."""
     if isinstance(expr, str):
         try:
             expr = parse_expr(expr)
@@ -3388,7 +3691,7 @@ def unknown_calls(expr: str | ParsedExpr, *, declared: AbstractSet[str],
     return list(dict.fromkeys(
         n.agg for n in walk_parsed(expr) if isinstance(n, AggCall) and n.library_error is None
         and normalize_aggregation_name(n.agg) not in BUILTIN_AGGREGATIONS and n.agg.lower() not in GRANULARITY_NAMES
-        and n.agg.casefold() not in declared and judged(n)))
+        and n.agg.lower() not in SORT_ITEMS and n.agg.casefold() not in declared and judged(n)))
 
 
 def unknown_calls_reason(names: Sequence[str]) -> str | None:
@@ -3677,6 +3980,98 @@ def respell_references(text: str, *, respell: Callable[[Any], Optional[Any]]) ->
     return "".join([*out, text[last:]])
 
 
+class _Unwritable(Exception):
+    """A respelling ``respell_portable`` cannot write from the spans it read."""
+
+
+def _count_number(value: Any) -> str:
+    if not isinstance(value, Decimal):
+        raise _Unwritable(value)
+    written = str(value)
+    # An exponent-form count stays in exponent form: its digits are never expanded.
+    return str(int(value)) if "E" not in written and value == value.to_integral_value() else written
+
+
+class _PortableWriter:
+    """Writes ``text`` with its recorded constructs respelled, outermost first; every other byte kept."""
+
+    def __init__(self, text: str, table: _PortableSpans, found: List[Tuple[Any, _Respelling]]) -> None:
+        self.text, self.table, self.found = text, table, found
+
+    def region(self, lo: int, hi: int) -> str:
+        inner = [f for f in self.found if lo <= f[1].whole[0] and f[1].whole[1] <= hi]
+        outer = sorted((f for f in inner if not any(
+            o is not f and o[1].whole[0] <= f[1].whole[0] and f[1].whole[1] <= o[1].whole[1] for o in inner)),
+            key=lambda f: f[1].whole[0])
+        out: List[str] = []
+        cursor = lo
+        for node, respelling in outer:
+            if respelling.whole[0] < cursor:
+                raise _Unwritable(respelling)
+            out += [self.text[cursor:respelling.whole[0]], self.construct(node, respelling)]
+            cursor = respelling.whole[1]
+        return "".join([*out, self.text[cursor:hi]])
+
+    def node(self, node: Any) -> str:
+        span = self.table.span(node)
+        if span is None:
+            raise _Unwritable(node)
+        return self.region(*span)
+
+    def construct(self, node: Any, respelling: _Respelling) -> str:
+        inner = self.region(*respelling.inner)
+        if respelling.type_span is not None:
+            return f"CAST({inner} AS {self.text[respelling.type_span[0]:respelling.type_span[1]]})"
+        _base, count, unit = node.args
+        return f"DATEADD({unit.value}, {self.count(count)}, {inner})"
+
+    def count(self, node: Any) -> str:
+        if isinstance(node, Literal):
+            return _count_number(node.value)
+        if self.table.span(node) is not None:
+            return self.node(node)
+        if isinstance(node, UnaryOp) and node.op == "-":
+            return f"-({self.count(node.operand)})"
+        if isinstance(node, Arith) and node.op == "*" and isinstance(node.right, Literal):
+            return f"{self.node(node.left)} * {_count_number(node.right.value)}"
+        raise _Unwritable(node)
+
+
+def respell_portable(text: str) -> str:
+    """``text`` with each ``INTERVAL`` arithmetic respelled ``DATEADD(unit, n, x)`` and each ``x::type`` cast
+    ``CAST(x AS type)``, every other byte kept; unchanged when it holds none, does not parse, or the respelling does not
+    read as the same tree with the same variable lookups."""
+    if "interval" not in text.lower() and "::" not in text:
+        return text
+    try:
+        rewritten = _portable_rewrite(text)
+        same = rewritten != text and parse_template(rewritten) == parse_template(text) \
+            and _binding_lookups(rewritten) == _binding_lookups(text)
+    except (_Unwritable, ValueError):
+        return text
+    return rewritten if same else text
+
+
+def _binding_lookups(text: str) -> List[Tuple[bool, str]]:
+    """Each brace pair binding looks up in ``text``, with whether it sits in a string literal, sorted."""
+    return sorted((in_string, m.group(0)) for m, in_string in _lookups(
+        text, [r for r in _regions(text) if r.kind in _BINDING_KINDS]))
+
+
+def _portable_rewrite(text: str) -> str:
+    bound = _bound_strings(text)
+    with _PARSE_LOCK:
+        _STATE.reset(bound)
+        table = _STATE.portable = _PortableSpans(_mask_placeholders(bound))
+        try:
+            parsed = _parse_tree(bound)
+        finally:
+            _STATE.portable = None
+    found = [table.constructs[id(n)] for n in walk_parsed(parsed)
+             if id(n) in table.constructs and table.constructs[id(n)][0] is n]
+    return _PortableWriter(text, table, found).region(0, len(text))
+
+
 def _head_respellings(
     text: str, *, respell: Callable[[str], Optional[str]], respell_quoted: Optional[Callable[[str], Optional[str]]],
 ) -> Iterator[Tuple[int, int, str]]:
@@ -3956,6 +4351,10 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         return f" {parsed.op} ".join(_operand_text(o, minimum=prec + 1, style=style) for o in parsed.operands)
     if isinstance(parsed, WindowCall):
         return _window_text(parsed, style=style)
+    if isinstance(parsed, RelativeGrain):
+        return f"{parsed.op}({', '.join(_argument_text(k, style=style) for k in parsed.keys)})"
+    if isinstance(parsed, FillKey):
+        return f"fill({_argument_text(parsed.key, style=style)}, {_argument_text(parsed.values, style=style)})"
     if isinstance(parsed, Filtered):
         operand = _render(parsed.operand, style=style)
         if isinstance(parsed.operand, (AggCall, WindowCall)) or _precedence(parsed.operand, style=style) < _P_ATOM:
@@ -3983,7 +4382,8 @@ def _window_text(parsed: WindowCall, *, style: _Style) -> str:
     head = _window_head_text(parsed.function, style=style)
     spec: List[str] = []
     if parsed.partition:
-        spec.append("PARTITION BY " + ", ".join(_render(v, style=style) for v in parsed.partition))
+        spec.append(("PARTITION BY EXCLUDING " if parsed.excluding else "PARTITION BY ")
+                    + ", ".join(_render(v, style=style) for v in parsed.partition))
     if parsed.order:
         spec.append("ORDER BY " + _order_items_text(parsed.order, style=style))
     if parsed.frame is not None:
@@ -4027,10 +4427,19 @@ def _canonical_agg_text(parsed: AggCall, *, style: _Style) -> str:
     parts += [f"{k}={_canonical_kwarg_text(v, style=style)}" for k, v in parsed.kwargs]
     head = "DISTINCT " if parsed.distinct else ""
     order = f" ORDER BY {_order_items_text(parsed.order, style=style)}" if parsed.order else ""
-    text = f"{parsed.agg}({head}{', '.join(parts)}{order})"
+    per = f" PER ({', '.join(_per_key_text(k, style=style) for k in parsed.per)})" if parsed.per else ""
+    text = f"{parsed.agg}({head}{', '.join(parts)}{order}{per})"
     if parsed.filter is not None:
         text += f" FILTER (WHERE {_render(parsed.filter, style=style)})"
     return text
+
+
+def _per_key_text(key: PerKey, *, style: _Style) -> str:
+    text = _render(key.key, style=style)
+    if not key.fill:
+        return text
+    source = f" FROM {_render(key.values, style=style)}" if key.values is not None else ""
+    return f"{text} WITH FILL{source}"
 
 
 def _functional_suffix_text(raw: str, *, agg: str) -> str:
@@ -4421,6 +4830,16 @@ class DerivedTable(_BaseNode):
     start: int = 0
 
 
+class UnnestTable(_BaseNode):
+    """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]`` in ``FROM``."""
+
+    args: Tuple[SqlExpr, ...]
+    ordinality: bool = False
+    alias: Optional[SqlName] = None
+    columns: Tuple[SqlName, ...] = ()
+    start: int = 0
+
+
 class JoinedTable(_BaseNode):
     """Two relations joined: ``kind`` is ``inner``, ``left``, ``right``, ``full`` or ``cross``; its condition is
     ``condition`` (``ON``), ``using`` or ``natural``."""
@@ -4478,6 +4897,7 @@ class SqlSelect(_BaseNode):
     where: Optional[SqlExpr] = None
     group_by: Optional[GroupBy] = None
     having: Optional[SqlExpr] = None
+    qualify: Optional[SqlExpr] = None
     start: int = 0
 
 
@@ -4528,6 +4948,8 @@ _CLAUSE_WORDS = frozenset({
     "with",
 })
 _WITH_HINT = 'a name with is written in double quotes, "with"'
+#: Ends an expression only where a clause can begin: after a complete operand.
+_QUALIFY = "qualify"
 _VALUE_WORDS = {"true": True, "false": False, "null": None}
 _CALLABLE_CLAUSE_WORDS = frozenset({"left", "right"})
 _QUERY_START = frozenset({"select", "with"})
@@ -4805,7 +5227,8 @@ class _StatementParser:
         if self.take("as"):
             return self.name(_AN_ALIAS)
         token = self.peek()
-        if token is not None and (token.kind == "ident" or (token.kind == "word" and not self.is_clause_word(self.pos))):
+        if token is not None and (token.kind == "ident" or (
+                token.kind == "word" and not self.is_clause_word(self.pos) and token.word() != _QUALIFY)):
             return self.name(_AN_ALIAS)
         return None
 
@@ -4906,8 +5329,9 @@ class _StatementParser:
         where = self.expression("a WHERE condition") if self.take("where") else None
         group_by = self.group_by() if self.at("group") else None
         having = self.expression("a HAVING condition") if self.take("having") else None
+        qualify = self.expression("a QUALIFY condition") if self.take(_QUALIFY) else None
         return SqlSelect(distinct=distinct, items=tuple(items), source=source, where=where, group_by=group_by,
-                         having=having, start=start)
+                         having=having, qualify=qualify, start=start)
 
     def select_item(self) -> SelectItem:
         start = self.here()
@@ -5018,11 +5442,35 @@ class _StatementParser:
         if self.at_sym("("):
             query = self.parenthesised_query()
             return DerivedTable(query=query, alias=self.alias(), start=start)
+        if self.at("unnest") and self.at_sym("(", ahead=1):
+            return self.unnest(start)
         parts = [self.name("a relation")]
         while self.at_sym("."):
             self.pos += 1
             parts.append(self.name("a relation"))
         return TableName(parts=tuple(parts), alias=self.alias(), start=start)
+
+    def unnest(self, start: int) -> UnnestTable:
+        """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]``."""
+        self.pos += 1
+        close = self.matching(self.pos)
+        args, begin, depth = [], self.pos + 1, 0
+        for i in range(self.pos + 1, close + 1):
+            raw = self.tokens[i].raw if self.tokens[i].kind == "sym" else ""
+            depth += (raw in ("(", "[")) - (raw in (")", "]"))
+            if i == close or (depth == 0 and raw == ","):
+                if i == begin:
+                    self.pos = i
+                    raise self.fail("expected an UNNEST argument")
+                args.append(self.read_span(begin, i))
+                begin = i + 1
+        self.pos = close + 1
+        ordinality = self.at("with") and self.at("ordinality", ahead=1)
+        if ordinality:
+            self.pos += 2
+        alias = self.alias()
+        columns = self.name_list() if alias is not None and self.at_sym("(") else ()
+        return UnnestTable(args=tuple(args), ordinality=ordinality, alias=alias, columns=columns, start=start)
 
     # ---- GROUP BY, ORDER BY, LIMIT -----------------------------------------------
     def group_by(self) -> GroupBy:
@@ -5281,7 +5729,16 @@ class _StatementParser:
         if word == "with" and i >= 1 and self.tokens[i - 1].word() == "timestamp" and i + 1 < len(self.tokens) \
                 and self.tokens[i + 1].word() == "time":  # ``timestamp with time zone '…'``
             return False
+        if word == _QUALIFY:
+            return i > self.pos and self.ends_operand(i - 1)
         return self.is_clause_word(i)
+
+    def ends_operand(self, i: int) -> bool:
+        """Whether token ``i`` may end a complete expression: a clause may begin after it."""
+        token = self.tokens[i]
+        if token.kind == "sym":
+            return token.raw == ")"
+        return token.kind != "word" or token.word() not in _OPERATOR_WORDS
 
     def qualified_segment(self, i: int) -> bool:
         """Whether word ``i`` is a segment of a dotted name (``e.order``, ``order.x``)."""
@@ -5366,6 +5823,13 @@ class _StatementParser:
         spans.append((begin, close))
         return (spans, negated, j + 1) if len(spans) > 1 else None
 
+    def refuse_empty_per(self, i: int, *, first: int, end: int) -> None:
+        """``PER ()`` at token ``i``: a syntax error at ``PER``."""
+        token = self.tokens[i]
+        if token.word() == "per" and i > first and self.ends_operand(i - 1) and i + 2 < end \
+                and self.tokens[i + 1].raw == "(" and self.tokens[i + 2].raw == ")":
+            raise _StatementSyntax("PER needs a key", token.start)
+
     def read_span(self, first: int, end: int) -> SqlExpr:
         """Tokens ``first`` to ``end`` as one expression; each subquery form in them read as a subquery node."""
         pieces: List[str] = []
@@ -5387,6 +5851,7 @@ class _StatementParser:
             token = self.tokens[i]
             gap = " " if i > first and token.start > self.tokens[i - 1].end else ""
             word = token.word()
+            self.refuse_empty_per(i, first=first, end=end)
             row = self.row_in(i, end)
             if row is not None:
                 spans, negated, at = row
@@ -5450,7 +5915,7 @@ def _settings_by_keys(query: SqlQuery) -> SqlQuery:
     body = query.body
     if (not isinstance(body, SqlSelect) or query.settings is not None or query.order_by or query.limit is not None
             or query.offset is not None or body.source is not None or body.where is not None
-            or body.group_by is not None or body.having is not None):
+            or body.group_by is not None or body.having is not None or body.qualify is not None):
         return query
     last = body.items[-1]
     options = last.options
@@ -5462,7 +5927,8 @@ def _settings_by_keys(query: SqlQuery) -> SqlQuery:
 
 # ---- writing a statement tree ---------------------------------------------------
 _PLAIN_NAME_RE = re.compile(r"(?a)[A-Za-z_]\w*")
-_QUOTED_WORDS = _CLAUSE_WORDS | {"to", "measure", "extend", "metric", "relationship", "distinct", "all", "by"}
+_QUOTED_WORDS = _CLAUSE_WORDS | {"to", "measure", "extend", "metric", "relationship", "distinct", "all", "by",
+                                  _QUALIFY}
 
 
 def sql_name_text(name: str, *, quoted: bool = False) -> str:
@@ -5555,7 +6021,7 @@ def _expression_text(expr: SqlExpr) -> str:
             depth += 1 if token.raw == "(" else -1
             continue
         dotted = any(0 <= j < len(tokens) and tokens[j].raw == "." and tokens[j].kind == "sym" for j in (i - 1, i + 1))
-        if depth == 0 and ((token.word() in _CLAUSE_WORDS and not dotted) or token.raw in (",", ";")):
+        if depth == 0 and ((token.word() in (*_CLAUSE_WORDS, _QUALIFY) and not dotted) or token.raw in (",", ";")):
             return f"({text})"
     return text
 
@@ -5590,13 +6056,26 @@ def _extend_entry_text(entry: ExtendMetric | ExtendRelationship) -> str:
 
 def _relation_text(source: Any) -> str:
     if isinstance(source, JoinedTable):
-        kind = "CROSS JOIN" if source.kind == "cross" else f"{source.kind.upper()} JOIN"
-        on = f" ON {_expression_text(source.condition)}" if source.condition is not None else ""
-        return f"{_relation_text(source.left)} {kind} {_relation_text(source.right)}{on}"
+        return _join_text(source)
     alias = f" AS {_name(source.alias)}" if source.alias is not None else ""
+    if isinstance(source, UnnestTable):
+        ordinality = " WITH ORDINALITY" if source.ordinality else ""
+        columns = f"({', '.join(_name(c) for c in source.columns)})" if source.columns else ""
+        return f"UNNEST({', '.join(_expression_text(a) for a in source.args)}){ordinality}{alias}{columns}"
     if isinstance(source, DerivedTable):
         return f"({render_statement(source.query)}){alias}"
     return ".".join(_name(p) for p in source.parts) + alias
+
+
+def _join_text(source: JoinedTable) -> str:
+    kind = {"cross": "CROSS JOIN", "inner": "JOIN"}.get(source.kind, f"{source.kind.upper()} JOIN")
+    kind = f"NATURAL {kind}" if source.natural else kind
+    on = f" ON {_expression_text(source.condition)}" if source.condition is not None else ""
+    if source.using:
+        on = f" USING ({', '.join(_name(n) for n in source.using)})"
+    right = _relation_text(source.right)
+    right = f"({right})" if isinstance(source.right, JoinedTable) else right
+    return f"{_relation_text(source.left)} {kind} {right}{on}"
 
 
 def _body_text(body: Any) -> str:
@@ -5616,6 +6095,8 @@ def _body_text(body: Any) -> str:
         out += ["GROUP BY", "ALL" if group.all else ", ".join(_grouping_text(e) for e in group.elements) or "()"]
     if select.having is not None:
         out += ["HAVING", _expression_text(select.having)]
+    if select.qualify is not None:
+        out += ["QUALIFY", _expression_text(select.qualify)]
     return " ".join(out)
 
 
@@ -6239,7 +6720,7 @@ __all__ = [
     "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
     "quote_blind_metric_text", "rebased_ref", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
-    "ref_text", "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
+    "ref_text", "respell_portable", "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
     "string_literal_spans", "text_paths", "text_references", "unknown_call_hint", "unknown_calls",
     "unknown_calls_reason", "value_text", "variable_names",
     "walk_parsed", "walk_parsed_refs", "wildcard_ref",

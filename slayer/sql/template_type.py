@@ -13,12 +13,13 @@ from sqlglot.errors import SqlglotError
 from sqlglot.optimizer.annotate_types import annotate_types
 
 from slayer.core.enums import DataType, finer_datatype
+from slayer.core.errors import FieldExpressionError
+from slayer.core.minting import mint
+from slayer.core.names import text_words
 from slayer.sql.dialects.reflection import info_schema_type
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
 __all__ = ["TemplateBinding", "TypedFragment", "template_result_type"]
-
-_TABLE = "__slayer_t"
 
 _SQL_TYPE: Mapping[DataType, str] = {
     DataType.STRING: "VARCHAR", DataType.INTEGER: "INT", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
@@ -59,25 +60,48 @@ def _cached(
     *, template: str, bindings: Tuple[Tuple[str, str, TemplateBinding], ...], dialect: str,
 ) -> Optional[DataType]:
     schema: dict[str, str] = {}
+    texts = [template, *(b.template for _, _, b in bindings if isinstance(b, TypedFragment))]
+    table = mint("t", taken=set().union(*map(text_words, texts)))
     try:
-        exprs = {name: _bound(name=name, binding=b, schema=schema, dialect=dialect) for name, _key, b in bindings}
+        exprs = {name: _bound(name=name, binding=b, schema=schema, dialect=dialect, table=table)
+                 for name, _key, b in bindings}
         root = sql_template(template, dialect).render(exprs)
     except (SqlTemplateError, SqlglotError):
         return None
+    root = root.transform(_ordered_set_stand_in)
+    assert isinstance(root, Expression)
     annotation_dialect = None if dialect in _NEUTRAL_ANNOTATION else dialect or None
-    typed = _annotate(root, schema=schema, dialect=annotation_dialect)
-    retyped = _booleans_as_integers(typed)
-    if retyped is not None:
-        typed = _annotate(retyped, schema=schema, dialect=annotation_dialect)
+    try:
+        typed = _annotate(root, schema=schema, dialect=annotation_dialect, table=table)
+        retyped = _booleans_as_integers(typed)
+        if retyped is not None:
+            typed = _annotate(retyped, schema=schema, dialect=annotation_dialect, table=table)
+    except Exception as exc:  # NOSONAR(S5754) — any annotator failure is re-raised typed
+        raise FieldExpressionError(
+            owner=f"Aggregation formula {template!r}",
+            reason=f"its result type cannot be derived on {dialect or 'the default dialect'} ({exc}).",
+            suggestion="Declare the aggregation's datatype.",
+        ) from exc
     return _data_type(typed.type)
 
 
-def _bound(*, name: str, binding: TemplateBinding, schema: dict[str, str], dialect: str) -> Expression:
+def _ordered_set_stand_in(node: Expr) -> Expr:
+    """An ordered-set node as a value of its type on every dialect: FLOAT, or the ordered value for a discrete pick."""
+    if not isinstance(node, exp.WithinGroup) or not isinstance(node.expression, exp.Order):
+        return node
+    if isinstance(node.this, exp.PercentileCont):
+        return exp.cast(exp.null(), to="DOUBLE")
+    if isinstance(node.this, exp.PercentileDisc):
+        return node.expression.expressions[0].this.copy()
+    return node
+
+
+def _bound(*, name: str, binding: TemplateBinding, schema: dict[str, str], dialect: str, table: str) -> Expression:
     if isinstance(binding, TypedFragment):
-        refs = {f"r{i}": _placeholder(f"{name}__r{i}", t, schema) for i, t in enumerate(binding.ref_types)}
+        refs = {f"r{i}": _placeholder(f"{name}__r{i}", t, schema, table=table) for i, t in enumerate(binding.ref_types)}
         return sql_template(binding.template, dialect).render(refs)
     if binding is None or isinstance(binding, DataType):
-        return _placeholder(name, binding, schema)
+        return _placeholder(name, binding, schema, table=table)
     if isinstance(binding, bool):
         return exp.Boolean(this=binding)
     if isinstance(binding, Decimal):
@@ -85,16 +109,16 @@ def _bound(*, name: str, binding: TemplateBinding, schema: dict[str, str], diale
     return exp.Literal.string(binding)
 
 
-def _placeholder(name: str, data_type: Optional[DataType], schema: dict[str, str]) -> exp.Column:
+def _placeholder(name: str, data_type: Optional[DataType], schema: dict[str, str], *, table: str) -> exp.Column:
     leaf = f"p_{name}"
     schema[leaf] = _SQL_TYPE[data_type] if data_type is not None else "UNKNOWN"
-    return exp.column(leaf, table=_TABLE)
+    return exp.column(leaf, table=table)
 
 
-def _annotate(root: Expression, *, schema: Mapping[str, str], dialect: Optional[str]) -> Expression:
-    select = exp.select(root.copy().as_("r")).from_(_TABLE)
+def _annotate(root: Expression, *, schema: Mapping[str, str], dialect: Optional[str], table: str) -> Expression:
+    select = exp.select(root.copy().as_("r")).from_(table)
     # Literal-only bindings read no column: an empty table schema is refused.
-    annotated = annotate_types(select, schema={_TABLE: dict(schema)} if schema else None, dialect=dialect)
+    annotated = annotate_types(select, schema={table: dict(schema)} if schema else None, dialect=dialect)
     return annotated.selects[0].this
 
 

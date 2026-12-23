@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import re
 
-from slayer.core.keys import AggregateKey, AttachedKey, FieldKey, Grain
+from slayer.core.keys import AggregateKey, AttachedKey, FieldKey, Grain, Phase
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
+from slayer.ir.planned import slots_in_phase
 
 from tests._dev1739_fixtures import dev1739_datasets, gen, month_td
 
@@ -44,7 +45,7 @@ def _consumer_partition_agg_slots(planned) -> list:
     """Consumer aggregate slots that still carry a partition_by — must be empty
     once the metric is desugared into a combined regroup producer."""
     return [
-        s for s in planned.aggregate_slots
+        s for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
         if isinstance(s.key, AggregateKey) and s.key.partition_keys is not None
     ]
 
@@ -84,7 +85,7 @@ class TestCombinedAttachReplacesCrossModelPlan:
         assert planned.regroup_attach_plans[0].kernel.kind == "plain"
         assert producer.transform_layers == []
         # One grouped aggregate output at the partition grain.
-        assert len(producer.aggregate_slots) == 1
+        assert len(slots_in_phase(producer.slots, phase=Phase.AGGREGATE)) == 1
 
     def test_measure_slot_maps_to_placeholder_column_key(self) -> None:
         planned = plan_query(
@@ -107,7 +108,7 @@ class TestCombinedAttachReplacesCrossModelPlan:
         # ...swapped for an attached value...
         assert isinstance(sub.placeholder, AttachedKey)
         # ...that resolves to an aggregate slot inside the producer.
-        producer_agg_ids = {s.id for s in rap.producer_plan.aggregate_slots}
+        producer_agg_ids = {s.id for s in slots_in_phase(rap.producer_plan.slots, phase=Phase.AGGREGATE)}
         assert sub.producer_slot_id in producer_agg_ids
 
     def test_grand_total_producer_has_empty_join_pairs(self) -> None:
@@ -143,7 +144,7 @@ class TestSamePartitionSetInterning:
         # One producer, two consumed aggregates, exactly two producer outputs.
         assert len(rap.substitutions) == 2
         assert len({s.producer_slot_id for s in rap.substitutions}) == 2
-        assert len(rap.producer_plan.aggregate_slots) == 2
+        assert len(slots_in_phase(rap.producer_plan.slots, phase=Phase.AGGREGATE)) == 2
 
     async def test_two_distinct_aggregates_emit_one_cte(self) -> None:
         sql = await gen(_q(
@@ -170,7 +171,7 @@ class TestSamePartitionSetInterning:
         rap = planned.regroup_attach_plans[0]
         # One structural aggregate → one producer output, one substitution.
         assert len(rap.substitutions) == 1
-        assert len(rap.producer_plan.aggregate_slots) == 1
+        assert len(slots_in_phase(rap.producer_plan.slots, phase=Phase.AGGREGATE)) == 1
 
     async def test_same_aggregate_two_names_projects_both(self) -> None:
         sql = await gen(_q(

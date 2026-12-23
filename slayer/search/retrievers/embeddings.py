@@ -12,6 +12,8 @@ import hashlib
 import logging
 from collections.abc import Sequence
 
+from pydantic import BaseModel
+
 from slayer.core.models import SlayerDataset
 from slayer.embeddings import client as embedding_client
 from slayer.embeddings.client import current_model, embed_batch
@@ -21,11 +23,13 @@ from slayer.memories.models import Memory
 from slayer.memories.resolver import canonical_id_rooted_at
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import concept_annotations
+from slayer.help import HELP_KIND
+from slayer.search.help_embeddings import help_vectors
 from slayer.search.index import Corpus
 from slayer.search.render import (
     collect_dataset_entity_pairs,
+    memory_section_documents,
     render_datasource_pair,
-    render_memory_text_for_embedding,
 )
 from slayer.search.retriever import RetrievalResult, Retriever
 from slayer.storage.base import StorageBackend
@@ -86,7 +90,7 @@ def _filter_embedding_corpus_by_datasource(
         r for r in rows
         if (
             (r.entity_kind == "memory"
-                and r.canonical_id in eligible_memory_canonicals)
+                and r.canonical_id.partition("#")[0] in eligible_memory_canonicals)
             or (r.entity_kind != "memory"
                 and canonical_id_rooted_at(
                     canonical_id=r.canonical_id, datasource=datasource,
@@ -95,12 +99,19 @@ def _filter_embedding_corpus_by_datasource(
     ]
 
 
+class _Vector(BaseModel):
+    """One ranked document's vector: a stored embedding row, or a help topic's cached vector."""
+
+    canonical_id: str
+    kind: str
+    embedding: list[float]
+
+
 def _rank_embedding_kind(
-    *, rows, normalised_query, np, normalise_matrix, top_k_cosine,
-) -> list[str]:
-    """Rank one kind of embedding rows by cosine similarity to the
-    pre-normalised query vector. Returns the rows' ``canonical_id``
-    strings in descending similarity order."""
+    *, rows: list[_Vector], normalised_query, np, normalise_matrix, top_k_cosine,
+) -> list[tuple[str, float]]:
+    """Rank embedding rows by cosine similarity to the pre-normalised query vector: ``(canonical_id, score)`` in
+    descending similarity order."""
     if not rows:
         return []
     matrix = np.array([r.embedding for r in rows], dtype=np.float32)
@@ -109,7 +120,7 @@ def _rank_embedding_kind(
         matrix=normalise_matrix(matrix),
         k=len(rows),
     )
-    return [rows[idx].canonical_id for idx, _score in pairs]
+    return [(rows[idx].canonical_id, float(score)) for idx, score in pairs]
 
 
 # ---------------------------------------------------------------------------
@@ -229,15 +240,11 @@ class EmbeddingRetriever(Retriever):
                 datasource=datasource,
                 eligible_memory_canonicals=eligible_memory_canonicals,
             )
-        # Drop sidecar rows that don't correspond to anything in the
-        # live tantivy corpus.
-        live_canonicals = corpus.canonical_to_kind.keys()
-        rows = [r for r in rows if r.canonical_id in live_canonicals]
-        if not rows:
-            return RetrievalResult(warnings=[
-                f"embedding channel skipped: no embedding rows for model "
-                f"{self._model_name!r}. Run `slayer ingest` to populate.",
-            ])
+        # Drop sidecar rows that don't correspond to anything in the live tantivy corpus; a memory's whole-memory row
+        # stands for it until it is saved with sections.
+        live_canonicals = corpus.canonical_to_kind.keys() | set(corpus.section_owner.values())
+        vectors = [_Vector(canonical_id=r.canonical_id, kind=r.entity_kind, embedding=r.embedding)
+                   for r in rows if r.canonical_id in live_canonicals]
 
         if np is None:
             # Same packaging gap as the is_available() check above, reached by
@@ -248,44 +255,50 @@ class EmbeddingRetriever(Retriever):
             )
             return RetrievalResult()
 
+        warnings: list[str] = []
+        no_rows = (f"embedding channel skipped: no embedding rows for model {self._model_name!r}. Run `slayer ingest` "
+                   f"to populate.")
+        help_items = [(c, corpus.canonical_to_text[c]) for c, k in corpus.canonical_to_kind.items() if k == HELP_KIND]
+        if not vectors and not help_items:
+            return RetrievalResult(warnings=[no_rows])
+
         query_vec = await self.embed_question(question or "")
         if query_vec is None:
+            return RetrievalResult(warnings=["embedding channel skipped: query embedding failed."])
+        if help_items:
+            # Help vectors are sized to the query, so a stale cached one is embedded again.
+            found, warnings = await help_vectors(
+                help_items, embedding_model=self._model_name, writable=self._storage.opened_read_only() is None,
+                dimension=len(query_vec))
+            vectors += [_Vector(canonical_id=c, kind=HELP_KIND, embedding=found[c]) for c, _ in help_items if c in found]
+        if not vectors:
+            return RetrievalResult(warnings=[*warnings, no_rows])
+        if len(vectors[0].embedding) != len(query_vec):
             return RetrievalResult(warnings=[
-                "embedding channel skipped: query embedding failed.",
-            ])
-        if len(rows[0].embedding) != len(query_vec):
-            return RetrievalResult(warnings=[
+                *warnings,
                 f"embedding channel skipped: dim mismatch "
-                f"(query={len(query_vec)}, corpus={len(rows[0].embedding)}). "
+                f"(query={len(query_vec)}, corpus={len(vectors[0].embedding)}). "
                 f"Re-run `slayer ingest` to refresh embeddings against "
                 f"the current model.",
             ])
 
-        memory_rows = [r for r in rows if r.entity_kind == "memory"]
-        entity_rows = [r for r in rows if r.entity_kind != "memory"]
         normalised_query = normalise(query_vec)
-        ranked_memory_canonicals = _rank_embedding_kind(
-            rows=memory_rows,
+        best = corpus.best_sections(_rank_embedding_kind(
+            rows=vectors,
             normalised_query=normalised_query,
             np=np,
             normalise_matrix=normalise_matrix,
             top_k_cosine=top_k_cosine,
-        )
-        memory_ranking: list[str] = []
-        for canonical in ranked_memory_canonicals:
-            memory_id = _memory_id_from_canonical(canonical)
-            if memory_id is not None:
-                memory_ranking.append(memory_id)
-        entity_ranking = _rank_embedding_kind(
-            rows=entity_rows,
-            normalised_query=normalised_query,
-            np=np,
-            normalise_matrix=normalise_matrix,
-            top_k_cosine=top_k_cosine,
-        )
+        ))
+        ranked = [owner for owner, _, _ in best if not owner.startswith(_MEMORY_PREFIX)
+                  or _memory_id_from_canonical(owner)]
+        memory_ids = [_memory_id_from_canonical(c) for c in ranked]
         return RetrievalResult(
-            memory_ranking=memory_ranking,
-            entity_ranking=entity_ranking,
+            memory_ranking=[m for m in memory_ids if m is not None],
+            entity_ranking=[c for c in ranked if not c.startswith(_MEMORY_PREFIX)],
+            ranking=ranked,
+            section_by_id={owner: section for owner, section, _ in best if section in corpus.section_owner},
+            warnings=warnings,
         )
 
     # ------------------------------------------------------------------
@@ -301,12 +314,12 @@ class EmbeddingRetriever(Retriever):
         on the next query)."""
         if not await embedding_client.is_available_async():
             return []
-        pending = _PendingRefresh(
-            canonical_id=_memory_canonical_id(memory.id),
-            entity_kind="memory",
-            text=render_memory_text_for_embedding(memory=memory),
-        )
-        return await self._apply_pending([pending])
+        pending = [_PendingRefresh(canonical_id=d.reference, entity_kind="memory", text=d.embedding)
+                   for d in memory_section_documents(memory)]
+        held = await self._storage.get_embeddings_under(canonical_id=_memory_canonical_id(memory.id),
+                                                        embedding_model_name=self._model_name)
+        stale = sorted(set(held) - {p.canonical_id for p in pending})
+        return await self._apply_pending(pending, held=held, delete=stale)
 
     async def refresh_datasource(
         self,
@@ -379,21 +392,21 @@ class EmbeddingRetriever(Retriever):
     # ------------------------------------------------------------------
 
     async def _apply_pending(
-        self, pending: list[_PendingRefresh],
+        self, pending: list[_PendingRefresh], *, held: dict[str, Embedding] | None = None,
+        delete: list[str] | None = None,
     ) -> list[str]:
-        """Hash-skip, batch-embed, and persist. Returns warning strings.
+        """Hash-skip, batch-embed, and persist; ``held`` are the rows already read for ``pending``, and ``delete`` the
+        rows to drop in the same write. Returns warning strings.
 
-        Two batched storage round-trips per call — one
-        ``get_embeddings_for_canonical_ids`` for the hash-skip filter,
-        one ``save_embeddings`` for the persist step.
+        Two batched storage round-trips per call — one read for the hash-skip filter, one write.
         """
-        if not pending:
+        if not pending and not delete:
             return []
-        stale, fresh_count = await self._filter_stale(pending)
-        if not stale:
+        stale, fresh_count = await self._filter_stale(pending, held=held)
+        if not stale and not delete:
             return []
         texts = [p.text for p in stale]
-        vectors = await embed_batch(texts, model=self._model_name)
+        vectors = await embed_batch(texts, model=self._model_name) if texts else []
         warnings: list[str] = []
         rows: list[Embedding] = []
         for p, vec in zip(stale, vectors):
@@ -411,28 +424,38 @@ class EmbeddingRetriever(Retriever):
                 content_hash=p.content_hash,
                 embedding=vec,
             ))
-        if rows:
-            try:
-                await self._storage.save_embeddings(rows)
-            except Exception as exc:  # NOSONAR(S112) — best-effort persistence
-                canonical_ids = ", ".join(r.canonical_id for r in rows)
-                warnings.append(
-                    f"embedding batch persist failed for "
-                    f"{len(rows)} row(s) [{canonical_ids}]: {exc}"
-                )
+        warnings.extend(await self._persist(rows, delete=delete or [], held=held or {},
+                                            refreshed={p.canonical_id for p in stale}))
         _log.debug(
             "EmbeddingRetriever: refreshed=%d stale=%d total=%d warnings=%d",
             fresh_count, len(stale), len(pending), len(warnings),
         )
         return warnings
 
+    async def _persist(self, rows: list[Embedding], *, delete: list[str], held: dict[str, Embedding],
+                       refreshed: set[str]) -> list[str]:
+        """Write ``rows``, dropping the ``delete`` rows in the same write with every other ``held`` row kept."""
+        if delete:
+            rows = [*(r for c, r in held.items() if c not in delete and c not in refreshed), *rows]
+        if not rows and not delete:
+            return []
+        try:
+            if delete:
+                await self._storage.replace_embeddings(rows=rows, delete=delete)
+            else:
+                await self._storage.save_embeddings(rows)
+        except Exception as exc:  # NOSONAR(S112) — best-effort persistence
+            canonical_ids = ", ".join(r.canonical_id for r in rows)
+            return [f"embedding batch persist failed for {len(rows)} row(s) [{canonical_ids}]: {exc}"]
+        return []
+
     async def _filter_stale(
-        self, pending: list[_PendingRefresh],
+        self, pending: list[_PendingRefresh], *, held: dict[str, Embedding] | None = None,
     ) -> tuple[list[_PendingRefresh], int]:
         """Drop pending entries whose stored content_hash already
         matches. Returns ``(stale_entries, fresh_skipped_count)``.
-        One batched ``get_embeddings_for_canonical_ids`` call."""
-        existing = await self._storage.get_embeddings_for_canonical_ids(
+        One batched ``get_embeddings_for_canonical_ids`` call unless ``held`` already holds the rows."""
+        existing = held if held is not None else await self._storage.get_embeddings_for_canonical_ids(
             canonical_ids=[p.canonical_id for p in pending],
             embedding_model_name=self._model_name,
         )

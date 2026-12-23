@@ -23,7 +23,7 @@ from slayer.core.field_expression import Expression as FieldExpression
 from slayer.core.field_expression import unquoted_identifier
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import GranularitySpec
-from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasetMetric
+from slayer.core.models import Aggregation, DatasetDocumentIndex, DatasetField, DatasetRelationship, DatasetMetric
 from slayer.core import vocabulary
 from slayer.core.vocabulary import Spellings
 from slayer.core.ossie_expression import OSINonportableExtension
@@ -182,6 +182,7 @@ class FieldContent(BaseModel):
     sampled: str | None = None
     sampled_values: list[str] | None = None
     distinct_count: int | None = None
+    not_null: bool = False
 
 
 class FieldPayload(_Payload):
@@ -216,9 +217,11 @@ class DatasetPayload(_Payload):
     metrics: list[Annotated[DatasetMetric, _Held, _HeldInput]] = []
     relationships: list[Annotated[DatasetRelationship, _Held, _HeldInput]] = []
     enforced_keys: list[list[str]] = []
+    enforced_not_null: list[str] = []
     #: The keys naming a field core does not hold.
     primary_key: list[str] = []
     unique_keys: list[list[str]] = []
+    document_index: DatasetDocumentIndex | None = None
 
 
 class ModelMetricContent(BaseModel):

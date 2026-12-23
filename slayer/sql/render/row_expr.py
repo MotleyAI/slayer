@@ -376,7 +376,7 @@ def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDiale
         ):
             return expr
     if dt is DataType.TIME:
-        return dialect.build_time_cast(expr, target, source=None, try_=False)
+        return dialect.declared_time_cast(expr, target)
     return exp.Cast(this=expr, to=target)
 
 
@@ -403,7 +403,8 @@ def render_cast(
         value = part(source)
         if key.try_:
             value.meta[CONSTANT_INPUT] = reads_no_rows(source)
-        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_)
+        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_,
+                                         temporal=key.temporal_source)
     # Under a zone a zoned timestamp is its instant's wall clock there.
     zoned = to.is_type(exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ)
     return dialect.zoned_cast(cast) if zoned else cast
@@ -572,9 +573,10 @@ def _render_digits_call(
     if floated and dialect.exact_decimal_native:
         # Non-literal digits: the decimal is read as a float (DuckDB's ROUND takes no column digits over one).
         value = exp.Cast(this=value, to=data_type_target(DataType.FLOAT))
+    integer = integer_valued(key.args[0], field_type=field_type)
     if key.name == "trunc":
-        return dialect.build_trunc(value, digits, integer=integer_valued(key.args[0], field_type=field_type))
-    rounded = dialect.build_round(value, digits, floating=floating)
+        return dialect.build_trunc(value, digits, integer=integer)
+    rounded = dialect.build_round(value, digits, floating=floating, integer=integer)
     return rounded if rounded is not None else passthrough_call(name="round", args=[value, digits], dialect=dialect)
 
 

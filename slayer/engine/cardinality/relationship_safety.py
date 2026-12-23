@@ -11,7 +11,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 from pydantic import BaseModel
 
 from slayer.core.enums import RelationshipCardinality
-from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import AmbiguousRelationshipPathError, NonCellKey, UnresolvableDimensionRelationshipError
 from slayer.core.granularity import nests_into
 from slayer.core.relationship_search import HopFilter, routes
 from slayer.core.relationship_walker import (
@@ -29,7 +29,9 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, axis_field, is_spine
 from slayer.core.keys import (
+    PathToken,
     AttachedKey,
+    KeyPath,
     TransformKey,
     cell_read_keys,
     display_token,
@@ -96,8 +98,8 @@ def is_untrusted_hop(*, edge: OrientedRelationship, target: SlayerDataset) -> bo
 
 
 def untrusted_branch(
-    *, root: SlayerDataset, path: Tuple[str, ...], datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[Tuple[str, ...]]:
+    *, root: SlayerDataset, path: KeyPath, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[KeyPath]:
     """``path``'s canonical prefix through its first untrusted to-one hop from ``root``; ``None`` when it crosses none."""
     try:
         chain = follow(root=root, path=path, datasets_by_name=datasets_by_name) or []
@@ -150,7 +152,7 @@ def untrusted_input_hop(
 
 
 def _path_hops(
-    *, root: SlayerDataset, path: Tuple[str, ...], datasets_by_name: Dict[str, SlayerDataset],
+    *, root: SlayerDataset, path: KeyPath, datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[List[Tuple[str, str]]]:
     """``path``'s untrusted to-one hops in order; ``None`` when a hop is unproven or the path is ambiguous."""
     try:
@@ -253,7 +255,7 @@ def provably_fans(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
 def safe_reachable(
     *,
     root: SlayerDataset,
-    path: Sequence[str],
+    path: Sequence[PathToken],
     datasets_by_name: dict[str, SlayerDataset],
 ) -> bool:
     """Is the (possibly composed) ``path`` a reachable chain of provably many-to-one hops
@@ -395,13 +397,13 @@ def _contradiction_finding(finding: RelationshipCardinalityFinding) -> Relations
 
 
 
-def key_host_path(key: ValueKey) -> Tuple[str, ...]:
+def key_host_path(key: ValueKey) -> KeyPath:
     if isinstance(key, TimeTruncKey):
         return source_anchor_path(key)
     return tuple(getattr(key, "path", ()) or ())
 
 
-def _common_prefix_len(a: Tuple[str, ...], b: Tuple[str, ...]) -> int:
+def _common_prefix_len(a: KeyPath, b: KeyPath) -> int:
     """Shared prefix length; token equality is edge identity on canonical paths."""
     n = 0
     for x, y in zip(a, b):
@@ -412,9 +414,9 @@ def _common_prefix_len(a: Tuple[str, ...], b: Tuple[str, ...]) -> int:
 
 
 def _route_via_common_prefix(
-    *, host_name: str, target_path: Tuple[str, ...], host_path: Tuple[str, ...],
+    *, host_name: str, target_path: KeyPath, host_path: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
-) -> Tuple[str, ...]:
+) -> KeyPath:
     """The route from the aggregate's root (at ``target_path``) to a
     host-coordinate ``host_path`` (both canonical): step back only to the two paths'
     longest common prefix — the reversed per-hop tokens of ``target_path`` past
@@ -457,7 +459,8 @@ def fanning_spine_routes(
 
 def fanning_route_error(*, dataset: str, routes: list[list[OrientedRelationship]]) -> UnresolvableDimensionRelationshipError:
     """The ambiguous-spine-route error for tied fanning axes, each spelled as its fact's time column."""
-    spelled = [".".join((dataset, *canonical_path(r[:-1]), r[-1].column_pairs[0][0])) for r in routes]
+    spelled = [".".join((dataset, *map(display_token, canonical_path(r[:-1])), r[-1].column_pairs[0][0]))
+               for r in routes]
     return UnresolvableDimensionRelationshipError(
         reference=f"{dataset}.{TIME_SPINE_FIELD}", root_dataset=TIME_SPINE_DATASET,
         reason="equal-distance fanning axes to the time spine: " + ", ".join(spelled)
@@ -479,13 +482,13 @@ def _factor_free(datasets_by_name: Dict[str, SlayerDataset]) -> Dict[str, Slayer
     return {n: m.as_population_factor(False) if m.population_spine else m for n, m in datasets_by_name.items()}
 
 
-def _is_product_path(host_path: Tuple[str, ...], *, host_name: Optional[str], datasets_by_name: Dict[str, SlayerDataset]) -> bool:
+def _is_product_path(host_path: KeyPath, *, host_name: Optional[str], datasets_by_name: Dict[str, SlayerDataset]) -> bool:
     """``host_path`` starts at the population's product hop to the spine."""
     host = datasets_by_name.get(host_name) if host_name is not None else None
     return host is not None and _crosses_product(host_path, host=host, datasets_by_name=datasets_by_name)
 
 
-def _crosses_product(path: Tuple[str, ...], *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
+def _crosses_product(path: KeyPath, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
     """``path`` starts at spine population ``host``'s product hop."""
     return host.population_spine and reaches_spine(root=host, path=path[:1], datasets_by_name=datasets_by_name)
 
@@ -503,7 +506,7 @@ def reads_population_spine(
 def home_spine_route(
     *, root_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset], leaf: str = TIME_SPINE_FIELD,
     fanning: bool = False,
-) -> Optional[Tuple[str, ...]]:
+) -> Optional[KeyPath]:
     """The home's canonical route to the spine — its nearest to-one one, else (``fanning``) its nearest fanning axis;
     ``None`` without one; equal distances raise."""
     universe = {**_factor_free(datasets_by_name)}
@@ -522,7 +525,7 @@ def home_spine_route(
 
 
 def attributable_from_root(
-    *, host_path: Tuple[str, ...], target_path: Tuple[str, ...],
+    *, host_path: KeyPath, target_path: KeyPath,
     root_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
     host_name: Optional[str] = None,
 ) -> bool:
@@ -552,8 +555,8 @@ def attributable_from_root(
 
 
 def _effective_dependency_paths(
-    closure: Tuple[Tuple[str, ...], ...], own: Tuple[str, ...],
-) -> List[Tuple[str, ...]]:
+    closure: Tuple[KeyPath, ...], own: KeyPath,
+) -> List[KeyPath]:
     """The paths a reference actually depends on, for attributability /
     determination: the MAXIMAL closure paths (a full derived crossing, not the
     intermediate relationship prefixes the join builder needs) plus the reference's OWN
@@ -570,7 +573,7 @@ def _effective_dependency_paths(
 
 
 def key_attributable_from_root(
-    *, key: ValueKey, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    *, key: ValueKey, target_path: KeyPath, root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
     host_dataset: SlayerDataset, host_name: Optional[str] = None,
 ) -> bool:
@@ -594,7 +597,7 @@ def key_attributable_from_root(
 
 
 def key_broadcast_reason(
-    *, key: ValueKey, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    *, key: ValueKey, target_path: KeyPath, root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
     host_dataset: SlayerDataset, host_name: Optional[str] = None,
 ) -> str:
@@ -639,7 +642,7 @@ def _onto_home_spine(
 
 
 def _resolved_by_root_sibling(
-    *, hp: Tuple[str, ...], via_host: Tuple[str, ...], target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    *, hp: KeyPath, via_host: KeyPath, target_path: KeyPath, root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> bool:
     """The host route is unsafe, but the root reaches the sibling through its own relationship."""
@@ -651,7 +654,7 @@ def _resolved_by_root_sibling(
 
 
 def _reroot_leaf_via_host(
-    r: ValueKey, *, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    r: ValueKey, *, target_path: KeyPath, root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], host_name: str,
 ) -> Optional[ValueKey]:
     if not isinstance(r, (FieldKey, FieldSqlKey, StarKey, TimeTruncKey)):
@@ -691,7 +694,7 @@ _PATH_LEAVES = (FieldKey, FieldSqlKey, StarKey)
 
 
 def reroot_from_root(
-    key: _RerootableT, *, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    key: _RerootableT, *, target_path: KeyPath, root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], host_name: str,
 ) -> _RerootableT:
     """Re-anchor a host-coordinate key into the root's coordinates, per leaf, by the same rules ``attributable_from_root`` proves safety with."""
@@ -754,7 +757,7 @@ UNREACHABLE_NO_PATH = "unreachable from the aggregate's root (no relationship pa
 
 
 def _hop_walk_reason(
-    *, root_dataset: SlayerDataset, path: Tuple[str, ...],
+    *, root_dataset: SlayerDataset, path: KeyPath,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[str]:
     """Walk ``path`` from ``root_dataset`` (bidirectional): the
@@ -777,7 +780,7 @@ def _hop_walk_reason(
 
 
 def broadcast_reason(
-    *, host_path: Tuple[str, ...], target_path: Tuple[str, ...],
+    *, host_path: KeyPath, target_path: KeyPath,
     root_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
     host_name: Optional[str] = None,
 ) -> str:
@@ -816,7 +819,7 @@ def assert_partition_key_analysable(
     universe = {**bundle.datasets_by_name, host_m.name: host_m}
     for r in _grain_references(pk):
         spelling = r.anchor if r.anchor is not None else (host_m.name, *r.path)
-        anchor = universe.get(spelling[0])
+        anchor = universe.get(spelling[0]) if isinstance(spelling[0], str) else None
         if anchor is None:
             continue
         at_anchor = r.model_copy(update={"path": spelling[1:], "anchor": None})
@@ -844,7 +847,7 @@ def _grain_references(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey]:
 
 
 def shared_relationship_key_reroot(
-    *, key: ValueKey, target_path: Tuple[str, ...], host_dataset: SlayerDataset,
+    *, key: ValueKey, target_path: KeyPath, host_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[ValueKey]:
     """A host-local dimension that IS a source-side relationship key of the single hop to the root: return the root's target-side key, else ``None``."""
@@ -868,7 +871,7 @@ def shared_relationship_key_reroot(
 
 
 def grain_member_attributable(
-    *, key: ValueKey, target_path: Tuple[str, ...], root_dataset: SlayerDataset,
+    *, key: ValueKey, target_path: KeyPath, root_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], bundle: ResolvedSourceBundle,
     host_dataset: SlayerDataset, host_name: Optional[str] = None,
 ) -> bool:
@@ -1061,22 +1064,52 @@ def determination_broadcast_reason(
     )
 
 
-def _grain_leaves(*, grain: Grain, at: Tuple[str, ...]) -> set:
+def _grain_leaves(*, grain: Grain, at: KeyPath) -> set:
     return {
         leaf for g in grain
         if key_host_path(g) == at and (leaf := _grain_leaf_name(g)) is not None
     }
 
 
-def _entity_seeded(*, grain: Grain, dataset: SlayerDataset, at: Tuple[str, ...]) -> bool:
-    """The grain pins ``dataset`` at ``at`` iff its leaves there cover a unique key set."""
+def _entity_seeded(*, grain: Grain, dataset: SlayerDataset, at: KeyPath) -> bool:
+    """The grain pins ``dataset`` at ``at`` iff its leaves there cover a cell key (Axiom 5)."""
     here = _grain_leaves(grain=grain, at=at)
-    return any(ks and set(ks) <= here for ks in dataset.key_sets)
+    return any(ks and set(ks) <= here for ks in dataset.cell_keys)
+
+
+def grain_non_cell_keys(
+    *, grain: Grain, host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> List[NonCellKey]:
+    """The unique keys ``grain`` covers at a dataset it pins by no cell key: each with its members lacking non-null
+    evidence."""
+    out: List[NonCellKey] = []
+    for at in dict.fromkeys(key_host_path(g) for g in grain if _grain_leaf_name(g) is not None):
+        dataset = _dataset_at(path=at, host_dataset=host_dataset, datasets_by_name=datasets_by_name)
+        if dataset is None or _entity_seeded(grain=grain, dataset=dataset, at=at):
+            continue
+        here = _grain_leaves(grain=grain, at=at)
+        out.extend(
+            NonCellKey(dataset=dataset.name, members=list(k),
+                       unproven=[n for n in k if not dataset.has_non_null_evidence(n)])
+            for k in dataset.unique_keys if k and set(k) <= here)
+    return out
+
+
+def _dataset_at(
+    *, path: KeyPath, host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[SlayerDataset]:
+    if not path:
+        return host_dataset
+    try:
+        chain = follow(root=host_dataset, path=path, datasets_by_name=datasets_by_name)
+    except AmbiguousRelationshipPathError:
+        return None
+    return datasets_by_name.get(chain[-1].to) if chain else None
 
 
 def _hop_pins(
     *, edge: OrientedRelationship, tgt: SlayerDataset, grain: Grain,
-    path: Tuple[str, ...], i: int, pinned_before: bool,
+    path: KeyPath, i: int, pinned_before: bool,
 ) -> bool:
     """The to-one target of ``edge`` stays pinned iff its own entity key is seeded,
     its host-side FK fields are grain members, or the source was pinned and the hop
@@ -1093,7 +1126,7 @@ def _hop_pins(
 
 
 def _path_grain_determined(
-    *, path: Tuple[str, ...], grain: Grain, host_dataset: SlayerDataset,
+    *, path: KeyPath, grain: Grain, host_dataset: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> bool:
     """One closure path of ``grain_determines``: pinned from the host over provably

@@ -53,7 +53,7 @@ from slayer.database.client import (
     schema_objects_of,
     sql_dataset_trial_query,
 )
-from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.dialects import UNTYPED_LIST_TYPES, SqlDialect, dialect_for_ds_type
 from slayer.sql.naming import render_table_name
 from slayer.sql.ossie_source import ossie_source
 from slayer.sql.dialects.schema_names import schema_name_key
@@ -113,6 +113,7 @@ class IntrospectedColumn(BaseModel):
     db_type: str | None = None
     comment: str | None = None
     quoted: bool = False  # SQLAlchemy's ``quoted_name`` flag on ``name``
+    nullable: bool | None = None  # ``None``: the catalog did not state it
 
 
 _NUMERIC_TYPES = NUMERIC_DATATYPES
@@ -296,7 +297,7 @@ def _introspected_field(col: ReflectedColumn, *, name: str, primary_key: bool) -
     return IntrospectedColumn(
         name=name, type=col.narrowed_type, element_type=col.element_type, primary_key=primary_key,
         is_float=col.is_float,
-        db_type=col.db_type, comment=col.comment, quoted=col.quoted,
+        db_type=col.db_type, comment=col.comment, quoted=col.quoted, nullable=col.nullable,
     )
 
 
@@ -320,21 +321,32 @@ async def _introspect_table_columns(
     return [await _inferred_elements(c, client=client, table_name=table_name, ref=ref) for c in columns]
 
 
-async def _inferred_elements(
-    field: IntrospectedColumn, *, client: SqlClient, table_name: str, ref: SchemaRef | None,
-) -> IntrospectedColumn:
-    """An untyped list's element type read from its data with one limited query (Snowflake semi-structured ARRAY)."""
-    if field.type is not DataType.ARRAY or kind_of(field.element_type) is not TypeKind.UNKNOWN:
-        return field
-    dialect = dialect_of(client)
+def _reads_elements(field: IntrospectedColumn, *, dialect: SqlDialect) -> bool:
+    """Whether ``field``'s data names its element type: an opaque list's, or a column of an untyped list type's."""
+    if field.type is DataType.ARRAY:
+        return kind_of(field.element_type) is TypeKind.UNKNOWN
+    return (field.db_type or "").strip().upper() in dialect.untyped_list_types
+
+
+def _table_ref(table_name: str, *, ref: SchemaRef | None) -> exp.Table:
     location = ref.location if ref is not None else None
-    table = exp.Table(
+    return exp.Table(
         this=exp.to_identifier(table_name, quoted=is_quoted_name(table_name) or None),
         db=exp.to_identifier(location.name, quoted=location.name_quoted or None) if location else None,
         catalog=exp.to_identifier(location.catalog, quoted=location.catalog_quoted or None)
         if location and location.catalog else None,
     )
-    query = dialect.list_element_types_query(table=table,
+
+
+async def _inferred_elements(
+    field: IntrospectedColumn, *, client: SqlClient, table_name: str, ref: SchemaRef | None,
+) -> IntrospectedColumn:
+    """An untyped list's element type read from its data with one query (Snowflake semi-structured ARRAY); for a
+    column of an untyped list type that is no list yet (Redshift ``SUPER``), whether it is one (``None``: no)."""
+    dialect = dialect_of(client)
+    if not _reads_elements(field, dialect=dialect):
+        return field
+    query = dialect.list_element_types_query(table=_table_ref(table_name, ref=ref),
                                              column=exp.to_identifier(field.name, quoted=field.quoted or None))
     if query is None:
         return field
@@ -345,8 +357,10 @@ async def _inferred_elements(
     except Exception:  # noqa: BLE001 — an unreadable table keeps its elements opaque
         logger.warning("Could not infer the element type of %s.%s", table_name, field.name, exc_info=True)
         return field
-    names = [next(iter(row.values()), None) for row in rows]
-    return field.model_copy(update={"element_type": dialect.list_element_type(names)})
+    element = dialect.list_element_type([next(iter(row.values()), None) for row in rows])
+    if element is None:
+        return field
+    return field.model_copy(update={"type": DataType.ARRAY, "element_type": element})
 
 
 # --- sql-mode result types (live_schema P2) ---
@@ -565,6 +579,7 @@ def _fields_to_dataset(
 
     primary, unique, keys = _ingested_keys(fields, field_of=field_of, unique_keys=unique_keys,
                                            primary_key=primary_key)
+    not_null = {field_of[c.name] for c in fields if c.nullable is False}
     return SlayerDataset(
         name=name,
         source=ossie_source(sql_table, dialect=dialect) if sql_table is not None else None,
@@ -573,6 +588,7 @@ def _fields_to_dataset(
         primary_key=primary,
         unique_keys=unique,
         enforced_keys=keys if enforces_keys else [],
+        enforced_not_null=list(dict.fromkeys(n for k in unique for n in k if n in not_null and n not in primary)),
         relationships=relationships or [],
         source_kind=source_kind,
         hidden=hidden,
@@ -1337,7 +1353,8 @@ class AdditiveMergeResult(BaseModel):
 
 def _retyped_list(*, persisted: DatasetField, fresh: DatasetField) -> DatasetField | None:
     """A stored non-list field whose live column is a list, re-typed to it (live_schema P1's exception); a stored list's
-    UNKNOWN elements re-inferred for an untyped live list (Snowflake ``ARRAY``). ``None`` when nothing changes."""
+    UNKNOWN elements re-inferred for an untyped live list (Snowflake ``ARRAY``, Redshift ``SUPER``). ``None`` when
+    nothing changes."""
     if fresh.datatype is not DataType.ARRAY:
         return None
     if persisted.datatype is not DataType.ARRAY:
@@ -1349,7 +1366,7 @@ def _retyped_list(*, persisted: DatasetField, fresh: DatasetField) -> DatasetFie
                 a for a in persisted.allowed_aggregations or () if a in DEFAULT_AGGREGATIONS_BY_TYPE[DataType.ARRAY]
             ] or None,
         })
-    inferred = (fresh.db_type or "").strip().upper() == "ARRAY"
+    inferred = (fresh.db_type or "").strip().upper() in UNTYPED_LIST_TYPES
     known = fresh.element_type is not None and not fresh.element_type.is_opaque
     if persisted.datatype is DataType.ARRAY and kind_of(persisted.element_type) is TypeKind.UNKNOWN and inferred and known:
         return persisted.model_copy(update={"element_type": fresh.element_type})
@@ -1524,7 +1541,10 @@ def _additive_merge_existing(
     )
     enforced_keys = _merged_enforced_keys(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
                                           declared=[*([primary_key] if primary_key else []), *unique_keys])
+    enforced_not_null = _merged_enforced_not_null(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
+                                                  primary_key=primary_key, unique_keys=unique_keys)
     metadata_changed = (relationships_metadata_changed or enforced_keys != persisted.enforced_keys
+                        or enforced_not_null != persisted.enforced_not_null
                         or (primary_key, unique_keys) != (persisted.primary_key, persisted.unique_keys))
 
     kind_changed = (
@@ -1545,7 +1565,8 @@ def _additive_merge_existing(
         return AdditiveMergeResult(merged=persisted)
 
     update: dict[str, Any] = {"fields": merged_fields, "relationships": merged_relationships,
-                              "enforced_keys": enforced_keys, "primary_key": primary_key, "unique_keys": unique_keys}
+                              "enforced_keys": enforced_keys, "enforced_not_null": enforced_not_null,
+                              "primary_key": primary_key, "unique_keys": unique_keys}
     if kind_changed:
         update["source_kind"] = fresh.source_kind
     if dataset_described:
@@ -1583,17 +1604,31 @@ def _merged_enforced_keys(
 ) -> list[list[str]]:
     """``persisted``'s enforced keys plus each fresh one that names a ``declared`` key of the merged fields; none
     removed."""
-    by_spelling = {c.physical_name: c.name for c in merged_fields if c.is_base}
-    fresh_names = {c.name: by_spelling.get(_spelling(c)) for c in fresh.fields}
-    declared = [sorted(k) for k in declared]
-    out =[list(k) for k in persisted.enforced_keys]
+    columns = {c.name: c.physical_name for c in merged_fields if c.is_base}
+    live = {c.name: _spelling(c) for c in fresh.fields}
+    out = [list(k) for k in persisted.enforced_keys]
     for key in fresh.enforced_keys:
-        mapped = [fresh_names.get(n) for n in key]
-        if any(m is None for m in mapped):
-            continue
-        names = sorted(m for m in mapped if m is not None)
-        if names in declared and all(sorted(k) != names for k in out):
-            out.append(names)
+        enforced = sorted(live.get(n, n) for n in key)
+        for names in (sorted(k) for k in declared):
+            if all(n in columns for n in names) and sorted(columns[n] for n in names) == enforced and \
+                    all(sorted(k) != names for k in out):
+                out.append(names)
+    return out
+
+
+def _merged_enforced_not_null(
+    *, persisted: SlayerDataset, fresh: SlayerDataset, merged_fields: list[DatasetField], primary_key: list[str],
+    unique_keys: list[list[str]],
+) -> list[str]:
+    """``persisted``'s enforced non-null entries plus each merged unique-key member outside the primary key that reads,
+    unfiltered, a column a fresh entry names; none removed."""
+    live = {c.name: _spelling(c) for c in fresh.fields}
+    members = {n for k in unique_keys for n in k} - set(primary_key)
+    out = list(persisted.enforced_not_null)
+    for name in fresh.enforced_not_null:
+        spelling = live.get(name, name)
+        out.extend(c.name for c in merged_fields if c.is_physical_reader and c.physical_name == spelling
+                   and c.name in members and c.name not in out)
     return out
 
 

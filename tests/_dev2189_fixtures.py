@@ -26,19 +26,21 @@ from slayer.core.policy import (
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient, TypeProbe
-from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import ExplainStatements, ServerProfile
 from slayer.sql.session_policy import ScopedTable, apply_session_policy
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev1739_fixtures import transaction
 from tests._engine_helpers import owned_query_engine
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
+from tests._tier2_connect import minimal_fields
 
 TENANT = "org"
 TENANT_VALUE = "a"
 
 EXECUTED_DIALECTS = ("sqlite", "duckdb", "postgres")
-EMITTED_DIALECTS = ("bigquery", "tsql", "snowflake", "clickhouse", "mysql")
-NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "tsql"})
+EMITTED_DIALECTS = tuple(d for d in TIER1_DIALECTS if d not in EXECUTED_DIALECTS)
+NO_LIST_DIALECTS = frozenset({"sqlite", "mysql", "mariadb", "tsql", "oracle"})
 
 #: Tables carrying the tenant column; ``regions`` is shared reference data without it.
 TENANT_TABLES = frozenset({"customers", "orders", "items"})
@@ -186,7 +188,7 @@ async def file_engine(backend: str) -> AsyncGenerator[tuple[SlayerQueryEngine, D
 async def emission_engine(dialect: str) -> AsyncGenerator[tuple[SlayerQueryEngine, DatasourceConfig]]:
     """A policy-free engine on a ``dialect``-typed datasource with no database behind it."""
     with tempfile.TemporaryDirectory() as tmp:
-        ds = DatasourceConfig(name="test", type=dialect)
+        ds = DatasourceConfig(name="test", type=dialect, **minimal_fields(dialect))
         storage = YAMLStorage(base_dir=tmp)
         await storage.save_datasource(ds)
         async with owned_query_engine(storage=storage) as engine:
@@ -274,26 +276,22 @@ def shape_supported(*, shape: str, dialect: str) -> bool:
 # --------------------------------------------------------------------------- #
 # The reference: the previous rewrite of the rendered, unscoped SQL
 # --------------------------------------------------------------------------- #
-def sqlglot_name(dialect: str) -> str:
-    return get_dialect(dialect).sqlglot_name
-
-
 def reference_scoped_sql(*, sql: str, dialect: str, policy: SessionPolicy, has_column) -> str:
     """Parse the unscoped render, apply ``policy`` to that tree, render it."""
-    tree: Expr = sqlglot.parse_one(sql, read=dialect)
-    scoped = apply_session_policy(tree, sql_dialect=get_dialect(dialect), policy=policy, has_column=has_column)
-    return scoped.sql(dialect=dialect)
+    tree: Expr = sqlglot.parse_one(sql, read=sqlglot_name(dialect))
+    scoped = apply_session_policy(tree, sql_dialect=dialect_for_ds_type(dialect), policy=policy, has_column=has_column)
+    return scoped.sql(dialect=sqlglot_name(dialect))
 
 
 def parsed_query(sql: str, *, dialect: str) -> exp.Query:
     """``sql`` parsed; a rendered statement is always a query."""
-    tree = sqlglot.parse_one(sql, read=dialect)
+    tree = sqlglot.parse_one(sql, read=sqlglot_name(dialect))
     assert isinstance(tree, exp.Query)
     return tree
 
 
 def normalized(sql: str, *, dialect: str) -> str:
-    return sqlglot.parse_one(sql, read=dialect).sql(dialect=dialect)
+    return sqlglot.parse_one(sql, read=sqlglot_name(dialect)).sql(dialect=sqlglot_name(dialect))
 
 
 def refusal(exc: ForcedFilterError) -> tuple[Optional[str], Optional[str]]:

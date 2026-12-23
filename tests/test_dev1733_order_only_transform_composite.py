@@ -1018,7 +1018,7 @@ class TestStillGuarded:
         )
         planned = PlannedQuery(
             source_relation="orders",
-            row_slots=[slot],
+            slots=[slot],
             order=[OrderEntry(
                 slot_id="s0", direction="asc", phase=Phase.ROW,
             )],

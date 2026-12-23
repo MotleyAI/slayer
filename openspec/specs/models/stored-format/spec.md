@@ -94,8 +94,8 @@ Every dataset, field, metric, relationship and model SHALL be stored with its Os
 - a field's and a metric's display label as `display_name`, and every `extended_metadata` property (`group_labels`, `hidden`, `desired_direction`, `default_aggregation`, `default_time_granularity`) in core, as `models/extended-metadata` specifies; a field's Ossie `label` as written.
 
 SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` payload; a document whose entities carry no `SLAYER` entry SHALL read as current. Each `SLAYER` entry SHALL be `{vendor_name: SLAYER, data}` with `data` holding `version` (4), `kind`, `entity`, `fingerprint` and, by kind:
-- `field`: `field` with `expression`, `filter`, `datatype`, `format`, `granularity`, `time_zone`, `allowed_aggregations`, `meta`, `element_type`, `db_type`, `sampled`, `sampled_values`, `distinct_count`;
-- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality), `enforced_keys`, and `primary_key` and `unique_keys` (only the keys naming a field core does not hold; a field member carries no key flag);
+- `field`: `field` with `expression`, `filter`, `datatype`, `format`, `granularity`, `time_zone`, `allowed_aggregations`, `meta`, `element_type`, `db_type`, `sampled`, `sampled_values`, `distinct_count`, `not_null`;
+- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality), `enforced_keys`, `enforced_not_null`, and `primary_key` and `unique_keys` (only the keys naming a field core does not hold; a field member carries no key flag);
 - `metric`: `dataset` and `metric`;
 - `relationship`: `declarations`, each a `dataset` (the relationship's `from`) and a `relationship` carrying no cardinality, its fingerprint covering the core `cardinality` (absent read as `ManyToOne`);
 - `semantic_model`: `metrics` (model-scoped metrics core cannot hold), `relationships` (relationships whose `from` dataset it holds and whose `to` dataset another model holds) and `documents` (boundaries of a merged export).
@@ -128,7 +128,7 @@ This shape SHALL NOT change without a new payload version that every later relea
 
 #### Scenario: A payload holds no defaults
 - **WHEN** `create_dataset` saves a dataset with a time zone on one field, a row filter, no access tags and no hidden members
-- **THEN** its `SLAYER` entry holds the field's `time_zone` and the filter, and no `hidden: false`, no empty list or mapping and no `query_variables` key at any depth
+- **THEN** its `SLAYER` entry holds the field's `time_zone` and the filter, and no `hidden: false`, no `not_null: false`, no empty list or mapping and no `query_variables` key at any depth
 
 #### Scenario: A relationship with default settings has no SLAYER entry
 - **WHEN** a one-to-many relationship named `customers_orders` is saved with a left join and default trust
@@ -142,8 +142,12 @@ This shape SHALL NOT change without a new payload version that every later relea
 - **WHEN** a stored field's version-4 payload holds `hidden: false` and `allowed_aggregations: []` with a fingerprint version 1, and a stored relationship's payload holds only default settings
 - **THEN** both load with no upgrade warning and the meaning of their minimal forms, and their fingerprints verify
 
+#### Scenario: Non-null evidence is stored in the SLAYER entries
+- **WHEN** a dataset whose field `email` declares `not_null: true` and which lists `phone` in `enforced_not_null` is saved in YAML and in SQLite, and loaded
+- **THEN** the field's `SLAYER` entry holds `not_null: true`, the dataset's `SLAYER` entry holds `enforced_not_null: [phone]`, both payloads are version 4, and the dataset loads with both; a document stored before this release loads with no `not_null` and no `enforced_not_null`
+
 ### Requirement: Names are stored as written
-Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). The one name SLayer cannot reference yet is a dataset, field, metric or relationship name starting with `__slayer_`: it SHALL load inert, with a structured load warning naming it, visible on `inspect` and `datasets_summary`: no query reads it, search does not list it, the rest of its model loads, and its text round-trips. A save SLayer authors that adds such a name SHALL be refused with a typed error naming it.
+Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). A dataset, field, metric or relationship name starting with `__slayer_` SHALL be no exception: it SHALL load with no warning, queries SHALL read it, search SHALL list it, and a save SLayer authors that adds one SHALL succeed.
 
 #### Scenario: A dotted field name round-trips
 - **WHEN** an Ossie document declares a field named `amount.usd` beside a field `amount`
@@ -154,12 +158,12 @@ Every name SHALL be stored exactly as written, as any non-empty string, with no 
 - **THEN** each store returns every name exactly as written, with no warning
 
 #### Scenario: A reserved-prefix name loads inert
-- **WHEN** an Ossie document declares a field named `__slayer_x` beside a field `amount`
-- **THEN** the document loads with a warning naming `__slayer_x`, a query of `sum(orders.amount)` succeeds, and exporting reproduces `__slayer_x` unchanged
+- **WHEN** an Ossie document declares a dataset `__slayer_ds`, a field `__slayer_x`, a metric `__slayer_m` and a relationship `__slayer_r`
+- **THEN** the document loads with no warning, `inspect` and `datasets_summary` show no warning for any of them, search lists the dataset, field and metric, a query of `sum(orders.__slayer_x)` succeeds, and exporting reproduces each name unchanged
 
 #### Scenario: Authoring a reserved-prefix name is refused
-- **WHEN** a dataset tool adds a field named `__slayer_x`
-- **THEN** the save fails with the typed error naming it, and nothing is stored
+- **WHEN** a dataset tool adds a field named `__slayer_x`, a metric named `__slayer_m` and a relationship named `__slayer_r`, and a dataset named `__slayer_ds` is saved
+- **THEN** each save succeeds and the stored document declares each name
 
 ### Requirement: Every stored model is Ossie-valid
 For every model a store holds, its resolved document SHALL pass the vendored `ossie-schema.json` and upstream `validation/validate.py`, and each of its dataset documents' `dataset` SHALL pass the vendored schema's `Dataset` definition. Every model document SLayer writes SHALL pass Ossie's split-model schema (`ossie-split-model-schema.json`), and every dataset document SLayer writes SHALL pass Ossie's dataset-document schema (`ossie-dataset-schema.json`), both as vendored from apache/ossie PR 827.

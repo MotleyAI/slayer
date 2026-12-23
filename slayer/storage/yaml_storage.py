@@ -36,6 +36,7 @@ try:  # POSIX-only; Windows users get the no-op fallback.
 except ImportError:  # pragma: no cover — Windows
     _fcntl = None  # type: ignore[assignment]
 
+from slayer.core.deprecation import outside_stacklevel, warn_deprecated
 from slayer.core.errors import IdCollisionError, ReadOnlyOpenError, StoredDocumentLoadError, upgrade_needed
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.memories.models import Memory, _validate_memory_id_charset
@@ -53,6 +54,7 @@ from slayer.storage.stored_layout import JOURNAL, Folder, FolderWrite, applied, 
 from slayer.storage.content_fingerprint import StatKey, stat_key, tree_fingerprint
 from slayer.storage.document_loading import Loaded, stored_document_boundary
 from slayer.storage.sidecar_embedding_store import (
+    NoEmbeddingStore,
     SidecarEmbeddingsMixin,
     SidecarEmbeddingStore,
 )
@@ -63,6 +65,8 @@ from slayer.storage.v4_migration import flat_dataset_files, migrate_yaml_layout
 
 _LEGACY_RENAMES = ("embeddings.yaml", "counters.yaml")
 _LEGACY_MEMORIES = "memories.yaml"
+_PRE_2_0_OPEN = ("moving a pre-2.0 store on open is deprecated and removed in SLayer 3.0: "
+                 "upgrade older stores with `slayer storage upgrade`")
 _YAML_EXTS = (".yaml", ".yml")  # NOSONAR(S1192) — full filenames in _LEGACY_RENAMES are semantically distinct from this extension tuple
 
 _MD_FENCE = "---\n"
@@ -362,8 +366,9 @@ def _check_read_only_open(base_dir: str) -> None:
 class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
     _ids_collide_as_filenames = True
 
-    def __init__(self, base_dir: str, *, read_only: bool = False):
-        """``read_only`` opens the store without creating or migrating anything, and refuses every write."""
+    def __init__(self, base_dir: str, *, read_only: bool = False, embeddings: bool = True):
+        """``read_only`` opens the store without creating or migrating anything, and refuses every write; without
+        ``embeddings`` it keeps none and opens no embedding sidecar."""
         self.base_dir = base_dir
         self.models_dir = os.path.join(base_dir, "models")
         self.datasources_dir = os.path.join(base_dir, "datasources")
@@ -394,26 +399,44 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if read_only:
             _check_read_only_open(base_dir)
             self._opened_read_only = base_dir
-            self._embeddings_store = SidecarEmbeddingStore(db_path=embeddings_path, read_only=True)
+            self._embeddings_store = (SidecarEmbeddingStore(db_path=embeddings_path, read_only=True) if embeddings
+                                      else NoEmbeddingStore())
             return
         os.makedirs(self.datasources_dir, exist_ok=True)
         os.makedirs(self._memories_dir, exist_ok=True)
         # Idempotent — moves any pre-v4 flat files into <data_source>/ subdirs.
+        flat = bool(flat_dataset_files(self.models_dir))
         migrate_yaml_layout(base_dir)
+        if flat:
+            warn_deprecated(
+                f"YAML store {base_dir!r} held datasets in the pre-v4 flat layout, moved on open; "
+                f"{_PRE_2_0_OPEN}", removal="3.0", stacklevel=outside_stacklevel())
         # One-time migration of a legacy flat ``memories.yaml`` into
         # per-id ``.md`` files. Fails loud on a corrupt/non-list legacy file
         # (never deletes it); a crash mid-migration re-runs cleanly.
+        split = os.path.exists(self._memories_path)
         migrate_memories_layout(base_dir)
+        if split:
+            warn_deprecated(
+                f"YAML store {base_dir!r} held memories in the legacy memories.yaml file, split on open; "
+                f"{_PRE_2_0_OPEN}", removal="3.0", stacklevel=outside_stacklevel())
         # Idempotent — rename legacy sidecar files out of the way.
         # If a ``.legacy`` companion already exists (user upgraded twice or
         # manually restored), leave both files in place so we never clobber
         # an existing backup.
+        renamed = []
         for filename in _LEGACY_RENAMES:
             current = os.path.join(base_dir, filename)
             legacy = os.path.join(base_dir, filename + ".legacy")
             if os.path.exists(current) and not os.path.exists(legacy):
                 os.rename(current, legacy)
-        self._embeddings_store = SidecarEmbeddingStore(db_path=embeddings_path)
+                renamed.append(filename)
+        if renamed:
+            warn_deprecated(
+                f"YAML store {base_dir!r} held {' and '.join(renamed)}, renamed to <file>.legacy on open; "
+                f"{_PRE_2_0_OPEN}", removal="3.0", stacklevel=outside_stacklevel())
+        self._embeddings_store = (SidecarEmbeddingStore(db_path=embeddings_path) if embeddings
+                                  else NoEmbeddingStore())
 
     # ---- cache keys --------------------------------------------------------
 
@@ -1150,7 +1173,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if entities is None:
             return memories, errors
         wanted = set(entities)
-        return [m for m in memories if wanted & set(m.entities)], errors
+        return [m for m in memories if wanted & set(m.effective_entities)], errors
 
     async def _delete_memory_row(self, memory_id: str) -> bool:
         with self._memories_file_lock():

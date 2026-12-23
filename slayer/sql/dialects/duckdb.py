@@ -28,7 +28,7 @@ from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
     QUOTIENT_GUARD_DIGITS,
     ArrayAggOrder,
-    LIST_ELEMENT,
+    fresh_name,
     PORTABLE_LIBRARY,
     LocalDatabase,
     NativeFn,
@@ -62,6 +62,7 @@ from slayer.sql.dialects.reflection import (
     best_effort,
     call,
     clean_comment,
+    catalog_nullable,
     col,
     column_from_type_string,
     eq_literal,
@@ -84,7 +85,7 @@ _NON_SCALAR_JSON = ("OBJECT", "ARRAY", "NULL")
 
 def _compact(values: Expression) -> Expression:
     """``[e FOR e IN values IF e IS NOT NULL]``: DuckDB 2 rejects the ``->`` lambda, 1.1–1.2 lack ``lambda e:``."""
-    element = exp.column(LIST_ELEMENT)
+    element = exp.column(fresh_name("e", values))
     return exp.Array(expressions=[exp.Comprehension(
         this=element, expression=element.copy(), iterator=values.copy(), condition=is_not_null(element.copy()),
     )])
@@ -169,6 +170,7 @@ class DuckdbDialect(SqlDialect):
     ilike_native: ClassVar[bool] = True
     set_all_native: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"duckdb"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"duckdb"})
     explain_prefix: str | None = "EXPLAIN ANALYZE"
     log10_native: bool = True
@@ -408,7 +410,7 @@ class DuckdbDialect(SqlDialect):
         table: str, schema: str | None, catalog: str | None,
     ) -> list[ReflectedColumn]:
         query = (
-            exp.select(col("column_name"), col("data_type"), col("comment"))
+            exp.select(col("column_name"), col("data_type"), col("comment"), col("is_nullable"))
             .from_(table_function("duckdb_columns"))
             .where(all_of(_scope(table=table, schema=schema, catalog=catalog)))
             .order_by(col("column_index"))
@@ -417,8 +419,9 @@ class DuckdbDialect(SqlDialect):
             column_from_type_string(
                 name=name, data_type=dtype, comment=comment, overrides=_TYPE_NAME_OVERRIDES,
                 zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types,
+                nullable=catalog_nullable(nullable),
             )
-            for name, dtype, comment in fetch(connection, query, dialect=self.sqlglot_name)
+            for name, dtype, comment, nullable in fetch(connection, query, dialect=self.sqlglot_name)
         ]
 
     def describe_cursor_column(self, description_row: Sequence[Any]) -> ResultColumnType | None:

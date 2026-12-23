@@ -10,7 +10,7 @@ import contextlib
 import importlib
 import json
 import threading
-from collections.abc import Generator, Sequence
+from collections.abc import Generator
 from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal
@@ -35,7 +35,7 @@ from slayer.sql.dialects.base import (
     DEFAULT_DECIMAL_PRECISION,
     NativeFn,
     COMPARISON_NODES,
-    LIST_ELEMENT,
+    fresh_name,
     LIST_POSITION,
     LIST_VALUE,
     ListRelation,
@@ -62,9 +62,6 @@ from slayer.sql.dialects.base import (
     operand_copy,
     text_try_cast,
     zone_name,
-)
-from slayer.sql.dialects._ordered_set_split import (
-    Columns, PercentileColumns, complement_fraction, discrete_percentile, split_percentile_selects,
 )
 from slayer.sql.dialects.patterns import RE2, RegexFlavour
 from slayer.sql.dialects.drivers import import_driver
@@ -93,7 +90,6 @@ _NUMERIC = exp.DataType.build("NUMERIC", dialect="bigquery")
 _BIGNUMERIC_DIGITS = 38
 
 
-_ELEMENT, _WANTED, _OFFSET = LIST_ELEMENT, "__slayer_w", "__slayer_o"
 
 
 def _over_elements(values: Expression, name: str) -> exp.Select:
@@ -162,24 +158,56 @@ def _durable_oauth_material(raw: str) -> str:
     return json.dumps(durable, sort_keys=True, default=str)
 
 
-def _analytic(function: type[exp.PercentileCont] | type[exp.PercentileDisc]) -> PercentileColumns:
-    """``F(v, p) OVER (PARTITION BY <keys>)`` per row, its MAX per group; a descending ``PERCENTILE_DISC`` is ranked
-    (no ascending fraction picks its value)."""
-
-    def columns(p: Expr, value: Expr, partition: Sequence[Expr], *, descending: bool) -> Columns:
-        if descending and function is exp.PercentileDisc:
-            return discrete_percentile(p, value, partition, descending=True)
-        fraction = complement_fraction(p) if descending else p
-        window = exp.Window(this=function(this=value.copy(), expression=fraction.copy()),
-                            partition_by=[k.copy() for k in partition])
-        return [window], lambda reads: exp.Max(this=reads[0])
-
-    return columns
+_ORDERED_SET = (exp.PercentileCont, exp.PercentileDisc)
+_INT64 = exp.DataType.build("BIGINT")
 
 
-def _percentile_columns(node: exp.WithinGroup) -> Optional[PercentileColumns]:
-    kind = type(node.this)
-    return _analytic(kind) if kind in (exp.PercentileCont, exp.PercentileDisc) else None
+def _int64(value: Expression) -> Expression:
+    return exp.Cast(this=value, to=_INT64.copy())
+
+
+def _inline_ordered_set(node: exp.WithinGroup, where: Optional[Expression]) -> Expression:
+    """The group's non-NULL values (those matching ``where``) sorted into an array, read at the percentile's
+    position(s)."""
+    p, ordered = node.this.this, node.expression.expressions[0]
+    value, descending = ordered.this, bool(ordered.args.get("desc"))
+    if where is not None:
+        value = exp.If(this=where.copy(), true=value.copy(), false=exp.Null())
+    count = exp.Count(this=value.copy())
+
+    def at(position: Expression) -> Expression:
+        values = exp.IgnoreNulls(this=exp.ArrayAgg(this=exp.Order(this=value.copy(), expressions=[
+            exp.Ordered(this=value.copy(), desc=descending or None, nulls_first=not descending)])))
+        return exp.Bracket(this=values, expressions=[position], offset=0, safe=True)
+
+    if isinstance(node.this, exp.PercentileDisc):
+        rank = exp.Greatest(this=_int64(exp.Ceil(this=exp.Mul(this=p.copy(), expression=count))),
+                            expressions=[exp.Literal.number(1)])
+        return at(exp.Sub(this=rank, expression=exp.Literal.number(1)))
+    h = exp.Mul(this=p.copy(), expression=exp.Paren(this=exp.Sub(this=count, expression=exp.Literal.number(1))))
+    f = exp.Paren(this=exp.Sub(this=h.copy(), expression=exp.Floor(this=h.copy())))
+    lo, hi = at(_int64(exp.Floor(this=h.copy()))), at(_int64(exp.Ceil(this=h.copy())))
+    lerp = exp.Add(
+        this=exp.Mul(this=lo.copy(), expression=exp.Paren(this=exp.Sub(this=exp.Literal.number(1), expression=f.copy()))),
+        expression=exp.Mul(this=hi, expression=f.copy()),
+    )
+    return exp.If(this=exp.EQ(this=f, expression=exp.Literal.number(0)), true=lo, false=lerp)
+
+
+def _lowered_ordered_set(node: Expr) -> Expr:
+    """An ordered-set node (with its ``FILTER``) as its inline aggregate; one under ``OVER`` is refused."""
+    within, where = node, None
+    if isinstance(node, exp.Filter) and isinstance(node.this, exp.WithinGroup):
+        within, where = node.this, node.expression.this
+    if not (isinstance(within, exp.WithinGroup) and isinstance(within.this, _ORDERED_SET)):
+        return node
+    if isinstance(node.parent, exp.Window) and node.arg_key == "this":
+        name = "PERCENTILE_CONT" if isinstance(within.this, exp.PercentileCont) else "PERCENTILE_DISC"
+        raise WindowFunctionError(
+            summary=f"{name} … WITHIN GROUP cannot run as a window function on BigQuery.",
+            suggestion="Use it as an aggregation, without OVER.",
+        )
+    return _inline_ordered_set(within, where=where)
 
 
 #: Set while SLayer's client executes and fetches: the library's JSON cells stay the server's text.
@@ -320,6 +348,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     })
     array_cast_types: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"bigquery"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"bigquery"})
     primary_key_inspector_only: bool = True
     # BigQuery has no SQL-level EXPLAIN.
@@ -408,8 +437,10 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         return text_try_cast(value, to)
 
     def rewrite_statement(self, statement: Expression) -> Expression:
-        """``PERCENTILE_CONT`` and ``PERCENTILE_DISC`` are analytic only."""
-        return split_percentile_selects(statement.copy(), columns=_percentile_columns)
+        """``PERCENTILE_CONT`` / ``PERCENTILE_DISC … WITHIN GROUP`` lowered in place: BigQuery has neither aggregate."""
+        lowered = statement.transform(_lowered_ordered_set)
+        assert isinstance(lowered, Expression)
+        return lowered
 
     def cast_type_supported(self, data_type: exp.DataType) -> bool:
         """``BIGNUMERIC`` holds 38 integer and 38 fractional digits; a wider ``DECIMAL`` cannot be expressed."""
@@ -450,7 +481,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         wide = scale > _NUMERIC_SCALE or len(digits) - scale > _NUMERIC_INTEGER_DIGITS
         return self.build_cast(lit(format(value, "f")), _BIGNUMERIC.copy() if wide else _NUMERIC.copy())
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
         """``BIGNUMERIC``: ``CAST`` takes no type parameters, and ``NUMERIC`` has nine fractional digits."""
         return _BIGNUMERIC.copy()
 
@@ -464,8 +495,9 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
 
     def build_list_set(self, values: Expression, element: Optional[DataType]) -> Expression:
         """A NULL list is stored as ``[]`` and reads as it."""
-        e = exp.column(_ELEMENT)
-        rows = _over_elements(values, _ELEMENT).distinct().where(is_not_null(e)).order_by(e.copy())
+        name = fresh_name("e", values)
+        e = exp.column(name)
+        rows = _over_elements(values, name).distinct().where(is_not_null(e)).order_by(e.copy())
         return exp.Array(expressions=[rows])
 
     def build_list_key(self, values: Expression) -> Expression:
@@ -473,16 +505,19 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         return anon("TO_JSON_STRING", values)
 
     def list_contains(self, values: Expression, value: Expression) -> Expression:
-        return exp.Exists(this=_over_elements(values, _ELEMENT).where(
-            exp.EQ(this=exp.column(_ELEMENT), expression=operand_copy(value))))
+        name = fresh_name("e", values, value)
+        return exp.Exists(this=_over_elements(values, name).where(
+            exp.EQ(this=exp.column(name), expression=operand_copy(value))))
 
     def list_overlaps(self, values: Expression, other: Expression) -> Expression:
-        return exp.Exists(this=_over_elements(values, _ELEMENT).where(
-            exp.In(this=exp.column(_ELEMENT), unnest=exp.Unnest(expressions=[other.copy()]))))
+        name = fresh_name("e", values, other)
+        return exp.Exists(this=_over_elements(values, name).where(
+            exp.In(this=exp.column(name), unnest=exp.Unnest(expressions=[other.copy()]))))
 
     def list_contains_all(self, values: Expression, other: Expression) -> Expression:
-        missing = _over_elements(other, _WANTED).where(exp.and_(
-            is_not_null(exp.column(_WANTED)), exp.Not(this=self.list_contains(values, exp.column(_WANTED)))))
+        wanted = fresh_name("w", values, other)
+        missing = _over_elements(other, wanted).where(exp.and_(
+            is_not_null(exp.column(wanted)), exp.Not(this=self.list_contains(values, exp.column(wanted)))))
         return exp.Not(this=exp.Exists(this=missing))
 
     def list_relation(
@@ -490,15 +525,16 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         positioned: bool = False,
     ) -> ListRelation:
         """``UNNEST`` of a ``STRUCT<value[, position]>`` array, so the element reads as ``alias.value``."""
-        element_ref = exp.column(_ELEMENT)
+        element_name, offset = fresh_name("e", values), fresh_name("o", values)
+        element_ref = exp.column(element_name)
         elements = exp.Unnest(
-            expressions=[values.copy()], alias=exp.TableAlias(columns=[exp.to_identifier(_ELEMENT)]),
-            offset=exp.to_identifier(_OFFSET) if positioned else None,
+            expressions=[values.copy()], alias=exp.TableAlias(columns=[exp.to_identifier(element_name)]),
+            offset=exp.to_identifier(offset) if positioned else None,
         )
         rows = exp.Select(kind="STRUCT").select(exp.alias_(element_ref, LIST_VALUE)).from_(elements).where(
             is_not_null(element_ref))
         if positioned:
-            rows = rows.select(exp.alias_(exp.column(_OFFSET), LIST_POSITION))
+            rows = rows.select(exp.alias_(exp.column(offset), LIST_POSITION))
         return ListRelation(relation=exp.Unnest(
             expressions=[exp.Array(expressions=[rows])], alias=exp.TableAlias(columns=[alias.copy()]),
         ))
@@ -651,7 +687,7 @@ class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
         if location.catalog and "." not in dataset:
             dataset = f"{location.catalog}.{dataset}"
         return (
-            exp.select(col("column_name"), col("data_type"))
+            exp.select(col("column_name"), col("data_type"), col("is_nullable"))
             .from_(relation("COLUMNS", db="INFORMATION_SCHEMA", catalog=exp.to_identifier(dataset, quoted=True)))
             .where(eq_literal(col("table_name"), table))
             .order_by(col("ordinal_position"))

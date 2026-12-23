@@ -29,11 +29,7 @@ def _dev1840_attach(planned: PlannedQuery, root: str) -> RegroupAttachPlan:
 
 
 def _slots_by_id(planned):
-    slots = {}
-    for name in ("row_slots", "aggregate_slots", "combined_expression_slots"):
-        for slot in getattr(planned, name, []) or []:
-            slots[slot.id] = slot
-    return slots
+    return {slot.id: slot for slot in planned.slots}
 
 
 def _typing(mask) -> str:

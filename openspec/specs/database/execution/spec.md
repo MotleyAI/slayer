@@ -168,12 +168,15 @@ timeout cannot be applied and the database is not best-effort, the statement
 SHALL fail with the database's error rather than run unbounded.
 
 A `motherduck` datasource's server accepts a timeout statement and does not
-enforce it. There the client SHALL send no timeout statement and SHALL itself
+enforce it, and an `oracle` datasource's server has no statement timeout a
+session can set. On both the client SHALL send no timeout statement and SHALL itself
 cancel the statement at the server when the timeout elapses. The call SHALL then
 fail with a SLayer client error that names the datasource and the timeout, SHALL
 NOT be retried, and SHALL leave its connection usable for the next statement. A
 cancel the server does not acknowledge within the datasource's connect limit
-SHALL fail the call with the same error and discard the connection. A statement
+SHALL fail the call with the same error and discard the connection; an Oracle
+server before 21c acknowledges no cancel, so there every timed-out statement
+discards its connection. A statement
 that ends before its timeout SHALL NOT be cancelled, and no later statement on
 that connection SHALL be cancelled on its account. A statement whose caller
 stopped waiting SHALL still be cancelled when its timeout elapses.
@@ -199,9 +202,23 @@ stopped waiting SHALL still be cancelled when its timeout elapses.
 - **THEN** the session's `STATEMENT_TIMEOUT_IN_SECONDS` is 120 before the
   query runs
 
+#### Scenario: Redshift
+- **WHEN** a query runs with a 120-second timeout on a `redshift` datasource, through each supported driver
+- **THEN** the session's `statement_timeout` is 120000 milliseconds before the query runs
+
+#### Scenario: Redshift timeout is enforced
+- **WHEN** a query that runs longer than 2 seconds runs with a 1-second timeout on a `redshift` datasource
+- **THEN** the query fails with Redshift's statement-cancelled error, and the next query on that connection
+  returns its rows
+
+#### Scenario: A rejected Redshift timeout fails the query
+- **WHEN** a `redshift` datasource rejects the timeout statement
+- **THEN** the query is not run, the database's error is raised, and no `statement_timeout_skipped` warning is
+  given
+
 #### Scenario: The timeout is set once per connection
 - **WHEN** three queries with a 120-second timeout run one after another on
-  one pooled `postgres`, `mysql` or `snowflake` connection
+  one pooled `postgres`, `mysql`, `snowflake` or `redshift` connection
 - **THEN** the timeout statement is sent before the first query only
 
 #### Scenario: A changed timeout is re-set once
@@ -314,6 +331,18 @@ stopped waiting SHALL still be cancelled when its timeout elapses.
 #### Scenario: The MotherDuck type probe is timed and guarded
 - **WHEN** the column-type probe runs on a `motherduck` datasource
 - **THEN** it runs inside a read-only transaction under a 60-second client-side timeout
+
+#### Scenario: Oracle timeout is enforced by the client
+- **WHEN** a statement that runs longer than 1 second runs with a 1-second timeout on an `oracle`
+  datasource on 21c and on 23ai, through the synchronous and the asynchronous path
+- **THEN** the server receives no timeout statement, the statement is cancelled at the server after
+  about 1 second, the call fails with a SLayer client error naming the datasource and the 1-second
+  timeout, and the next query on that connection returns its rows
+
+#### Scenario: Oracle 18c discards a timed-out connection
+- **WHEN** the same statement runs with a 1-second timeout on an `oracle` datasource on 18c
+- **THEN** the call fails with the same error within the connect limit of its timeout, that connection
+  serves no further statement, and the next query on that datasource returns its rows
 
 ### Requirement: A skipped timeout is reported
 Whenever a query runs without the statement timeout its caller asked for, the
@@ -578,10 +607,12 @@ loop. One client SHALL serve several event loops on several threads at once.
 
 ### Requirement: A connection URL that names no driver uses the type's default driver
 For a datasource type that declares a default driver (postgres/postgresql: psycopg; mysql/mariadb:
-pymysql; clickhouse: http; sqlserver/mssql/tsql: pyodbc; oracle: oracledb; athena: rest), a connection URL — the datasource's
+pymysql; clickhouse: http; sqlserver/mssql/tsql: pyodbc; oracle: oracledb; athena: rest; redshift:
+redshift_connector), a connection URL — the datasource's
 `connection_string`, or the URL built from its structured fields — whose backend is one the type
 serves (postgres/postgresql: `postgresql`; mysql/mariadb: `mysql` and `mariadb`; clickhouse:
-`clickhouse`; sqlserver/mssql/tsql: `mssql`; oracle: `oracle`; athena: `awsathena`) and which names no driver SHALL connect with the type's
+`clickhouse`; sqlserver/mssql/tsql: `mssql`; oracle: `oracle`; athena: `awsathena`; redshift: `redshift`) and
+which names no driver SHALL connect with the type's
 default driver on the URL's own backend, whatever the installed SQLAlchemy's own default driver for
 that backend is. Credentials, host, port, database and query parameters SHALL be preserved.
 
@@ -611,7 +642,7 @@ stored `connection_string` SHALL NOT be rewritten.
 - **THEN** the connection URL is exactly the `connection_string`
 
 #### Scenario: Types without a default driver are untouched
-- **WHEN** a sqlite, duckdb, snowflake, trino, redshift or unregistered-type datasource connects,
+- **WHEN** a sqlite, duckdb, snowflake, trino or unregistered-type datasource connects,
   including a sqlite `:memory:` datasource
 - **THEN** its connection URL is exactly as given or as built today
 
@@ -635,6 +666,10 @@ stored `connection_string` SHALL NOT be rewritten.
 - **THEN** they connect as `oracle+oracledb://u:p@h:1521/?service_name=s` and
   `awsathena+rest://K:S@athena.us-east-1.amazonaws.com:443/d?s3_staging_dir=s3%3A%2F%2Fb%2F`
   respectively
+
+#### Scenario: A bare Redshift URL uses redshift_connector
+- **WHEN** a redshift datasource's `connection_string` is `redshift://u:p%40ss@h:5439/d`
+- **THEN** it connects as `redshift+redshift_connector://u:p%40ss@h:5439/d`
 
 ### Requirement: Cancelling a client's blocking database call returns at once
 
@@ -701,7 +736,7 @@ into a transaction-mode pooler is the one exception.
 
 #### Scenario: Every Tier-1 networked database
 - **WHEN** three statements run in a row on a `mysql`, `sqlserver`, `clickhouse`, `trino`,
-  `bigquery` or `snowflake` datasource
+  `bigquery`, `snowflake` or `redshift` datasource, a `redshift` one through each supported driver
 - **THEN** the database receives exactly one request for each statement after the first
 
 #### Scenario: Snowflake session overrides are set once per connection
@@ -851,7 +886,7 @@ hint:
 - when the connection URL selects the type's default driver and the type has a SLayer extra, the hint
   SHALL be `pip install 'motley-slayer[<extra>]'` with that type's extra (postgres/postgresql, mysql,
   mariadb, clickhouse, sqlserver/mssql/tsql, snowflake, bigquery, trino, databricks, oracle,
-  athena, presto, spark);
+  athena, presto, spark, redshift);
 - when the URL selects SLayer's default driver for a type without an extra, the hint SHALL tell the
   user to install the named module or plugin and point to the datasource documentation;
 - when the URL names any other driver — including psycopg2, asyncpg and aiomysql, which no SLayer
@@ -869,8 +904,8 @@ plugin SHALL propagate unchanged.
 
 #### Scenario: Every extra-backed type names its own extra
 - **WHEN** the default driver or dialect plugin of each of mysql, mariadb, clickhouse, sqlserver,
-  snowflake, bigquery, trino, databricks, oracle, athena, presto and spark is not importable and an
-  engine is built for that type
+  snowflake, bigquery, trino, databricks, oracle, athena, presto, spark and redshift is not importable
+  and an engine is built for that type
 - **THEN** each raises a missing-driver error carrying that type's `motley-slayer[<extra>]` hint
 
 #### Scenario: Missing dialect plugin names the scheme
@@ -897,9 +932,12 @@ plugin SHALL propagate unchanged.
   asyncpg or aiomysql
 
 #### Scenario: Tier-2 type gets a generic hint
-- **WHEN** a redshift datasource is used and its SQLAlchemy dialect plugin is not installed
-- **THEN** a missing-driver error names the `redshift` scheme, tells the user to install it, and
-  points to the datasource documentation
+- **WHEN** a redshift datasource whose URL names no driver is used and its SQLAlchemy dialect plugin
+  or `redshift_connector` is not installed, and another whose URL names `redshift+psycopg2` is used
+  and `psycopg2` is not installed
+- **THEN** the first missing-driver error names the `redshift+redshift_connector` scheme and
+  `pip install 'motley-slayer[redshift]'`; the second names `psycopg2`, tells the user to install the
+  driver named in their `connection_string`, and does not mention a `motley-slayer[...]` extra
 
 #### Scenario: Lazily imported vendor driver
 - **WHEN** a Snowflake datasource configured by `connection_name`, or a BigQuery datasource
@@ -948,6 +986,8 @@ datasource's backend is live-tested and has a read-only mode, as follows.
   not refused by the database, nor is a later write in the same transaction.
 - On a `motherduck` datasource, whose server has no session read-only mode, every statement SHALL
   run in a transaction that begins read-only.
+- A Redshift session SHALL be read-only from connection start, before any other statement the
+  connection runs, on `redshift_connector` and `psycopg2`.
 
 These guarantees SHALL hold:
 - on the synchronous and asynchronous paths;
@@ -975,10 +1015,13 @@ Some cases are refused or exempt:
   `postgresql+psycopg`.
 - A `motherduck` connection URL naming a driver other than psycopg SHALL be refused when the
   datasource is saved and when it connects, with a typed error naming the datasource.
+- A `redshift` connection URL naming a driver other than `redshift_connector` or `psycopg2`, or whose
+  backend is not `redshift`, SHALL be refused when the engine is built, with an unsupported-driver
+  error whose hint names `redshift+redshift_connector`.
 - In-memory SQLite and DuckDB databases SHALL stay writable.
 - An engine a caller supplies SHALL NOT be modified.
 - Datasources of the other types SHALL get no read-only setting. These are SQL Server, Snowflake,
-  BigQuery, Trino, Presto, Athena, Databricks, Spark and Redshift.
+  BigQuery, Trino, Presto, Athena, Databricks and Spark.
 
 #### Scenario: A write through a DuckDB engine fails
 - **WHEN** an `INSERT` runs through the engine SLayer builds for a file-backed DuckDB datasource
@@ -1064,7 +1107,7 @@ Some cases are refused or exempt:
 - **THEN** the caller's own writes through that engine succeed
 
 #### Scenario: Backends without a read-only mode connect as before
-- **WHEN** engines are built for SQL Server, Snowflake, BigQuery, Trino and Redshift datasources
+- **WHEN** engines are built for SQL Server, Snowflake, BigQuery and Trino datasources
 - **THEN** their connection arguments and connection-time statements are the ones they were before
   this change
 
@@ -1089,6 +1132,24 @@ Some cases are refused or exempt:
 - **WHEN** a `motherduck` datasource's `connection_string` names `postgresql+asyncpg`,
   `postgresql+psycopg2` or `postgresql+pg8000`
 - **THEN** it is refused with a typed error naming the datasource
+
+#### Scenario: Redshift refuses writes on both drivers
+- **WHEN** a query, a metadata read, a column-type probe and an `INSERT` run through the engine SLayer
+  builds for a Redshift datasource whose URL names `redshift_connector`, and one whose URL names
+  `psycopg2`, including on a pooled connection reused in autocommit
+- **THEN** the query, the metadata read and the probe return their results, and each `INSERT` fails
+  with Redshift's read-only-transaction error
+
+#### Scenario: A Redshift URL's own options are kept
+- **WHEN** a Redshift datasource's URL names `psycopg2` and passes `options=-c search_path=other`, and a
+  query runs
+- **THEN** the connection's `search_path` is `other` and `default_transaction_read_only` is `on`
+
+#### Scenario: Another Redshift driver or backend is refused
+- **WHEN** an engine is built for a Redshift datasource whose URL names `redshift+psycopg2cffi`, and
+  for one whose URL is `postgresql://u@h:5439/d`
+- **THEN** each raises an unsupported-driver error whose hint names `redshift+redshift_connector`, and
+  no connection is opened
 
 ### Requirement: A missing local database file is refused
 A file-backed SQLite or DuckDB datasource whose database file does not exist SHALL be refused, before
@@ -1363,11 +1424,16 @@ NOT be used.
 ### Requirement: TLS connections verify the server
 A connection over TLS to an `oracle`, `presto` or `spark` datasource SHALL verify the server's
 certificate and that it matches the host name, against the datasource's `ca_certificate` (PEM text) when
-set and against the host's trust store otherwise. No datasource setting SHALL turn verification off.
+set and against the host's trust store otherwise. A `redshift` connection SHALL always use TLS and SHALL
+verify the server's certificate and that it matches the host name, against Amazon's certificate
+authority, which its drivers bundle; `tls` and `ca_certificate` SHALL NOT be `redshift` fields. No
+datasource setting SHALL turn verification off.
 
 A `connection_string` for these types that connects over TLS SHALL be refused, with a typed SLayer error
 naming `tls` and `ca_certificate`, when it disables verification, or when it leaves unset a verification
-option that its driver defaults to off (impyla's `verify_cert`). A `connection_string` whose driver verifies by default SHALL be accepted when it sets no
+option that its driver defaults to off (impyla's `verify_cert`). A `redshift` `connection_string` SHALL
+be refused with the same error when it weakens verification: an `sslmode` other than `verify-full`,
+`ssl=false`, `ssl_insecure=true`, or another setting that disables it. A `connection_string` whose driver verifies by default SHALL be accepted when it sets no
 verification option.
 
 A `ca_certificate` SHALL be usable for as long as its engine can connect, including after the engine is
@@ -1414,6 +1480,18 @@ written to a file, the file SHALL be readable only by the SLayer process's user.
   concurrent build of the same datasource
 - **THEN** no file holding that certificate remains, unless another live engine uses the same
   certificate
+
+#### Scenario: Redshift always verifies
+- **WHEN** engines are built for a redshift datasource from typed fields and from a `connection_string`
+  setting no TLS option, on each supported driver
+- **THEN** each driver is told to use TLS and to verify the certificate and the host name against
+  Amazon's certificate authority, and a live Redshift endpoint accepts the connection
+
+#### Scenario: A Redshift URL that weakens verification is refused
+- **WHEN** a redshift datasource's `connection_string` sets `sslmode=require`, `ssl=false` or
+  `ssl_insecure=true`
+- **THEN** building its engine is refused with a typed error naming `tls` and `ca_certificate`; and
+  with `sslmode=verify-full` its engine is built
 
 ### Requirement: A Presto password travels only over TLS
 A presto datasource that sets `password` SHALL set `tls`. One that does not SHALL be refused when saved
@@ -1738,7 +1816,7 @@ failure SHALL be a SLayer client error naming the datasource, the limit and `con
 
 ### Requirement: The REST query endpoint reports a database failure by class
 
-When the database fails while `POST /query` runs a query, the endpoint SHALL answer HTTP 502 with the body `{"detail": {"error": "database_error", "kind": <kind>}}`. `kind` SHALL be `unavailable` when the database cannot be reached, `authentication` when it refuses the credentials, `refused` when a statement is refused as not a read, `not_found` when a named object does not exist, `timeout` when a statement is cancelled at the statement timeout, and `query_failed` for any other database failure. The answer SHALL be the same when the request asks for strict Ossie conformance (`conformance=ossie-l3`), because Ossie defines error codes for a refused query only. The endpoint's OpenAPI description SHALL list the 502 answer. The body SHALL NOT carry the failure's message; the server SHALL log it.
+When the database fails while `POST /query` runs a query, the endpoint SHALL answer HTTP 502 with the body `{"detail": {"error": "database_error", "kind": <kind>}}`. `kind` SHALL be `unavailable` when the database cannot be reached, `authentication` when it refuses the credentials, `refused` when a statement is refused as not a read, `not_found` when a named object does not exist, `timeout` when a statement is cancelled at the statement timeout, and `query_failed` for any other database failure. The answer SHALL be the same when the request asks for strict Ossie conformance (`conformance=ossie`), because Ossie defines error codes for a refused query only. The endpoint's OpenAPI description SHALL list the 502 answer. The body SHALL NOT carry the failure's message; the server SHALL log it.
 
 #### Scenario: Database unreachable
 - **WHEN** `POST /query` runs a valid query and the datasource's database cannot be reached
@@ -1757,9 +1835,238 @@ When the database fails while `POST /query` runs a query, the endpoint SHALL ans
 - **THEN** the answer is HTTP 502 with `kind` `timeout`
 
 #### Scenario: Strict conformance
-- **WHEN** `POST /query?conformance=ossie-l3` runs a valid query and the datasource's database cannot be reached
+- **WHEN** `POST /query?conformance=ossie` runs a valid query and the datasource's database cannot be reached
 - **THEN** the answer is HTTP 502 with `{"detail": {"error": "database_error", "kind": "unavailable"}}`
 
 #### Scenario: The OpenAPI description
 - **WHEN** a client reads the server's OpenAPI description
 - **THEN** `POST /query` lists a 502 response
+
+### Requirement: Presto applies the statement timeout as a session property
+On a `presto` datasource, every query execution and column-type probe SHALL run with the session property `query_max_run_time` set to the caller's statement timeout, sent with the statement itself, on the synchronous and asynchronous paths alike; no `SET SESSION` statement SHALL be sent. After the call, the connection's session properties SHALL be what they were before it, including when the timed statement raised.
+
+#### Scenario: Presto
+- **WHEN** a query runs with a 120-second timeout on a `presto` datasource
+- **THEN** the query runs with the session property `query_max_run_time` set to 120 seconds, and no `SET SESSION` statement is sent
+
+#### Scenario: Presto timeout is enforced
+- **WHEN** a query that runs longer than 2 seconds runs with a 1-second timeout on a `presto` datasource, synchronously and asynchronously
+- **THEN** the query fails with Presto's `EXCEEDED_TIME_LIMIT` error
+
+#### Scenario: Presto setting does not outlive its call
+- **WHEN** a timed query has run on a pooled Presto connection, once succeeding and once raising, and a later statement runs on the same connection outside the client's timed paths
+- **THEN** that statement runs under the server's default `query_max_run_time`
+
+#### Scenario: The Presto type probe is timed
+- **WHEN** the column-type probe runs on a `presto` datasource, synchronously and asynchronously
+- **THEN** a 60-second `query_max_run_time` is in force for the probe
+
+### Requirement: Presto result cells are their logical values
+A result cell the Presto driver returns as text SHALL reach every output path as the logical value its column type names, as on Trino: a `date` as a date; a `timestamp` as a naive timestamp and a `timestamp with time zone` as a zoned one, each at millisecond precision; a `time` as a time of day; an `array` as a list whose elements are decoded by the array's element type, nested arrays included, a `decimal` element as an exact decimal; a `map` or `row` as an object keyed by its keys or field names. A NULL cell, and a NULL element inside a list, SHALL stay NULL. A `json` cell SHALL be the server's JSON text, as on every other database. A cell whose text does not read as its column type SHALL fail the query with a typed error naming the column, never pass through as text.
+
+#### Scenario: Temporal cells are typed
+- **WHEN** a query on Presto returns a `date`, a `timestamp`, a `timestamp with time zone` and a `time` column
+- **THEN** their cells are a date, a naive timestamp, a zoned timestamp and a time of day, holding the stored milliseconds
+
+#### Scenario: List cells are lists
+- **WHEN** a query on Presto returns an `array(varchar)` cell `["Oslo", "Rome"]`, an `array(decimal(10,2))` cell, an `array(array(bigint))` cell and an `array(bigint)` cell holding a NULL element
+- **THEN** they arrive as the lists `['Oslo', 'Rome']`, a list of exact decimals, a list of lists of integers, and a list holding a NULL
+
+#### Scenario: Map and row cells are objects
+- **WHEN** a query on Presto returns a `map(varchar, bigint)` cell and a `row(a bigint, b varchar)` cell
+- **THEN** they arrive as objects keyed by the map's keys and by the row's field names
+
+#### Scenario: A JSON cell keeps the server's text
+- **WHEN** a query on Presto returns a `json` column
+- **THEN** each cell is the server's JSON text, as on Trino
+
+#### Scenario: A malformed cell fails the query
+- **WHEN** the Presto driver returns a `timestamp` cell whose text does not read as a timestamp
+- **THEN** the query fails with a typed error naming the column
+
+### Requirement: A Presto statement returns once the server has its result
+A statement on a `presto` datasource SHALL ask the server for its next result at an interval of at most 50 milliseconds while the statement runs, rather than the driver's default of one second, so a statement the server completes at once returns at once.
+
+#### Scenario: A warm statement returns promptly
+- **WHEN** `SELECT 1` runs three times on a warm pooled `presto` connection
+- **THEN** each run returns in under half a second
+
+#### Scenario: The engine sets the poll interval
+- **WHEN** an engine is built for a `presto` datasource, from typed fields and from a `connection_string`
+- **THEN** its driver connections poll at an interval of at most 50 milliseconds
+
+### Requirement: Presto ingestion imports comments
+Ingesting a `presto` datasource SHALL import each column's comment from the catalog's `information_schema.columns` and each table's comment from the connector's `"<table>$properties"` table. A connector that keeps no such table SHALL give the table no comment, with no warning; any other failure reading it SHALL fail as every metadata read does.
+
+#### Scenario: Comments on a Hive table
+- **WHEN** a Presto `hive` catalog holds table `orders` created with the table comment `All orders` and the column comment `Order amount` on `amount`, and the datasource is ingested
+- **THEN** the dataset's description is `All orders` and field `amount`'s description is `Order amount`
+
+#### Scenario: A connector without table properties
+- **WHEN** a Presto `memory` catalog table is ingested
+- **THEN** ingestion succeeds, the dataset has no description, and no warning is reported
+
+### Requirement: Spark enforces the statement timeout
+
+On a `spark` datasource every query execution and column-type probe SHALL run under the caller's statement timeout, on the synchronous and asynchronous paths alike. The timeout SHALL be a session setting of the Spark Thrift server, set once per connection and re-set only when the value a call needs differs from the value in force on that connection, so a warm statement costs one request. A statement that outruns it SHALL fail with a SLayer client error, and its connection SHALL serve the next statement. A `databricks` datasource SHALL keep the timeout behaviour it had before this change.
+
+#### Scenario: An over-time statement is cancelled
+- **WHEN** a statement that takes several seconds runs with a 1-second timeout on a live Spark server, on the asynchronous path and on the synchronous path
+- **THEN** each call fails with a SLayer client error within the test's bound, and the next statement on the same datasource returns its rows
+
+#### Scenario: A warm connection sets the timeout once
+- **WHEN** three statements run with the same timeout on one warm Spark connection
+- **THEN** the timeout setting is sent before the first only, and each later statement costs one request
+
+#### Scenario: A changed timeout is re-set
+- **WHEN** a statement runs with a 60-second timeout and the next, on the same connection, with a 5-second timeout
+- **THEN** the setting is sent again before the second, with 5 seconds
+
+#### Scenario: A replaced connection gets the timeout
+- **WHEN** a Spark connection is discarded and the next statement runs on a new connection with the same timeout
+- **THEN** the setting is sent on the new connection before that statement
+
+#### Scenario: The type probe is timed
+- **WHEN** a column-type probe runs on a Spark datasource with a 60-second timeout
+- **THEN** it runs under that timeout, on the asynchronous path and on the synchronous path
+
+#### Scenario: Databricks is unchanged
+- **WHEN** a query runs with a 120-second timeout on a `databricks` datasource
+- **THEN** the client sends the statements it sent before this change
+
+### Requirement: Spark's live suite runs on two server versions
+
+The Spark live suite SHALL run every one of its tests against a Spark 3.5 Thrift server and against the newest Spark 4 Thrift server. Its workflow SHALL run nightly on main and on manual dispatch, and SHALL NOT run on a pull request or a push. A run in which a server, Docker or the driver is unavailable SHALL fail, never pass with its tests skipped.
+
+#### Scenario: Both versions run
+- **WHEN** the Spark workflow runs
+- **THEN** one job runs the suite against Spark 3.5 and another against Spark 4, and each reports its tests as run
+
+#### Scenario: A missing environment fails the run
+- **WHEN** the suite runs in the workflow's environment with Docker unreachable or the Spark driver not importable
+- **THEN** the run fails
+
+#### Scenario: Not on pull requests
+- **WHEN** the Spark workflow's triggers are read
+- **THEN** they are a schedule and a manual dispatch only
+
+### Requirement: Spark reads only
+
+A `spark` datasource has no connection-level read-only mode, so the client's own read classification SHALL be what keeps a write from reaching the server.
+
+#### Scenario: A write is refused by the client
+- **WHEN** a `DROP TABLE` statement is passed to the client of a live Spark datasource
+- **THEN** the client refuses it before any request is sent, and the table still exists
+
+### Requirement: A MotherDuck datasource behaves as a DuckDB datasource
+Every requirement that states what SLayer plans, emits, returns, types or ingests on DuckDB SHALL hold on a
+`motherduck` datasource: the same queries SHALL plan, and the same rows SHALL return with the same logical types, save
+these differences, which SHALL be the only ones:
+
+- the statement timeout is enforced by the client, and each statement runs in a transaction that begins read-only,
+  as this spec states for `motherduck`;
+- a function or construct MotherDuck's server cannot run as DuckDB's SQL SHALL be translated by MotherDuck's dialect
+  where a translation returns DuckDB's result, and otherwise SHALL fail at plan time with a typed error naming it and
+  the database, listed per function in the database support documentation.
+
+How a `motherduck` datasource connects, and what its connections may do, are this spec's `motherduck` requirements;
+the DuckDB requirements on local database files and in-memory databases SHALL NOT apply to it.
+
+A value MotherDuck's endpoint sends in another form than in-process DuckDB returns it (a STRUCT, MAP or nested list
+sent as text) SHALL be read as the value DuckDB returns.
+
+#### Scenario: A portable library function returns DuckDB's value
+- **WHEN** the portable library matrix runs on a `motherduck` datasource and on a `duckdb` one over the same rows
+- **THEN** each case returns the same value with the same logical type on both
+
+#### Scenario: A list field filters as on DuckDB
+- **WHEN** a query filters a list field by an element on a `motherduck` datasource
+- **THEN** it keeps the rows DuckDB keeps
+
+#### Scenario: A time of day keeps its microseconds
+- **WHEN** a query projects a time of day `12:34:56.123456` on a `motherduck` datasource
+- **THEN** the cell is `12:34:56.123456`
+
+#### Scenario: A window frame returns DuckDB's rows
+- **WHEN** each window function and frame case runs on a `motherduck` datasource
+- **THEN** it returns the rows it returns on DuckDB
+
+#### Scenario: A nested list reads as a list
+- **WHEN** a query returns a list of lists on a `motherduck` datasource
+- **THEN** the cell is the list of lists DuckDB returns, not its text
+
+#### Scenario: An exact decimal quotient returns DuckDB's decimal
+- **WHEN** the exact-decimal scenarios (a decimal sum, a constant factor, a rounded and a truncated quotient with its
+  tie and near-tie) run on a `motherduck` datasource
+- **THEN** each returns the decimal DuckDB returns, never a float
+
+#### Scenario: ARRAY_AGG keeps its NULL elements
+- **WHEN** the `ARRAY_AGG` checks run on a `motherduck` datasource
+- **THEN** each returns the list DuckDB returns, NULL elements included
+
+#### Scenario: Ingestion matches DuckDB
+- **WHEN** a MotherDuck database holding tables with a primary key, a foreign key, list columns and comments is
+  ingested
+- **THEN** the datasets carry the types, relationships and descriptions ingestion gives the same tables on DuckDB
+
+#### Scenario: Drift is detected
+- **WHEN** a column of an ingested MotherDuck table is dropped and a query reads it
+- **THEN** the query fails with the drift error DuckDB gives
+
+### Requirement: Redshift connects from typed fields
+A datasource of type `redshift` with no `connection_string` SHALL connect from its fields alone. It SHALL
+read these fields and no other connection field:
+
+- `host`, `database`, `username` and `password` (required);
+- `port`, 5439 when unset;
+- `schema_name` and `connect_timeout`.
+
+The connection URL built from fields SHALL percent-encode reserved characters in credentials and SHALL
+name the driver `redshift+redshift_connector`.
+
+The connection fields SHALL be checked by the rule set of "Connection fields are checked when a
+datasource is saved and when it connects": a missing required field and a connection field the type
+does not read (`tls` and `ca_certificate` among them) SHALL be refused, when the datasource is saved and
+when it connects. With a `connection_string`, the URL SHALL replace the fields that form a URL, and
+`connect_timeout` SHALL still apply.
+
+A connection, built from fields or from a `connection_string`, SHALL fail within its connect limit when
+the server does not answer: 30 seconds unless the datasource sets `connect_timeout`, a positive number of
+seconds. The failure SHALL be a SLayer client error naming the datasource, the limit and
+`connect_timeout`.
+
+#### Scenario: The URL is built from fields
+- **WHEN** a redshift datasource has `host: wg.example.eu-central-1.redshift-serverless.amazonaws.com`,
+  `database: dev`, `username: u`, `password: a/b@c` and no `port`
+- **THEN** its connection URL has scheme `redshift+redshift_connector`, user `u`, the password
+  percent-encoded, that host, port 5439 and database `dev`
+
+#### Scenario: A required field is missing
+- **WHEN** a redshift datasource with no `connection_string` lacks `host`, `database`, `username` or
+  `password`
+- **THEN** it is refused when saved and when it connects, by the same typed error naming the missing
+  field and not containing the password
+
+#### Scenario: An unread field is refused
+- **WHEN** a redshift datasource sets `tls`, `ca_certificate`, `http_path` or `warehouse`
+- **THEN** it is refused naming that field
+
+#### Scenario: A raw URL skips the field requirements
+- **WHEN** a redshift datasource has only a `connection_string`
+- **THEN** it is not refused for missing `host`, `database`, `username` or `password` fields
+
+#### Scenario: The driver receives the connect limit
+- **WHEN** engines are built for a redshift datasource on each supported driver with no
+  `connect_timeout`, and again with `connect_timeout: 5`
+- **THEN** the driver's connect limit is 30 seconds, then 5 seconds
+
+#### Scenario: A non-positive limit is refused
+- **WHEN** a redshift datasource sets `connect_timeout: 0`
+- **THEN** it is refused, naming `connect_timeout`
+
+#### Scenario: Redshift runs end to end
+- **WHEN** a redshift datasource built from typed fields, and one given a `connection_string`, each on
+  each supported driver, connects to a live Redshift database, ingests the tables of one schema and runs
+  one aggregate query
+- **THEN** each ingests those tables with their column types, comments and the foreign key between
+  them, and returns the aggregate's value

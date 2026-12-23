@@ -5,7 +5,7 @@ Spec: queries/saved-measures › Position parity and resolution order; queries/m
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 from typing import Any
 
 import pytest
@@ -52,11 +52,19 @@ from tests._dev2420_fixtures import (
 )
 from tests._engine_helpers import owned_query_engine
 from tests._module_engines import MODULE_LOOP, checked
+from tests._slayer_sql_harvest import strict_round_trip
 
 N = {"metric": "count(orders.*)", "alias": "n"}
 BY_RC = {"population": "orders", "dimensions": ["orders.region", "orders.city"], "metrics": [N]}
 BY_REGION = {"population": "orders", "dimensions": ["orders.region"]}
 ORDERED = {"order_key"}
+
+
+@pytest.fixture(autouse=True)
+def _through_slayer_sql() -> Generator[None]:
+    """Every query a test runs prints as a SLayer SQL statement returning its rows and SQL."""
+    with strict_round_trip(rows=True):
+        yield
 
 
 #: Read-only engines, one per backend per module; a test that writes takes a private one.

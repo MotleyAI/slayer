@@ -1,0 +1,38 @@
+name: Integration - MariaDB
+
+# Per-dialect CI for MariaDB — the MySQL live suite on MariaDB 10.6 and 11.8. Runs nightly on main, and by hand.
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '15 6 * * *'
+  workflow_dispatch:
+
+# A new push to a PR cancels that PR's run still in progress; other runs never cancel or queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    # Environment skips (Docker, a service never ready) fail, so a green run means the suite ran.
+    env:
+      SLAYER_REQUIRE_LIVE_ENV: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Verify testcontainers[mysql] extra is importable
+        run: poetry run python -c "import testcontainers.mysql"
+
+      - name: Run MariaDB integration tests
+        timeout-minutes: 40
+        run: |
+          poetry run pytest tests/integration/test_integration_mariadb.py \
+            -v -m integration --timeout=300

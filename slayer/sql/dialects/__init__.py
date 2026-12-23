@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import functools
+import re
+from collections.abc import Callable, Iterable
 
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.generator import _DISPATCH_CACHE, Generator
+
+from slayer.core.minting import mint
 from slayer.sql.dialects.athena import AthenaDialect
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
@@ -26,6 +33,8 @@ from slayer.sql.reserved_keywords import install_reserved_keywords
 
 
 __all__ = [
+    "LIST_DATABASES",
+    "UNTYPED_LIST_TYPES",
     "SqlDialect",
     "SqliteDialect",
     "PostgresDialect",
@@ -50,9 +59,13 @@ __all__ = [
     "SQLGLOT_NAMES",
     "get_dialect",
     "dialect_for_ds_type",
+    "tier1_dialects",
+    "tier1_ds_types",
     "ossie_token",
     "build_sa_backend_registry",
     "dialect_for_sa_backend",
+    "install_unquoted_name_rules",
+    "install_select_needs_from",
 ]
 
 
@@ -83,6 +96,14 @@ SQLGLOT_NAMES: tuple[str, ...] = tuple(_BY_SQLGLOT_NAME)
 
 # Reached by ds-type only: they share a sqlglot name with a dialect above.
 _DS_TYPE_ONLY_DIALECTS: tuple[SqlDialect, ...] = (MariadbDialect(), AthenaDialect(), MotherDuckDialect())
+
+#: The databases with native lists, as refusals name them.
+LIST_DATABASES: tuple[str, ...] = tuple(dict.fromkeys(
+    d.database_name for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.native_lists))
+
+#: Every dialect's untyped list types, whose element type ingestion reads from the data.
+UNTYPED_LIST_TYPES: frozenset[str] = frozenset().union(
+    *(d.untyped_list_types for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS)))
 
 _BY_DS_TYPE: dict[str, SqlDialect] = {
     alias: d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) for alias in d.ds_type_aliases
@@ -118,6 +139,16 @@ def dialect_for_ds_type(ds_type: str | None) -> SqlDialect:
     return _BY_DS_TYPE.get(ds_type or "", _BY_SQLGLOT_NAME["postgres"])
 
 
+def tier1_dialects() -> tuple[SqlDialect, ...]:
+    """The dialect of each datasource type marked Tier-1, once each."""
+    return tuple(d for d in (*_ALL_DIALECTS, *_DS_TYPE_ONLY_DIALECTS) if d.tier1)
+
+
+def tier1_ds_types() -> tuple[str, ...]:
+    """Every name and alias of the Tier-1 datasource types, sorted."""
+    return tuple(sorted(alias for d in tier1_dialects() for alias in d.ds_type_aliases))
+
+
 def ossie_token(ds_type: str | None) -> str:
     """The Ossie dialect token of a datasource type's own SQL: its sqlglot name, upper-cased."""
     return dialect_for_ds_type(ds_type).ossie_token
@@ -128,5 +159,68 @@ def dialect_for_sa_backend(backend: str | None) -> SqlDialect:
     return _BY_SA_BACKEND.get(backend or "", _UNDECLARED_BACKEND_DIALECT)
 
 
+_RULE_ATTR = "_slayer_unquoted_name"
+_CanQuote = Callable[..., bool]
+
+
+def _quoting_unreadable(can_quote: _CanQuote, rule: re.Pattern[str]) -> _CanQuote:
+    @functools.wraps(can_quote)
+    def wrapper(self: Dialect, identifier: exp.Identifier, identify: str | bool = "safe") -> bool:
+        return can_quote(self, identifier, identify) or not rule.fullmatch(identifier.this)
+
+    setattr(wrapper, _RULE_ATTR, rule)
+    return wrapper
+
+
+def install_unquoted_name_rules(dialects: Iterable[SqlDialect]) -> None:
+    """Make each declaring dialect's sqlglot generator quote every name it cannot read unquoted; idempotent."""
+    for dialect in dialects:
+        rule = dialect.unquoted_name
+        if rule is None:
+            continue
+        cls = type(Dialect.get_or_raise(dialect.sqlglot_name))
+        can_quote = getattr(cls, "can_quote", None)
+        if can_quote is None:
+            raise RuntimeError(f"sqlglot dialect {cls.__name__} has no can_quote to install {dialect.sqlglot_name}'s "
+                               f"unquoted-name rule on")
+        if getattr(can_quote, _RULE_ATTR, None) is not rule:
+            cls.can_quote = _quoting_unreadable(can_quote, rule)
+
+
+_FROM_DUAL_ATTR = "_slayer_from_dual"
+_SelectSql = Callable[[Generator, exp.Select], str]
+
+
+def _reading_dual(select_sql: _SelectSql) -> _SelectSql:
+    @functools.wraps(select_sql)
+    def wrapper(self: Generator, expression: exp.Select) -> str:
+        if expression.args.get("from_") is None:
+            # Not bare dual (DUMMY) nor an unaliased `1` ("1"): either would capture an outer reference of that name.
+            # SYS.DUAL: a CTE or local table named dual would capture a bare one.
+            name = mint("one", taken={i.name for i in expression.root().find_all(exp.Identifier)})
+            one_row = exp.select(exp.alias_("1", name, quoted=True)).from_("SYS.DUAL").subquery()
+            expression = expression.from_(one_row)
+        return select_sql(self, expression)
+
+    setattr(wrapper, _FROM_DUAL_ATTR, True)
+    return wrapper
+
+
+def install_select_needs_from(dialects: Iterable[SqlDialect]) -> None:
+    """Make each declaring dialect's sqlglot generator give a ``SELECT`` without a ``FROM`` one on ``dual``;
+    idempotent."""
+    for dialect in dialects:
+        if not dialect.select_needs_from:
+            continue
+        gen = Dialect.get_or_raise(dialect.sqlglot_name).generator_class
+        select_sql = gen.TRANSFORMS.get(exp.Select) or gen.select_sql
+        if not getattr(select_sql, _FROM_DUAL_ATTR, False):
+            gen.TRANSFORMS = {**gen.TRANSFORMS, exp.Select: _reading_dual(select_sql)}
+            # sqlglot caches a generator's dispatch table at its first render; drop it so the new transform applies.
+            _DISPATCH_CACHE.pop(gen, None)
+
+
 # Quote reserved-word identifiers in every dialect's emission; runs at import, idempotent.
 install_reserved_keywords(SQLGLOT_NAMES)
+install_unquoted_name_rules(_ALL_DIALECTS)
+install_select_needs_from(_ALL_DIALECTS)

@@ -44,9 +44,11 @@ from slayer.core.models import (
     listed,
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, ai_instructions
+from slayer.core.markdown import markdown_sections, section_anchors
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.vocabulary import name_twins
 from slayer.core.names import entity_reference, spelled_name
+from slayer.help import HelpTopic
 from slayer.memories.models import Memory
 from slayer.ontology.use import Annotations
 from slayer.search.concepts import dataset_concept_lines, field_concept_lines
@@ -74,6 +76,9 @@ class RenderedEntity(BaseModel):
     synonyms: list[str] = []
     #: The entity's ``ai_context`` instructions, carried on its search hit.
     instructions: str | None = None
+    #: The memory or help topic a section document belongs to, and the section's place in its text.
+    owner: str | None = None
+    order: int = 0
 
 
 def _named_children_csv(items: list[tuple[str, str]]) -> str:
@@ -451,23 +456,69 @@ def render_memory_text(*, memory: Memory) -> str:
     return "\n".join(lines)
 
 
-def compact_description_from_learning(learning: str) -> str:
-    """Compact-mode fallback: take the first non-empty
-    paragraph (text up to the first blank line) of ``learning`` and
-    cap at 500 chars (suffix-truncated, no ellipsis).
-
-    No special-case for ``description:`` keyword lines (the user
-    explicitly rejected that during spec review).
-    """
+def first_paragraph(learning: str) -> str:
+    """The first non-empty paragraph of ``learning``: its text up to the first blank line."""
     para: list[str] = []
-    started = False
     for line in learning.splitlines():
         if line.strip():
             para.append(line)
-            started = True
-        elif started:
+        elif para:
             break
-    return "\n".join(para)[:500]
+    return "\n".join(para)
+
+
+def compact_description_from_learning(learning: str) -> str:
+    """Compact-mode fallback: ``learning``'s first paragraph, capped at 500 chars (no ellipsis)."""
+    return first_paragraph(learning)[:500]
+
+
+def section_entities(sections: list[SectionDocument], *, kind: str, description: str | None) -> list[RenderedEntity]:
+    """``sections`` as corpus documents of ``kind``."""
+    return [RenderedEntity(canonical_id=s.reference, kind=kind, text=s.lexical, description=description,
+                           owner=s.owner, order=s.order) for s in sections]
+
+
+class SectionDocument(BaseModel):
+    """One section of a memory or help topic as searched: its reference, its owner (``memory:<id>`` or
+    ``help:<topic>``), its place in the text, and the texts the lexical and embedding channels index."""
+
+    reference: str
+    owner: str
+    order: int
+    lexical: str
+    embedding: str
+
+
+def _section_documents(*, owner: str, text: str, description: str | None,
+                       tags: list[str] | None = None) -> list[SectionDocument]:
+    """One document per section; ``tags`` join only the lexical text, so a tag edit leaves embeddings unchanged."""
+    out: list[SectionDocument] = []
+    tagged = "Tagged entities: " + ", ".join(tags) if tags else ""
+    for order, section in enumerate(markdown_sections(text)):
+        body = "\n".join(p for p in (*section.heading_trail, section.text.strip(), description or "") if p)
+        reference = owner if section.anchor is None else f"{owner}#{section.anchor}"
+        lexical = "\n".join(p for p in (body, tagged) if p)
+        out.append(SectionDocument(reference=reference, owner=owner, order=order, lexical=lexical, embedding=body))
+    return out
+
+
+def memory_section_documents(memory: Memory) -> list[SectionDocument]:
+    """A memory's search documents: the whole memory when it has no headings, else one per section."""
+    owner = f"memory:{memory.id}"
+    if not section_anchors(memory.learning):
+        return [SectionDocument(reference=owner, owner=owner, order=0, lexical=render_memory_text(memory=memory),
+                                embedding=render_memory_text_for_embedding(memory=memory))]
+    return _section_documents(owner=owner, text=memory.learning, description=memory.description,
+                              tags=memory.entities)
+
+
+def help_section_documents(topic: HelpTopic) -> list[SectionDocument]:
+    """A help topic's search documents: the whole topic when it has no headings, else one per section."""
+    if not section_anchors(topic.body):
+        text = f"{topic.description}\n\n{topic.body}"
+        return [SectionDocument(reference=topic.reference, owner=topic.reference, order=0, lexical=text,
+                                embedding=text)]
+    return _section_documents(owner=topic.reference, text=topic.body, description=topic.description)
 
 
 def render_memory_text_for_embedding(*, memory: Memory) -> str:

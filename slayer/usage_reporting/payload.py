@@ -16,7 +16,7 @@ Version = Annotated[str, Field(pattern=VERSION_PATTERN, max_length=64)]
 
 UsageKey = Literal[
     # CLI leaf commands
-    "cli:serve", "cli:flight-serve", "cli:pg-serve", "cli:mcp", "cli:query", "cli:ingest",
+    "cli:serve", "cli:flight-serve", "cli:pg-serve", "cli:mcp", "cli:query", "cli:compile", "cli:ingest",
     "cli:validate-datasets", "cli:recommend-population",
     "cli:import-dbt", "cli:import-cube", "cli:import-osi", "cli:export-osi", "cli:ossie-roundtrip",
     "cli:semantic-models.list", "cli:semantic-models.show", "cli:semantic-models.delete",
@@ -45,7 +45,7 @@ UsageKey = Literal[
     "rest:/datasources", "rest:/datasources/priority", "rest:/datasources/{name}", "rest:/health",
     "rest:/ingest", "rest:/inspect", "rest:/memories", "rest:/memories/{memory_id}", "rest:/datasets",
     "rest:/datasets/{name}", "rest:/graphql", "rest:/graphql:introspection", "rest:/query",
-    "rest:/recommend-population", "rest:/search",
+    "rest:/recommend-population", "rest:/search", "rest:/sql",
     "rest:/validate-datasets", "rest:/semantic-models", "rest:/semantic-models/{data_source}/{name}",
     "rest:/ontologies", "rest:/ontologies/{name}", "rest:/ontology-mappings",
     "rest:/ontology-mappings/{data_source}/{name}", "rest:other",
@@ -112,6 +112,7 @@ ArchToken = Literal["x86_64", "arm64", "other"]
 ExtraToken = Literal[
     "client", "postgres", "mysql", "clickhouse", "sqlserver", "snowflake", "bigquery", "dbt",
     "flight", "advanced-search", "trino", "otel", "databricks", "oracle", "athena", "presto", "spark",
+    "redshift",
 ]
 
 USAGE_KEYS: frozenset[str] = frozenset(get_args(UsageKey))

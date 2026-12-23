@@ -19,7 +19,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE_L2, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
+    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
     scott_engine, scott_fixtures,
 )
 
@@ -270,7 +270,7 @@ async def test_a_qualified_column(scott: SlayerQueryEngine, backend: str, text: 
 
 @MODULE_LOOP
 async def test_an_alias_hides_the_relation_name(scott: SlayerQueryEngine) -> None:
-    refusal = await refused(scott, "SELECT emp.deptno FROM scott_model.emp e", COLUMN_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, "SELECT emp.deptno FROM scott_model.emp e", COLUMN_ERROR, conformance=OSSIE)
     assert refusal.name in ("emp", "emp.deptno")
 
 

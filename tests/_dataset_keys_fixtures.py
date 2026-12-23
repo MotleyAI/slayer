@@ -42,17 +42,35 @@ two (Kim, NULL) people stay two. count(people.*) by badges.kind, population peop
                                 (keyed by (first_name, last_name) the Kims would collapse: gold 3)
    on [first_name, last_name]:  gold = Ann Lee, Ann Moss = 2; silver = Ann Lee, Bob = 2;
                                 NULL kind = Kim 3, Kim 4 (NULL never joins) = 2
+
+Seed ``seed_nullable_keys`` (models/join-cardinality › A grain determines a dataset only through a cell key)
+-----------------------------------------------------------------------------------------------------------
+contacts (id, first_name, last_name, email, city)   primary_key [id]; unique_keys [[email]] or [[first_name, last_name]]
+   1  Ann  Lee   ann@x  Paris
+   2  Bob  Hart  bob@x  Rome
+   3  Kim  NULL  NULL   Oslo
+   4  Kim  NULL  NULL   Bern
+awards (id, email, points)   primary_key [id]; -> contacts on [email]
+   1 ann@x 10 | 2 ann@x 20 | 3 bob@x 40 | 4 NULL 80
+The NULL cell of [email] (and of [first_name, last_name]) holds two contacts:
+   count per [email] cell:  ann 1, bob 1, NULL 2 (Oslo and Bern)
+   sum(awards.points) by contacts.city over the to-one hop:  Paris 30, Rome 40, NULL 80 (award 4 joins nothing)
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
+
+import duckdb
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.storage.sqlite_conn import transaction
 from tests._engine_helpers import seed_tables, seeded_exec_engine
 
 BACKENDS = ["sqlite", "duckdb"]
@@ -89,14 +107,57 @@ def seed_keyless_people(db_path: str) -> None:
     })
 
 
-def _fields(*spec: tuple[str, DataType]) -> list[DatasetField]:
-    return [DatasetField(name=n, datatype=t) for n, t in spec]
+def seed_nullable_keys(db_path: str) -> None:
+    seed_tables(db_path, {
+        "contacts": ("id INTEGER, first_name VARCHAR, last_name VARCHAR, email VARCHAR, city VARCHAR", [
+            (1, "Ann", "Lee", "ann@x", "Paris"), (2, "Bob", "Hart", "bob@x", "Rome"), (3, "Kim", None, None, "Oslo"),
+            (4, "Kim", None, None, "Bern")]),
+        "awards": ("id INTEGER, email VARCHAR, points DOUBLE", [
+            (1, "ann@x", 10.0), (2, "ann@x", 20.0), (3, "bob@x", 40.0), (4, None, 80.0)]),
+    })
 
 
-def people(*, primary_key: Sequence[str] = ("id",)) -> SlayerDataset:
+def seed_statements(dialect: str, path: Path, statements: Sequence[str]) -> None:
+    """Run ``statements`` against a new SQLite or DuckDB file at ``path``."""
+    if dialect == "duckdb":
+        with contextlib.closing(duckdb.connect(str(path))) as con:
+            for statement in statements:
+                con.execute(statement)
+        return
+    with transaction(str(path)) as con:
+        for statement in statements:
+            con.execute(statement)
+
+
+def _fields(*spec: tuple[str, DataType], not_null: Sequence[str] = ()) -> list[DatasetField]:
+    return [DatasetField.model_validate({"name": n, "datatype": t, **({"not_null": True} if n in not_null else {})})
+            for n, t in spec]
+
+
+def people(*, primary_key: Sequence[str] = ("id",), not_null: Sequence[str] = ()) -> SlayerDataset:
     return SlayerDataset(
         name="people", data_source=DS, source="people", primary_key=list(primary_key), unique_keys=[FULL],
-        fields=_fields(("id", _I), ("first_name", _S), ("last_name", _S), ("city", _S)),
+        fields=_fields(("id", _I), ("first_name", _S), ("last_name", _S), ("city", _S), not_null=not_null),
+    )
+
+
+def contacts(*, unique_keys: Sequence[Sequence[str]], not_null: Sequence[str] = (),
+             **extra: Any) -> SlayerDataset:
+    """``contacts`` keyed by ``[id]`` and ``unique_keys``; ``not_null`` fields declare it."""
+    return SlayerDataset.model_validate({
+        "name": "contacts", "data_source": DS, "source": "contacts", "primary_key": ["id"],
+        "unique_keys": [list(k) for k in unique_keys],
+        "fields": _fields(("id", _I), ("first_name", _S), ("last_name", _S), ("email", _S), ("city", _S),
+                          not_null=not_null),
+        **extra,
+    })
+
+
+def awards() -> SlayerDataset:
+    return SlayerDataset(
+        name="awards", data_source=DS, source="awards", primary_key=["id"],
+        fields=_fields(("id", _I), ("email", _S), ("points", _F)),
+        relationships=[DatasetRelationship(to="contacts", from_columns=["email"], to_columns=["email"])],
     )
 
 
@@ -108,9 +169,9 @@ def badges(*, on: Sequence[str]) -> SlayerDataset:
     )
 
 
-def people_datasets(*, on: Sequence[str]) -> list[SlayerDataset]:
+def people_datasets(*, on: Sequence[str], not_null: Sequence[str] = ()) -> list[SlayerDataset]:
     """``people`` keyed by ``[id]`` and ``[first_name, last_name]``; ``badges`` relating to it on ``on``."""
-    return [people(), badges(on=on)]
+    return [people(not_null=not_null), badges(on=on)]
 
 
 def keyless_people_datasets(*, on: Sequence[str]) -> list[SlayerDataset]:

@@ -36,6 +36,7 @@ from slayer.engine.binding import bind_time_dimension
 from slayer.engine.elaborate_env import check_time_dimension_field
 from slayer.engine.compile.projection import (
     ProjectionPlanner,
+    ReadPosition,
     ValueRegistry,
     _canonical_name,
     _iter_slot_deps,
@@ -45,6 +46,7 @@ from slayer.ir.bound import DeclaredMetric
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.core.keys import FieldSqlKey
+from slayer.ir.planned import slots_in_phase
 
 
 # ---------------------------------------------------------------------------
@@ -380,8 +382,8 @@ class TestValueRegistryTimeTrunc:
             source=FieldKey(path=(), leaf="created_at"),
             granularity=TimeGranularity.MONTH,
         )
-        sid1 = reg.intern(key=k1, declared_name="created_at", phase=Phase.ROW)
-        sid2 = reg.intern(key=k2, declared_name="created_at", phase=Phase.ROW)
+        sid1 = reg.intern(key=k1, declared_name="created_at", position=ReadPosition.PER_ROW)
+        sid2 = reg.intern(key=k2, declared_name="created_at", position=ReadPosition.PER_ROW)
         assert sid1 == sid2
 
     def test_different_grain_distinct_slots(self) -> None:
@@ -398,10 +400,10 @@ class TestValueRegistryTimeTrunc:
             granularity=TimeGranularity.DAY,
         )
         sid_m = reg.intern(
-            key=k_month, declared_name="created_at_month", phase=Phase.ROW,
+            key=k_month, declared_name="created_at_month", position=ReadPosition.PER_ROW,
         )
         sid_d = reg.intern(
-            key=k_day, declared_name="created_at_day", phase=Phase.ROW,
+            key=k_day, declared_name="created_at_day", position=ReadPosition.PER_ROW,
         )
         assert sid_m != sid_d
 
@@ -415,8 +417,8 @@ class TestValueRegistryTimeTrunc:
             source=FieldKey(path=(), leaf="reviewed_at"),
             granularity=TimeGranularity.MONTH,
         )
-        sid_a = reg.intern(key=k_a, declared_name="created_at", phase=Phase.ROW)
-        sid_b = reg.intern(key=k_b, declared_name="reviewed_at", phase=Phase.ROW)
+        sid_a = reg.intern(key=k_a, declared_name="created_at", position=ReadPosition.PER_ROW)
+        sid_b = reg.intern(key=k_b, declared_name="reviewed_at", position=ReadPosition.PER_ROW)
         assert sid_a != sid_b
 
 
@@ -447,6 +449,7 @@ class TestProjectionPlannerTimeDimensions:
             typing=SHOP_TYPING,
             metrics=[dm],
             filters=[],
+            filter_positions=[],
             order=[],
         )
         assert len(plan.public_projection) == 1
@@ -476,11 +479,7 @@ class TestStagePlannerTimeDimensions:
         )
         planned = plan_query(query=query, bundle=_bundle_local())
         assert len(planned.projection) == 1
-        all_slots = (
-            planned.row_slots
-            + planned.aggregate_slots
-            + planned.combined_expression_slots
-        )
+        all_slots = planned.slots
         td_slot = next(
             s for s in all_slots if isinstance(s.key, TimeTruncKey)
         )
@@ -565,9 +564,8 @@ class TestStagePlannerTimeDimensions:
             "customers__regions__opened_at",
         ]
 
-    def test_td_buckets_into_row_slots(self) -> None:
-        # TDs are row-phase, so they end up in row_slots (not
-        # aggregate_slots / combined_expression_slots).
+    def test_td_slots_are_row_phase(self) -> None:
+        # TDs are row-phase: no aggregate- or post-phase slot holds one.
         query = SlayerQuery(
             population="orders",
             time_dimensions=[
@@ -578,13 +576,13 @@ class TestStagePlannerTimeDimensions:
             ],
         )
         planned = plan_query(query=query, bundle=_bundle_local())
-        assert any(isinstance(s.key, TimeTruncKey) for s in planned.row_slots)
+        assert any(isinstance(s.key, TimeTruncKey) for s in slots_in_phase(planned.slots, phase=Phase.ROW))
         assert not any(
-            isinstance(s.key, TimeTruncKey) for s in planned.aggregate_slots
+            isinstance(s.key, TimeTruncKey) for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
         )
         assert not any(
             isinstance(s.key, TimeTruncKey)
-            for s in planned.combined_expression_slots
+            for s in slots_in_phase(planned.slots, phase=Phase.POST)
         )
 
     def test_td_coexists_with_aggregate_measure(self) -> None:
@@ -596,9 +594,9 @@ class TestStagePlannerTimeDimensions:
             ], "metrics": [{"metric": "sum(orders.amount)"}]})
         planned = plan_query(query=query, bundle=_bundle_local())
         assert len(planned.projection) == 2
-        assert any(isinstance(s.key, TimeTruncKey) for s in planned.row_slots)
+        assert any(isinstance(s.key, TimeTruncKey) for s in slots_in_phase(planned.slots, phase=Phase.ROW))
         assert any(
-            isinstance(s.key, AggregateKey) for s in planned.aggregate_slots
+            isinstance(s.key, AggregateKey) for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
         )
 
     def test_stage_schema_emits_one_td_column(self) -> None:

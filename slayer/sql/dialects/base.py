@@ -43,11 +43,14 @@ from slayer.core.keys import CastTypeParts, ValueKey, WindowFrameSpec, WindowKey
 from slayer.core.like_pattern import LikePattern
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
+from slayer.core.minting import mint
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.minted_columns import identifiers_in
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
     CONNECTION_FIELDS,
     DEFAULT_CONNECT_TIMEOUT,
+    OFFLINE_UNREAD_FIELDS,
     TIER2_CONNECTION_FIELDS,
     TLS_FIELDS,
     is_set,
@@ -78,6 +81,7 @@ from slayer.sql.dialects.reflection import (
     best_effort,
     clean_comment,
     col,
+    catalog_nullable,
     column_from_sa_type,
     column_from_type_string,
     eq_literal,
@@ -212,7 +216,7 @@ LIBRARY_FUNCTIONS = frozenset({
 REGEX_LIBRARY = frozenset({"regexp_like", "regexp_extract", "regexp_replace", "regexp_count"})
 #: Every library function plus ``TRY_CAST``: what a dialect translating the whole library declares.
 PORTABLE_LIBRARY = LIBRARY_FUNCTIONS | {"try_cast"}
-#: What Redshift, Databricks, Spark and Oracle translate: LIKE / ILIKE, trimming, replacing, finding, extrema.
+#: What Oracle translates: LIKE / ILIKE, trimming, replacing, finding, extrema.
 TIER2_LIBRARY = frozenset({
     "like", "ilike", "trim", "ltrim", "rtrim", "replace", "instr", "strpos", "greatest", "least",
 })
@@ -347,8 +351,12 @@ def is_not_null(value: Expression) -> Expression:
 
 
 ListFn = Literal["contains", "contains_any", "contains_all", "length"]
-#: The element variable of a list lambda (reserved prefix: never a user name).
-LIST_ELEMENT = "__slayer_e"
+
+
+def fresh_name(base: str, *nodes: Expr) -> str:
+    """A name minted from ``base`` against every identifier ``nodes`` spell: a dialect-local alias or variable no
+    name in scope of the statement part it is declared in has."""
+    return mint(base, taken=identifiers_in(*nodes))
 
 
 def is_list_fn(name: str) -> TypeGuard[ListFn]:
@@ -361,7 +369,7 @@ def is_empty_array(node: Expression) -> bool:
 
 def non_null_elements(values: Expression, *, filter_name: str = "FILTER") -> Expression:
     """``filter_name(values, e -> e IS NOT NULL)`` (a list lambda filter)."""
-    element = exp.to_identifier(LIST_ELEMENT)
+    element = exp.to_identifier(fresh_name("e", values))
     return exp.Anonymous(this=filter_name, expressions=[
         values.copy(), exp.Lambda(this=is_not_null(exp.Column(this=element.copy())), expressions=[element]),
     ])
@@ -499,13 +507,16 @@ def cast_target(type_text: str, *, dialect: "SqlDialect") -> exp.DataType:
     sqlglot_name = dialect.sqlglot_name
     parts = cast_type_parts(type_text)
     if parts.array_rank > 1:
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}: there is no array of arrays.")
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}: there is no array of "
+                         "arrays.")
     readings = [r for r in (_read_type(type_text, readers=(reader,)) for reader in (sqlglot_name, "postgres")) if r]
     built = next((r for r in readings if _keeps_author_parts(parts, r) and dialect.cast_type_supported(r)),
                  readings[0] if readings else None)
+    if built is not None:
+        built = dialect.author_cast_type(built, parts=parts)
     if (built is None or built.this == exp.DataType.Type.USERDEFINED or not dialect.cast_type_supported(built)
-            or not _keeps_author_parts(parts, built) or not _renders_losslessly(built, dialect=dialect)):
-        raise ValueError(f"CAST to {type_text} cannot be expressed on {sqlglot_name}.")
+            or not _keeps_author_parts(parts, built) or not dialect.cast_type_renders(built)):
+        raise ValueError(f"CAST to {type_text} cannot be expressed on {dialect.database_name}.")
     if not parts.sizes and built.this in DECIMAL_CAST_TYPES:
         built.set("expressions", [])  # a reader's default precision is not the author's
     return built
@@ -704,8 +715,10 @@ def _build_covar_decomposition(
     var_fn_samp: str,
     var_fn_pop: str,
     stddev_fn: str,
+    input_type: Optional[exp.DataType] = None,
 ) -> Expression:
-    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them.
+    """corr / covar via ``cov(x, y) = (Var(x+y) - Var(x) - Var(y)) / 2`` for dialects without them; each statistic's
+    input cast to ``input_type`` when given.
 
     Each leg is NULL-guarded by the other; ``exp.Anonymous`` calls dodge sqlglot's
     MySQL VAR_SAMP → VARIANCE (= VAR_POP) rewrite.
@@ -721,8 +734,9 @@ def _build_covar_decomposition(
     x_guarded = _guarded(col_expr, other_expr)
     y_guarded = _guarded(other_expr, col_expr)
 
-    def _call(fn: str, *args: Expression) -> exp.Anonymous:
-        return exp.Anonymous(this=fn, expressions=[a.copy() for a in args])
+    def _call(fn: str, arg: Expression) -> exp.Anonymous:
+        value = arg.copy() if input_type is None else exp.Cast(this=arg.copy(), to=input_type.copy())
+        return exp.Anonymous(this=fn, expressions=[value])
 
     xy_sum = exp.Add(this=x_guarded.copy(), expression=y_guarded.copy())
     covar = exp.Div(
@@ -823,10 +837,8 @@ def ascii_lower(name: str) -> str:
 
 #: A list child's element column, as every list relation exposes it.
 LIST_VALUE = "value"
-#: A positioned list relation's element position (``__slayer_`` is reserved: no stored field collides).
-LIST_POSITION = "__slayer_position"
-_UNNESTED = "__slayer_u"
-_EACH = "__slayer_each"
+#: A positioned list relation's element position: its other column is its element.
+LIST_POSITION = mint("position", taken=(LIST_VALUE,))
 
 
 class ListRelation(BaseModel):
@@ -851,7 +863,7 @@ def unnest_elements(values: Expression, *, alias: exp.Identifier) -> exp.Unnest:
 
 def element_lambda(predicate: Expr, *, alias: exp.Identifier) -> exp.Lambda:
     """``e -> predicate`` with each ``alias.value`` read as the lambda's element ``e``."""
-    element_name = exp.to_identifier(LIST_ELEMENT)
+    element_name = exp.to_identifier(fresh_name("e", predicate))
 
     def bind(node: Expression) -> Expression:
         if isinstance(node, exp.Column) and node.name == LIST_VALUE and node.table == alias.name:
@@ -863,16 +875,18 @@ def element_lambda(predicate: Expr, *, alias: exp.Identifier) -> exp.Lambda:
 
 def kept_elements(values: Expression) -> exp.Select:
     """``SELECT u.value FROM UNNEST(values) AS u(value) WHERE u.value IS NOT NULL``."""
-    unnested = exp.to_identifier(_UNNESTED)
-    value = exp.column(LIST_VALUE, table=_UNNESTED)
+    name = fresh_name("u", values)
+    unnested = exp.to_identifier(name)
+    value = exp.column(LIST_VALUE, table=name)
     return exp.select(value).from_(unnest_elements(values, alias=unnested)).where(is_not_null(value))
 
 
 def ordinal_elements(values: Expression) -> exp.Select:
     """``SELECT u.value, u.pos FROM UNNEST(values) WITH ORDINALITY AS u(value, pos)``."""
-    unnested = unnest_elements(values, alias=exp.to_identifier(_UNNESTED))
+    name = fresh_name("u", values)
+    unnested = unnest_elements(values, alias=exp.to_identifier(name))
     unnested.set("offset", exp.to_identifier(LIST_POSITION))
-    return exp.select(exp.column(LIST_VALUE, table=_UNNESTED), exp.column(LIST_POSITION, table=_UNNESTED)).from_(unnested)
+    return exp.select(exp.column(LIST_VALUE, table=name), exp.column(LIST_POSITION, table=name)).from_(unnested)
 
 
 class ServerProfile(BaseModel):
@@ -1042,6 +1056,10 @@ _WINDOW_STATS: dict[str, StatAgg1Name] = {"stddev": "stddev_samp", "stddev_samp"
 _HOLISTIC_WINDOWS = {"count_distinct": "COUNT(DISTINCT …)", "median": "MEDIAN", "percentile_cont": "PERCENTILE_CONT"}
 
 
+#: A name most databases read unquoted: a letter or ``_``, then letters, digits or ``_``.
+GENERIC_UNQUOTED_NAME = re.compile(r"[^\W\d]\w*")
+
+
 class SqlDialect(BaseModel):
     """One database's quirks: neutral AST defaults, a typed refusal where a database's own SQL is needed."""
 
@@ -1049,6 +1067,8 @@ class SqlDialect(BaseModel):
 
     sqlglot_name: str = "postgres"
     ds_type_aliases: frozenset[str] = frozenset()
+    #: This datasource type is Tier-1: declared by each type's own class, never inherited.
+    tier1: ClassVar[bool] = False
     explain_prefix: str | None = "EXPLAIN"
     log10_native: bool = False
     log2_native: bool = False
@@ -1086,6 +1106,9 @@ class SqlDialect(BaseModel):
     correlated_subqueries_gated: bool = False
     # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
     joined_membership: bool = False
+    #: Whether a semi-join's spine projects the outer row's keys; else it projects a constant and each first-level hop
+    #: correlates in its ``ON`` (an engine rejecting an outer reference inside a derived table).
+    spine_carries_outer_keys: ClassVar[bool] = True
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -1098,6 +1121,11 @@ class SqlDialect(BaseModel):
 
     # ``ROW_NUMBER()`` rejects an empty window, so ``row_number`` orders by a constant.
     row_number_needs_order: bool = False
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        cls.tier1 = bool(cls.__dict__.get("tier1", False))
 
     def joined_operand_column(self, value: Expression, *, compound: bool = False) -> Expression:  # NOSONAR(S1172) — hook signature
         """A joined relation's operand column (``compound``: of an array, map or tuple type), read NULL where an outer
@@ -1157,6 +1185,12 @@ class SqlDialect(BaseModel):
 
     # Whether quoting an identifier changes which object it names, and how an unquoted one is folded.
     identifier_folding: ClassVar[IdentifierFolding] = "none"
+    # The names the database reads unquoted; any other is emitted quoted (``None``: ``GENERIC_UNQUOTED_NAME``, and
+    # sqlglot's quoting alone).
+    unquoted_name: ClassVar[re.Pattern[str] | None] = None
+
+    # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
+    select_needs_from: ClassVar[bool] = False
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
@@ -1171,6 +1205,10 @@ class SqlDialect(BaseModel):
 
     # The statement making the current transaction read-only, guarding type probes; ``None`` without one.
     read_only_transaction_sql: ClassVar[str | None] = None
+
+    def reads_unquoted(self, name: str) -> bool:
+        """Whether the database reads ``name`` unquoted (reserved words aside)."""
+        return (self.unquoted_name or GENERIC_UNQUOTED_NAME).fullmatch(str(name)) is not None
 
     def unquoted_identifier(self, name: str) -> str:
         """The exact name the database resolves ``name``, written unquoted, to."""
@@ -1235,9 +1273,16 @@ class SqlDialect(BaseModel):
             return t in self.unsigned_cast_types
         return t not in VENDOR_ONLY_CAST_TYPES or t in self.vendor_cast_types
 
+    def author_cast_type(self, built: exp.DataType, *, parts: CastTypeParts) -> exp.DataType:  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        """The type an author's cast to ``parts`` means, ``built`` as this dialect reads it; default: ``built``."""
+        return built
+
+    def cast_type_renders(self, data_type: exp.DataType) -> bool:
+        """Whether a CAST to ``data_type`` renders here keeping what the author wrote."""
+        return _renders_losslessly(data_type, dialect=self)
+
     #: Type names holding an instant, kept as ``db_type`` and ingested as ``DateTimeTz`` (BigQuery ``TIMESTAMP``).
     zoned_timestamp_db_types: ClassVar[frozenset[str]] = frozenset()
-
     def is_zoned_db_type(self, db_type: Optional[str]) -> bool:
         """Whether a column of ``db_type`` holds a zoned instant on this dialect."""
         return bool(db_type) and db_type.split("(")[0].strip().upper() in self.zoned_timestamp_db_types
@@ -1255,6 +1300,10 @@ class SqlDialect(BaseModel):
 
     def read_column(self, column: Expression, *, zoned: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
         """A column as SLayer reads it; default: as stored."""
+        return column
+
+    def read_list_position(self, column: Expression) -> Expression:
+        """A list element's position column as SLayer reads it; default: as its relation names it."""
         return column
 
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
@@ -1353,8 +1402,8 @@ class SqlDialect(BaseModel):
     #: Whether ``ROUND`` / ``TRUNC`` of a decimal keep the input's scale rather than taking the digit count's.
     round_keeps_scale: ClassVar[bool] = False
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
-        """The decimal a rounded quotient's dividend is carried in."""
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
+        """The decimal a rounded quotient's ``dividend`` is carried in."""
         return self.decimal_type(FIXED_DECIMAL_PRECISION, scale)
 
     def build_decimal_quotient(
@@ -1362,7 +1411,8 @@ class SqlDialect(BaseModel):
     ) -> Expression:
         """``round|trunc(dividend / divisor, digits)`` in decimal: the dividend carried to ``digits + 10`` fractional
         digits, a native division, the rounding, and a cast to scale ``digits`` where ``ROUND`` keeps its input's."""
-        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS))
+        wide = self.build_cast(dividend, self.quotient_dividend_type(max(digits, 0) + QUOTIENT_GUARD_DIGITS,
+                                                                     dividend=dividend))
         quotient = exp.Div(this=wide, expression=exp.Nullif(this=divisor, expression=lit(0)))
         if truncate:
             rounded = self.build_trunc(quotient, lit(digits), integer=False)
@@ -1417,6 +1467,24 @@ class SqlDialect(BaseModel):
         """``rows`` with each cell of the ``Decimal`` ``columns`` as a decimal value; default: the driver's own."""
         return rows
 
+    def planned_cells(
+        self, rows: list[dict[str, Any]], *, column_types: Mapping[str, DataType],  # NOSONAR(S1172) — hook signature
+    ) -> list[dict[str, Any]]:
+        """``rows`` with each cell read as its column's planned type where the driver returns another; default: the
+        driver's own."""
+        return rows
+
+    def result_statement(self, statement: Expr, *, lists: Mapping[str, Optional[DataType]]) -> Expr:  # NOSONAR(S1172) — hook signature
+        """The statement executed for ``statement``, whose outer columns ``lists`` names are lists (with their element
+        types); default: itself, the driver returning lists as they are."""
+        return statement
+
+    def list_cells(
+        self, rows: list[dict[str, Any]], *, columns: Mapping[str, Optional[DataType]],  # NOSONAR(S1172) — hook signature
+    ) -> list[dict[str, Any]]:
+        """``rows`` with each cell of the list ``columns`` (by element type) as a list; default: the driver's own."""
+        return rows
+
     def build_fixed_decimal_cast(self, value: Expression) -> Expression:
         """A declared ``Decimal`` over a non-decimal number: ``DECIMAL(38, 9)``, rounded half away from zero."""
         precision, scale = FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE
@@ -1424,10 +1492,10 @@ class SqlDialect(BaseModel):
                                        source=DataType.FLOAT, try_=False)
 
     def build_round(
-        self, value: Expression, digits: Expression, *, floating: bool,  # NOSONAR(S1172) — hook signature
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,  # NOSONAR(S1172) — hook signature
     ) -> Optional[Expression]:
-        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE. ``None``: the database's own ``ROUND`` has
-        the reference meaning."""
+        """``round(value, digits)``; ``floating``: ``value`` is a DOUBLE; ``integer``: certainly an integer. ``None``:
+        the database's own ``ROUND`` has the reference meaning."""
         return None
 
     def exact_tie_round(self, value: Expression, digits: Expression) -> Expression:
@@ -1480,19 +1548,28 @@ class SqlDialect(BaseModel):
         ``integer``: ``value`` is certainly an integer."""
         return self.rewrite_target_ast(exp.Trunc(this=value.copy(), decimals=digits.copy()))
 
-    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool) -> Expression:
-        """``trunc(value, digits)`` from ``ROUND``: a rounding away from zero steps one unit back toward it. An
-        integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS`` overflow at its type's limits."""
+    def build_sign(self, value: Expression) -> Expression:
+        """``value``'s sign, -1, 0 or 1, in a type that keeps a decimal product exact."""
+        return exp.Sign(this=value.copy())
+
+    def rounded_trunc(self, value: Expression, digits: Expression, *, integer: bool, exact: bool = False) -> Expression:
+        """``trunc(value, digits)`` from ``ROUND`` (``exact``: from :meth:`exact_tie_round`): a rounding away from
+        zero steps one unit back toward it. An integer takes exact remainder arithmetic instead: ``ROUND`` and ``ABS``
+        overflow at its type's limits."""
         if integer:
             return self.integer_trunc(value, digits)
-        rounded = exp.Round(this=value.copy(), decimals=digits.copy())
+
+        def round_to(v: Expression, d: Expression) -> Expression:
+            return self.exact_tie_round(v, d) if exact else exp.Round(this=v.copy(), decimals=d.copy())
+
+        rounded = round_to(value, digits)
         known = literal_int(digits)
         # An exact literal within DECIMAL's 38 digits; past them the unit is 0 or infinite and ROUND alone answers.
         unit = (exp.Literal.number(format(Decimal(1).scaleb(-known), "f")) if known is not None and -37 <= known <= 38
                 else exp.Pow(this=lit(10), expression=exp.Neg(this=operand_copy(digits))))
-        back = exp.Sub(this=rounded.copy(), expression=exp.Mul(this=exp.Sign(this=value.copy()), expression=unit))
+        back = exp.Sub(this=rounded.copy(), expression=exp.Mul(this=self.build_sign(value), expression=unit))
         away = exp.GT(this=exp.Abs(this=rounded.copy()), expression=exp.Abs(this=value.copy()))
-        return case((away, exp.Round(this=back, decimals=digits.copy())), default=rounded)
+        return case((away, round_to(back, digits)), default=rounded)
 
     #: The widest integer type, and the most places ``10^places`` it holds: a wider power exceeds every integer.
     _WIDEST_INTEGER: ClassVar[tuple[str, int]] = ("BIGINT", 18)
@@ -1527,8 +1604,10 @@ class SqlDialect(BaseModel):
 
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
+        temporal: Optional[DataType] = None,  # NOSONAR(S1172) — hook parameter read by dialect overrides
     ) -> Expression:
-        """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``."""
+        """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``,
+        ``temporal``: ``CastKey.temporal_source``."""
         if to.is_type(exp.DataType.Type.BOOLEAN) and source is not None:
             return self.number_to_boolean(value)
         length = text_length(to)
@@ -1823,10 +1902,10 @@ class SqlDialect(BaseModel):
 
     def regex_text(
         self, pattern: RegexPattern, *, case_insensitive: bool = False, capture: Optional[int] = None,
-        wrap: bool = False, anchored: bool = False,
+        wrap: bool = False, spanning: bool = False,
     ) -> Expression:
         return lit(emit_regex(pattern, self._flavour(), case_insensitive=case_insensitive, capture=capture,
-                              wrap=wrap, anchored=anchored))
+                              wrap=wrap, spanning=spanning))
 
     def replacement_text(self, replacement: RegexReplacement) -> Expression:
         return lit(emit_replacement(replacement, self._flavour()))
@@ -1954,8 +2033,9 @@ class SqlDialect(BaseModel):
     def list_each(self, fn: ListFn, values: Expression, other: Expression, *, element: DataType) -> Expression:
         """``contains_any`` / ``contains_all`` as ``contains(values, e)`` over each element ``e`` of ``other``, a TEXT
         ``e`` read as a number (unconvertible: not an element)."""
-        alias = exp.to_identifier(_EACH)
-        wanted: Expression = exp.column(LIST_VALUE, table=_EACH)
+        each = fresh_name("each", values, other)
+        alias = exp.to_identifier(each)
+        wanted: Expression = exp.column(LIST_VALUE, table=each)
         if element is DataType.STRING:
             wanted = self.build_try_cast(wanted, self.try_cast_type(exp.DataType.build("DOUBLE"), data_type=DataType.FLOAT))
         found = self.list_contains(values, wanted)
@@ -2088,9 +2168,33 @@ class SqlDialect(BaseModel):
         """Hook: the context SLayer's client executes a statement and fetches its rows in (default: none)."""
         return contextlib.nullcontext()
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:  # NOSONAR(S1172) — hook default
-        """Per result-column position, how to read a non-NULL cell the driver returns as text (default: none)."""
+    def result_readers(
+        self, description: Sequence[Any],  # NOSONAR(S1172) — hook default
+        *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — hook default
+    ) -> dict[int, Callable[[Any], Any]]:
+        """Per result-column position, how to read a non-NULL cell the driver returns as text; ``column_types``
+        are what ``result_types_statement`` read (default: none)."""
         return {}
+
+    #: The keywords before a rendered statement naming its result's column types; ``None``: never needed.
+    result_types_prefix: ClassVar[str | None] = None
+
+    def result_types_needed(self, description: Sequence[Any]) -> bool:  # NOSONAR(S1172) — hook default
+        """Hook: whether a result's cells read only by its column types, which the wire leaves out (default: no)."""
+        return False
+
+    def result_types_statement(self, sql: str, description: Sequence[Any]) -> str | None:
+        """The statement reading rendered ``sql``'s column types, when its result needs them."""
+        if self.result_types_prefix is None or not self.result_types_needed(description):
+            return None
+        return f"{self.result_types_prefix} {sql}"
+
+    def result_types(
+        self, rows: Sequence[Sequence[Any]], *, columns: Sequence[str],  # NOSONAR(S1172) — hook default
+    ) -> tuple[str, ...]:
+        """Hook: the types of ``columns``, in the rows ``result_types_statement`` returned; none when they describe
+        other columns."""
+        return ()
 
     def list_relation(
         self, values: Expression, *, alias: exp.Identifier,
@@ -2115,12 +2219,15 @@ class SqlDialect(BaseModel):
         relation = self.list_relation(values, alias=alias, element=element, leading=True)  # NOSONAR(S1172)
         return exp.Exists(this=exp.select(exp.Literal.number(1)).from_(relation.relation).where(predicate.copy()))
 
+    #: Native types whose columns carry no element type, read from the stored values at ingestion.
+    untyped_list_types: ClassVar[frozenset[str]] = frozenset()
+
     def list_element_types_query(self, *, table: exp.Table, column: exp.Identifier) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook default
         """The query naming an untyped list column's element types (``None``: every list is typed here)."""
         return None
 
-    def list_element_type(self, names: Sequence[Any]) -> DataType:  # NOSONAR(S1172) — hook default
-        """The element type the ``list_element_types_query`` rows name."""
+    def list_element_type(self, names: Sequence[Any]) -> Optional[DataType]:  # NOSONAR(S1172) — hook default
+        """The element type the ``list_element_types_query`` rows name; ``None``: the column holds no list."""
         return DataType.OPAQUE
 
     def build_array_literal(self, values: Sequence[Expression]) -> Expression:
@@ -2361,6 +2468,10 @@ class SqlDialect(BaseModel):
         """``value // divisor`` for non-negative integers."""
         return exp.IntDiv(this=value, expression=divisor)
 
+    def is_one_row_source(self, table: exp.Table) -> bool:  # NOSONAR(S1172) — hook signature
+        """Whether ``table`` is a built-in one-row source holding no stored data; default: none is."""
+        return False
+
     def build_integer_sequence(self, *, size: int) -> exp.Select:
         """``SELECT i`` over the integers ``0 .. size - 1``; default: a recursive CTE."""
         seq = exp.to_identifier("_seq")
@@ -2449,6 +2560,10 @@ class SqlDialect(BaseModel):
             return self.build_try_cast(value, to)
         text = as_text(value)
         return case((self.build_regexp_like(text, parse_regex(TIME_OF_DAY_TEXT), False), exp.Cast(this=text.copy(), to=to)))
+
+    def declared_time_cast(self, value: Expression, to: exp.DataType) -> Expression:
+        """A value planned as a time of day, in this database's time-of-day type."""
+        return self.build_time_cast(value, to, source=None, try_=False)
 
     def build_time_text(self, value: Expression) -> Expression:
         """A time of day as ``HH:MM:SS``, followed by its fraction only when not zero."""
@@ -2914,6 +3029,19 @@ class SqlDialect(BaseModel):
     #: The connection fields this type reads; ``None`` for a type that predates the field check (unread ones warn).
     connection_fields: ClassVar[frozenset[str] | None] = None
 
+    #: Connection values a datasource of this type holds offline only to pass its save check; none reaches a driver.
+    offline_placeholders: ClassVar[Mapping[str, str]] = {}
+
+    def offline_datasource(
+        self, *, name: str, ds_type: str, settings: Mapping[str, Any] | None = None,
+    ) -> DatasourceConfig:
+        """A datasource of ``ds_type`` for an offline compile: ``settings`` without their connection fields, plus
+        this type's placeholders."""
+        from slayer.core.models import DatasourceConfig  # noqa: PLC0415  # ALLOW(import-not-top): circular — core.models imports the dialects
+
+        kept = {k: v for k, v in (settings or {}).items() if k not in OFFLINE_UNREAD_FIELDS}
+        return DatasourceConfig.model_validate({**kept, **self.offline_placeholders, "name": name, "type": ds_type})
+
     def check_connection_fields(self, datasource: "DatasourceConfig") -> list[str]:
         """Hook: refuse what this type cannot connect with (``DatasourceFieldError``); returns the warnings a save
         reports. Fields this type does not read are refused when it builds its URL from fields."""
@@ -2959,6 +3087,15 @@ class SqlDialect(BaseModel):
     def credentials_rejected(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook: whether ``exc`` is the server refusing the datasource's credentials."""
         return False
+
+    def statement_timed_out(self, exc: BaseException) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``exc`` is the server stopping a statement at its statement timeout."""
+        return False
+
+    @property
+    def reports_statement_timeouts(self) -> bool:
+        """Whether ``statement_timed_out`` recognises the server stopping a statement."""
+        return type(self).statement_timed_out is not SqlDialect.statement_timed_out
 
     def build_engine(
         self,
@@ -3070,6 +3207,11 @@ class SqlDialect(BaseModel):
     def transaction_local_statement_timeout(self, timeout_seconds: int) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: the timeout statement scoped to the current transaction, or ``None``."""
         return None
+
+    def transaction_open(self, dbapi_connection: Any) -> bool:  # NOSONAR(S1172) — no-op hook default
+        """Hook: whether ``dbapi_connection`` holds an open transaction; a connection returned without one is not
+        rolled back (where overridden)."""
+        return True
 
     def autocommit_in_force(self, dbapi_connection: Any) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook (``dialect_autocommit``): whether ``dbapi_connection`` is in autocommit."""
@@ -3243,12 +3385,27 @@ class SqlDialect(BaseModel):
         rows = fetch(connection, self.columns_query(location), dialect=self.sqlglot_name)
         comments = self._column_comments(connection=connection, location=location)
         return [
-            column_from_type_string(
-                name=name, data_type=dtype, comment=comments.get(name), zoned_types=self.zoned_timestamp_db_types,
-                json_types=self.json_db_types, instant=self.is_instant_db_type,
+            self.column_of_type_name(name=name, data_type=dtype, comment=comments.get(name)).model_copy(
+                update={"nullable": catalog_nullable(rest[0]) if rest else None},
             )
-            for name, dtype in rows
+            for name, dtype, *rest in rows
         ]
+
+    def column_of_type_name(self, *, name: str, data_type: str | None, comment: str | None) -> ReflectedColumn:
+        """Hook: a live column the catalog types as ``data_type``."""
+        return column_from_type_string(
+            name=name, data_type=data_type, comment=comment, zoned_types=self.zoned_timestamp_db_types,
+            json_types=self.json_db_types, instant=self.is_instant_db_type,
+        )
+
+    def column_of_sa_type(
+        self, *, name: str, sa_type: sa.types.TypeEngine, comment: str | None, sa_dialect: Any,
+    ) -> ReflectedColumn:
+        """Hook: a live column the Inspector types as ``sa_type``."""
+        return column_from_sa_type(
+            name=name, sa_type=sa_type, comment=comment, zoned_types=self.zoned_timestamp_db_types,
+            json_types=self.json_db_types, sa_dialect=sa_dialect, instant=self.is_instant_db_type,
+        )
 
     def columns_from_inspector(
         self, raw: list[dict[str, Any]], *, connection: CatalogConnection | None, inspector: Any,  # NOSONAR(S1172) — hook signature
@@ -3258,26 +3415,31 @@ class SqlDialect(BaseModel):
         type (``NullType``, e.g. ``JSON``) reads its catalog type."""
         sa_dialect = getattr(inspector, "dialect", None)
         columns = [
-            column_from_sa_type(
-                name=c["name"], sa_type=c["type"], comment=c.get("comment"),
-                zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types, sa_dialect=sa_dialect,
-                instant=self.is_instant_db_type,
-            )
+            self.column_of_sa_type(name=c["name"], sa_type=c["type"], comment=c.get("comment"), sa_dialect=sa_dialect)
+            .model_copy(update={"nullable": self.inspector_nullable(c)})
             for c in raw
         ]
-        untyped = {c["name"] for c in raw if is_untyped_sa_type(c["type"])}
+        untyped = {c["name"] for c in raw if self.needs_catalog_type(c["type"])}
         catalog = self.catalog_types_query(location) if untyped else None
         if catalog is None:
             return columns
-        declared = dict(fetch(connection, catalog, dialect=self.sqlglot_name))
+        declared = {row[0]: row[1] for row in fetch(connection, catalog, dialect=self.sqlglot_name)}
         return [
-            column_from_type_string(
-                name=c.name, data_type=declared.get(c.name), comment=c.comment,
-                zoned_types=self.zoned_timestamp_db_types, json_types=self.json_db_types,
-                instant=self.is_instant_db_type,
-            ) if c.name in untyped else c
+            self.column_of_type_name(name=c.name, data_type=declared.get(c.name), comment=c.comment).model_copy(
+                update={"quoted": c.quoted, "nullable": c.nullable},
+            )
+            if c.name in untyped else c
             for c in columns
         ]
+
+    def needs_catalog_type(self, sa_type: sa.types.TypeEngine) -> bool:
+        """Hook: whether a column the Inspector types as ``sa_type`` reads its catalog type instead."""
+        return is_untyped_sa_type(sa_type)
+
+    def inspector_nullable(self, reflected: Mapping[str, Any]) -> bool | None:
+        """Hook: an Inspector column dict's nullability; ``None`` when it states none."""
+        nullable = reflected.get("nullable")
+        return nullable if isinstance(nullable, bool) else None
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:  # NOSONAR(S1172) — hook signature
         """``(column name, declared type)`` of one table, for the columns its driver cannot type; ``None``: such
@@ -3285,14 +3447,14 @@ class SqlDialect(BaseModel):
         return None
 
     def columns_query(self, location: TableLocation) -> exp.Select:
-        """``(column_name, data_type)`` of one table from INFORMATION_SCHEMA, in column order."""
+        """``(column_name, data_type, is_nullable)`` of one table from INFORMATION_SCHEMA, in column order."""
         conditions = [eq_literal(col("table_name"), location.name)]
         if location.schema_name:
             conditions.append(eq_literal(col("table_schema"), location.schema_name))
         if location.catalog:
             conditions.append(eq_literal(col("table_catalog"), location.catalog))
         return (
-            exp.select(col("column_name"), col("data_type"))
+            exp.select(col("column_name"), col("data_type"), col("is_nullable"))
             .from_(relation("columns", db="information_schema", catalog=self.information_schema_catalog(location)))
             .where(all_of(conditions))
             .order_by(col("ordinal_position"))
@@ -3417,6 +3579,11 @@ class SqlDialect(BaseModel):
 
     def current_catalog_sql(self) -> str | None:
         """Hook: the statement reading the connection's current catalog; ``None`` where schemas sit in no catalog."""
+        return None
+
+    def url_current_catalog(self, *, url: URL) -> str | None:  # NOSONAR(S1172) — no-op hook default
+        """Hook: the current catalog the connection URL fixes, known without a request; ``None``: read by
+        ``current_catalog_sql``."""
         return None
 
     # Schemas and their relations: the one reader of a schema's existence and contents.

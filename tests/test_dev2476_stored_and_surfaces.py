@@ -227,4 +227,4 @@ async def test_the_ontology_setting_in_a_cte(tmp_path: Path) -> None:
 
 async def test_layer_2_refuses_the_setting(tmp_path: Path) -> None:
     async with flights_engine("duckdb", tmp_path) as engine:
-        await refused(engine, STATEMENT, BASE_ERROR, conformance="ossie-l2")
+        await refused(engine, STATEMENT, BASE_ERROR, conformance="ossie")

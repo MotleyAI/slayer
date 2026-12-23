@@ -32,6 +32,7 @@ from slayer.core.enums import (
 from slayer.core.errors import (
     AggregationFilterError,
     ArrayAggUnsupportedError,
+    list_databases_text,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
     AssociationError,
@@ -48,6 +49,7 @@ from slayer.core.errors import (
     PartitionKeyError,
     PartitionKeyWithoutPrimaryKeyError,
     PositionTypingError,
+    NonCellKey,
     ReaggregationError,
     ScalarOperandTypeError,
     TimeAxisError,
@@ -64,6 +66,8 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    FillMemberKey,
+    Hop,
     Phase,
     filters_rows,
     is_row_leaf,
@@ -126,6 +130,7 @@ from slayer.core.keys import (
     unit_word,
     value_type,
     source_anchor_path,
+    operands_grain,
     transform_operand_grain,
     walk_value_keys,
     list_set_key,
@@ -160,6 +165,7 @@ from slayer.ir.terms import (
     StoredDataset,
     Transform,
 )
+
 
 def home_dataset(*, dataset: Optional[SlayerDataset]) -> Optional[DatasetT]:
     """The query's root dataset."""
@@ -331,7 +337,8 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
             blockers.append(k)
             return
         if isinstance(k, TransformKey):
-            _walk(k.input)  # partition/time keys are transform machinery, not refs
+            for o in k.operands:  # partition/time keys are transform machinery, not refs
+                _walk(o)
             return
         if is_transform(k):
             return  # its keys and operands are judged against its operand grain
@@ -957,7 +964,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
     for tk in transforms:
         inner_aggs = [
-            k for k in walk_value_keys(tk.input) if isinstance(k, AggregateKey)
+            k for o in tk.operands for k in walk_value_keys(o) if isinstance(k, AggregateKey)
         ]
         # Two permanent type rules (closure-axiom typed residue), not deferrals.
         if not inner_aggs:
@@ -1128,7 +1135,10 @@ def _unrelated_read_remedy(field: ValueKey, *, ref: str, population: SlayerDatas
     aggregate = f"Aggregate it, e.g. max({ref})."
     if not isinstance(field, (FieldKey, FieldSqlKey)):
         return aggregate
-    flat = peek_dataset_field(dataset=population, name="__".join((*field_path(field), field_leaf(field))))
+    path = field_path(field)
+    if any(isinstance(t, Hop) for t in path):
+        return aggregate
+    flat = peek_dataset_field(dataset=population, name="__".join((*map(display_token, path), field_leaf(field))))
     if flat is None:
         return aggregate
     return f"Read the population's field {flat.name!r}, or aggregate it, e.g. max({ref})."
@@ -2094,6 +2104,8 @@ class ListTyping(BaseModel):
     element_access: Callable[[Any], bool]
     native_lists: bool = True
     database: str = ""
+    #: The databases with native lists, named in a refusal.
+    list_databases: tuple[str, ...] = ()
 
     def is_list(self, key: object) -> bool:
         return list_valued(key, field_type=self.field_type)
@@ -2111,12 +2123,11 @@ def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
     construct = _list_construct(key, typing=typing)
     if construct is not None and not typing.native_lists and isinstance(key, AggregateKey) and filters_rows(key):
         raise ArrayAggUnsupportedError(database=typing.database, argument=_operand_display(key.source),
-                                       native_lists=False)
+                                       native_lists=False, list_databases=typing.list_databases)
     if construct is not None and not typing.native_lists:
         raise ListTypeError(
             summary=f"{construct} needs a database with native lists; {typing.database} has none.",
-            suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            suggestion=f"Run the query on {list_databases_text(typing.list_databases)}.",
         )
 
 
@@ -2324,8 +2335,7 @@ def check_list_dimension(*, name: str, key: ValueKey, typing: ListTyping, will_g
         raise ListTypeError(
             summary=f"Grouping by the list dimension {name!r} needs a database with native lists; "
             f"{typing.database} has none.",
-            suggestion="Run the query on a database with list fields (Postgres, DuckDB, BigQuery, Snowflake, "
-            "ClickHouse, Trino or Presto).",
+            suggestion=f"Run the query on {list_databases_text(typing.list_databases)}.",
         )
     _check_known_elements(key, typing=typing, reading="grouped on")
 
@@ -2433,7 +2443,7 @@ def _time_search_children(key: ValueKey) -> List[ValueKey]:
                 v, (AggregateKey, TransformKey, WindowKey, ArithmeticKey, ScalarCallKey, CastKey))],
         ]
     if isinstance(key, TransformKey):
-        return [key.input]
+        return list(key.operands)
     if isinstance(key, WindowKey):
         return list(key.children())
     if isinstance(key, ArithmeticKey):
@@ -2504,7 +2514,8 @@ def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
     """First row-level leaf of ``key`` (a transform: of its input) not in
     ``exempt``, or None. Aggregates and nested transforms are opaque."""
     if isinstance(key, TransformKey):
-        return _first_opaque_row_leaf(key.input, exempt=exempt)
+        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(o, exempt=exempt)) is not None),
+                    None)
     return _first_opaque_row_leaf(key, exempt=exempt)
 
 
@@ -2573,10 +2584,11 @@ def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[st
 
 def check_partition_key_resolves(
     *, label: str, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
-    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str],
+    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str], inner_level: bool = False,
 ) -> None:
-    """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain."""
-    if is_query_dim:
+    """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain,
+    and a re-aggregation operand's (``inner_level``) any time bucket too."""
+    if is_query_dim or (inner_level and not ambiguous and isinstance(pk, TimeTruncKey)):
         return
     if ambiguous:
         raise PartitionKeyError(
@@ -2611,9 +2623,7 @@ def check_transform_partition_keys_in_operand_grain(
         for k in walk_value_keys(root):
             if not (isinstance(k, TransformKey) and k.op in RANK_FAMILY_TRANSFORMS):
                 continue
-            operand = transform_operand_grain(
-                k.input, query_grain=query_grain, active_bucket=active_bucket,
-            )
+            operand = operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
             for pk in k.partition_keys:
                 if witness(pk, operand) is None:
                     continue
@@ -2655,7 +2665,7 @@ def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], w
 def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:
     """``c`` spelled from its anchor, else qualified by the query root."""
     if isinstance(c, (FieldKey, FieldSqlKey)) and c.anchor is not None:
-        return ".".join((*c.anchor, field_leaf(c)))
+        return ".".join((*map(display_token, c.anchor), field_leaf(c)))
     if root is not None and isinstance(c, (FieldKey, FieldSqlKey)) and not c.path:
         return f"{root}.{dotted_key_display(c)}"
     return dotted_key_display(c)
@@ -2919,8 +2929,10 @@ def check_reaggregation_filter_determined(*, alias: str, field: Optional[str], g
 
 def check_reaggregation_dims_attributable(
     *, alias: str, policy: ModePolicy, unattributable_names: Sequence[str],
+    non_cell_keys: Sequence[NonCellKey] = (),
 ) -> None:
-    """Unattributable outer dims are a hard error under to_many_handling='error'; other modes resolve compiler-side."""
+    """Unattributable outer dims are a hard error under to_many_handling='error'; other modes resolve compiler-side.
+    ``non_cell_keys``: the unique keys the operand grain covers that are not cell keys."""
     if not policy.refuses or not unattributable_names:
         return
     names = ", ".join(unattributable_names)
@@ -2930,13 +2942,16 @@ def check_reaggregation_dims_attributable(
         location=f"metric {alias!r}",
         suggestion="Add them to the inner partition_by= so the operand is grained "
         "by them, or omit to_many_handling to associate them.",
+        non_cell_keys=non_cell_keys,
     )
 
 
 def check_reaggregation_outer_keys_determined(
     *, alias: str, policy: ModePolicy, undetermined_keys: Sequence[str], grain_display: str,
+    non_cell_keys: Sequence[NonCellKey] = (),
 ) -> None:
-    """Explicit outer partition_by keys the operand grain does not determine associate only in an associating mode."""
+    """Explicit outer partition_by keys the operand grain does not determine associate only in an associating mode.
+    ``non_cell_keys``: the unique keys the operand grain covers that are not cell keys."""
     if policy.associates or not undetermined_keys:
         return
     raise PartitionKeyError(
@@ -2946,6 +2961,7 @@ def check_reaggregation_outer_keys_determined(
         location=f"metric {alias!r}",
         suggestion="Add them to the inner partition_by= so the operand is grained "
         "by them, or omit to_many_handling (or set 'associate').",
+        non_cell_keys=non_cell_keys,
     )
 
 
@@ -3071,4 +3087,43 @@ def build_environment(
         ),
         order=_entries(order_roots, [_typed_verdict(r) for r in order_roots]),
         terms=terms,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Relative partitions and fills (semantics Axioms 5, 15)
+# --------------------------------------------------------------------------- #
+def misplaced_fill_key_error(fill: FillMemberKey) -> PartitionKeyError:
+    return PartitionKeyError(
+        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}) fills an inner level of a "
+        "re-aggregation: it stands only as a partition_by= member of an aggregation inside another aggregation.",
+        suggestion="To list every value as a query row, name a population, or use a spine time dimension.",
+    )
+
+
+def check_comparable_fill(fill: FillMemberKey, *, field_type: FieldTypeFn) -> None:
+    """A fill set's values meet its member's cells by typed equality: both of one kind (a DATE meets a TIMESTAMP)."""
+    member = value_type(fill.member, field_type=field_type)
+    values = value_type(fill.values, field_type=field_type)
+    if member is None or values is None or _kind(member) == _kind(values):
+        return
+    raise PartitionKeyError(
+        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}): its values are {values.value}, "
+        f"the member it fills is {member.value}; a fill set's values must compare with its member's.",
+        suggestion="Fill from a field of the member's type.",
+    )
+
+
+def _kind(t: Any) -> str:
+    if t.is_temporal:
+        return "temporal"
+    return "number" if t.is_numeric else str(t.value)
+
+
+def relative_dimension_error(*, op: str, location: str) -> ComputedDimensionError:
+    return ComputedDimensionError(
+        summary=f"The relative partition_by={op}(…) inside the computed dimension has no context "
+        "grain: the query's own dimensions would include the dimension being defined. An aggregate in a "
+        "dimension must declare partition_by= explicitly.",
+        location=location,
     )

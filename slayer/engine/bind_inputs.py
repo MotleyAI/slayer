@@ -10,7 +10,7 @@ from functools import partial
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
 
-from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name, TIME_TRANSFORMS
+from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name
 from pydantic import BaseModel
 
 from slayer.core.errors import (
@@ -29,6 +29,9 @@ from slayer.core.names import match_name, match_path, qualified_reference
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
 from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
+    PathToken,
+    display_token,
+    KeyPath,
     anchor_token,
     token_anchor,
     AggregateKey,
@@ -61,7 +64,6 @@ from slayer.core.keys import (
     transform_operand_grain,
     value_grain,
     walk_value_keys,
-    window_kwarg_of,
 )
 from slayer.core.models import WINDOW_PARAM, DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.written import Written
@@ -142,6 +144,7 @@ from slayer.engine.cardinality.relationship_safety import (
 )
 from slayer.engine.population.home import as_home_field
 from slayer.engine.ranked_planner import temporal_row_dimension_key
+from slayer.engine.relative_grains import attach_time_axes, normalized_fills, resolve_relative_grains
 from slayer.engine.key_metadata import (
     SlotTyping,
     bundle_dialect,
@@ -184,7 +187,7 @@ from slayer.ir.bound import (
 )
 from slayer.ir.prebound import ModePolicy, PreboundQuery, partition_declared_metrics, walk_key_path
 from slayer.ir.source_bundle import InnerRestriction, ResolvedSourceBundle, resolve_scope
-from slayer.sql.dialects import SqlDialect
+from slayer.sql.dialects import LIST_DATABASES, SqlDialect
 from slayer.sql.naming import (
     derived_key, flat_name as _flatten_dotted, fold_name,
 )
@@ -195,25 +198,6 @@ __all__ = [
 ]
 
 
-
-
-# Transform ops needing a resolvable time dimension for their OVER ORDER BY.
-_TIME_NEEDING_TRANSFORM_OPS = TIME_TRANSFORMS
-
-
-def _attach_time_keys(key: ValueKey, *, td_key: TimeTruncKey) -> ValueKey:
-    """Set ``time_key=td_key`` on every time-needing TransformKey with a null one, and rank an unkeyed ``first`` /
-    ``last`` over an aggregate by it (identity-preserving)."""
-    rebuilt = cast(ValueKey, key.map_children(lambda c: _attach_time_keys(c, td_key=td_key)))
-    if (
-        isinstance(rebuilt, TransformKey)
-        and rebuilt.op in _TIME_NEEDING_TRANSFORM_OPS
-        and rebuilt.time_key is None
-    ):
-        return rebuilt.model_copy(update={"time_key": td_key})
-    if is_ranked_over_cells(rebuilt) and not rebuilt.args and window_kwarg_of(rebuilt) is None:
-        return rebuilt.model_copy(update={"args": (td_key,)})
-    return rebuilt
 
 
 def _iter_expr_children(node):
@@ -389,6 +373,24 @@ def _map_bound_keys(
     return new_metrics, new_filters, new_specs
 
 
+def _resolved_relative_grains(
+    declared_metrics: List[DeclaredMetric], *, bound_filters: List[BoundFilter], order_specs: List[OrderSpec],
+    n_grain: int,
+) -> Tuple[List[DeclaredMetric], List[BoundFilter], List[OrderSpec]]:
+    """Every relative grain resolved against its context grain; a dimension's context is none (semantics Axiom 5)."""
+    query_grain = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_grain])
+    dims = [
+        _rekeyed(dm, resolve_relative_grains(dm.bound.value_key, context=None, query_grain=query_grain,
+                                              location=f"dimension {dm.declared_name!r}"))
+        for dm in declared_metrics[:n_grain]
+    ]
+    rest, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: resolve_relative_grains(vk, context=query_grain, query_grain=query_grain),
+        declared_metrics=declared_metrics[n_grain:], bound_filters=bound_filters, order_specs=order_specs,
+    )
+    return [*dims, *rest], bound_filters, order_specs
+
+
 def _bind_inner_restriction(
     restriction: InnerRestriction, *, scope: DatasetScope, bundle: ResolvedSourceBundle,
 ) -> BoundFilter:
@@ -542,6 +544,19 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             bo = bind_expr(parsed=order_parsed, scope=scope, bundle=bundle, names=names)
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
+    declared_metrics, bound_filters, order_specs = _resolved_relative_grains(
+        declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
+    )
+    _fill_grain = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
+    _fill_types = scope_field_type(scope=scope, bundle=bundle)
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: normalized_fills(vk, query_grain=_fill_grain, field_type=_fill_types),
+        declared_metrics=declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
+    )
+    column_reads = _uncoerced_column_reads(declared_metrics)
+    _, _, _agg_dms = partition_declared_metrics(
+        declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
+    )
     bound_filters, order_specs = _read_coerced_columns(
         declared_metrics=_agg_dms, bound_filters=bound_filters, order_specs=order_specs, column_reads=column_reads,
     )
@@ -654,13 +669,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         assert isinstance(atd_key, TimeTruncKey)
         active_td_key = atd_key
 
-    if active_td_key is not None:
-        declared_metrics, bound_filters, order_specs = _map_bound_keys(
-            lambda vk: _attach_time_keys(vk, td_key=active_td_key),
-            declared_metrics=declared_metrics,
-            bound_filters=bound_filters,
-            order_specs=order_specs,
-        )
+    _context = Grain.of(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
+    declared_metrics, bound_filters, order_specs = _map_bound_keys(
+        lambda vk: attach_time_axes(vk, context=_context, query_grain=_context, active=active_td_key),
+        declared_metrics=declared_metrics,
+        bound_filters=bound_filters,
+        order_specs=order_specs,
+    )
 
     # Any time-needing transform still at time_key=None means no resolvable TD.
     check_time_transforms_resolved(roots=[
@@ -763,7 +778,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 label=label, pk=pk, is_query_dim=is_query_dim,
                 ambiguous=pk in _td_ambiguous_sources,
                 maps_to_bucket=bucket is not None, lenient=lenient,
-                available_dims=_available_dims,
+                available_dims=_available_dims, inner_level=key in _reagg_operand_keys,
             )
             # td source col -> bucket; else the key itself (query dim / td bucket, or lenient finer-grain producer key)
             new_pks.append(bucket if not is_query_dim and bucket is not None else pk)
@@ -909,7 +924,7 @@ def _row_default_key_resolver(
     if host is None:
         return lambda _agg: None
 
-    def determined(key: ValueKey, *, path: Tuple[str, ...], home: SlayerDataset) -> bool:
+    def determined(key: ValueKey, *, path: KeyPath, home: SlayerDataset) -> bool:
         try:
             return grain_member_attributable(
                 key=key, target_path=path, root_dataset=home, datasets_by_name=bundle.datasets_by_name, bundle=bundle,
@@ -1181,6 +1196,7 @@ def _list_typing(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> ListTy
         field_type=scope_field_type(scope=scope, bundle=bundle),
         field_element=scope_field_element(scope=scope, bundle=bundle),
         element_access=element_access, native_lists=dialect.native_lists, database=dialect.database_name,
+        list_databases=LIST_DATABASES,
     )
 
 
@@ -1277,8 +1293,8 @@ def _is_member(name: str, *, members: Sequence[str]) -> bool:
 
 
 def _walk_dotted(
-    *, source_dataset: SlayerDataset, hops: List[str], bundle: ResolvedSourceBundle, via: Tuple[str, ...] = (),
-) -> Optional[Tuple[SlayerDataset, Tuple[str, ...]]]:
+    *, source_dataset: SlayerDataset, hops: Sequence[PathToken], bundle: ResolvedSourceBundle, via: KeyPath = (),
+) -> Optional[Tuple[SlayerDataset, KeyPath]]:
     """``(terminal_dataset, canonical hops)`` of ``hops`` from ``source_dataset`` after its canonical route ``via``
     (None on a missing/circular/ambiguous hop)."""
     try:
@@ -1396,7 +1412,7 @@ def _reader_spelling(
         return qualified_reference(*parts)
     via = tuple(reached.route)
     walked = _walk_dotted(source_dataset=host, hops=rest, bundle=bundle, via=via) if via or rest else (host, ())
-    return qualified_reference(*parts) if walked is None else qualified_reference(*(*walked[1], leaf))
+    return qualified_reference(*parts) if walked is None else qualified_reference(*map(display_token, walked[1]), leaf)
 
 
 def _locate_dotted_saved_metric(
@@ -1415,7 +1431,7 @@ def _locate_dotted_saved_metric(
         )
     terminal, canonical = walked
     return terminal, (
-        text if canonical == tuple(hops) else qualified_reference(*(*canonical, leaf))
+        text if canonical == tuple(hops) else qualified_reference(*map(display_token, canonical), leaf)
     )
 
 
@@ -1888,6 +1904,12 @@ def _relation_spelling(name: str, *, bundle: ResolvedSourceBundle) -> str:
     return dataset.spelling if dataset is not None else name
 
 
+def _names(path: Sequence[PathToken]) -> Optional[Tuple[str, ...]]:
+    """``path`` when every hop of it is a name, else ``None``."""
+    names = tuple(t for t in path if isinstance(t, str))
+    return names if len(names) == len(path) else None
+
+
 class _Respeller:
     """Bound keys of a rewritten item respelled through its query's spellings; a read they do not hold is kept."""
 
@@ -1913,21 +1935,31 @@ class _Respeller:
             i += n
         return tuple(out)
 
-    def located(self, path: Tuple[str, ...], leaf: str, anchor: Optional[Tuple[str, ...]],
-                ) -> Optional[Tuple[Tuple[str, ...], str, Optional[Tuple[str, ...]]]]:
-        """A read's route, leaf and anchor as written."""
-        columns = self.spellings.columns
+    def located(self, path: KeyPath, leaf: str, anchor: Optional[KeyPath],
+                ) -> Optional[Tuple[KeyPath, str, Optional[KeyPath]]]:
+        """A read's route, leaf and anchor as written; ``None`` for one through a generated hop it does not hold."""
         head = token_anchor(path[0]) if path else None
         if head is not None:
-            found = columns.get((_relation_spelling(head, bundle=self.bundle), path[1:], leaf))
+            rest = _names(path[1:])
+            found = None if rest is None else self.spellings.columns.get(
+                (_relation_spelling(head, bundle=self.bundle), rest, leaf))
             return None if found is None else ((anchor_token(found[0]), *found[1]), found[2], None)
+        names = _names(path)
         if not anchor:
-            found = columns.get((self.root, tuple(path), leaf))
+            found = None if names is None else self.spellings.columns.get((self.root, names, leaf))
             return None if found is None else (found[1], found[2], None)
-        own = tuple(anchor[1:])
-        relation = _relation_spelling(anchor[0], bundle=self.bundle)
+        return self._located_anchored(names, leaf, anchor)
+
+    def _located_anchored(self, names: Optional[Tuple[str, ...]], leaf: str, anchor: KeyPath,
+                          ) -> Optional[Tuple[KeyPath, str, Optional[KeyPath]]]:
+        """:meth:`located` of an anchored read whose route spells ``names``."""
+        columns = self.spellings.columns
+        own, written = _names(anchor[1:]), anchor[0]
+        if names is None or own is None or not isinstance(written, str):
+            return None
+        relation = _relation_spelling(written, bundle=self.bundle)
         found = columns.get((relation, own, leaf))
-        lead = path[:len(path) - len(own)]
+        lead = names[:len(names) - len(own)]
         # A relation no relationship reaches is walked to by its own name.
         routed = (found[0],) if found is not None and lead == (relation,) else self.route(lead)
         if found is None or routed is None:
@@ -1973,7 +2005,7 @@ def _written_names(kind: str, *, written: Written, declared: DeclaredMetric, sco
 def _written_flat(key: ValueKey, *, text: str, root: Optional[str]) -> str:
     """A written reference's stage column name: its route and leaf, without the population."""
     if isinstance(key, FieldKey) and key.anchor is None:
-        return "__".join((*key.path, key.leaf))
+        return "__".join((*map(display_token, key.path), key.leaf))
     return _flatten_dotted(text, strip_relation=root)
 
 
@@ -2008,7 +2040,7 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
         leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
     else:
         leaf = saved[1].name if saved is not None else parsed.parts[-1]
-    return qualified_reference(*(*found[0][1].parts, leaf))
+    return qualified_reference(*map(display_token, found[0][1].parts), leaf)
 
 
 def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
@@ -2432,7 +2464,7 @@ def _reads_spine(source: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourc
     """Whether ``source`` reads ``time_spine.timestamp``."""
     host = scope.population
 
-    def spine_path(path: Tuple[str, ...]) -> bool:
+    def spine_path(path: KeyPath) -> bool:
         if host is None:
             return path[-1:] == (TIME_SPINE_DATASET,)
         return reaches_spine(root=host, path=path, datasets_by_name=bundle.datasets_by_name) if path else is_spine(host)

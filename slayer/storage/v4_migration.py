@@ -236,9 +236,9 @@ def _sqlite_list_datasource_names(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in conn.execute("SELECT name FROM datasources").fetchall()]
 
 
-def migrate_sqlite_schema(db_path: str) -> None:
+def migrate_sqlite_schema(db_path: str) -> bool:
     """Rebuild the ``models`` table with a composite ``(data_source, name)``
-    PK if it currently has the v3 single-PK shape.
+    PK if it currently has the v3 single-PK shape; whether it rebuilt it.
 
     Idempotent: returns immediately if the new column is already present.
     """
@@ -249,9 +249,9 @@ def migrate_sqlite_schema(db_path: str) -> None:
         if cur.fetchone() is None:
             # Fresh DB — the regular CREATE in SQLiteStorage._init_db will
             # produce the v4 shape directly.
-            return
+            return False
         if _sqlite_datasets_has_data_source_field(conn):
-            return  # Already v4.
+            return False  # Already v4.
 
         rows = conn.execute("SELECT name, data FROM models").fetchall()
         available = _sqlite_list_datasource_names(conn)
@@ -280,3 +280,4 @@ def migrate_sqlite_schema(db_path: str) -> None:
                 migrated,
             )
         conn.commit()
+    return True

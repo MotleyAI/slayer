@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import os
+import re
 import subprocess
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
@@ -637,7 +639,7 @@ FAST_JOBS = ["fast-tier"]
 PY314_JOBS = [*(f"full-tier-py314 / unit-tests ({n})" for n in range(1, 5)), "full-tier-py314 / integration-tests"]
 DB_SPECIFIC = [
     f"tests/integration/test_integration_{db}.py"
-    for db in ("mysql", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate", "composites")
+    for db in ("mysql", "mariadb", "clickhouse", "sqlserver", "trino", "oracle", "presto", "spark", "ossie_gate", "composites")
 ]
 FAILING = ["failure", "timed_out", "startup_failure", "neutral", "stale", "action_required"]
 #: Median 85, total 400: a fast set above 100 s escalates.
@@ -728,6 +730,8 @@ def decide_tiers(**overrides: Any) -> Any:
         "fast_modules": lambda: [CONTRACT_TEST, "tests/test_a.py"],
         "durations": DURATIONS,
         "deps_changed": lambda: False,
+        "light_change": lambda: None,
+        "base_recorded": no_call,
     }
     return gate.decide_tiers(**{**args, **overrides})
 
@@ -1286,7 +1290,7 @@ def test_a_module_path_git_would_quote_is_selected_verbatim(repo: GitRepo) -> No
     assert gate.fast_set(commit=repo.pr_merge()) == ['tests/test_"quoted".py', CONTRACT_TEST]
 
 
-def test_the_db_specific_list_is_the_eight_ignored_suites() -> None:
+def test_the_db_specific_list_is_the_nine_ignored_suites() -> None:
     assert gate.DB_SPECIFIC == set(DB_SPECIFIC)
 
 
@@ -1571,3 +1575,513 @@ def test_the_dependency_command(
         get=api(),
     )
     assert out == {"run": run}
+
+
+# --- the lint and type-check records -------------------------------------------------------------------------------
+
+LINT, TYPE_CHECK = "ci-lint", "ci-type-check"
+
+
+def with_one_x(repo: GitRepo, *, orphan: bool = False) -> None:
+    """``origin/1.x``: a fix on top of the root commit (``orphan``: on unrelated history)."""
+    if orphan:
+        repo.git("checkout", "-q", "--orphan", "1.x")
+        repo.git("rm", "-rq", "--cached", ".")
+    else:
+        repo.git("checkout", "-q", "-b", "1.x")
+    repo.commit("1.x fix", write=["slayer/fix.py"])
+    repo.git("checkout", "-q", "-f", "main")
+    repo.git("update-ref", "refs/remotes/origin/1.x", "1.x")
+
+
+def lint_event(*, base: str, head: str) -> dict[str, Any]:
+    event = pr_event(before="0" * 40, after=head)
+    return {**event, "pull_request": {**event["pull_request"], "base": {"ref": "main", "sha": base}}}
+
+
+def tiers_outputs(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, *, event_name: str = "pull_request",
+    event: dict[str, Any] | None = None, records: Iterable[str] = (),
+) -> dict[str, str]:
+    return run_command(repo, monkeypatch, tiers_argv(), event_name=event_name,
+                       event=event or {"repository": {"id": REPO_ID}}, get=api(records=records))
+
+
+def feature_merge(repo: GitRepo, *, write: Iterable[str] = ("slayer/x.py",)) -> tuple[str, str]:
+    """A PR from ``feature`` (created if absent) checked out as its merge commit: (base SHA, head SHA)."""
+    if "feature" not in repo.git("branch", "--list", "feature"):
+        repo.git("checkout", "-q", "-b", "feature", "main")
+    else:
+        repo.git("checkout", "-q", "feature")
+    head = repo.commit("change", write=write)
+    base = repo.git("rev-parse", "main")
+    repo.pr_merge()
+    return base, head
+
+
+def test_the_tiers_command_writes_the_lint_and_type_check_keys(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    with_one_x(repo)
+    base, head = feature_merge(repo)
+    out = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    merge = repo.git("rev-parse", "HEAD")
+    assert out["key-type-check"] == key_of(merge, tier=TYPE_CHECK)
+    assert re.fullmatch(r"[0-9a-f]{64}", out["key-lint"])
+    assert len({out["key"], out["key-lint"], out["key-type-check"]}) == 3
+    assert (out["lint-recorded"], out["type-check-recorded"]) == ("false", "false")
+
+
+def test_only_the_lint_key_reads_openspec(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = tiers_outputs(repo, monkeypatch, event_name="push")
+    repo.commit("spec edit", write=["openspec/specs/x/spec.md"])
+    second = tiers_outputs(repo, monkeypatch, event_name="push")
+    assert second["key-type-check"] == first["key-type-check"]
+    assert second["key"] == first["key"]
+    assert second["key-lint"] != first["key-lint"]
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_the_lint_key_follows_the_merge_bases_with_1x(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, side: str) -> None:
+    """A forward merge of 1.x that keeps the tree byte-identical still changes the lint key."""
+    with_one_x(repo)
+    base, head = feature_merge(repo)
+    before = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    repo.git("checkout", "-q", "feature" if side == "head" else "main")
+    repo.git("merge", "-q", "-s", "ours", "--no-edit", "1.x")
+    head, base = repo.git("rev-parse", "feature"), repo.git("rev-parse", "main")
+    repo.pr_merge()
+    after = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert after["key-type-check"] == before["key-type-check"]
+    assert after["key-lint"] != before["key-lint"]
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_an_empty_commit_keeps_the_lint_key(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, side: str) -> None:
+    with_one_x(repo)
+    base, head = feature_merge(repo)
+    before = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    repo.git("checkout", "-q", "feature" if side == "head" else "main")
+    repo.git("commit", "-q", "--allow-empty", "-m", "empty")
+    head, base = repo.git("rev-parse", "feature"), repo.git("rev-parse", "main")
+    repo.pr_merge()
+    after = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert after["key-lint"] == before["key-lint"] != ""
+
+
+def test_the_lint_key_follows_the_head_tree(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard reads the head's specs: one merge tree from two head trees gives two keys."""
+    spec = "openspec/specs/x/spec.md"
+    with_one_x(repo)
+    feature_merge(repo)
+    repo.git("checkout", "-q", "main")
+    base = repo.commit("spec on main", write=[spec])
+    merge_without = repo.pr_merge()
+    without = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=repo.git("rev-parse", "feature")))
+    repo.git("checkout", "-q", "feature")
+    head = repo.commit("same spec on the head", write=[spec])
+    merge_with = repo.pr_merge()
+    with_spec = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert repo.git("rev-parse", f"{merge_with}^{{tree}}") == repo.git("rev-parse", f"{merge_without}^{{tree}}")
+    assert with_spec["key-lint"] != without["key-lint"]
+
+
+@pytest.mark.parametrize("one_x", ["missing", "unrelated"])
+def test_a_lint_key_without_merge_bases_is_empty(repo: GitRepo, monkeypatch: pytest.MonkeyPatch, one_x: str) -> None:
+    if one_x == "unrelated":
+        with_one_x(repo, orphan=True)
+    base, head = feature_merge(repo)
+    out = tiers_outputs(repo, monkeypatch, event=lint_event(base=base, head=head))
+    assert (out["key-lint"], out["lint-recorded"]) == ("", "false")
+    assert out["key-type-check"] != ""
+
+
+def test_a_push_lint_key_carries_no_history(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    without = tiers_outputs(repo, monkeypatch, event_name="push")
+    with_one_x(repo)
+    with_history = tiers_outputs(repo, monkeypatch, event_name="push")
+    assert with_history["key-lint"] == without["key-lint"] != ""
+
+
+def test_lint_and_type_check_are_recorded_by_their_own_keys(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = tiers_outputs(repo, monkeypatch, event_name="push")
+    full_only = tiers_outputs(repo, monkeypatch, event_name="push", records=[first["key"]])
+    assert (full_only["recorded"], full_only["lint-recorded"], full_only["type-check-recorded"]) == (
+        "true", "false", "false")
+    both = tiers_outputs(repo, monkeypatch, event_name="push", records=[first["key-lint"], first["key-type-check"]])
+    assert (both["recorded"], both["lint-recorded"], both["type-check-recorded"]) == ("false", "true", "true")
+
+
+def test_a_failed_lint_or_type_check_lookup_is_unrecorded(repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(url: str) -> dict[str, Any]:
+        raise OSError("HTTP 502")
+
+    out = run_command(repo, monkeypatch, tiers_argv(), event_name="push", event={"repository": {"id": REPO_ID}},
+                      get=broken)
+    assert (out["lint-recorded"], out["type-check-recorded"]) == ("false", "false")
+    assert out["key-type-check"] != ""
+
+
+@pytest.mark.parametrize(("failing", "kept"), [("lint", "type-check"), ("type-check", "lint")])
+def test_one_failed_lookup_leaves_the_other_record(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch, failing: str, kept: str,
+) -> None:
+    keys = tiers_outputs(repo, monkeypatch, event_name="push")
+    get = failing_for(keys[f"key-{failing}"], api(records=[keys["key-lint"], keys["key-type-check"]]))
+    out = run_command(repo, monkeypatch, tiers_argv(), event_name="push", event={"repository": {"id": REPO_ID}},
+                      get=get)
+    assert (out[f"{failing}-recorded"], out[f"{kept}-recorded"]) == ("false", "true")
+
+
+# === the light tier =================================================================================================
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DOCS, VERSION, OPENSPEC = "docs", "version", "openspec"
+LIGHT_DOCS = frozenset({DOCS})
+#: Stand-in reader lists: a DB-specific suite and a module under a pytest-ignored path are listed to be left out.
+FAKE_DOCS_READERS = ("tests/test_docs_a.py", "tests/integration/test_nb.py", DB_SPECIFIC[0], "tests/perf/test_docs_bench.py")
+FAKE_VERSION_READERS = ("tests/test_version_a.py", "tests/test_docs_a.py")
+DOCS_SET = ("tests/integration/test_nb.py", CONTRACT_TEST, "tests/test_docs_a.py")
+VERSION_SET = (CONTRACT_TEST, "tests/test_docs_a.py", "tests/test_version_a.py")
+
+
+@pytest.fixture
+def readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "DOCS_READERS", FAKE_DOCS_READERS)
+    monkeypatch.setattr(gate, "VERSION_READERS", FAKE_VERSION_READERS)
+
+
+# --- the light-change classifier -----------------------------------------------------------------------------------
+
+BUMPED = PYPROJECT.replace("1.0.0", "1.0.1")
+
+
+def light_merge(repo: GitRepo, **change: Any) -> str:
+    """Commit ``change`` on a feature branch over a base with docs and a pyproject; check out the PR merge."""
+    repo.commit(
+        "base",
+        files={"pyproject.toml": PYPROJECT, "docs/old.md": "old\n", "docs/sub/b.md": "b\n", "zensical.toml": "x\n"},
+    )
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("change", **change)
+    return repo.pr_merge()
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"write": ["docs/new.md"]}, {DOCS}),
+        ({"append": ["docs/sub/b.md"]}, {DOCS}),
+        ({"remove": ["docs/old.md"]}, {DOCS}),
+        ({"append": ["zensical.toml"]}, {DOCS}),
+        ({"write": [CHANGE]}, {OPENSPEC}),
+        ({"files": {"pyproject.toml": BUMPED}}, {VERSION}),
+        ({"write": ["docs/new.md", CHANGE], "append": ["zensical.toml"], "files": {"pyproject.toml": BUMPED}},
+         {DOCS, OPENSPEC, VERSION}),
+        ({"write": ["docs/new.md", "slayer/x.py"]}, None),
+        ({"write": ["docs/new.md", "tests/test_x.py"]}, None),
+        ({"write": ["docs/new.md", ".github/workflows/x.yml"]}, None),
+        ({"files": {"pyproject.toml": PYPROJECT.replace("a>=1", "a>=2")}}, None),
+        ({"files": {"pyproject.toml": BUMPED + "[tool.x]\ny = 1\n"}}, None),
+        ({"append": ["README.md"]}, None),
+        ({"write": ["docsite/x.md"]}, None),
+        ({"move": ("docs/old.md", "slayer/old.md")}, None),
+    ],
+    ids=["docs-added", "docs-edited", "docs-removed", "zensical", "openspec", "version", "all-light-kinds",
+         "beside-source", "beside-tests", "beside-a-workflow", "dependency", "version-and-another-pyproject-edit",
+         "readme", "docs-lookalike", "moved-out-of-docs"],
+)
+def test_the_light_change_classifier(repo: GitRepo, change: dict[str, Any], expected: set[str] | None) -> None:
+    found = gate.light_change(commit=light_merge(repo, **change))
+    assert found == (None if expected is None else frozenset(expected))
+
+
+def test_an_unreadable_diff_is_no_light_change(repo: GitRepo) -> None:
+    assert gate.light_change(commit="0" * 40) is None
+
+
+# --- the rule order ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("action", "history"),
+    [
+        ("synchronize", [full_run("s1")]),
+        ("opened", []),
+        ("reopened", []),
+        ("synchronize", [full_run("s1", odd=(FULL_JOBS[0], "failure"))]),
+        ("synchronize", [fast_run("s2", "failure"), full_run("s1")]),
+        ("synchronize", []),
+    ],
+    ids=["synchronize", "opened", "reopened", "after-a-failed-full-tier", "after-a-failed-fast-tier",
+         "full-tier-never-finished"],
+)
+def test_a_light_change_runs_the_light_tier(action: str, history: list[PriorRun]) -> None:
+    tiers = decide_tiers(
+        event={**PR_EVENT, "action": action}, previous_runs=runs(*history), archived_since=no_call,
+        fast_modules=no_call, deps_changed=no_call, light_change=lambda: LIGHT_DOCS, base_recorded=lambda: True,
+    )
+    assert tiers.tier == "light"
+
+
+def test_a_recorded_light_change_runs_no_tier() -> None:
+    tiers = decide_tiers(key_recorded=lambda: True, light_change=no_call)
+    assert (tiers.tier, tiers.recorded) == ("none", True)
+
+
+def test_another_label_on_a_light_change_runs_no_tier() -> None:
+    tiers = decide_tiers(event=labeled_event("bug"), light_change=no_call, previous_runs=no_call)
+    assert tiers.tier == "none"
+
+
+@pytest.mark.parametrize("added", ["full-ci", None], ids=["labeled", "later-push"])
+def test_the_full_ci_label_runs_the_full_tier_on_a_light_change(added: str | None) -> None:
+    tiers = decide_tiers(
+        event=labeled_event(added, carried=["full-ci"]), light_change=lambda: LIGHT_DOCS, previous_runs=no_call,
+        fast_modules=no_call,
+    )
+    assert tiers.tier == "full"
+
+
+def test_a_failed_record_lookup_runs_the_full_tier_on_a_light_change() -> None:
+    tiers = decide_tiers(key_recorded=lambda: None, light_change=lambda: LIGHT_DOCS, base_recorded=lambda: True)
+    assert tiers.tier == "full"
+
+
+@pytest.mark.parametrize("event_name", ["push", "schedule", "workflow_dispatch"])
+def test_other_events_never_run_the_light_tier(event_name: str) -> None:
+    tiers = decide_tiers(
+        event_name=event_name, event={}, previous_runs=no_call, archived_since=no_call, fast_modules=no_call,
+        deps_changed=no_call, light_change=no_call,
+    )
+    assert tiers.tier == "full"
+
+
+def test_a_change_that_is_not_light_follows_the_other_rules() -> None:
+    assert decide_tiers(light_change=lambda: None).tier == "fast"
+    assert decide_tiers(event={**PR_EVENT, "action": "opened"}, light_change=lambda: None).tier == "full"
+
+
+# --- the light set -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kinds", "unit"),
+    [
+        ({DOCS}, DOCS_SET),
+        ({VERSION}, VERSION_SET),
+        ({DOCS, VERSION}, tuple(sorted({*DOCS_SET, *VERSION_SET}))),
+        ({OPENSPEC}, (CONTRACT_TEST,)),
+        ({DOCS, OPENSPEC}, DOCS_SET),
+    ],
+    ids=["docs", "version", "docs-and-version", "openspec", "docs-and-openspec"],
+)
+def test_the_light_set_is_the_readers_of_what_changed(readers: None, kinds: set[str], unit: tuple[str, ...]) -> None:
+    tiers = decide_tiers(light_change=lambda: frozenset(kinds), base_recorded=lambda: False, ignored=["tests/perf"])
+    assert tiers.tier == "light"
+    assert tiers.unit == unit
+    assert tiers.integration == tuple(m for m in unit if m.startswith("tests/integration/"))
+
+
+def test_the_light_tier_neither_escalates_nor_runs_314(readers: None) -> None:
+    tiers = decide_tiers(
+        event={**PR_EVENT, "action": "opened"}, light_change=lambda: frozenset({DOCS, VERSION}),
+        base_recorded=lambda: True, durations={}, deps_changed=lambda: True, ignored=["tests/perf"],
+    )
+    assert (tiers.tier, tiers.py314) == ("light", False)
+
+
+@pytest.mark.parametrize(("base", "record_light"), [(True, True), (False, False), (None, False)])
+def test_a_light_pass_records_only_on_a_recorded_base(base: bool | None, record_light: bool) -> None:
+    tiers = decide_tiers(light_change=lambda: LIGHT_DOCS, base_recorded=lambda: base)
+    assert (tiers.tier, tiers.record_light, tiers.recorded) == ("light", record_light, False)
+
+
+def test_only_the_light_tier_records_a_light_pass() -> None:
+    assert decide_tiers().record_light is False
+    assert decide_tiers(event={**PR_EVENT, "action": "opened"}).record_light is False
+
+
+# --- the tier command on a light change ----------------------------------------------------------------------------
+
+
+def failing_for(key: str, get: Callable[[str], dict[str, Any]]) -> Callable[[str], dict[str, Any]]:
+    """``get``, except that looking up ``key``'s record fails."""
+
+    def wrapped(url: str) -> dict[str, Any]:
+        if gate.record_name(key) in url:
+            raise OSError("HTTP 502")
+        return get(url)
+
+    return wrapped
+
+
+#: The light repo's pyproject: its pytest ignore leaves the listed tests/perf reader out.
+LIGHT_PYPROJECT = PYPROJECT + '[tool.pytest.ini_options]\naddopts = "--ignore=tests/perf"\n'
+
+
+@pytest.fixture
+def light_repo(repo: GitRepo, readers: None, durations_file: Path) -> GitRepo:
+    repo.commit("base", files={"pyproject.toml": LIGHT_PYPROJECT, "docs/old.md": "old\n"})
+    repo.git("checkout", "-q", "-b", "feature")
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("base", "record_light"), [("recorded", "true"), ("unrecorded", "false"), ("lookup-fails", "false")]
+)
+def test_the_tier_command_on_a_docs_only_pull_request(
+    light_repo: GitRepo, monkeypatch: pytest.MonkeyPatch, base: str, record_light: str
+) -> None:
+    head = light_repo.commit("docs", append=["docs/old.md"], write=["zensical.toml"])
+    merge = light_repo.pr_merge()
+    base_key = key_of(light_repo.git("rev-parse", f"{merge}^1"))
+    get = api(records=[base_key] if base == "recorded" else [])
+    out = run_command(
+        light_repo, monkeypatch, tiers_argv(), event_name="pull_request", event=pr_event(before="0" * 40, after=head),
+        get=failing_for(base_key, get) if base == "lookup-fails" else get,
+    )
+    assert (out["full"], out["fast"], out["light"], out["py314"], out["recorded"]) == (
+        "false", "false", "true", "false", "false"
+    )
+    assert out["record-light"] == record_light
+    assert tuple(out["fast-unit"].split()) == DOCS_SET
+    assert out["fast-integration"].split() == ["tests/integration/test_nb.py"]
+    assert out["key"] == key_of(merge)
+
+
+def test_the_tier_command_on_a_version_bump(light_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = light_repo.commit("bump", files={"pyproject.toml": LIGHT_PYPROJECT.replace("1.0.0", "1.0.1")})
+    light_repo.pr_merge()
+    out = run_command(
+        light_repo, monkeypatch, tiers_argv(), event_name="pull_request",
+        event=pr_event(before="0" * 40, after=head, action="opened"), get=api(),
+    )
+    assert (out["light"], out["full"]) == ("true", "false")
+    assert tuple(out["fast-unit"].split()) == VERSION_SET
+    assert out["fast-integration"] == ""
+
+
+def test_the_tier_command_on_a_change_that_is_not_light(light_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = light_repo.commit("code", append=["docs/old.md"], write=["slayer/x.py"])
+    merge = light_repo.pr_merge()
+    base_key = key_of(light_repo.git("rev-parse", f"{merge}^1"))
+    out = run_command(
+        light_repo, monkeypatch, tiers_argv(), event_name="pull_request",
+        event=pr_event(before="0" * 40, after=head, action="opened"), get=api(records=[base_key]),
+    )
+    assert (out["full"], out["light"], out["record-light"]) == ("true", "false", "false")
+
+
+def test_the_tier_command_on_a_docs_only_push_to_main(light_repo: GitRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    light_repo.git("checkout", "-q", "main")
+    head = light_repo.commit("docs", append=["docs/old.md"])
+    base_key = key_of(light_repo.git("rev-parse", f"{head}^1"))
+    out = run_command(
+        light_repo, monkeypatch, tiers_argv(), event_name="push", event={"after": head, "repository": {"id": REPO_ID}},
+        get=api(records=[base_key]),
+    )
+    assert (out["full"], out["light"], out["record-light"]) == ("true", "false", "false")
+
+
+# --- the reader lists ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["DOCS_READERS", "VERSION_READERS"])
+def test_every_listed_reader_is_an_existing_file(name: str) -> None:
+    entries = getattr(gate, name)
+    assert entries
+    assert [entry for entry in entries if not (REPO_ROOT / entry).is_file()] == []
+
+
+def test_the_known_docs_readers_are_listed() -> None:
+    assert {
+        "tests/integration/test_notebooks.py", "tests/test_docs_guards.py", "tests/test_cube_import_example.py",
+        "tests/test_doc_examples.py", "tests/test_slayer_sql_round_trip.py",
+    } <= set(gate.DOCS_READERS)
+
+
+# --- the version readers' scan -------------------------------------------------------------------------------------
+
+VERSION_MENTION = re.compile(r"__version__|pyproject\.toml")
+METADATA_IMPORT = re.compile(r"\bimportlib[._]metadata\b")
+METADATA_LOOKUP = re.compile(r"\b(?:version|distribution)\b")
+
+
+def names_the_version(text: str) -> bool:
+    """``__version__``, ``pyproject.toml``, or ``importlib.metadata`` beside a version or distribution lookup."""
+    return bool(VERSION_MENTION.search(text) or (METADATA_IMPORT.search(text) and METADATA_LOOKUP.search(text)))
+
+
+def imported_files(root: Path, path: Path) -> set[Path]:
+    """The files under ``root`` that ``path``'s import statements name."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError):
+        return set()
+    package = path.relative_to(root).parent.parts
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = ".".join(package[: len(package) - node.level + 1]) if node.level else ""
+            module = ".".join(part for part in (base, node.module or "") if part)
+            names += [module, *(f"{module}.{alias.name}" for alias in node.names)]
+    found: set[Path] = set()
+    for name in filter(None, names):
+        rel = Path(*name.split("."))
+        found |= {c for c in (root / f"{rel}.py", root / rel / "__init__.py") if c.is_file()}
+    return found
+
+
+def version_readers(root: Path) -> set[str]:
+    """Collected test modules under ``root`` that name the package version, directly or through helpers."""
+    pyproject = root / "pyproject.toml"
+    ignored = gate.pytest_ignores(pyproject.read_text()) if pyproject.is_file() else []
+    sources = [
+        path for folder in ("tests", "scripts") for path in sorted((root / folder).rglob("*.py"))
+        if not any(path.relative_to(root).as_posix().startswith(f"{i}/") for i in ignored)
+    ]
+    imports = {path: imported_files(root, path) for path in sources}
+    readers = {path for path in sources if names_the_version(path.read_text(encoding="utf-8", errors="replace"))}
+    while grown := {path for path in sources if imports[path] & readers} - readers:
+        readers |= grown
+    return {
+        path.relative_to(root).as_posix() for path in readers
+        if path.name.startswith("test_") and path.relative_to(root).parts[0] == "tests"
+    }
+
+
+def test_the_version_scan_follows_mentions_and_helpers(tmp_path: Path) -> None:
+    sources = {
+        "pyproject.toml": '[tool.pytest.ini_options]\naddopts = "--ignore=tests/perf"\n',
+        "tests/__init__.py": "",
+        "tests/test_dunder.py": "from slayer import __version__\n",
+        "tests/test_pyproject.py": "TEXT = (ROOT / 'pyproject.toml').read_text()\n",
+        "tests/test_metadata.py": "from importlib.metadata import version\nV = version('motley-slayer')\n",
+        "tests/test_aliased_version.py": "import importlib.metadata as md\nV = md.version('motley-slayer')\n",
+        "tests/test_aliased_distribution.py": "import importlib_metadata as im\nD = im.distribution('x')\n",
+        "tests/_helper.py": "import importlib.metadata\nV = importlib.metadata.distribution('x')\n",
+        "tests/_relay.py": "from tests._helper import V\n",
+        "tests/integration/__init__.py": "",
+        "tests/integration/test_via_relay.py": "from .._relay import V\n",
+        "tests/test_via_helper.py": "from tests import _helper\n",
+        "scripts/__init__.py": "",
+        "scripts/tool.py": "import tomllib\nDOC = tomllib.loads(open('pyproject.toml').read())\n",
+        "tests/test_via_script.py": "from scripts.tool import DOC\n",
+        "tests/_quiet.py": "X = 1\n",
+        "tests/test_clean.py": "from tests._quiet import X\nimport importlib.metadata as md\nE = md.entry_points()\n",
+        "tests/perf/test_ignored.py": "__version__ = '1'\n",
+        "tests/fixtures/test_broken.py": "def (:\n",
+    }
+    for rel, text in sources.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    assert version_readers(tmp_path) == {
+        "tests/test_dunder.py", "tests/test_pyproject.py", "tests/test_metadata.py", "tests/test_aliased_version.py",
+        "tests/test_aliased_distribution.py", "tests/integration/test_via_relay.py", "tests/test_via_helper.py", "tests/test_via_script.py",
+    }
+
+
+def test_every_test_module_naming_the_version_is_listed() -> None:
+    unlisted = sorted(version_readers(REPO_ROOT) - set(gate.VERSION_READERS))
+    assert unlisted == [], f"these modules name the package version; add them to VERSION_READERS: {unlisted}"

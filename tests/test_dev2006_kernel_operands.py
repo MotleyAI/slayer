@@ -13,7 +13,7 @@ import pytest
 
 from slayer.core.enums import RANKED_AGGREGATIONS
 from slayer.core.errors import ReaggregationError, TimeAxisError
-from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys, window_kwarg_of
+from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys, window_kwarg_of, Phase
 from slayer.engine import plan
 from slayer.engine.compile import stages
 from slayer.ir.planned import (
@@ -23,6 +23,7 @@ from slayer.ir.planned import (
     RegroupAttachPlan,
     TrailingWindowProducerKernel,
     regroup_producer_identity,
+    slots_in_phase,
 )
 from slayer.sql.generator import SQLGenerator
 from slayer.sql.scope_check import assert_scope_closed
@@ -126,7 +127,7 @@ def _attaches(
 
 def _kernel_slot_keys(pq: PlannedQuery, kernel=None):
     """(kernel of the producer owning the slot, kernel-requiring key) over the tree."""
-    for s in [*pq.aggregate_slots, *pq.combined_expression_slots]:
+    for s in [*slots_in_phase(pq.slots, phase=Phase.AGGREGATE), *slots_in_phase(pq.slots, phase=Phase.POST)]:
         for k in walk_value_keys(s.key):
             if _kernel_requiring(k):
                 yield kernel, k
@@ -432,10 +433,10 @@ class TestPlanTimeInvariant:
 class TestRendererBackstop:
     def test_a_ranked_slot_under_the_plain_renderer_raises(self) -> None:
         pq = _plan(_by_customer_q("max(account_snapshots.balance)"))
-        [slot] = [s for s in pq.aggregate_slots if isinstance(s.key, AggregateKey)]
+        [slot] = [s for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE) if isinstance(s.key, AggregateKey)]
         ranked = slot.model_copy(update={"key": slot.key.model_copy(update={"agg": "last"})})
-        corrupted = pq.model_copy(update={"aggregate_slots": [
-            ranked if s.id == slot.id else s for s in pq.aggregate_slots
+        corrupted = pq.model_copy(update={"slots": [
+            ranked if s.id == slot.id else s for s in pq.slots
         ]})
         gen, bundle = SQLGenerator(dialect="duckdb"), dev2006_bundle()
         with pytest.raises(RuntimeError, match="ranked-kernel producer"):

@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+from collections.abc import Generator
 from unittest import mock
 
 import pytest
@@ -36,6 +37,7 @@ from slayer.ir.source_bundle import ResolvedSourceBundle, dataset_from_stage_sch
 from slayer.core.syntax import parse_expr
 
 from tests._engine_helpers import _engine_generate
+from tests._slayer_sql_harvest import strict_round_trip
 
 
 def _dataset(metrics) -> SlayerDataset:
@@ -104,6 +106,11 @@ class TestPositiveResolutionThroughBinder:
 
 class TestAggregationScopeExpanded:
     """A saved-metric name inside an aggregation's source / arg / kwarg expands to its formula."""
+
+    @pytest.fixture(autouse=True)
+    def _round_trips(self) -> Generator[None]:
+        with strict_round_trip():
+            yield
 
     async def test_agg_source_expanded(self) -> None:
         model = _dataset([_REV])

@@ -1,0 +1,159 @@
+# Model-declared semantics: everything beyond the baseline (semantics.yml). Probes that read these set
+# `model_declared: true` and are reported separately. Row ids say which probes need each declaration.
+models:
+  - name: md_monthly_revenue           # Q15: a MetricFlow SQL query saved as a model
+    columns: [{name: month}, {name: revenue}]
+  - name: saved_revenue_by_region_month   # Q23: saved queries as MetricFlow SQL models
+    columns: [{name: month}, {name: region}, {name: revenue}, {name: order_count}]
+    dataset: true
+  - name: saved_monthly_rev
+    columns: [{name: order_date}, {name: status}, {name: rev}]
+    dataset: true
+  - name: md_balances
+    columns: [{name: account_id}, {name: balance_date}, {name: balance}]
+  - name: md_tier_history
+    columns: [{name: customer_id}, {name: tier}, {name: valid_from}, {name: valid_to}]
+  - name: md_quarter_hours
+    columns: [{name: q}]
+  - name: md_events_drift
+    columns: [{name: id}, {name: amount}, {name: event_ts}, {name: value}]
+
+knowledge:
+  datasets:
+    - name: calendar
+      calculations:
+        - {name: month, expr: "DATE_TRUNC('month', day)"}     # Q4
+      relationships:                                          # C19: the calendar as a hub over both facts
+        - {name: orders, target: orders, key: [{name: order_date, expr: day}]}
+        - {name: returns, target: returns, key: [{name: return_date, expr: day}]}
+
+    - name: customers
+      relationships:                                          # Q8/Q9: customers can assign the `customer` role
+        - name: customer
+          target: customer
+          key: [{name: id, expr: id}]
+
+    - name: orders
+      calculations:
+        - name: revenue_last_year                             # Q4
+          expr: >-
+            SUM(LAG(AGG(revenue), 12) OVER (PARTITION BY EXCLUDING order_day.month ORDER BY order_day.month)
+            PER (order_day.month WITH FILL))
+        - {name: aov, expr: AGG(revenue) / AGG(order_count)}  # Q17
+        - name: aov_chg                                       # Q17: previous calendar month, NULL after a gap
+          expr: >-
+            AGG(aov) / MAX(AGG(aov)) OVER (PARTITION BY EXCLUDING order_date ORDER BY order_date
+              RANGE BETWEEN INTERVAL 1 MONTH PRECEDING AND INTERVAL 1 MONTH PRECEDING) - 1
+        - {name: order_month, expr: "CAST(DATE_TRUNC('month', order_date) AS DATE)"}   # Q18
+        - {name: avg_customer_credit, expr: AVG(ANY_VALUE(customer.credit) PER (customer.id))}   # Q25
+      relationships:                                          # C22: point-in-time joins
+        - name: tier_at_sale
+          target: tier_history
+          key: [{name: customer_id, expr: customer_id}, {name: as_of, expr: order_date}]
+        - name: tier_now
+          target: tier_history
+          key: [{name: customer_id, expr: customer_id}, {name: as_of, expr: "DATE '2026-06-01'"}]
+
+    - name: monthly_revenue                                   # Q15
+      source: ref('md_monthly_revenue')
+      primary_key: [month]
+      calculations:
+        - {name: total_revenue, expr: SUM(revenue)}
+
+    - name: orders_in_region                                  # C3: a query-time parameter
+      parameters: [{name: region, datatype: INT}]
+      source:
+        type: sql
+        sql: >-
+          select o.id, o.amount from probe.main.stg_orders o
+          join probe.main.stg_customers c on o.customer_id = c.id where c.region_id = {{ region }}
+        columns: [{name: id}, {name: amount}]
+      primary_key: [id]
+      calculations:
+        - {name: n, expr: COUNT(id)}
+        - {name: rev, expr: SUM(amount)}
+
+    - name: orders_rls                                        # C3: a row filter for everyone ('*')
+      source: ref('stg_orders')
+      primary_key: [id]
+      permissions:
+        - groups: ['*']
+          where: customer.region_id = 1
+      calculations:
+        - {name: n, expr: COUNT(id)}
+        - {name: rev, expr: SUM(amount)}
+      relationships:
+        - {name: customer, target: customer, key: [{name: id, expr: customer_id}]}
+
+    - name: customers_masked                                  # C12: a mask for everyone ('*')
+      source: ref('stg_customers')
+      primary_key: [id]
+      calculations:
+        - name: masked_name
+          expr: name
+          permissions:
+            - groups: ['*']
+              mask: LEFT(masked_name, 1) || '***'
+
+    - name: balances                                          # C21: semi-additive balances
+      source: ref('md_balances')
+      primary_key: [account_id, balance_date]
+      calculations:
+        - {name: closing_balance, expr: 'MAX_BY(SUM(balance) PER (balance_date), balance_date)'}
+        - {name: last_balance_per_account, expr: 'SUM(MAX_BY(balance, balance_date) PER (account_id))'}
+
+    - name: tier_history                                      # C22: SCD2
+      source: ref('md_tier_history')
+      primary_key:
+        - customer_id
+        - on: ':as_of >= valid_from AND (valid_to IS NULL OR :as_of < valid_to)'
+
+    - name: quarter_hours                                     # C14: a quarter-hour spine
+      source: ref('md_quarter_hours')
+      primary_key: [q]
+    - name: events
+      relationships:
+        - name: event_quarter
+          target: quarter_hours
+          key: [{name: q, expr: 'TIME_BUCKET(INTERVAL 15 MINUTE, event_ts)'}]
+          always_matches: true
+
+    - name: events_drift                                      # C29: declares a column the table lacks
+      source: ref('md_events_drift')
+      primary_key: [id]
+      calculations:
+        - {name: total_value, expr: SUM(value)}
+
+  constellations:
+    - name: customer_sales                                    # Q8/Q9: customers as a fact beside orders
+      roles:
+        - {name: customer, datatype: REF(customer)}
+      metrics:
+        - {name: revenue, expr: AGG(orders.revenue)}
+        - {name: order_count, expr: AGG(orders.order_count)}
+        - {name: customer_count, expr: AGG(customers.customer_count)}
+      facts:
+        - dataset: orders
+          roles: [{name: customer, expr: customer}]
+        - dataset: customers
+          roles: [{name: customer, expr: customer}]
+    - name: tiers                                             # C15: two facts on a tier axis
+      roles: [{name: tier, datatype: VARCHAR}]
+      metrics:
+        - {name: credit_total, expr: AGG(customers.credit_total)}
+        - {name: order_count, expr: AGG(orders.order_count)}
+      facts:
+        - {dataset: customers, roles: [{name: tier, expr: tier}]}
+        - {dataset: orders, roles: [{name: tier, expr: customer.tier}]}
+    - name: sales_cal                                         # C14: both facts on the calendar
+      roles: [{name: day, datatype: REF(calendar)}]
+      metrics:
+        - {name: revenue, expr: AGG(orders.revenue)}
+        - {name: return_amount, expr: AGG(returns.return_amount)}
+      facts:
+        - {dataset: orders, roles: [{name: day, expr: order_day}]}
+        - {dataset: returns, roles: [{name: day, expr: return_day}]}
+    - name: sales_curated                                     # C11: a curated surface over `sales`
+      imports:
+        - constellation: sales
+          fields: ['*', '!return_amount', '!event_count']

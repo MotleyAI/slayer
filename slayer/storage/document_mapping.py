@@ -50,7 +50,7 @@ def core_datatype(datatype: DataType | None) -> str | None:
 
 
 _FIELD_ONLY = ("format", "granularity", "time_zone", "allowed_aggregations", "meta", "filter", "element_type",
-               "db_type", "sampled", "sampled_values", "distinct_count")
+               "db_type", "sampled", "sampled_values", "distinct_count", "not_null")
 
 
 def ossie_expression(expression: Expression) -> dict[str, Any]:
@@ -390,8 +390,9 @@ def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields:
         entity=dataset.name, source=structure, hidden=dataset.hidden, access_tags=list(dataset.access_tags),
         default_time_dimension=dataset.default_time_dimension, meta=dataset.meta,
         aggregations=list(dataset.aggregations), fields=fields, metrics=metrics, relationships=relationships,
-        enforced_keys=[list(k) for k in dataset.enforced_keys], primary_key=list(keys[0]),
-        unique_keys=[list(k) for k in keys[1]],
+        enforced_keys=[list(k) for k in dataset.enforced_keys], enforced_not_null=list(dataset.enforced_not_null),
+        primary_key=list(keys[0]),
+        unique_keys=[list(k) for k in keys[1]], document_index=dataset.document_index,
     )
     if payload.holds_nothing():
         return None

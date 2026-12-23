@@ -394,7 +394,7 @@ class TestBooleanTyping:
         bundle = ResolvedSourceBundle(dialect="duckdb", population=models[0], referenced_datasets=models[1:])
         planned = plan_query(query=_flag_query({"metrics": [_m(expr)]}), bundle=bundle)
         # A re-aggregation's value reaches the stage as a row slot; a comparison over it is a combined one.
-        (slot,) = [s for s in [*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots]
+        (slot,) = [s for s in planned.slots
                    if s.public_name == "v"]
         assert slot.type == DataType.BOOLEAN
 

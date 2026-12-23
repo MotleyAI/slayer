@@ -7,7 +7,6 @@ from __future__ import annotations
 import re
 
 import pytest
-from pydantic import ValidationError
 from pytest_postgresql import factories
 
 from slayer.core.enums import DataType, RelationshipCardinality
@@ -230,9 +229,8 @@ class TestRowIdentity:
                 population="orders", dimensions=["orders.status"], metrics=[metric("sum(customers.spend)", "sp")]))
         assert cells(resp, "status", "sp") == SPEND_BY_STATUS
 
-    def test_no_model_column_can_take_the_row_identity_name(self) -> None:
-        with pytest.raises(ValidationError):
-            DatasetField(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER)
+    def test_a_model_column_may_take_the_row_identity_name(self) -> None:
+        assert DatasetField(name=ROW_IDENTITY_FIELD, datatype=DataType.INTEGER).name == ROW_IDENTITY_FIELD
 
     async def test_postgres_executes(self, request) -> None:
         async with ossie_engine("postgres", request=request, duplicate=True) as engine:

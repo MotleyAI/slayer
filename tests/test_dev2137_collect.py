@@ -121,7 +121,9 @@ class TestListResults:
 
 #: Each dialect's lowering marker (design D7).
 LOWERING = {"bigquery": "IGNORE NULLS", "snowflake": "WITHIN GROUP", "clickhouse": "GROUPUNIQARRAY",
-            "trino": "ARRAY_SORT", "postgres": "ARRAY_AGG", "duckdb": "DISTINCT"}
+            "trino": "ARRAY_SORT", "presto": "ARRAY_SORT", "postgres": "ARRAY_AGG", "duckdb": "DISTINCT",
+            "redshift": "LISTAGG(",
+            "spark": "COLLECT_LIST"}
 
 
 class TestEmission:
@@ -136,10 +138,10 @@ class TestEmission:
         sql = await emit_contractors(query(dimensions=["contractors.team"], metrics=[metric("collect(contractors.city)", "c")]),
                                      dialect=dialect)
         assert "NULLIF" not in sql.upper(), sql
-        if dialect in ("postgres", "duckdb", "bigquery", "trino"):
+        if dialect in ("postgres", "duckdb", "bigquery", "trino", "presto"):
             assert "COALESCE" in sql.upper(), sql
 
-    @pytest.mark.parametrize("dialect", ["postgres", "duckdb", "trino"])
+    @pytest.mark.parametrize("dialect", ["postgres", "duckdb", "trino", "presto"])
     async def test_null_inputs_filtered(self, dialect: str) -> None:
         sql = await emit_contractors(query(dimensions=["contractors.team"], metrics=[metric("collect(contractors.city)", "c")]),
                                      dialect=dialect)

@@ -34,6 +34,7 @@ from slayer.core.keys import (
     ValueKey,
 )
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core import syntax
 from slayer.core.scope import DatasetScope
 from slayer.core.syntax import (
     AggCall,
@@ -336,7 +337,8 @@ class TestTransforms:
         bound = _bound(text)
         assert isinstance(bound, TransformKey)
         assert bound.partition_keys == Grain.of([FieldKey(path=("customers",), leaf="region")])
-        assert bound.kwargs == (("direction", "desc"),)
+        assert bound.kwargs == ()
+        assert bound.descending == (True,)
 
     def test_triple_nested_transforms(self):
         # last(change(cumsum(revenue:sum))) — three levels deep.
@@ -601,11 +603,8 @@ class TestRejection:
     def test_double_underscore_inside_dotted_part_now_parses(self):
         assert parse_expr("customers.foo__bar") is not None
 
-    def test_reserved_slayer_prefix_still_rejected(self):
-        # P3: the `__slayer_` prefix stays reserved so user input cannot spoof
-        # the colon-agg placeholder the preprocessor mints internally.
-        with pytest.raises(ValueError, match="__slayer_"):
-            parse_expr("__slayer_agg_0__")
+    def test_slayer_prefix_parses_as_an_identifier(self):
+        assert parse_expr("__slayer_agg_0__") is not None
 
     def test_chained_comparison_rejected(self):
         # `1 < x < 10` in Python is a chained comparison — DSL rejects
@@ -780,7 +779,8 @@ class TestFilterOperatorNormalization:
         rank = bound.operands[0]
         assert isinstance(rank, TransformKey)
         assert rank.partition_keys == Grain.of([FieldKey(path=(), leaf="region")])
-        assert rank.kwargs == (("direction", "desc"),)
+        assert rank.kwargs == ()
+        assert rank.descending == (True,)
 
     def test_rank_partition_by_list_kwarg_preserved_in_filter(self):
         # List-form partition_by survives and binds to both fields.
@@ -799,7 +799,8 @@ class TestFilterOperatorNormalization:
         assert rank.partition_keys == Grain.of(
             [FieldKey(path=(), leaf="region"), FieldKey(path=(), leaf="channel")],
         )
-        assert rank.kwargs == (("direction", "desc"),)
+        assert rank.kwargs == ()
+        assert rank.descending == (True,)
 
     # -- Aggregation args/kwargs INSIDE a filter transform ------------------
     # Backfilled from the legacy ``TestExtractFilterTransforms`` (which tested
@@ -1007,7 +1008,8 @@ class TestFilterOperatorNormalization:
         rank = bound.operands[0]
         assert isinstance(rank, TransformKey)
         assert rank.partition_keys == Grain.of([FieldKey(path=(), leaf="region")])
-        assert rank.kwargs == (("direction", "desc"),)
+        assert rank.kwargs == ()
+        assert rank.descending == (True,)
         assert rank.input == ScalarCallKey(name="coalesce", args=(
             ArithmeticKey(op="==", operands=(FieldKey(path=(), leaf="status"), LiteralKey(value="paid"))),
             LiteralKey(value=Decimal(0)),
@@ -1097,3 +1099,63 @@ class TestFilterOperatorNormalization:
         assert first.left == Ref(name="status")
         assert first.right == Literal(value="paid")
         assert second == Literal(value=False)
+
+
+# ---------------------------------------------------------------------------
+# Relative partitions and fills (spec: queries/partitioned-aggregates › A relative partition_by is the context grain
+# with keys added or removed, › A filled inner level crosses its fill set with the other keys' tuples)
+# ---------------------------------------------------------------------------
+def _nodes(text: str, kind: str) -> list:
+    return [n for n in syntax.walk_parsed(parse_expr(text)) if type(n).__name__ == kind]
+
+
+def _no_call_named(text: str, *names: str) -> bool:
+    return not any(isinstance(n, AggCall) and n.agg in names for n in syntax.walk_parsed(parse_expr(text)))
+
+
+class TestRelativePartitionParse:
+    @pytest.mark.parametrize(("text", "op"), [
+        ("sum(x, partition_by=plus(a, b.c))", "plus"),
+        ("sum(x, partition_by=except(a, b.c))", "except"),
+        ("rank(sum(x), partition_by=except(a, b.c), direction='desc')", "except"),
+    ])
+    def test_a_relative_partition_value_is_its_own_node(self, text: str, op: str) -> None:
+        (rel,) = _nodes(text, "RelativeGrain")
+        assert isinstance(rel, syntax.RelativeGrain)
+        assert rel.op == op
+        assert rel.keys == (Ref(name="a"), parse_expr("b.c"))
+        assert _no_call_named(text, "plus", "except")
+
+    def test_a_fill_inside_a_relative_value(self) -> None:
+        text = "avg(sum(x, partition_by=plus(fill(a, c.d))))"
+        (rel,) = _nodes(text, "RelativeGrain")
+        (fill,) = rel.keys
+        assert isinstance(fill, syntax.FillKey)
+        assert (fill.key, fill.values) == (Ref(name="a"), parse_expr("c.d"))
+        assert _no_call_named(text, "plus", "fill")
+
+    def test_a_fill_inside_a_key_list(self) -> None:
+        text = "avg(sum(x, partition_by=[m, fill(date_trunc('day', t), c.d)]))"
+        (fill,) = _nodes(text, "FillKey")
+        assert fill.values == parse_expr("c.d")
+        assert _no_call_named(text, "fill")
+
+    def test_partition_by_first_in_a_rank_call(self) -> None:
+        text = "rank(partition_by=except(a), order_by=[desc(sum(x))])"
+        (rel,) = _nodes(text, "RelativeGrain")
+        assert rel.keys == (Ref(name="a"),)
+        assert _no_call_named(text, "except")
+
+    @pytest.mark.parametrize("text", [
+        "sum(x, partition_by=plus((status = 'paid')))",
+        "avg(sum(x, partition_by=plus(fill((status = 'paid'), c.d))))",
+        "avg(sum(x, partition_by=plus(fill(a, (status = 'paid')))))",
+    ])
+    def test_a_comparison_key_survives_rendering(self, text: str) -> None:
+        parsed = parse_expr(text)
+        assert parse_expr(syntax.canonical_metric_text(parsed)) == parsed
+
+    @pytest.mark.parametrize("text", ["plus(a)", "coalesce(plus(a), 0)", "sum(x, weight=plus(a))"])
+    def test_other_positions_keep_todays_reading(self, text: str) -> None:
+        assert not _nodes(text, "RelativeGrain")
+        assert not _no_call_named(text, "plus")

@@ -18,13 +18,13 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.errors import AssociationError, ParameterGrainError
-from slayer.core.keys import AggregateKey, FieldKey, Grain, anchor_token
+from slayer.core.keys import KeyPath, AggregateKey, FieldKey, Grain, anchor_token, Phase
 from slayer.core.models import Aggregation, AggregationParam, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.compile import stages
 from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.ir.planned import PlannedQuery
+from slayer.ir.planned import PlannedQuery, slots_in_phase
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from tests._dev1737_fixtures import TableSpec, seed_backend
@@ -136,11 +136,11 @@ def _producers(plan: PlannedQuery) -> Iterator[PlannedQuery]:
 
 def _computes_region_total(plan: PlannedQuery) -> bool:
     """``sum(amount)`` per region: grained by region, or ungrained in a producer grouped by region."""
-    by_region = [slot.key for slot in plan.row_slots] == [REGION_KEY]
+    by_region = [slot.key for slot in slots_in_phase(plan.slots, phase=Phase.ROW)] == [REGION_KEY]
     return any(
         isinstance(key, AggregateKey) and key.agg == "sum" and key.source == AMOUNT_KEY
         and (key.partition_keys == Grain.of([REGION_KEY]) or (key.partition_keys is None and by_region))
-        for key in (slot.key for slot in plan.aggregate_slots)
+        for key in (slot.key for slot in slots_in_phase(plan.slots, phase=Phase.AGGREGATE))
     )
 
 
@@ -318,12 +318,12 @@ AT_HOME = "weighted_avg(sum(orders.amount), weight=count(orders.*) - 1)"
 
 
 @pytest.fixture
-def reduced_homes(monkeypatch: pytest.MonkeyPatch) -> list[Optional[tuple[str, ...]]]:
+def reduced_homes(monkeypatch: pytest.MonkeyPatch) -> list[Optional[KeyPath]]:
     """The home each weighted re-aggregation was dispatched to."""
-    seen: list[Optional[tuple[str, ...]]] = []
+    seen: list[Optional[KeyPath]] = []
     original = stages._reduced_home
 
-    def spy(root: AggregateKey, **kw: Any) -> Optional[tuple[str, ...]]:
+    def spy(root: AggregateKey, **kw: Any) -> Optional[KeyPath]:
         home = original(root, **kw)
         if root.agg == "weighted_avg":
             seen.append(home)
@@ -440,7 +440,7 @@ async def test_an_opaque_transform_in_a_combined_outer_key(backend: str) -> None
 ], ids=["parameter", "ranking-key", "outer-key"])
 def test_an_interior_field_is_no_slot_of_any_producer(metric: str, dimensions: tuple[Any, ...]) -> None:
     plan = _plan(metric, dimensions)
-    slots = [slot.key for p in (plan, *_producers(plan)) for slot in p.row_slots]
+    slots = [slot.key for p in (plan, *_producers(plan)) for slot in slots_in_phase(p.slots, phase=Phase.ROW)]
     assert FieldKey(path=(), leaf="id") not in slots
 
 

@@ -13,10 +13,12 @@ from typing import (
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field, field_validator, model_validator
 
 from slayer.core.enums import DataType, TypeKind
-from slayer.core.errors import MaterialisationStageError
+from slayer.core.errors import MaterialisationStageError, NonCellKey
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     CLOCK_FUNCTIONS,
     is_slot_composite,
     AggregateKey,
@@ -48,6 +50,7 @@ __all__ = [
     "BoundFilterId",
     "CellWindowTime",
     "EmptyBaseGrainPlan",
+    "JoinedList",
     "JoinedOperand",
     "JoinedStep",
     "JoinedTree",
@@ -83,6 +86,7 @@ __all__ = [
     "emitted_plans",
     "is_spliced",
     "plan_has_semi_join_filters",
+    "slots_in_phase",
     "validate_grain_determination",
 ]
 
@@ -235,7 +239,7 @@ class SpineFactor(BaseModel):
     upper: datetime
     size: int = Field(ge=1)
     #: The host's path to the spine field.
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
 
 
 class MaskEntry(BaseModel):
@@ -332,7 +336,7 @@ class SemiJoinHop(BaseModel):
     quoted: Tuple[Tuple[bool, bool], ...] = ()
     #: Per pair, each side's derived key (``None``: a physical key).
     computed: Tuple[Tuple[Optional[DerivedKey], Optional[DerivedKey]], ...] = ()
-    node_path: Tuple[str, ...]
+    node_path: KeyPath
     #: The declared edge is LEFT (default) rather than INNER — the null-rejection
     #: analysis's input (a declared-INNER hop is never null-extended).
     declared_left: bool = True
@@ -346,7 +350,7 @@ class SemiJoinHop(BaseModel):
 
     @property
     def node_id(self) -> str:
-        return "/".join(self.node_path)
+        return "/".join(map(display_token, self.node_path))
 
     @staticmethod
     def key_args(keys: Sequence[Tuple[DatasetField, DatasetField]]) -> KeyArgs:
@@ -537,6 +541,8 @@ class RegroupAttachPlan(BaseModel):
     # are not additive across (empty for an explicit ``partition_by=`` grain).
     associated_metric: Optional[str] = None
     associated_dimensions: List[str] = Field(default_factory=list)
+    # The unique keys the association's grain covers that are not cell keys.
+    associated_non_cell_keys: List[NonCellKey] = Field(default_factory=list)
     # A producer over an unrelated dataset (its product-hop spelling), the population it
     # meets, and the public metrics reading it.
     unrelated_dataset: Optional[str] = None
@@ -581,9 +587,20 @@ class RegroupAttachPlan(BaseModel):
         return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
 
 
+class JoinedList(BaseModel):
+    """An ``unnest`` list operand's source: joined column ``values`` holds the list, ``parent`` its alias's identity."""
+
+    model_config = ConfigDict(frozen=True)
+
+    values: str
+    parent: str
+    element: Optional[DataType] = None
+
+
 class JoinedOperand(BaseModel):
     """One alias of a joined relation: its operand ``dataset``, the fields it projects and their ``columns``,
-    ``identity`` the fields whose tuple identifies a row (empty: a row number over every field)."""
+    ``identity`` the fields whose tuple identifies a row (empty: a row number over every field); ``unnest``: a list's
+    elements instead."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -592,6 +609,7 @@ class JoinedOperand(BaseModel):
     fields: Tuple[str, ...]
     columns: JoinedColumns
     identity: Tuple[str, ...] = ()
+    unnest: Optional[JoinedList] = None
 
 
 class JoinedStep(BaseModel):
@@ -715,7 +733,7 @@ def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     @property
     def stage_field_relation(self) -> str:
@@ -726,12 +744,11 @@ class PlannedQuery(BaseModel):
     #: The relation a stage's field names drop from its result keys: its dimension anchor in an inferred stage
     #: (``""``: none, for the unit or a product), else ``source_relation``.
     field_relation: Optional[str] = None
-    row_slots: List[ValueSlot] = Field(default_factory=list)
-    aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: Every value slot, in plan order: intern order, stably grouped ROW, AGGREGATE, POST by the planner.
+    slots: List[ValueSlot] = Field(default_factory=list)
     #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
     answer_slots: List[AnswerSlot] = Field(default_factory=list)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
-    combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
     # Typed filter conjuncts over hidden slots.
     masks: List[MaskEntry] = Field(default_factory=list)
@@ -788,14 +805,7 @@ class PlannedQuery(BaseModel):
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":
         """``projection`` is the one public column list: no hidden slot, no slot over its declared-name count."""
-        by_id = {
-            slot.id: slot
-            for slot in (
-                list(self.row_slots)
-                + list(self.aggregate_slots)
-                + list(self.combined_expression_slots)
-            )
-        }
+        by_id = {slot.id: slot for slot in self.slots}
         counts: Dict[SlotId, int] = {}
         for sid in self.projection:
             counts[sid] = counts.get(sid, 0) + 1
@@ -821,7 +831,7 @@ class PlannedQuery(BaseModel):
     @model_validator(mode="after")
     def _columns_match_projection(self) -> "PlannedQuery":
         """``columns`` are ``projection``'s, each under the alias the generator names its occurrence by."""
-        by_id = {s.id: s for s in _own_slots(self)}
+        by_id = {s.id: s for s in self.slots}
         seen: Dict[SlotId, int] = {}
         expected: List[Tuple[SlotId, str]] = []
         for sid in self.projection:
@@ -850,7 +860,7 @@ class PlannedQuery(BaseModel):
     @model_validator(mode="after")
     def _shifted_attaches_target_shift_slots(self) -> "PlannedQuery":
         """Each ``time_shift`` slot of this plan has exactly one shifted attach."""
-        by_id = {s.id: s for s in _own_slots(self)}
+        by_id = {s.id: s for s in self.slots}
         seen: set = set()
         for attach in self.regroup_attach_plans:
             if attach.attach_phase == "shifted":
@@ -888,7 +898,7 @@ def validate_grain_determination(pq: "PlannedQuery") -> None:
 
 
 def _check_grain_determined(pq: "PlannedQuery") -> None:
-    slots = _own_slots(pq)
+    slots = pq.slots
     grain_ids = {*(pq.grain or ()), *pq.carried}
     determined: Dict[ValueKey, bool] = {s.key: True for s in slots if s.id in grain_ids}
     row_attach_hosts: Dict[ValueKey, List[ValueKey]] = {
@@ -920,8 +930,9 @@ def _check_grain_determined(pq: "PlannedQuery") -> None:
             )
 
 
-def _own_slots(pq: "PlannedQuery") -> List[ValueSlot]:
-    return [*pq.row_slots, *pq.aggregate_slots, *pq.combined_expression_slots]
+def slots_in_phase(slots: Iterable[ValueSlot], *, phase: Phase) -> List[ValueSlot]:
+    """The slots of ``slots`` whose ``ValueSlot.phase`` is ``phase``, in stored order."""
+    return [s for s in slots if s.phase is phase]
 
 
 def _check_shifted_attach(
@@ -939,7 +950,7 @@ def _check_shifted_attach(
         raise ValueError(f"duplicate shifted attach for slot {slot.id!r}")
     if attach.substitutions:
         raise ValueError("a shifted attach substitutes nothing")
-    if attach.answer_slot_id not in {s.id for s in _own_slots(attach.producer_plan)}:
+    if attach.answer_slot_id not in {s.id for s in attach.producer_plan.slots}:
         raise ValueError(
             f"shifted attach answer slot {attach.answer_slot_id!r} is not a producer slot",
         )
@@ -1007,7 +1018,7 @@ def _check_transform_strictness(slot: "ValueSlot", *, by_key: Dict) -> None:
 def _validate_stage_order(pq: "PlannedQuery") -> None:
     """Enforce the materialisation-stage invariant on one plan and, recursively,
     every producer plan it attaches."""
-    slots = _own_slots(pq)
+    slots = pq.slots
     unstaged = [s.id for s in slots if s.stage is None]
     if unstaged:
         raise MaterialisationStageError(
@@ -1036,10 +1047,20 @@ class PlannedRowBranch(BaseModel):
     extra: List[str] = Field(default_factory=list)
 
 
+class PlannedFill(BaseModel):
+    """A filled grain member's fill set (semantics Axiom 15): ``cells`` projects its values, one column, crossed with
+    the other members' tuples in the member's column ``column``."""
+
+    column: str
+    cells: PlannedQuery
+
+
 class PlannedRowSupply(BaseModel):
-    """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4)."""
+    """The rows of an inferred stage: the null-safe union of its branches' cells (semantics 12.4), each ``fills``
+    member crossed with every value of its fill set."""
 
     branches: List[PlannedRowBranch]
+    fills: List[PlannedFill] = Field(default_factory=list)
 
 
 class RowPlan(BaseModel):
@@ -1073,6 +1094,7 @@ TrailingWindowProducerKernel.model_rebuild()
 PopulationWindows.model_rebuild()
 PlannedQuery.model_rebuild()
 PlannedRowBranch.model_rebuild()
+PlannedFill.model_rebuild()
 
 
 def regroup_producer_identity(attach: RegroupAttachPlan) -> Hashable:

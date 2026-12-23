@@ -1,8 +1,7 @@
 """Export the feature matrix (matrix.yaml) with each row's probes (probes.yaml) to matrix.json.
 
-matrix.json feeds the comparison post on motley.ai (motley-website: /blog-posts/four-open-source-semantic-layers-54-capabilities). Cell text is
-rendered from inline markdown to HTML here, so the site only lays it out. Run after editing matrix.yaml or
-probes.yaml; --check only reports whether matrix.json is stale.
+matrix.json feeds the comparison post on motley.ai. Cell text is rendered from inline markdown to HTML here, so the site
+only lays it out. Run after editing matrix.yaml or probes.yaml; --check only reports whether matrix.json is stale.
 """
 
 import argparse
@@ -32,10 +31,14 @@ def probe_ref(version: str) -> str:
 REF = probe_ref(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"])
 PROBES_URL = f"{REPO}/blob/{REF}/examples/comparisons/probes.yaml"
 
-TOOLS = [("slayer", "SLayer"), ("malloy", "Malloy"), ("cube", "Cube Core"), ("metricflow", "MetricFlow")]
-ENGINES = {"slayer": "SLayer", "malloy": "Malloy", "cube": "Cube", "metricflow": "MetricFlow"}
+TOOLS = [("slayer", "SLayer"), ("malloy", "Malloy"), ("cube", "Cube Core"), ("metricflow", "MetricFlow v1"),
+         ("metricflow_v2", "MetricFlow v2")]
+ENGINES = {"slayer": "SLayer", "malloy": "Malloy", "cube": "Cube", "metricflow": "MetricFlow v1",
+           "metricflow_v2": "MetricFlow v2"}
 RANK = {"yes": 3, "partial": 2, "no": 1, "unknown": 0}
-ORIGINS = {"SLayer", "Malloy", "Cube", "MetricFlow", "all"}
+ORIGINS = set(ENGINES.values()) | {"all"}
+TOOL_FIELDS = {"key", "label", "version", "prerelease"}
+VERIFIED = re.compile(r"\bverified\b", re.IGNORECASE)
 SAFE_URL = re.compile(r"(https?://|/|#)")
 
 
@@ -84,7 +87,10 @@ def cell(c: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
-def validate(matrix: Dict[str, Any]) -> None:
+def validate(matrix: Dict[str, Any], by_row: Dict[str, List[Dict[str, str]]]) -> None:  # NOSONAR(S3776) — flat list of example-script checks
+    tools = matrix.get("tools", [])
+    if [t.get("key") for t in tools] != [key for key, _ in TOOLS] or any(set(t) != TOOL_FIELDS for t in tools):
+        sys.exit(f"matrix.yaml tools: one entry per tool in order {[key for key, _ in TOOLS]}, fields {sorted(TOOL_FIELDS)}")
     groups = {g["name"] for g in matrix["groups"]}
     ids = [r["id"] for r in matrix["rows"]]
     if len(ids) != len(set(ids)):
@@ -92,15 +98,21 @@ def validate(matrix: Dict[str, Any]) -> None:
     for r in matrix["rows"]:
         if r["group"] not in groups or r["origin"] not in ORIGINS:
             sys.exit(f"{r['id']}: unknown group or origin")
+        probed = {p["engine"] for p in by_row.get(r["id"], [])}
         for key, _ in TOOLS:
+            if key not in r:
+                sys.exit(f"{r['id']}.{key}: missing cell")
             if r[key]["verdict"] not in RANK:
                 sys.exit(f"{r['id']}.{key}: verdict must be one of {list(RANK)}")
+            said = " ".join(str(r[key].get(f) or "") for f in ("how", "text", "caveat"))
+            if VERIFIED.search(said) and ENGINES[key] not in probed:
+                sys.exit(f"{r['id']}.{key}: says verified, but no probe on the row has a {key} block")
 
 
 def export() -> str:
     matrix = yaml.safe_load(MATRIX.read_text())
-    validate(matrix)
     by_row = load_probes({r["id"] for r in matrix["rows"]})
+    validate(matrix, by_row)
     rows = []
     for r in matrix["rows"]:
         best = max(RANK[r[key]["verdict"]] for key, _ in TOOLS)
@@ -117,7 +129,7 @@ def export() -> str:
         })
     data = {
         "source": f"{REPO}/tree/{REF}/examples/comparisons",
-        "tools": [{"key": key, "label": label} for key, label in TOOLS],
+        "tools": matrix["tools"],
         "groups": matrix["groups"],
         "rows": rows,
     }

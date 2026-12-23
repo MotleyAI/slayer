@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from typing import TypeVar
 
@@ -19,7 +20,7 @@ from tests._dev2120_fixtures import (
     NO_LIST_DATABASES,
     OSSIE_FUNCTIONS,
     REFUSED_FUNCTIONS,
-    TIER1,
+    TIER1_DIALECTS,
     Case,
     _coercion_cases,
     _date_cases,
@@ -63,7 +64,7 @@ from tests._ossie_gate import DISPLAY
 T = TypeVar("T", Case, WindowCase)
 
 #: Emission runs on the server dialects only; every case executes on the in-process ones.
-SERVER_DIALECTS = tuple(d for d in TIER1 if d not in EXEC_BACKENDS)
+SERVER_DIALECTS = tuple(d for d in TIER1_DIALECTS if d not in EXEC_BACKENDS)
 FAMILIES: dict[str, list[Case]] = {
     "string": _string_cases(), "math": _math_cases(), "date": _date_cases(), "like": _like_cases(),
     "regex": _regex_cases(), "json": _json_cases(), "returning": _returning_cases(), "coercion": _coercion_cases(),
@@ -104,8 +105,8 @@ async def _each(cases: Iterable[T], *, dialect: str, check: Callable[..., Awaita
 
 
 def test_every_case_emits_on_every_server_dialect() -> None:
-    assert set(EXEC_BACKENDS) == set(WINDOW_BACKENDS) == set(TIER1) - set(SERVER_DIALECTS) == {"sqlite", "duckdb"}
-    assert len(SERVER_DIALECTS) == len(TIER1) - 2
+    assert set(EXEC_BACKENDS) == set(WINDOW_BACKENDS) == set(TIER1_DIALECTS) - set(SERVER_DIALECTS) == {"sqlite", "duckdb"}
+    assert len(SERVER_DIALECTS) == len(TIER1_DIALECTS) - 2
     for families, everything in ((FAMILIES, library_cases()), (LIST_FAMILIES, LIST_CASES),
                                  (WINDOW_FAMILIES, WINDOW_CASES)):
         batched = [(c.case_id, d) for d in SERVER_DIALECTS for cases in families.values() for c in cases]
@@ -142,8 +143,13 @@ async def test_executes(engine, case: Case) -> None:
     await run_case(engine, case)
 
 
+#: Spellings that read a function without naming it.
+_READS = {"json_value": r"\bjson_value\s*\(|->|\bjsonb?_extract\w*\s*\("}
+
+
 async def _emits(case: Case, *, dialect: str) -> None:
-    refused = REFUSED_FUNCTIONS.get(dialect, frozenset()) & set(case.covers)
+    refused = {f for f in REFUSED_FUNCTIONS.get(dialect, frozenset())
+               if f in case.covers or re.search(_READS.get(f, rf"\b{f}\s*\("), case.expr or "")}
     query = case.query()
     if not refused:
         await emit_lib(query, dialect=dialect)
@@ -237,7 +243,7 @@ def test_window_case_ids_are_unique() -> None:
 
 
 def test_tier1_holds_the_emission_only_databases() -> None:
-    assert {"snowflake", "bigquery"} <= set(TIER1)
+    assert {"snowflake", "bigquery"} <= set(TIER1_DIALECTS)
 
 
 @pytest.fixture(scope="module", params=WINDOW_BACKENDS)

@@ -368,7 +368,7 @@ def _extract_cte_body(sql: str, cte_name_pattern: str) -> str:
     typical use: ``r"_cm_\\w*loss_payment_amt\\w*"``. Raises ``AssertionError``
     if no matching CTE is found.
     """
-    name_match = re.search(rf"({cte_name_pattern})\s+AS\s*\(", sql)
+    name_match = re.search(rf"({cte_name_pattern})\"?\s+AS\s*\(", sql)
     assert name_match, f"No CTE matching {cte_name_pattern!r} in:\n{sql}"
     # Position just after the opening paren of ``<name> AS (``.
     body_start = sql.index("(", name_match.start()) + 1

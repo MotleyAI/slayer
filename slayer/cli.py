@@ -6,10 +6,12 @@ import contextlib
 import copy
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
 import threading
+import warnings
 from collections.abc import Callable, Coroutine, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -23,16 +25,26 @@ from pydantic import BaseModel, Field, ValidationError
 from slayer import usage_reporting
 from slayer import otel
 from slayer.async_utils import run_sync
+from slayer.api.query_runner import run_statement
 from slayer.core.enums import Conformance, ResultBinding
-from slayer.core.deprecation import deprecations_on_one_line, unshown
+from slayer.core.deprecation import (
+    DeprecatedInputFutureWarning,
+    deprecated_input,
+    deprecations_ignored,
+    deprecations_on_one_line,
+    unshown,
+)
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import OssieQueryError, SlayerError
-from slayer.core.models import DatasourceConfig, SlayerDataset
-from slayer.core.format import encode_json
+from slayer.core.markdown import link_targets
+from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
+from slayer.core.format import encode_json, read_parameters
+from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
 from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
 from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
+from slayer.database.offline import compile_targets, offline_datasource, offline_document, require_driver
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.parser import parse_cube_project
 from slayer.cube.report import CubeConversionIssue, CubeConversionResult, CubeIssueCategory
@@ -61,7 +73,7 @@ from slayer.engine.profiling import (
     refresh_all_table_backed_sampled,
     refresh_table_backed_dataset_sampled,
 )
-from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.live_schema.schema_drift import (
     REPORT_ONLY_FINDINGS,
     DriftReportEntry,
@@ -81,8 +93,8 @@ from slayer.osi.yaml_writer import dump_yaml
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
 from slayer.pg_facade.server import run_pg_serve
-from slayer.memories.help_seed import seed_help_memories
-from slayer.search.service import SearchService
+from slayer.memories.help_rows import help_links, stored_help_rows, without_help_rows
+from slayer.search.service import SearchService, cypher_filter_deprecation
 from slayer.storage import migrations as _mig
 from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -99,25 +111,26 @@ _DATASOURCE_NAME_HELP = "Datasource name"
 _FORMAT_HELP = "Output format (default: text)."
 _ABORTED = "Aborted; storage unchanged."
 _JSON_SUFFIX = ".json"
+_JSON_OR_FILE = "JSON|@file"
 _STORAGE_HELP = (
     "Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage "
     "(default: $SLAYER_STORAGE, else the platform data directory)"
 )
 _INGEST_ON_STARTUP_HELP = (
-    "Walk every configured datasource and run idempotent auto-ingestion before "
-    "starting the server. Per-datasource errors are logged to stderr and never "
-    "abort startup. See docs/concepts/ingestion.md."
+    "Ingest every datasource when the server starts (env: SLAYER_INGEST_ON_STARTUP). "
+    "New tables and columns become datasets and fields, and your edits stay. "
+    "A datasource that fails is reported, and the server starts anyway. See docs/concepts/ingestion.md."
 )
 _ALWAYS_LOAD_QUERY_HELP = (
-    "Mark the MCP query tool with anthropic/alwaysLoad so Claude Code keeps it "
-    "loaded instead of deferring it behind tool search (env: SLAYER_MCP_ALWAYS_LOAD_QUERY)."
+    "Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it "
+    "through tool search (env: SLAYER_MCP_ALWAYS_LOAD_QUERY)."
 )
 
 
 _READ_ONLY_STORAGE_HELP = (
-    "Serve only the read surface and write nothing to the store --storage names (env: SLAYER_READ_ONLY_STORAGE). "
-    "It locks the store, not the datasources' databases, which SLayer always reads read-only. Refused with --demo "
-    "or --ingest-on-startup."
+    "Serve the --storage store without changing it (env: SLAYER_READ_ONLY_STORAGE). "
+    "Tools and routes that write are hidden. Your databases are read-only either way. "
+    "Refused with --demo or --ingest-on-startup."
 )
 
 
@@ -313,6 +326,8 @@ def _respelled_argv(argv: Sequence[str]) -> list[str]:
     command_at = next((i for i, token in enumerate(out) if not token.startswith("-")), None)
     if command_at is not None:
         out[command_at] = respelled_token(out[command_at], _OLD_COMMANDS, reported)
+    if command_at is not None and out[command_at] == "compile":
+        return out  # a 2.x command: its --model is its own
     inspecting = command_at is not None and out[command_at] == "inspect"
     end = out.index("--") if "--" in out else len(out)
     for i in range(end):
@@ -336,6 +351,10 @@ def main():
         token = getattr(args, "usage_token", None)
         guard = _TerminationGuard(token=token) if args.command in _SERVER_COMMANDS else None
         try:
+            if args.command == "query":
+                _check_query_forms(args)  # a misused command is refused, like a parse error, before it is counted
+            elif args.command == "compile":
+                _check_compile_forms(args)
             _run_command(parser, args, token=token, guard=guard)
         except Exception as exc:
             if args.debug:
@@ -567,6 +586,53 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+def _add_compile_parser(subparsers) -> None:
+    """``slayer compile``: Ossie models and one query to SQL, with no store and no connection."""
+    parser = subparsers.add_parser(
+        "compile",
+        help="Compile a query over Ossie models to SQL, with no store and no connection",
+        description="Print a query's SQL for a Tier-1 database from Ossie models alone: no store, no connection, "
+                    "no driver. See docs/interfaces/compile.md.",
+        epilog="""\
+examples:
+  # A Layer 3 query, as Snowflake SQL
+  slayer compile --model retail.ossie.yaml --dialect snowflake \\
+      --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+
+  # A Layer 2 statement, as BigQuery SQL
+  slayer compile --model scott.ossie.yaml --dialect bigquery \\
+      --sql 'SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno'
+
+  # Straight from PyPI, nothing installed
+  uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duckdb --json @query.json
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--model", action="append", required=True, metavar="FILE|-",
+                        help="An Ossie semantic-model document (YAML or JSON), or - for standard input, which may hold "
+                             "several YAML documents separated by --- (repeatable)")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--dialect", choices=compile_targets(), metavar="TYPE",
+                        help="The Tier-1 database to compile for, by its datasource type or an alias")
+    target.add_argument("--datasource", metavar="FILE",
+                        help="A datasource document (YAML or JSON) of a Tier-1 type: its SQL settings apply")
+    query = parser.add_mutually_exclusive_group(required=True)
+    query.add_argument("--json", metavar="QUERY|@file|-", help="A JSON query (Ossie Layer 3 or native)")
+    query.add_argument("--sql", metavar="STATEMENT|@file|-", help="A SLayer SQL statement (Ossie Layer 2 or native)")
+    parser.add_argument("--connect", action="store_true",
+                        help="With --datasource: read its database as slayer query --dry-run does (needs its driver)")
+    parser.add_argument("--conformance", choices=[c.value for c in Conformance], default=Conformance.SLAYER.value,
+                        help="slayer (default) or ossie: accept only Ossie queries, with Ossie's error codes")
+    parser.add_argument("--result-binding", choices=[b.value for b in ResultBinding], default=None,
+                        help="With --json under ossie: json (default) or sql (names may repeat)")
+    parser.add_argument("--parameters", default=None, metavar=_JSON_OR_FILE,
+                        help="With --sql: a JSON array of the values of its positional placeholders")
+    parser.add_argument("--variables", action="append", default=None, metavar="KEY=VALUE",
+                        help="Set a runtime variable (repeatable)")
+    parser.add_argument("--variables-json", default=None,
+                        help="Set runtime variables from a JSON object string. Mutually exclusive with --variables.")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="slayer",
@@ -588,9 +654,10 @@ common workflows:
   slayer ingest --datasource my_pg --storage slayer.db
 
 conceptual help:
-  # SLayer's concepts ship as help memories — read them with inspect:
-  slayer inspect memory:help.intro --type memory
-  slayer search --question "how do transforms work"
+  # SLayer's concepts ship as help topics — list and read them with inspect:
+  slayer inspect --type help
+  slayer inspect help:intro --type help
+  slayer search --question "how do transforms work" --kind help
 
 docs: https://docs.motley.ai/slayer/
 """,
@@ -609,7 +676,7 @@ examples:
   slayer serve --port 8080 --storage ./my_data
   slayer serve --storage slayer.db
 
-  # Instant demo: auto-ingest the bundled Jaffle Shop dataset, then serve
+  # Instant demo: add the Jaffle Shop demo database, then serve
   slayer serve --demo
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -619,7 +686,7 @@ examples:
     serve_parser.add_argument(
         "--demo",
         action="store_true",
-        help="Generate and ingest the bundled Jaffle Shop demo dataset before starting (idempotent).",
+        help="Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused.",
     )
     serve_parser.add_argument(
         "--ingest-on-startup",
@@ -659,7 +726,7 @@ examples:
   # Add to Claude Code:
   claude mcp add slayer -- slayer mcp --storage ./slayer_data
 
-  # Instant demo: auto-ingest the bundled Jaffle Shop dataset, then serve over MCP
+  # Instant demo: add the Jaffle Shop demo database, then serve over MCP
   slayer mcp --demo
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -667,7 +734,7 @@ examples:
     mcp_parser.add_argument(
         "--demo",
         action="store_true",
-        help="Generate and ingest the bundled Jaffle Shop demo dataset before starting (idempotent).",
+        help="Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused.",
     )
     mcp_parser.add_argument(
         "--ingest-on-startup",
@@ -702,18 +769,50 @@ examples:
   # Run a saved query by name, refined with an extra dimension
   slayer query monthly_revenue --refine '{"dimensions": ["orders.status"]}'
 
-  # Run an Ossie Layer 3 query under the strict binding
-  slayer query '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie-l3
+  # Accept only a standard Ossie query, with Ossie's error codes
+  slayer query --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie
+
+  # Run a SLayer SQL statement, with a value for its $1
+  slayer query --sql 'SELECT status, COUNT(*) AS orders FROM jaffle_shop.orders WHERE status = $1 GROUP BY status' --parameters '["completed"]'
+
+  # A statement from a file, or from standard input
+  slayer query --sql @statement.sql
+  cat statement.sql | slayer query --sql -
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     query_parser.add_argument(
         "query_json",
+        nargs="?",
+        default=None,
         help=(
-            "JSON query (e.g. '{\"population\": ...}'), @file.json to read "
-            "from a file, or a dataset name to run a query-backed dataset's "
-            "stored backing query."
+            "A query as JSON (e.g. '{\"population\": ...}'), @file.json to read "
+            "one from a file, or the name of a saved query to run it. Omit it with --json or --sql."
         ),
+    )
+    query_parser.add_argument(
+        "--json",
+        default=None,
+        metavar="QUERY|@file|-",
+        help="A JSON query instead of the positional one: its text, @file, or - for standard input.",
+    )
+    query_parser.add_argument(
+        "--sql",
+        default=None,
+        metavar="STATEMENT|@file|-",
+        help="Run a SLayer SQL statement instead of a JSON query: the statement, @file, or - to read standard input.",
+    )
+    query_parser.add_argument(
+        "--parameters",
+        default=None,
+        metavar=_JSON_OR_FILE,
+        help=('With --sql: the values for the statement\'s $1, $2, … or ? placeholders, as a JSON array. '
+              'To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}.'),
+    )
+    query_parser.add_argument(
+        "--data-source",
+        default=None,
+        help="With --sql: the datasource whose tables the statement reads.",
     )
     _add_storage_arg(query_parser)
     query_parser.add_argument(
@@ -726,23 +825,25 @@ examples:
     query_parser.add_argument("--explain", action="store_true", help="Run the database's EXPLAIN on the query")
     query_parser.add_argument(
         "--conformance",
-        choices=[c.value for c in Conformance],
+        choices=[*(c.value for c in Conformance), NATIVE_OSSIE, STATEMENT_OSSIE],
         default=Conformance.SLAYER.value,
-        help="slayer (default) or ossie-l3: accept only Ossie Layer 3 queries, with Ossie's error codes and result names",
+        help=("slayer (default) or ossie. ossie accepts only standard Ossie queries and SQL, and returns Ossie's error "
+              f"codes and column names. {NATIVE_OSSIE} and {STATEMENT_OSSIE} are old names for ossie."),
     )
     query_parser.add_argument(
         "--result-binding",
         choices=[b.value for b in ResultBinding],
         default=None,
-        help="Under ossie-l3: json (default; columns named by whole reference) or sql (names may repeat)",
+        help=("With --conformance ossie and a JSON query: json (default) names each column by its full name, sql names "
+              "it as SQL does, so two columns can share a name"),
     )
     query_parser.add_argument(
         "--refine",
         default=None,
-        metavar="JSON|@file",
+        metavar=_JSON_OR_FILE,
         help=(
-            "With a saved query name only: clauses (dimensions, metrics, filter, order, "
-            "limit, ...) merged into the saved query's final stage."
+            "With a saved query's name only: clauses such as dimensions, metrics, filters, "
+            "order or limit, added to its last stage."
         ),
     )
     query_parser.add_argument(
@@ -761,10 +862,12 @@ examples:
         help="Set runtime variables from a JSON object string. Mutually exclusive with --variables.",
     )
 
+    _add_compile_parser(subparsers)
+
     # ── ingest ────────────────────────────────────────────────────────
     ingest_parser = subparsers.add_parser(
         "ingest",
-        help="Auto-ingest datasets from a datasource",
+        help="Create datasets from a datasource's tables, or update them",
         epilog="""\
 examples:
   slayer ingest --datasource my_postgres
@@ -778,12 +881,12 @@ examples:
     ingest_scope = ingest_parser.add_mutually_exclusive_group()
     ingest_scope.add_argument(
         "--schema", default=None,
-        help='Schema(s) to introspect, comma-separated (e.g. public,analytics); quote a name holding a dot or '
+        help='Schema(s) to read, comma-separated (e.g. public,analytics). Quote a name holding a dot or '
              'comma ("sales.v1")',
     )
     ingest_scope.add_argument(
         "--all-schemas", action="store_true", default=False,
-        help="Introspect every non-system schema (mutually exclusive with --schema)",
+        help="Read every non-system schema (mutually exclusive with --schema)",
     )
     ingest_parser.add_argument(
         "--include",
@@ -810,10 +913,10 @@ examples:
         action="store_true",
         default=False,
         help=(
-            "Ingest recognised ELT/migration housekeeping tables (_dlt_*, "
-            "_airbyte_*, alembic_version, flyway_schema_history, …) visible "
-            "instead of hidden. Affects datasets this run CREATES; to unhide "
-            "one an earlier run already created, use edit_dataset(hidden=false)."
+            "Keep recognised ELT and migration tables (_dlt_*, _airbyte_*, "
+            "alembic_version, flyway_schema_history, …) visible. By default "
+            "their datasets are hidden. Applies only to datasets this run creates. "
+            "To show one an earlier run hid, set its hidden to false."
         ),
     )
     _add_storage_arg(ingest_parser)
@@ -821,12 +924,12 @@ examples:
     # ── validate-datasets ─────────────────────────────────────────────
     validate_parser = subparsers.add_parser(
         "validate-datasets",
-        help="Diff persisted datasets against live DB schemas (read-only)",
+        help="Report where your datasets no longer match the database",
         epilog="""\
 examples:
   slayer validate-datasets                    # check every datasource
   slayer validate-datasets --datasource my_pg
-  slayer validate-datasets --cardinality      # + profile relationship arity (full scans)
+  slayer validate-datasets --cardinality      # also measure relationship cardinality (scans whole tables)
   slayer validate-datasets --cardinality --persist-cardinality
   slayer validate-datasets --dataset orders --format json
 """,
@@ -846,15 +949,15 @@ examples:
         "--cardinality",
         action="store_true",
         help=(
-            "Also profile each relationship's arity from the data. Full-scans both "
-            "sides of every relationship, so it is off by default."
+            "Also measure each relationship's cardinality from the data. It scans "
+            "whole tables, so it is off by default."
         ),
     )
     validate_parser.add_argument(
         "--persist-cardinality",
         action="store_true",
         help=(
-            "Write the detected cardinality back onto each matching relationship. "
+            "Save the measured cardinality on each relationship. "
             "Implies --cardinality."
         ),
     )
@@ -868,8 +971,8 @@ examples:
         "--force-clean",
         action="store_true",
         help=(
-            "After printing the diff, prompt to apply each delete via "
-            "edit_dataset / delete_dataset. Destructive; opt-in only."
+            "After the report, ask once, then apply its fixes to your datasets. "
+            "This deletes fields, metrics or whole datasets. It cannot run with JSON output."
         ),
     )
     validate_parser.add_argument(
@@ -883,7 +986,7 @@ examples:
     # ── recommend-population ──────────────────────────────────────────
     recommend_parser = subparsers.add_parser(
         "recommend-population",
-        help="Recommend a query population + relationship paths for a set of items",
+        help="Suggest the dataset to count from and the joins for a set of fields and metrics",
         epilog="""\
 examples:
   slayer recommend-population orders.revenue customers.name
@@ -896,22 +999,22 @@ examples:
     recommend_parser.add_argument(
         "items",
         nargs="+",
-        help="dataset.field / dataset.metric items (aggregation suffixes allowed)",
+        help="Fields or metrics, as dataset.field or dataset.metric. An aggregation such as sum(orders.revenue) works too.",
     )
     recommend_parser.add_argument(
         "--data-source",
         dest="data_source",
         default=None,
-        help="Datasource scope. If omitted, names resolve via the priority list.",
+        help="Only this datasource. Without it, a dataset name in two datasources goes to the higher-priority one.",
     )
     recommend_parser.add_argument(
         "--root-hint",
         dest="root_hint",
         default=None,
         help=(
-            "Intended root dataset (bare name or '<data_source>.<dataset>'). "
-            "Honored when it reaches every item; otherwise the auto-pick is "
-            "used and a warning explains why."
+            "The dataset you want to count from (bare name or '<data_source>.<dataset>'). "
+            "It is used when it joins to every item. Otherwise you get SLayer's pick "
+            "and a warning that says why."
         ),
     )
     recommend_parser.add_argument(
@@ -940,7 +1043,7 @@ examples:
         action="store_true",
         help=(
             "Also import regular dbt models (those not wrapped by a semantic_model) "
-            "as hidden SLayer datasets via SQL introspection. Requires dbt-core "
+            "as hidden SLayer datasets, with columns read from the database. Requires dbt-core "
             "(pip install 'motley-slayer[dbt]') and a working connection on --datasource."
         ),
     )
@@ -963,16 +1066,15 @@ examples:
     import_cube_parser.add_argument("--include-hidden", action="store_true", help="Also print hidden (public: false) datasets in the summary")
     import_cube_parser.add_argument(
         "--ignore-required-meta", action="store_true",
-        help="Emit every FILTER_PARAMS pushdown as an optional filter (literal "
-             "Cube semantics), ignoring a member's meta.required marker. By "
-             "default a truthy meta.required makes that filter required "
-             "(raise-on-missing).")
+        help="Make every FILTER_PARAMS variable optional, as in Cube. By default "
+             "a member with meta.required: true gets a required variable, and a "
+             "query without it fails.")
     _add_storage_arg(import_cube_parser)
 
     # ── import-osi ────────────────────────────────────────────────────
     import_osi_parser = subparsers.add_parser(
         "import-osi",
-        help="Store Ossie (OSI) semantic-model documents natively, as written",
+        help="Store Ossie (OSI) semantic-model documents as they are written",
         epilog="""\
 examples:
   slayer import-osi ./osi_configs --datasource my_postgres
@@ -987,7 +1089,7 @@ examples:
     # ── ossie-roundtrip ───────────────────────────────────────────────
     roundtrip_parser = subparsers.add_parser(
         "ossie-roundtrip",
-        help="Import an Ossie document into scratch storage and export it again (the portability grader's converter)",
+        help="Import an Ossie document and export it again, to see what survives the trip. Your store is not used",
         epilog="""\
 examples:
   slayer ossie-roundtrip model.ossie.yaml returned.ossie.yaml
@@ -1025,8 +1127,8 @@ examples:
                                    help="flat: one document (default); split: one model document plus one dataset "
                                         "document per dataset (YAML; never overwrites a file)")
     export_osi_parser.add_argument("--no-extensions", action="store_true",
-                                   help="Omit the SLAYER non-portable extensions (plain Ossie; SLayer-only content "
-                                        "is reported, not exported)")
+                                   help="Write plain Ossie that other tools can read. SLayer-only settings are "
+                                        "left out and listed in the export report")
     _add_storage_arg(export_osi_parser)
 
     # ── datasets ──────────────────────────────────────────────────────
@@ -1142,13 +1244,13 @@ examples:
   # Override the auto-derived name
   slayer datasources create duckdb:///tmp/data.duckdb --name warehouse --ingest
 
-  # Spin up the bundled Jaffle Shop demo DuckDB (idempotent — safe to re-run)
+  # Create the Jaffle Shop demo database and its datasets
   slayer datasources create demo --ingest
 
   slayer datasources delete my_postgres
   slayer datasources test my_postgres
 
-  # Refresh persisted DatasetField.sampled values for every table-backed dataset
+  # Refresh the sample values that search reads, for one datasource's datasets
   slayer datasources refresh-samples --data-source my_postgres
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1170,8 +1272,8 @@ examples:
     datasources_create_parser.add_argument(
         "connection_string",
         help="Database connection URL, e.g. postgresql://user:pass@host/db or sqlite:///path/to/file.db. "
-        "${ENV_VAR} references are resolved at use time. "
-        "Pass the literal 'demo' to spin up the bundled Jaffle Shop demo dataset.",
+        "${ENV_VAR} references are read from the environment each time SLayer connects, so the secret is not stored. "
+        "Pass demo to create the Jaffle Shop demo database, which ships with SLayer.",
     )
     datasources_create_parser.add_argument(
         "--name",
@@ -1195,21 +1297,21 @@ examples:
     datasources_create_parser.add_argument(
         "--ingest",
         action="store_true",
-        help="Run auto-ingestion immediately after creating the datasource",
+        help="Also create datasets from its tables",
     )
     create_scope = datasources_create_parser.add_mutually_exclusive_group()
     create_scope.add_argument(
         "--schema", default=None,
         help=(
-            "Persisted default schema (a single value is saved as the "
-            "datasource's schema_name); comma-separated values additionally "
-            "scope auto-ingestion when --ingest is passed"
+            "Schema to read. A single name is saved as the datasource's "
+            "default schema (schema_name). With --ingest, a comma-separated "
+            "list limits ingestion to those schemas and saves no default"
         ),
     )
     create_scope.add_argument(
         "--all-schemas", action="store_true", default=False,
         help=(
-            "With --ingest, ingest every non-system schema; persists no default "
+            "With --ingest, ingest every non-system schema. Saves no default "
             "schema (mutually exclusive with --schema)"
         ),
     )
@@ -1238,8 +1340,8 @@ examples:
         action="store_true",
         default=False,
         help=(
-            "(with --ingest) Ingest recognised ELT/migration housekeeping "
-            "tables visible instead of hidden"
+            "(with --ingest) Keep recognised ELT and migration tables "
+            "visible instead of hidden"
         ),
     )
     datasources_create_parser.add_argument(
@@ -1266,7 +1368,8 @@ examples:
 
     refresh_parser = datasources_subparsers.add_parser(
         "refresh-samples",
-        help="Re-profile and persist DatasetField.sampled for table-backed datasets.",
+        help="Read fresh sample values for each field, so search can find a field by its values. "
+             "Skips datasets built from SQL or a query.",
     )
     refresh_parser.add_argument(
         "--data-source",
@@ -1291,19 +1394,19 @@ examples:
     # ── memory ────────────────────────────────────────────────────────
     memory_parser = subparsers.add_parser(
         "memory",
-        help="Manage agent memories (write side: save / forget)",
+        help="Save and delete agent memories. To find them, use `slayer search`",
         epilog="""\
 examples:
-  # Save a learning indexed by entities
+  # Save a note linked to a field
   slayer memory save --learning "amount is in cents" --entities mydb.orders.amount
 
-  # Save a learning that comes with an example SlayerQuery
+  # Save a note with an example query
   slayer memory save --learning "Paid revenue" --query @paid_revenue.json
 
   # Forget a memory by id
   slayer memory forget 42
 
-  # For retrieval, use `slayer search` (memories + canonical entities).
+  # To find memories, use `slayer search`.
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1312,43 +1415,42 @@ examples:
 
     memory_save_parser = memory_subparsers.add_parser(
         "save",
-        help="Save a memory (learning + linked entities or example query)",
+        help="Save a note, linked to names or to an example query",
     )
     memory_save_parser.add_argument(
         "--learning",
         required=True,
-        help="The free-form note text. Required.",
+        help="The note, in plain text or Markdown.",
     )
     memory_save_parser.add_argument(
         "--entities",
         default=None,
-        help="Comma-separated list of entity references (e.g. mydb.orders.amount).",
+        help="Comma-separated names the note is about (e.g. mydb.orders.amount). Optional when the note "
+             "links a name with a Markdown link.",
     )
     memory_save_parser.add_argument(
         "--query",
         default=None,
-        help="Inline JSON SlayerQuery (or @file.json) to extract entities from and persist alongside the learning.",
+        help="An example query, as JSON or @file.json. It is saved with the note, and its names link the note. "
+             "Give this or --entities.",
     )
     memory_save_parser.add_argument(
         "--id",
         default=None,
         dest="id",
         help=(
-            "Optional canonical memory id. Omit to auto-allocate a "
-            "monotonic int-shaped id; supply a non-empty string "
-            "(charset excludes ':', '/', '?', '#', whitespace) for a "
-            "stable user-controlled id (e.g. 'kb.policy.42'). "
-            "Duplicate id → upsert."
+            "A name for the memory, e.g. 'kb.policy.42'. Any non-empty text "
+            "without ':', '/', '?', '#' or spaces. Without it, the memory gets "
+            "the next number. Saving with an existing id replaces that memory."
         ),
     )
     memory_save_parser.add_argument(
         "--description",
         default=None,
         help=(
-            "Optional compact preview (<= 500 chars) surfaced by "
-            "`slayer search` and `slayer inspect` when run in compact "
-            "mode (the default). Omit to let the renderer compute the "
-            "preview from the first paragraph of --learning."
+            "A short preview of at most 500 characters. `slayer search` and "
+            "`slayer inspect` show it instead of the whole note. Without it, "
+            "they show the first paragraph of --learning."
         ),
     )
 
@@ -1362,8 +1464,8 @@ examples:
     # ── storage ──────────────────────────────────────────────────────
     storage_parser = subparsers.add_parser(
         "storage",
-        help="Storage maintenance (upgrade stores every document in the current format; migrate-types refines "
-             "DOUBLE→INT for legacy datasets)",
+        help="Maintain the store: rewrite old documents in the current format, or fix number types in old "
+             "datasets",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     storage_subparsers = storage_parser.add_subparsers(dest="subcommand")
@@ -1371,13 +1473,14 @@ examples:
     upgrade_parser = storage_subparsers.add_parser(
         "upgrade",
         help=(
-            "Store every dataset, saved query, memory and datasource that loads in an older format in the current "
-            "one (loads upgrade in memory and never write)."
+            "Rewrite every dataset, saved query, memory and datasource stored in an older format in the current "
+            "one, and delete the help topics an earlier version stored as memories. SLayer reads old documents "
+            "without this, but leaves their files as they are."
         ),
     )
     upgrade_parser.add_argument(
         "--data-source", default=None, dest="data_source",
-        help="Optional datasource filter; defaults to all datasources.",
+        help="Only this datasource (default: all).",
     )
     upgrade_parser.add_argument(
         "--dry-run", action="store_true", dest="dry_run",
@@ -1385,29 +1488,28 @@ examples:
     )
     upgrade_parser.add_argument(
         "--datasource-type", action="append", default=[], dest="datasource_types", metavar="NAME=TYPE",
-        help="The dialect of a datasource the store holds no config for (repeatable), e.g. warehouse=duckdb.",
+        help="The database type of a datasource the store has no config for (repeatable), e.g. warehouse=duckdb.",
     )
     _add_storage_arg(upgrade_parser)
 
     migrate_types_parser = storage_subparsers.add_parser(
         "migrate-types",
         help=(
-            "Walk every persisted dataset, introspect its datasource, and refine "
-            "DOUBLE → INT on base fields whose live SQL type is integer. "
-            "Hard-fails if a datasource is unreachable."
+            "For datasets from old releases: make a number field an integer "
+            "where its database column is one. Every datasource must be reachable."
         ),
     )
     migrate_types_parser.add_argument(
         "--data-source",
         default=None,
         dest="data_source",
-        help="Optional datasource filter; defaults to all datasources.",
+        help="Only this datasource (default: all).",
     )
     migrate_types_parser.add_argument(
         "--dry-run",
         action="store_true",
         dest="dry_run",
-        help="Report planned refinements without writing them back to storage.",
+        help="Show what would change without saving it.",
     )
     _add_storage_arg(migrate_types_parser)
 
@@ -1415,18 +1517,17 @@ examples:
     inspect_parser = subparsers.add_parser(
         "inspect",
         help=(
-            "Inspect one entity by reference and kind, or several of the same "
-            "kind at once (pass multiple references)"
+            "Show one dataset, field, metric, memory or other item in detail, "
+            "or several of the same kind at once"
         ),
     )
     inspect_parser.add_argument(
         "reference",
         nargs="*",
         help=(
-            "Entity reference(s): canonical id (mydb.orders.amount), bare "
-            "name, relationship path, or memory:<id>. Pass two or more for a "
-            "homogeneous-kind batch (one --type for all). Omit entirely to "
-            "list the whole collection at --type (dataset / datasource only)."
+            "What to show: a full name (mydb.orders.amount), a bare name, a "
+            "relationship path, memory:<id> or help:<topic>. Pass several of the same kind "
+            "under one --type. Omit it to list every dataset, datasource or help topic."
         ),
     )
     inspect_parser.add_argument(
@@ -1435,16 +1536,16 @@ examples:
         dest="entity_type",
         choices=[
             "datasource", "dataset", "field", "metric", "aggregation",
-            "memory", "semantic_model", "ontology", "ontology_mapping",
+            "memory", "semantic_model", "ontology", "ontology_mapping", "help",
         ],
-        help="Required. The entity kind to inspect.",
+        help="The kind of item to show.",
     )
     inspect_parser.add_argument(
         "--no-compact",
         action="store_false",
         dest="compact",
         default=True,
-        help="Return the full render instead of the compact description.",
+        help="Show everything, memories about the item in full, instead of the short description.",
     )
     inspect_parser.add_argument(
         "--format",
@@ -1457,21 +1558,21 @@ examples:
         type=int,
         default=3,
         dest="num_rows",
-        help="Sample-data rows (dataset entity_type only; default 3).",
+        help="Sample rows to show, for a dataset (default: 3).",
     )
     inspect_parser.add_argument(
         "--show-sql",
         action="store_true",
         default=False,
         dest="show_sql",
-        help="Include generated SQL (dataset entity_type only).",
+        help="Also show the generated SQL, for a dataset.",
     )
     inspect_parser.add_argument(
         "--section",
         action="append",
         default=None,
         dest="sections",
-        help="Section subset (dataset entity_type only; repeatable).",
+        help="Show only this section of a dataset (repeatable).",
     )
     inspect_parser.add_argument(
         "--descriptions-max-chars",
@@ -1485,13 +1586,13 @@ examples:
     # ── search ────────────────────────────────────────────
     search_parser = subparsers.add_parser(
         "search",
-        help="Semantic search over memories + canonical entities",
+        help="Find the datasets, fields, metrics and memories that match a question or names",
         epilog="""\
 examples:
-  # Full-text search for a question
+  # Search with a question
   slayer search "paid revenue"
 
-  # Two-channel search by entity overlap + tantivy full-text
+  # Search with a question and a field name
   slayer search "paid revenue" --entity mydb.orders.amount_paid
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1502,33 +1603,31 @@ examples:
         nargs="?",
         default=None,
         metavar="question",
-        help="Free-text query for the tantivy full-text channel (same as --question).",
+        help="The question to search for, in your own words (same as --question).",
     )
     search_parser.add_argument(
         "--entity",
         action="append",
         default=None,
         dest="entities",
-        help="Canonical entity reference(s) (repeatable).",
+        help="A full name to search with, e.g. mydb.orders.amount (repeatable).",
     )
     search_parser.add_argument(
         "--query",
         default=None,
-        help="Inline JSON SlayerQuery (or @file.json) to extract entities from.",
+        help="A draft query, as JSON or @file.json. Search uses the names in it.",
     )
     search_parser.add_argument(
         "--question",
         default=None,
-        help="Free-text query for the tantivy full-text channel (alias of the positional question).",
+        help="The question to search for, in your own words (same as the positional question).",
     )
     search_parser.add_argument(
         "--datasource",
         default=None,
         help=(
-            "Scope memories + entities to this datasource. Entity hits "
-            "limited to docs rooted at the datasource (exact or dotted "
-            "descendant); memories surface when any tagged entity is "
-            "rooted there."
+            "Keep only hits from this datasource. A memory is kept when "
+            "any name it is linked to is in this datasource."
         ),
     )
     search_parser.add_argument(
@@ -1539,17 +1638,20 @@ examples:
         help="Maximum total number of hits to return (default 10).",
     )
     search_parser.add_argument(
+        "--kind",
+        action="append",
+        default=None,
+        dest="kinds",
+        help=(
+            "Return only hits of this kind (repeatable): datasource, dataset, field, metric, aggregation, "
+            "semantic_model, memory, help. Default: every kind but help."
+        ),
+    )
+    search_parser.add_argument(
         "--cypher-filter",
         default=None,
         dest="cypher_filter",
-        help=(
-            "openCypher MATCH query returning '… AS id' to pre-filter all "
-            "channels to matching canonical IDs. When advanced_search is not "
-            "installed, only simple MATCH (n:Label1:Label2) RETURN n.id AS id "
-            "patterns are supported as a kind filter (multi-label uses union "
-            "semantics; allowed labels: Memory, Datasource, Dataset, Field, "
-            "Metric, Aggregation)."
-        ),
+        help="Deprecated: use --kind.",
     )
     search_parser.add_argument(
         "--format",
@@ -1562,18 +1664,13 @@ examples:
         action="store_true",
         default=False,
         help=(
-            "Opt out of compact rendering. Default is "
-            "compact: memory hits surface ``description`` (or a "
-            "first-paragraph fallback from ``learning``) and an "
-            "empty ``text``; entity hits surface ``entity.description`` "
-            "and an empty ``text``. With ``--verbose`` the full hit "
-            "text is restored."
+            "Show each hit in full. By default a hit shows only its "
+            "one-line description: a memory's description or first "
+            "paragraph, or an item's own description."
         ),
     )
 
-    # The standalone `slayer help` subcommand is removed. SLayer's
-    # concepts ship as help memories — read them with
-    # `slayer inspect memory:help.intro --type memory` (see the epilog above).
+    # No `slayer help` subcommand: read the help topics with `slayer inspect --type help` (see the epilog above).
 
     # ── usage reporting ─────────────────────────────────────────────────────
     usage_reporting_parser = subparsers.add_parser(
@@ -1597,7 +1694,7 @@ examples:
     )
     otel_subparsers = otel_parser.add_subparsers(dest="otel_command", required=True)
     otel_subparsers.add_parser("status", help="Whether OTel is on, why, and where each signal goes")
-    otel_subparsers.add_parser("test", help="Send an OTLP request per signal and one test span to the endpoint")
+    otel_subparsers.add_parser("test", help="Send a test request for each signal and one test span, to check that your endpoint receives them")
     return parser
 
 
@@ -1644,6 +1741,8 @@ def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) 
         _run_mcp(args)
     elif args.command == "query":
         _run_query(args)
+    elif args.command == "compile":
+        _run_compile(args)
     elif args.command == "ingest":
         _run_ingest(args)
     elif args.command == "validate-datasets":
@@ -1690,10 +1789,7 @@ def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) 
 
 def _run_inspect(*, args, storage) -> None:
     """Run ``slayer inspect`` — a single-entity point-lookup."""
-    # Ensure the help.* memories exist so `inspect memory:help.intro`
-    # works on a fresh store (idempotent / warm no-op).
-    run_sync(seed_help_memories(storage=storage))
-    engine = SlayerQueryEngine(storage=storage)
+    engine = SlayerQueryEngine(storage=without_help_rows(storage))
     service = InspectService(storage=engine.storage, engine=engine)
     # argparse ``nargs="*"`` always yields a list; map zero positionals to
     # ``None`` (the collection sentinel) and a single positional back
@@ -1823,20 +1919,29 @@ def _run_search(args) -> None:
 
 
 def _run_search_query(args, storage) -> None:
-    """Call the SearchService and emit JSON or pretty text."""
-    # Seed help.* memories so concept searches surface them on a fresh store.
-    run_sync(seed_help_memories(storage=storage))
-    service = SearchService(storage=storage)
+    """Call the SearchService and emit JSON or pretty text; ``--cypher-filter`` is reported once, as a flag."""
+    service = SearchService(storage=without_help_rows(storage))
     query_input = _load_query_arg(args.query) if args.query else None
-    response = run_sync(service.search(
+    search = service.search(
         entities=args.entities,
         query=query_input,
         question=args.question,
         datasource=args.datasource,
         max_results=args.max_results,
         cypher_filter=args.cypher_filter,
+        kinds=getattr(args, "kinds", None),
         compact=not getattr(args, "verbose", False),
-    ))
+    )
+    if args.cypher_filter is None:
+        response = run_sync(search)
+    else:
+        flag = deprecated_input("--cypher-filter", "--kind", removal="3.0")
+        service_text = cypher_filter_deprecation(emit=False).human_message()
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=re.escape(service_text), category=DeprecatedInputFutureWarning)
+            response = run_sync(search)
+        response = response.model_copy(update={"warnings": [
+            flag.human_message() if w == service_text else w for w in response.warnings]})
     if args.format == "json":
         print(response.model_dump_json(indent=2))
     else:
@@ -1868,15 +1973,18 @@ def _datasource_types(values: list[str]) -> dict[str, str]:
 def _run_storage_upgrade(args) -> None:
     """Store every in-scope document in the current format; exit 1 when one is left behind."""
     datasource_types = _datasource_types(args.datasource_types)
-    inner = _resolve_storage(args)
-    engine = SlayerQueryEngine(storage=inner)
-    try:
-        report = engine.run_sync(upgrade_store(
-            inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
-            client_source=engine.client_for,
-        ))
-    finally:
-        engine.close()
+    with deprecations_ignored():  # opening the store performs its pre-2.0 moves
+        inner = _resolve_storage(args)
+        engine = SlayerQueryEngine(storage=inner)
+        try:
+            retired = engine.run_sync(stored_help_rows(inner))
+            report = engine.run_sync(upgrade_store(
+                inner, data_source=args.data_source, dry_run=bool(args.dry_run), datasource_types=datasource_types,
+                client_source=engine.client_for, retired_memories=retired, memory_links=help_links(),
+                retired_reason="a help topic seeded by an earlier version; help is served from the help catalog",
+            ))
+        finally:
+            engine.close()
     for outcome in report.outcomes:
         print(outcome.line())
     if not report.complete:
@@ -2067,16 +2175,31 @@ def _read_at_file(value: str, *, label: str) -> tuple[str, bool]:
 
 
 @otel.request(surface="cli", token="query")
-def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straight-line function reads better than threaded helpers
-    runtime_kwarg = _parse_cli_variables(args)
+def _run_query(args) -> None:
+    variables = _parse_cli_variables(args)
+    _query_on(args, engine=SlayerQueryEngine(storage=_resolve_storage(args)), variables=variables)
 
-    storage = _resolve_storage(args)
-    engine = SlayerQueryEngine(storage=storage)
 
+def _query_input(args) -> tuple[str, bool]:
+    """The positional query or ``--json``'s, and whether it is JSON; a positional one that is neither ``@file`` nor
+    JSON-shaped names a saved query."""
+    if getattr(args, "json", None) is not None:
+        text = _statement_text(args.json)
+        if not text.lstrip().startswith(("{", "[")):
+            _fail("--json takes a JSON query; run a saved query by its name as the positional query")
+        return text, True
     query_input, from_file = _read_at_file(args.query_json, label="query")
-    # Heuristic: a JSON query starts with '{' or '['; anything else
-    # is treated as a dataset name for run-by-name dispatch.
-    is_json = from_file or query_input.lstrip().startswith(("{", "["))
+    return query_input, from_file or query_input.lstrip().startswith(("{", "["))
+
+
+def _query_on(args, *, engine: SlayerQueryEngine, variables: dict) -> None:  # NOSONAR S3776 — argparse-driven dispatch; one straight-line function reads better than threaded helpers
+    """``slayer query``'s run of its query or statement on ``engine``, printed."""
+    runtime_kwarg = variables
+    if getattr(args, "sql", None) is not None:
+        _run_statement(args, variables=runtime_kwarg or None, engine=engine)
+        return
+
+    query_input, is_json = _query_input(args)
 
     refine = None
     if args.refine is not None:
@@ -2090,7 +2213,7 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
     if is_json:
         query = json.loads(query_input)
         # The strict binding refuses any list itself, with its code.
-        if isinstance(query, list) and not query and args.conformance != Conformance.OSSIE_L3.value:
+        if isinstance(query, list) and not query and args.conformance not in (Conformance.OSSIE.value, NATIVE_OSSIE):
             raise SystemExit("Query list cannot be empty.")
     if args.dry_run:
         usage_reporting.mark_dry_run()
@@ -2105,7 +2228,59 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
         result_binding=getattr(args, "result_binding", None),
     )
     usage_reporting.observe_executed(result)
+    _print_query_result(args, result)
 
+
+def _statement_text(value: str) -> str:
+    """``--sql``'s statement: the text itself, ``@file``'s text, or all of standard input (``-``) as UTF-8."""
+    if value != "-":
+        return _read_at_file(value, label="statement")[0]
+    buffer = getattr(sys.stdin, "buffer", None)
+    return buffer.read().decode("utf-8") if buffer is not None else sys.stdin.read()
+
+
+def _statement_parameters(value: str | None) -> list | None:
+    """``--parameters``: a JSON array of positional values (``@file`` holding one), read by the shared reader."""
+    if value is None:
+        return None
+    text = _read_at_file(value, label="parameters")[0]
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        _fail(f"--parameters is no JSON array of positional values: {exc}")
+    return read_parameters(decoded)
+
+
+def _check_query_forms(args: argparse.Namespace) -> None:
+    """Refuse ``slayer query`` given two forms or none, or a flag of the other form, before anything runs."""
+    if sum(form is not None for form in (args.query_json, args.json, args.sql)) != 1:
+        _fail("pass exactly one of the positional query, --json and --sql")
+    if args.json is not None and args.refine is not None:
+        _fail("--refine applies only to a saved query name")
+    if args.sql is None:
+        own, other = ("--parameters", "parameters"), ("--data-source", "data_source")
+        misplaced = [flag for flag, name in (own, other) if getattr(args, name) is not None]
+        reason = "applies only with --sql"
+    else:
+        misplaced = [flag for flag, name in (("--refine", "refine"), ("--result-binding", "result_binding"))
+                     if getattr(args, name) is not None]
+        reason = "does not apply to --sql"
+    if misplaced:
+        _fail(f"{misplaced[0]} {reason}")
+
+
+def _run_statement(args: argparse.Namespace, *, variables: dict | None, engine: SlayerQueryEngine) -> None:
+    """``slayer query --sql``: the statement run through ``engine``, printed as a query's result is."""
+    text = _statement_text(args.sql)
+    parameters = _statement_parameters(args.parameters)
+    result = engine.run_sync(run_statement(
+        engine=engine, text=text, variables=variables, parameters=parameters, data_source=args.data_source,
+        dry_run=bool(args.dry_run), explain=bool(args.explain), conformance=args.conformance))
+    _print_query_result(args, result)
+
+
+def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> None:
+    """A query's or statement's result on stdout, its warnings on stderr."""
     _print_query_warnings(result)
 
     if args.dry_run:
@@ -2130,6 +2305,141 @@ def _run_query(args):  # NOSONAR S3776 — argparse-driven dispatch; one straigh
             print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
+
+
+_COMPILE_DATASOURCE = "compile"
+
+
+def _check_compile_forms(args: argparse.Namespace) -> None:
+    """Refuse ``slayer compile`` given a flag of the other query form or target, or two readers of standard input,
+    before any document is read."""
+    if args.sql is not None and args.result_binding is not None:
+        _fail("--result-binding does not apply to --sql")
+    if args.sql is None and args.parameters is not None:
+        _fail("--parameters applies only with --sql")
+    if args.connect and args.datasource is None:
+        _fail("--connect applies only with --datasource")
+    readers = [flag for flag, values in (("--model", args.model), ("--json", [args.json]), ("--sql", [args.sql]))
+               for value in values if value == "-"]
+    if len(readers) > 1:
+        _fail(f"standard input is read once, but {' and '.join(dict.fromkeys(readers))} each name -")
+
+
+_DOCUMENT_SEPARATOR = re.compile(r"^---[ \t]*(?:#[^\r\n]*)?\r?$", re.MULTILINE)
+
+
+def _holds_a_document(text: str) -> bool:
+    """Whether ``text`` is more than whitespace and comments; one that does not read holds one, its import says why."""
+    try:
+        return parse_document_text(text) is not None
+    except ValueError:
+        return True
+
+
+def _model_documents(paths: Sequence[str]) -> list[str]:
+    """The text of each ``--model`` document; ``-`` is standard input, split at its ``---`` separators."""
+    out: list[str] = []
+    for path in paths:
+        if path != "-":
+            out.append(_read_document(path))
+            continue
+        documents = [d for d in _DOCUMENT_SEPARATOR.split(_statement_text("-")) if _holds_a_document(d)]
+        if not documents:
+            _fail("--model - read no document from standard input")
+        out += documents
+    return out
+
+
+def _declared_name(text: str) -> str | None:
+    """The ``name`` a document declares; ``None`` for one that does not read (its import reports why)."""
+    try:
+        data = parse_document_text(text)
+    except ValueError:
+        return None
+    name = data.get("name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def _datasource_document(path: str) -> dict:
+    """``--datasource``'s document, whose type must be a compile target."""
+    try:
+        data = parse_document_text(_read_document(path))
+    except ValueError as exc:
+        _fail(f"--datasource {path}: {exc}")
+    if not isinstance(data, dict):
+        _fail(f"--datasource {path} holds no datasource document")
+    if data.get("type") not in compile_targets():
+        _fail(f"--datasource {path} is of type {data.get('type')!r}, not a Tier-1 type: "
+              f"{', '.join(compile_targets())}")
+    return data
+
+
+def _write_datasource_document(*, data: dict, storage: YAMLStorage) -> None:
+    os.makedirs(storage.datasources_dir, exist_ok=True)
+    with open(os.path.join(storage.datasources_dir, f"{_COMPILE_DATASOURCE}.yaml"), "w", encoding="utf-8") as fh:
+        yaml.safe_dump({**data, "name": _COMPILE_DATASOURCE}, fh, sort_keys=False, allow_unicode=True)
+
+
+async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceConfig:
+    """``data`` stored as the scratch store's datasource document, read back as a YAML store reads its datasources."""
+    await asyncio.to_thread(_write_datasource_document, data=data, storage=storage)
+    with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
+        read = await storage.get_datasource(_COMPILE_DATASOURCE)
+    if read is None:
+        _fail("--datasource holds no datasource document")
+    return read
+
+
+async def _compile_store(args: argparse.Namespace, *, storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
+    """The scratch store filled: the target's datasource, then every ``--model`` document under its own name."""
+    if args.dialect is not None:
+        await storage.save_datasource(offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect))
+    else:
+        data = _datasource_document(args.datasource)
+        read = await _stored_datasource(
+            data if args.connect else offline_document(data, name=_COMPILE_DATASOURCE), storage=storage)
+        if args.connect:
+            require_driver(read)
+        else:
+            await storage.save_datasource(offline_datasource(
+                name=_COMPILE_DATASOURCE, ds_type=data["type"], settings=read.model_dump(exclude_none=True)))
+    documents = _model_documents(args.model)
+    names = [_declared_name(text) for text in documents]
+    clashes = sorted({n for n in names if n is not None and names.count(n) > 1})
+    if clashes:
+        _fail(f"two --model documents are named {', '.join(repr(n) for n in clashes)}")
+    folder = Path(scratch, "models")
+    folder.mkdir()
+    for n, text in enumerate(documents):
+        path = folder / f"model_{n}.ossie.yaml"
+        path.write_text(text, encoding="utf-8")
+        result = await import_osi(storage=engine.storage, path=path, data_source=_COMPILE_DATASOURCE, engine=engine)
+        if result.refused or not result.stored:
+            _fail(result.render_report())
+
+
+def _compile_query_args(args: argparse.Namespace) -> argparse.Namespace:
+    """``slayer compile``'s query as ``slayer query --dry-run`` takes it."""
+    return argparse.Namespace(
+        query_json=None, json=args.json, sql=args.sql, parameters=args.parameters, data_source=None, refine=None,
+        dry_run=True, explain=False, format="table", conformance=args.conformance,
+        result_binding=args.result_binding, variables=args.variables, variables_json=args.variables_json,
+    )
+
+
+@otel.request(surface="cli", token="compile")
+def _run_compile(args: argparse.Namespace) -> None:
+    """``slayer compile``: the documents in a scratch store, removed on exit, then ``slayer query``'s dry run on an
+    offline engine (a connected one with ``--connect``); the configured storage is never opened."""
+    variables = _parse_cli_variables(args)
+    with tempfile.TemporaryDirectory(prefix="slayer-compile-") as scratch:
+        storage = YAMLStorage(base_dir=os.path.join(scratch, "store"), embeddings=False)
+        engine = SlayerQueryEngine(storage=storage, offline=not args.connect)
+        try:
+            engine.run_sync(_compile_store(args, storage=storage, scratch=scratch, engine=engine))
+            _query_on(_compile_query_args(args), engine=engine, variables=variables)
+        finally:
+            engine.close()
 
 
 def _prepare_demo(args, storage, *, stream=None):
@@ -2874,7 +3184,7 @@ def _datasets_show(storage: StorageBackend, args) -> None:
 def _datasets_create(storage, args) -> None:
     with open(args.file) as f:
         data = yaml.safe_load(f)
-    dataset = SlayerDataset.model_validate(data)
+    dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
     # Route through engine.save_model so query-backed datasets get cache
     # populated (and user-supplied cache fields are rejected).
     engine = SlayerQueryEngine(storage=storage)
@@ -3375,15 +3685,15 @@ def _load_query_arg(value):
 
 
 def _run_memory_save(args, service):
-    if not args.entities and not args.query:
-        _fail("--entities or --query must be supplied (one or the other).")
+    if not args.entities and not args.query and not link_targets(args.learning):
+        _fail("--entities or --query must be supplied (one or the other), unless the learning links an entity.")
     if args.entities and args.query:
         _fail("--entities and --query are mutually exclusive.")
-    linked = (
-        [e.strip() for e in args.entities.split(",") if e.strip()]
-        if args.entities
-        else _load_query_arg(args.query)
-    )
+    linked = None
+    if args.entities:
+        linked = [e.strip() for e in args.entities.split(",") if e.strip()]
+    elif args.query:
+        linked = _load_query_arg(args.query)
     response = run_sync(
         service.save_memory(
             learning=args.learning,
@@ -3395,6 +3705,8 @@ def _run_memory_save(args, service):
     print(f"Saved memory {response.memory_id}.")
     if response.resolved_entities:
         print("Resolved entities: " + ", ".join(response.resolved_entities))
+    for rewrite in response.rewritten_links:
+        print(f"Link {rewrite.given} stored as {rewrite.canonical}.")
     for warning in unshown(response.warnings):
         print(f"Warning: {warning}")
 
@@ -3417,7 +3729,7 @@ def _run_memory(args):
     if handler is None:
         _fail("usage: slayer memory {save,forget}")
     storage = _resolve_storage(args)
-    handler(args, MemoryService(storage=storage))
+    handler(args, MemoryService(storage=without_help_rows(storage)))
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ModelWrapValidatorHandler, model_validato
 from typing_extensions import deprecated
 
 from slayer.core import vocabulary  # a module reference: vocabulary reaches this module through deprecation
+from slayer.core.errors import NonCellKey, non_cell_keys_text
 
 _caller_announces: ContextVar[bool] = ContextVar("slayer_caller_announces", default=False)
 
@@ -134,13 +135,16 @@ class AssociatedWarningPayload(SlayerWarning):
     metric: str
     location: str
     dimensions: list[str]
+    #: The unique keys the grain covers that are not cell keys, so do not pin their datasets.
+    non_cell_keys: list[NonCellKey] = Field(default_factory=list)
 
     def human_message(self) -> str:
         dims = ", ".join(self.dimensions)
+        explained = non_cell_keys_text(self.non_cell_keys)
         return (
             f"metric {self.metric!r} (at {self.location}) associated over "
             f"unattributable dimension(s) {dims}; cell populations may overlap "
-            f"and are not additive across them"
+            f"and are not additive across them" + (f"; {explained}" if explained else "")
         )
 
     @property
@@ -366,17 +370,16 @@ class UnloadableDocumentWarning(SlayerWarning):
 
 
 class IgnoredStoredEntityWarning(SlayerWarning):
-    """A stored entity loads inert: ``entity_kind`` ``name`` of ``data_source`` is kept as written but not read."""
+    """A stored dataset document ``name`` of ``data_source`` is kept as written but not read."""
 
     kind: Literal["ignored_stored_entity"] = "ignored_stored_entity"
-    entity_kind: Literal["dataset_document", "dataset", "field", "metric", "relationship"]
+    entity_kind: Literal["dataset_document"] = "dataset_document"
     data_source: str
     name: str
     reason: str
 
     def human_message(self) -> str:
-        what = "dataset document" if self.entity_kind == "dataset_document" else self.entity_kind
-        return _single_line(f"stored {what} {self.name!r} of datasource {self.data_source!r} is ignored: "
+        return _single_line(f"stored dataset document {self.name!r} of datasource {self.data_source!r} is ignored: "
                             f"{self.reason}")
 
 
@@ -388,9 +391,15 @@ class StoredUpgradeNeededWarning(SlayerWarning):
     document_kind: Literal["dataset", "semantic_model", "ontology", "memory", "datasource"]
     data_source: Optional[str] = None
     name: str
+    #: The version dropping this upgrade path, for a pre-2.0 form.
+    removal: Optional[str] = None
 
     def human_message(self) -> str:
         document = f"{self.data_source}.{self.name}" if self.data_source is not None else self.name
+        if self.removal is not None:
+            return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in a pre-2.0 format, upgraded in "
+                    f"memory on every load; this upgrade path is deprecated and removed in SLayer {self.removal}: "
+                    f"run `slayer storage upgrade` to store it in the current format")
         return (f"stored {self.document_kind.replace('_', ' ')} {document!r} is in an older format, upgraded in memory "
                 f"on every load; "
                 f"run `slayer storage upgrade` to store it in the current format")
@@ -513,6 +522,17 @@ class WholeListWarning(SlayerWarning):
                 f"elements; count_distinct({self.list}.value) counts distinct elements")
 
 
+class UntypedFieldsWarning(SlayerWarning):
+    """An offline compile read ``fields`` (``dataset.field``), which declare no datatype, as fields of unknown type."""
+
+    kind: Literal["untyped_fields"] = "untyped_fields"
+    fields: List[str]
+
+    def human_message(self) -> str:
+        return (f"{', '.join(self.fields)} declare no datatype and compiled as unknown types; a connected run may "
+                f"type them and render different SQL")
+
+
 class DeprecatedInputWarning(SlayerWarning):
     """The input form ``old`` was converted to ``new``; ``old`` stops being accepted in SLayer ``removal``."""
 
@@ -523,6 +543,17 @@ class DeprecatedInputWarning(SlayerWarning):
 
     def human_message(self) -> str:
         return f"{self.old} is deprecated and will be removed in SLayer {self.removal}; use {self.new} instead"
+
+
+class IgnoredArgumentWarning(SlayerWarning):
+    """A call's ``argument`` that does not apply to it, ignored; ``reason`` says why."""
+
+    kind: Literal["ignored_argument"] = "ignored_argument"
+    argument: str
+    reason: str
+
+    def human_message(self) -> str:
+        return f"the argument {self.argument!r} was ignored: {self.reason}"
 
 
 class NameCollisionWarning(SlayerWarning):
@@ -792,8 +823,10 @@ AnySlayerWarning = Annotated[
         LibraryNameShadowWarning,
         BrokenDependentWarning,
         WholeListWarning,
+        UntypedFieldsWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
+        IgnoredArgumentWarning,
         NameCollisionWarning,
         GraphQLNameWarning,
         BuiltinAggregationCaseWarning,

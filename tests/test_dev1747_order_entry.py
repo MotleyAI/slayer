@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from slayer.core.query import OrderItem, QueryDimension, SlayerQuery, TimeDimension
 from slayer.core.enums import TimeGranularity
-from slayer.ir.planned import OrderEntry
+from slayer.ir.planned import OrderEntry, slots_in_phase
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import _lower_positions
 from slayer.sql.render.order_terms import OrderScope, ScopedOrder
@@ -253,7 +253,7 @@ class TestDirectionAwareWrapIsPlanned:
             )],
         ))
         return [
-            s.key.agg for s in plan.aggregate_slots
+            s.key.agg for s in slots_in_phase(plan.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.hidden
         ]
 
@@ -277,7 +277,7 @@ class TestDirectionAwareWrapIsPlanned:
             ],
         ))
         aggs = sorted(
-            s.key.agg for s in plan.aggregate_slots
+            s.key.agg for s in slots_in_phase(plan.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.hidden
         )
         assert aggs == ["max", "min"]
@@ -300,7 +300,7 @@ class TestHostGrainMarker:
             )],
         ))
         wraps = [
-            s.key for s in plan.aggregate_slots
+            s.key for s in slots_in_phase(plan.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.hidden
         ]
         assert wraps, "no hidden order wrap was planned"
@@ -316,7 +316,7 @@ class TestHostGrainMarker:
             order=[OrderItem(field="orders.created_at", direction="asc")],
         ))
         wraps = [
-            s.key for s in plan.aggregate_slots
+            s.key for s in slots_in_phase(plan.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.hidden
         ]
         assert wraps, "no hidden aggregate wrap was interned"

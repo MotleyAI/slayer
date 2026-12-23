@@ -168,9 +168,9 @@ def method_twin(new: str, *, arguments: Mapping[str, str] | None = None) -> Call
     return decorate
 
 
-def attribute_used(owner: object, *, old: str, new: str) -> None:
-    """Report a read or write of the pre-2.0 attribute ``old`` of ``owner``."""
-    _deprecation(f"{type(owner).__name__}.{old}", f"{type(owner).__name__}.{new}")
+def attribute_used(owner: object, *, old: str, new: str, new_owner: str | None = None) -> None:
+    """Report a read or write of the pre-2.0 attribute ``old`` of ``owner``; ``new`` lives on ``new_owner`` if given."""
+    _deprecation(f"{type(owner).__name__}.{old}", f"{new_owner or type(owner).__name__}.{new}")
 
 
 def renamed_name(
@@ -434,6 +434,13 @@ def _meta_keys(data: dict[str, Any], spellings: Spellings, table: Mapping[str, s
 def _slayer_entry(extensions: Any) -> bool:
     return isinstance(extensions, list) and any(
         isinstance(e, dict) and str(e.get("vendor_name", "")).strip().upper() == "SLAYER" for e in extensions)
+
+
+def slayer_entry_keys(data: Mapping[str, Any]) -> set[str]:
+    """The keys of the ``data`` of the ``SLAYER`` entries on an entity's own ``nonportable_extensions``."""
+    extensions = data.get("nonportable_extensions")
+    return {key for e in extensions if _slayer_entry([e]) and isinstance(e.get("data"), dict)
+            for key in e["data"]} if isinstance(extensions, list) else set()
 
 
 def carries_slayer_entry(data: Mapping[str, Any]) -> bool:

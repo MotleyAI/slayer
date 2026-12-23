@@ -45,7 +45,7 @@ _COLON_AGG_TEXT = re.compile(
     r"[\w*)\]>]:(?:<(?:agg|aggregation)\w*>|(?:" + "|".join(_AGG_NAMES) + r")\b)"
 )
 # Any `<ref>:<name>` token; too broad for docs (`user:pass`, `host:port`).
-_COLON_ANY = re.compile(r"(?<![\w-])(?!memory:|https?:)(?:[A-Za-z_][\w.]*|\*)(?<!\.):[a-z_]\w*\b")
+_COLON_ANY = re.compile(r"(?<![\w-])(?!memory:|help:|https?:)(?:[A-Za-z_][\w.]*|\*)(?<!\.):[a-z_]\w*\b")
 
 
 def _assert_functional(datasets: list[SlayerDataset]) -> None:

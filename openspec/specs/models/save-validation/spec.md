@@ -328,17 +328,6 @@ SHALL drop that key.
   reading another column, or a computed expression
 - **THEN** the stored dataset no longer records `[customer_id]` as enforced
 
-### Requirement: Dataset query variables do not use the reserved prefix
-Saving a dataset whose query variables, declared in `query_variables` or referenced in its SQL as `{name}`, include a name that starts with `__slayer_` SHALL fail with a message naming the variable, as a saved name with that prefix does. The check SHALL run in the save path only. A stored dataset with such a variable SHALL still load.
-
-#### Scenario: A reserved variable name
-- **WHEN** a dataset with the SQL `SELECT * FROM orders WHERE status <> '{__slayer_w0}'` and the query variable `__slayer_w0` is saved
-- **THEN** the save fails with a message naming `__slayer_w0`, and the same dataset with the variable `x` saves
-
-#### Scenario: A stored dataset with a reserved variable still loads
-- **WHEN** the storage already holds a dataset with the query variable `__slayer_w0`
-- **THEN** the dataset loads, and the storage lists it with its other datasets
-
 ### Requirement: A custom aggregation named like a built-in warns
 Saving a dataset with a custom aggregation whose name equals a built-in aggregation's name compared without case, but not exactly, SHALL succeed and SHALL return a warning naming the dataset, the aggregation and the built-in, saying that every surface runs the built-in under that name. An aggregation with exactly a built-in's name SHALL get no such warning. An aggregation named `count` in another case SHALL get this warning and the GraphQL name warning for the reserved name `count`.
 
@@ -382,3 +371,30 @@ determines.
 - **WHEN** a dataset backed by a query grouped by `status` is saved with `primary_key: [status]`, or is loaded and
   saved again
 - **THEN** the save succeeds and the stored dataset carries the keys its backing query determines
+
+### Requirement: Enforced non-null fields name unique-key members of a table-backed dataset
+A dataset's `enforced_not_null` SHALL list the fields whose source columns the database enforces as `NOT NULL`, each named once. Saving a dataset SHALL refuse an entry that is not a member of one of its unique keys, one naming a field that is not a base column or that has a `filter`, and any entry on a dataset backed by `sql` or a backing query. A save that changes a dataset's `source`, backing query or datasource SHALL drop its `enforced_not_null`; one that makes an entry's field read another column or a computed expression, or gives it a `filter`, SHALL drop that entry.
+
+#### Scenario: An entry naming no unique-key member is refused
+- **WHEN** a dataset with primary key `[id]` and `unique_keys: [[email]]` is saved with `enforced_not_null: [city]`
+- **THEN** the save fails with a typed error naming the entry `city`
+
+#### Scenario: A unique-key member may be recorded
+- **WHEN** a table-backed dataset with `unique_keys: [[first_name, last_name]]` is saved with `enforced_not_null: [first_name, last_name]`
+- **THEN** the save succeeds and a grain covering `[first_name, last_name]` determines the dataset
+
+#### Scenario: A query-backed dataset cannot record enforced non-null fields
+- **WHEN** a dataset whose `source` is a query is saved with an `enforced_not_null` entry
+- **THEN** the save fails
+
+#### Scenario: Repointing drops the record
+- **WHEN** a dataset recording `email` in `enforced_not_null` is saved with a `source` naming another table
+- **THEN** the stored dataset has no `enforced_not_null`
+
+#### Scenario: Re-pointing a recorded field drops its entry
+- **WHEN** a dataset recording `email` in `enforced_not_null` is saved with field `email` reading another column, or the expression `lower(contact)`
+- **THEN** the stored dataset no longer lists `email` in `enforced_not_null`
+
+#### Scenario: A filtered field holds no enforced non-null record
+- **WHEN** a dataset recording `email` in `enforced_not_null` is saved with field `email` given `filter: "enabled = true"`
+- **THEN** the stored dataset no longer lists `email` in `enforced_not_null`, and saving `enforced_not_null: [email]` while `email` keeps that filter fails

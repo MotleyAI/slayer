@@ -28,6 +28,7 @@ flowchart TD
   lang["SLayer SQL"]
   importers("Importers")
   search("Search & embeddings")
+  help["Help topics"]
   memories("Agent memories")
   protocols("BI wire protocols")
   usage_reporting["Usage reporting"]
@@ -104,6 +105,10 @@ flowchart TD
   search --> ontology
   lang --> core
   engine --> lang
+  surfaces --> help
+  search --> help
+  memories --> help
+  help --> core
 ```
 *Dashed arrows: legacy edges slated to die.*
 <!-- /likec4:landscape -->
@@ -131,8 +136,9 @@ All code, old and new, MUST obey these.
    architecture is changing: do it deliberately, with explicit user OK.
    [enforced: arch_check:baseline-ratchet]
 4. **Database SQL is built as sqlglot AST**, never by string concatenation of fragments,
-   save a dialect's EXPLAIN keywords before one rendered statement, which
-   sqlglot cannot represent.
+   save a keyword prefix before one rendered statement (a dialect's EXPLAIN, or the
+   DESCRIBE reading a result's column types), which sqlglot cannot represent without
+   re-parsing that statement.
    [review] [enforced: test:tests/test_law_sql_built_as_ast.py]
 5. **Async-first**: engine and storage methods are async; sync entry points
    bridge via `execute_sync` / `run_sync`. [review]
@@ -153,6 +159,7 @@ All code, old and new, MUST obey these.
 13. **One SQL front end**: SLayer SQL is a concrete syntax of `SlayerQuery`; every Layer 2 query in it has Ossie Layer 2's meaning, and every SQL door converts through `lang`. [enforced: test:tests/test_law_one_sql_front_end.py]
 14. **Carriers hold, never re-check**: a model that carries an already-valid dataset or query object holds it as is; only input is validated. [enforced: test:tests/test_law_carriers_hold_domain_objects.py]
 15. **One schema identity**: a schema travels as its catalog and name, never as text joining them; every schema spelling a user types or SLayer prints is read and written by SLayer's identifier rule; live names are compared only by the database's own name equality. [enforced: test:tests/test_law_one_schema_identity.py]
+16. **Internal names are minted, never reserved**: a name SLayer mints is distinct from every declared name it can meet, and its role is data, never read from its spelling. [enforced: test:tests/test_law_minted_names.py]
 
 ## 4. Enforcement
 

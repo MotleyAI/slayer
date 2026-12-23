@@ -1,458 +1,340 @@
-# Semantic search
+# Search
 
-SLayer ships a `search` tool that lets agents find both **memories** and
-**entities** (datasources, datasets, fields, named metrics, custom
-aggregations) using up to three parallel retrieval channels merged by
-Reciprocal Rank Fusion. It is the **only** retrieval surface — there is
-no separate recall tool.
+Search finds the datasets, fields, metrics and memories that match a question or a list of names. It tells an agent
+what to query before it writes the query.
 
-!!! tip "`search` vs `inspect`"
-    `search` is the *fusion / ranking* surface — use it to discover entities
-    or to pull an entity back **in context** with its tagged memories. When
-    you already know the exact entity and just want its definition, use the
-    [`inspect`](../reference/mcp.md) tool instead: `inspect(reference,
-    entity_type)` returns the rendered detail for **exactly one** entity —
-    no ranking, no `cypher_filter`, and no bundled memories.
+Your agent typically calls the MCP `search` tool with a question, such as "revenue per order". It gets back a ranked
+list of hits, each with its kind, its name and a one-line description. The agent reads the hits it needs with
+`inspect`, then writes its [query](queries.md).
 
-A third channel (dense embeddings via litellm) is gated behind the
-optional `advanced_search` extra. When the extra is not installed or
-no provider API key is configured, the embedding channel emits a
-warning into `SearchResponse.warnings` and search degrades gracefully
-via tantivy + BM25 alone.
+Apps call `POST /search` or the Python client, and you can run `slayer search` from the CLI. They all take the same
+arguments and return the same hits.
 
-When you have entity references in hand, the BM25 channel pulls back
-the most relevant memories. When you don't yet know which entity to
-look at, the tantivy full-text channel surfaces entities matching your
-natural-language question. Both run together when both inputs are
-supplied.
+!!! example "What it looks like"
 
-## The three retrieval channels
+    ```json
+    {"question": "revenue per order", "max_results": 3}
+    ```
 
-### Channel 1 — entity-overlap BM25 with implicit self-references
+    | kind | id | description |
+    |------|----|-------------|
+    | metric | `jaffle_shop.orders.avg_order_value` | Revenue per order, in dollars. |
+    | metric | `jaffle_shop.orders.total_revenue` | Gross sales including tax, in dollars, … |
+    | dataset | `jaffle_shop.orders` | Customer orders — one row per order. … |
 
-Inputs are resolved to canonical entity strings (`<ds>`, `<ds>.<dataset>`,
-or `<ds>.<dataset>.<leaf>` — see
-[memories.md](memories.md#the-canonical-entity-form)) and scored against
-each memory's stored entity tags via `BM25Plus`. Memories with zero
-overlap are excluded.
+## What search finds
 
-**Implicit self-references.** Channel 1 contributes to BOTH
-the memory ranking AND the entity ranking via a single unifying rule:
-every doc is conceptually tagged with an implicit reference to itself.
+- **Datasources** and **datasets**, by name and description.
+- **Fields**, by name, description and [sample values](#sample-value-cache).
+- **Metrics** and **custom aggregations** saved on a dataset.
+- **[Semantic models](semantic-models.md)**, by name and description.
+- **Memories**: notes and example queries an agent saved, found by their text and by the names they are linked to.
+- **Help topics**: SLayer's own guides for agents. Search returns them only when asked, with
+  [`kinds`](#search-the-help-topics).
 
-- A memory `M` is treated as having effective tags `M.entities ∪ {memory:<M.id>}`, so an `entities=["memory:<id>"]` ref surfaces the named memory itself at the top of the memory BM25 ranking.
-- An entity `E` is treated as having a single tag `{<canonical_of_E>}`, so an `entities=["<ds>.<dataset>.<field>"]` ref surfaces the named entity at the top of the entities bucket.
+Search also reads the [`ai_context`](datasets.md#agent-context) you write on a dataset, field or metric. A match on
+one of its synonyms ranks above a plain mention of the word. Hidden datasets and hidden fields never appear.
 
-Concretely:
+## What to search with
+
+Your agent gives search one or more of these. With more than one, search merges the results into one list.
+
+- A **question** in plain words: "store revenue". Search matches it against names, descriptions and memory text.
+- **Entities**, the names the agent plans to use: `orders.order_total`. Search returns those entities and the memories
+  linked to them.
+- A draft **query**. Search takes the names out of it and searches with them as entities.
+
+## Examples
+
+Every example runs on the bundled demo (`slayer datasources create demo --ingest`). The arguments are the same for MCP,
+REST and the Python client.
+
+### Check notes before a query
+
+Your agent passes the names its query will use, and gets the notes saved on them. Here, an agent saved a note on
+`orders.order_total` earlier with `save_memory`.
 
 ```json
-{
-  "call": {"entities": ["mydb.orders.amount"], "max_results": 5},
-  "response": {
-    "results": [{"id": "mydb.orders.amount", "kind": "field", "score": 0.0}]
-  }
-}
+{"entities": ["jaffle_shop.orders.order_total"]}
 ```
+
+| kind | id | description |
+|------|----|-------------|
+| field | `jaffle_shop.orders.order_total` | Final order amount including tax, in dollars. |
+| memory | `1` | order_total includes tax. Subtract tax_paid for net revenue. |
+
+A memory hit's `matched_entities` lists the names it was found by.
+
+### Search with a draft query
+
+Search takes the datasets and fields out of the query.
 
 ```json
-{
-  "call": {"entities": ["memory:42"], "max_results": 5},
-  "response": {
-    "results": [{"id": "42", "kind": "memory", "matched_entities": ["memory:42"]}]
-  }
-}
+{"query": {"dimensions": ["stores.name"], "metrics": ["sum(orders.order_total)"]}}
 ```
 
-Filter rules for the new entity surfacing:
+| kind | id |
+|------|----|
+| dataset | `jaffle_shop.stores` |
+| field | `jaffle_shop.stores.name` |
+| field | `jaffle_shop.orders.order_total` |
 
-- `memory:<id>` refs contribute to the memory portion of the ranking only — they surface as `kind="memory"` hits.
-- Refs not rooted at `datasource` (when set) drop with a warning `entity '<X>' is not rooted at datasource '<ds>'; dropped from entities bucket.` The memory side fires the symmetric `memory:<id> is not rooted at datasource '<ds>'; dropped.` when the named memory has no entities rooted at the requested datasource.
-- Refs on a hidden dataset or hidden field drop from the entities portion with `entity '<X>' is on a hidden dataset/field; dropped from entities bucket.` BM25 over original memory tags is unaffected — memories tagged with that canonical still surface.
-- An explicitly-named `memory:<id>` whose attached `Memory.query` has stale references emits the standard stale-query warning (the user explicitly asked for that memory; they deserve to know the query is broken).
-- `concept:<Concept>` / `concept:<Ontology>.<Concept>` expands to every visible field and dataset mapped to that [ontology concept](ontologies.md) or a subtype, each once; an unqualified name matches the concept in every ontology the visible mappings use, and no match drops the ref with a warning. Dataset and field texts in every channel include their concepts, `extends` chains, concept descriptions and filled verbalizations.
+### Find the field that holds a value
 
-Activated when `entities` and/or `query` is supplied to `search`.
+Sample values are searchable. Once `stores.name` has its samples, "Brooklyn" finds it.
 
-### Channel 2 — tantivy full-text over memories ∪ entities
+```json
+{"question": "Brooklyn"}
+```
 
-A fresh tantivy in-memory index is built per call covering:
+| kind | id | description |
+|------|----|-------------|
+| field | `jaffle_shop.stores.name` | Store name. |
 
-- one doc per non-hidden datasource;
-- one doc per non-hidden dataset (excluding dataset `meta`);
-- one doc per non-hidden field on each non-hidden dataset (including the
-  cached `DatasetField.sampled` snapshot, the field's `sql` expression, and
-  its `description` / `label` / `format` / `allowed_aggregations`);
-- one doc per named `DatasetMetric` (expression + description + label);
-- one doc per custom `Aggregation` (expression + params + description);
-- one doc per memory (learning text + canonical entity tags).
+### Stay in one datasource
 
-An entity's `ai_context` is part of its doc on labelled lines (`Instructions`, `Synonyms`, `Examples`, or one
-`AI context` line for the string form); a relationship's lines are part of its declaring dataset's doc. Synonyms are
-also indexed in a field of their own, searched with the text and weighted above it, so an entity whose synonym matches
-the question ranks above one that only mentions the word.
+`datasource` keeps only hits from that datasource. Memories stay when at least one of their names is in it.
 
-The index uses tantivy's `en_stem` analyzer (Porter stemmer + default
-tokenizer that splits on `_` and `.`), so a search for `"shipped"`
-matches docs containing `"shipping"`, and `"customer"` matches
-`customer_id`. An exact-match `canonical` field also lets agents paste
-a literal canonical string and get the doc back.
+```json
+{"question": "store revenue", "datasource": "jaffle_shop", "max_results": 3}
+```
 
-Activated when `question` is supplied.
+| kind | id |
+|------|----|
+| metric | `jaffle_shop.orders.total_revenue` |
+| dataset | `jaffle_shop.orders` |
+| metric | `jaffle_shop.stores.store_count` |
 
-### Channel 3 — dense embedding similarity
+### Get only fields
 
-A persistent embeddings sidecar table holds one row per indexable doc
-(memory or non-hidden datasource / dataset / field / metric /
-aggregation) under each configured `embedding_model_name`. On search,
-the question is embedded once, the corpus matrix is loaded fresh, and
-top-k cosine similarities are computed with numpy.
+`kinds` keeps only the kinds of hit you list, so `max_results` is spent on those kinds only. See [Kinds](#kinds).
 
-Activated when **all of the following** hold:
+```json
+{"question": "customer", "kinds": ["field"], "max_results": 3}
+```
 
-- `question` is supplied;
-- the `advanced_search` extra is installed (`pip install motley-slayer[advanced_search]`);
-- at least one embedding row exists for the active model name;
-- the query-embedding call succeeds.
+| kind | id |
+|------|----|
+| field | `jaffle_shop.customers.name` |
+| field | `jaffle_shop.orders.customer_id` |
+| field | `jaffle_shop.loyalty_accounts.customer_id` |
 
-When any precondition is not met, the channel emits a one-line warning
-into `SearchResponse.warnings` and contributes no rankings — search
-continues via channels 1 and 2.
+### Search the help topics
 
-**Configuration.** `SLAYER_EMBEDDING_MODEL` (env var) selects the
-embedding model, in `<provider>/<model-name>` litellm format. Defaults
-to `openai/text-embedding-3-small`. Provider credentials
-(`OPENAI_API_KEY`, `AZURE_API_KEY`, etc.) are read by litellm itself.
+SLayer ships help topics for agents, such as `help:time`. Search leaves them out unless `kinds` includes `help`.
 
-**Refresh.** Embedding rows are refreshed inline on the same write-side
-edges as `DatasetField.sampled`:
+```json
+{"question": "running total from the start", "kinds": ["help"], "max_results": 2}
+```
 
-- `slayer ingest` / `ingest_datasource` MCP / `POST /ingest` —
-  refreshes the datasource doc plus every visible dataset + its visible
-  children (fields, named metrics, aggregations);
-- `edit_dataset` — refreshes the dataset's whole subtree;
-- `save_memory` — refreshes that one memory;
-- saving, editing or deleting an [ontology or mapping](ontologies.md), from MCP, REST, the Python client or the CLI — refreshes the datasets and fields whose concept text changes (a mapping: its datasource; an ontology: every datasource holding a mapping).
+| kind | id | description |
+|------|----|-------------|
+| help | `help:time` | Read when a query filters or buckets by time: time-point forms, date_range and look-back, … |
+| help | `help:intro` | Start here: what SLayer is, the judgment calls queries require, and the deep-dive topics. |
 
-Each refresh hashes the rendered indexed text and compares it to the
-stored `content_hash`; the litellm call is skipped when the source text
-hasn't changed since the last refresh, so idempotent re-runs are cheap.
+To list every topic, your agent calls `inspect` with the entity type `help`. See
+[Help topics](../reference/mcp.md#help-topics).
 
-**Model changes.** Switching `SLAYER_EMBEDDING_MODEL` mid-project leaves
-old rows in place but inert — the search service reads only rows
-matching the active model name. Re-run `slayer ingest` (or re-save
-memories) to populate the new model's rows. A dimension-mismatch
-between the question embedding and stored rows is detected and emits a
-warning instead of crashing.
+### Read a hit in full
 
-**Failure mode.** Per-entity embed failures (rate limits, transient
-network errors, bad keys) are non-fatal: the failing row is simply not
-written, and a warning is appended to the surfaced response (or to
-`IdempotentIngestResult.errors` on ingest).
+By default each hit has a one-line `description` and an empty `text`. Set `compact` to `false` to fill `text` with the
+full entry. For one entity, `inspect` gives more.
 
-### Reciprocal Rank Fusion
-
-Memory rankings from every active channel are fused via RRF (`k = 60`):
+```json
+{"entities": ["jaffle_shop.stores.name"], "compact": false}
+```
 
 ```text
-score(d) = Σ_r 1 / (k + rank_r(d))
+Field: jaffle_shop.stores.name
+Type: String
+Description: Store name.
+Label: Store
+Sample values: ["Brooklyn", "Chicago", "Los Angeles", "New Orleans", "Philadelphia", "San Francisco"]
 ```
 
-Entity rankings from channels 1, 2, and 3 are RRF-fused the same way.
-Channel 1's entity ranking is the user-supplied canonical refs in
-supplied order; channels 2 and 3 contribute fuzzy hits.
+### From the CLI
 
-### Ranking stability
+The question is the first argument. Each argument has a flag.
 
-Each channel produces a **full per-kind ranking** — channel 2 runs as
-two kind-filtered tantivy queries (one over memory docs only, one over
-entity docs only), and channel 3 partitions the embedding corpus by
-`entity_kind` and ranks each side independently. The per-kind rankings
-are RRF-fused into a single flat list before the `max_results` cap is
-applied. Because the fusion is deterministic, the relative order of any
-subset of the flat list is stable with respect to the corpus and
-question — changing only `max_results` never reorders existing entries
-nor causes an entry to appear or disappear unless the cap boundary
-moves past it.
-
-## Tool surface
-
-```python
-search(
-    entities: Optional[List[str]] = None,
-    query: Optional[Union[SlayerQuery, dict]] = None,
-    question: Optional[str] = None,
-    datasource: Optional[str] = None,
-    max_results: int = 10,
-    cypher_filter: Optional[str] = None,
-    compact: bool = True,
-) -> SearchResponse
+```bash
+slayer search "revenue per order" --max-results 3
+slayer search "customer" --kind field --kind metric
+slayer search --entity jaffle_shop.orders.order_total --entity jaffle_shop.orders.status
+slayer search --query '{"dimensions": ["stores.name"], "metrics": ["sum(orders.order_total)"]}' --format json
 ```
 
-| Surface | How to call |
-|---|---|
-| MCP | `search(entities=[...], question="...")` tool |
-| REST | `POST /search` with `SearchRequest` body |
-| CLI  | `slayer search "..." --entity <e> [--format json] [--verbose]` |
-| Python client | `await client.search(entities=[...], question="...")` |
+## Sample values
 
-### `compact=True` default (0.7.3)
+<a id="sample-value-cache"></a>Each field can keep a sample of its values. For text fields, that is up to 50 of the
+most common values. For numbers and dates, it is the lowest and highest value.
 
-Compact-by-default trims per-hit payloads so a normal `search` call
-returns ~10× less text than the pre-0.7.3 verbose shape. The trim is
-symmetric across hit kinds:
+A question that names a value finds its field, because search reads the samples too. A full hit shows them. A field
+with no samples yet cannot be found by a value.
 
-- **Memory hits** — `SearchHit.description` holds `Memory.description`
-  when the user set it on `save_memory`, otherwise the first non-empty
-  paragraph of `Memory.learning` capped at 500 chars. `SearchHit.text`
-  is empty (`""`). `query` is preserved for example-query memories.
-- **Entity hits** (datasource / dataset / field / metric / aggregation)
-  — `SearchHit.description` holds the entity's structured
-  `description` field (`None` when the entity has none), and
-  `SearchHit.instructions` its `ai_context` instructions (in both modes).
-  `SearchHit.text` is empty.
-- `matched_entities` is identical across modes.
+SLayer does not read samples at ingestion. They appear the first time a field is inspected in full, or when you run
+`slayer datasources refresh-samples`. Editing a dataset refreshes them too.
 
-Pass `compact=False` (CLI: `--verbose`) to restore the full per-hit
-render — useful when drilling into a single memory:
+## How ranking works
 
-```json
-{"entities": ["memory:42"], "max_results": 1, "compact": false}
-```
+Search ranks hits in up to three ways, then merges the lists into one. A hit found in more than one way gets a
+higher score.
 
-### `datasource` filter
+- **By name.** Memories linked to the entities you pass, ranked by the names they share.
+- **By words.** The words of the question, matched against each entry's text. Common word endings do not matter, so
+  "shipped" finds "shipping". Common words such as "the" or "in" match nothing.
+- **By meaning.** Entries that say the same as the question in other words. This one is [optional](#embeddings).
 
-All four surfaces accept an optional `datasource: Optional[str] = None`
-argument. When set, every channel pre-filters its corpus to that one
-datasource:
+Memories and entities are ranked in one list, by score. A memory gets no extra place for being a memory. You can
+change that with a [setting](../configuration/search.md#fusion-method).
 
-- **Entity hits** (channels 1, 2, and 3) include only docs whose
-  `canonical_id` is rooted at the requested datasource — exact name
-  match (`<ds>`) or strict dotted-path descendant (`<ds>.<dataset>`,
-  `<ds>.<dataset>.<leaf>`). Character-prefix matches do NOT qualify, so
-  `datasource="prod"` excludes a sibling datasource named `prod_v2`.
-  Channel 1 drops a user-supplied `entities=` ref that
-  isn't rooted at the requested datasource with a warning rather than
-  silently surfacing it.
-- **Memory hits** (channels 1, 2, 3, and the recency fallback) include
-  only memories whose `entities` list has at least one entry rooted at
-  the requested datasource. A memory that references both `prod.*` and
-  `staging.*` surfaces from each datasource when each is filtered
-  independently; an untagged memory drops out under any filter. A
-  user-supplied `entities=["memory:<id>"]` ref whose memory was
-  filtered out emits a symmetric warning.
-- BM25 and tantivy IDF statistics reflect the filtered subset only —
-  pre-filter, not post-filter. The embedding cosine corpus (channel 3)
-  is filtered before the numpy matrix is built, so cosine scores are
-  computed only against eligible rows.
+A memory or help topic with headings is ranked by its best section. The hit names that section in `section`.
 
-Unknown datasource → `ValueError` (HTTP 400 on REST, MCP-formatted error
-on the MCP tool). Validation runs before any corpus walk so typos
-surface fast.
+A hit's `score` only puts the hits of one response in order, so do not compare scores between responses.
 
-`canonical_id` rooting uses `slayer.memories.resolver.canonical_id_rooted_at`,
-which encodes the same dotted-namespace rule the embedding cascade-delete
-already enforces. Datasource names cannot contain `.` (rejected
-by `DatasourceConfig.name` + `SlayerDataset.data_source` validators), so the
-prefix match is unambiguous.
+<a id="advanced-search"></a>
 
-### `cypher_filter` graph pre-filter
+## Optional extras
 
-All four surfaces accept an optional `cypher_filter: Optional[str] = None`
-argument. When set, an openCypher `MATCH … RETURN … AS id` query is run
-against an ephemeral in-memory property graph (LadybugDB) built from
-the current storage state. The returned canonical IDs become a **hard
-allowlist** that pre-filters all three channels before any ranking:
+Both extras below come with `pip install motley-slayer[advanced_search]`.
 
-- Only memories whose `memory:<id>` is in the returned set are ranked by
-  channels 1 / 2 / 3.
-- Only entity docs whose `canonical_id` is in the returned set are ranked
-  by channels 2 and 3.
-- If the query returns an empty set, a warning is emitted and an empty
-  response is returned immediately (no channels fire).
+### Embeddings
 
-**Naive fallback (no `advanced_search` required)**. When the
-`advanced_search` extra is not installed, a simple subset of Cypher is
-supported without LadybugDB. The naive parser accepts only:
+Embeddings let a question match by meaning, not just by words. They need the extra and an API key for the model.
+
+- `SLAYER_EMBEDDING_MODEL` picks the model, as `provider/model`. The default is `openai/text-embedding-3-small`.
+- The provider's own key variable holds the key, such as `OPENAI_API_KEY`.
+- SLayer keeps embeddings up to date when you ingest a datasource, edit a dataset or save a memory. It sends only
+  changed entries to the model, so a run with no changes makes no API calls.
+- After you change the model, run `slayer ingest` again to embed everything with the new one.
+
+Without the extra or the key, search ranks by name and words only. It logs a note on the server.
+[Search configuration](../configuration/search.md) lists the settings.
+
+### Graph filter
+
+!!! warning "Deprecated"
+    `cypher_filter` works until SLayer 3.0, with a warning. To keep some kinds of hit, use [`kinds`](#kinds). See
+    [Upgrading help topics and search](../upgrading/help-and-search.md).
+
+`cypher_filter` is an openCypher query over a graph of your datasets, fields, metrics and memories. It returns ids, and
+search ranks only those. This query finds the memories linked to `orders`:
 
 ```cypher
-MATCH (var:Label1:Label2:...) RETURN var.id AS id
-```
-
-Labels must be one or more of `Memory`, `Datasource`, `Dataset`,
-`Field` (or its alias `DatasetField`), `Metric`, `Aggregation`
-(case-insensitive). The colon-separated
-multi-label form is a union — it returns hits whose kind matches any of
-the listed labels. Any other Cypher (WHERE clauses, relationships,
-multiple MATCH clauses, etc.) raises `SlayerError` with a hint to
-install the `advanced_search` extra.
-
-**Full `advanced_search` path**: When the `advanced_search` extra is
-installed, the full openCypher query runs against the property graph
-(see graph schema below). Complex filters, relationship traversals, and
-property conditions are all supported.
-
-**Query safety**: the Cypher statement must be:
-- A single statement (no semicolons).
-- Read-only (no `CREATE` / `MERGE` / `DELETE` / `SET` / `DROP` / `CALL`).
-- Returns exactly one column aliased `id` (e.g. `RETURN n.id AS id`).
-
-**Graph schema** (nodes and relationships in the ephemeral graph):
-
-| Node table | Properties |
-|---|---|
-| `Memory` | `id` (`memory:<id>` form), `learning` |
-| `Datasource` | `id`, `name` |
-| `Dataset` | `id` (`<ds>.<dataset>`), `name`, `description` |
-| `DatasetField` | `id` (`<ds>.<dataset>.<field>`), `name`, `data_type`, `description` |
-| `Metric` | `id` (`<ds>.<dataset>.<name>`), `name`, `description` |
-| `Aggregation` | `id` (`<ds>.<dataset>.<name>`), `name` |
-
-Note: the field node table is named `DatasetField`; only the naive fallback also accepts `Field`.
-
-| Relationship | From → To |
-|---|---|
-| `MENTIONS` | Memory → {Datasource, Dataset, DatasetField, Metric, Aggregation, Memory} |
-| `CONTAINS` | Datasource → Dataset, Dataset → {DatasetField, Metric, Aggregation} |
-| `RELATIONSHIPS` | Dataset → Dataset |
-
-Hidden datasets and hidden fields are excluded from the graph. The graph is
-rebuilt automatically when the storage fingerprint changes (a content digest
-of the files for YAML, the database's change counter for SQLite).
-
-**Example** — surface only memories that mention the `orders` dataset:
-
-```cypher
-MATCH (m:Memory)-[:MENTIONS]->(n:Dataset {id: 'shop.orders'})
+MATCH (m:Memory)-[:MENTIONS]->(d:Dataset {id: 'jaffle_shop.orders'})
 RETURN m.id AS id
 ```
 
-**Example** — surface fields in the `shop` datasource:
+Without the extra, only a kind filter works: `MATCH (n:Label) RETURN n.id AS id`. Several labels, as in
+`MATCH (n:DatasetField:Metric)`, keep any of those kinds. Anything else is an error that names the extra.
 
-```cypher
-MATCH (d:Datasource {id: 'shop'})-[:CONTAINS*1..3]->(c:DatasetField)
-RETURN c.id AS id
-```
+The query must be read-only, a single statement, and return one column named `id`.
 
-**Multi-label union**: `MATCH (n:Memory:DatasetField)` returns nodes from both
-`Memory` AND `DatasetField` tables (LadybugDB union semantics).
+| Node | Properties |
+|------|------------|
+| `Memory` | `id` (`memory:<id>`), `learning`, `description` |
+| `Datasource` | `id`, `name`, `description` |
+| `Dataset` | `id` (`<datasource>.<dataset>`), `name`, `description` |
+| `DatasetField` | `id` (`<datasource>.<dataset>.<field>`), `name`, `data_type`, `description` |
+| `Metric` | `id` (`<datasource>.<dataset>.<metric>`), `name`, `description` |
+| `Aggregation` | `id` (`<datasource>.<dataset>.<aggregation>`), `name`, `description` |
 
-### Behaviour matrix
+| Edge | From → to |
+|------|-----------|
+| `MENTIONS` | A memory → the entities and memories it is linked to. |
+| `CONTAINS` | A datasource → its datasets. A dataset → its fields, metrics and aggregations. |
+| `RELATIONSHIPS` | A dataset → a dataset it joins to. Has a `cardinality`. |
 
-| `entities`/`query` | `question` | Result |
-|---|---|---|
-| set | set | All eligible channels run. Memories and entities are RRF-fused across all active channels. Channel 3 is skipped with a warning when the `advanced_search` extra is missing. |
-| set | unset/empty | Channel 1 only. Memory hits ranked by entity-tag overlap; entity hits = the named refs themselves. |
-| unset/empty | set | Channels 2 and 3 (when eligible). Memories and entities RRF-fused. |
-| unset/empty | unset/empty | Recency fallback: newest memories (any kind) capped at `max_results`, with a warning. |
+The kind filter also accepts `Field` for `DatasetField`. The graph has no help topics, so `cypher_filter` never
+returns a help hit.
 
-### Response shape
+## Reference
 
-All hits — memories (both learning-only and query-bearing) and entities
-(datasources, datasets, fields, metrics, aggregations) — are returned
-as a single flat ranked `results` list capped at `max_results`.
-Query-bearing memories have `query` set; learning-only memories have
-`query=None`; entity hits have `kind` set to their entity type.
+### Where to call it
 
-```python
-class SearchHit(BaseModel):
-    id: str            # memory id OR canonical entity string
-    kind: str          # "memory"|"datasource"|"dataset"|"field"|"metric"|"aggregation"
-    score: float       # RRF-fused score
-    text: str          # full indexed text under compact=False; "" under compact=True
-    description: Optional[str]    # compact preview (always populated for
-                                  # entity hits with descriptions; populated
-                                  # for memory hits in compact mode)
-    matched_entities: List[str]   # channel-1 overlap (memory hits only;
-                                  # stale tags filtered)
-    query: Optional[SlayerQuery]  # set on query-bearing memory hits
+| Interface | How |
+|-----------|-----|
+| MCP | The `search` tool. |
+| REST | `POST /search`, with the arguments as the JSON body. See the [REST API](../reference/rest-api.md). |
+| Python | The client's `search` method. See the [Python client](../reference/python-client.md). |
+| CLI | `slayer search`. See the [CLI reference](../reference/cli.md). |
 
-class SearchResponse(BaseModel):
-    results: List[SearchHit]
-    resolved_input_entities: List[str]   # echo of the resolver output
-    warnings: List[str]
-```
+### Arguments
 
-### Lenient input validation
+Every argument is optional.
 
-Unresolved entity / memory references in `search(entities=...)` and
-`search(query=...)` are demoted to warnings, not raised: the dropped token is
-omitted from `resolved_input_entities` and search proceeds against whatever
-resolved (e.g. `entities=["mydb.orders.amount", "memory:nonexistent"]` returns a
-normal response plus a `... dropped: No memory with id ...` warning). Stale
-entity tags in a saved memory don't contribute to channel-1 BM25 and are excluded
-from `matched_entities`; a query-bearing memory with stale query references is
-still surfaced (with a warning), its stored query intact. `memory:<id>` is also
-accepted in `entities` for cross-memory linking.
+| Argument | CLI flag | What it does |
+|----------|----------|--------------|
+| `question` | first argument, or `--question` | Plain words to match. |
+| `entities` | `--entity`, repeatable | Names to search with. See [Entity names](#entity-names). |
+| `query` | `--query`, JSON or `@file.json` | A draft query. Its names are searched as entities. |
+| `datasource` | `--datasource` | Keeps only hits from this datasource. An unknown name is an error. |
+| `max_results` | `--max-results` | The most hits to return. Default 10. |
+| `kinds` | `--kind`, repeatable | Keeps only hits of these [kinds](#kinds). Default: every kind but `help`. |
+| `cypher_filter` | `--cypher-filter` | Deprecated: use `kinds`. Ranks only the ids this query returns. See [Graph filter](#graph-filter). |
+| `compact` | `--verbose` sets it to `false` | `true` (default) returns one-line hits. `false` fills `text`. |
 
-## Sample-value cache
+The CLI also takes `--storage`, `--format json` or `text`, and `--debug`.
 
-Every field carries three optional sample-value attributes for richer results:
+### Entity names
 
-- `DatasetField.sampled` — formatted text: top-20 most-common values (comma-joined) for
-  categoricals, `min .. max` range for numeric/temporal. High-cardinality
-  categoricals (> 50 distinct) get a `... (50+ distinct)` marker.
-- `DatasetField.sampled_values` — structured top-50-by-frequency list for categoricals
-  (`None` for numeric/temporal). Read this rather than splitting `sampled` on
-  commas — values may themselves contain commas (e.g. `"R$ 1,000–3,000"`).
-- `DatasetField.distinct_count` — exact count when ≤ 50; `None` on overflow or for
-  numeric/temporal (a single top-50 scan, no second `count_distinct`).
+| Form | Example | Finds |
+|------|---------|-------|
+| `<datasource>.<dataset>.<name>` | `jaffle_shop.orders.order_total` | A field, metric or aggregation, and memories linked to it. |
+| `<datasource>.<dataset>` | `jaffle_shop.orders` | A dataset, and memories linked to it. |
+| `<datasource>` | `jaffle_shop` | A datasource, and memories linked to it. |
+| Query-style name | `orders.order_total`, `sum(orders.order_total)` | The same as the full name. |
+| `memory:<id>` | `memory:1` | That memory. |
+| `help:<topic>` | `help:time` | That help topic, when `kinds` includes `help`. Otherwise only the memories linked to it. |
+| `concept:<Concept>` | `concept:Revenue` | Every field and dataset mapped to that [ontology](ontologies.md) concept. |
 
-Profiling is lazy, never run at ingest (a per-field full scan would dominate
-ingest wall-clock). Samples populate on first `inspect` of a field, and also on:
-`slayer datasources refresh-samples`, `edit_dataset` (edited field, or every field on a
-dataset-level change), a dataset `inspect` (missing values), `search()` field hits
-(stale values — one profiling call per dataset, datasets concurrently; no-op without
-an engine), and single-entity `inspect` at `compact=False`. Legacy datasets carrying
-only `sampled` re-profile on the next such touch. sql-mode and query-backed datasets
-are skipped by `refresh-samples` and `edit_dataset`.
+A name that SLayer cannot find is dropped with a warning. The search runs on the rest.
 
-A failing profiling query triggers one row-count probe of the dataset: if the probe fails (or three field queries fail in a row), the dataset is skipped, and each failure is logged once and cached per engine for an hour (a changed dataset or field definition retries at once).
+### Kinds
 
-### How sample values surface in search results
+| Kind | A hit for |
+|------|-----------|
+| `datasource` | A datasource. |
+| `dataset` | A dataset. |
+| `field` | A field of a dataset. |
+| `metric` | A metric saved on a dataset. |
+| `aggregation` | A custom aggregation saved on a dataset. |
+| `semantic_model` | A [semantic model](semantic-models.md). |
+| `memory` | A memory. |
+| `help` | A help topic. Returned only when `kinds` includes it. |
 
-`render_field_text` prefers the structured `sampled_values` list over the
-20-truncated `sampled` text, rendering it as a JSON array so comma-bearing values
-survive unambiguously:
+### Response
 
-```text
-Column: warehouse.orders.status
-Type: String
-Description: Order status.
-Sample values: ["paid", "refunded", "cancelled", "pending", …]
-```
+| Field | What it holds |
+|-------|---------------|
+| `results` | The hits, best first. |
+| `resolved_input_entities` | The full names search used, from `entities` and `query`. |
+| `warnings` | Notes, such as a name that was dropped. |
 
-When `sampled_values` is `None` (numeric/temporal, legacy data) the renderer
-falls back to `sampled`; an empty `[]` is authoritative-empty (line skipped, no
-fallback). The same renderer feeds both the search index doc and `EntityHit.text`.
-A dataset `inspect`'s markdown `## Fields` table keeps the 20-truncated `sampled` for
-readability; its JSON output carries the full list.
+### Hit
 
-**Known limitation.** The refresh hook runs *after* RRF fusion, on the returned
-top-K hits — ranking still uses the corpus as of index-build time, so a match on a
-newly-revealed value in positions 21-50 may not surface. The returned text is
-refreshed; tantivy/embeddings catch up on the next `slayer ingest`.
+| Field | What it holds |
+|-------|---------------|
+| `kind` | One of the [kinds](#kinds). |
+| `id` | The memory's id, the entity's full name, or `help:<topic>`. |
+| `score` | The hit's rank score. Higher is better. Compare it only within one response. |
+| `description` | A one-line preview. |
+| `instructions` | For an entity, the `instructions` of its `ai_context`. |
+| `text` | The full entry when `compact` is `false`. For a memory or help topic, the best section. Otherwise empty. |
+| `matched_entities` | For a memory, the names it was found by. |
+| `query` | For a memory that holds an example query, that query. |
+| `section` | For a memory or help topic, its best section, such as `memory:kb.orders#refunds`. |
+| `heading_trail` | The headings above and including that section. |
 
-## Index design notes
+## Worth knowing
 
-- The tantivy index is rebuilt fresh per call (no persistence/invalidation) —
-  fast at SLayer's scale; on-disk indexing is a future follow-up.
-- `meta` (arbitrary user JSON) is excluded; hidden datasets/fields are skipped.
-- Each doc has four fields: `id`, `kind`, `canonical` (exact-match), `text`
-  (en-stemmed + tokenised).
+- **With no arguments, you get the newest memories**, with a warning.
+- **The CLI does not refresh samples.** MCP and REST refresh stale samples on the fields they return.
+- **`slayer datasources refresh-samples` skips** datasets built from SQL or from a saved query.
+- **Help topics never appear with `datasource`.** They belong to no datasource.
+- **Changing `max_results` does not reorder hits.** A larger limit only adds hits at the end.
 
-## Embedding sidecar design notes
+## See also
 
-- **Stored**, not rebuilt per call — rows live in an indexed `embeddings` table
-  (the main `.db` for `SQLiteStorage`, `<base_dir>/embeddings.db` for
-  `YAMLStorage`), keyed by `(canonical_id, embedding_model_name)` via a shared
-  `SidecarEmbeddingStore`. Search loads the matrix fresh and runs cosine in numpy.
-- Same render pipeline as tantivy — one text per doc feeds both.
-- Refresh is inline on the same edges as `DatasetField.sampled` (ingest, `edit_dataset`,
-  `save_memory`), skipped by SHA256 content hash. Memories are refreshed by `slayer ingest`
-  (filtered to those rooted at the current datasource), so `embeddings.db` is
-  repairable by re-running ingest — no separate refresh step.
-- **Cascade delete** matches the canonical id exactly or as a strict dotted-path
-  descendant, never a character prefix — `delete_memory(4)` spares `memory:42`,
-  `delete_datasource("orders")` spares `orders_archive`.
-- Optional extra: `pip install motley-slayer[advanced_search]` (litellm + numpy);
-  without it the embedding channel just warns.
+- [Memories](memories.md): saving the notes that search finds.
+- [Datasets](datasets.md): the descriptions that search matches.
+- [MCP reference](../reference/mcp.md): the `search` and `inspect` tools.
