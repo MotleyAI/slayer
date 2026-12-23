@@ -46,8 +46,9 @@ def _names(text: str, *names: str) -> None:
 async def _refused(engine: SlayerQueryEngine, definition: dict[str, Any]) -> BaseException:
     """The typed save refusal of ``definition``; asserts nothing new was stored."""
     before = await engine.storage.get_dataset(definition["name"], data_source=SHOP_DS)
+    dataset = composite(definition)
     with pytest.raises(Exception) as raised:  # noqa: B017 — the typed refusal is found below
-        await engine.storage.save_dataset(composite(definition))
+        await engine.storage.save_dataset(dataset)
     after = await engine.storage.get_dataset(definition["name"], data_source=SHOP_DS)
     assert after == before, f"{definition['name']} was stored after a refusal"
     return raise_inside(raised.value, INVALID_ERROR)
@@ -213,7 +214,9 @@ async def test_several_problems_at_once_are_all_listed(plain_shop: SlayerQueryEn
     reasons = _reasons(await _refused(plain_shop, definition))
     unknown = [r for r in reasons if re.search(r"\bnowhere\b", r)]
     aliased = [r for r in reasons if re.search(r"\btwin\b", r)]
-    assert unknown and aliased and set(unknown) != set(aliased), reasons
+    assert unknown, reasons
+    assert aliased, reasons
+    assert set(unknown) != set(aliased), reasons
 
 
 # --------------------------------------------------------------------------- #

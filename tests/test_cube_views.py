@@ -661,7 +661,8 @@ async def test_an_edit_of_the_cubes_metric_changes_the_view(backend: str, tmp_pa
         orders = await engine.storage.get_dataset("orders", data_source=DS)
         assert orders is not None
         parsed = parse_expr(metric(orders, "paid_sum").text)
-        assert isinstance(parsed, AggCall) and isinstance(parsed.source, Ref), parsed
+        assert isinstance(parsed, AggCall), parsed
+        assert isinstance(parsed.source, Ref), parsed
         helper = parsed.source.name
         fields = [f.model_copy(update={"filter": "status = 'open'"}) if f.name == helper else f
                   for f in orders.fields]
@@ -787,7 +788,8 @@ def test_a_default_filter_with_unless_is_reported() -> None:
     composite_of(models["ov"])
     assert not _dump(models["ov"]).get("filters")
     found = view_issues(report, view="ov", kind=category("VIEW_DEFAULT_FILTER_UNLESS"))
-    assert len(found) == 1 and _names(found[0], "orders.status"), report.issues
+    assert len(found) == 1, report.issues
+    assert _names(found[0], "orders.status"), report.issues
 
 
 def test_a_view_access_policy_is_reported() -> None:
@@ -810,11 +812,13 @@ def test_a_multi_stage_view_measure_is_reported() -> None:
     assert "per_order" in names
     assert "staged" not in names
     found = view_issues(report, view="ov", kind=category("VIEW_MULTI_STAGE_MEASURE"))
-    assert len(found) == 1 and _names(found[0], "staged"), report.issues
+    assert len(found) == 1, report.issues
+    assert _names(found[0], "staged"), report.issues
 
 
 def test_a_time_remap_to_no_time_dimension_drops_the_view() -> None:
     models, report = convert(project(LEDGER_CUBES, _ledger_view(income_date="income.branch")))
     assert "ledger" not in models
     found = view_issues(report, view="ledger", kind=category("VIEW_TIME_REMAP"))
-    assert len(found) == 1 and _names(found[0], "income"), report.issues
+    assert len(found) == 1, report.issues
+    assert _names(found[0], "income"), report.issues

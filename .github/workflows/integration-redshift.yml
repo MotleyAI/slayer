@@ -101,6 +101,17 @@ jobs:
           SLAYER_REDSHIFT_REQUIRED: "1"
         run: poetry run pytest tests/integration/test_integration_redshift.py -v -rs -m integration --timeout=300
 
+      - name: Run the composite datasets on Redshift
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 15
+        env:
+          SLAYER_REDSHIFT_HOST: ${{ secrets.REDSHIFT_HOST }}
+          SLAYER_REDSHIFT_USER: ${{ secrets.REDSHIFT_USER }}
+          SLAYER_REDSHIFT_PASSWORD: ${{ secrets.REDSHIFT_PASSWORD }}
+          # Runs Redshift alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: redshift
+        run: poetry run pytest tests/integration/test_integration_composites.py -v -rs -m integration --timeout=300
+
   record-tested-tree:
     needs: [tested-tree, redshift-integration]
     if: >-

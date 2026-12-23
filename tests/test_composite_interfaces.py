@@ -129,8 +129,9 @@ async def test_created_over_rest_and_the_cli(tmp_path: Path) -> None:
     async with shop_engine(backend=ONE, base=tmp_path / "python", composites=[]) as engine:
         await engine.save_dataset(composite(customer_def()))
         expected = dumped(await engine.storage.get_dataset("customer", data_source=SHOP_DS))
+        dataset = composite(unbound())
         with pytest.raises(error(INVALID_ERROR)) as refused:
-            await engine.save_dataset(composite(unbound()))
+            await engine.save_dataset(dataset)
     reasons = [str(r) for r in getattr(refused.value, "reasons")]
     assert [r for r in reasons if "delivery" in r and re.search(r"\bid\b", r)], reasons
 
@@ -198,7 +199,8 @@ async def test_inspect_shows_an_unresolved_composite_with_its_problems(tmp_path:
         text = await mcp_text(engine.storage, "inspect", reference=f"{SHOP_DS}.customer", entity_type="dataset",
                               compact=False)
     assert re.search(r"unresolved", text, re.IGNORECASE), text
-    assert "customer_id" in text and "delivery" in text, text
+    assert "customer_id" in text, text
+    assert "delivery" in text, text
 
 
 @MODULE_LOOP

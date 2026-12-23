@@ -43,3 +43,13 @@ jobs:
           # A missing setting fails rather than skips.
           SLAYER_MOTHERDUCK_REQUIRED: "1"
         run: poetry run pytest tests/integration/test_integration_motherduck.py -v -rs -m integration --timeout=600
+
+      - name: Run the composite datasets on MotherDuck
+        timeout-minutes: 15
+        env:
+          SLAYER_MOTHERDUCK_TOKEN: ${{ secrets.SLAYER_MOTHERDUCK_TOKEN }}
+          SLAYER_MOTHERDUCK_REGION: ${{ vars.SLAYER_MOTHERDUCK_REGION }}
+          SLAYER_MOTHERDUCK_DATABASE: ${{ vars.SLAYER_MOTHERDUCK_DATABASE }}
+          # Runs MotherDuck alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: motherduck
+        run: poetry run pytest tests/integration/test_integration_composites.py -v -rs -m integration --timeout=300

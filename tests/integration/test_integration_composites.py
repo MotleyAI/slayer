@@ -1,7 +1,7 @@
 """Spec: queries/composite-datasets › Composites run on every Tier-1 database (the server engines): every scenario of
 the key, shared, base and filter requirements.
 
-Postgres, MySQL, ClickHouse, SQL Server, Trino, Snowflake and BigQuery; ``$SLAYER_GATE_ENGINES`` selects some and
+Every server engine of ``tests._ossie_gate.SERVER``; ``$SLAYER_GATE_ENGINES`` selects some and
 requires them. SQLite and DuckDB run the same scenarios in ``tests/test_composite_datasets.py``, whose rows these
 mirror. The shop's tables are seeded beside the gate's, prefixed so their names do not collide; each variant a
 scenario needs is a composite or dataset of its own name, so one engine serves the module.
@@ -25,10 +25,10 @@ from tests._composite_shop import (
     ACQUISITION, SHOP_DS, TABLES, Backend, asc, customer_def, edited, member, month, order_desk_def,
     plain_definitions, sales_def, shop_engine,
 )
-from tests._ossie_gate import logical_problem, multiset_problem, selected_servers
+from tests._ossie_gate import logical_problem, multiset_problem
 from tests._ossie_gate_fixtures import Placement, Table, seed_statements
 from tests._slayer_sql_fixtures import assert_rows, result_rows
-from tests.integration._ossie_gate_servers import ServerProvider, server_provider
+from tests.integration._ossie_gate_servers import ServerProvider, server_provider, server_runs
 
 pytestmark = pytest.mark.integration
 MODULE_LOOP = pytest.mark.asyncio(loop_scope="module")
@@ -109,7 +109,7 @@ def composites() -> list[dict[str, Any]]:
     ]
 
 
-@pytest.fixture(scope="module", params=selected_servers())
+@pytest.fixture(scope="module", params=server_runs(), ids=lambda run: run.id)
 def provider(request: pytest.FixtureRequest) -> Generator[ServerProvider]:
     with server_provider(request.param, request) as seeded:
         placement = _SeedPlacement.model_validate(seeded.placement.model_dump())

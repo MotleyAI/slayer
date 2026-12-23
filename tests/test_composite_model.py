@@ -79,7 +79,8 @@ def _base_alias(dump: dict[str, Any]) -> str:
 def _inspected_members(reply: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """``inspect``'s members of a composite, by alias."""
     members = reply.get("members")
-    assert isinstance(members, list) and members, f"inspect shows no members: {reply}"
+    assert isinstance(members, list), f"inspect shows no members: {reply}"
+    assert members, f"inspect shows no members: {reply}"
     return {m.get("alias") or m.get("name") or m["dataset"]: m for m in members}
 
 
@@ -119,15 +120,17 @@ def _metric_names(reply: dict[str, Any]) -> list[str]:
 # A dataset has exactly one of three source modes
 # --------------------------------------------------------------------------- #
 def test_a_composite_beside_a_table_source_is_refused_naming_both() -> None:
+    payload = {**customer_def(), "source": "public.orders"}
     with pytest.raises((ValidationError, SlayerError)) as raised:
-        SlayerDataset.model_validate({**customer_def(), "source": "public.orders"})
+        SlayerDataset.model_validate(payload)
     refused = raise_inside(raised.value, SOURCE_MODE_ERROR)
     _names(str(refused), "source", "composite")
 
 
 def test_a_composite_beside_saved_stages_is_refused_naming_both() -> None:
+    payload = {**customer_def(), "source_queries": [{"population": "orders"}]}
     with pytest.raises((ValidationError, SlayerError)) as raised:
-        SlayerDataset.model_validate({**customer_def(), "source_queries": [{"population": "orders"}]})
+        SlayerDataset.model_validate(payload)
     refused = raise_inside(raised.value, SOURCE_MODE_ERROR)
     _names(str(refused), "source_queries", "composite")
 
@@ -197,7 +200,8 @@ def test_a_composite_constructs_and_round_trips_its_definition() -> None:
     assert dump["composite"]["key"] == ["id"]
     assert [m.get("alias", m.get("dataset")) for m in dump["composite"]["members"]] == [
         "profiles", "acquisition", "delivery"]
-    assert dataset.source is None and not dataset.source_queries
+    assert dataset.source is None
+    assert not dataset.source_queries
 
 
 # --------------------------------------------------------------------------- #
@@ -314,8 +318,9 @@ async def test_a_range_join_saves_with_members_e_and_s(backend: Backend, tmp_pat
 
 
 def test_a_malformed_join_is_refused_with_the_joined_relation_error() -> None:
+    payload = _graded(join("inner", "salgrade", "s"))
     with pytest.raises((ValidationError, SlayerError)) as raised:
-        SlayerDataset.model_validate(_graded(join("inner", "salgrade", "s")))
+        SlayerDataset.model_validate(payload)
     _names(str(raise_inside(raised.value, JOINED_RELATION_ERROR)), "s")
 
 
@@ -462,8 +467,9 @@ async def test_a_dialect_definition_is_refused_naming_it(backend: Backend, tmp_p
     definition = customer_def()
     definition[part] = [*definition.get(part, []), entry]
     async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        dataset = composite(definition)
         with pytest.raises(Exception) as raised:  # noqa: B017 — the typed refusal is found below
-            await engine.storage.save_dataset(composite(definition))
+            await engine.storage.save_dataset(dataset)
         assert await engine.storage.get_dataset("customer", data_source=SHOP_DS) is None
     _names(_reasons(raise_inside(raised.value, INVALID_ERROR)), "loud_plan")
 
@@ -482,7 +488,8 @@ async def test_a_base_composites_declared_key_saves(backend: Backend, tmp_path: 
 async def test_a_key_the_rows_do_not_determine_is_refused_naming_it(backend: Backend, tmp_path: Path) -> None:
     definition = edited(sales_def(), primary_key=["date"])
     async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        dataset = composite(definition)
         with pytest.raises(Exception) as raised:  # noqa: B017 — the typed refusal is found below
-            await engine.storage.save_dataset(composite(definition))
+            await engine.storage.save_dataset(dataset)
         assert await engine.storage.get_dataset("sales", data_source=SHOP_DS) is None
     _names(_reasons(raise_inside(raised.value, INVALID_ERROR)), "date")

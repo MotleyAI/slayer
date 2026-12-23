@@ -99,8 +99,9 @@ async def test_removing_a_bound_field_is_refused_naming_the_composite_and_the_fi
         backend: Backend, tmp_path: Path) -> None:
     async with shop_engine(backend, tmp_path, composites=[sales_def()]) as engine:
         returns = await _stored(engine, "returns")
+        edited_returns = _without_field(returns, "processed_at")
         with pytest.raises(StoredDependentBreakError) as info:
-            await engine.storage.save_dataset(_without_field(returns, "processed_at"))
+            await engine.storage.save_dataset(edited_returns)
         text = str(info.value)
         assert _names(text, "sales"), text
         assert "processed_at" in text

@@ -153,7 +153,8 @@ async def test_a_composites_payload_is_version_5(tmp_path: Path, kind: str) -> N
     store = reopen(kind=kind, base=tmp_path)
     for name in ["customer", *MEMBERS]:
         loaded = await store.get_dataset(name, data_source=SHOP_DS)
-        assert loaded is not None and loaded.extension_notes == [], name
+        assert loaded is not None, name
+        assert loaded.extension_notes == [], name
 
 
 @pytest.mark.parametrize("kind", STORAGES)
@@ -166,7 +167,8 @@ async def test_a_hand_edited_core_loads_as_an_sql_backed_dataset(tmp_path: Path,
     loaded = await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS)
     assert loaded is not None
     assert "composite" not in dumped(loaded)
-    assert loaded.source is not None and parse_source(loaded.source).is_query
+    assert loaded.source is not None
+    assert parse_source(loaded.source).is_query
     assert [n for n in loaded.extension_notes if (n.kind, n.entity) == ("dataset", "customer")], loaded.extension_notes
 
 

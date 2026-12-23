@@ -55,4 +55,5 @@ READS: dict[str, dict[str, Any]] = {
 @pytest.mark.parametrize("name", READS)
 async def test_a_read_through_a_composite_plans(shop: SlayerQueryEngine, name: str) -> None:
     response = await shop.execute(READS[name], dry_run=True)
-    assert isinstance(response.sql, str) and response.sql.strip(), response
+    assert isinstance(response.sql, str), response
+    assert response.sql.strip(), response

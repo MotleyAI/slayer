@@ -164,7 +164,8 @@ async def test_loading_a_store_holding_composites_writes_nothing(
     for definition in shop_composites():
         await storage.save_dataset(composite(definition))
     datasets, failures = await storage.load_datasets()
-    assert {"customer", "sales", "order_desk"} <= {d.name for d in datasets} and not failures
+    assert {"customer", "sales", "order_desk"} <= {d.name for d in datasets}
+    assert not failures
     await _assert_loads_never_write(storage, monkeypatch)
 
 

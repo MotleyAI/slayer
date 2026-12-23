@@ -579,7 +579,12 @@ COMPOSITE_ENGINE_JOBS = {"postgres": ("full-tier.yml", "integration-tests"), "my
                          "clickhouse": ("integration-clickhouse.yml", "pytest"),
                          "tsql": ("integration-sqlserver.yml", "pytest"), "trino": ("integration-trino.yml", "pytest"),
                          "snowflake": ("integration-snowflake.yml", "snowflake-integration"),
-                         "bigquery": ("ci.yml", "bigquery-example")}
+                         "bigquery": ("ci.yml", "bigquery-example"),
+                         "mariadb": ("integration-mariadb.yml", "pytest"),
+                         "presto": ("integration-presto.yml", "pytest"),
+                         "motherduck": ("integration-motherduck.yml", "motherduck-integration"),
+                         "redshift": ("integration-redshift.yml", "redshift-integration"),
+                         "oracle": ("integration-oracle.yml", "pytest"), "spark": ("integration-spark.yml", "pytest")}
 
 
 def test_composite_engine_jobs_cover_every_server_engine() -> None:
@@ -733,7 +738,7 @@ def test_oracle_fails_on_environment_skips() -> None:
 
 def test_oracle_runs_its_live_suite_under_a_raised_limit() -> None:
     _, job = oracle_job()
-    [command] = pytest_commands(job)
+    [command] = [c for c in pytest_commands(job) if ORACLE_SUITE in c]
     assert re.findall(r"tests/\S+\.py", command) == [ORACLE_SUITE]
     [step] = [step for step in job["steps"] if step.get("run") == command]
     assert step["timeout-minutes"] > SMOKE_STEP_MINUTES
@@ -937,7 +942,7 @@ def test_redshift_skips_without_its_secrets_and_requires_them_when_present() -> 
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
     assert install["if"] == REDSHIFT_SKIP
     assert install["with"]["install-args"] == "-E redshift"
-    [suite] = [step for step in steps if "pytest" in step.get("run", "")]
+    [suite] = [step for step in steps if "tests/integration/test_integration_redshift.py" in step.get("run", "")]
     assert suite["if"] == REDSHIFT_SKIP
     assert suite["env"] == {**REDSHIFT_SECRETS, "SLAYER_REDSHIFT_REQUIRED": "1"}
     assert "tests/integration/test_integration_redshift.py" in suite["run"]
@@ -987,7 +992,7 @@ def test_motherduck_fails_without_its_token() -> None:
     assert not _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": "t"})
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
     assert install["with"]["install-args"] == "-E postgres"
-    [suite] = [step for step in steps if "pytest" in step.get("run", "")]
+    [suite] = [step for step in steps if "tests/integration/test_integration_motherduck.py" in step.get("run", "")]
     assert suite["env"] == {
         "SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN,
         "SLAYER_MOTHERDUCK_REGION": "${{ vars.SLAYER_MOTHERDUCK_REGION }}",

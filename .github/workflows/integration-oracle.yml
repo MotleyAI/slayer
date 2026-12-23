@@ -45,3 +45,12 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_oracle.py \
             -v -m integration --timeout=900
+
+      - name: Run the composite datasets on Oracle
+        timeout-minutes: 40
+        env:
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: oracle
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=900
