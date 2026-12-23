@@ -60,14 +60,14 @@ def merge_query_variables(
     }
 
 
-def _substituted_metric(m: QueryMetric, variables: Dict[str, Any]) -> QueryMetric:
+def _substituted_metric(m: QueryMetric, variables: Dict[str, Any], *, statement: bool) -> QueryMetric:
     if not has_bindings(m.metric):
         return m
-    return m.substituted(bind_variables(m.metric, variables), variables=variables)
+    return m.substituted(bind_variables(m.metric, variables, statement=statement), variables=variables)
 
 
-def _substituted_dimension(d: QueryDimension, variables: Dict[str, Any]) -> QueryDimension:
-    text = bind_variables(d.field, variables)
+def _substituted_dimension(d: QueryDimension, variables: Dict[str, Any], *, statement: bool) -> QueryDimension:
+    text = bind_variables(d.field, variables, statement=statement)
     if text == d.field:
         return d
     bound = d.model_copy(update={"field": text})
@@ -75,10 +75,10 @@ def _substituted_dimension(d: QueryDimension, variables: Dict[str, Any]) -> Quer
     return bound
 
 
-def _substituted_order(o: OrderItem, variables: Dict[str, Any]) -> OrderItem:
+def _substituted_order(o: OrderItem, variables: Dict[str, Any], *, statement: bool) -> OrderItem:
     if not o.raw_expression:
         return o
-    text = bind_variables(o.raw_expression, variables)
+    text = bind_variables(o.raw_expression, variables, statement=statement)
     return o if text == o.raw_expression else o.model_copy(update={"raw_expression": text})
 
 
@@ -102,8 +102,8 @@ def _date_range_bound(text: str, variables: Dict[str, Any]) -> str:
     return _BOUND_VARIABLE_RE.sub(_value, text)
 
 
-def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any]) -> TimeDimension:
-    dimension = bind_variables(td.field, variables)
+def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any], *, statement: bool) -> TimeDimension:
+    dimension = bind_variables(td.field, variables, statement=statement)
     bounds = td.date_range and [None if b is None else _date_range_bound(b, variables) for b in td.date_range]
     if dimension == td.field and bounds == td.date_range:
         return td
@@ -128,15 +128,16 @@ def apply_variables_to_query(
     the query is rebuilt so construction validators re-run on the substituted text.
     """
     effective: Dict[str, Any] = dict(variables or {})
+    statement = query.statement_values
     date_variables = _date_variables(query, effective)
     changed: Dict[str, Any] = {}
     if query.filters is not None:
-        changed["filters"] = map_filter(query.filters, lambda f: bind_variables(f, effective))
+        changed["filters"] = map_filter(query.filters, lambda f: bind_variables(f, effective, statement=statement))
     surfaces = (
-        ("metrics", lambda m: _substituted_metric(m, effective)),
-        ("dimensions", lambda d: _substituted_dimension(d, effective)),
-        ("order", lambda o: _substituted_order(o, effective)),
-        ("time_dimensions", lambda td: _substituted_time_dimension(td, effective)),
+        ("metrics", lambda m: _substituted_metric(m, effective, statement=statement)),
+        ("dimensions", lambda d: _substituted_dimension(d, effective, statement=statement)),
+        ("order", lambda o: _substituted_order(o, effective, statement=statement)),
+        ("time_dimensions", lambda td: _substituted_time_dimension(td, effective, statement=statement)),
     )
     for field, substitute in surfaces:
         entries = getattr(query, field)
@@ -193,7 +194,8 @@ def _date_variables(query: SlayerQuery, variables: Dict[str, Any]) -> DateVariab
     out: DateVariables = {}
     for text, owner in texts:
         for name in (n for n in variable_names(text) if n in dated):
-            for parts, op, literal_left in _variable_slots(text, name=name, variables=variables):
+            for parts, op, literal_left in _variable_slots(text, name=name, variables=variables,
+                                                           statement=query.statement_values):
                 key = (_from_root(parts, owner=owner, roots=roots), op, dated[name], literal_left)
                 out[key] = tuple(sorted({*out.get(key, ()), name}))
     return out
@@ -210,7 +212,7 @@ def _from_root(parts: Tuple[str, ...], *, owner: Optional[str], roots: List[str]
 
 
 def _variable_slots(
-    text: str, *, name: str, variables: Dict[str, Any],
+    text: str, *, name: str, variables: Dict[str, Any], statement: bool = False,
 ) -> List[Tuple[Tuple[str, ...], str, bool]]:
     """``(operand field parts, operand-left op, literal on the left)`` per changed comparison of ``text`` with
     ``'{name}'``."""
@@ -219,7 +221,7 @@ def _variable_slots(
     if marker is None:
         return []
     try:
-        bound = bind_variables(text, {**variables, name: marker})
+        bound = bind_variables(text, {**variables, name: marker}, statement=statement)
     except ValueError:
         return []
     return [(parts, op, left) for parts, op, date, left in date_comparisons(bound) if date == marker and parts]
@@ -362,18 +364,20 @@ def _substituted_fields(
     return out
 
 
-def _substituted_metric_entry(metric: DatasetMetric, variables: Dict[str, Any]) -> DatasetMetric:
+def _substituted_metric_entry(metric: DatasetMetric, variables: Dict[str, Any], *,
+                              statement: bool = False) -> DatasetMetric:
     """``metric`` bound on its own; on a missing value its template, carrying the error for a read to raise."""
     if not _metric_needs_pass(metric):
         return metric
     try:
-        return metric.substituted(bind_variables(metric.text, variables), variables=variables)
+        return metric.substituted(bind_variables(metric.text, variables, statement=statement), variables=variables)
     except VariableError as exc:
         return metric.unbound(exc)
 
 
-def _substituted_metrics(metrics: List[DatasetMetric], variables: Dict[str, Any]) -> List[DatasetMetric]:
-    return [_substituted_metric_entry(m, variables) for m in metrics]
+def _substituted_metrics(metrics: List[DatasetMetric], variables: Dict[str, Any], *,
+                         statement: bool = False) -> List[DatasetMetric]:
+    return [_substituted_metric_entry(m, variables, statement=statement) for m in metrics]
 
 
 def bind_dataset_metrics(dataset: SlayerDataset, *, variables: Dict[str, Any]) -> SlayerDataset:
@@ -389,7 +393,8 @@ def bind_extension_metrics(*, query: SlayerQuery, variables: Dict[str, Any]) -> 
     if not any(e.metrics for e in query.extensions or []):
         return query
     extensions = [
-        e.model_copy(update={"metrics": _substituted_metrics(e.metrics, variables)}) if e.metrics else e
+        e.model_copy(update={"metrics": _substituted_metrics(e.metrics, variables, statement=query.statement_values)})
+        if e.metrics else e
         for e in query.extensions or []
     ]
     return query.model_copy(update={"extensions": extensions})

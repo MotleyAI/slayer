@@ -26,6 +26,8 @@ class Native(BaseModel):
     extensions: List[Dict[str, Any]] = []
     relationships: List[Dict[str, Any]] = []
     settings: Dict[str, Any] = {}
+    #: Read as a native query reads it (``native_names``): its placeholders bind as a native query's do.
+    native_names: bool = False
 
     def dump(self, name: Optional[str] = None) -> Dict[str, Any]:
         out: Dict[str, Any] = {"population": self.population} if self.population is not None else {}

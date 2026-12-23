@@ -2026,6 +2026,13 @@ class SlayerQuery(QueryInput):
     def date_variables(self) -> dict[tuple[tuple[str, ...], str, str, bool], tuple[str, ...]]:
         return self._date_variables
 
+    # Runtime-only: a SLayer SQL statement's query, whose bare ``{name}`` binds a literal of its value's type.
+    _statement_values: bool = PrivateAttr(default=False)
+
+    @property
+    def statement_values(self) -> bool:
+        return self._statement_values
+
     # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
     _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
 

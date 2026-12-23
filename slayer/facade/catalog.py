@@ -114,10 +114,11 @@ class FacadeCatalog(BaseModel):
 
 
 class Relations(BaseModel):
-    """A snapshot of the relation catalog: each semantic model with its datasets."""
+    """A snapshot of the relation catalog: each semantic model with its datasets, and the catalog's aliases."""
 
     models: list[CatalogModel]
     datasets: dict[tuple[str, str], CatalogDataset]
+    aliases: list[CatalogModel] = []
 
     def of(self, model: CatalogModel) -> list[CatalogDataset]:
         return [self.datasets[(model.data_source, name)] for name in model.datasets]
@@ -125,15 +126,17 @@ class Relations(BaseModel):
 
 async def read_relations(resolver: CatalogResolver) -> Relations:
     """Every model and dataset ``resolver`` holds, read once, each as discovery lists it."""
-    models = [m for m in await resolver.models() if not m.alias]
+    every = await resolver.models()
+    models = [m for m in every if not m.alias]
     datasets = {(m.data_source, name): await resolver.listed(await resolver.dataset(model=m, name=name))
                 for m in models for name in m.datasets}
-    return Relations(models=models, datasets=datasets)
+    return Relations(models=models, datasets=datasets, aliases=[m for m in every if m.alias])
 
 
 class RelationSnapshot:
-    """A ``CatalogResolver`` over one snapshot of ``base``'s catalog, plus the schema names a wire protocol advertised
-    before its schemas were models (``aliases``: name → the datasources it covered), each read as an alias."""
+    """A ``CatalogResolver`` over one snapshot of ``base``'s catalog with its aliases, plus the schema names a wire
+    protocol advertised before its schemas were models (``aliases``: name → the datasources it covered), each read as
+    an alias."""
 
     def __init__(self, base: CatalogResolver, relations: Relations, *, aliases: Mapping[str, Sequence[str]]) -> None:
         self.base = base
@@ -145,7 +148,7 @@ class RelationSnapshot:
             for alias, sources in aliases.items() if alias not in named for source in sources]
 
     async def models(self) -> list[CatalogModel]:  # NOSONAR(S7503) — async as the resolver protocol is
-        return [*self.relations.models, *self.aliases]
+        return [*self.relations.models, *self.relations.aliases, *self.aliases]
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:  # NOSONAR(S7503) — as above
         return self.relations.datasets[(model.data_source, name)]

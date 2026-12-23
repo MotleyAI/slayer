@@ -2365,9 +2365,15 @@ def variable_names(text: str) -> List[str]:
     return list(names)
 
 
-def bind_variables(text: str, variables: Mapping[str, Any]) -> str:
+def look_alike_names(value: str) -> List[str]:
+    """The variables a string literal of value ``value`` spells as ``{name}``, in text order."""
+    return variable_names("'" + value.replace("'", "''") + "'")
+
+
+def bind_variables(text: str, variables: Mapping[str, Any], *, statement: bool = False) -> str:
     """``text`` with every ``{name}`` bound as a literal value: inside a string literal its text,
-    in a bare literal slot a number or boolean, as a whole ``IN`` list a list. The template is
+    in a bare literal slot a number or boolean, as a whole ``IN`` list a list; under ``statement`` (a SLayer SQL
+    statement's query) a bare slot takes a literal of the value's type, a string as a string. The template is
     parsed first, so no value can change the expression's structure."""
     if not _ANY_BRACE_RE.search(text):
         return text
@@ -2383,11 +2389,27 @@ def bind_variables(text: str, variables: Mapping[str, Any]) -> str:
         _check_variable(m, text=text, variables=variables, in_string=in_string)
     # Strings bound and ``{{`` / ``}}`` outside strings read as braces: the grammar judges the variable slots.
     template = parse_expr(_spliced(text, variables=variables, regions=regions, kinds=("string",), code_braces=True))
+    if statement:
+        _refuse_reference_slots(template)
     text_slots = _text_slot_ordinals(template, variables=variables)
     return _spliced(
         text, variables=variables, regions=regions, kinds=("string", "code"), code_braces=False, text_slots=text_slots,
-        in_slots=_in_slot_ordinals(template),
+        in_slots=_in_slot_ordinals(template), statement=statement,
     )
+
+
+def _refuse_reference_slots(template: Any) -> None:
+    """A statement's placeholder standing for a reference (``partition_by={x}``) is refused: it names nothing."""
+    for node in walk_parsed(template):
+        named = [(node.name, node.value)] if isinstance(node, NamedArg) else []
+        if isinstance(node, (AggCall, TransformCall)):
+            named += list(node.kwargs)
+        for name, value in named:
+            values = value if isinstance(value, tuple) else (value,)
+            found = next((v for v in values if isinstance(v, Placeholder)), None)
+            if _binds_references(name) and found is not None:
+                raise VariableError(f"{_LITERAL_VALUES}; variable '{found.name}' cannot name the {name} reference: "
+                                    f"write the field itself.")
 
 
 def _in_slot_ordinals(template: Any) -> frozenset[int]:
@@ -2482,7 +2504,7 @@ def _check_slot(
 
 def _spliced(
     text: str, *, variables: Mapping[str, Any], regions: List[_Region], kinds: Tuple[str, ...], code_braces: bool,
-    text_slots: frozenset[int] = frozenset(), in_slots: frozenset[int] = frozenset(),
+    text_slots: frozenset[int] = frozenset(), in_slots: frozenset[int] = frozenset(), statement: bool = False,
 ) -> str:
     out: List[str] = []
     cursor = 0
@@ -2495,7 +2517,7 @@ def _spliced(
             chunk = _ANY_BRACE_RE.sub(
                 partial(
                     _bound_text, text=text, region_start=region.start, in_string=in_string, variables=variables,
-                    text_slots=text_slots, in_slots=in_slots, ordinal=ordinal,
+                    text_slots=text_slots, in_slots=in_slots, ordinal=ordinal, statement=statement,
                 ),
                 chunk,
             )
@@ -2528,10 +2550,11 @@ def _check_variable(match: "re.Match[str]", *, text: str, variables: Mapping[str
 
 def _bound_text(
     match: "re.Match[str]", *, text: str, region_start: int, in_string: bool, variables: Mapping[str, Any],
-    text_slots: frozenset[int], ordinal: Iterator[int], in_slots: frozenset[int] = frozenset(),
+    text_slots: frozenset[int], ordinal: Iterator[int], in_slots: frozenset[int] = frozenset(), statement: bool = False,
 ) -> str:
     bound = _bound_value_text(
         match, in_string=in_string, variables=variables, text_slots=text_slots, ordinal=ordinal, in_slots=in_slots,
+        statement=statement,
     )
     start = region_start + match.start()
     # A negative value right after a ``-`` would make a ``--`` comment.
@@ -2541,7 +2564,7 @@ def _bound_text(
 
 def _bound_value_text(
     match: "re.Match[str]", *, in_string: bool, variables: Mapping[str, Any], text_slots: frozenset[int],
-    ordinal: Iterator[int], in_slots: frozenset[int],
+    ordinal: Iterator[int], in_slots: frozenset[int], statement: bool = False,
 ) -> str:
     whole = match.group(0)
     if whole in ("{{", "}}"):
@@ -2559,7 +2582,7 @@ def _bound_value_text(
         return _literal_text(name, value)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_literal_text(name, v) for v in value) + "]"
-    return bare_literal_text(name, value)
+    return _literal_text(name, value) if statement else bare_literal_text(name, value)
 
 
 def value_text(name: str, value: Any) -> str:
