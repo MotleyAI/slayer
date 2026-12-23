@@ -295,6 +295,8 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.core.relationship_condition import condition_resolver
+from slayer.engine.relationship_conditions import condition_resolver_for
 from slayer.live_schema.range_key_check import RangeKeyFinding, range_key_check, rows_query
 from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
@@ -2216,7 +2218,8 @@ class SlayerQueryEngine:
             queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
-        with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings:
+        with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings, \
+                condition_resolver(condition_resolver_for(ds_type=datasource.type)):
             built = build_planned_statement(
                 planned_list, bundle=bundle, dialect=render_dialect,
                 # Plan-derived canonical projection keys drive the write-side length
@@ -3088,10 +3091,11 @@ class SlayerQueryEngine:
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned, bundle=bundle,
         )
-        built = build_planned_statement(
-            planned, bundle=bundle, dialect=render_dialect,
-            projection_aliases=projection_result_keys(root_planned=root), type_probe=True,
-        )
+        with condition_resolver(condition_resolver_for(ds_type=datasource.type)):
+            built = build_planned_statement(
+                planned, bundle=bundle, dialect=render_dialect,
+                projection_aliases=projection_result_keys(root_planned=root), type_probe=True,
+            )
         return built, dialect, root
 
     async def get_result_column_types(  # NOSONAR(S3776) — linear probe pipeline: query-backed prelude → bundle → expand-nested → plan → render → execute → result-key map-back. Splitting hides the order; each step is its own try/except + early-return so flatness is the easier read.

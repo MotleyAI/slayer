@@ -25,6 +25,7 @@ from slayer.core.enums import DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.errors import CastTypeError
 from slayer.core.time_points import date_bound, parse_temporal_value
 from slayer.core.keys import (
+    AsOfKey,
     AttachedKey,
     CLOCK_FUNCTIONS,
     DATE_ADD_COUNT_ARG,
@@ -936,7 +937,7 @@ def render_row_expression(
             )
         return _literal(a, dialect=dialect)
 
-    if isinstance(key, (FieldKey, FieldSqlKey, AttachedKey)):
+    if isinstance(key, (FieldKey, FieldSqlKey, AttachedKey, AsOfKey)):
         return resolve_field(key)
     if isinstance(key, LiteralKey):
         return _literal(key.value, dialect=dialect)

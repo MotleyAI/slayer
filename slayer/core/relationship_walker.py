@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from functools import cached_property
 from typing import Any, Callable, Dict, Generator, Iterable, Literal, Mapping, Optional, Self, Sequence, TypeVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.minting import mint
 from slayer.core.enums import DataType, RelationshipCardinality, JoinType, invert_cardinality
@@ -38,7 +38,7 @@ from slayer.core.keys import (
 from slayer.core.errors import MissingInstantError
 from slayer.core.field_expression import Expression
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset, is_key_set_unique, relationship_key_error
-from slayer.core.relationship_condition import IntervalHop, condition_reading, interval_hop
+from slayer.core.relationship_condition import IntervalHop, condition_reading, in_condition_binding, interval_hop
 from slayer.core.names import match_name
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.time_spine import (
@@ -113,7 +113,7 @@ class OrientedRelationship(BaseModel):
     diagnostics). Frozen so a resolved hop cannot be mutated in place.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     source_dataset: str
     to: str
@@ -140,6 +140,10 @@ class OrientedRelationship(BaseModel):
     # The relationship's condition, read in its declared orientation; ``forward`` when traversed that way.
     condition: Expression | None = None
     forward: bool = True
+    # The condition and an interval hop's instant as the datasource's SQL once resolved, or why it cannot run there.
+    native_condition: str | None = None
+    native_instant: str | None = None
+    condition_error: InstanceOf[Exception] | None = None
 
     @cached_property
     def spelling_tiers(self) -> tuple[tuple[str, ...], ...]:
@@ -320,6 +324,9 @@ def _orient(
         inherited=relationship.inherited_from is not None,
         condition=relationship.condition,
         forward=from_dataset == declaring,
+        native_condition=relationship.native_condition,
+        native_instant=relationship.native_instant,
+        condition_error=relationship.condition_error,
     )
 
 
@@ -862,7 +869,8 @@ def _walk(
         visited.add(edge.to)
         chain.append(edge)
         current = nxt
-    instant_sources(chain=chain, root=root, datasets_by_name=datasets_by_name)
+    if not in_condition_binding():
+        instant_sources(chain=chain, root=root, datasets_by_name=datasets_by_name)
     return chain, None
 
 

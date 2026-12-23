@@ -69,7 +69,7 @@ from slayer.core.errors import (
 from slayer.core.json_path import JsonPathError, check_key, json_path_text, parse_json_path
 from slayer.core.legacy_spellings import LegacySpan, note_legacy_spellings
 from slayer.core.keys import (
-    DATE_UNIT_ARGS, RESERVED_SCALAR_NAMES, SCALAR_FUNCTIONS, SCALAR_SPELLING_REGISTRY, SPELLING_REWRITE, check_scalar_arity,
+    AS_OF, DATE_UNIT_ARGS, RESERVED_SCALAR_NAMES, SCALAR_FUNCTIONS, SCALAR_SPELLING_REGISTRY, SPELLING_REWRITE, check_scalar_arity,
 )
 from slayer.core.names import match_name, quoted_segment, spelled_name
 from slayer.core.regex_pattern import RegexPattern
@@ -341,6 +341,10 @@ class FillKey(_BaseNode):
     values: Any
 
 
+class AsOf(_BaseNode):
+    """``as_of()``: the instant an earlier interval hop binds; read only in a relationship's condition."""
+
+
 #: The relative partition spellings.
 RELATIVE_OPS = frozenset({"plus", "except"})
 FILL_CALL = "fill"
@@ -349,7 +353,7 @@ FILL_CALL = "fill"
 ParsedExpr = Union[
     Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, TupleLit, ArrayLit, BoundVariable,
     AggCall, TransformCall, ScalarCall, DateTrunc, NamedArg, Cast,
-    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered, RelativeGrain, FillKey,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AggOf, Filtered, RelativeGrain, FillKey, AsOf,
 ]
 
 #: Ossie's ranking and offset window functions with their argument counts; under ``OVER`` they stay undispatched.
@@ -2807,7 +2811,7 @@ def _walk_parsed_refs(parsed: Any, *, conditions: bool, seen: set) -> Iterator[R
 # scalar expression, predicates included (a bare TupleLit is not a value).
 _AGG_SOURCE_KINDS = (
     Ref, DottedRef, StarSource, Literal, TemporalLiteral, Placeholder, Positional, ScalarCall, DateTrunc, NamedArg, Cast,
-    Arith, UnaryOp, Cmp, BoolOp, WindowCall,
+    Arith, UnaryOp, Cmp, BoolOp, WindowCall, AsOf,
 )
 
 
@@ -3146,6 +3150,8 @@ def _dispatch_call(
 ) -> ParsedExpr:
     if func_name.lower() in RELATIVE_OPS and not args and not kwargs:
         return RelativeGrain(op=func_name.lower())
+    if func_name.lower() == AS_OF and not args and not kwargs:
+        return AsOf()
     return _with_partition_values(_dispatched_call(func_name, args=args, kwargs=kwargs, original=original))
 
 
@@ -4353,6 +4359,8 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
         return _window_text(parsed, style=style)
     if isinstance(parsed, RelativeGrain):
         return f"{parsed.op}({', '.join(_argument_text(k, style=style) for k in parsed.keys)})"
+    if isinstance(parsed, AsOf):
+        return f"{AS_OF}()"
     if isinstance(parsed, FillKey):
         return f"fill({_argument_text(parsed.key, style=style)}, {_argument_text(parsed.values, style=style)})"
     if isinstance(parsed, Filtered):
@@ -6710,7 +6718,7 @@ __all__ = [
     "binds_in_strings", "option_key", "render_statement", "sql_name_text", "sql_value_text", "written_conjuncts",
     "written_date_trunc",
     "ARRAY_AGG", "sql_array_agg", "OrderItem",
-    "AggCall", "ArrayLit", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
+    "AggCall", "ArrayLit", "AsOf", "Arith", "BoolOp", "CallSource", "Cast", "Cmp", "DottedRef", "Literal", "ParsedExpr",
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
     "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",

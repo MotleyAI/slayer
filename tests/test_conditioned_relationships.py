@@ -44,6 +44,7 @@ from tests._conditioned_fixtures import (
     interval_test,
     later_returns,
     orders_dataset,
+    plan_history_dataset,
     q,
     refusal,
     rel,
@@ -178,6 +179,21 @@ class TestWhatAConditionReads:
             await storage.save_dataset(orders_dataset(relationships=[tier_at_sale(condition=condition)]))
         text = refusal(raised.value)
         assert "tier_at_sale" in text and "POSTGRES" in text.upper(), text
+
+    async def test_as_of_with_an_argument_is_refused(self, tmp_path) -> None:
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_dataset(plan_history_dataset(relationships=[]))
+        with pytest.raises(ValueError) as raised:
+            await storage.save_dataset(plan_history_dataset(relationships=[rel(
+                "plans", pairs=[("plan_id", "plan_id")], name="plan", condition="as_of(1) >= plan.valid_from")]))
+        assert "plan" in refusal(raised.value), refusal(raised.value)
+
+    async def test_a_library_function_in_a_condition_lowers_on_each_database(self, backend: str) -> None:
+        named = rel("accounts", pairs=[("account_id", "id")], name="active_account",
+                    condition="active_account.is_active = true and starts_with(active_account.name, 'a')")
+        datasets = all_datasets(orders=orders_dataset(relationships=[named]))
+        async with engine(backend, datasets) as eng:
+            assert await revenue_by(eng, "orders.active_account.name") == {"acme": 300.0, None: 450.0}
 
     async def test_a_condition_may_read_a_derived_field(self, backend: str) -> None:
         derived = _f("day_of_order", DataType.DATE, expression="order_date")

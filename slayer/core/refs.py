@@ -12,6 +12,8 @@ from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
     REGROUP_LEAF_PREFIX,
     AttachedKey,
+    AS_OF,
+    AsOfKey,
     FillMemberKey,
     RelativeGrainKey,
     KeyPath,
@@ -339,6 +341,8 @@ def key_display(key: ValueKey) -> str:
         return _call_display(key.op, [key_display(k) for k in key.keys])
     if isinstance(key, FillMemberKey):
         return _call_display("fill", [key_display(key.member), key_display(key.values)])
+    if isinstance(key, AsOfKey):
+        return _call_display(AS_OF, [])
     raise TypeError(f"key_display has no rule for {type(key).__name__}")
 
 

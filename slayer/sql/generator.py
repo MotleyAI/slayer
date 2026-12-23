@@ -42,7 +42,6 @@ from slayer.core.errors import (
     DatasetFieldCycleError,
     DatasetFilterCycleError,
     QueryBackedCycleError,
-    RelationshipConditionError,
     VariableError,
     UnknownReferenceError,
     UnsupportedJoinError,
@@ -55,7 +54,6 @@ from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
 from slayer.core.keys import PathToken, CORRELATION_PATH, KeyPath, path_order, split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, SourceMeasureKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
-from slayer.core.relationship_condition import condition_problem
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
@@ -5798,14 +5796,8 @@ class SQLGenerator:
         current_alias: str, next_alias: str, bundle, context: Context = VALUE, path: KeyPath = (),
         carried: Optional[Expression] = None,
     ) -> RenderedCondition:
-        """``edge``'s condition read at ``current_alias`` and ``next_alias``; a stored condition failing its checks is
-        refused (the query-time backstop of the save-time checks)."""
-        declaring, target = (prev_dataset, next_dataset) if edge.forward else (next_dataset, prev_dataset)
-        problem = condition_problem(condition=edge.condition, name=edge.name, to=target.name, dataset=declaring,
-                                    target=target)
-        if problem is not None:
-            raise RelationshipConditionError(summary=f"relationship {(edge.name or target.name)!r} {problem}")
-
+        """``edge``'s condition read at ``current_alias`` and ``next_alias``; one that failed its checks when resolved for
+        the datasource is refused (the query-time backstop of the save-time checks)."""
         def reader(dataset: SlayerDataset, alias: str, at: KeyPath) -> Callable[[DatasetField], Expression]:
             return lambda field: self._join_key(field=field, dataset=dataset, alias=alias, bundle=bundle,
                                                 context=context, path=at)
@@ -5859,7 +5851,7 @@ class SQLGenerator:
                 edge=edge, target_dataset=next_dataset):
             mark_untrusted(relation)
         condition = rendered.tree if rendered.native else bounded_condition(
-            rendered, target=next_dataset, dialect=self._dialect)
+            rendered, target=next_dataset, alias=next_alias, dialect=self._dialect)
         parts = [*pairs, exp.Paren(this=condition) if isinstance(condition, exp.Or) else condition]
         on = stamp_conditioned(exp.and_(*parts) if len(parts) > 1 else parts[0], edge=edge, keyless=keyless)
         return relation, on, edge.join_type.value.upper()
@@ -5875,7 +5867,7 @@ class SQLGenerator:
         rendered = self._hop_condition(edge=edge, prev_dataset=prev, next_dataset=target, current_alias=parent_alias,
                                        next_alias=alias, bundle=bundle, context=context)
         condition = rendered.tree if rendered.native else bounded_condition(
-            rendered, target=target, dialect=self._dialect)
+            rendered, target=target, alias=alias, dialect=self._dialect)
         return stamp_conditioned(exp.Paren(this=condition) if isinstance(condition, exp.Or) else condition,
                                  edge=edge, keyless=not hop.join_pairs)
 

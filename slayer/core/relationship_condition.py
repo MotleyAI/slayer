@@ -7,6 +7,8 @@ target. Analysis reads the portable form only.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any, Callable, Iterator, Literal, Mapping, Optional, Sequence
 
@@ -15,25 +17,64 @@ from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from slayer.core.enums import DataType
-from slayer.core.errors import AsOfOutsideConditionError, RelationshipConditionError
+from slayer.core.errors import AsOfOutsideConditionError
 from slayer.core.field_expression import Expression, dialect_tokens, portable_text, token
-from slayer.core.keys import AS_OF, BOOLEAN_RESULT_SCALARS, CLOCK_FUNCTIONS
-from slayer.core.models import DatasetRelationship, SlayerDataset, relationship_label
+from slayer.core.keys import AS_OF
+from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
-from slayer.core.range_keys import RangeKey, range_key_text
+from slayer.core.range_keys import RangeKey
 from slayer.core.syntax import (
-    AggCall, Arith, BoolOp, Cast, Cmp, DottedRef, Literal as LiteralNode, Ref, ScalarCall, TemporalLiteral,
-    TransformCall, UnaryOp, WindowCall, parse_expr, respell_references, walk_parsed,
+    AsOf,
+    AggCall, BoolOp, Cmp, DottedRef, Literal as LiteralNode, Ref, TransformCall, WindowCall, parse_expr, respell_references, walk_parsed,
 )
 
 __all__ = [
-    "ConditionRef", "ConditionReading", "IntervalHop", "Side", "check_relationship_conditions", "condition_reading",
-    "condition_over_aliases", "condition_problem", "respelled_condition", "condition_qualifier", "interval_hop", "refuse_stray_as_of", "relationship_problem",
+    "ConditionRef", "ConditionReading", "IntervalHop", "Side", "condition_reading",
+    "ConditionResolver", "condition_binding", "condition_over_aliases", "condition_resolver", "resolve_condition", "condition_problem", "in_condition_binding", "respelled_condition", "condition_qualifier", "interval_hop", "refuse_stray_as_of", "relationship_problem",
 ]
 
 #: The side of a relationship in its declared orientation: the declaring dataset, or its target.
 Side = Literal["source", "target"]
+
+_BINDING: ContextVar[bool] = ContextVar("slayer_condition_binding", default=False)
+
+
+@contextmanager
+def condition_binding() -> Iterator[None]:
+    """Inside the block a condition is bound: ``as_of()`` binds, and its own hop needs no instant."""
+    token = _BINDING.set(True)
+    try:
+        yield
+    finally:
+        _BINDING.reset(token)
+
+
+def in_condition_binding() -> bool:
+    return _BINDING.get()
+
+
+#: Resolves a relationship's condition for the datasource a statement renders on: ``(relationship, declaring
+#: dataset, target dataset)`` to the relationship carrying its native condition or the error refusing it.
+ConditionResolver = Callable[[DatasetRelationship, SlayerDataset, SlayerDataset], DatasetRelationship]
+_RESOLVER: ContextVar[Optional[ConditionResolver]] = ContextVar("slayer_condition_resolver", default=None)
+
+
+@contextmanager
+def condition_resolver(resolve: ConditionResolver) -> Iterator[None]:
+    """Inside the block, a condition not resolved with its dataset is resolved by ``resolve``."""
+    token = _RESOLVER.set(resolve)
+    try:
+        yield
+    finally:
+        _RESOLVER.reset(token)
+
+
+def resolve_condition(
+    relationship: DatasetRelationship, *, declaring: SlayerDataset, target: SlayerDataset,
+) -> Optional[DatasetRelationship]:
+    """``relationship`` resolved by the block's resolver; ``None`` outside one."""
+    resolve = _RESOLVER.get()
+    return resolve(relationship, declaring, target) if resolve is not None else None
 
 
 class ConditionRef(BaseModel):
@@ -140,7 +181,7 @@ def _reading(text: str, declaring: Optional[str], qualifier: str) -> ConditionRe
             if isinstance(side, str):
                 return ConditionReading(parsed=parsed, problem=side)
             refs.append(side)
-        elif isinstance(node, ScalarCall) and node.name == AS_OF:
+        elif isinstance(node, AsOf):
             uses_as_of = True
     return ConditionReading(parsed=parsed, conjuncts=tuple(_flatten(parsed)), refs=tuple(dict.fromkeys(refs)),
                             uses_as_of=uses_as_of)
@@ -237,7 +278,7 @@ def _same_field(written: str, declared: str) -> bool:
 
 
 def _reads_row(instant: Any) -> bool:
-    return any(isinstance(n, (Ref, DottedRef)) or (isinstance(n, ScalarCall) and n.name == AS_OF)
+    return any(isinstance(n, (Ref, DottedRef, AsOf))
                for n in walk_parsed(instant))
 
 
@@ -270,50 +311,6 @@ def interval_hop(
                         upper_instant_left=upper.instant_left, as_of_key=target.as_of_key(entry),
                         constant=not _reads_row(lower.instant), pure=len(conjuncts) == 2)
     return None
-
-
-# --------------------------------------------------------------------------- #
-# Types
-# --------------------------------------------------------------------------- #
-FieldType = Callable[[ConditionRef], Optional[DataType]]
-
-_CLOCK_TYPES = {"current_date": DataType.DATE, "now": DataType.DATETIME, "current_time": DataType.TIME}
-
-
-def _value_type(node: Any, field_type: FieldType, *, declaring: str, qualifier: str) -> Optional[DataType]:
-    """``node``'s type where it is known from its fields, clock functions and temporal literals; ``None`` otherwise."""
-    if isinstance(node, (Ref, DottedRef)):
-        side = _side(node, declaring=declaring, qualifier=qualifier)
-        return field_type(side) if isinstance(side, ConditionRef) else None
-    if isinstance(node, TemporalLiteral):
-        return DataType.DATE if node.kind == "date" else DataType.DATETIME if node.kind == "timestamp" else None
-    if isinstance(node, ScalarCall):
-        if node.name in CLOCK_FUNCTIONS:
-            return _CLOCK_TYPES.get(node.name)
-        if node.name in ("date_add", "coalesce", "ifnull") and node.args:
-            return _value_type(node.args[0], field_type, declaring=declaring, qualifier=qualifier)
-        return DataType.BOOLEAN if node.name in BOOLEAN_RESULT_SCALARS else None
-    if isinstance(node, Arith):
-        return _value_type(node.left, field_type, declaring=declaring, qualifier=qualifier)
-    if isinstance(node, (Cmp, BoolOp)) or (isinstance(node, UnaryOp) and node.op == "not"):
-        return DataType.BOOLEAN
-    if isinstance(node, LiteralNode) and isinstance(node.value, bool):
-        return DataType.BOOLEAN
-    if isinstance(node, Cast):
-        return None
-    return None
-
-
-def _family(datatype: DataType) -> str:
-    if datatype.is_numeric:
-        return "number"
-    if datatype.is_temporal:
-        return "instant"
-    return str(datatype)
-
-
-def _comparable(a: Optional[DataType], b: Optional[DataType]) -> bool:
-    return a is None or b is None or _family(a) == _family(b)
 
 
 # --------------------------------------------------------------------------- #
@@ -378,69 +375,15 @@ def condition_problem(
     if reading.problem is not None:
         return f"condition {reading.problem}"
     sides = {"source": dataset, "target": target}
-
-    def field_type(ref: ConditionRef) -> Optional[DataType]:
-        owner = sides[ref.side]
-        field = owner.get_field(_declared(ref.field, owner)) if owner is not None else None
-        return field.datatype if field is not None else None
-
     for ref in reading.refs:
         owner = sides[ref.side]
         if owner is not None and owner.get_field(_declared(ref.field, owner)) is None:
             return f"condition reads {ref.written!r}, no field of {owner.name!r}"
-    if _value_type(reading.parsed, field_type, declaring=dataset.name, qualifier=qualifier) is not DataType.BOOLEAN \
-            and not _maybe_boolean(reading.parsed, field_type, declaring=dataset.name, qualifier=qualifier):
-        return "condition is not boolean"
-    if target is not None:
-        return _instant_problem(condition=condition, qualifier=qualifier, dataset=dataset, target=target,
-                                field_type=field_type)
-    return None
-
-
-def _maybe_boolean(node: Any, field_type: FieldType, *, declaring: str, qualifier: str) -> bool:
-    """A value whose type is unknown may be boolean (a field of an absent target)."""
-    if isinstance(node, (Ref, DottedRef)):
-        side = _side(node, declaring=declaring, qualifier=qualifier)
-        return isinstance(side, ConditionRef) and field_type(side) in (None, DataType.BOOLEAN)
-    return False
-
-
-def _instant_problem(*, condition: Expression, qualifier: str, dataset: SlayerDataset, target: SlayerDataset,
-                     field_type: FieldType) -> Optional[str]:
-    """Why a condition's instant cannot be compared with the range key it tests."""
-    text = portable_text(condition)
-    assert text is not None
-    lowers, uppers = _tests(text, dataset.name, qualifier)
-    for test in (*lowers, *uppers):
-        bound = next((e for e in target.range_keys if _same_field(test.field, e.start) or _same_field(test.field, e.end)),
-                     None)
-        if bound is None:
-            continue
-        bound_field = target.get_field(_declared(test.field, target))
-        instant_type = _value_type(test.instant, field_type, declaring=dataset.name, qualifier=qualifier)
-        if bound_field is not None and not _comparable(instant_type, bound_field.datatype):
-            written = next((r.written for n in walk_parsed(test.instant) if isinstance(n, (Ref, DottedRef))
-                            for r in [_side(n, declaring=dataset.name, qualifier=qualifier)]
-                            if isinstance(r, ConditionRef)), "the instant")
-            return (f"condition compares {written!r} ({instant_type}) with {test.field!r} ({bound_field.datatype}) of "
-                    f"{target.name!r}'s {range_key_text(bound)}, which cannot be compared")
     return None
 
 
 def _declared(name: str, dataset: SlayerDataset) -> str:
     return match_name(name=name, declared=[f.name for f in dataset.fields], quoted=False) or name
-
-
-def check_relationship_conditions(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
-    """Refuse a relationship of ``dataset`` whose condition fails its checks, its target's side where the target is in
-    ``peers`` (or is ``dataset``)."""
-    for relationship in dataset.relationships:
-        target = dataset if relationship.to == dataset.name else peers.get(relationship.to)
-        problem = relationship_problem(relationship=relationship, dataset=dataset, target=target)
-        if problem is not None:
-            raise RelationshipConditionError(
-                summary=f"dataset {dataset.name!r}: {relationship_label(to=relationship.to, name=relationship.name)} "
-                        f"{problem}")
 
 
 def condition_over_aliases(*, condition: Expression | None, declaring: str, qualifier: str, source: str,
@@ -492,7 +435,7 @@ def _calls_as_of(text: str) -> bool:
         parsed = parse_expr(text)
     except ValueError:
         return False
-    return any(isinstance(n, ScalarCall) and n.name == AS_OF for n in walk_parsed(parsed))
+    return any(isinstance(n, AsOf) for n in walk_parsed(parsed))
 
 
 def refuse_stray_as_of(dataset: SlayerDataset) -> None:

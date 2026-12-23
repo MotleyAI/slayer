@@ -240,8 +240,6 @@ SCALAR_SPECS: Mapping[str, ScalarSpec] = MappingProxyType({
     "current_date": _spec(0, 0, sql=False, ossie=(0,)),
     "now": _spec(0, 0, sql=False),
     "current_time": _spec(0, 0, sql=False, result=DataType.TIME, ossie=(0,)),
-    # The instant an earlier interval hop binds; read in a relationship's condition only.
-    AS_OF: _spec(0, 0, sql=False),
 })
 
 SCALAR_FUNCTIONS: frozenset[str] = frozenset(SCALAR_SPECS)
@@ -646,6 +644,17 @@ def _sort_kwargs_tuple(v):
     if v is None:
         return ()
     return tuple(sorted(v, key=lambda kv: kv[0]))
+
+
+class AsOfKey(_LeafKey, frozen=True):
+    """``as_of()`` in a relationship's condition: the instant an earlier interval hop on the path binds, supplied
+    when the hop is joined; ``datatype`` that of the value it is compared with, once known. Phase ROW."""
+
+    datatype: Optional[DataType] = None
+
+    @property
+    def phase(self) -> Phase:
+        return Phase.ROW
 
 
 class AggregateKey(_FrozenKey, frozen=True):
@@ -1327,6 +1336,7 @@ ValueKey = Union[
     AttachedKey,
     RelativeGrainKey,
     FillMemberKey,
+    AsOfKey,
 ]
 
 
@@ -1497,6 +1507,7 @@ KIND_POLICY: dict[type, KindPolicy] = {
     AttachedKey: KindPolicy(slottable=True),
     RelativeGrainKey: KindPolicy(),
     FillMemberKey: KindPolicy(),
+    AsOfKey: KindPolicy(),
 }
 SLOT_COMPOSITE_KINDS: Tuple[type, ...] = tuple(k for k, p in KIND_POLICY.items() if p.slot_composite)
 
@@ -2013,6 +2024,8 @@ def _window_argument(key: object) -> Optional["ValueKey"]:
 
 def temporal_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataType]:
     """DATE / TIMESTAMP when ``key`` is provably temporal, else ``None``; field leaves type via ``field_type``."""
+    if isinstance(key, AsOfKey):
+        return key.datatype if key.datatype in TEMPORAL_TYPES else None
     if isinstance(key, FIELD_TYPED_KINDS):
         t = field_type(key)
         return t if t in TEMPORAL_TYPES else None
@@ -2611,6 +2624,8 @@ def value_type(
     """``key``'s type; ``None`` only for NULL or an unresolvable field leaf."""
     if isinstance(key, LiteralKey):
         return literal_type(key.value)
+    if isinstance(key, AsOfKey):
+        return key.datatype
     if isinstance(key, FIELD_TYPED_KINDS):
         return field_type(key)
     if isinstance(key, CastKey):

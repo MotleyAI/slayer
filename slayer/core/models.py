@@ -1478,6 +1478,10 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
+    # Runtime-only: the condition as the datasource's own SQL once resolved, or why it cannot run there.
+    _native_condition: str | None = PrivateAttr(default=None)
+    _native_instant: str | None = PrivateAttr(default=None)
+    _condition_error: Exception | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1509,6 +1513,27 @@ class DatasetRelationship(DatasetPart):
     def as_inherited(self, origin: RelationshipOrigin) -> "DatasetRelationship":
         out = self.model_copy()
         out._inherited_from = origin
+        return out
+
+    @property
+    def native_condition(self) -> str | None:
+        """The condition as the datasource's own SQL, once resolved for it."""
+        return self._native_condition
+
+    @property
+    def native_instant(self) -> str | None:
+        """An interval hop's instant as the datasource's own SQL, once resolved for it."""
+        return self._native_instant
+
+    @property
+    def condition_error(self) -> Exception | None:
+        """Why the condition cannot run on the datasource it was resolved for."""
+        return self._condition_error
+
+    def with_native_condition(self, text: str | None, *, instant: str | None = None,
+                              error: Exception | None = None) -> "DatasetRelationship":
+        out = self.model_copy()
+        out._native_condition, out._native_instant, out._condition_error = text, instant, error
         return out
 
     @field_validator("ai_context", mode="before")
