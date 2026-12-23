@@ -449,6 +449,7 @@ class TestProjectionPlannerTimeDimensions:
             typing=SHOP_TYPING,
             metrics=[dm],
             filters=[],
+            filter_positions=[],
             order=[],
         )
         assert len(plan.public_projection) == 1

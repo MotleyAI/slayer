@@ -218,7 +218,7 @@ class TestReadPositionRule:
         share = ArithmeticKey(op="/", operands=(_attached(), _total(_attached())))
         plan = ProjectionPlanner().plan(
             metrics=[DeclaredMetric(bound=BoundExpr(value_key=share), declared_name="s", public_name="s")],
-            filters=[], order=[], typing=SHOP_TYPING)
+            filters=[], filter_positions=[], order=[], typing=SHOP_TYPING)
         for key, expected in ((share, Phase.POST), (_total(_attached()), Phase.POST), (_attached(), Phase.ROW)):
             found = plan.registry.find_by_key(key)
             assert found is not None
@@ -231,7 +231,7 @@ class TestReadPositionRule:
                               descending=(True,), partition_keys=Grain.of([partition]))
         plan = ProjectionPlanner().plan(
             metrics=[DeclaredMetric(bound=BoundExpr(value_key=ranked), declared_name="r", public_name="r")],
-            filters=[], order=[], typing=SHOP_TYPING)
+            filters=[], filter_positions=[], order=[], typing=SHOP_TYPING)
         found = plan.registry.find_by_key(partition)
         assert found is not None
         assert plan.registry.get(found).phase is Phase.ROW

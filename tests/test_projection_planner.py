@@ -46,6 +46,7 @@ class TestDeclaredMeasures:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[],
         )
         public_slots = [
@@ -73,6 +74,7 @@ class TestDeclaredMeasures:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[],
         )
         # Both public_projection entries point at the same slot.
@@ -127,6 +129,7 @@ class TestHiddenSlots:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[
                 OrderSpec(
                     bound=BoundExpr(value_key=_amount_sum()),
@@ -255,6 +258,7 @@ class TestPlanFilters:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[
                 OrderSpec(bound=BoundExpr(value_key=order_expr),
                           direction="desc"),
@@ -303,6 +307,7 @@ class TestDev1501CanonicalNameWithAggArgs:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[
                 OrderSpec(bound=BoundExpr(value_key=k_cr), direction="desc"),
                 OrderSpec(bound=BoundExpr(value_key=k_up), direction="asc"),
@@ -353,6 +358,7 @@ class TestDev1501CanonicalNameWithAggArgs:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[
                 OrderSpec(bound=BoundExpr(value_key=k_p50), direction="desc"),
                 OrderSpec(bound=BoundExpr(value_key=k_p95), direction="desc"),
@@ -392,6 +398,7 @@ class TestDev1501CanonicalNameWithAggArgs:
                 ),
             ],
             filters=[],
+            filter_positions=[],
             order=[
                 OrderSpec(bound=BoundExpr(value_key=agg), direction="desc"),
             ],

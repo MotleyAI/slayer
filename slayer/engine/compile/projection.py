@@ -373,7 +373,7 @@ class ProjectionPlanner:
         filters: List[BoundFilter],
         order: List[OrderSpec],
         typing: SlotTyping,
-        filter_positions: Sequence[ReadPosition] = (),
+        filter_positions: Sequence[ReadPosition],
     ) -> ProjectionPlan:
         """``filter_positions``: each filter's read position, aligned with ``filters``."""
         registry = ValueRegistry(typing=typing, dims=frozenset(m.bound.value_key for m in metrics if m.is_dimension))
