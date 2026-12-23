@@ -2593,31 +2593,35 @@ def _format_edit_entry_lines(entry: EditDatasetDelete) -> list[str]:
     return lines
 
 
+_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, CompleteMemberFinding)
+
+
+def _finding_line(
+    entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | CompleteMemberFinding,
+) -> str:
+    """The one line a validation finding prints as."""
+    if isinstance(entry, NarrowedAccessFinding):
+        return (f"NARROWED ACCESS: {entry.dataset_name} (datasource: {entry.data_source}) "
+                f"reads {', '.join(entry.narrowed_by)}")
+    if isinstance(entry, RetypeFinding):
+        return f"RE-TYPE: {entry.summary}"
+    if isinstance(entry, UntypedFinding):
+        return f"UNTYPED: {entry.summary}"
+    if isinstance(entry, OntologyFinding):
+        return f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}"
+    samples = ", ".join(str(s) for s in entry.samples)
+    return (f"COMPLETE MEMBER: composite {entry.dataset_name}'s member {entry.member} lacks "
+            f"{entry.missing} key(s) other members hold (e.g. {samples})")
+
+
 def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str:
     """Render a List[ToDeleteEntry] as human-readable text for CLI output."""
     if not entries:
         return "No drift detected."
     lines: list[str] = []
     for entry in entries:
-        if isinstance(entry, NarrowedAccessFinding):
-            lines.append(
-                f"NARROWED ACCESS: {entry.dataset_name} (datasource: {entry.data_source}) "
-                f"reads {', '.join(entry.narrowed_by)}"
-            )
-            continue
-        if isinstance(entry, RetypeFinding):
-            lines.append(f"RE-TYPE: {entry.summary}")
-            continue
-        if isinstance(entry, UntypedFinding):
-            lines.append(f"UNTYPED: {entry.summary}")
-            continue
-        if isinstance(entry, OntologyFinding):
-            lines.append(f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}")
-            continue
-        if isinstance(entry, CompleteMemberFinding):
-            samples = ", ".join(str(s) for s in entry.samples)
-            lines.append(f"COMPLETE MEMBER: composite {entry.dataset_name}'s member {entry.member} lacks "
-                         f"{entry.missing} key(s) other members hold (e.g. {samples})")
+        if isinstance(entry, _FINDINGS):
+            lines.append(_finding_line(entry))
             continue
         if entry.tool == "delete_dataset":
             lines.append(

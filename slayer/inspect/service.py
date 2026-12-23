@@ -915,6 +915,17 @@ class InspectService:
             )
         return self._markdown_with_warnings(learnings.with_markdown("\n".join(md_lines)), warnings)
 
+    async def _inspected_canonical(self, reference: str) -> str | None:
+        """``reference``'s canonical dataset id, the time spine's included; ``None`` when it names no dataset."""
+        canonical = await self._resolve_dataset_canonical(reference)
+        read = entity_segments(reference) or (reference,)
+        if canonical is None and read[-1] == TIME_SPINE_DATASET:
+            spine = await self._storage.get_dataset_or_builtin(
+                TIME_SPINE_DATASET, data_source=read[0] if len(read) > 1 else None,
+            )
+            canonical = entity_reference(spine.data_source, TIME_SPINE_DATASET) if spine is not None else None
+        return canonical
+
     async def _inspect_dataset(
         self,
         *,
@@ -928,15 +939,9 @@ class InspectService:
         warnings: list[str],
     ) -> _OneResult:
         try:
-            canonical = await self._resolve_dataset_canonical(reference)
+            canonical = await self._inspected_canonical(reference)
         except AmbiguousDatasetError as exc:
             return _OneResult(None, True, str(exc))
-        read = entity_segments(reference) or (reference,)
-        if canonical is None and read[-1] == TIME_SPINE_DATASET:
-            spine = await self._storage.get_dataset_or_builtin(
-                TIME_SPINE_DATASET, data_source=read[0] if len(read) > 1 else None,
-            )
-            canonical = entity_reference(spine.data_source, TIME_SPINE_DATASET) if spine is not None else None
         if canonical is None:
             return _OneResult(None, True, (
                 f"'{reference}' does not resolve to a dataset. Pass a "

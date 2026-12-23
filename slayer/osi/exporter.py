@@ -728,22 +728,12 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     if unknown:
         raise OsiExportError(f"Unknown dataset(s) in datasource {datasource!r}: {', '.join(unknown)}.")
     selected = sorted(set(datasets)) if datasets is not None else sorted(stored)
-    composites = [n for n in selected if stored[n].composite is not None]
-    notes: list[ConversionWarning] = []
-    if not extensions:
-        for name in composites:
-            stored[name] = await _composite_as_sql(engine=engine, dataset=stored[name], stored=stored)
-            notes.append(ConversionWarning(
-                message=f"Composite dataset {name!r} exports as the SQL of its rows and own fields; its members, "
-                        "their bindings and what they expose are not exported.",
-                severity="dropped", category="dataset", dataset_name=name,
-                suggestion="Export with SLAYER extensions to keep it a composite."))
+    notes: list[ConversionWarning] = [] if extensions else await _composites_as_sql(engine=engine, stored=stored, selected=selected)
     virtual = await _expanded_query_backed(engine=engine, stored=stored, selected=selected)
     resolved = await engine.resolved_datasets(list(stored.values()), datasource=config)
     parsed = [data for _, _, data in documents]
     # Without extensions a dataset's access tags would be dropped: such a dataset needs the report path.
-    plain = (extensions or not (any(d.access_tags for d in stored.values()) or any(
-        _access_tags(d) for doc in parsed for d in doc["datasets"]))) and not notes
+    plain = (extensions or not _access_tagged(stored=stored, parsed=parsed)) and not notes
     verbatim = _verbatim_text(documents, stored=stored, datasets=datasets,
                               dialect=dialect_for_ds_type(config.type)) if plain else None
     if verbatim is not None:
@@ -755,6 +745,26 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     result.warnings = [*left_out, *notes, *result.warnings]
     result.text = dump_yaml(result.document)
     return result
+
+
+def _access_tagged(*, stored: dict[str, SlayerDataset], parsed: list[Any]) -> bool:
+    """Whether a stored or documented dataset carries access tags."""
+    return any(d.access_tags for d in stored.values()) or any(
+        _access_tags(d) for doc in parsed for d in doc["datasets"])
+
+
+async def _composites_as_sql(*, engine: SlayerQueryEngine, stored: dict[str, SlayerDataset],
+                             selected: list[str]) -> list[ConversionWarning]:
+    """Replaces each selected composite in ``stored`` with :func:`_composite_as_sql`; a note for each."""
+    notes: list[ConversionWarning] = []
+    for name in [n for n in selected if stored[n].composite is not None]:
+        stored[name] = await _composite_as_sql(engine=engine, dataset=stored[name], stored=stored)
+        notes.append(ConversionWarning(
+            message=f"Composite dataset {name!r} exports as the SQL of its rows and own fields; its members, "
+                    "their bindings and what they expose are not exported.",
+            severity="dropped", category="dataset", dataset_name=name,
+            suggestion="Export with SLAYER extensions to keep it a composite."))
+    return notes
 
 
 async def _composite_as_sql(*, engine: SlayerQueryEngine, dataset: SlayerDataset,

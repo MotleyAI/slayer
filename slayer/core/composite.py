@@ -194,36 +194,43 @@ class _Resolver:
 
     def resolve_members(self) -> None:
         kind = self.definition.row_definition
-        aliases: list[str] = []
-        if kind == "base":
-            base = self.definition.base_member
-            assert base is not None
-            found = self.as_member(self.peer(base.dataset, what="the base"))
-            aliases.append(base.alias or base.dataset)
-            self.add_member(base, dataset=found, alias=aliases[-1], to_one=True, base=True)
+        aliases: list[str] = [self.add_base()] if kind == "base" else []
         operands = self.relation_operands() if kind == "relation" else {}
         for entry in self.definition.members:
-            alias = entry.name
-            if alias in aliases:
-                self.problems.append(f"two members share the alias '{alias}'")
+            if entry.name in aliases:
+                self.problems.append(f"two members share the alias '{entry.name}'")
                 continue
-            aliases.append(alias)
+            aliases.append(entry.name)
             if kind == "relation":
-                if alias not in operands:
-                    self.problems.append(f"member '{alias}' names no alias of the relation "
-                                         f"({', '.join(operands) or 'none'})")
-                    continue
-                self.add_member(entry, dataset=operands[alias], alias=alias, to_one=True)
-                continue
-            if entry.dataset is None:
-                self.problems.append(f"member '{alias}' names no dataset")
-                continue
-            found = self.as_member(self.peer(entry.dataset, what=f"member '{alias}'"))
-            self.add_member(entry, dataset=found, alias=alias, to_one=self.member_to_one(entry, found))
-        if kind == "relation":
-            for alias, dataset in operands.items():
-                if alias not in aliases:
-                    self.add_member(CompositeMember(alias=alias), dataset=dataset, alias=alias, to_one=True)
+                self.add_operand_member(entry, operands=operands)
+            else:
+                self.add_named_member(entry)
+        for alias, dataset in operands.items():
+            if alias not in aliases:
+                self.add_member(CompositeMember(alias=alias), dataset=dataset, alias=alias, to_one=True)
+
+    def add_base(self) -> str:
+        """Adds the base member; returns its alias."""
+        base = self.definition.base_member
+        assert base is not None
+        found = self.as_member(self.peer(base.dataset, what="the base"))
+        alias = base.alias or base.dataset
+        self.add_member(base, dataset=found, alias=alias, to_one=True, base=True)
+        return alias
+
+    def add_operand_member(self, entry: CompositeMember, *, operands: dict[str, SlayerDataset | None]) -> None:
+        if entry.name not in operands:
+            self.problems.append(f"member '{entry.name}' names no alias of the relation "
+                                 f"({', '.join(operands) or 'none'})")
+            return
+        self.add_member(entry, dataset=operands[entry.name], alias=entry.name, to_one=True)
+
+    def add_named_member(self, entry: CompositeMember) -> None:
+        if entry.dataset is None:
+            self.problems.append(f"member '{entry.name}' names no dataset")
+            return
+        found = self.as_member(self.peer(entry.dataset, what=f"member '{entry.name}'"))
+        self.add_member(entry, dataset=found, alias=entry.name, to_one=self.member_to_one(entry, found))
 
     def relation_operands(self) -> dict[str, SlayerDataset | None]:
         relation = self.definition.relation
@@ -256,19 +263,23 @@ class _Resolver:
         if len(complete) > 1:
             self.problems.append(f"more than one member is complete: {', '.join(repr(c) for c in complete)}")
         for entry in self.definition.members:
-            member = self.member(entry.name)
-            for part in parts:
-                if part not in entry.on:
-                    self.problems.append(f"member '{entry.name}' binds no key part '{part}'")
-            if member is not None and member.dataset is not None:
-                for part, binding in entry.on.items():
-                    if part not in parts:
-                        self.problems.append(f"member '{entry.name}' binds '{part}', which is no key part")
-                    else:
-                        self.binding_reads(entry.name, member.dataset, part=part, binding=binding)
+            self.check_key_member(entry, parts=parts)
         for part in parts:
             self.types[part] = self.bound_type(part)
             self.names.append(CompositeName(name=part, kind="key"))
+
+    def check_key_member(self, entry: CompositeMember, *, parts: list[str]) -> None:
+        for part in parts:
+            if part not in entry.on:
+                self.problems.append(f"member '{entry.name}' binds no key part '{part}'")
+        member = self.member(entry.name)
+        if member is None or member.dataset is None:
+            return
+        for part, binding in entry.on.items():
+            if part not in parts:
+                self.problems.append(f"member '{entry.name}' binds '{part}', which is no key part")
+            else:
+                self.binding_reads(entry.name, member.dataset, part=part, binding=binding)
 
     def check_shared(self) -> None:
         shared = self.definition.shared or []
@@ -276,15 +287,7 @@ class _Resolver:
         if len(timed) > 1:
             self.problems.append(f"shared relationships {', '.join(repr(t) for t in timed)} are all time")
         for relationship in shared:
-            target = None
-            if relationship.to is not None:
-                target = self.peers.get(relationship.to)
-                if target is None:
-                    self.problems.append(f"shared relationship '{relationship.name}': 'to' names no dataset "
-                                         f"'{relationship.to}'")
-                elif relationship.time:
-                    self.problems.append(f"shared relationship '{relationship.name}' is time and so a value, "
-                                         f"not a relationship to '{relationship.to}'")
+            target = self.shared_target(relationship)
             for entry in self.definition.members:
                 if relationship.name in entry.on:
                     self.check_binding(entry, relationship, target)
@@ -296,6 +299,19 @@ class _Resolver:
                 if bound not in names:
                     self.problems.append(f"member '{entry.name}' binds '{bound}', which is no shared relationship")
 
+    def shared_target(self, relationship: SharedRelationship) -> SlayerDataset | None:
+        """The dataset a shared relationship's ``to`` names, if any."""
+        if relationship.to is None:
+            return None
+        target = self.peers.get(relationship.to)
+        if target is None:
+            self.problems.append(f"shared relationship '{relationship.name}': 'to' names no dataset "
+                                 f"'{relationship.to}'")
+        elif relationship.time:
+            self.problems.append(f"shared relationship '{relationship.name}' is time and so a value, "
+                                 f"not a relationship to '{relationship.to}'")
+        return target
+
     def check_binding(self, entry: CompositeMember, relationship: SharedRelationship,
                       target: SlayerDataset | None) -> None:
         member = self.member(entry.name)
@@ -304,33 +320,44 @@ class _Resolver:
             return
         binding = entry.on[relationship.name]
         if isinstance(binding, RelationshipBinding):
-            edge = next((r for r in dataset.relationships if (r.name or r.to) == binding.relationship), None)
-            if edge is None or (relationship.to is not None and edge.to != relationship.to):
-                self.problems.append(f"member '{entry.name}' binds '{relationship.name}' by relationship "
-                                     f"'{binding.relationship}', which is no relationship of '{dataset.name}' to "
-                                     f"'{relationship.to}'")
+            self.check_edge_binding(alias=entry.name, dataset=dataset, relationship=relationship, binding=binding)
             return
         texts = binding if isinstance(binding, list) else [binding]
         for text in texts:
             self.binding_reads(entry.name, dataset, part=relationship.name, binding=text)
         if relationship.time:
-            field = dataset.get_field(texts[0]) if len(texts) == 1 else None
-            if field is None or not field.axis_candidate:
-                self.problems.append(f"member '{entry.name}' binds time '{relationship.name}' to '{texts[0]}', "
-                                     "which is no time field")
-            return
-        if target is None:
-            return
+            self.check_time_binding(alias=entry.name, dataset=dataset, relationship=relationship, texts=texts)
+        elif target is not None:
+            self.check_key_binding(alias=entry.name, dataset=dataset, relationship=relationship, target=target,
+                                   texts=texts)
+
+    def check_edge_binding(self, *, alias: str, dataset: SlayerDataset, relationship: SharedRelationship,
+                           binding: RelationshipBinding) -> None:
+        edge = next((r for r in dataset.relationships if (r.name or r.to) == binding.relationship), None)
+        if edge is None or (relationship.to is not None and edge.to != relationship.to):
+            self.problems.append(f"member '{alias}' binds '{relationship.name}' by relationship "
+                                 f"'{binding.relationship}', which is no relationship of '{dataset.name}' to "
+                                 f"'{relationship.to}'")
+
+    def check_time_binding(self, *, alias: str, dataset: SlayerDataset, relationship: SharedRelationship,
+                           texts: list[Any]) -> None:
+        field = dataset.get_field(texts[0]) if len(texts) == 1 else None
+        if field is None or not field.axis_candidate:
+            self.problems.append(f"member '{alias}' binds time '{relationship.name}' to '{texts[0]}', "
+                                 "which is no time field")
+
+    def check_key_binding(self, *, alias: str, dataset: SlayerDataset, relationship: SharedRelationship,
+                          target: SlayerDataset, texts: list[Any]) -> None:
         key = target_key(target)
         if len(texts) != len(key):
-            self.problems.append(f"member '{entry.name}' binds '{relationship.name}' to {len(texts)} expression(s); "
+            self.problems.append(f"member '{alias}' binds '{relationship.name}' to {len(texts)} expression(s); "
                                  f"'{target.name}' has a primary key of {len(key)}: {key}")
             return
         for text, part in zip(texts, key):
             got = self.binding_type(dataset, text)
             want = self.field_type(target, part) if target.composite is None else self.composite_type(target, part)
             if got is not None and want is not None and _type_family(got) != _type_family(want):
-                self.problems.append(f"member '{entry.name}' binds '{relationship.name}' to '{text}' ({got.value}); "
+                self.problems.append(f"member '{alias}' binds '{relationship.name}' to '{text}' ({got.value}); "
                                      f"'{target.name}.{part}' is {want.value}")
 
     def binding_reads(self, alias: str, dataset: SlayerDataset, *, part: str, binding: Any) -> None:
@@ -351,30 +378,36 @@ class _Resolver:
     def check_base(self) -> None:
         aliases = [m.alias for m in self.members]
         for entry in self.definition.members:
-            member = self.member(entry.name)
-            parent_alias = entry.from_ or aliases[0]
-            parent = self.member(parent_alias)
-            if parent_alias not in aliases or parent_alias == entry.name:
-                self.problems.append(f"member '{entry.name}': 'from' names no member '{parent_alias}'")
-                continue
-            if (entry.type or "left") not in _JOIN_TYPES:
-                self.problems.append(f"member '{entry.name}': join type '{entry.type}' is neither left nor inner")
-            if not entry.on:
-                self.problems.append(f"member '{entry.name}' joins on no field")
-            for left, right in entry.on.items():
-                if not isinstance(right, str):
-                    self.problems.append(f"member '{entry.name}' joins '{left}' to no field")
-                    continue
-                if parent is not None and parent.dataset is not None and parent.dataset.get_field(left) is None:
-                    self.problems.append(f"member '{entry.name}' joins on '{left}', which '{parent_alias}' does not "
-                                         "have")
-                if member is not None and member.dataset is not None and member.dataset.get_field(right) is None:
-                    self.problems.append(f"member '{entry.name}' joins on '{right}', which '{entry.name}' does not "
-                                         "have")
-            if member is not None:
-                self.members[self.members.index(member)] = member.model_copy(update={
-                    "parent": parent_alias, "to_one": _chained(member.to_one, parent.to_one if parent else True)})
+            self.check_base_member(entry, aliases=aliases)
         self.check_tree()
+
+    def check_base_member(self, entry: CompositeMember, *, aliases: list[str]) -> None:
+        member = self.member(entry.name)
+        parent_alias = entry.from_ or aliases[0]
+        parent = self.member(parent_alias)
+        if parent_alias not in aliases or parent_alias == entry.name:
+            self.problems.append(f"member '{entry.name}': 'from' names no member '{parent_alias}'")
+            return
+        if (entry.type or "left") not in _JOIN_TYPES:
+            self.problems.append(f"member '{entry.name}': join type '{entry.type}' is neither left nor inner")
+        if not entry.on:
+            self.problems.append(f"member '{entry.name}' joins on no field")
+        for left, right in entry.on.items():
+            self.check_join_pair(entry.name, parent=parent, parent_alias=parent_alias, member=member, left=left,
+                                 right=right)
+        if member is not None:
+            self.members[self.members.index(member)] = member.model_copy(update={
+                "parent": parent_alias, "to_one": _chained(member.to_one, parent.to_one if parent else True)})
+
+    def check_join_pair(self, alias: str, *, parent: ResolvedMember | None, parent_alias: str,
+                        member: ResolvedMember | None, left: str, right: Any) -> None:
+        if not isinstance(right, str):
+            self.problems.append(f"member '{alias}' joins '{left}' to no field")
+            return
+        if parent is not None and parent.dataset is not None and parent.dataset.get_field(left) is None:
+            self.problems.append(f"member '{alias}' joins on '{left}', which '{parent_alias}' does not have")
+        if member is not None and member.dataset is not None and member.dataset.get_field(right) is None:
+            self.problems.append(f"member '{alias}' joins on '{right}', which '{alias}' does not have")
 
     def check_tree(self) -> None:
         parents = {m.alias: m.parent for m in self.members if not m.base}
@@ -466,23 +499,29 @@ class _Resolver:
             return None
         member = self.member(head)
         if member is not None:
-            leaf = parts[1]
-            if len(parts) > 2:
-                self.problems.append(f"{label} reads '{'.'.join(parts)}': '{parts[1]}' is past member '{head}', which "
-                                     "the composite does not reach")
-            elif leaf != "*" and leaf not in member.fields + (member.metrics if metric else []):
-                self.problems.append(f"{label} reads '{head}.{leaf}', which member '{head}' does not expose")
+            self.check_member_path(member, parts=parts, label=label, metric=metric)
             return member
         name = self.name(head)
         if name is not None and name.kind == "shared" and name.target is not None:
-            target = self.peers.get(name.target)
-            if target is not None and len(parts) == 2 and parts[1] != "*" and target.get_field(parts[1]) is None:
-                self.problems.append(f"{label} reads '{'.'.join(parts)}', which '{name.target}' does not have")
+            self.check_target_path(name.target, parts=parts, label=label)
             return None
         if name is not None and name.kind == "relationship":
             return None
         self.problems.append(f"{label} reads '{head}', which the composite does not reach")
         return None
+
+    def check_member_path(self, member: ResolvedMember, *, parts: list[str], label: str, metric: bool) -> None:
+        head, leaf = parts[0], parts[1]
+        if len(parts) > 2:
+            self.problems.append(f"{label} reads '{'.'.join(parts)}': '{leaf}' is past member '{head}', which "
+                                 "the composite does not reach")
+        elif leaf != "*" and leaf not in member.fields + (member.metrics if metric else []):
+            self.problems.append(f"{label} reads '{head}.{leaf}', which member '{head}' does not expose")
+
+    def check_target_path(self, target_name: str, *, parts: list[str], label: str) -> None:
+        target = self.peers.get(target_name)
+        if target is not None and len(parts) == 2 and parts[1] != "*" and target.get_field(parts[1]) is None:
+            self.problems.append(f"{label} reads '{'.'.join(parts)}', which '{target_name}' does not have")
 
     def check_home(self, field: DatasetField, read: list[ResolvedMember]) -> None:
         many = list(dict.fromkeys(m.alias for m in read if m.to_one is not True))
@@ -511,17 +550,23 @@ class _Resolver:
         kind = self.definition.row_definition
         for path in paths:
             member = self.reached(path, label=label)
-            name = self.name(path[-1] if len(path) == 1 else "")
-            if member is None and name is not None and name.kind == "field" and kind == "shared":
-                field = next((f for f in self.dataset.fields if f.name == name.name), None)
-                text = expression_text(field.expression) if field is not None else None
-                if text is not None and any(self.member(p[0]) for p in _paths(text) if len(p) > 1):
-                    self.problems.append(f"{label} reads field '{name.name}', which not every row has")
             if member is None:
+                if kind == "shared":
+                    self.check_filter_field(path, label=label)
                 continue
             if kind == "shared" or (kind == "key" and member.to_one is not True):
                 self.problems.append(f"{label} reads member '{member.alias}', which not every row of the composite "
                                      "has")
+
+    def check_filter_field(self, path: tuple[str, ...], *, label: str) -> None:
+        """A shared composite's filter reads no own field that reads a member."""
+        name = self.name(path[-1] if len(path) == 1 else "")
+        if name is None or name.kind != "field":
+            return
+        field = next((f for f in self.dataset.fields if f.name == name.name), None)
+        text = expression_text(field.expression) if field is not None else None
+        if text is not None and any(self.member(p[0]) for p in _paths(text) if len(p) > 1):
+            self.problems.append(f"{label} reads field '{name.name}', which not every row has")
 
     def check_bindings_portable(self) -> None:
         for entry in self.definition.members:
@@ -600,19 +645,25 @@ class _Resolver:
             return True
         read: list[str] = []
         for name in key:
-            found = self.name(name)
-            if found is None:
+            column = self.base_column(name, base=base)
+            if column is None:
                 return False
-            if found.kind == "flat_field" and found.member == base.alias:
-                read.append(found.target or name)
-                continue
-            field = next((f for f in self.dataset.fields if f.name == name), None)
-            text = expression_text(field.expression) if field is not None else None
-            parts = text.strip().split(".") if text else []
-            if len(parts) != 2 or parts[0] != base.alias:
-                return False
-            read.append(parts[1])
+            read.append(column)
         return any(set(k) <= set(read) for k in base.dataset.key_sets)
+
+    def base_column(self, name: str, *, base: ResolvedMember) -> str | None:
+        """The base field the composite's name ``name`` reads as is, if it reads one."""
+        found = self.name(name)
+        if found is None:
+            return None
+        if found.kind == "flat_field" and found.member == base.alias:
+            return found.target or name
+        field = next((f for f in self.dataset.fields if f.name == name), None)
+        text = expression_text(field.expression) if field is not None else None
+        parts = text.strip().split(".") if text else []
+        if len(parts) != 2 or parts[0] != base.alias:
+            return None
+        return parts[1]
 
     # -- the whole -----------------------------------------------------------------------------------------------
     def run(self) -> Resolution:

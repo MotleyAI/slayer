@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, InstanceOf
 
 from slayer.core.composite import Resolution, ResolvedMember, resolve
-from slayer.core.models import CompositeMember, RelationshipBinding, SlayerDataset
+from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, RelationshipBinding, SlayerDataset
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
@@ -51,7 +51,9 @@ def _arity(member: ResolvedMember) -> str:
 def _names(dataset: SlayerDataset | None, names: list[str], *, metrics: bool) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for name in names:
-        part = (dataset.get_metric(name) if metrics else dataset.get_field(name)) if dataset is not None else None
+        part: DatasetField | DatasetMetric | None = None
+        if dataset is not None:
+            part = dataset.get_metric(name) if metrics else dataset.get_field(name)
         entry: dict[str, Any] = {"name": name}
         if part is not None and part.description:
             entry["description"] = part.description
@@ -116,9 +118,7 @@ def composite_markdown(inspection: CompositeInspection) -> str:
         target = f" → `{shared['to']}`" if shared.get("to") else ""
         time = " (time)" if shared.get("time") else ""
         lines.append(f"- **shared:** `{shared['name']}`{target}{time}")
-    lines.append("")
-    lines.append("| member | dataset | on | rows | fields | metrics |")
-    lines.append("|---|---|---|---|---|---|")
+    lines.extend(["", "| member | dataset | on | rows | fields | metrics |", "|---|---|---|---|---|---|"])
     for m in payload["members"]:
         on = ", ".join(f"{k} = {v}" for k, v in (m.get("on") or {}).items())
         if m.get("from"):

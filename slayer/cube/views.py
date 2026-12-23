@@ -54,6 +54,15 @@ class _Member(BaseModel):
         return out
 
 
+def _view_name_read(node: Any) -> str | None:
+    """The view name a reference reads: a bare name, or ``CUBE.<name>``."""
+    if isinstance(node, Ref):
+        return node.name
+    if isinstance(node, DottedRef) and len(node.parts) == 2 and node.parts[0] == "CUBE":
+        return node.parts[1]
+    return None
+
+
 class _Names:
     def __init__(self) -> None:
         self.used: set[str] = set()
@@ -139,7 +148,7 @@ class ViewConversion:
                 "name": view.name, "data_source": self.data_source, "hidden": not view.public,
                 "description": view.description, "meta": meta, "composite": composite,
                 "fields": self.fields, "metrics": self.metrics, "filters": filters})
-        except Exception as exc:  # noqa: BLE001 — reported, the rest of the import goes on
+        except Exception as exc:  # noqa: BLE001 — reported while the rest of the import goes on
             self.issue(CubeIssueCategory.PARSE_ERROR, f"Could not build the composite: {exc}", severity="error")
             return None
 
@@ -249,21 +258,30 @@ class ViewConversion:
         target = ref.dimension_remap[dimension.name]
         parts = target.split(".")
         time = dimension.type == "time"
-        if parts[0] in (cube, ref.alias) and len(parts) == 2:
-            found = self.field_of(cube, parts[1], time=time)
-            if found is not None:
-                return found
-        if parts[0] in (cube, ref.alias) and len(parts) == 3:
-            relationship = next((r for r in self.datasets[cube].relationships if (r.name or r.to) == parts[1]), None)
-            if relationship is not None and (field := self.field_of(relationship.to, parts[2], time=time)) is not None:
-                if not time:
-                    return f"{relationship.name or relationship.to}.{field}"
-                if list(relationship.to_columns) == [field] and len(relationship.from_columns) == 1:
-                    return relationship.from_columns[0]
+        found = self.remap_target(cube, path=parts[1:], time=time) if parts[0] in (cube, ref.alias) else None
+        if found is not None:
+            return found
         category = CubeIssueCategory.VIEW_TIME_REMAP if time else CubeIssueCategory.DISCONNECTED_VIEW
         raise self.drop(category, f"'{dimension.name}' is remapped to '{target}', which is neither a dimension of "
                                   f"'{cube}'{' of type time' if time else ''} nor the key of a join to one",
                         member=cube)
+
+    def remap_target(self, cube: str, *, path: list[str], time: bool) -> str | None:
+        """What ``path`` past ``cube`` binds to: a field of ``cube``, a path through one of its joins, or (time) the
+        join's key."""
+        if len(path) == 1:
+            return self.field_of(cube, path[0], time=time)
+        if len(path) != 2:
+            return None
+        relationship = next((r for r in self.datasets[cube].relationships if (r.name or r.to) == path[0]), None)
+        field = self.field_of(relationship.to, path[1], time=time) if relationship is not None else None
+        if relationship is None or field is None:
+            return None
+        if not time:
+            return f"{relationship.name or relationship.to}.{field}"
+        if list(relationship.to_columns) == [field] and len(relationship.from_columns) == 1:
+            return relationship.from_columns[0]
+        return None
 
     def field_of(self, cube: str, dimension: str, *, time: bool) -> str | None:
         declared = next((d for d in self.cubes[cube].dimensions if d.name == dimension), None)
@@ -288,33 +306,54 @@ class ViewConversion:
             field = dataset.get_field(name)
             emitted = self.metric_names.get(cube, {}).get(name)
             if field is not None and any(d.name == name for d in cube_def.dimensions):
-                target = f"{through or alias}.{field.name}"
-                if member is not None and field.name not in member.fields:
-                    member.fields.append(field.name)
-                if member is not None and member.to_many:
-                    self.issue(CubeIssueCategory.LOSSY_MAPPING,
-                               f"'{name}' of '{cube}', reached over a to-many join, is read as "
-                               f"{self.view.name}.{alias}.{field.name}, not as a field of the view.",
-                               member=name, severity="info")
-                    continue
-                view_name = self.names.take(override.get("alias") or f"{prefix}{name}", "_col")
-                self.fields.append({"name": view_name, "expression": target, **self.overrides(override, cube, name)})
+                exposed = self.expose_field(name, column=field.name, cube=cube, alias=alias, through=through,
+                                            member=member, view_name=override.get("alias") or f"{prefix}{name}",
+                                            override=override)
             elif emitted is not None:
-                if through is not None:
-                    self.issue(CubeIssueCategory.COMPLEX_MEASURE,
-                               f"Measure '{name}' of '{cube}', a cube the view's facts share, is not on the view.",
-                               member=name, severity="info")
-                    continue
-                target = f"{alias}.{emitted}"
-                if member is not None and emitted not in member.metrics:
-                    member.metrics.append(emitted)
-                view_name = self.names.take(override.get("alias") or f"{prefix}{name}", "_measure")
-                self.metrics.append({"name": view_name, "expression": target, **self.overrides(override, cube, name)})
+                exposed = self.expose_metric(name, emitted=emitted, cube=cube, alias=alias, through=through,
+                                             member=member, view_name=override.get("alias") or f"{prefix}{name}",
+                                             override=override)
             else:
                 continue
+            if exposed is None:
+                continue
+            view_name, target = exposed
             self.references[view_name] = target
             self.view_names.setdefault((qualifier, name), view_name)
             self.view_names.setdefault((cube, name), view_name)
+
+    def expose_field(self, name: str, *, column: str, cube: str, alias: str | None, through: str | None,
+                     member: _Member | None, view_name: str, override: Mapping[str, Any]) -> tuple[str, str] | None:
+        """Cube dimension ``name`` (field ``column``) as a view field; its view name and target, ``None`` if not
+        one."""
+        target = f"{through or alias}.{column}"
+        if member is not None and column not in member.fields:
+            member.fields.append(column)
+        if member is not None and member.to_many:
+            self.issue(CubeIssueCategory.LOSSY_MAPPING,
+                       f"'{name}' of '{cube}', reached over a to-many join, is read as "
+                       f"{self.view.name}.{alias}.{column}, not as a field of the view.",
+                       member=name, severity="info")
+            return None
+        taken = self.names.take(view_name, "_col")
+        self.fields.append({"name": taken, "expression": target, **self.overrides(override, cube, name)})
+        return taken, target
+
+    def expose_metric(self, name: str, *, emitted: str, cube: str, alias: str | None, through: str | None,
+                      member: _Member | None, view_name: str, override: Mapping[str, Any]) -> tuple[str, str] | None:
+        """Cube measure ``name`` (metric ``emitted``) as a view metric; its view name and target, ``None`` if not
+        one."""
+        if through is not None:
+            self.issue(CubeIssueCategory.COMPLEX_MEASURE,
+                       f"Measure '{name}' of '{cube}', a cube the view's facts share, is not on the view.",
+                       member=name, severity="info")
+            return None
+        target = f"{alias}.{emitted}"
+        if member is not None and emitted not in member.metrics:
+            member.metrics.append(emitted)
+        taken = self.names.take(view_name, "_measure")
+        self.metrics.append({"name": taken, "expression": target, **self.overrides(override, cube, name)})
+        return taken, target
 
     def member(self, alias: str | None) -> _Member | None:
         if alias is None:
@@ -331,8 +370,12 @@ class ViewConversion:
         if ref.includes in (None, "*"):
             private = {d.name for d in cube.dimensions if not d.public} | {m.name for m in cube.measures if not m.public}
             return [(n, {}) for n in offered if n not in exclude and n not in private]
+        return self.listed(ref.includes or [], offered=offered, exclude=exclude)
+
+    def listed(self, includes: list[str | dict[str, Any]] | str, *, offered: list[str], exclude: set[str]) -> list[tuple[str, dict[str, Any]]]:
+        """The members an include list names, offered and not excluded, with each one's overrides."""
         out: list[tuple[str, dict[str, Any]]] = []
-        for entry in ref.includes or []:
+        for entry in includes:
             name = entry.get("name") if isinstance(entry, dict) else entry
             if not isinstance(name, str) or not name:
                 self.issue(CubeIssueCategory.PARSE_ERROR, f"View include entry {entry!r} has no valid 'name'; skipped.")
@@ -362,9 +405,7 @@ class ViewConversion:
         unknown: list[str] = []
 
         def respell(node: Any) -> Any:
-            name = node.name if isinstance(node, Ref) else (
-                node.parts[1] if isinstance(node, DottedRef) and len(node.parts) == 2 and node.parts[0] == "CUBE"
-                else None)
+            name = _view_name_read(node)
             if name is None:
                 return None
             if name not in self.references:

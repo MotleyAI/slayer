@@ -38,7 +38,7 @@ from slayer.core.enums import (
     TimeGranularity,
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
-from slayer.core.composite import as_tables, resolve as resolve_composite
+from slayer.core.composite import CompositeName, Resolution, ResolvedMember, as_tables, resolve as resolve_composite
 from slayer.core.errors import (
     CompositeBoundaryError,
     DatasetKeyError,
@@ -771,6 +771,17 @@ def _collect_rows(key: str, inferred: "_StageInference", *, supplies: Dict[str, 
         pins[key] = inferred.pin
     if inferred.anchor is not None:
         anchors[key] = inferred.anchor
+
+
+def _composite_item_boundary(*, composite: str, parts: Sequence[str], name: CompositeName | None,
+                             member: ResolvedMember | None, resolution: Resolution) -> CompositeBoundaryError:
+    """The refusal of a recommend item ``parts`` reading past what composite ``composite`` reaches."""
+    if name is None:
+        place, segment = composite, parts[1]
+    else:
+        place, segment = f"{composite}.{parts[1]}", parts[2] if len(parts) > 2 else parts[1]
+    return CompositeBoundaryError(composite=composite, place=place, segment=segment,
+                                  reachable=resolution.reachable() if member is None else member.fields)
 
 
 def _with_default_order(query: SlayerQuery) -> SlayerQuery:
@@ -3418,10 +3429,8 @@ class SlayerQueryEngine:
             return _ResolvedItem(input_item=raw, data_source=head.data_source, dataset=head.name,
                                  leaf=f"{parts[1]}.{parts[2]}", suffix=suffix,
                                  attachment=suffix is not None or parts[2] in member.metrics)
-        place = head.name if name is None else f"{head.name}.{parts[1]}"
-        segment = parts[1] if name is None else parts[2] if len(parts) > 2 else parts[1]
-        raise CompositeBoundaryError(composite=head.name, place=place, segment=segment,
-                                     reachable=resolution.reachable() if member is None else member.fields)
+        raise _composite_item_boundary(composite=head.name, parts=parts, name=name, member=member,
+                                       resolution=resolution)
 
     async def _resolve_dotted_recommend_item(
         self, *, raw: str, entity_ref: str, data_source: str | None,

@@ -148,91 +148,78 @@ class _Respeller:
         if name is None:
             raise self.boundary(dataset.name, place, segment, resolution.reachable())
         if name.kind == "member":
-            member = resolution.member(segment)
-            assert member is not None
-            if len(rest) == 1:
-                return None
-            if member.dataset is not None and is_composite(member.dataset):
-                return await self.composite(member.dataset, parts=parts, at=at + 1)
-            leaf = rest[1]
-            if leaf != "*" and leaf not in member.fields + member.metrics:
-                raise self.boundary(dataset.name, f"{place}.{segment}", leaf, [*member.fields, *member.metrics])
-            if len(rest) > 2:
-                raise self.boundary(dataset.name, f"{place}.{segment}.{leaf}", rest[2], [])
-            return None
+            return await self.through_member(dataset, resolution=resolution, parts=parts, at=at)
         if name.kind == "shared" and name.target is not None and len(rest) > 1:
-            target = await self.store.dataset(name.target, data_source=dataset.data_source)
-            if target is None:
-                return None
-            if is_composite(target):
-                return await self.composite(target, parts=parts, at=at + 1)
-            if len(rest) > 2:
-                offered = [f.name for f in target.fields] + [m.name for m in target.metrics if m.name]
-                raise self.boundary(dataset.name, f"{place}.{segment}", rest[2] if rest[1] in offered else rest[1],
-                                    offered)
-            return None
+            return await self.through_shared(dataset, target_name=name.target, parts=parts, at=at)
         if name.kind == "relationship":
             target = await self.store.dataset(name.target or "", data_source=dataset.data_source)
             return None if target is None else await self.walk(target, parts=parts, at=at + 1)
         if len(rest) > 1:
             raise self.boundary(dataset.name, f"{place}.{segment}", rest[1], [])
         if name.kind in ("field", "flat_field"):
-            expression = own_field_expressions(resolution).get(segment)
-            if expression is None:
-                return None
-            text = under(expression, *prefix)
-            self.default({n: dataset.query_variables[n] for n in variable_names(text) if n in dataset.query_variables})
-            self.columns[(prefix[0], (*prefix[1:],), segment)] = (prefix[0], (*prefix[1:],), segment)
-            inner = _Respeller(self.store, data_source=dataset.data_source, siblings=self.siblings)
-            text = await inner.text(text)
-            self.default(inner.defaults)
-            parsed = parse_expr(text)
-            if isinstance(parsed, DottedRef):
-                self.columns[(parsed.parts[0], parsed.parts[1:-1], parsed.parts[-1])] = (
-                    prefix[0], (*prefix[1:],), segment)
-            return parsed
+            return await self.own_field(dataset, resolution=resolution, prefix=prefix, segment=segment)
         return None
+
+    async def through_member(self, dataset: SlayerDataset, *, resolution: Resolution, parts: tuple[str, ...],
+                             at: int) -> Any:
+        place, rest = ".".join(parts[:at]), parts[at:]
+        segment = rest[0]
+        member = resolution.member(segment)
+        assert member is not None
+        if len(rest) == 1:
+            return None
+        if member.dataset is not None and is_composite(member.dataset):
+            return await self.composite(member.dataset, parts=parts, at=at + 1)
+        leaf = rest[1]
+        if leaf != "*" and leaf not in member.fields + member.metrics:
+            raise self.boundary(dataset.name, f"{place}.{segment}", leaf, [*member.fields, *member.metrics])
+        if len(rest) > 2:
+            raise self.boundary(dataset.name, f"{place}.{segment}.{leaf}", rest[2], [])
+        return None
+
+    async def through_shared(self, dataset: SlayerDataset, *, target_name: str, parts: tuple[str, ...],
+                             at: int) -> Any:
+        place, rest = ".".join(parts[:at]), parts[at:]
+        target = await self.store.dataset(target_name, data_source=dataset.data_source)
+        if target is None:
+            return None
+        if is_composite(target):
+            return await self.composite(target, parts=parts, at=at + 1)
+        if len(rest) > 2:
+            offered = [f.name for f in target.fields] + [m.name for m in target.metrics if m.name]
+            raise self.boundary(dataset.name, f"{place}.{rest[0]}", rest[2] if rest[1] in offered else rest[1],
+                                offered)
+        return None
+
+    async def own_field(self, dataset: SlayerDataset, *, resolution: Resolution, prefix: tuple[str, ...],
+                        segment: str) -> Any:
+        """Own field ``segment`` of the composite read at ``prefix``, respelled onto its reading."""
+        expression = own_field_expressions(resolution).get(segment)
+        if expression is None:
+            return None
+        text = under(expression, *prefix)
+        self.default({n: dataset.query_variables[n] for n in variable_names(text) if n in dataset.query_variables})
+        self.columns[(prefix[0], (*prefix[1:],), segment)] = (prefix[0], (*prefix[1:],), segment)
+        inner = _Respeller(self.store, data_source=dataset.data_source, siblings=self.siblings)
+        text = await inner.text(text)
+        self.default(inner.defaults)
+        parsed = parse_expr(text)
+        if isinstance(parsed, DottedRef):
+            self.columns[(parsed.parts[0], parsed.parts[1:-1], parsed.parts[-1])] = (
+                prefix[0], (*prefix[1:],), segment)
+        return parsed
 
     @staticmethod
     def boundary(composite: str, place: str, segment: str, reachable: Sequence[str]) -> CompositeBoundaryError:
         return CompositeBoundaryError(composite=composite, place=place, segment=segment, reachable=reachable)
 
     async def entry(self, query: SlayerQuery) -> SlayerQuery:
-        population = query.population
-        self.population = population if isinstance(population, str) else None
-        if isinstance(population, JoinedRelation):
-            self.aliases = {population.alias or population.dataset: population.dataset,
-                            **{(j.alias or j.dataset): j.dataset for j in population.joins if j.dataset}}
-        if isinstance(population, str):
-            dataset = await self.store.dataset(population, data_source=self.data_source)
-            if is_composite(dataset):
-                assert dataset is not None
-                resolution = await self.store.resolution(dataset)
-                if resolution.problems:
-                    raise UnresolvedCompositeError(composite=dataset.name, problems=resolution.problems)
+        await self.enter_population(query.population)
         data = query.model_dump(mode="json", exclude_none=True)
         self.item_aliases = {i["alias"] for key, _ in _ITEMS for i in data.get(key) or []
                              if isinstance(i, dict) and i.get("alias")}
-        written: dict[str, list[str | None]] = {}
-        for key, field in _ITEMS:
-            items: list[Any] = []
-            texts: list[str | None] = []
-            for item in data.get(key) or []:
-                text = item if isinstance(item, str) else item[field]
-                new = await self.text(text)
-                texts.append(text if new != text and (isinstance(item, str) or not item.get("alias")) else None)
-                items.append(new if isinstance(item, str) else {**item, field: new})
-            if items:
-                data[key] = items
-            written[key] = texts
-        if data.get("filters") is not None:
-            filters = data["filters"] if isinstance(data["filters"], list) else [data["filters"]]
-            data["filters"] = [await self.text(f) for f in filters]
-        if data.get("order"):
-            data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {
-                "field": await self.text(o["field"])} for o in data["order"]]
-        if data.get("main_time_dimension"):
-            data["main_time_dimension"] = await self.text(data["main_time_dimension"])
+        written = {key: await self.respell_items(data, key=key, field=field) for key, field in _ITEMS}
+        await self.respell_clauses(data)
         if not self.changed:
             return query
         out = SlayerQuery.model_validate(data)
@@ -243,6 +230,45 @@ class _Respeller:
                     item._written = Written(text=text, spellings=spellings)
         defaults = {k: v for k, v in self.defaults.items() if v is not _CLASH}
         return out.with_definition_variables({**defaults, **query.definition_variables}) if defaults else out
+
+    async def enter_population(self, population: Any) -> None:
+        """Takes the entry's population; a composite one left unresolved fails the read."""
+        self.population = population if isinstance(population, str) else None
+        if isinstance(population, JoinedRelation):
+            self.aliases = {population.alias or population.dataset: population.dataset,
+                            **{(j.alias or j.dataset): j.dataset for j in population.joins if j.dataset}}
+        if self.population is None:
+            return
+        dataset = await self.store.dataset(self.population, data_source=self.data_source)
+        if dataset is None or not is_composite(dataset):
+            return
+        resolution = await self.store.resolution(dataset)
+        if resolution.problems:
+            raise UnresolvedCompositeError(composite=dataset.name, problems=resolution.problems)
+
+    async def respell_items(self, data: dict[str, Any], *, key: str, field: str) -> list[str | None]:
+        """Respells ``data[key]``'s items in place; returns each item's written text where respelled."""
+        items: list[Any] = []
+        texts: list[str | None] = []
+        for item in data.get(key) or []:
+            text = item if isinstance(item, str) else item[field]
+            new = await self.text(text)
+            texts.append(text if new != text and (isinstance(item, str) or not item.get("alias")) else None)
+            items.append(new if isinstance(item, str) else {**item, field: new})
+        if items:
+            data[key] = items
+        return texts
+
+    async def respell_clauses(self, data: dict[str, Any]) -> None:
+        """Respells ``data``'s filters, order and main time dimension in place."""
+        if data.get("filters") is not None:
+            filters = data["filters"] if isinstance(data["filters"], list) else [data["filters"]]
+            data["filters"] = [await self.text(f) for f in filters]
+        if data.get("order"):
+            data["order"] = [{k: v for k, v in o.items() if k != "raw_expression"} | {
+                "field": await self.text(o["field"])} for o in data["order"]]
+        if data.get("main_time_dimension"):
+            data["main_time_dimension"] = await self.text(data["main_time_dimension"])
 
 
 async def respelled(entries: Sequence[Any], *, storage: StorageBackend, data_source: str | None) -> list[Any]:
