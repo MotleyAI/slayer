@@ -6578,7 +6578,7 @@
    "cells": {
     "slayer": {
      "verdict": "yes",
-     "how": "<code>ingest_datasource(datasource_name=\"shop\")</code> · <code>slayer serve --ingest-on-startup</code>",
+     "how": "<code>ingest_datasource(datasource_name=\"shop\")</code> · <code>slayer ingest --datasource shop</code>",
      "caveat": "Foreign keys become relationships and comments descriptions; relationship cardinality from the keys. Re-runs add without overwriting (probe-verified)."
     },
     "malloy": {
