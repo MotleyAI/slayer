@@ -6,7 +6,7 @@ DuckDB through `make_exec_engine`. Data: products `(a, jaffle, 10)`, `(b, bevera
 `rev = qty * products.price`; metrics `line_sales = sum(unit_price)`, `revenue = sum(rev)`, `qty_total = sum(qty)`.
 Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
 
-- [ ] 1.1 Results, one test per row:
+- [x] 1.1 Results, one test per row:
 
   | Select item / clause | Expected |
   | --- | --- |
@@ -31,7 +31,7 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
 
   Verify: every row but the last fails on `main`, with "rendered no column", `OrderSlotNotMaterialisedError` or a
   database error for the empty select list — except the two `QUALIFY` rows, which may already pass; keep them.
-- [ ] 1.2 No dimensions with a gate: `SUM(AGG(line_sales)) OVER ()` with a row filter that matches rows
+- [x] 1.2 No dimensions with a gate: `SUM(AGG(line_sales)) OVER ()` with a row filter that matches rows
   (`WHERE qty > 1`), one that matches none (`WHERE qty > 100`), and a population gate (a named population or
   semi-join filter the fixtures already express). Each returns the same row count as the same statement with
   `AGG(line_sales)` in place of the window. Verify: fails on `main` with the empty select list.
@@ -41,18 +41,18 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
   ROW; read after aggregation, a window whose partition key is an attached value reached through a coordinate
   edge, with a row-level argument, stays ROW; a subtree equal to a dimension key keeps its own phase. Verify:
   fails until 2.1.
-- [ ] 1.4 Plan shape: for the share, the window alone, the nested composite and the hidden order key, the
+- [x] 1.4 Plan shape: for the share, the window alone, the nested composite and the hidden order key, the
   join-crossing plan gives the composite and window slots the same `ValueSlot.phase` and `stage.kind` as the twin
   plan over `qty_total`. Verify: fails on `main` (ROW against POST).
-- [ ] 1.5 Measure filters through the JSON door (`filters` on a metric-typed predicate): the window alone `> 20`,
+- [x] 1.5 Measure filters through the JSON door (`filters` on a metric-typed predicate): the window alone `> 20`,
   the share `> 0.5`, and `sum(items.unit_price) > 10`; each returns the rows the local twin over `qty` returns
   under the equivalent threshold, and its mask slot and dependencies carry the after-aggregation phase. Verify:
   record which fail on `main`.
-- [ ] 1.6 Response attributes through the JSON door, each metric given a `label`: the share and the window alone
+- [x] 1.6 Response attributes through the JSON door, each metric given a `label`: the share and the window alone
   are under `metrics`, not `dimensions`. Verify: fails on `main` for the window alone; the share fails earlier.
-- [ ] 1.7 Other doors: the share as a JSON query (`{"metric": "sum(items.unit_price) / SUM(sum(items.unit_price))
+- [x] 1.7 Other doors: the share as a JSON query (`{"metric": "sum(items.unit_price) / SUM(sum(items.unit_price))
   OVER ()"}`) and as a saved dataset metric queried by name return 0.2, 0.8. Verify: fails on `main`.
-- [ ] 1.8 A window reading a row-attached and an aggregate-attached value together (decision 12), and a
+- [x] 1.8 A window reading a row-attached and an aggregate-attached value together (decision 12), and a
   measure-level window over an attached aggregate keeping `row_level` false in the checker and its anchor
   unchanged across attaching (decision 13). Use shapes the fixtures of `tests/test_dev2457_measure_windows.py`
   already express. Verify: record the result on `main`; they must pass after section 2.
@@ -75,7 +75,7 @@ Statements are SLayer SQL over `items` grouped by `products.type` unless stated.
 
 ## 3. Gates
 
-- [ ] 3.1 The local test scope (`la-affected-tests --base main`, plus every `*golden_sql` suite and the suites
+- [x] 3.1 The local test scope (`la-affected-tests --base main`, plus every `*golden_sql` suite and the suites
   listed in design.md's probe table).
 - [x] 3.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline),
   `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`.
