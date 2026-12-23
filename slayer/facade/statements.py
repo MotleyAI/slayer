@@ -298,9 +298,8 @@ PUBLIC_SCHEMA = "public"
 
 def schema_aliases(postgres_schemas: Mapping[str, str | None]) -> dict[str, list[str]]:
     """The schema names a wire protocol advertised before its schemas were models, each with the datasources it
-    covered: on the Postgres wire a datasource's ``postgres_schema`` (else ``public``), on Flight SQL its name."""
+    covered: a datasource's ``postgres_schema``, else ``public``."""
     found: dict[str, list[str]] = {}
     for source, schema in postgres_schemas.items():
-        for alias in dict.fromkeys((schema or PUBLIC_SCHEMA, source)):
-            found.setdefault(alias, []).append(source)
+        found.setdefault(schema or PUBLIC_SCHEMA, []).append(source)
     return found

@@ -164,9 +164,9 @@ async def test_a_mixed_case_document_dataset_is_in_its_document(backend: Backend
         metrics=[metric("total_quantity", "SUM(quantity)")])])
     async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[mixed]) as engine:
         response = await run(engine, 'SELECT AGG(total_quantity) AS q FROM mixed_model."Orders"')
-        refusal = await refused(engine, f'SELECT id FROM {QUERY_DS}."Orders"', RELATION_ERROR)
+        through_datasource = await run(engine, f'SELECT id FROM {QUERY_DS}."Orders" ORDER BY id')
     assert_rows(response, [(5,)], backend=backend)
-    assert refusal.name == f'{QUERY_DS}.Orders'
+    assert_rows(through_datasource, [(1,), (2,)], backend=backend)
 
 
 async def test_an_unreadable_document_of_an_unregistered_datasource_breaks_no_catalog(tmp_path: Path) -> None:
