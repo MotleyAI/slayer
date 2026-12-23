@@ -1515,11 +1515,15 @@ def _declared_dimension(
     with stale_spelling_position(f"dimensions[{i}]"):
         ref = d.ref
         # A reference naming a saved metric is the computed dimension of its formula, keyed as written.
-        # Under a joined population an explicit alias always names the column, as SQL names it.
-        aliased = d.alias is not None and scope.population is not None and bool(scope.population.joined_aliases)
-        if d.is_computed or aliased or ref is None or _names_saved_metric(ref.spelling, scope=scope, bundle=bundle):
+        saved_metric = ref is not None and _names_saved_metric(ref.spelling, scope=scope, bundle=bundle)
+        if d.is_computed or ref is None or saved_metric:
             dm = _declared_computed_dimension(d, query=query, scope=scope, bundle=bundle, names=names,
                                               alias_texts=aliases)
+            if ref is not None and not saved_metric:
+                # An aliased reference is still a reference: it keeps the opaque-grouping refusal.
+                canonical = dm.bound.routed_dotted or ref.full_name
+                check_opaque_grouping_dim(full_name=canonical, will_group_by=_will_group_by(query),
+                                          dim_type=_type_for_dimension(scope=scope, full_name=canonical, bundle=bundle))
             if d.alias is None and d._written is not None:
                 dm = dm.model_copy(update=_written_names("dimension", written=d._written, declared=dm, scope=scope,
                                                          bundle=bundle))
