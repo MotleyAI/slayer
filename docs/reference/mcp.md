@@ -194,14 +194,14 @@ Use HTTP to run one server that several agents connect to.
 With SLayer installed, register `slayer mcp`. Your agent starts it when it needs it.
 
 ```bash
-claude mcp add slayer -- slayer mcp --ingest-on-startup
+claude mcp add slayer -- slayer mcp
 ```
 
 To run it without installing, use [uv](https://docs.astral.sh/uv/getting-started/installation/). Replace `postgres`
 with your [database driver](../configuration/datasources.md#database-drivers), or use `all`.
 
 ```bash
-claude mcp add slayer -- uvx --from 'motley-slayer[postgres]' slayer mcp --ingest-on-startup
+claude mcp add slayer -- uvx --from 'motley-slayer[postgres]' slayer mcp
 ```
 
 Other agents, such as Claude Desktop and Cursor, take a JSON config:
@@ -211,7 +211,7 @@ Other agents, such as Claude Desktop and Cursor, take a JSON config:
   "mcpServers": {
     "slayer": {
       "command": "uvx",
-      "args": ["--from", "motley-slayer[postgres]", "slayer", "mcp", "--ingest-on-startup"]
+      "args": ["--from", "motley-slayer[postgres]", "slayer", "mcp"]
     }
   }
 }
@@ -225,7 +225,7 @@ To share one server between agents, or to run it on another machine, start `slay
 next to the REST API.
 
 ```bash
-slayer serve --ingest-on-startup
+slayer serve
 claude mcp add --transport http slayer-remote http://localhost:5143/mcp
 ```
 
@@ -301,7 +301,7 @@ query but not change datasets or memories. See [Read-only storage](../configurat
 | Option | Environment variable | What it does |
 |--------|----------------------|--------------|
 | `--storage` | `SLAYER_STORAGE` | Where datasets and memories are stored: a folder, or a `.db` / `.sqlite` file. |
-| `--ingest-on-startup` | `SLAYER_INGEST_ON_STARTUP=1` | Creates or updates the datasets of every datasource at startup. |
+| `--ingest-on-startup` | `SLAYER_INGEST_ON_STARTUP=1` | Ingests every datasource at startup. This also brings back datasets you deleted. See [Ingesting at startup](../concepts/ingestion.md#ingesting-at-startup). |
 | `--read-only-storage` | `SLAYER_READ_ONLY_STORAGE=1` | Offers only the read-only tools and writes nothing. |
 | `--always-load-query` | `SLAYER_MCP_ALWAYS_LOAD_QUERY=1` | Makes Claude Code always show your agent the `query` tool. Without it, the agent may have to search for the tool first. |
 | `--demo` | | Creates the bundled Jaffle Shop demo before starting. |
