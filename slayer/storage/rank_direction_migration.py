@@ -8,6 +8,7 @@ import tokenize
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from slayer.core.vocabulary import is_noop_alias
 from slayer.storage.document_keys import LEGACY_KEYS, DocumentKeys
 from slayer.storage.migrations import is_legacy_root_extension, register_migration, stamp_stored
 
@@ -114,7 +115,15 @@ def _rewrite_metric(item: Any, fn: _BoundRewrite, where: str, keys: DocumentKeys
 
 
 def _rewrite_dimension(item: Any, fn: _BoundRewrite, where: str, keys: DocumentKeys) -> Any:
-    return fn(item, where) if isinstance(item, str) else _rewrite_key(item, keys.dimension_text, fn, where)
+    """``item``'s field rewritten; an alias that was a no-op for the old field is dropped with it."""
+    if isinstance(item, str):
+        return fn(item, where)
+    out = _rewrite_key(item, keys.dimension_text, fn, where)
+    old = item.get(keys.dimension_text) if isinstance(item, dict) else None
+    alias = "alias" if keys.dimension_text == "field" else "name"
+    if out is item or out.get(keys.dimension_text) == old or not is_noop_alias({"field": old, "alias": item.get(alias)}):
+        return out
+    return {k: v for k, v in out.items() if k != alias}
 
 
 def _rewrite_time_dimension(item: Any, fn: _BoundRewrite, where: str, keys: DocumentKeys) -> Any:

@@ -84,10 +84,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "status",
-      "alias": "status"
-     }
+     "status"
     ],
     "metrics": [
      {

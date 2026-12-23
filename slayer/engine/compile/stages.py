@@ -174,6 +174,7 @@ from slayer.engine.ranked_planner import (
 )
 from slayer.engine.compile.projection import (
     ProjectionPlanner,
+    ReadPosition,
     ValueRegistry,
     _canonical_name,
     _iter_slot_deps,
@@ -5346,7 +5347,7 @@ def _carry_attach_keys(
         if reader is None:
             # Read in the reader's coordinates: an anchor is a spelling of its path.
             member = unanchored_leaves(member)
-            reader = ProjectionPlanner.intern_hidden(registry, member)
+            reader = ProjectionPlanner.intern_hidden(registry, member, position=ReadPosition.PER_ROW)
         if reader not in grain:
             if reader not in carried:
                 carried.append(reader)
@@ -5425,6 +5426,11 @@ def _plan_regroups(
 
 
 _ATTACH_PHASE: Mapping[str, Phase] = MappingProxyType({"row": Phase.ROW, "combined": Phase.AGGREGATE})
+
+
+def _mask_position(typing: MaskTyping) -> ReadPosition:
+    """Where a filter of ``typing`` reads its values."""
+    return ReadPosition.AFTER_AGGREGATION if typing == MaskTyping.METRIC else ReadPosition.PER_ROW
 
 
 def _attached_reads(prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping]) -> List[Tuple[AttachedKey, str]]:
@@ -6375,6 +6381,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         filters=bound_filters,
         order=order_specs,
         typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry),
+        filter_positions=[_mask_position(ct.typing) for ct in filter_typings],
     )
     grain_sids = projection.public_projection[:n_dims + n_tds]
     carried = _cell_read_slots(
@@ -6450,7 +6457,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
                     key=wrap_key,
                     declared_name=_canonical_name(wrap_key),
                     hidden=True,
-                    phase=wrap_key.phase,
+                    position=ReadPosition.AFTER_AGGREGATION,
                 )
             order_key_remap[(okey, spec.direction)] = wrap_key
             order_wraps.add(wrap_key)
@@ -6551,7 +6558,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
                 key=key,
                 declared_name=mint(f"mask_{i}", taken=projection.registry.taken_names),
                 hidden=True,
-                phase=key.phase,
+                position=_mask_position(ct.typing),
             )
         masks.append(MaskEntry(
             slot_id=mask_sid, typing=ct.typing, stratum=ct.stratum, row_restriction=bf.row_restriction,

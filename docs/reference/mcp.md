@@ -329,8 +329,8 @@ definition* is a datasource, dataset, semantic model, ontology, mapping, memory 
 - **Idempotent**: calling it twice with the same arguments stores the same as calling it once.
 - **Open-world**: can connect to a datasource's database.
 
-`save_memory` is not idempotent because each call without an `id` adds a new memory. Every tool returns its text as
-the structured output `{"result": "<text>"}`.
+`save_memory` is not idempotent because each call without an `id` adds a new memory. Every tool returns its result as
+text, with no structured content.
 
 ### `query`
 

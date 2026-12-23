@@ -15,13 +15,12 @@ from slayer.core.keys import (
     FieldKey,
     Grain,
     LiteralKey,
-    Phase,
     TimePointCmpKey,
     _FrozenKey,
 )
 from slayer.core.query import SlayerQuery
 from slayer.core.refs import key_display
-from slayer.engine.compile.projection import ValueRegistry
+from slayer.engine.compile.projection import ReadPosition, ValueRegistry
 from tests._slot_typing_fixtures import SHOP_TYPING
 from slayer.sql.naming import canonical_aggregate_alias, expression_source_leaf, name_of_key
 
@@ -198,13 +197,13 @@ def test_constituents_differing_only_in_locus_never_share_a_slot() -> None:
     assert alias is not None
 
     public = ValueRegistry(typing=SHOP_TYPING)
-    public.intern(key=target, declared_name=alias, public_name=alias, phase=Phase.AGGREGATE)
+    public.intern(key=target, declared_name=alias, public_name=alias, position=ReadPosition.AFTER_AGGREGATION)
     with pytest.raises(DuplicateMetricNameError):
-        public.intern(key=host, declared_name=alias, public_name=alias, phase=Phase.AGGREGATE)
+        public.intern(key=host, declared_name=alias, public_name=alias, position=ReadPosition.AFTER_AGGREGATION)
 
     hidden = ValueRegistry(typing=SHOP_TYPING)
-    a = hidden.intern(key=target, declared_name=alias, phase=Phase.AGGREGATE, hidden=True)
-    b = hidden.intern(key=host, declared_name=alias, phase=Phase.AGGREGATE, hidden=True)
+    a = hidden.intern(key=target, declared_name=alias, position=ReadPosition.AFTER_AGGREGATION, hidden=True)
+    b = hidden.intern(key=host, declared_name=alias, position=ReadPosition.AFTER_AGGREGATION, hidden=True)
     assert a != b
     assert hidden.get(a).declared_name != hidden.get(b).declared_name
 

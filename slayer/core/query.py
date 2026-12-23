@@ -25,6 +25,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from typing_extensions import deprecated
 
 from slayer.core.assignment import AtomicAssignment
@@ -795,9 +796,8 @@ class QueryDimension(QueryInput):
 
     @property
     def is_computed(self) -> bool:
-        """Whether the entry projects as a computed dimension: an expression, or a reference under another name."""
-        ref = self.ref
-        return ref is None or (self.alias is not None and self.alias != "_".join(ref.parts))
+        """Whether the entry projects as a computed dimension: an expression, or an aliased reference."""
+        return self.alias is not None or self.ref is None
 
     @property
     def name(self) -> str | None:
@@ -1464,18 +1464,12 @@ def is_joined_relation(source: Any) -> bool:
     """Whether a raw population is a joined relation: it has ``alias``, or ``joins`` whose entries all carry ``type``.
 
     A ``joins`` list mixing joins with relationships (the pre-2.0 spelling) is refused, naming the relationship."""
-    if isinstance(source, JoinedRelation):
+    if isinstance(source, JoinedRelation) or vocabulary.is_joined_relation_data(source):
         return True
-    if not isinstance(source, dict):
-        return False
-    if "alias" in source:
-        return True
-    joins = source.get("joins")
+    joins = source.get("joins") if isinstance(source, dict) else None
     if not isinstance(joins, list):
         return False
     typed = [isinstance(j, dict) and "type" in j for j in joins]
-    if all(typed):
-        return True
     if any(typed):
         stray = next(j for j, t in zip(joins, typed) if not t)
         name = next((stray.get(k) for k in ("to", "target_model", "dataset") if isinstance(stray, dict) and stray.get(k)),
@@ -1816,7 +1810,7 @@ class SlayerQuery(QueryInput):
             "dimension, a filter, an aggregation's argument)."
         ),
     )
-    population_inferred: bool = Field(
+    population_inferred: SkipJsonSchema[bool] = Field(
         default=False,
         description="Set by saving; keeps the rows inferred while `population` pins the anchor.",
     )
@@ -2265,13 +2259,20 @@ class SlayerQuery(QueryInput):
         return self.population_name
 
 
+def _no_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
 def _refinement_field(name: str) -> Any:
-    """``SlayerQuery``'s field ``name`` with a ``None`` default (supplied-ness is ``model_fields_set``)."""
+    """``SlayerQuery``'s field ``name`` with a ``None`` default (supplied-ness is ``model_fields_set``); a field whose
+    null clears the saved value publishes no default, so its null is not read as omission."""
     info = SlayerQuery.model_fields[name]
-    return Field(
-        default=None, description=f"Same syntax as the query object's {name}.",
-        json_schema_extra=info.json_schema_extra,
-    )
+    extra = info.json_schema_extra
+    if name in _NULL_CLEARING_SETTINGS:
+        if extra is not None:
+            raise TypeError(f"refine.{name} cannot both clear on null and carry its own schema hook")
+        extra = _no_default
+    return Field(default=None, description=f"Same syntax as the query object's {name}.", json_schema_extra=extra)
 
 
 SetOperationName = Literal["union", "intersect", "except"]
@@ -2331,6 +2332,8 @@ def query_stages(entries: Iterable["SlayerQuery | SetQuery"] | None) -> list[Sla
 
 
 _NON_NULLABLE_SETTINGS = ("whole_periods_only", "distinct_dimension_values")
+#: Refinement fields whose explicit null clears the saved value.
+_NULL_CLEARING_SETTINGS = ("limit", "offset", "order", "main_time_dimension", "time_zone")
 
 
 @vocabulary.input_object("refinement")

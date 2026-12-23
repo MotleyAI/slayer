@@ -2,7 +2,7 @@
 
 Prototype. Every tool becomes: its description, then a table of its parameters. All text is what an agent sees:
 the tool descriptions and the parameter descriptions of the input schemas. Only the grouping of tools into
-sections (``_GROUPS``) is written here; a tool left out of it is an error.
+sections (``TOOL_GROUPS``) is written here; a tool left out of it is an error.
 
     poetry run python scripts/gen_mcp_reference.py   # docs/reference/mcp.md itself is written by hand
 """
@@ -18,7 +18,7 @@ from typing import Any
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.base import resolve_storage
 
-_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+TOOL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Query and explore", ("query", "inspect", "search", "datasets_summary", "recommend_population")),
     (
         "Datasources",
@@ -95,16 +95,16 @@ def _tool(tool: Any, *, level: int) -> list[str]:
 
 def render() -> str:
     tools = _tools()
-    listed = [name for _title, names in _GROUPS for name in names]
+    listed = [name for _title, names in TOOL_GROUPS for name in names]
     if sorted(listed) != sorted(tools):
-        raise SystemExit(f"_GROUPS and the server disagree on: {sorted(set(listed) ^ set(tools))}")
+        raise SystemExit(f"TOOL_GROUPS and the server disagree on: {sorted(set(listed) ^ set(tools))}")
     lines = [_HEADER, "", "# MCP tools", "", "The tools `slayer mcp` offers an agent, with the text the agent reads.", ""]
     lines += ["| To | Tools |", "| --- | --- |"]
-    for title, names in _GROUPS:
+    for title, names in TOOL_GROUPS:
         links = " · ".join(f"[`{name}`](#{name})" for name in names)
         lines.append(f"| [{title}](#{title.lower().replace(' ', '-')}) | {links} |")
     lines.append("")
-    for title, names in _GROUPS:
+    for title, names in TOOL_GROUPS:
         lines += [f"## {title}", ""]
         for name in names:
             lines += _tool(tools[name], level=3)

@@ -106,9 +106,10 @@ from slayer.inspect.collection_render import (
     render_datasource_summary,
     with_relationships_as_read,
 )
-from slayer.inspect.service import InspectService
+from slayer.inspect.service import VALID_ENTITY_TYPES, VALID_FORMATS, InspectService
+from slayer.mcp.schema_compaction import compact_schema
 from slayer.memories.service import MemoryService
-from slayer.search.service import SearchService
+from slayer.search.service import SEARCH_KINDS, SearchService
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
@@ -297,8 +298,8 @@ def _tool_registrar(
     server: "MCPServer", *, tool_error: "type[ToolError]", mcp_error: "type[MCPError]", read_only: bool = False,
 ) -> "Callable[..., Callable[[Callable[..., Any]], Callable[..., Any]]]":
     """``server.tool`` requiring a title and all four hints, with the budgeted docstring (or ``description``) as the
-    description and every failure's text kept; ``read_only`` registers only the tools whose ``readOnlyHint`` is
-    true."""
+    description, a compacted input schema, no output schema and every failure's text kept; ``read_only`` registers
+    only the tools whose ``readOnlyHint`` is true."""
 
     def tool(
         *, title: str, hints: "ToolAnnotations", description: str | None = None, **kwargs: Any,
@@ -313,9 +314,15 @@ def _tool_registrar(
 
         def register(fn: Callable[..., Any]) -> Callable[..., Any]:
             text = _agent_description(fn, text=description)
-            return server.tool(description=text, title=title, annotations=hints, **kwargs)(
-                _keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error),
-            )
+            registered = server.tool(
+                description=text, title=title, annotations=hints, structured_output=False, **kwargs,
+            )(_keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error))
+            name = kwargs.get("name") or fn.__name__
+            sdk_tool = server._tool_manager.get_tool(name)  # pyright: ignore[reportPrivateUsage] -- the one place the SDK keeps the listed schema
+            if sdk_tool is None:
+                raise RuntimeError(f"The MCP SDK did not register the tool {name!r}.")
+            sdk_tool.parameters = compact_schema(sdk_tool.parameters)
+            return registered
 
         return register
 
@@ -363,9 +370,12 @@ _PRIMARY_KEY_DOC = "The fields identifying each row, e.g. [\"order_id\", \"line_
 _UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["first_name", "last_name"]]; [] clears them.'
 _EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."
 _RANGE_KEYS_DOC = (
-    'Ranges disjoint per key, e.g. [{"key": ["customer_id"], "start": "valid_from", "end": "valid_to"}]: rows agreeing '
-    "on key hold disjoint [start, end) ranges (end_inclusive: true for [start, end]); a NULL end reads as the greatest "
-    "value; contiguous: true declares no gaps; [] clears them.")
+    '[{"key": ["customer_id"], "start": "valid_from", "end": "valid_to"}]: disjoint [start, end) ranges per key; a NULL '
+    "end is open; end_inclusive: true closes it; contiguous: true declares no gaps; [] clears them.")
+_QUERY_FORMATS: tuple[str, ...] = ("markdown", "json", "csv")
+_TextFormat = Annotated[str, Field(
+    description='"markdown" (default) or "json".', json_schema_extra={"enum": list(VALID_FORMATS)},
+)]
 
 
 _PROGRESS_INTERVAL_S = 1.0
@@ -520,7 +530,7 @@ def _reported_text(text: str, lines: list[str]) -> str:
 def _with_deprecations(
     result: "CallToolResult | InputRequiredResult", renamed: list[DeprecatedInputWarning],
 ) -> "CallToolResult | InputRequiredResult":
-    """``result`` whose first text block (and string structured ``result``) reports ``renamed``."""
+    """``result`` whose first text block reports ``renamed``."""
     content = getattr(result, "content", None)
     if not renamed or content is None:
         return result
@@ -529,10 +539,7 @@ def _with_deprecations(
     first = next((i for i, b in enumerate(blocks) if getattr(b, "type", None) == "text"), None)
     if first is not None:
         blocks[first] = blocks[first].model_copy(update={"text": _reported_text(blocks[first].text, lines)})
-    structured = getattr(result, "structured_content", None)
-    if isinstance(structured, dict) and isinstance(structured.get("result"), str):
-        structured = {**structured, "result": _reported_text(structured["result"], lines)}
-    return result.model_copy(update={"content": blocks, "structured_content": structured})
+    return result.model_copy(update={"content": blocks})
 
 
 def _counted(
@@ -923,8 +930,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         show_sql: Annotated[bool, Field(description="Include the generated SQL in the response.")] = False,
         dry_run: Annotated[bool, Field(description="Return the generated SQL without executing it.")] = False,
         explain: Annotated[bool, Field(description="Run the database's EXPLAIN and return the query plan.")] = False,
-        format: Annotated[str, Field(description='"markdown" (default), "json" or "csv".')] = "markdown",
-        conformance: Annotated[str, Field(
+        format: Annotated[str, Field(
+            description='"markdown" (default), "json" or "csv".', json_schema_extra={"enum": list(_QUERY_FORMATS)},
+        )] = "markdown",
+        conformance:Annotated[str, Field(
             description='"slayer" (default) or "ossie": only Ossie queries (Layer 3 `query`, Layer 2 `sql`), with '
                         "Ossie's error codes and result names.",
             json_schema_extra={"enum": [c.value for c in Conformance]},
@@ -950,7 +959,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if dry_run:
             usage_reporting.mark_dry_run()
         fmt = format.lower().strip()
-        if fmt not in ("json", "csv", "markdown"):
+        if fmt not in _QUERY_FORMATS:
             raise ValueError(f"Invalid format '{format}'. Must be one of: json, csv, markdown")
         submitted = None if query is None else _submitted(query)
         if (submitted is None) == (sql is None):
@@ -1044,7 +1053,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     @tool(title="Summarize datasets", hints=reads_store)
     async def datasets_summary(
         datasource_name: Annotated[str, Field(description="Datasource name (from list_datasources).")],
-        format: Annotated[str, Field(description='"markdown" (default) or "json".')] = "markdown",
+        format: _TextFormat = "markdown",
         compact: Annotated[bool, Field(
             description="Default true: per dataset its name, description, field count, metric names and relationship targets. False adds the full field and metric tables.",
         )] = True,
@@ -1054,7 +1063,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Brief summary of every non-hidden dataset in a datasource."""
         fmt = format.lower().strip()
-        if fmt not in ("markdown", "json"):
+        if fmt not in VALID_FORMATS:
             raise ValueError(
                 f"Invalid format '{format}' for datasets_summary. Must be 'markdown' or 'json'."
             )
@@ -1093,6 +1102,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "ontology_mapping (<datasource>.<name>) or help. Asserts the "
                 "resolved kind and disambiguates a name shared by, e.g., a field and an aggregation."
             ),
+            json_schema_extra={"enum": list(VALID_ENTITY_TYPES)},
         )],
         reference: Annotated[str | list[str] | None, Field(
             description=(
@@ -1109,8 +1119,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "full render, those memories in full."
             ),
         )] = True,
-        format: Annotated[str, Field(description='"markdown" (default) or "json".')] = "markdown",
-        num_rows: Annotated[int, Field(description="Sample rows for a dataset; ignored for other kinds.")] = 3,
+        format: _TextFormat = "markdown",
+        num_rows:Annotated[int, Field(description="Sample rows for a dataset; ignored for other kinds.")] = 3,
         show_sql: Annotated[bool, Field(description="Include generated SQL for a dataset; ignored for other kinds.")] = False,
         sections: Annotated[list[str] | None, Field(
             description=(
@@ -1437,8 +1447,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 '"name", "condition", "cardinality": "many_to_one", "description", "ai_context", "meta"}, matched by '
                 "name, else target and key fields, else the sole relationship to the target; a second relationship to a target needs a name. "
                 "Keys name fields by name; a composite key lists several fields on each side, in pair order. "
-                "condition: a boolean SQL expression the related rows also satisfy (a bare name reads this dataset, "
-                "<name>.field the target, as_of() an earlier interval hop's instant); its key lists may then be empty. "
+                "condition: SQL the related rows also satisfy (bare names read this dataset, <name>.x the target, "
+                "as_of() an earlier interval hop's instant); key lists may then be empty. "
                 "cardinality (one_to_one / one_to_many / many_to_one / many_to_many, read "
                 "source->target) decides paths only; omit it when unknown. trusted: true assumes it holds and "
                 "skips de-duplication (wrong on data violating it)."
@@ -2327,7 +2337,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "else the automatic pick is used with a warning."
             ),
         )] = None,
-        format: Annotated[str, Field(description='"markdown" (default) or "json".')] = "markdown",  # noqa: A002
+        format: _TextFormat = "markdown",  # noqa: A002
     ) -> str:
         """Recommend the population (a query's root dataset) for a set of dataset.field / metric items, with each item's reference path from that root, ready to drop into the query (a joined field comes back as customers.regions.name, a root-owned one as status; aggregations are kept).
 
@@ -2336,7 +2346,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         Call it once the item list is final; explore with search / inspect first.
         """
         fmt = format.lower().strip()
-        if fmt not in ("markdown", "json"):
+        if fmt not in VALID_FORMATS:
             return (
                 f"recommend_population failed: unknown format '{format}'. "
                 f"Use 'markdown' or 'json'."
@@ -2523,7 +2533,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         datasource: Annotated[str | None, Field(description="Restrict every hit to this datasource.")] = None,
         max_results: Annotated[int, Field(description="Maximum hits returned (default 10).")] = 10,
-        kinds: Annotated[list[str] | None, Field(
+        kinds: Annotated[list[Annotated[str, Field(json_schema_extra={"enum": list(SEARCH_KINDS)})]] | None, Field(
             description=("Return only hits of these kinds: datasource, dataset, field, metric, aggregation, "
                          "semantic_model, memory, help. Default: every kind but help."),
         )] = None,

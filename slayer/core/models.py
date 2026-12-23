@@ -447,7 +447,7 @@ class DatasetField(DatasetPart):
         ),
     )
     meta: dict[str, Any] | None = None
-    load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
+    load_warning: SkipJsonSchema[str | None] = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
     sampled: str | None = None  # cached sample-value snapshot
     sampled_values: list[str] | None = None  # structured top-N
     distinct_count: int | None = None  # true cardinality at profile time
@@ -1055,7 +1055,7 @@ class DatasetMetric(MetricBase, DatasetPart):
     datatype: DataType | None = None
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
-    load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
+    load_warning: SkipJsonSchema[str | None] = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
 
     @model_validator(mode="wrap")
     @classmethod

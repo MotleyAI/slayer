@@ -36,6 +36,7 @@ from slayer.engine.binding import bind_time_dimension
 from slayer.engine.elaborate_env import check_time_dimension_field
 from slayer.engine.compile.projection import (
     ProjectionPlanner,
+    ReadPosition,
     ValueRegistry,
     _canonical_name,
     _iter_slot_deps,
@@ -381,8 +382,8 @@ class TestValueRegistryTimeTrunc:
             source=FieldKey(path=(), leaf="created_at"),
             granularity=TimeGranularity.MONTH,
         )
-        sid1 = reg.intern(key=k1, declared_name="created_at", phase=Phase.ROW)
-        sid2 = reg.intern(key=k2, declared_name="created_at", phase=Phase.ROW)
+        sid1 = reg.intern(key=k1, declared_name="created_at", position=ReadPosition.PER_ROW)
+        sid2 = reg.intern(key=k2, declared_name="created_at", position=ReadPosition.PER_ROW)
         assert sid1 == sid2
 
     def test_different_grain_distinct_slots(self) -> None:
@@ -399,10 +400,10 @@ class TestValueRegistryTimeTrunc:
             granularity=TimeGranularity.DAY,
         )
         sid_m = reg.intern(
-            key=k_month, declared_name="created_at_month", phase=Phase.ROW,
+            key=k_month, declared_name="created_at_month", position=ReadPosition.PER_ROW,
         )
         sid_d = reg.intern(
-            key=k_day, declared_name="created_at_day", phase=Phase.ROW,
+            key=k_day, declared_name="created_at_day", position=ReadPosition.PER_ROW,
         )
         assert sid_m != sid_d
 
@@ -416,8 +417,8 @@ class TestValueRegistryTimeTrunc:
             source=FieldKey(path=(), leaf="reviewed_at"),
             granularity=TimeGranularity.MONTH,
         )
-        sid_a = reg.intern(key=k_a, declared_name="created_at", phase=Phase.ROW)
-        sid_b = reg.intern(key=k_b, declared_name="reviewed_at", phase=Phase.ROW)
+        sid_a = reg.intern(key=k_a, declared_name="created_at", position=ReadPosition.PER_ROW)
+        sid_b = reg.intern(key=k_b, declared_name="reviewed_at", position=ReadPosition.PER_ROW)
         assert sid_a != sid_b
 
 
@@ -448,6 +449,7 @@ class TestProjectionPlannerTimeDimensions:
             typing=SHOP_TYPING,
             metrics=[dm],
             filters=[],
+            filter_positions=[],
             order=[],
         )
         assert len(plan.public_projection) == 1

@@ -2,7 +2,7 @@
 # [links](url)). verdict: yes | partial | no | unknown. A cell saying "verified" needs a probe with that engine's block
 # on its row. After editing, run python examples/comparisons/export_matrix.py to regenerate matrix.json.
 tools:
-- {key: slayer, label: SLayer, version: 2.5.0, prerelease: false}
+- {key: slayer, label: SLayer, version: 2.6.0, prerelease: false}
 - {key: malloy, label: Malloy, version: 0.0.443, prerelease: false}
 - {key: cube, label: Cube Core, version: 1.8.46, prerelease: false}
 - {key: metricflow, label: MetricFlow v1, version: 0.214.0, prerelease: false}
