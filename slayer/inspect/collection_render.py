@@ -27,6 +27,7 @@ from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentErro
 from slayer.search.render import document_ai_context, document_description, expression_text
 from slayer.storage.base import StorageBackend
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
+from slayer.inspect.composite_render import presented
 from slayer.inspect.dataset_render import (
     _markdown_table,
     dataset_skeleton_fields,
@@ -205,6 +206,7 @@ def render_datasets_summary(
     ``descriptions_max_chars=None`` the output is byte-identical to the tool. ``ignored`` lists the stored entities
     loaded inert; ``semantic_models`` the datasource's models, each listed once.
     """
+    datasets = presented(datasets)
     if ignored:
         rendered = render_datasets_summary(datasource_name=datasource_name, datasets=datasets, fmt=fmt,
                                            compact=compact, descriptions_max_chars=descriptions_max_chars,
@@ -427,6 +429,7 @@ def render_dataset_oneliner_index(
     datasource. Deliberately terser than ``datasets_summary`` (scales to large
     catalogs)."""
     errors = inherited_errors or {}
+    groups = [(ds, presented(datasets) if datasets is not None else None) for ds, datasets in groups]
     if fmt == "json":
         return _oneliner_index_json(groups=groups, warnings=warnings, errors=errors)
     return _oneliner_index_markdown(groups=groups, warnings=warnings, errors=errors)
@@ -450,6 +453,7 @@ def _oneliner_index_json(
                     "name": m.name,
                     "field_count": _visible_field_count(m),
                     "relationships_to": _relationship_targets(m, datasets),
+                    **({"composite": m.description} if m.composite is not None else {}),
                     **_inherited_payload(m, errors.get(ds, {})),
                 }
                 for m in datasets
@@ -477,9 +481,10 @@ def _oneliner_index_markdown(
             relationships_str = (
                 ", ".join(f"`{t}`" for t in relationships) if relationships else "_(none)_"
             )
+            composite = f" — {m.description}" if m.composite is not None and m.description else ""
             lines.append(
                 f"- `{m.name}` ({_visible_field_count(m)} fields; "
-                f"relationships: {relationships_str})"
+                f"relationships: {relationships_str}){composite}"
             )
             lines.extend(f"  - {line}" for line in _inherited_lines(m, errors.get(ds, {})))
         blocks.append("\n".join(lines))

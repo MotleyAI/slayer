@@ -26,7 +26,9 @@ from slayer.core.names import match_name
 from slayer.core.warnings import SlayerUnloadableDocumentWarning, UnloadableDocumentWarning
 from slayer.core.field_expression import OSSIE_SQL, token
 from slayer.core.enums import JoinType, RelationshipCardinality
+from slayer.core.composite import resolve as resolve_composite
 from slayer.core.models import (
+    DatasetField,
     DatasetRelationship,
     DatasourceConfig,
     SlayerDataset,
@@ -41,7 +43,7 @@ from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_validity import parse_ossie_sql
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect
-from slayer.storage.document_mapping import same_expression
+from slayer.storage.document_mapping import composite_core, same_expression
 from slayer.storage.ossie_render import Admission, OssieRenderer, RenderedDataset, RenderedMetric, admission, slayer_meta
 from slayer.storage.stored_layout import DATASET_SUFFIX, MODEL_SUFFIX, file_name, iri_of, is_split
 
@@ -726,12 +728,22 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     if unknown:
         raise OsiExportError(f"Unknown dataset(s) in datasource {datasource!r}: {', '.join(unknown)}.")
     selected = sorted(set(datasets)) if datasets is not None else sorted(stored)
+    composites = [n for n in selected if stored[n].composite is not None]
+    notes: list[ConversionWarning] = []
+    if not extensions:
+        for name in composites:
+            stored[name] = await _composite_as_sql(engine=engine, dataset=stored[name], stored=stored)
+            notes.append(ConversionWarning(
+                message=f"Composite dataset {name!r} exports as the SQL of its rows and own fields; its members, "
+                        "their bindings and what they expose are not exported.",
+                severity="dropped", category="dataset", dataset_name=name,
+                suggestion="Export with SLAYER extensions to keep it a composite."))
     virtual = await _expanded_query_backed(engine=engine, stored=stored, selected=selected)
     resolved = await engine.resolved_datasets(list(stored.values()), datasource=config)
     parsed = [data for _, _, data in documents]
     # Without extensions a dataset's access tags would be dropped: such a dataset needs the report path.
-    plain = extensions or not (any(d.access_tags for d in stored.values()) or any(
-        _access_tags(d) for doc in parsed for d in doc["datasets"]))
+    plain = (extensions or not (any(d.access_tags for d in stored.values()) or any(
+        _access_tags(d) for doc in parsed for d in doc["datasets"]))) and not notes
     verbatim = _verbatim_text(documents, stored=stored, datasets=datasets,
                               dialect=dialect_for_ds_type(config.type)) if plain else None
     if verbatim is not None:
@@ -740,9 +752,21 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     result = _Exporter(config=config, datasets=stored, selected=selected, virtual=virtual, extensions=extensions,
                        resolved=resolved, documents=parsed, crossing=_crossing(parsed),
                        subset=datasets is not None).run()
-    result.warnings = [*left_out, *result.warnings]
+    result.warnings = [*left_out, *notes, *result.warnings]
     result.text = dump_yaml(result.document)
     return result
+
+
+async def _composite_as_sql(*, engine: SlayerQueryEngine, dataset: SlayerDataset,
+                            stored: dict[str, SlayerDataset]) -> SlayerDataset:
+    """Composite ``dataset`` as the SQL-backed dataset of its rows and own fields."""
+    sql = await engine.composite_sql(dataset.name, data_source=dataset.data_source)
+    resolution = resolve_composite(dataset, peers=stored)
+    _, names = composite_core(dataset)
+    fields = [DatasetField(name="_c", datatype=f.datatype, description=f.description).model_copy(
+        update={"name": f.name}) for f in resolution.fields if f.name in names]
+    return SlayerDataset(name=dataset.name, data_source=dataset.data_source, source=sql, fields=fields,
+                         description=dataset.description, primary_key=list(resolution.primary_key))
 
 
 async def export_ontology(*, storage: Any, name: str) -> str:

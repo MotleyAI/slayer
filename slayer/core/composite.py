@@ -743,3 +743,17 @@ def datasets_read(dataset: SlayerDataset) -> list[str]:
     out += [m.dataset for m in definition.members if m.dataset]
     out += [s.to for s in definition.shared or [] if s.to]
     return list(dict.fromkeys(out))
+
+
+def members_first(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
+    """``datasets`` in order, each composite after the datasets of the batch it reads: a batch is judged on the state
+    it leaves."""
+    pending = list(datasets)
+    names = {d.name for d in pending}
+    out: list[SlayerDataset] = []
+    while pending:
+        placed = {d.name for d in out}
+        ready = next((d for d in pending if not set(datasets_read(d)) & (names - placed - {d.name})), pending[0])
+        pending.remove(ready)
+        out.append(ready)
+    return out

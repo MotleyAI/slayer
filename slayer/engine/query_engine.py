@@ -243,6 +243,7 @@ from slayer.engine.statement_reads import StatementReads, statement_reads, time_
 from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
 from slayer.engine.composite_queries import CompositeReadView, respelled
+from slayer.storage.document_mapping import composite_core
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
@@ -3098,7 +3099,8 @@ class SlayerQueryEngine:
     ) -> Dict[str, ResultColumnType]:
         """The probed SLayer type and database type name of each non-identifier field of a dataset."""
         stored = await self.storage.get_dataset(dataset_name, data_source=data_source)
-        if stored is None:
+        if stored is None or stored.composite is not None:
+            # A composite's types are its members'.
             return {}
 
         # Expand query-backed datasets first so the resolved virtual dataset (fresh
@@ -4375,6 +4377,8 @@ class SlayerQueryEngine:
     async def _save_dataset(
         self, dataset: SlayerDataset, *, warnings_out: Optional[List[SlayerWarning]],
     ) -> SlayerDataset:
+        if dataset.composite is not None:
+            return await self._save_composite(dataset)
         notices: List[DateOnlyMidnightWarning] = []
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
@@ -4425,6 +4429,31 @@ class SlayerQueryEngine:
             warnings_out=warnings_out,
         )
         return dataset
+
+    async def _save_composite(self, dataset: SlayerDataset) -> SlayerDataset:
+        """A composite saved as storage validates it, then planned: one read of its rows and own fields; a composite
+        that does not plan is put back as it was."""
+        prior = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
+        await self.storage.save_dataset(dataset)
+        try:
+            await self.composite_sql(dataset.name, data_source=dataset.data_source)
+        except Exception:
+            if prior is None:
+                await self.storage.delete_dataset(dataset.name, data_source=dataset.data_source)
+            else:
+                await self.storage.save_dataset(prior, _validate=False)
+            raise
+        return dataset
+
+    async def composite_sql(self, name: str, *, data_source: str) -> str:
+        """The SQL of stored composite ``name``'s rows and its own fields."""
+        stored = await self.storage.get_dataset(name, data_source=data_source)
+        assert stored is not None and stored.composite is not None
+        _sql, names = composite_core(stored)
+        query = {"population": name, "dimensions": [{"field": qualified_reference(name, n), "alias": n} for n in names]}
+        response = await self.execute(query, dry_run=True)
+        assert response.sql is not None
+        return response.sql
 
     async def _resolved_for_save(
         self, dataset: SlayerDataset, *, datasource: Optional[DatasourceConfig],

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from slayer.core.composite import members_first
 from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.granularity import CustomGranularity
@@ -298,7 +299,7 @@ class FolderDocuments:
         """As ``save_dataset`` for each in turn; each run of one datasource's datasets written in one folder
         transaction."""
         out: list[Any] = []
-        for _, group in itertools.groupby(datasets, key=lambda d: d.data_source):
+        for _, group in itertools.groupby(members_first(datasets), key=lambda d: d.data_source):
             run = list(group)
             save = self._save_run if len(run) > 1 else self._save_in_turn  # type: ignore[attr-defined]
             found = await save(run, failures=failures, stop=stop_at_first_failure)

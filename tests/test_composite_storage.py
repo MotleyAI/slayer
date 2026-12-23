@@ -100,7 +100,9 @@ async def test_a_composite_round_trips_as_a_file(tmp_path: Path, kind: str) -> N
         saved = await engine.storage.get_dataset("sales", data_source=SHOP_DS)
     loaded = await reopen(kind=kind, base=tmp_path).get_dataset("sales", data_source=SHOP_DS)
     assert dumped(loaded) == dumped(saved)
-    assert loaded == given
+    assert loaded is not None
+    # ``semantic_model`` is runtime-only: a load names the document it read the dataset from.
+    assert loaded.model_copy(update={"semantic_model": None}) == given
 
 
 @pytest.mark.parametrize("kind", STORAGES)

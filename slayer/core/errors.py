@@ -2307,7 +2307,7 @@ class BrokenDependent(BaseModel):
     ``entries`` are the ``concept_mappings`` entries the problems sit in (``None`` for the document level); a metric's
     ``reads`` are the datasets and metrics it reads, transitively, case-folded."""
 
-    kind: Literal["mapping", "metric"] = "mapping"
+    kind: Literal["mapping", "metric", "composite"] = "mapping"
     data_source: str
     name: str
     problems: list[str]
@@ -2319,6 +2319,8 @@ class BrokenDependent(BaseModel):
     def label(self) -> str:
         if self.kind == "metric":
             return f"model-scoped metric {self.name!r} of semantic model {self.semantic_model!r}"
+        if self.kind == "composite":
+            return f"composite dataset {self.name!r} of datasource {self.data_source!r}"
         return f"mapping {self.name!r} of datasource {self.data_source!r}"
 
 

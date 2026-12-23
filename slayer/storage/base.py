@@ -31,7 +31,7 @@ from slayer.core.stored_rewrites import collecting_rewrites
 from slayer.core.time_spine import (
     TIME_SPINE_DATASET, check_default_time_dimension, is_spine_spelling, spine_dataset, spine_variant_warnings,
 )
-from slayer.core.composite import resolve as resolve_composite
+from slayer.core.composite import members_first, resolve as resolve_composite
 from slayer.core.errors import (
     CompositeDatasetInvalidError,
     AmbiguousDatasetError,
@@ -201,7 +201,7 @@ from slayer.storage.ontology_documents import (
     MAPPING_NAME, ONTOLOGY_NAME, StoredMapping, StoredOntology, broken_mappings, is_old_shape, loaded_ontology,
     stored_data,
 )
-from slayer.storage.dependents import broken_model_metrics, report_broken
+from slayer.storage.dependents import broken_composites, broken_model_metrics, report_broken
 from slayer.live_schema.type_refinement import (
     has_refineable_fields,
     has_sqlite_widenable_fields,
@@ -1430,7 +1430,7 @@ class StorageBackend(ABC):
     async def _save_in_turn(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None,
                             stop: bool) -> list[DatasetSaveFailure]:
         out: list[DatasetSaveFailure] = []
-        for dataset in datasets:
+        for dataset in members_first(datasets):
             # Each dataset's failure is reported, the rest saved.
             try:
                 await self.save_dataset(dataset, failures=failures)
@@ -3049,6 +3049,9 @@ class StorageBackend(ABC):
         metric_source = data_source if data_source is not None and any(
             (await self._document_index(data_source)).stored_metrics.values()) else None
         broken: list[BrokenDependent] = []
+        if data_source is not None:
+            before = await self._datasource_scope(data_source)
+            broken += broken_composites(before=before, after=changed(before))
         for ds in sorted(sources | ({metric_source} if metric_source else set())):
             mappings = [(n, data) for d, n in identities if d == ds and isinstance(
                 data := stored_data(await self._get_ontology_mapping_text_impl(data_source=d, name=n)), dict)]
