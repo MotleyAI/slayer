@@ -7,7 +7,14 @@ what it gets back.
 
 ## 1. Connect your agent
 
-Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then connect in one of three ways.
+Install SLayer as in the [Quickstart](index.md#1-install-slayer). SLayer speaks MCP in two ways:
+
+- **stdio**: your agent starts SLayer on your machine. We recommend it when you work alone, with datasets stored on
+  your disk.
+- **HTTP**: you run SLayer as a server, and agents connect to its address. We recommend it to share one SLayer
+  between several agents or people.
+
+### On your machine, over stdio
 
 **Claude Code** starts SLayer by itself:
 
@@ -15,13 +22,23 @@ Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then connect i
 claude mcp add slayer -- slayer mcp --demo
 ```
 
-**Another agent**, such as Cursor or Claude Desktop, takes the same command in its MCP settings:
+**Claude Desktop** reads a config file. Open **Settings**, then **Developer**, then **Edit Config**, and add SLayer:
 
 ```json
 {"mcpServers": {"slayer": {"command": "slayer", "args": ["mcp", "--demo"]}}}
 ```
 
-**A shared server** lets several agents use one SLayer. Start it once, then point each agent at it:
+Then quit Claude Desktop and start it again. If it cannot find `slayer`, give the full path that `which slayer`
+prints.
+
+**ChatGPT desktop** takes the command in its settings. Open **Settings**, then **Plugins**. Select **Add**, then
+**Add MCP server**. Choose **STDIO**, with `slayer` as the command, and `mcp` and `--demo` as the arguments.
+
+**Cursor** and other agents take the same JSON as Claude Desktop, in their MCP settings.
+
+### On a shared server, over HTTP
+
+Start the server once, then point each agent at it:
 
 ```bash
 slayer serve --demo
@@ -29,6 +46,9 @@ claude mcp add --transport http slayer http://localhost:5143/mcp
 ```
 
 `--demo` adds the demo database. Leave it out to serve only your own [datasources](../configuration/datasources.md).
+
+Claude Desktop and ChatGPT reach a shared server in their own way. See
+[Connect each agent to a shared server](../reference/mcp.md#connect-each-agent-to-a-shared-server).
 
 To check the connection, ask your agent which SLayer datasets it can query. With the demo, it lists ten, such as
 `orders` and `stores`.
