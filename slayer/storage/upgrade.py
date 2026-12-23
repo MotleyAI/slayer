@@ -632,12 +632,13 @@ async def upgrade_queries(
     """Stored queries a host keeps, each one query or a stage list as written, upgraded as a memory's query loads, in
     the current form; reads ``storage``, writes nothing. With ``data_source`` every query reads only that datasource
     (``DatasourceNotFoundError`` when it holds no dataset), else its population's."""
-    if data_source is not None and all(ds != data_source for ds, _ in await storage._list_all_dataset_identities()):
-        raise DatasourceNotFoundError(data_source=data_source)
     upgraded: dict[str, dict[str, Any] | list[dict[str, Any]]] = {}
     refused: list[Refusal] = []
     with warnings.catch_warnings(), deprecations_ignored(), one_upgrade_pass():
         warnings.simplefilter("ignore", SlayerStoredUpgradeNeededWarning)
+        if data_source is not None and all(ds != data_source
+                                           for ds, _ in await storage._list_all_dataset_identities()):
+            raise DatasourceNotFoundError(data_source=data_source)
         for key, value in queries.items():
             stages = value if isinstance(value, list) else [value]
             try:

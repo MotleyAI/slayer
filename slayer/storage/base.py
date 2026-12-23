@@ -37,6 +37,7 @@ from slayer.core.errors import (
     BrokenDependent,
     CaseCollisionError,
     ColonSpellingError,
+    DatasetNotFoundError,
     EnforcedKeyError,
     EnforcedNotNullError,
     GranularityDefinitionError,
@@ -157,7 +158,9 @@ from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.mode_a_variables import check_placeholders
 from slayer.storage.extension_fields import holds_removed_forms, inline_extension_fields, without_extension_fields
 from slayer.storage.qualified_references import qualified_stages, stage_readings
-from slayer.storage.stored_datasource import entity_pins, memory_fallback_population, raw_memory_datasource
+from slayer.storage.stored_datasource import (
+    entity_pins, memory_fallback_population, raw_memory_datasource, uses_fallback_datasource,
+)
 from slayer.storage.stored_literals import LiteralGates, typed_stage
 from slayer.storage.document_mapping import (
     stored_source, validity_errors, with_dataset, with_metrics_in_slayer, without_dataset,
@@ -396,7 +399,7 @@ def _memory_in_datasource(
     data: dict, *, data_source: str, identities: Sequence[tuple[str, str]], priority: Sequence[str],
 ) -> bool:
     """Whether a raw stored memory's query reads ``data_source`` (the granularity rename's scope); a population several
-    datasources hold reads the one its entities pin, else the first priority-listed one."""
+    datasources hold reads the one datasource its entities pin, else the first priority-listed one."""
     inline_data_source, source = memory_source_dataset(data)
     if inline_data_source is not None:
         return inline_data_source == data_source
@@ -408,7 +411,7 @@ def _memory_in_datasource(
     if holders == {data_source}:
         return True
     pinned = {d for d, n in entity_pins(data, identities=identities) if n == source}
-    if pinned:
+    if len(pinned) == 1:
         return data_source in pinned
     return next((d for d in priority if d in holders), None) == data_source
 
@@ -3702,8 +3705,27 @@ class StorageBackend(ABC):
         upgraded, _ = await self._upgraded_stages(
             stamped, written=("SlayerQuery", current), renames=renames,
             bucket_sources=bucket_sources, data_source=qualify_in, legacy=None, convert=True, document=document)
+        await self._check_stage_populations(stamped, data_source=data_source)
         with _mig.migrating_document(document, stored=True):
             return [SlayerQuery.model_validate(q) for q in upgraded]
+
+    async def _check_stage_populations(self, stamped: list[dict], *, data_source: str | None) -> None:
+        """Refuse a stored stage list a stage of which reads no visible stored dataset (in ``data_source``, when
+        named), or, without one, a dataset whose datasource neither a single holder nor the priority decides."""
+        identities = await self._list_all_dataset_identities()
+        held = [n for d, n in identities if data_source in (None, d)]
+        earlier: list[str] = []
+        for stage in stamped:
+            population = memory_source_dataset({"query": stage})[1]
+            if not (population is None or uses_fallback_datasource(population, stored_names={n for _, n in identities})
+                    or match_name(name=population, declared=earlier, quoted=False) is not None):
+                name = match_name(name=population, declared=held, quoted=False)
+                if name is None:
+                    raise DatasetNotFoundError(population)
+                if data_source is None:
+                    await self.resolve_dataset_identity(name)  # raises when neither one holder nor the priority decides
+            if isinstance(stage_name := stage.get("name"), str):
+                earlier.append(stage_name)
 
     async def _converted_queries(
         self, *, queries: list[dict], gates: list[LiteralGates], pending: list[bool], data_source: str | None,

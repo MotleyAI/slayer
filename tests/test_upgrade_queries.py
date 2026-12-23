@@ -16,7 +16,7 @@ import pytest
 from slayer.core.errors import DatasourceNotFoundError, StoredDocumentLoadError
 from slayer.core.warnings import SlayerExtensionFieldInlinedWarning, SlayerStoredUpgradeNeededWarning
 from slayer.storage.access_filtered import AccessFilteredStorage
-from slayer.storage.base import StorageBackend, without_none
+from slayer.storage.base import StorageBackend, _memory_in_datasource, without_none
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.upgrade import UpgradedQueries, upgrade_queries, upgrade_store
 from tests import _upgrade_queries_fixtures as uq
@@ -214,11 +214,15 @@ async def test_an_explicit_datasource_without_datasets_raises(tmp_path: Path, hi
     assert uq.DS2 in str(raised.value)
 
 
-async def test_the_call_is_quiet(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filtered", [False, True], ids=["store", "access-filtered"])
+async def test_the_call_is_quiet(tmp_path: Path, filtered: bool) -> None:
     storage = await _store(tmp_path)
+    if filtered:  # its first read loads the stored datasets, the datasource check included
+        storage = AccessFilteredStorage(storage, tags=set(), bypass=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = await _upgraded(storage, {"chart": CHART, "region": REGION, "stages": [S1, S2]})
+        result = await _upgraded(storage, {"chart": CHART, "region": REGION, "stages": [S1, S2]},
+                                 data_source=uq.DS if filtered else None)
     assert result.refused == []
     loud = [w for w in caught if issubclass(w.category, (FutureWarning, SlayerStoredUpgradeNeededWarning))]
     assert loud == [], [str(w.message) for w in loud]
@@ -324,6 +328,15 @@ async def _shared_orders_store(tmp_path: Path, *, backend: str, priority: Sequen
     return storage
 
 
+async def test_without_a_datasource_name_or_priority_a_shared_population_is_refused(tmp_path: Path) -> None:
+    storage = await _shared_orders_store(tmp_path, backend="yaml", priority=())
+    result = await _upgraded(storage, {"q": LEFT_BUCKETED})
+    assert result.queries == {}
+    [reason] = [r.reason for r in result.refused if r.name == "q"]
+    assert uq.DS in reason
+    assert uq.DS2 in reason
+
+
 async def test_a_field_level_entity_pins_a_shared_populations_datasource(tmp_path: Path) -> None:
     storage = await _shared_orders_store(tmp_path, backend="yaml", priority=(uq.DS2, uq.DS),
                                          entities=[f"{uq.DS}.orders.amount"])
@@ -355,6 +368,44 @@ async def test_a_scoped_store_upgrade_reads_a_shared_population_by_the_priority(
     storage = await _shared_orders_store(tmp_path, backend="yaml")
     report = await upgrade_store(storage, data_source=data_source, dry_run=True)
     assert any(o.kind == "memory" and o.name == "q" for o in report.outcomes) is in_scope
+
+
+@pytest.mark.parametrize("data_source", [None, uq.DS], ids=["unnamed", "named"])
+async def test_names_in_another_case_reach_their_dataset_and_stage(tmp_path: Path, data_source: str | None) -> None:
+    upper = uq.current({"population": "ORDERS", "metrics": ["count(*)"]})
+    stages = [uq.current({"name": "s1", "population": "orders",
+                          "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"}]}),
+              uq.current({"population": "S1", "metrics": ["sum(S1.rev)"]})]
+    result = await _upgraded(await _store(tmp_path), {"upper": upper, "stages": stages}, data_source=data_source)
+    assert result.refused == []
+    assert sorted(result.queries) == ["stages", "upper"]
+
+
+async def test_a_stage_reading_a_later_stage_is_refused(tmp_path: Path) -> None:
+    stages = [uq.current({"name": "s1", "population": "s2", "metrics": ["count(*)"]}),
+              uq.current({"name": "s2", "population": "orders", "metrics": ["count(*)"]})]
+    result = await _upgraded(await _store(tmp_path), {"forward": stages})
+    [refusal] = result.refused
+    assert refusal.name == "forward"
+    assert "s2" in refusal.reason
+
+
+@pytest.mark.parametrize(("data_source", "selected"), [(uq.DS, False), (uq.DS2, True)])
+def test_several_entity_pins_leave_a_shared_population_to_the_priority(data_source: str, selected: bool) -> None:
+    memory = {"entities": [f"{uq.DS}.orders", f"{uq.DS2}.orders.amount"], "query": LEFT_BUCKETED}
+    identities = [(uq.DS, "orders"), (uq.DS2, "orders")]
+    assert _memory_in_datasource(memory, data_source=data_source, identities=identities,
+                                 priority=[uq.DS2, uq.DS]) is selected
+
+
+@pytest.mark.parametrize("data_source", [None, uq.DS], ids=["unnamed", "named"])
+async def test_a_current_query_on_an_unknown_population_is_refused(tmp_path: Path, data_source: str | None) -> None:
+    unknown = uq.current({"population": "ordrs", "metrics": ["count(ordrs.*)"]})
+    result = await _upgraded(await _store(tmp_path), {"unknown": unknown, "plain": PLAIN}, data_source=data_source)
+    assert sorted(result.queries) == ["plain"]
+    [refusal] = result.refused
+    assert refusal.name == "unknown"
+    assert "ordrs" in refusal.reason
 
 
 async def test_a_datasource_name_reads_only_that_datasource(tmp_path: Path) -> None:
