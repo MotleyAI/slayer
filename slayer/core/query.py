@@ -792,9 +792,8 @@ class QueryDimension(QueryInput):
 
     @property
     def is_computed(self) -> bool:
-        """Whether the entry projects as a computed dimension: an expression, or a reference under another name."""
-        ref = self.ref
-        return ref is None or (self.alias is not None and self.alias != "_".join(ref.parts))
+        """Whether the entry projects as a computed dimension: an expression, or an aliased reference."""
+        return self.alias is not None or self.ref is None
 
     @property
     def name(self) -> str | None:

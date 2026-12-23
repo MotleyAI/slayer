@@ -119,7 +119,7 @@ async def test_a_current_stored_query_round_trips(tmp_path: Path, backend: str) 
                                     "filters": ["orders.status = 'paid'"]})]), _validate=False)
     before = _text(storage, "paid_now")
     (stage,) = _stored_stages(yaml.safe_load(before))
-    assert (stage["version"], stage["filters"]) == (25, ["orders.status = 'paid'"])
+    assert (stage["version"], stage["filters"]) == (26, ["orders.status = 'paid'"])
     loaded = await storage.get_dataset("paid_now", data_source=DS)
     assert loaded is not None
     await storage.save_dataset(loaded, _validate=False)

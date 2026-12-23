@@ -32,7 +32,7 @@ __all__ = [
     "converted_document", "converted_input", "current_spellings", "dataset", "deprecated_spelling", "dimension_entry",
     "expression_object", "extension", "extension_keys", "field", "input_object", "method_twin", "metric", "name_twins", "old_keywords",
     "one_document", "order_item", "query",
-    "query_metric", "refinement",
+    "is_noop_alias", "query_metric", "refinement",
     "relationship", "renamed_arguments", "renamed_input", "renamed_name", "respelled_token", "same_ignoring_deprecations",
     "stored_dataset", "stored_query", "time_dimension",
 ]
@@ -633,6 +633,17 @@ def query_metric(item: Any, spellings: Spellings) -> Any:
     return _datatype(spellings.rename(item, {"type": "datatype"}), "datatype", spellings)
 
 
+def is_noop_alias(entry: Mapping[str, Any]) -> bool:
+    """Whether a dimension entry's alias is its reference's parts joined by ``_``: a 1.x auto-name, no chosen name."""
+    field, alias = entry.get("field"), entry.get("alias")
+    if not isinstance(field, str) or not isinstance(alias, str):
+        return False
+    from slayer.core.syntax import reference_reading  # ALLOW(import-not-top): circular — syntax imports errors, which imports this module
+
+    reading = reference_reading(field)
+    return reading is not None and alias == "_".join(reading.parts)
+
+
 def dimension_entry(item: Any, spellings: Spellings) -> Any:
     """A query dimension entry in the Ossie form: ``{name, model}`` and ``{expression, name}`` become ``field`` /
     ``alias``; the pre-release ``{name, dataset}`` is left to be refused."""
@@ -645,7 +656,8 @@ def dimension_entry(item: Any, spellings: Spellings) -> Any:
                 raise SpellingConflictError(old=old, new="field")
         return item
     if "expression" in item:
-        return _entry_form(item, DIMENSION_EXPRESSION_KEYS, spellings)
+        entry = _entry_form(item, DIMENSION_EXPRESSION_KEYS, spellings)
+        return {k: v for k, v in entry.items() if k != "alias"} if is_noop_alias(entry) else entry
     if not _reference_object(item):
         return item
     spellings.note("model" if "model" in item else "name", "field")

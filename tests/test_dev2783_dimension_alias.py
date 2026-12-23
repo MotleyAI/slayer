@@ -44,17 +44,20 @@ def _orders(*dimensions: Any, **body: Any) -> dict[str, Any]:
 
 
 class TestADatasetPrefixedAliasNamesItsColumn:
-    @pytest.mark.parametrize(("entry", "column"), [
-        (ORDERS_ID, "orders_id"),
-        ({"field": "orders.amount", "alias": "orders_amount"}, "orders_amount"),
+    @pytest.mark.parametrize(("entry", "column", "distinct"), [
+        (ORDERS_ID, "orders_id", ORDER_IDS),
+        ({"field": "orders.amount", "alias": "orders_amount"}, "orders_amount", [10, 20, 25, 30, 40, 60]),
     ], ids=["orders_id", "orders_amount"])
     @pytest.mark.parametrize("grouped", [True, False], ids=["grouped", "raw_rows"])
-    async def test_result_column(self, exec_engine: SlayerQueryEngine, entry: dict, column: str,
+    async def test_result_column(self, exec_engine: SlayerQueryEngine, entry: dict, column: str, distinct: list,
                                  grouped: bool) -> None:
         body = {} if grouped else {"distinct_dimension_values": False}
         resp = await exec_engine.execute(_orders(entry, **body))
         assert resp.columns == [column]
-        assert len(resp.data) == 7
+        if grouped:
+            assert sorted(r[column] for r in resp.data) == distinct
+        else:
+            assert len(resp.data) == 7
 
     async def test_root_relative_leaf_alias(self, exec_engine: SlayerQueryEngine) -> None:
         resp = await exec_engine.execute(_orders({"field": "id", "alias": "id"}))
@@ -73,8 +76,9 @@ class TestADatasetPrefixedAliasCrossesAStage:
         assert sorted(r["s.orders_id"] for r in resp.data) == ORDER_IDS
 
     async def test_the_field_name_is_no_column(self, exec_engine: SlayerQueryEngine) -> None:
+        stages = self._stages("s.id")
         with pytest.raises(UnknownReferenceError, match="orders_id"):
-            await exec_engine.execute(self._stages("s.id"))
+            await exec_engine.execute(stages)
 
 
 CRI = {"field": "customers.region_id", "alias": "customers_region_id"}

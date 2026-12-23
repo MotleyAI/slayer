@@ -34,28 +34,28 @@ Spec: `queries/computed-dimensions` › A named computed dimension keys by its n
   dump assertions fail today (alias kept); after 2.1 alone the stored runs fail (until 2.3–2.5).
 - [x] 1.10 `tests/test_migrations.py`: `CURRENT_VERSIONS` is `SlayerQuery` 26, `SlayerModel` 37, `Memory` 20, and
   the new steps are registered stored-only. Verify: fails today.
-- [ ] 1.11 Align existing tests that pin the old no-op alias, if any surface — approval request to the user per file
+- [x] 1.11 Align existing tests that pin the old no-op alias, if any surface — approval request to the user per file
   (none known: the `<parts>_` aliases in `test_dev2501_carried_measures.py`, `test_ossie_shapes_query_entries.py`,
   `test_dev2217_ossie_precedence.py` already expect the alias honoured). Verify: `la-affected-tests` scope green.
 
 ## 2. Implementation
 
-- [ ] 2.1 `slayer/core/query.py`: `QueryDimension.is_computed` is `ref is None or alias is not None`. Verify: 1.1–1.6
+- [x] 2.1 `slayer/core/query.py`: `QueryDimension.is_computed` is `ref is None or alias is not None`. Verify: 1.1–1.6
   pass.
-- [ ] 2.2 `slayer/engine/bind_inputs.py`: drop the joined-population `aliased` flag in `_declared_dimension`;
+- [x] 2.2 `slayer/engine/bind_inputs.py`: drop the joined-population `aliased` flag in `_declared_dimension`;
   `slayer/engine/legacy_references.py`: drop `_noop_alias` and its uses in `_live_aliases` and
   `_Converter._dimension`. Verify: 1.1–1.6 and the joined-population tests named in 1.11 pass.
-- [ ] 2.3 `slayer/core/vocabulary.py` `dimension_entry`: the `{expression: E, name: N}` spelling drops `name` when `E`
+- [x] 2.3 `slayer/core/vocabulary.py` `dimension_entry`: the `{expression: E, name: N}` spelling drops `name` when `E`
   is a reference and `N` equals its parts joined by `_`. Verify: 1.7 passes after 2.1.
-- [ ] 2.4 New `slayer/storage/noop_alias_migration.py` (stored-only): `SlayerQuery` v25→v26 drops each such alias in
+- [x] 2.4 New `slayer/storage/noop_alias_migration.py` (stored-only): `SlayerQuery` v25→v26 drops each such alias in
   every stage, nested source query and inline dataset; `SlayerModel` v36→v37 marks `source_queries` stored;
   `Memory` v19→v20 marks the bundled query stored (`quoted_names_migration.py` pattern); register it in
   `slayer/storage/migrations.py` and bump `CURRENT_VERSIONS`. Verify: 1.9 (saved query, v36 dataset, memory,
   Ossie payload) and 1.10 pass.
-- [ ] 2.5 `slayer/storage/derived_names_migration.py` `_as_query`: read a nested stage at the version after its own
+- [x] 2.5 `slayer/storage/derived_names_migration.py` `_as_query`: read a nested stage at the version after its own
   step, so later steps (2.4 included) still apply, instead of the current version. Verify: 1.9's v32 dataset passes;
   `tests/test_dev2102_stored_upgrade.py` and the derived-names tests stay green.
-- [ ] 2.6 Docstring of `is_computed` and any comment naming the old rule updated (terse). Verify: `ruff`, `basedpyright`
+- [x] 2.6 Docstring of `is_computed` and any comment naming the old rule updated (terse). Verify: `ruff`, `basedpyright`
   baseline, `la-arch-check` green.
-- [ ] 2.7 Docs: grep `docs/` for a description of the old no-op alias (none known); `docs/concepts/` alias wording
+- [x] 2.7 Docs: grep `docs/` for a description of the old no-op alias (none known); `docs/concepts/` alias wording
   stays "the result key". Verify: grep shows no stale description.

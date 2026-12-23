@@ -1515,9 +1515,7 @@ def _declared_dimension(
     with stale_spelling_position(f"dimensions[{i}]"):
         ref = d.ref
         # A reference naming a saved metric is the computed dimension of its formula, keyed as written.
-        # Under a joined population an explicit alias always names the column, as SQL names it.
-        aliased = d.alias is not None and scope.population is not None and bool(scope.population.joined_aliases)
-        if d.is_computed or aliased or ref is None or _names_saved_metric(ref.spelling, scope=scope, bundle=bundle):
+        if d.is_computed or ref is None or _names_saved_metric(ref.spelling, scope=scope, bundle=bundle):
             dm = _declared_computed_dimension(d, query=query, scope=scope, bundle=bundle, names=names,
                                               alias_texts=aliases)
             if d.alias is None and d._written is not None:
