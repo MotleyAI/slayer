@@ -47,7 +47,17 @@ files and are not kept, so the facts are recorded here.
   scope. Nothing upstream carries an instant along a path.
 - Snowflake semantic views: `relationship_columns[].type: asof | range`, and a table constraint
   `DISTINCT RANGE BETWEEN start AND end EXCLUSIVE`.
-- Not reachable: email, Slack working groups.
+- dev@ossie.apache.org, read in full (1,462 messages, 2026-07-08 to 2026-12-23), adds nothing that changes the
+  shape:
+  - the same positions as Discussion #4, mirrored on the list; a request there for configurable bound inclusivity
+    (closed intervals on DATE keys), which `end_inclusive` covers;
+  - range keys appear only as Julian Hyde's "constraints … primary keys, foreign keys, range keys"; nobody proposes a
+    key name for the predicate, a derived as-of end, or an instant carried along a path;
+  - Chris Eubank: "each setting [on relationships] should come with a corresponding change to the Layer 3 query
+    semantics";
+  - the 0.3.0 spec froze on 2026-12-13, so a relationship predicate lands in 0.4.0 at the earliest;
+  - Hyde's own direction puts join conditions in metrics and treats relationships as hints.
+- Not reachable: Slack working groups.
 
 **Database probes.**
 - DuckDB 1.5.2, 1M orders × 8 versions per key: `end IS NULL OR instant < end` plans as `BLOCKWISE_NL_JOIN`, 7.8 s;
@@ -173,7 +183,8 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
   `OR`; timings are spot-checked live on the Tier 1 databases that run locally.
 - [ClickHouse semantics for a range in `LEFT JOIN … ON` differ by version and by `join_use_nulls`] → a live probe
   pins the floor before the dialect work; below it the query is refused before it runs.
-- [Ossie standardises a different shape] → everything is in the `SLAYER` entry under its own payload version, so the
+- [Ossie standardises a different shape, e.g. Ossie's predicate replaces the column pairs where ours adds to them,
+  or its expressions are `{sql: …}` objects where ours is text] → everything is in the `SLAYER` entry under its own payload version, so the
   follow-up is a payload upgrade, not a change of meaning.
 - [An instant equal to the type's greatest value matches no open-ended row] → by definition (decision 8), documented.
 
