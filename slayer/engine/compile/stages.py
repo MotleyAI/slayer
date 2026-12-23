@@ -2334,12 +2334,14 @@ class _ProducerSynthesisContext(BaseModel):
 
 
 def _query_dim_display(prebound: PreboundQuery, key: ValueKey) -> str:
-    """A key's query name: its first declared dimension's name as the query writes it, else its expression text."""
+    """A key's query name: its first declared dimension's name as the query writes it, else its expression text (a
+    synthesized dimension's minted name is no written one)."""
     grain = prebound.declared_metrics[: prebound.n_dims + prebound.n_time_dimensions]
     for dm in grain:
         if dm.name_is_explicit and dm.bound.value_key == key:
             return dm.declared_name
-    return next((dm.public_name for dm in grain if dm.bound.value_key == key and dm.public_name), key_display(key))
+    return next((dm.public_name for dm in grain if dm.bound.value_key == key and dm.public_name
+                 and dm.public_name != dm.declared_name), key_display(key))
 
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)

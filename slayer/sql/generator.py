@@ -4698,7 +4698,10 @@ class SQLGenerator:
             ]
         finally:
             self._gen_split_consumers.pop()
-        union: Expression = branches[0]
+        if not branches and dims:
+            raise ValueError("a row supply with dimensions has no branch")
+        # A dimensionless stage's rows are the unit: one row (semantics Axiom 12.4).
+        union: Expression = branches[0] if branches else exp.select(exp.alias_("1", "__unit", quoted=True))
         for b in branches[1:]:
             union = exp.union(union, b, distinct=True)
         series_mark = len(self._gen_spine_ctes)
@@ -4730,8 +4733,11 @@ class SQLGenerator:
                 cell=key_values, bundle=bundle,
             ).as_(alias, quoted=True) for sid, alias in local),
         ).from_(keys)
-        wrapped = wrapped.join(host, on=on, join_type="LEFT") if on is not None else wrapped.join(host,
-                                                                                                    join_type="CROSS")
+        if not wrapped.expressions:
+            wrapped = wrapped.select(exp.alias_(exp.Literal.number(1), "_placeholder"))
+        # The unit's one row survives a host base with none.
+        wrapped = wrapped.join(host, on=on if on is not None else exp.EQ(
+            this=exp.Literal.number(1), expression=exp.Literal.number(1)), join_type="LEFT")
         ctes = [
             *hoisted,
             CteEntry(name=host, query=base_select, depends_on=list(base_deps)),

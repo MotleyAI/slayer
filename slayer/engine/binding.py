@@ -2084,8 +2084,9 @@ def _partition_key(
             return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
                           names=names)]
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
-        anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
-            exc, UnresolvableDimensionRelationshipError) else None
+        with _undeferred():
+            anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
+                exc, UnresolvableDimensionRelationshipError) else None
         if anchored is not None:
             return [anchored]
         star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
@@ -2116,7 +2117,8 @@ def _dataset_key_spelling(
     if not isinstance(value, (Ref, DottedRef)):
         return value
     try:
-        _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
+        with _undeferred():
+            _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
         return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
     return value
@@ -2239,7 +2241,8 @@ def _binds_to_aggregate(
 ) -> bool:
     """Whether a reference binds to a value carrying an aggregate or transform (a saved metric whose formula does)."""
     try:
-        key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
+        with _undeferred():
+            key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
     except SlayerError:
         return False  # the aggregation's own bind reports it
     return key is not None and _carries_aggregate(key)

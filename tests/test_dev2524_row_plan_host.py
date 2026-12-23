@@ -59,7 +59,8 @@ async def _execute(backend: str, query: dict[str, Any], seed: str) -> None:
 def _assert_one_plan(planning: Planning) -> None:
     assert (planning.binds, planning.attempts) == (1, 1), (planning.binds, planning.attempts)
     plans = planning.row_plans
-    assert plans and all(p == plans[0] for p in plans[1:]), plans
+    assert plans
+    assert all(p == plans[0] for p in plans[1:]), plans
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

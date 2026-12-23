@@ -459,17 +459,26 @@ def _lowered_aggregate(
 ) -> Optional[AggregateKey]:
     """An aggregate read by the home a statement is emitted from: a re-aggregation's operand read there whole."""
     if is_attached_source(agg.source):
-        source = lowered_read(agg.source, home=home, host=host, datasets_by_name=datasets_by_name)
-        if source is None:
+        def at_home(k: ValueKey) -> Optional[ValueKey]:
+            return lowered_read(k, home=home, host=host, datasets_by_name=datasets_by_name)
+
+        source, grain = at_home(agg.source), [at_home(p) for p in agg.partition_keys or ()]
+        args, kwargs = [at_home(a) for a in agg.args], [(k, at_home(v)) for k, v in agg.kwargs]
+        filter_, order = None if agg.filter is None else at_home(agg.filter), [at_home(o) for o in agg.order]
+        if source is None or any(v is None for v in (*grain, *args, *(v for _, v in kwargs), *order)) or (
+                agg.filter is not None and filter_ is None):
             return None
-        grain = None if agg.partition_keys is None else [
-            lowered_read(p, home=home, host=host, datasets_by_name=datasets_by_name) for p in agg.partition_keys]
-        if grain is not None and any(p is None for p in grain):
-            return None
-        read: Optional[AggregateKey] = agg.model_copy(update={"source": source, "partition_keys": None if grain is None
-                                                              else Grain.of(p for p in grain if p is not None)})
+        read: Optional[AggregateKey] = agg.model_copy(update={
+            "source": source, "args": tuple(args), "kwargs": tuple(kwargs), "filter": filter_, "order": tuple(order),
+            "partition_keys": None if agg.partition_keys is None else Grain.of(p for p in grain if p is not None)})
     else:
-        read = _aggregate_at_home(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+        nested = _nested_lowered(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+        if nested is None:
+            return None
+        try:
+            read = _aggregate_at_home(nested, home=home, host=host, datasets_by_name=datasets_by_name)
+        except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
+            read = _framed_at_host(nested, home=home, host=host)
     if read is None or not agg.fills:
         return read
     fills = [f.model_copy(update={
@@ -479,6 +488,36 @@ def _lowered_aggregate(
     if any(f.member is None or f.values is None for f in fills):
         return None
     return read.model_copy(update={"fills": tuple(fills)})
+
+
+def _nested_lowered(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """``agg`` with each aggregate in its interior read by ``home`` first: their grain is the host's coordinates."""
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for child in agg.children():
+        for n in outside_aggregates(child):
+            if isinstance(n, AggregateKey) and n not in mapping:
+                read = _lowered_aggregate(n, home=home, host=host, datasets_by_name=datasets_by_name)
+                if read is None:
+                    return None
+                mapping[n] = read
+    return substitute_value_keys(agg, mapping) if mapping else agg
+
+
+def _framed_at_host(agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset) -> Optional[AggregateKey]:
+    """An aggregate whose grain ``home`` routes ambiguously, read from the host's frame whole, as a bind under the
+    home frames it (semantics Axiom 2.6); ``None`` for a grain key that is not a field."""
+    if host.name == home.name or any(is_framed_path(p) for p in source_leaf_paths(agg.source)):
+        return None
+    token = anchor_token(host.name)
+    grain: List[ValueKey] = []
+    for p in agg.partition_keys or ():
+        if not isinstance(p, (FieldKey, FieldSqlKey)) or p.anchor is not None or is_framed_path(p.path):
+            return None
+        grain.append(_frame_anchored(p.model_copy(update={"path": (token, *p.path)})))
+    framed = framed_aggregate(agg, frame=host.name)
+    return framed if agg.partition_keys is None else framed.model_copy(update={"partition_keys": Grain.of(grain)})
 
 
 def home_reach(
