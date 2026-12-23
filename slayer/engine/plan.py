@@ -421,7 +421,7 @@ class _StagePlanner:
                         if p.stage_schema is not None and p.stage_schema.relation_name == schema.relation_name), None)
         if planned is None:
             return set()
-        slots = {s.id: s for s in (*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots)}
+        slots = {s.id: s for s in planned.slots}
         public = [f.name for f in schema.fields if not f.hidden]
         keys = [slots[sid].key for sid in planned.projection if sid in slots]
         upstream = self.state.schemas.get(planned.source_relation)

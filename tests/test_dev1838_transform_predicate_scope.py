@@ -55,8 +55,7 @@ def _plan_with_mask(
     )
     return PlannedQuery(
         source_relation="orders",
-        row_slots=list(extra_row_slots),
-        combined_expression_slots=[*extra_combined_slots, slot],
+        slots=[*extra_row_slots, *extra_combined_slots, slot],
         regroup_attach_plans=[attach],
         masks=[MaskEntry(slot_id="s1", typing=MaskTyping.METRIC, stratum=1)],
     )

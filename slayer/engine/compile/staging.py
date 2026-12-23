@@ -1,4 +1,4 @@
-"""The one materialisation-staging pass (DEV-1800 D3).
+"""The one materialisation-staging pass.
 
 Assigns every ``ValueSlot`` in a plan exactly one ``Stage`` (which relation in
 the emitted pipeline it materialises in) and a ``needs_field`` flag (must it be
@@ -172,19 +172,17 @@ class _SlotStager:
 
 def stage_slots(
     *,
-    row_slots: List[ValueSlot],
-    aggregate_slots: List[ValueSlot],
-    combined_expression_slots: List[ValueSlot],
+    slots: List[ValueSlot],
     regroup_attach_plans: List[RegroupAttachPlan],
     masks: List[MaskEntry],
     order: List[OrderEntry],
     projection: List[SlotId],
     grain: Optional[List[SlotId]],
-) -> Tuple[List[ValueSlot], List[ValueSlot], List[ValueSlot]]:
-    """Return the three slot lists with ``stage`` / ``needs_field`` assigned.
+) -> List[ValueSlot]:
+    """Return ``slots`` with ``stage`` / ``needs_field`` assigned, in their order.
     Producer bodies are staged separately; this pass classifies only this plan's
     own slots."""
-    all_slots = [*row_slots, *aggregate_slots, *combined_expression_slots]
+    all_slots = list(slots)
     by_key: Dict[ValueKey, ValueSlot] = {s.key: s for s in all_slots}
     by_id: Dict[SlotId, ValueSlot] = {s.id: s for s in all_slots}
     row_ph, combined_ph = _placeholder_phases(regroup_attach_plans)
@@ -201,11 +199,7 @@ def stage_slots(
         grain=grain,
     )
 
-    return (
-        _assign(row_slots, stages=stages, needs_field=needs_field),
-        _assign(aggregate_slots, stages=stages, needs_field=needs_field),
-        _assign(combined_expression_slots, stages=stages, needs_field=needs_field),
-    )
+    return _assign(all_slots, stages=stages, needs_field=needs_field)
 
 
 def _assign(

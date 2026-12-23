@@ -15,9 +15,12 @@ from __future__ import annotations
 import pytest
 
 from slayer.core.enums import DataType
+from pydantic import ValidationError
+
 from slayer.core.keys import (
     AggregateKey,
     ArithmeticKey,
+    AttachedKey,
     FieldKey,
     Phase,
     StarKey,
@@ -33,6 +36,7 @@ from slayer.ir.planned import (
     StageKind,
     TransformLayer,
     ValueSlot,
+    slots_in_phase,
 )
 
 _BASE = Stage(kind=StageKind.BASE)
@@ -249,12 +253,11 @@ class TestPlannedQuery:
         )
         pq = PlannedQuery(
             source_relation="orders",
-            aggregate_slots=[slot],
+            slots=[slot],
             projection=["a1"],
         )
         assert pq.source_relation == "orders"
-        assert pq.aggregate_slots == [slot]
-        assert pq.row_slots == []
+        assert pq.slots == [slot]
         assert pq.projection == ["a1"]
         assert pq.transform_layers == []
         assert pq.masks == []
@@ -296,13 +299,11 @@ class TestPlannedQuery:
         mask = MaskEntry(slot_id="m1", typing=MaskTyping.FIELD, stratum=0)
         pq = PlannedQuery(
             source_relation="orders",
-            row_slots=[dim_slot, mask_slot],
-            aggregate_slots=[agg_slot],
+            slots=[dim_slot, mask_slot, agg_slot],
             masks=[mask],
             projection=["d1", "a1"],
         )
-        assert len(pq.row_slots) == 2
-        assert len(pq.aggregate_slots) == 1
+        assert pq.slots == [dim_slot, mask_slot, agg_slot]
         assert pq.masks == [mask]
 
     def test_with_combined_expression(self):
@@ -319,9 +320,9 @@ class TestPlannedQuery:
         )
         pq = PlannedQuery(
             source_relation="orders",
-            combined_expression_slots=[slot],
+            slots=[slot],
         )
-        assert pq.combined_expression_slots == [slot]
+        assert pq.slots == [slot]
 
     def test_with_stage_schema(self):
         # The planner emits a StageSchema so downstream stages can bind
@@ -337,6 +338,49 @@ class TestPlannedQuery:
         pq = PlannedQuery(source_relation="orders", limit=10, offset=20)
         assert pq.limit == 10
         assert pq.offset == 20
+
+
+_PHASE_LISTS = ("row_slots", "aggregate_slots", "combined_expression_slots")
+
+
+def _slot(sid: str, *, phase: Phase, key=None) -> ValueSlot:
+    return ValueSlot(
+        type=DataType.INTEGER, id=sid, key=key if key is not None else FieldKey(path=(), leaf=sid),
+        declared_name=sid, hidden=True, phase=phase, stage=_BASE,
+    )
+
+
+class TestOneSlotList:
+    def test_slots_is_the_one_slot_field(self):
+        assert "slots" in PlannedQuery.model_fields
+        assert not set(_PHASE_LISTS) & set(PlannedQuery.model_fields)
+
+    @pytest.mark.parametrize("name", _PHASE_LISTS)
+    def test_an_old_phase_list_argument_is_refused(self, name):
+        with pytest.raises(ValidationError):
+            PlannedQuery(source_relation="orders", **{name: []})  # pyright: ignore[reportArgumentType] — deliberately invalid field
+
+
+class TestSlotsInPhase:
+    _INTERLEAVED = [
+        _slot("r1", phase=Phase.ROW), _slot("a1", phase=Phase.AGGREGATE), _slot("p1", phase=Phase.POST),
+        _slot("r2", phase=Phase.ROW), _slot("p2", phase=Phase.POST), _slot("a2", phase=Phase.AGGREGATE),
+    ]
+
+    @pytest.mark.parametrize("phase,ids", [
+        (Phase.ROW, ["r1", "r2"]),
+        (Phase.AGGREGATE, ["a1", "a2"]),
+        (Phase.POST, ["p1", "p2"]),
+    ])
+    def test_selects_one_phase_in_stored_order(self, phase, ids):
+        assert [s.id for s in slots_in_phase(self._INTERLEAVED, phase=phase)] == ids
+
+    def test_selects_by_the_slot_phase_not_the_key_phase(self):
+        attached = ArithmeticKey(op="+", operands=(AttachedKey(attach="x"), AttachedKey(attach="y")))
+        assert attached.phase is Phase.ROW
+        slot = _slot("c", phase=Phase.AGGREGATE, key=attached)
+        assert slots_in_phase([slot], phase=Phase.AGGREGATE) == [slot]
+        assert slots_in_phase([slot], phase=Phase.ROW) == []
 
 
 # ---------------------------------------------------------------------------

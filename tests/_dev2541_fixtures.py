@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Hashable, Iterator
 from typing import Any, List, Optional
 
-from slayer.core.keys import AggregateKey, FieldKey, window_kwarg_of
+from slayer.core.keys import AggregateKey, FieldKey, window_kwarg_of, Phase
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, regroup_producer_identity
+from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, regroup_producer_identity, slots_in_phase
 from tests import _one_relation_law as law
 
 
@@ -29,7 +29,7 @@ def attaches(planned_list: List[PlannedQuery]) -> Iterator[RegroupAttachPlan]:
 
 
 def producer_keys(attach: RegroupAttachPlan) -> List[AggregateKey]:
-    return [s.key for s in attach.producer_plan.aggregate_slots if isinstance(s.key, AggregateKey)]
+    return [s.key for s in slots_in_phase(attach.producer_plan.slots, phase=Phase.AGGREGATE) if isinstance(s.key, AggregateKey)]
 
 
 def _computes(key: AggregateKey, *, agg: str, leaf: str, window: Optional[str]) -> bool:

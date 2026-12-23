@@ -104,14 +104,7 @@ def _infer_aggregated_format(
 
 def _projected_columns(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot, ProjectionColumn, str]]:
     """``(slot, column, result key)`` per public column, in projection order."""
-    slots_by_id = {
-        s.id: s
-        for s in (
-            list(root_planned.row_slots)
-            + list(root_planned.aggregate_slots)
-            + list(root_planned.combined_expression_slots)
-        )
-    }
+    slots_by_id = {s.id: s for s in root_planned.slots}
     out: List[Tuple[ValueSlot, ProjectionColumn, str]] = []
     for column in root_planned.columns:
         slot = slots_by_id.get(column.slot_id)

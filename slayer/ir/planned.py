@@ -86,6 +86,7 @@ __all__ = [
     "emitted_plans",
     "is_spliced",
     "plan_has_semi_join_filters",
+    "slots_in_phase",
     "validate_grain_determination",
 ]
 
@@ -732,7 +733,7 @@ def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     @property
     def stage_field_relation(self) -> str:
@@ -743,12 +744,11 @@ class PlannedQuery(BaseModel):
     #: The relation a stage's field names drop from its result keys: its dimension anchor in an inferred stage
     #: (``""``: none, for the unit or a product), else ``source_relation``.
     field_relation: Optional[str] = None
-    row_slots: List[ValueSlot] = Field(default_factory=list)
-    aggregate_slots: List[ValueSlot] = Field(default_factory=list)
+    #: Every value slot, in plan order: intern order, stably grouped ROW, AGGREGATE, POST by the planner.
+    slots: List[ValueSlot] = Field(default_factory=list)
     #: A synthesized producer's declared roots, each by (root, phase): the slot its reader reads.
     answer_slots: List[AnswerSlot] = Field(default_factory=list)
     regroup_attach_plans: List["RegroupAttachPlan"] = Field(default_factory=list)
-    combined_expression_slots: List[ValueSlot] = Field(default_factory=list)
     transform_layers: List[TransformLayer] = Field(default_factory=list)
     # Typed filter conjuncts over hidden slots.
     masks: List[MaskEntry] = Field(default_factory=list)
@@ -805,14 +805,7 @@ class PlannedQuery(BaseModel):
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":
         """``projection`` is the one public column list: no hidden slot, no slot over its declared-name count."""
-        by_id = {
-            slot.id: slot
-            for slot in (
-                list(self.row_slots)
-                + list(self.aggregate_slots)
-                + list(self.combined_expression_slots)
-            )
-        }
+        by_id = {slot.id: slot for slot in self.slots}
         counts: Dict[SlotId, int] = {}
         for sid in self.projection:
             counts[sid] = counts.get(sid, 0) + 1
@@ -838,7 +831,7 @@ class PlannedQuery(BaseModel):
     @model_validator(mode="after")
     def _columns_match_projection(self) -> "PlannedQuery":
         """``columns`` are ``projection``'s, each under the alias the generator names its occurrence by."""
-        by_id = {s.id: s for s in _own_slots(self)}
+        by_id = {s.id: s for s in self.slots}
         seen: Dict[SlotId, int] = {}
         expected: List[Tuple[SlotId, str]] = []
         for sid in self.projection:
@@ -867,7 +860,7 @@ class PlannedQuery(BaseModel):
     @model_validator(mode="after")
     def _shifted_attaches_target_shift_slots(self) -> "PlannedQuery":
         """Each ``time_shift`` slot of this plan has exactly one shifted attach."""
-        by_id = {s.id: s for s in _own_slots(self)}
+        by_id = {s.id: s for s in self.slots}
         seen: set = set()
         for attach in self.regroup_attach_plans:
             if attach.attach_phase == "shifted":
@@ -905,7 +898,7 @@ def validate_grain_determination(pq: "PlannedQuery") -> None:
 
 
 def _check_grain_determined(pq: "PlannedQuery") -> None:
-    slots = _own_slots(pq)
+    slots = pq.slots
     grain_ids = {*(pq.grain or ()), *pq.carried}
     determined: Dict[ValueKey, bool] = {s.key: True for s in slots if s.id in grain_ids}
     row_attach_hosts: Dict[ValueKey, List[ValueKey]] = {
@@ -937,8 +930,9 @@ def _check_grain_determined(pq: "PlannedQuery") -> None:
             )
 
 
-def _own_slots(pq: "PlannedQuery") -> List[ValueSlot]:
-    return [*pq.row_slots, *pq.aggregate_slots, *pq.combined_expression_slots]
+def slots_in_phase(slots: Iterable[ValueSlot], *, phase: Phase) -> List[ValueSlot]:
+    """The slots of ``slots`` whose ``ValueSlot.phase`` is ``phase``, in stored order."""
+    return [s for s in slots if s.phase is phase]
 
 
 def _check_shifted_attach(
@@ -956,7 +950,7 @@ def _check_shifted_attach(
         raise ValueError(f"duplicate shifted attach for slot {slot.id!r}")
     if attach.substitutions:
         raise ValueError("a shifted attach substitutes nothing")
-    if attach.answer_slot_id not in {s.id for s in _own_slots(attach.producer_plan)}:
+    if attach.answer_slot_id not in {s.id for s in attach.producer_plan.slots}:
         raise ValueError(
             f"shifted attach answer slot {attach.answer_slot_id!r} is not a producer slot",
         )
@@ -1024,7 +1018,7 @@ def _check_transform_strictness(slot: "ValueSlot", *, by_key: Dict) -> None:
 def _validate_stage_order(pq: "PlannedQuery") -> None:
     """Enforce the materialisation-stage invariant on one plan and, recursively,
     every producer plan it attaches."""
-    slots = _own_slots(pq)
+    slots = pq.slots
     unstaged = [s.id for s in slots if s.stage is None]
     if unstaged:
         raise MaterialisationStageError(

@@ -201,7 +201,7 @@ def test_typed_slot_is_cast_wrapped() -> None:
 
 def _post_slot(slot_id: str, key: ValueKey, *, needs_field: bool = False) -> ValueSlot:
     stage = Stage(kind=StageKind.DERIVED, level=1)
-    return ValueSlot(type=DataType.INTEGER, id=slot_id, key=key, declared_name=slot_id, phase=Phase.ROW, stage=stage, needs_field=needs_field)
+    return ValueSlot(type=DataType.INTEGER, id=slot_id, key=key, declared_name=slot_id, phase=Phase.POST, stage=stage, needs_field=needs_field)
 
 
 def test_unmaterialised_post_slots_detects_arith_and_scalar_call() -> None:
@@ -217,7 +217,7 @@ def test_unmaterialised_post_slots_detects_arith_and_scalar_call() -> None:
     column = _post_slot("col", FieldKey(leaf="y"))
     pq = PlannedQuery(
         source_relation="orders",
-        combined_expression_slots=[arith, scalar, transform, materialised, mask_only, column],
+        slots=[arith, scalar, transform, materialised, mask_only, column],
     )
     out = SQLGenerator._unmaterialised_post_slots(pq, {"done": ["orders.done"]})
     assert [s.id for s in out] == ["arith", "scalar"]

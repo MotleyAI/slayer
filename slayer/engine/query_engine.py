@@ -196,7 +196,7 @@ from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference, spelled_name
-from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, TimeTruncKey, ValueKey
+from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, Phase, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
     PlannedQuery,
     _iter_plans_with_producers,
@@ -205,6 +205,7 @@ from slayer.ir.planned import (
     plan_has_semi_join_filters,
     plans_read_clock,
     planned_keys,
+    slots_in_phase,
 )
 from slayer.live_schema import ingestion, schema_drift
 from slayer.engine.dataset_reads import narrowing_datasets
@@ -939,7 +940,7 @@ def _dimensionless_components(
     if supply is None or not supply.unit or not entries or host is None:
         return
     unrelated = {m for k in entries for m in found[k][1]}
-    slots = {s.id: s for s in (*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots)}
+    slots = {s.id: s for s in planned.slots}
     own = [name for sid in planned.projection if (name := slots[sid].public_name) and name not in unrelated]
     for k in entries:
         found[k] = ("", found[k][1])
@@ -3147,7 +3148,7 @@ class SlayerQueryEngine:
         # Map qualified aliases back to bare metric names.
         result: Dict[str, ResultColumnType] = {}
         source_relation = root.source_relation
-        for slot in root.aggregate_slots:
+        for slot in slots_in_phase(root.slots, phase=Phase.AGGREGATE):
             if slot.hidden:
                 continue
             bare = _bare_source_name(slot.key)
@@ -3158,7 +3159,7 @@ class SlayerQueryEngine:
                 result[bare] = raw_types[full]
         # A metric answered by a regroup producer surfaces as a placeholder ROW
         # slot; its source lives on the substitution's original key.
-        slot_by_key = {s.key: s for s in root.row_slots}
+        slot_by_key = {s.key: s for s in slots_in_phase(root.slots, phase=Phase.ROW)}
         for attach in root.regroup_attach_plans:
             for sub in attach.substitutions:
                 ph_slot = slot_by_key.get(sub.placeholder)

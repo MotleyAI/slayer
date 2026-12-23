@@ -189,8 +189,7 @@ class TestDualPhasePlan:
         plan = plan_query(query=_dual_phase_query(), bundle=_monthly_bundle())
         [ph] = {sub.placeholder for a in plan.regroup_attach_plans
                 for sub in a.substitutions}
-        top = (list(plan.row_slots) + list(plan.aggregate_slots)
-               + list(plan.combined_expression_slots))
+        top = list(plan.slots)
         ph_slots = [s for s in top if s.key == ph]
         assert ph_slots
         assert all(s.stage is not None and s.stage.kind == StageKind.BASE

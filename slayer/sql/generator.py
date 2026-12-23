@@ -84,6 +84,7 @@ from slayer.sql.zoned_reads import (
 )
 from slayer.ir.planned import (
     PlannedFill,
+    slots_in_phase,
     plan_value_keys,
     JoinedOperand,
     JoinedTree,
@@ -121,6 +122,7 @@ from slayer.ir.planned import (
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql._identifier_fit import fit_identifier, overlimit_tokens
 from slayer.sql import staged_plan
+from slayer.sql.staged_plan import sole_aggregate_slot
 from slayer.sql.dialects import SqlDialect, get_dialect
 from slayer.sql.dialects.base import (
     COMPARISON_NODES, LIST_POSITION, LIST_VALUE, ArrayAggOrder, bare_comparands, stating_nulls,
@@ -442,9 +444,10 @@ def _semi_join_only_attaches(planned_query: PlannedQuery) -> Set[str]:
         *(o.slot_id for o in planned_query.order), *(planned_query.grain or ()),
     }
     # A hidden row slot nothing reads is dead: a pushed conjunct's interior.
-    live = [s.key for s in planned_query.row_slots if s.id in read_ids or not s.hidden]
+    live = [s.key for s in slots_in_phase(planned_query.slots, phase=Phase.ROW) if s.id in read_ids or not s.hidden]
     outside = _attached_names([
-        *live, *(s.key for s in (*planned_query.aggregate_slots, *planned_query.combined_expression_slots)),
+        *live, *(s.key for s in (*slots_in_phase(planned_query.slots, phase=Phase.AGGREGATE),
+                                 *slots_in_phase(planned_query.slots, phase=Phase.POST))),
         *(hk for a in planned_query.regroup_attach_plans if a.attach_phase != "row" for hk, _ in a.join_pairs),
     ])
     # Least fixed point: an attach joining the plan's rows makes its join keys' attached values join them too.
@@ -472,12 +475,12 @@ def _driving_relation(planned_query, *, regroup_join_specs) -> Optional[str]:
 
 def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmission:
     """Derive the windowed emission from a trailing-window kernel producer."""
+    agg_slot = sole_aggregate_slot(planned_query)
     if (
-        len(planned_query.aggregate_slots) != 1
-        or any(
+        any(
             r.attach_phase != "row" for r in planned_query.regroup_attach_plans
         )
-        or planned_query.combined_expression_slots
+        or slots_in_phase(planned_query.slots, phase=Phase.POST)
         or planned_query.transform_layers
         or any(m.typing == MaskTyping.METRIC for m in planned_query.masks)
         or planned_query.order
@@ -488,9 +491,8 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
             "Trailing-window kernel producer carries structure beyond its "
             "grain + windowed aggregate; synthesis and rendering disagree."
         )
-    agg_slot = planned_query.aggregate_slots[0]
     bucket_sid = kernel.bucket_slot_id
-    key_by_id = {s.id: s.key for s in planned_query.row_slots}
+    key_by_id = {s.id: s.key for s in slots_in_phase(planned_query.slots, phase=Phase.ROW)}
     dims: List[str] = []
     other_tds: List[str] = []
     for sid in planned_query.grain or ():
@@ -508,6 +510,7 @@ def _windowed_emission_from_kernel(*, planned_query, kernel) -> _WindowedEmissio
             "Trailing-window kernel producer's grain does not match its "
             "projection."
         )
+    assert isinstance(agg_slot.key, AggregateKey)
     return _WindowedEmission(
         aggregate_slot_id=agg_slot.id,
         agg=agg_slot.key.agg,
@@ -538,12 +541,12 @@ class _RankedEmission(BaseModel):
 
 def _ranked_emission_from_kernel(*, planned_query, kernel) -> _RankedEmission:
     """Derive the ranked emission from a ranked-kernel producer."""
+    agg_slot = sole_aggregate_slot(planned_query)
     if (
-        len(planned_query.aggregate_slots) != 1
-        or any(
+        any(
             r.attach_phase != "row" for r in planned_query.regroup_attach_plans
         )
-        or planned_query.combined_expression_slots
+        or slots_in_phase(planned_query.slots, phase=Phase.POST)
         or planned_query.transform_layers
         or any(m.typing == MaskTyping.METRIC for m in planned_query.masks)
         or planned_query.order
@@ -554,8 +557,7 @@ def _ranked_emission_from_kernel(*, planned_query, kernel) -> _RankedEmission:
             "Ranked kernel producer carries structure beyond its grain + "
             "ranked aggregate; synthesis and rendering disagree."
         )
-    agg_slot = planned_query.aggregate_slots[0]
-    key_by_id = {s.id: s.key for s in planned_query.row_slots}
+    key_by_id = {s.id: s.key for s in slots_in_phase(planned_query.slots, phase=Phase.ROW)}
     grain = [
         RankedGrainMember(host_slot_id=sid, ranked_key=key_by_id[sid])
         for sid in planned_query.grain or ()
@@ -613,14 +615,6 @@ class _LoweredPositions(BaseModel):
     order: List[ScopedOrder]
 
 
-def _plan_slots(planned_query) -> List[ValueSlot]:
-    return [
-        *planned_query.row_slots,
-        *planned_query.aggregate_slots,
-        *planned_query.combined_expression_slots,
-    ]
-
-
 def _combined_attached_slot_ids(planned_query, slot_id_by_key) -> Set[str]:
     """Slot ids the combined SELECT reads from an attached producer CTE — an
     attach-plan fact, not a key-shape walk. Includes a dual-role placeholder
@@ -642,7 +636,7 @@ def _lower_positions(planned_query) -> _LoweredPositions:
     HAVING at BASE, the combined outer WHERE at PRODUCER / COMBINED (or reading
     a combined-attached dual-role value), the outer wrapper at DERIVED or when
     any transform is present."""
-    slots_by_id = {s.id: s for s in _plan_slots(planned_query)}
+    slots_by_id = {s.id: s for s in planned_query.slots}
     slot_id_by_key = {s.key: s.id for s in slots_by_id.values()}
     combined_attached = _combined_attached_slot_ids(planned_query, slot_id_by_key)
     outer_ids: List[str] = []
@@ -1637,11 +1631,7 @@ class SQLGenerator:
         """The renderer-side belt for the public-projection invariant (§5.2)."""
         slots = {
             slot.id: slot
-            for slot in (
-                list(planned_query.row_slots)
-                + list(planned_query.aggregate_slots)
-                + list(planned_query.combined_expression_slots)
-            )
+            for slot in planned_query.slots
         }
         for sid in planned_query.projection:
             slot = slots.get(sid)
@@ -1740,11 +1730,7 @@ class SQLGenerator:
 
         slots_by_id = {
             s.id: s
-            for s in (
-                list(planned_query.row_slots)
-                + list(planned_query.aggregate_slots)
-                + list(planned_query.combined_expression_slots)
-            )
+            for s in planned_query.slots
         }
 
         # _base projects every BASE ∧ needs_field value in plan order;
@@ -2058,7 +2044,7 @@ class SQLGenerator:
         value has ``needs_field=False`` and renders as a predicate."""
         return [
             cslot
-            for cslot in planned_query.combined_expression_slots
+            for cslot in slots_in_phase(planned_query.slots, phase=Phase.POST)
             if is_slot_composite(cslot.key)
             and cslot.id not in aliases_by_slot_id
             and cslot.needs_field
@@ -2229,11 +2215,7 @@ class SQLGenerator:
     def _assert_stages_assigned(*, planned_query) -> None:
         """Refuse a plan any of whose values is unstaged; the
         plan-time validator already enforces this, but ``model_copy`` bypasses it."""
-        for slot in (
-            *planned_query.row_slots,
-            *planned_query.aggregate_slots,
-            *planned_query.combined_expression_slots,
-        ):
+        for slot in planned_query.slots:
             if slot.stage is None:
                 raise MaterialisationStageError(
                     f"value {slot.id!r} reached SQL generation unstaged; the "
@@ -2247,11 +2229,7 @@ class SQLGenerator:
         time — engine P9)."""
         slots_map = {
             s.id: s
-            for s in (
-                list(planned_query.row_slots)
-                + list(planned_query.aggregate_slots)
-                + list(planned_query.combined_expression_slots)
-            )
+            for s in planned_query.slots
         }
         for layer in planned_query.transform_layers:
             if layer.op != "consecutive_periods":
@@ -3491,7 +3469,8 @@ class SQLGenerator:
         slots_by_id = {
             s.id: s
             for s in (
-                list(planned_query.row_slots) + list(planned_query.aggregate_slots)
+                *slots_in_phase(planned_query.slots, phase=Phase.ROW),
+                *slots_in_phase(planned_query.slots, phase=Phase.AGGREGATE),
             )
         }
         regroup_ctes, regroup_env, regroup_join_specs, _ = (
@@ -3627,7 +3606,7 @@ class SQLGenerator:
         """The distinct-entity association producer: level 1 groups by
         (grain × the root's entity key) picking each input once per entity; level
         2 aggregates over the picked rows per grain."""
-        agg_slot = planned_query.aggregate_slots[0]
+        agg_slot = sole_aggregate_slot(planned_query)
         assert isinstance(agg_slot.key, AggregateKey)
         grain_slots = [
             slots_by_id[sid]
@@ -4029,11 +4008,7 @@ class SQLGenerator:
 
         slots_by_id = {
             s.id: s
-            for s in (
-                list(planned_query.row_slots)
-                + list(planned_query.aggregate_slots)
-                + list(planned_query.combined_expression_slots)
-            )
+            for s in planned_query.slots
         }
 
 
@@ -4699,11 +4674,11 @@ class SQLGenerator:
             name)."""
             ctes, body = self._render_producer_split(producer=plan, bundle=plan.stage_bundle or bundle)
             hoisted.extend(ctes)
-            plan_slots = {s.id: s for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)}
+            cell_slots = {s.id: s for s in plan.slots}
             outputs = [e.alias_or_name for e in body.expressions]
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
-            public = {sid: plan_slots[sid].public_name or plan_slots[sid].declared_name for sid in plan.projection}
+            public = {sid: cell_slots[sid].public_name or cell_slots[sid].declared_name for sid in plan.projection}
             if any(public[sid] not in names and public[sid] not in extra for sid in plan.projection):
                 raise ValueError("a row-source plan projects a column that is no dimension of its stage")
             return body, {names.get(public[sid], public[sid]): col for sid, col in zip(plan.projection, outputs)}
@@ -5232,7 +5207,7 @@ class SQLGenerator:
         plan = attach.producer_plan
         mask_ids = {m.slot_id for m in plan.masks}
         masks = frozenset(
-            s.key for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)
+            s.key for s in plan.slots
             if s.id in mask_ids
         )
         return (
@@ -5308,11 +5283,7 @@ class SQLGenerator:
             relation = producer.source_relation
             sub_slots = {
                 s.id: s
-                for s in (
-                    list(producer.row_slots)
-                    + list(producer.aggregate_slots)
-                    + list(producer.combined_expression_slots)
-                )
+                for s in producer.slots
             }
             def _flat(slot) -> str:
                 return flat_name(
@@ -5375,7 +5346,7 @@ class SQLGenerator:
         plan = attach.producer_plan
         return {
             s.id: s.type
-            for s in (*plan.row_slots, *plan.aggregate_slots, *plan.combined_expression_slots)
+            for s in plan.slots
         }
 
     def _grain_key(self, expr: Expression, *, key: Any) -> Expression:
@@ -6140,8 +6111,7 @@ class SQLGenerator:
             s.id: self._full_alias_for_slot(
                 slot=s, source_relation=producer.source_relation, alias_index={},
             )
-            for s in (*producer.row_slots, *producer.aggregate_slots,
-                      *producer.combined_expression_slots)
+            for s in producer.slots
         }
         entries.append(Node(
             name=cte_name, phase="producer", query=body,
@@ -7661,11 +7631,7 @@ class SQLGenerator:
         skip = skip_filter_ids or set()
         slot_by_key: Dict[Any, Any] = {
             s.key: s
-            for s in (
-                list(planned_query.row_slots)
-                + list(planned_query.aggregate_slots)
-                + list(planned_query.combined_expression_slots)
-            )
+            for s in planned_query.slots
         }
         where_parts: List[Expression] = []
         having_parts: List[Expression] = []

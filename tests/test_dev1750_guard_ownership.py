@@ -45,11 +45,7 @@ def _plan(expression: str, *, name: str = "prev"):
 
 
 def _all_slots(planned):
-    return [
-        *planned.row_slots,
-        *planned.aggregate_slots,
-        *planned.combined_expression_slots,
-    ]
+    return list(planned.slots)
 
 
 def _time_shift_inner_slot_id(planned) -> str:

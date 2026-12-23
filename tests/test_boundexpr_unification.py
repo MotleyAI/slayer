@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import slayer.ir.planned
 from slayer.core.enums import DataType
-from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys
+from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys, Phase
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.ir.bound import BoundExpr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.core.keys import ArithmeticKey
+from slayer.ir.planned import slots_in_phase
 
 
 # ---------------------------------------------------------------------------
@@ -76,8 +77,7 @@ class TestValueSlotExpressionPopulated:
     def test_measure_slot_carries_expression(self) -> None:
         q = SlayerQuery.model_validate({"population": "orders", "metrics": [{"metric": "sum(orders.amount)"}]})
         planned = plan_query(query=q, bundle=_bundle())
-        assert len(planned.aggregate_slots) == 1
-        slot = planned.aggregate_slots[0]
+        [slot] = slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
         assert slot.expression is not None
         assert isinstance(slot.expression, BoundExpr)
         # The expression's value_key matches the slot's key identity.
@@ -91,7 +91,7 @@ class TestValueSlotExpressionPopulated:
         })
         planned = plan_query(query=q, bundle=_bundle())
         row_slot = next(
-            s for s in planned.row_slots
+            s for s in slots_in_phase(planned.slots, phase=Phase.ROW)
             if isinstance(s.key, FieldKey) and s.key.leaf == "status"
         )
         assert row_slot.expression is not None
@@ -108,7 +108,7 @@ class TestValueSlotExpressionPopulated:
         planned = plan_query(query=q, bundle=_bundle())
         # The 'amount' FieldKey is now a hidden slot dep.
         hidden_slots = [
-            s for s in planned.row_slots
+            s for s in slots_in_phase(planned.slots, phase=Phase.ROW)
             if isinstance(s.key, FieldKey) and s.key.leaf == "amount"
         ]
         assert len(hidden_slots) == 1
@@ -125,10 +125,7 @@ class TestValueSlotExpressionPopulated:
 def _sole_mask_key(planned):
     slots = {
         s.id: s
-        for s in (
-            *planned.row_slots, *planned.aggregate_slots,
-            *planned.combined_expression_slots,
-        )
+        for s in planned.slots
     }
     (mask,) = planned.masks
     return slots[mask.slot_id].key

@@ -33,6 +33,7 @@ from slayer.ir.planned import (
     Stage,
     StageKind,
     ValueSlot,
+    slots_in_phase,
 )
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.generator import generate_from_planned
@@ -212,7 +213,7 @@ def _plan(**kw) -> PlannedQuery:
 
 
 def _slot_id_by_alias(pq: PlannedQuery, alias: str) -> str:
-    [sid] = [s.id for s in pq.row_slots if alias in s.public_aliases]
+    [sid] = [s.id for s in slots_in_phase(pq.slots, phase=Phase.ROW) if alias in s.public_aliases]
     return sid
 
 
@@ -243,7 +244,7 @@ class TestPlannedGrain:
             filters=["orders.customer_id is not null"],
         )
         assert pq.grain == [_slot_id_by_alias(pq, "band")]
-        [hidden] = [s for s in pq.row_slots if s.key == FieldKey(path=(), leaf="customer_id")]
+        [hidden] = [s for s in slots_in_phase(pq.slots, phase=Phase.ROW) if s.key == FieldKey(path=(), leaf="customer_id")]
         assert hidden.hidden
         assert hidden.needs_field is False
 
@@ -285,9 +286,15 @@ def _hidden(sid: str, key, *, needs_field: bool = True) -> ValueSlot:
                      stage=_BASE, needs_field=needs_field)
 
 
+def _with_hidden_row(pq: PlannedQuery, slot: ValueSlot) -> list:
+    """``pq``'s slots with ``slot`` appended to its ROW-phase slots."""
+    return [*slots_in_phase(pq.slots, phase=Phase.ROW), slot,
+            *slots_in_phase(pq.slots, phase=Phase.AGGREGATE), *slots_in_phase(pq.slots, phase=Phase.POST)]
+
+
 def _producer() -> PlannedQuery:
-    return PlannedQuery(source_relation="orders", row_slots=[_dim("p_d")],
-                        aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
+    return PlannedQuery(source_relation="orders", slots=[_dim("p_d"), _metric("p_m")],
+                        projection=["p_d", "p_m"], grain=["p_d"],
                         render_source_dataset=SlayerDataset(name="orders", source="orders", data_source="test"))
 
 
@@ -303,7 +310,7 @@ def _row_attach(host_key: FieldKey = _REGION) -> RegroupAttachPlan:
 def _grouped(*extra_rows: ValueSlot, grain: Optional[list] = None,
              attaches: tuple = ()) -> PlannedQuery:
     return PlannedQuery(
-        source_relation="orders", row_slots=[_dim(), *extra_rows], aggregate_slots=[_metric()],
+        source_relation="orders", slots=[_dim(), *extra_rows, _metric()],
         regroup_attach_plans=list(attaches), projection=["d", "m"],
         grain=["d"] if grain is None else grain,
     )
@@ -319,12 +326,12 @@ class TestGrainDeterminationInvariant:
 
     def test_zero_dimension_grouped_plan_rejects_hidden_base_column(self) -> None:
         _stage_error(lambda: PlannedQuery(
-            source_relation="orders", row_slots=[_hidden("h", _CITY)],
-            aggregate_slots=[_metric()], projection=["m"], grain=[],
+            source_relation="orders", slots=[_hidden("h", _CITY), _metric()],
+            projection=["m"], grain=[],
         ))
 
     def test_raw_rows_plan_is_exempt(self) -> None:
-        PlannedQuery(source_relation="orders", row_slots=[_dim(), _hidden("h", _CITY)],
+        PlannedQuery(source_relation="orders", slots=[_dim(), _hidden("h", _CITY)],
                      projection=["d"], grain=None)
 
     def test_hidden_value_without_a_column_is_accepted(self) -> None:
@@ -349,8 +356,8 @@ class TestGrainDeterminationInvariant:
 
     def test_violation_in_a_producer_plan_is_rejected(self) -> None:
         producer = PlannedQuery.model_construct(
-            source_relation="orders", row_slots=[_dim("p_d"), _hidden("p_h", _CITY)],
-            aggregate_slots=[_metric("p_m")], projection=["p_d", "p_m"], grain=["p_d"],
+            source_relation="orders", slots=[_dim("p_d"), _hidden("p_h", _CITY), _metric("p_m")],
+            projection=["p_d", "p_m"], grain=["p_d"],
             render_source_dataset=SlayerDataset(name="orders", source="orders", data_source="test"),
         )
         attach = RegroupAttachPlan.model_construct(producer_plan=producer, alias_hint="p",
@@ -361,7 +368,7 @@ class TestGrainDeterminationInvariant:
 class TestRenderTimeInvariant:
     def test_model_copy_bypass_is_refused_at_render(self) -> None:
         pq = _plan(dimensions=["orders.region"], metrics=[REVENUE])
-        bad = pq.model_copy(update={"row_slots": [*pq.row_slots, _hidden("h", _CITY)]})
+        bad = pq.model_copy(update={"slots": _with_hidden_row(pq, _hidden("h", _CITY))})
         bundle = _bundle()
         with pytest.raises(MaterialisationStageError):
             generate_from_planned(planned_query=bad, bundle=bundle, dialect="duckdb")
@@ -371,7 +378,7 @@ class TestRenderTimeInvariant:
         [attach] = pq.regroup_attach_plans
         producer = attach.producer_plan
         bad_producer = producer.model_copy(
-            update={"row_slots": [*producer.row_slots, _hidden("h", _CITY)]})
+            update={"slots": _with_hidden_row(producer, _hidden("h", _CITY))})
         bad = pq.model_copy(update={
             "regroup_attach_plans": [attach.model_copy(update={"producer_plan": bad_producer})],
         })
