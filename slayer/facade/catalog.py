@@ -142,10 +142,12 @@ class RelationSnapshot:
         self.base = base
         self.relations = relations
         named = {m.name for m in relations.models}
+        held = {(m.name, m.data_source) for m in relations.aliases}  # a datasource's own name already reads it
         self.aliases = [
             CatalogModel(name=alias, data_source=source, alias=True,
                          datasets=[key[1] for key in relations.datasets if key[0] == source])
-            for alias, sources in aliases.items() if alias not in named for source in sources]
+            for alias, sources in aliases.items() if alias not in named for source in sources
+            if (alias, source) not in held]
 
     async def models(self) -> list[CatalogModel]:  # NOSONAR(S7503) — async as the resolver protocol is
         return [*self.relations.models, *self.relations.aliases, *self.aliases]

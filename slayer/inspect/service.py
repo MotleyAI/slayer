@@ -974,12 +974,12 @@ class InspectService:
         name = await self._storage.semantic_model_owner(dataset.name, dataset.data_source)
         if name is None:
             return None
-        instructions = await self._model_instructions(name, dataset=dataset)
+        instructions = await self._document_instructions(name, dataset=dataset)
         if name == dataset.data_source and not instructions:
             return None
         return ModelContext(name=name, instructions=instructions)
 
-    async def _model_instructions(self, name: str, *, dataset: SlayerDataset) -> str | None:
+    async def _document_instructions(self, name: str, *, dataset: SlayerDataset) -> str | None:
         try:
             text = await self._storage.get_semantic_model_text(name, data_source=dataset.data_source)
             doc = parse_document_text(text) if text else {}

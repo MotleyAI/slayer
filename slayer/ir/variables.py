@@ -3,8 +3,8 @@
 - :func:`merge_query_variables` collapses the four variable layers into the
   effective dict (runtime > stage > outer > model_defaults).
 - :func:`apply_variables_to_query` binds ``{var}`` as literals into a query's
-  filters, metric expressions, computed- and time-dimension expressions and
-  order expressions, and substitutes its ``date_range`` bounds.
+  filters, metric expressions, computed- and time-dimension expressions,
+  order expressions and join conditions, and substitutes its ``date_range`` bounds.
 - :func:`substitute_dataset_sql_surfaces` binds a dataset's four Mode-A
   surfaces (as literals, by the caller's dialect binder) and its saved metric expressions;
   :func:`bind_extension_metrics` binds a query's extension metrics.
@@ -24,6 +24,7 @@ from slayer.core.names import match_name
 from slayer.core.syntax import bind_variables, has_bindings, variable_names
 from slayer.core.time_points import is_date_only
 from slayer.core.query import (
+    JoinedRelation,
     OrderItem,
     QueryDimension,
     QueryMetric,
@@ -133,6 +134,9 @@ def apply_variables_to_query(
     changed: Dict[str, Any] = {}
     if query.filters is not None:
         changed["filters"] = map_filter(query.filters, lambda f: bind_variables(f, effective, statement=statement))
+    if isinstance(query.population, JoinedRelation) and query.population.conditions():
+        changed["population"] = query.population.with_conditions(
+            lambda on: bind_variables(on, effective, statement=statement))
     surfaces = (
         ("metrics", lambda m: _substituted_metric(m, effective, statement=statement)),
         ("dimensions", lambda d: _substituted_dimension(d, effective, statement=statement)),
@@ -166,6 +170,7 @@ def _texts(query: SlayerQuery) -> List[str]:
         *query.filter_conditions, *(m.metric for m in query.metrics or []),
         *(d.field for d in query.dimensions or []),
         *(o.raw_expression for o in query.order or [] if o.raw_expression),
+        *(query.population.conditions() if isinstance(query.population, JoinedRelation) else []),
     ]
 
 

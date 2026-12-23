@@ -146,3 +146,16 @@ From the planning survey, at commit `fdb5a940e`. Line numbers drift; re-find the
   - Stage labels: `slayer/engine/plan.py:564-566`.
 - **Out of scope:** `OssieQueryError` at `slayer/engine/ossie_l3.py:133`, `:390`, `:394`, `:732`. These are native-only
   and not `QueryTypeError`s (design decision 16).
+
+## Review round 1
+
+- [x] Relations requirement: a same-named model's metrics apply to the datasource model's datasets (spec text only)
+- [x] Statement placeholder in a relative-form key (`partition_by=plus({x})`) refused like `partition_by={x}`
+- [x] Entry binding located by its native index: time-dimension, dimension and metric refusals placed in SQL
+- [x] Inferred stage's row plan inside its stage's refusal context: a FROM-less CTE's refusal is placed in the CTE
+- [x] `_map_bound_keys` locates each root: time-axis and partition-key refusals placed in SQL
+- [x] Datasource alias for every registered datasource: `<ds>.time_spine` with no datasets resolves
+- [x] `<ds>.time_spine` claims its datasource
+- [x] Wire alias deduplicated against the base catalog's datasource alias (`public`)
+- [x] Join `on` binds variables, native and statement; reported demand includes it
+- [x] Typed remedy references: a joined statement's fix names `c.job` / `d.dname`, JSON text byte-identical

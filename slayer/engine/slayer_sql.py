@@ -57,7 +57,7 @@ class StorageCatalog:
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
         document declares (the document of that name holds them too when there is one), and an alias named like it
-        holding all its datasets."""
+        holding all its datasets (a registered datasource's even with none: it names the time spine)."""
         documents = await self.storage.list_semantic_models()
         registered = set(await self.storage.list_datasources())
         out = []
@@ -66,7 +66,7 @@ class StorageCatalog:
             held = await self._datasource_catalog(data_source, documents=names, registered=data_source in registered)
             out += held
             every = [d for m in held for d in m.datasets]
-            if every:
+            if every or data_source in registered:
                 out.append(CatalogModel(name=data_source, data_source=data_source, datasets=every, alias=True))
         return out
 

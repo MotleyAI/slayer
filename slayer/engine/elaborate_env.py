@@ -33,6 +33,7 @@ from slayer.core.errors import (
     PartKind,
     QueryPart,
     Remedy,
+    RemedyReference,
     RemedyKind,
     AggregationFilterError,
     ArrayAggUnsupportedError,
@@ -352,6 +353,13 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
     return blockers
 
 
+def field_reference(key: ValueKey, *, native: str, population: Optional[SlayerDataset]) -> RemedyReference:
+    """``key`` as a fix names it: ``native``, and the joined population's ``(alias, field)`` it reads, if any."""
+    owner = (population.joined_column_owner(key.leaf) if population is not None and isinstance(key, FieldKey)
+             and not key.path else None)
+    return RemedyReference(native=native, field=owner)
+
+
 def _key_display(k: ValueKey) -> str:
     if isinstance(k, AggregateKey):
         leaf = getattr(k.source, "leaf", None) or getattr(k.source, "field_name", None) or "*"
@@ -396,7 +404,7 @@ def type_position_conjunct(
             f"not available at the query grain (not among the query "
             f"dimensions).",
             remedies=[Remedy(kind=RemedyKind.SPLIT_OR_GROUP,
-                             references=[_key_display(k) for k in metric_blockers])],
+                             references=[RemedyReference(native=_key_display(k)) for k in metric_blockers])],
         )
     raise PositionTypingError(
         summary=f"This {position} expression references "
@@ -438,8 +446,9 @@ def metric_part(dm: DeclaredMetric) -> QueryPart:
     return QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm))
 
 
-def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
-    """Every row-level ref of a declared metric outside aggregations is a dimension value."""
+def check_metrics_at_query_grain(prebound: PreboundQuery, *, population: Optional[SlayerDataset] = None) -> None:
+    """Every row-level ref of a declared metric outside aggregations is a dimension value; ``population`` spells
+    a joined one's fields in a fix."""
     if prebound.distinct_dimension_values is False:
         return
     dim_keys = position_classes(
@@ -460,14 +469,15 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
                 f"references row-level {names}, not available at the query grain (not "
                 f"among the query dimensions).",
                 part=QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm)),
-                remedies=[Remedy(kind=RemedyKind.WRAP_IN_AGGREGATE, references=[bare])],
+                remedies=[Remedy(kind=RemedyKind.WRAP_IN_AGGREGATE, references=[
+                    field_reference(blockers[0], native=bare, population=population)])],
             )
         raise PositionTypingError(
             summary=f"This metric references row-level {names}, not available at the "
             f"query grain (not among the query dimensions).",
             part=QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm)),
-            remedies=[Remedy(kind=RemedyKind.GROUP_OR_AGGREGATE,
-                             references=[_key_display(k) for k in blockers])],
+            remedies=[Remedy(kind=RemedyKind.GROUP_OR_AGGREGATE, references=[
+                field_reference(k, native=_key_display(k), population=population) for k in blockers])],
         )
 
 
@@ -663,7 +673,7 @@ def _combined_consumers(
 
 def check_combined_partition_keys(
     prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping], witness: GrainWitness,
-    order_texts: Sequence[Optional[str]] = (),
+    order_texts: Sequence[Optional[str]] = (), population: Optional[SlayerDataset] = None,
 ) -> None:
     """Every partition key of a combined-consumed partitioned aggregate — plain,
     cross-dataset or re-aggregation — is determined by the query grain; judged after typing."""
@@ -673,14 +683,14 @@ def check_combined_partition_keys(
         prebound, filter_typings=filter_typings, order_texts=order_texts,
     )
     available = [
-        dm.declared_name for dm in prebound.declared_metrics[:n_grain]
+        RemedyReference(native=dm.declared_name, entry=dm.origin) for dm in prebound.declared_metrics[:n_grain]
         if dm.declared_name is not None
     ]
     for root, position, location in consumers:
         for _, pk in undetermined_partition_keys(root, position=position, classes=classes, witness=witness):
             check_partition_key_resolves(
                 label=location, pk=pk, is_query_dim=False, ambiguous=False, maps_to_bucket=False, lenient=False,
-                available_dims=available,
+                available_dims=available, population=population,
             )
 
 
@@ -1094,7 +1104,7 @@ def with_bucket_remedy(main: Remedy, remedy: Optional[str]) -> List[Remedy]:
     """``main``, led by grouping on ``remedy``'s time bucket when a dimension is an integer extraction."""
     if remedy is None:
         return [main]
-    return [Remedy(kind=RemedyKind.TIME_BUCKET, references=[remedy]), main]
+    return [Remedy(kind=RemedyKind.TIME_BUCKET, references=[RemedyReference(native=remedy)]), main]
 
 
 def check_windowed_time_dimension(*, resolved: bool, remedy: Optional[str] = None) -> None:
@@ -2568,7 +2578,8 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                 f"grain: it would inflate the base grain to one row per "
                 f"(bucket, {disp}-value).",
                 part=QueryPart(kind=PartKind.TRANSFORM, name=k.op),
-                remedies=[Remedy(kind=RemedyKind.TRANSFORM_LEAF, references=[k.op, disp])],
+                remedies=[Remedy(kind=RemedyKind.TRANSFORM_LEAF,
+                                 references=[RemedyReference(native=k.op), RemedyReference(native=disp)])],
             )
 
 
@@ -2585,10 +2596,12 @@ def check_partition_rows_keyed(*, label: QueryPart, pk: ValueKey, dataset: Optio
 
 def check_partition_key_resolves(
     *, label: QueryPart, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
-    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str], inner_level: bool = False,
+    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[RemedyReference], inner_level: bool = False,
+    population: Optional[SlayerDataset] = None,
 ) -> None:
     """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain,
-    and a re-aggregation operand's (``inner_level``) any time bucket too."""
+    and a re-aggregation operand's (``inner_level``) any time bucket too; ``population`` spells a joined one's
+    fields in a fix."""
     if is_query_dim or (inner_level and not ambiguous and isinstance(pk, TimeTruncKey)):
         return
     if ambiguous:
@@ -2602,7 +2615,7 @@ def check_partition_key_resolves(
         raise PartitionKeyError(
             summary=f"The partition_by bucket '{key_display(pk)}' is not one of the query's time dimensions.",
             part=label,
-            remedies=[Remedy(kind=RemedyKind.PARTITION_BUCKET, references=[key_display(pk), *available_dims])],
+            remedies=[Remedy(kind=RemedyKind.PARTITION_BUCKET, references=[RemedyReference(native=key_display(pk)), *available_dims])],
         )
     if maps_to_bucket or lenient:
         return
@@ -2612,7 +2625,8 @@ def check_partition_key_resolves(
         f"query dimension.",
         part=label,
         remedies=[Remedy(kind=RemedyKind.PARTITION_FIELD if is_field else RemedyKind.PARTITION_KEY,
-                         references=[dotted_key_display(pk), *available_dims])],
+                         references=[field_reference(pk, native=dotted_key_display(pk), population=population),
+                                     *available_dims])],
     )
 
 

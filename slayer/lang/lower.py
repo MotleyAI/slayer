@@ -599,6 +599,9 @@ class Lowering:
             if await self.names_spine(table.parts[0]):
                 return (await self.spine_source()).named(table.alias, names=[(table.parts[0],)])
         elif await self.names_datasource_spine(table.parts):
+            sources = {m.data_source for m in self._aliases if same_name(table.parts[0], m.name)}
+            if len(sources) == 1:  # a wire name covering several datasources is narrowed as a bare name is
+                self.claim_source(sources.pop(), written=written_name(table.parts))
             return (await self.spine_source()).named(table.alias, names=[(table.parts[1],), tuple(table.parts)])
         dataset = await self.dataset(table.parts)
         self.claim(dataset, written=written_name(table.parts))
@@ -656,11 +659,15 @@ class Lowering:
 
     def claim(self, dataset: CatalogDataset, *, written: str) -> None:
         """The statement's datasource is ``dataset``'s; a statement over two is refused."""
-        if self.data_source is not None and dataset.data_source != self.data_source:
+        self.claim_source(dataset.data_source, written=written)
+
+    def claim_source(self, data_source: str, *, written: str) -> None:
+        """The statement's datasource is ``data_source``; a statement over two is refused."""
+        if self.data_source is not None and data_source != self.data_source:
             raise UnsupportedSlayerSqlError(
                 construct=written,
-                reason=f"a statement over two datasources, {self.data_source!r} and {dataset.data_source!r}")
-        self.data_source = dataset.data_source
+                reason=f"a statement over two datasources, {self.data_source!r} and {data_source!r}")
+        self.data_source = data_source
 
     async def models(self) -> List[CatalogModel]:
         if self._models is None:

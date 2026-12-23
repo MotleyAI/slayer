@@ -372,6 +372,7 @@ class _StagePlanner:
             relation=relation, name=name, alias_names=alias_name,
             lookup=lookup,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
+            variables=query.bound_variables,
         )
         self.state.planned.extend(joined.planned)
         known = {m.name for m in self.bundle.referenced_datasets}
@@ -487,7 +488,8 @@ class _StagePlanner:
             try:
                 supply, typed = rows.supply, None
                 if rows.anchor is not None:
-                    typed = self._row_plan(query, bundle=stamped, anchor=rows.anchor)
+                    with staged_refusals(self._refusal_stage(query)):
+                        typed = self._row_plan(query, bundle=stamped, anchor=rows.anchor)
                     supply = (supply or RowSupply()).model_copy(update={
                         "supplied": typed.supplied, "product": typed.product, "anchor": typed.anchor})
                     host = stamped.population
@@ -564,9 +566,7 @@ class _StagePlanner:
             label = f"stage {query.name!r}"
         else:
             label = f"stages[{len(self.state.planned)}]"
-        # A refusal names its stage as the query list spells it; a spliced stored stage by its label.
-        stage = (display.name if display.dataset is None else display.label) if display else query.name
-        with collect_stale_spellings() as spellings, staged_refusals(stage):
+        with collect_stale_spellings() as spellings, staged_refusals(self._refusal_stage(query)):
             if single:
                 planned = plan_query(query=query, bundle=bundle, attaches=self.attaches)
             else:
@@ -575,6 +575,13 @@ class _StagePlanner:
                         query=query, bundle=bundle, stage_schemas=self.state.schemas, attaches=self.attaches,
                     )
         return planned.model_copy(update={"stale_spellings": spellings})
+
+    def _refusal_stage(self, query: SlayerQuery) -> Optional[str]:
+        """The stage a refusal of ``query`` names: as the query list spells it; a spliced stored stage by its label."""
+        display = self.state.displays.get(query.name) if query.name else None
+        if display is None:
+            return query.name
+        return display.name if display.dataset is None else display.label
 
     def _universe(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool,

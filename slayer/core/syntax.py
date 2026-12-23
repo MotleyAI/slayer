@@ -2405,8 +2405,7 @@ def _refuse_reference_slots(template: Any) -> None:
         if isinstance(node, (AggCall, TransformCall)):
             named += list(node.kwargs)
         for name, value in named:
-            values = value if isinstance(value, tuple) else (value,)
-            found = next((v for v in values if isinstance(v, Placeholder)), None)
+            found = next((v for v in walk_parsed(value) if isinstance(v, Placeholder)), None)
             if _binds_references(name) and found is not None:
                 raise VariableError(f"{_LITERAL_VALUES}; variable '{found.name}' cannot name the {name} reference: "
                                     f"write the field itself.")

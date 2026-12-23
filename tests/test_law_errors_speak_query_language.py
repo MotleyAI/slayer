@@ -163,7 +163,8 @@ def _kinds(name: str) -> list[Any]:
 
 @pytest.mark.parametrize("kind", _kinds("RemedyKind") if hasattr(errors, "RemedyKind") else ["missing"])
 def test_every_remedy_kind_renders_in_sql_without_a_query_object_key(kind: Any) -> None:
-    remedy = getattr(errors, "Remedy")(kind=kind, references=SAMPLE_REFERENCES)
+    remedy = getattr(errors, "Remedy")(kind=kind, references=[errors.RemedyReference(native=r)
+                                                               for r in SAMPLE_REFERENCES])
     text = getattr(slayer.lang, "remedy_sql")(remedy)
     assert isinstance(text, str)
     assert text.strip()

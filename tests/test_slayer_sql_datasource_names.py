@@ -12,7 +12,8 @@ import pytest_asyncio
 
 from slayer.core.models import DatasourceConfig
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.slayer_sql import StorageCatalog
+from slayer.engine.slayer_sql import StorageCatalog, convert
+from slayer.facade.catalog import RelationSnapshot, read_relations
 from slayer.facade.statements import schema_aliases
 from tests._dev2172_fixtures import Servers
 from tests._dev2243_fixtures import dataset, document_text, field, metric
@@ -78,6 +79,29 @@ async def test_the_time_spine_through_its_datasource(scott: SlayerQueryEngine, b
     assert_rows(through_datasource, result_rows(bare), backend=backend)
 
 
+@pytest_asyncio.fixture
+async def with_empty(backend: Backend, tmp_path: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    """The scott store plus datasource ``empty``, holding no dataset."""
+    async with scott_engine(backend, tmp_path) as engine:
+        here = await engine.storage.get_datasource(QUERY_DS)
+        assert here is not None
+        await engine.storage.save_datasource(DatasourceConfig.model_validate({**here.model_dump(), "name": "empty"}))
+        yield engine
+
+
+async def test_the_time_spine_through_a_datasource_with_no_datasets(with_empty: SlayerQueryEngine) -> None:
+    response = await run(with_empty, SPINE.format(relation="empty.time_spine"))
+    assert [str(row[0])[:4] for row in result_rows(response)] == ["1981", "1982"]
+
+
+@pytest.mark.parametrize("data_source", [QUERY_DS, "empty"])
+async def test_the_time_spine_runs_on_the_datasource_it_is_named_through(with_empty: SlayerQueryEngine,
+                                                                         data_source: str) -> None:
+    conversion = await convert(with_empty, SPINE.format(relation=f"{data_source}.time_spine"), conformance="slayer",
+                               data_source=None)
+    assert conversion.data_source == data_source
+
+
 @MODULE_LOOP
 async def test_the_catalog_lists_one_alias_per_datasource(scott: SlayerQueryEngine) -> None:
     models = await StorageCatalog(scott.storage).models()
@@ -85,6 +109,17 @@ async def test_the_catalog_lists_one_alias_per_datasource(scott: SlayerQueryEngi
     assert [(m.name, m.data_source) for m in aliases] == [(QUERY_DS, QUERY_DS)]
     assert set(SCOTT) <= set(aliases[0].datasets)
     assert MODEL in {m.name for m in models if not m.alias}
+
+
+@MODULE_LOOP
+async def test_a_wire_name_equal_to_its_datasources_name(scott: SlayerQueryEngine) -> None:
+    base = StorageCatalog(scott.storage, engine=scott)
+    snapshot = RelationSnapshot(base, await read_relations(base), aliases=schema_aliases({QUERY_DS: QUERY_DS}))
+    conversion = await convert(scott, f"SELECT AGG(emp_count) AS n FROM {QUERY_DS}.emp", conformance="slayer",
+                               data_source=None, catalog=snapshot)
+    assert conversion.data_source == QUERY_DS
+    aliases = [(m.name, m.data_source) for m in await snapshot.models() if m.alias]
+    assert len(aliases) == len(set(aliases)), aliases
 
 
 def test_the_wire_aliases_are_the_earlier_schema_names_only() -> None:

@@ -13,7 +13,7 @@ import slayer.engine.query_engine  # noqa: F401 — loads every module defining 
 from slayer.core import errors
 
 SUMMARY = "The check refuses this."
-REFERENCES = ["emp.job"]
+REFERENCES = [errors.RemedyReference(native="emp.job")]
 #: Families with a constructor of their own, each with arguments it takes.
 BESPOKE: dict[str, dict[str, Any]] = {
     "ArrayAggUnsupportedError": {"database": "sqlite"},

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from slayer.core.errors import (
     PartKind,
     QueryPart,
+    RemedyReference,
     located,
     AmbiguousRelationshipPathError,
     MetricCycleError,
@@ -341,20 +342,27 @@ def _map_bound_keys(
     bound_filters: List[BoundFilter],
     order_specs: List[OrderSpec],
     skip_dimensions: bool = False,
+    filter_texts: Sequence[Optional[str]] = (),
 ) -> Tuple[List[DeclaredMetric], List[BoundFilter], List[OrderSpec]]:
+    """Each root mapped by ``key_fn``, a refusal it raises placed at the root's native entry."""
+    def mapped(entry: Optional[QueryPart], vk: ValueKey) -> ValueKey:
+        with located(entry):
+            return key_fn(vk)
+
     new_metrics = [
         dm.model_copy(update={"bound": BoundExpr(
             value_key=(
                 dm.bound.value_key if (skip_dimensions and dm.is_dimension)
-                else key_fn(dm.bound.value_key)
+                else mapped(dm.origin, dm.bound.value_key)
             ),
             routed_dotted=dm.bound.routed_dotted,
         )})
         for dm in declared_metrics
     ]
+    texts = [*filter_texts, *([None] * (len(bound_filters) - len(filter_texts)))]
     new_filters = []
-    for bf in bound_filters:
-        new_vk = key_fn(bf.value_key)
+    for bf, text in zip(bound_filters, texts):
+        new_vk = mapped(QueryPart(kind=PartKind.FILTERS, name=text) if text else None, bf.value_key)
         new_filters.append(
             BoundFilter(
                 value_key=new_vk,
@@ -365,13 +373,13 @@ def _map_bound_keys(
     new_specs = [
         OrderSpec(
             bound=BoundExpr(
-                value_key=key_fn(spec.bound.value_key),
+                value_key=mapped(QueryPart(kind=PartKind.ORDER, index=i), spec.bound.value_key),
                 routed_dotted=spec.bound.routed_dotted,
             ),
             direction=spec.direction,
             nulls=spec.nulls,
         )
-        for spec in order_specs
+        for i, spec in enumerate(order_specs)
     ]
     return new_metrics, new_filters, new_specs
 
@@ -678,6 +686,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         declared_metrics=declared_metrics,
         bound_filters=bound_filters,
         order_specs=order_specs,
+        filter_texts=bound_filter_texts,
     )
 
     # Any time-needing transform still at time_key=None means no resolvable TD.
@@ -731,7 +740,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             _td_ambiguous_sources.add(vk.source)
         _td_by_source[vk.source] = vk
         _td_key_set.add(vk)
-    _available_dims = [dm.declared_name for dm in (*_dim_dms, *_td_dms)]
+    _available_dims = [RemedyReference(native=dm.declared_name, entry=dm.origin) for dm in (*_dim_dms, *_td_dms)]
 
     _query_grain = Grain.of([*_dim_key_set, *_td_key_set])
 
@@ -776,7 +785,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 label=label, pk=pk, is_query_dim=is_query_dim,
                 ambiguous=pk in _td_ambiguous_sources,
                 maps_to_bucket=bucket is not None, lenient=lenient,
-                available_dims=_available_dims, inner_level=key in _reagg_operand_keys,
+                available_dims=_available_dims, inner_level=key in _reagg_operand_keys, population=scope.population,
             )
             # td source col -> bucket; else the key itself (query dim / td bucket, or lenient finer-grain producer key)
             new_pks.append(bucket if not is_query_dim and bucket is not None else pk)
@@ -790,6 +799,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         declared_metrics=declared_metrics,
         bound_filters=bound_filters,
         order_specs=order_specs,
+        filter_texts=bound_filter_texts,
     )
     # A ranked aggregation's grain drops its ranking key (semantics Axiom 5), before any grain is read: the
     # dimensions settle first, and every other position reads them, and the grain, as settled.
@@ -1821,23 +1831,29 @@ def _entry_label(entry: EntryNames, *, query: SlayerQuery) -> str:
     return f"the {entry.kind} {entry.text!r}"
 
 
+#: The native entry list each entry kind sits in.
+_ENTRY_PARTS = {"dimension": PartKind.DIMENSIONS, "time_dimension": PartKind.TIME_DIMENSIONS,
+                "metric": PartKind.METRICS}
+
+
 def _bind_entry(
     e: EntryNames, *, item: Any, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
     names: QueryNames, aliases: Mapping[str, ParsedExpr], dims: Dict[int, Any], tds: Dict[int, "_BoundTimeDimension"],
     metrics: Dict[int, "_BoundMetric"],
 ) -> ValueKey:
     """Entry ``e`` (the query's input ``item``) bound into its kind's table; the value it reads."""
-    if e.kind == "dimension":
-        dims[e.index] = _declared_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
-                                            aliases=aliases)
-        return dims[e.index][0].bound.value_key
-    if e.kind == "time_dimension":
-        tds[e.index] = _bound_time_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
-                                             aliases=aliases)
-        return tds[e.index].bound.value_key
-    metrics[e.index] = _bound_metric(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
-                                     aliases=aliases)
-    return metrics[e.index].declared.bound.value_key
+    with located(QueryPart(kind=_ENTRY_PARTS[e.kind], index=e.index)):
+        if e.kind == "dimension":
+            dims[e.index] = _declared_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                                aliases=aliases)
+            return dims[e.index][0].bound.value_key
+        if e.kind == "time_dimension":
+            tds[e.index] = _bound_time_dimension(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                                 aliases=aliases)
+            return tds[e.index].bound.value_key
+        metrics[e.index] = _bound_metric(e.index, item, query=query, scope=scope, bundle=bundle, names=names,
+                                         aliases=aliases)
+        return metrics[e.index].declared.bound.value_key
 
 
 def _declared_metrics_from_query(

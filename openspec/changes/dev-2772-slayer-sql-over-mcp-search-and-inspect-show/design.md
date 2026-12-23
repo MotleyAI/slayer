@@ -40,7 +40,8 @@ New principle: system §3.17, decision 6.
 **Non-Goals:**
 - Changing what `search` returns. Its ids already work once the alias lands.
 - Advertising datasource names in any wire catalog.
-- Changing a native query's variable rules (`queries/variables`), the printer's output, or `native_names`.
+- Changing a native query's variable rules (`queries/variables`) beyond binding a joined population's `on`
+  (decision 7), the printer's output, or `native_names`.
 - Rewording the class name or summary line of any error.
 - Errors raised outside the checker's query typing: storage, ingest, dataset authoring and save-time checks.
 
@@ -71,6 +72,9 @@ New principle: system §3.17, decision 6.
      JSON-query term keeps its text.
    - Rejected: rewriting message strings, or a per-class table in `lang`. Both leave two texts to keep in step by
      hand, and the class alone doesn't decide the advice (`TimeAxisError` has three).
+   - A remedy's references are typed: a native entry (its kind and index) or a field path. The JSON renderer spells
+     them as today; the SQL renderer spells an entry as the statement wrote it and a field path as `alias.field`.
+     — (user)
 4. **Back-references.** — (codex)
    - `Conversion` carries, for each native query it emits (stage name included), the statement part behind each
      entry it writes: dimensions, time dimensions, metrics, filters, the `HAVING` conjuncts and order entries,
@@ -98,6 +102,8 @@ New principle: system §3.17, decision 6.
      accepts, so it never becomes JSON-query input.
    - Rejected: `lang` binding before lowering, like `$1`. That needs the engine's variable layers (stage, outer,
      dataset defaults) re-implemented in `lang`.
+   - The binder binds a joined population's `on` conditions too, for statements and native queries alike: they are
+     Mode-B text. — (user)
 8. **Unquoted `{name}` is a typed literal, and string literals stay verbatim.** — (user)
    - Chosen over `'{name}'` binding inside strings. This keeps SQL's rule that a quoted literal is never substituted
      (`?`, `:name`, `$1`), so statements whose strings hold braces keep working. It also matches apache/ossie#648,

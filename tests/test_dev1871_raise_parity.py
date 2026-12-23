@@ -17,7 +17,7 @@ from typing import Optional
 
 import slayer
 import slayer.core.errors as errors_module
-from slayer.core.errors import PartKind, QueryTypeError, Remedy, RemedyKind, native_remedy
+from slayer.core.errors import PartKind, QueryTypeError, Remedy, RemedyKind, RemedyReference, native_remedy
 
 from tests._dev1871_raise_ledger import ROWS, LedgerRow
 from tests._law_harness import DEFERRAL_SITES
@@ -82,7 +82,7 @@ def _remedies(node: ast.expr) -> str:
             return PLACEHOLDER
         refs = _keyword(element, "references")
         count = len(refs.elts) if isinstance(refs, ast.List) else 0
-        texts.append(native_remedy(Remedy(kind=RemedyKind[member], references=[PLACEHOLDER] * count)))
+        texts.append(native_remedy(Remedy(kind=RemedyKind[member], references=[RemedyReference(native=PLACEHOLDER)] * count)))
     return " ".join(texts)
 
 

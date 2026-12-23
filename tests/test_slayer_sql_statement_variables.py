@@ -14,7 +14,7 @@ from pydantic import ValidationError
 import slayer.lang
 from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, extract_placeholder_names
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._ossie_gate_fixtures import QUERY_DS
 from tests._query_input_fixtures import refusal
@@ -99,6 +99,43 @@ async def test_a_ctes_own_variables(scott: SlayerQueryEngine, backend: str) -> N
     assert_rows(await run(scott, text), [(4,)], backend=backend)
 
 
+BOSSES = ("SELECT e.ename, m.ename AS boss FROM scott_model.emp e LEFT JOIN scott_model.emp m "
+          "ON e.mgr = m.empno AND m.job = {j} ORDER BY 1")
+
+
+def _native_join(on: str, **variables: Any) -> SlayerQuery:
+    return SlayerQuery.model_validate({
+        "population": {"dataset": "emp", "alias": "e", "joins": [{"type": "left", "dataset": "emp", "alias": "m",
+                                                                  "on": on}]},
+        "dimensions": ["e.ename", {"field": "m.ename", "alias": "boss"}], "order": [{"column": "e.ename"}],
+        **({"variables": variables} if variables else {})})
+
+
+@MODULE_LOOP
+async def test_a_placeholder_in_a_join_condition(scott: SlayerQueryEngine) -> None:
+    bound = await run(scott, BOSSES, variables={"j": "MANAGER"})
+    literal = await run(scott, BOSSES.replace("{j}", "'MANAGER'"))
+    assert bound.data == literal.data
+    assert any(row["boss"] is None for row in bound.data)
+    assert any(row["boss"] for row in bound.data)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("on", "variables"), [
+    ("e.mgr = m.empno and m.sal > {s}", {"s": 2000}),
+    ("e.mgr = m.empno and m.job in ({jobs})", {"jobs": ["MANAGER", "PRESIDENT"]}),
+], ids=["number", "list"])
+async def test_a_native_join_condition_binds_its_variables(scott: SlayerQueryEngine, on: str,
+                                                           variables: dict[str, Any]) -> None:
+    literal = on.replace("{s}", "2000").replace("({jobs})", "('MANAGER', 'PRESIDENT')")
+    bound = await scott.execute(_native_join(on, **variables))
+    assert bound.data == (await scott.execute(_native_join(literal))).data
+
+
+def test_a_join_conditions_variables_are_reported() -> None:
+    assert {"s"} <= extract_placeholder_names(_native_join("e.mgr = m.empno and m.sal > {s}"))
+
+
 @MODULE_LOOP
 async def test_a_placeholder_with_no_value(scott: SlayerQueryEngine) -> None:
     refused = await _refusal(scott, "SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE job = {k}")
@@ -111,6 +148,14 @@ async def test_a_placeholder_in_a_name_position(scott: SlayerQueryEngine) -> Non
                                     "GROUP BY deptno", variables={"x": "job"})
     assert "literal values" in str(refused)
     assert "inside quotes" not in str(refused)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("key", ["plus({x})", "[{x}]", "[deptno, plus({x})]"], ids=["relative", "list", "nested"])
+async def test_a_placeholder_inside_a_name_position(scott: SlayerQueryEngine, key: str) -> None:
+    refused = await _refusal(scott, f"SELECT deptno, sum(sal, partition_by={key}) AS s FROM scott_model.emp "
+                                    "GROUP BY deptno", variables={"x": "deptno"})
+    assert "literal values" in str(refused)
 
 
 @MODULE_LOOP

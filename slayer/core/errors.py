@@ -459,14 +459,33 @@ class RemedyKind(StrEnum):
     NON_CELL_KEYS = "non_cell_keys"
 
 
+class RemedyReference(BaseModel):
+    """A name a fix gives: its ``native`` spelling, and what it names where another language spells it otherwise —
+    a native ``entry``, or a joined population's ``field`` as ``(alias, field)``."""
+
+    native: str
+    entry: QueryPart | None = None
+    field: Tuple[str, str] | None = None
+
+
 class Remedy(BaseModel):
-    """A fix of ``kind``, over the ``references`` it names (native spellings)."""
+    """A fix of ``kind``, over the ``references`` it names."""
 
     kind: RemedyKind
-    references: List[str] = []
+    references: List[RemedyReference] = []
+
+    @property
+    def names(self) -> List[str]:
+        """Each reference's spelling."""
+        return [r.native for r in self.references]
 
     def reference(self, index: int, default: str) -> str:
-        return self.references[index] if index < len(self.references) else default
+        return self.references[index].native if index < len(self.references) else default
+
+    def spelled(self, spell: Callable[[RemedyReference], str]) -> Remedy:
+        """This remedy with each reference spelled by ``spell``."""
+        return self.model_copy(update={"references": [r.model_copy(update={"native": spell(r)})
+                                                      for r in self.references]})
 
 
 def _remedy_list(references: Sequence[str]) -> str:
@@ -485,10 +504,10 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.TIME_BUCKET: lambda r: (f"Group by the time bucket {_remedy_subject(r)}: an extraction is an integer, never a "
                                        f"time axis."),
     RemedyKind.PARTITION_FIELD: lambda r: (f"Add it to dimensions/time_dimensions, or choose one of: "
-                                           f"{_remedy_list(r.references[1:])}."),
+                                           f"{_remedy_list(r.names[1:])}."),
     RemedyKind.PARTITION_KEY: lambda r: (f"Add it to dimensions/time_dimensions (as a computed dimension), or choose "
-                                         f"one of: {_remedy_list(r.references[1:])}."),
-    RemedyKind.PARTITION_BUCKET: lambda r: f"Add it to time_dimensions, or choose one of: {_remedy_list(r.references[1:])}.",
+                                         f"one of: {_remedy_list(r.names[1:])}."),
+    RemedyKind.PARTITION_BUCKET: lambda r: f"Add it to time_dimensions, or choose one of: {_remedy_list(r.names[1:])}.",
     RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, name a population, or use a spine time "
                                        "dimension."),
     RemedyKind.SPLIT_OR_GROUP: lambda r: ("Split the top-level AND conjuncts so each resolves in one typing, or add the "
@@ -831,7 +850,7 @@ class _NonCellKeyRefusal(QueryTypeError):
         self.non_cell_keys = list(non_cell_keys)
         explained = non_cell_keys_text(self.non_cell_keys)
         if explained and remedies:
-            remedies = [*remedies, Remedy(kind=RemedyKind.NON_CELL_KEYS, references=[explained])]
+            remedies = [*remedies, Remedy(kind=RemedyKind.NON_CELL_KEYS, references=[RemedyReference(native=explained)])]
         elif explained:
             suggestion = f"{suggestion} Or: {explained}." if suggestion else f"{explained}."
         super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras,

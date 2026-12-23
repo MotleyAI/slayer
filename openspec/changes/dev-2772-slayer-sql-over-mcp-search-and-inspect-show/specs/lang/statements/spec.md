@@ -28,6 +28,10 @@ carrying `native_names = TRUE` SHALL read its placeholders and string literals a
 - **WHEN** `SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE sal > {s}` runs with `variables={"s": 1500}`, and `SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE job IN ({jobs})` with `variables={"jobs": ["CLERK", "ANALYST"]}`
 - **THEN** the first returns `n = 7`, the second `n = 6`
 
+#### Scenario: A placeholder in a join condition
+- **WHEN** `SELECT e.ename, m.ename AS boss FROM scott_model.emp e LEFT JOIN scott_model.emp m ON e.mgr = m.empno AND m.job = {j} ORDER BY 1` runs with `variables={"j": "MANAGER"}`
+- **THEN** each employee's `boss` is filled only where that manager's job is `MANAGER`, as with the literal `'MANAGER'`
+
 #### Scenario: A hostile value stays one literal
 - **WHEN** `SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE job = {j}` runs with `variables={"j": "CLERK' OR '1'='1"}`
 - **THEN** it returns `n = 0`

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, remedies_text
+from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, RemedyReference, remedies_text
 from slayer.lang.lower import Conversion
 
 _BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
@@ -17,11 +17,11 @@ def _subject(remedy: Remedy) -> str:
 
 
 def _all(remedy: Remedy) -> str:
-    return ", ".join(remedy.references) or "the field"
+    return ", ".join(remedy.names) or "the field"
 
 
 def _rest(remedy: Remedy) -> str:
-    return ", ".join(remedy.references[1:]) or "(none)"
+    return ", ".join(remedy.names[1:]) or "(none)"
 
 
 #: Each remedy as a statement's fix.
@@ -74,6 +74,19 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     part is) and fixed in SQL terms."""
     entry = getattr(error, "entry", None)
     place = conversion.written(entry) if entry is not None else None
-    remedies = getattr(error, "remedies", [])
+    stage = entry.stage if entry is not None else None
+    remedies = [r.spelled(lambda ref: _written(ref, conversion=conversion, stage=stage))
+                for r in getattr(error, "remedies", [])]
     fix = remedies_text(remedies, remedy_sql) if remedies else error.suggestion
     return error.restated(location=place, suggestion=fix)
+
+
+def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None) -> str:
+    """``reference`` as the statement spells it: its entry's part as written, a joined field as ``alias.field``."""
+    if reference.entry is not None:
+        written = conversion.written(reference.entry.model_copy(update={"stage": stage}))
+        if written is not None:
+            return written
+    if reference.field is not None:
+        return ".".join(reference.field)
+    return reference.native

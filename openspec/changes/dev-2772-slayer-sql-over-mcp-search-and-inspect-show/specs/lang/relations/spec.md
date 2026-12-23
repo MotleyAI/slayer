@@ -6,7 +6,7 @@ an identifier or a double-quoted identifier. `<model>` SHALL be the name of the 
 datasource model included, and SHALL never be read as a relationship path. The datasource model, named as the
 datasource, SHALL hold every dataset of the datasource that no semantic model declares; where a semantic model has
 that name, those datasets SHALL be named through it beside the datasets it declares, and its model-scoped metrics
-SHALL NOT apply to them. `<datasource>` SHALL name every dataset of that datasource, the built-in time spine
+SHALL apply to them as to its own. `<datasource>` SHALL name every dataset of that datasource, the built-in time spine
 included, as the ids `search` and `inspect` show do; it SHALL qualify the relation's columns as written
 (`query.emp.sum_sal` over `FROM query.emp`), and a dataset read through it SHALL be the same relation, with the same
 model-scoped metrics, as through its model. Where a semantic model has the name a datasource has, the model SHALL be

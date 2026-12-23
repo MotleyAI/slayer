@@ -93,6 +93,12 @@ NATIVE = {
         {"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["AGG(emp.sum_sal) + emp.sal"]},
         f"{POSITION_SUMMARY}\n  at metric 'emp.sum_sal_sal'\n  suggestion: Add the row-level reference to the query "
         "dimensions, or aggregate it."),
+    "a joined population's partition key not in the dimensions": (
+        {"population": {"dataset": "dept", "alias": "d",
+                        "joins": [{"type": "inner", "dataset": "emp", "alias": "e", "on": "e.deptno = d.deptno"}]},
+         "dimensions": ["d.dname"], "metrics": [{"metric": "sum(e.sal, partition_by=e.job)", "alias": "x"}]},
+        "PartitionKeyError: The partition_by field 'e__job' is not a query dimension.\n  at metric 'x'\n  suggestion: "
+        "Add it to dimensions/time_dimensions, or choose one of: d__dname."),
 }
 OSSIE_L2_TEXT = ("OssieL2RefusalError: sum_sal: a bare measure is evaluated as AGG of it only under the slayer "
                  "conformance\n  at SELECT\n  suggestion: AGG(sum_sal)")
@@ -158,6 +164,51 @@ async def test_a_refusal_names_its_place_and_fix_in_sql(scott: SlayerQueryEngine
     case = CASES[name]
     kwargs = {"dry_run": True} if path == "dry run" else {"explain": True} if path == "explain" else {}
     assert_in_sql(parts_of(await _engine_refusal(scott, case.text, **kwargs)), case)
+
+
+#: Refused statements and the select item each refusal is placed at.
+PLACED = {
+    "an aliased time bucket of a text field": (
+        "SELECT date_trunc('month', ename) AS m, AGG(emp_count) AS n FROM scott_model.emp GROUP BY 1", "m"),
+    "an unaliased time bucket of a text field": (
+        "SELECT date_trunc('month', ename), AGG(emp_count) AS n FROM scott_model.emp GROUP BY 1",
+        "date_trunc('month', ename)"),
+    "a partition bucket not grouped by": (
+        "SELECT deptno, cumsum(sum(sal, partition_by=plus(date_trunc('year', hiredate), "
+        "date_trunc('month', hiredate)))) AS c FROM scott_model.emp GROUP BY 1", "c"),
+    "a ranking partition key not grouped by": (
+        "SELECT deptno, rank(sum_sal, partition_by=job, direction='desc') AS r FROM scott_model.emp GROUP BY 1", "r"),
+    "a refusal inside a CTE with no FROM": (
+        "WITH c AS (SELECT dept.dname, change(AGG(emp.sum_sal)) AS ch GROUP BY 1) SELECT * FROM c", "ch"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", PLACED)
+async def test_a_refusal_is_placed_at_its_select_item(scott: SlayerQueryEngine, name: str) -> None:
+    text, place = PLACED[name]
+    parts = parts_of(await _engine_refusal(scott, text))
+    assert parts.place is not None, parts.summary
+    assert parts.place == place, parts.place
+
+
+#: A joined statement whose partition key is not grouped by, each fix naming the fields as the statement wrote them.
+JOINED_FROM = ("WITH c AS (SELECT deptno, job, sal FROM scott_model.emp WHERE sal > 0) SELECT d.dname, {item} "
+               "FROM scott_model.dept d JOIN c ON c.deptno = d.deptno GROUP BY 1")
+JOINED_FIXES = {
+    "an aggregate": ("sum(c.sal, partition_by=c.job) AS x", "Add c.job to GROUP BY, or partition by one of: d.dname."),
+    "a ranking": ("SUM(c.sal) AS s, rank(SUM(c.sal), partition_by=c.job, direction='desc') AS r",
+                  "Add c.job to GROUP BY, or partition by one of: d.dname."),
+    "a row-level reference beside an aggregate": ("SUM(c.sal) + c.sal AS x",
+                                                  "Add c.sal to GROUP BY, or aggregate it."),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", JOINED_FIXES)
+async def test_a_joined_statements_fix_names_fields_as_written(scott: SlayerQueryEngine, name: str) -> None:
+    item, fix = JOINED_FIXES[name]
+    assert parts_of(await _engine_refusal(scott, JOINED_FROM.format(item=item))).fix == fix
 
 
 @MODULE_LOOP
