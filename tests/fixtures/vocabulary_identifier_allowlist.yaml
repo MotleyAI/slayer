@@ -626,9 +626,7 @@ carve_outs:
   - {name: column_types, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_of_sa_type, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_of_type_name, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
-  - {name: _percentile_columns, file: slayer/sql/dialects/bigquery.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
-  - {name: columns, file: slayer/sql/dialects/bigquery.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns_query, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: read_column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: emulates_full_join, file: slayer/sql/dialects/bigquery.py, reason: "SQL JOIN as an operation"}

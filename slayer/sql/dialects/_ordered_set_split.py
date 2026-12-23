@@ -158,7 +158,7 @@ def grouping_term(key: Expr, select: exp.Select) -> Expr:
 
 
 def complement_fraction(p: Expr) -> Expr:
-    """``1 − p``; a literal for a literal ``p`` (SQL Server and BigQuery take only a literal fraction)."""
+    """``1 − p``; a literal for a literal ``p`` (SQL Server takes only a literal fraction)."""
     if isinstance(p, exp.Literal) and p.is_number:
         return exp.Literal.number(str(Decimal(1) - Decimal(p.this)))
     return exp.Paren(this=exp.Sub(this=exp.Literal.number(1), expression=p.copy()))

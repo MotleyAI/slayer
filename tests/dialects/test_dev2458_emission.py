@@ -145,10 +145,11 @@ async def test_percentile_disc_is_the_ordered_set_split(dialect: str, column: st
 
 
 @pytest.mark.parametrize("column", ["amount", "status", "order_date"])
-async def test_percentile_disc_on_bigquery_is_analytic_collapsed_by_max(column: str) -> None:
+async def test_percentile_disc_on_bigquery_is_an_inline_array_pick(column: str) -> None:
     sql = await _sql(f"percentile_disc(orders.{column}, 0.5)", dialect="bigquery", dimensions=("orders.status",))
-    assert f"PERCENTILE_DISC(orders.{column}, 0.5) OVER (PARTITION BY orders.status)" in sql
-    assert "MAX(" in sql
+    assert f"ARRAY_AGG(orders.{column} IGNORE NULLS ORDER BY orders.{column})" in sql
+    assert "SAFE_OFFSET(" in sql
+    assert not any(form in sql for form in ("PERCENTILE_DISC", " OVER ", "WITHIN GROUP"))
 
 
 async def test_percentile_disc_on_sql_server_numeric_is_native_windowed() -> None:
