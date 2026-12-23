@@ -226,6 +226,28 @@ async def test_a_quoted_look_alike_of_a_statements_own_variable_warns(scott: Sla
     assert len(_look_alikes(response)) == 1
 
 
+CTE_LOOK_ALIKE = "WITH c AS ({by_job}{inner}) SELECT n, '{{j}}' AS t FROM c{outer}"
+
+
+@MODULE_LOOP
+async def test_a_look_alike_of_a_ctes_own_variable_in_the_outer_query_does_not_warn(scott: SlayerQueryEngine) -> None:
+    text = CTE_LOOK_ALIKE.format(by_job=BY_JOB, inner=" WITH (variables = (j = 'CLERK'))", outer="")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        response = await run(scott, text)
+    assert response.data == [{"n": 4, "t": "{j}"}]
+    assert _look_alikes(response) == []
+
+
+@MODULE_LOOP
+async def test_a_look_alike_of_the_outer_querys_variable_warns(scott: SlayerQueryEngine) -> None:
+    text = CTE_LOOK_ALIKE.format(by_job=BY_JOB, inner="", outer=" WITH (variables = (j = 'CLERK'))")
+    with pytest.warns(UserWarning, match=r"\{j\}"):
+        response = await run(scott, text)
+    assert response.data == [{"n": 4, "t": "{j}"}]
+    assert len(_look_alikes(response)) == 1
+
+
 @MODULE_LOOP
 async def test_one_warning_per_variable(scott: SlayerQueryEngine, backend: str) -> None:
     text = ("SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE job <> '{j}' AND ename <> '{j}' "

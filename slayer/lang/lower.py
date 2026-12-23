@@ -398,11 +398,12 @@ class Lowering:
     def __init__(self, resolver: CatalogResolver, *, conformance: Conformance, data_source: Optional[str],
                  variables: Collection[str] = ()) -> None:
         self.resolver = resolver
-        #: The variables the statement runs with; with its ``WITH (variables = …)`` names, what a quoted look-alike
-        #: is checked against.
+        #: The variables every query of the statement binds: those it runs with and its top query's own.
         self.variables = set(variables)
-        self.own_variables: Set[str] = set()
-        self.look_alikes: Dict[str, None] = {}
+        #: Each ``{name}`` look-alike of a string literal, with the query it is in.
+        self.look_alikes: List[Tuple[str, Optional[_SelectLowering]]] = []
+        #: The queries being lowered, innermost last.
+        self.open_queries: List[_SelectLowering] = []
         self.native_named: Set[str] = set()
         self.native_final = False
         self.written: List[WrittenPart] = []
@@ -437,13 +438,15 @@ class Lowering:
 
     def string_literal(self, text: str) -> None:
         """Note each ``{name}`` look-alike in a statement's string literal ``text``."""
-        for name in look_alike_names(text):
-            self.look_alikes[name] = None
+        query = self.open_queries[-1] if self.open_queries else None
+        self.look_alikes.extend((name, query) for name in look_alike_names(text))
 
     def look_alike_warnings(self) -> List[VariableInStringWarning]:
-        """One warning per variable a string literal spells as ``{name}``, raised as a Python warning too."""
-        known = self.variables | self.own_variables
-        found = [VariableInStringWarning(variable=name, placeholder=f"{{{name}}}") for name in self.look_alikes if name in known]
+        """One warning per variable a string literal spells as ``{name}`` where its query binds it, raised as a
+        Python warning too."""
+        named = {name: None for name, query in self.look_alikes
+                 if name in self.variables or (query is not None and name in query.own_variables)}
+        found = [VariableInStringWarning(variable=name, placeholder=f"{{{name}}}") for name in named]
         for warning in found:
             warnings.warn(SlayerVariableInStringWarning(warning), stacklevel=outside_stacklevel())
         return found
@@ -1006,19 +1009,28 @@ class _SelectLowering:
     async def run(self) -> Lowered:
         """Lowered; a subquery whose correlation is not lowered where met is decorrelated and the query lowered
         again."""
-        while True:
-            mark = self.owner.mark()
-            try:
-                return await self.lowered()
-            except Decorrelate as decorrelate:
-                if decorrelate.host is not self:
-                    raise
-                self.owner.rollback(mark)
-                tuples = {decorrelate.key} if decorrelate.tuples else set()
-                a = self._args
-                self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
-                              empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
-                              decorrelated=self.decorrelated | tuples, joined=True, stage=a.stage)
+        self.owner.open_queries.append(self)
+        try:
+            while True:
+                mark = self.owner.mark()
+                try:
+                    return await self.lowered()
+                except Decorrelate as decorrelate:
+                    if decorrelate.host is not self:
+                        raise
+                    self.owner.rollback(mark)
+                    tuples = {decorrelate.key} if decorrelate.tuples else set()
+                    a = self._args
+                    self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
+                                  empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
+                                  decorrelated=self.decorrelated | tuples, joined=True, stage=a.stage)
+        finally:
+            self.owner.open_queries.pop()
+
+    @property
+    def own_variables(self) -> Set[str]:
+        """The variables this query's ``WITH (variables = …)`` sets."""
+        return set(self.settings.get("variables") or {})
 
     async def read_source(self) -> None:
         """This query's relation: joined when a decorrelated subquery's stages join onto it, a concept, or ``FROM``."""
@@ -1129,7 +1141,8 @@ class _SelectLowering:
         if query.settings is not None:
             self.owner.extension_reading(_WITH_OPTIONS, "WITH")
         self.settings, native_names = read_settings(query.settings, top=self.top)
-        self.owner.own_variables.update(self.settings.get("variables") or {})
+        if self.top:
+            self.owner.variables |= self.own_variables
         if query.extensions:
             self.owner.extension_reading(f"EXTEND {query.extensions[0].dataset.name}", "WITH")
         if any(o.nulls == "default" for o in query.order_by):

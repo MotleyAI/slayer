@@ -226,8 +226,9 @@ under a native query. A placeholder with no value SHALL fail with a typed error 
 read. A placeholder in a name position SHALL fail with the literal-values error (`queries/variables`); a refusal of a
 placeholder's value in a statement SHALL say to write it unquoted, never to put it inside quotes. A string literal
 SHALL stay verbatim: a `{name}` inside it is text. When a string literal of such a query holds `{name}` and `name` is
-among the statement's variables — given to the run or set by a `WITH (variables = …)` — the response SHALL carry one
-warning per such variable naming it and its unquoted spelling, and the statement's result SHALL be unchanged. A query
+among the variables that query's placeholders bind from — given to the run or set by a `WITH (variables = …)` that
+reaches that query — the response SHALL carry one warning per such variable naming it and its unquoted spelling, and
+the statement's result SHALL be unchanged. A query
 carrying `native_names = TRUE` SHALL read its placeholders and string literals as a native query does
 (`lang/extensions`). Under `ossie` a `{name}` placeholder SHALL stay refused (`lang/conformance`).
 
