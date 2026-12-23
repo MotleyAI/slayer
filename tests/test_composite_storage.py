@@ -1,0 +1,198 @@
+"""Spec: models/composite-datasets › A composite is stored as written; importers/osi-export › A composite dataset
+exports with its definition in the extension."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import shutil
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from slayer.core.models import SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.osi.exporter import OsiExportResult, export_osi
+from slayer.osi.importer import import_osi
+from slayer.sql.ossie_source import parse_source
+from slayer.storage.sqlite_conn import transaction
+from slayer.storage.sqlite_storage import SQLiteStorage
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._composite_shop import (
+    SHOP_DS, Backend, composite, customer_def, plain_datasets, sales_def, shop_fixtures, shop_provider,
+)
+from tests._engine_helpers import owned_query_engine
+from tests._osi_export_helpers import export_text, mentions, slayer_entries, validate
+from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows
+from tests._stored_format_fixtures import (
+    STORAGES, folder, make_storage, model_documents, model_file, recorded, reopen, sqlite_path, texts,
+    upgrade_warning_names, validate_document,
+)
+
+backend, shop = shop_fixtures()
+
+CORPUS = Path(__file__).parent / "fixtures" / "format_freeze"
+MEMBERS = {"profiles": {"id": "id"}, "acquisition": {"id": "customer_id"}, "delivery": {"id": "customer_id"}}
+OWN_FIELDS = {"id", "plan", "channel", "zone"}
+DOC = "crm"
+HAND_EDITED = "SELECT id, plan, NULL AS channel, NULL AS zone FROM profiles"
+
+
+def dumped(dataset: SlayerDataset | None) -> dict[str, Any]:
+    assert dataset is not None
+    return dataset.model_dump(mode="json", exclude_none=True, by_alias=True)
+
+
+def bindings(shape: dict[str, Any]) -> dict[str, Any]:
+    """Each member's ``on``, by alias."""
+    return {m.get("alias", m.get("dataset")): m.get("on") for m in shape["members"]}
+
+
+def core_entry(document: dict[str, Any], name: str) -> dict[str, Any]:
+    [entry] = [d for d in document["datasets"] if d["name"] == name]
+    return entry
+
+
+@contextlib.asynccontextmanager
+async def shop_store(kind: str, base: Path, *, db: Backend = "duckdb") -> AsyncGenerator[SlayerQueryEngine]:
+    """An engine over the shop database with storage ``kind`` under ``base`` and the plain datasets stored."""
+    provider = shop_provider(backend=db, base=base)
+    storage = make_storage(kind=kind, base=base)
+    async with owned_query_engine(storage=storage, datasources=[provider.datasource(SHOP_DS)]) as engine:
+        for dataset in plain_datasets():
+            await storage.save_dataset(dataset, _validate=False)
+        yield engine
+
+
+async def customer_document(kind: str, base: Path) -> dict[str, Any]:
+    """``customer`` saved, then moved with its members into the flat document ``crm``; the stored document."""
+    async with shop_store(kind=kind, base=base) as engine:
+        await engine.save_dataset(composite(customer_def()))
+        await engine.storage.create_semantic_model(data_source=SHOP_DS, name=DOC, layout="flat",
+                                                   datasets=[*MEMBERS, "customer"])
+    return model_documents(kind=kind, base=base, data_source=SHOP_DS)[DOC]
+
+
+def overwrite(kind: str, base: Path, *, file: str, document: dict[str, Any]) -> None:
+    """A hand edit of stored document ``file``, kept in its stored syntax."""
+    old = texts(kind=kind, base=base, data_source=SHOP_DS)[file]
+    text = json.dumps(document) if old.lstrip().startswith("{") else yaml.safe_dump(document, sort_keys=False)
+    if kind == "yaml":
+        (folder(base, data_source=SHOP_DS) / file).write_text(text, encoding="utf-8")
+        return
+    with transaction(str(sqlite_path(base))) as con:
+        con.execute("UPDATE documents SET text = ? WHERE data_source = ? AND file_name = ?", (text, SHOP_DS, file))
+
+
+# --------------------------------------------------------------------------- #
+# Stored as written
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_composite_round_trips_as_a_file(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: Round trip as a file."""
+    given = composite(sales_def())
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        await engine.save_dataset(given)
+        saved = await engine.storage.get_dataset("sales", data_source=SHOP_DS)
+    loaded = await reopen(kind=kind, base=tmp_path).get_dataset("sales", data_source=SHOP_DS)
+    assert dumped(loaded) == dumped(saved)
+    assert loaded == given
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_composite_round_trips_in_a_document(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: Round trip in a document."""
+    document = await customer_document(kind=kind, base=tmp_path)
+    validate_document(document)
+    core = core_entry(document, "customer")
+    assert parse_source(core["source"]).is_query, core["source"]
+    assert {f["name"] for f in core.get("fields") or []} == OWN_FIELDS
+    assert slayer_entries(core)
+    loaded = dumped(await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS))
+    assert loaded["composite"]["key"] == ["id"]
+    assert bindings(loaded["composite"]) == MEMBERS
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_hand_edited_core_loads_as_an_sql_backed_dataset(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: A hand-edited core."""
+    document = await customer_document(kind=kind, base=tmp_path)
+    core_entry(document, "customer")["source"] = HAND_EDITED
+    overwrite(kind=kind, base=tmp_path, document=document,
+              file=model_file(kind=kind, base=tmp_path, name=DOC, data_source=SHOP_DS))
+    loaded = await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS)
+    assert loaded is not None
+    assert "composite" not in dumped(loaded)
+    assert loaded.source is not None and parse_source(loaded.source).is_query
+    assert [n for n in loaded.extension_notes if (n.kind, n.entity) == ("dataset", "customer")], loaded.extension_notes
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_dataset_stored_before_composites_loads_unchanged(tmp_path: Path, kind: str) -> None:
+    if kind == "yaml":
+        shutil.copytree(CORPUS / "yaml", tmp_path / "store")
+        storage: Any = YAMLStorage(base_dir=str(tmp_path / "store"))
+    else:
+        shutil.copyfile(CORPUS / "store.db", tmp_path / "store.db")
+        storage = SQLiteStorage(db_path=str(tmp_path / "store.db"))
+    sources = await storage.list_datasources()
+    before = {ds: texts(kind=kind, base=tmp_path, data_source=ds) for ds in sources}
+    loaded = 0
+    with recorded() as record:
+        for ds in sources:
+            for name in await storage.list_datasets(data_source=ds):
+                assert "composite" not in dumped(await storage.get_dataset(name, data_source=ds))
+                loaded += 1
+    assert loaded
+    assert upgrade_warning_names(record) == []
+    assert {ds: texts(kind=kind, base=tmp_path, data_source=ds) for ds in sources} == before
+
+
+# --------------------------------------------------------------------------- #
+# Export
+# --------------------------------------------------------------------------- #
+@contextlib.asynccontextmanager
+async def imported(source: SlayerQueryEngine, result: OsiExportResult,
+                   base: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    """An engine over a fresh store holding ``source``'s datasource, ``result`` imported into it."""
+    config = await source.storage.get_datasource(SHOP_DS)
+    assert config is not None
+    path = base / "shop.osi.yaml"
+    path.write_text(export_text(result), encoding="utf-8")
+    storage = YAMLStorage(base_dir=str(base / "target"))
+    async with owned_query_engine(storage=storage, datasources=[config]) as engine:
+        await import_osi(storage=engine.storage, path=path, data_source=SHOP_DS, engine=engine)
+        yield engine
+
+
+@MODULE_LOOP
+async def test_a_key_composite_exports_with_extensions(shop: SlayerQueryEngine, backend: Backend,
+                                                       tmp_path: Path) -> None:
+    """Spec scenario: A key composite with extensions."""
+    result = await export_osi(engine=shop, datasource=SHOP_DS)
+    assert slayer_entries(core_entry(result.document, "customer"))
+    assert mentions(result, "customer", category="extension_only"), result.entries
+    async with imported(source=shop, result=result, base=tmp_path) as engine:
+        loaded = dumped(await engine.storage.get_dataset("customer", data_source=SHOP_DS))
+        assert loaded["composite"]["key"] == ["id"]
+        assert set(bindings(loaded["composite"])) == set(MEMBERS)
+        response = await engine.execute({"population": "customer", "metrics": ["count(customer.*)"]})
+    assert_rows(response, [(5,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_composite_exports_without_extensions_as_an_sql_backed_dataset(shop: SlayerQueryEngine) -> None:
+    """Spec scenario: Without extensions."""
+    result = await export_osi(engine=shop, datasource=SHOP_DS, extensions=False)
+    core = core_entry(result.document, "customer")
+    assert not slayer_entries(core)
+    assert parse_source(core["source"]).is_query, core["source"]
+    assert {f["name"] for f in core.get("fields") or []} == OWN_FIELDS
+    left_out = " ".join(e.message for e in mentions(result, "customer"))
+    for part in (r"member", r"bind", r"expos"):
+        assert re.search(part, left_out, re.IGNORECASE), result.entries
+    validate(result.document)

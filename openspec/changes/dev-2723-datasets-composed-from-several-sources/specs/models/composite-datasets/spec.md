@@ -216,7 +216,8 @@ adding one whose name then collides in it, and any other save of a member that d
 together — a semantic-model document, an import — SHALL be judged on the state it leaves, whatever order its parts are
 written in. A change that follows the database (ingest, applying schema drift) SHALL apply and warn; the composite
 SHALL then be listed and inspected as unresolved, with its problems, until it is saved again, and every read through
-it SHALL fail with a typed error naming it and its problems. Deleting a composite SHALL always be allowed.
+it SHALL fail with a typed error naming it and its problems. Deleting a composite SHALL be allowed whatever it
+reads; while another stored composite reads it, the delete SHALL be refused as a member's is.
 
 #### Scenario: Deleting a member
 - **WHEN** `delivery` is deleted while `customer` is stored

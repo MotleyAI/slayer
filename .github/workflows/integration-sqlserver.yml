@@ -22,6 +22,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_sqlserver.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-sqlserver.yml'
       - '.github/actions/poetry-env/**'
   push:
@@ -34,6 +35,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_sqlserver.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-sqlserver.yml'
       - '.github/actions/poetry-env/**'
   workflow_dispatch:
@@ -101,6 +103,15 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_sqlserver.py \
             -v -m integration --timeout=300
+
+      - name: Run the composite datasets on SQL Server
+        timeout-minutes: 25
+        env:
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: tsql
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=300
 
   record-tested-tree:
     needs: [tested-tree, pytest]

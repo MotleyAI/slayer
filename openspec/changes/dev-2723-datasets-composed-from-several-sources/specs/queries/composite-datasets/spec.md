@@ -15,13 +15,14 @@ With `C` a composite, a query SHALL read `C.<name>` as a key part, a shared valu
 composite; `C.<alias>.<name>` as a field or metric member `<alias>` exposes; `C.<shared>.<name>` as a name the target
 of a shared relationship exposes; `C.*` as the composite's rows and `C.<alias>.*` as that member's rows read through
 it. A composite SHALL be usable wherever a dataset is: as `population`, as a relationship's target, as a joined
-relation's operand, as a member of another composite, and as a table in SLayer SQL. Result keys SHALL be the
-references as written.
+relation's operand, as a member of another composite, and as a table in SLayer SQL. Result keys SHALL be named
+from the references as written, by the rule every query's keys follow.
 
 #### Scenario: Each kind of name
 - **WHEN** a query with population `sales` selects `sales.date`, `sales.customer.tier`, `sales.orders.revenue` and
   `count(sales.*)`
-- **THEN** it runs, and its result keys are those four references
+- **THEN** it runs, and its result keys are `sales.date`, `sales.customer.tier`, `sales.orders.revenue` and
+  `sales._count`
 
 #### Scenario: A table in SLayer SQL
 - **WHEN** `SELECT id, plan FROM customer ORDER BY id` is run

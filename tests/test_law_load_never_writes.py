@@ -1,7 +1,8 @@
 """A load never writes: loading every stored document leaves the store's logical contents unchanged and calls no
 storage write hook. Opening a pre-v4 flat-layout YAML store is the one licensed write.
 
-Spec: models/stored-upgrade › A load never writes. Principle: storage arc42 3.1.
+Spec: models/stored-upgrade › A load never writes; models/composite-datasets › A composite is stored as written.
+Principle: storage arc42 3.1.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _granularity_rename_fixtures as gran
 from tests import _stored_upgrade_fixtures as su
+from tests._composite_shop import SHOP_DS, composite, plain_datasets, shop_composites, shop_provider
 from tests._upgrade_corpus import Corpus, online, release_param
 
 CORPORA = {
@@ -146,6 +148,23 @@ async def test_join_key_and_target_repairs_write_nothing(
         ],
         memories=[su.memory_v2(memory_id="m1", query=su.rev_query())],
     )
+    await _assert_loads_never_write(storage, monkeypatch)
+
+
+@pytest.mark.parametrize("backend", ["yaml", "sqlite"])
+async def test_loading_a_store_holding_composites_writes_nothing(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = shop_provider("sqlite", tmp_path / "data")
+    storage: StorageBackend = (YAMLStorage(base_dir=str(tmp_path / "store")) if backend == "yaml"
+                               else SQLiteStorage(db_path=str(tmp_path / "store.db")))
+    await storage.save_datasource(provider.datasource(SHOP_DS))
+    for dataset in plain_datasets():
+        await storage.save_dataset(dataset, _validate=False)
+    for definition in shop_composites():
+        await storage.save_dataset(composite(definition))
+    datasets, failures = await storage.load_datasets()
+    assert {"customer", "sales", "order_desk"} <= {d.name for d in datasets} and not failures
     await _assert_loads_never_write(storage, monkeypatch)
 
 

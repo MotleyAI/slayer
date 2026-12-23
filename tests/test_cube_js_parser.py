@@ -317,3 +317,43 @@ def test_escaped_interpolation_is_literal_dollar_brace():
     # \${x} is not an interpolation — cooked to a literal ${x}.
     cube = _one_cube(r"cube(`C`, { sql: `SELECT \${x} FROM t` });")
     assert cube.sql == "SELECT ${x} FROM t"
+
+
+# ── views composed from several cubes (spec: importers/cube-import) ─────────
+
+
+def test_view_dimensions_measures_and_dimension_remap_parsed():
+    result = parse_cube_js(
+        "view(`support`, {"
+        "  dimensions: { date: { type: `time`, shared: true },"
+        "                loud_label: { type: `string`, sql: `UPPER(${CUBE.label})` } },"
+        "  measures: { open_rate: { type: `number`, multi_stage: true,"
+        "                           sql: `${CUBE.opened_count} / NULLIF(${CUBE.resolved_count}, 0)` } },"
+        "  cubes: [ { join_path: `tickets`, alias: `opened`, prefix: true, includes: [`count`],"
+        "             dimension_remap: { date: `tickets.opened_on.date` } } ]"
+        "});"
+    )
+    assert not result.issues, [i.message for i in result.issues]
+    (view,) = result.views
+    date, label = view.dimensions
+    assert (date.name, date.type, date.shared) == ("date", "time", True)
+    assert (label.name, label.sql, label.shared) == ("loud_label", "UPPER({CUBE.label})", False)
+    (measure,) = view.measures
+    assert (measure.name, measure.type, measure.multi_stage) == ("open_rate", "number", True)
+    assert measure.sql == "{CUBE.opened_count} / NULLIF({CUBE.resolved_count}, 0)"
+    (entry,) = view.cubes
+    assert entry.alias == "opened"
+    assert entry.dimension_remap == {"date": "tickets.opened_on.date"}
+
+
+def test_join_alias_parsed_from_a_joins_array():
+    cube = _one_cube(
+        "cube(`tickets`, { sql_table: `tickets`, joins: ["
+        "  { name: `dates`, alias: `opened_on`, relationship: `many_to_one`,"
+        "    sql: `${CUBE}.opened_at = ${opened_on}.date` },"
+        "  { name: `dates`, alias: `resolved_on`, relationship: `many_to_one`,"
+        "    sql: `${CUBE}.resolved_at = ${resolved_on}.date` }"
+        "] });"
+    )
+    assert [(j.name, j.alias) for j in cube.joins] == [("dates", "opened_on"), ("dates", "resolved_on")]
+    assert cube.joins[0].sql == "{CUBE}.opened_at = {opened_on}.date"

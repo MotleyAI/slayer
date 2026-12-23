@@ -1,0 +1,361 @@
+"""Spec: queries/composite-datasets › names, the rows of each row definition, a member's reached rows, filters, rows
+independent of what is read, a composite used as any dataset, a read as an ordinary query (semantics Axiom 17)."""
+
+from __future__ import annotations
+
+import datetime
+import re
+from pathlib import Path
+from typing import Any
+
+from slayer.core.models import SlayerDataset
+from slayer.core.query import SlayerQuery
+from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from tests._composite_shop import (
+    ACQUISITION, SHOP_DS, Backend, asc, composite, customer_def, edited, member, month, order_desk_def,
+    plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
+)
+from tests._dev2501_fixtures import join, joined, self_join
+from tests._ossie_gate import logical_problem, multiset_problem
+from tests._ossie_gate_fixtures import QUERY_DS, Table
+from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows, result_rows, run, scott_engine
+
+backend, shop = shop_fixtures()
+
+JAN, FEB, MAR, APR, MAY = (datetime.date(2025, m, 1) for m in (1, 2, 3, 4, 5))
+
+
+def _complete_customer() -> dict[str, Any]:
+    """``customer`` with ``profiles`` complete."""
+    out = edited(customer_def())
+    member(out, "profiles")["complete"] = True
+    return out
+
+
+def _orders_to_customer() -> dict[str, Any]:
+    """``orders`` with a relationship to the composite ``customer`` on ``customer_id``."""
+    orders = plain_definitions()["orders"]
+    orders["relationships"] = [*orders["relationships"], {"to": "customer", "from_columns": ["customer_id"],
+                                                          "to_columns": ["id"], "cardinality": "many_to_one"}]
+    return orders
+
+
+def _assert_projected(response: SlayerResponse, want: list[tuple[Any, ...]], *, width: int, backend: str) -> None:
+    """The response's first ``width`` columns are ``want`` as a multiset."""
+    got = [row[:width] for row in result_rows(response)]
+    problem = multiset_problem(got, want, engine=backend)
+    assert problem is None, f"{problem}\n{response.sql}"
+
+
+def _names_table(sql: str, table: str) -> bool:
+    return re.search(rf"\b{table}\b", sql) is not None
+
+
+# --------------------------------------------------------------------------- #
+# Names through a composite
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_each_kind_of_name_runs_keyed_by_the_references_as_written(shop: SlayerQueryEngine) -> None:
+    response = await shop.execute({"population": "sales", "dimensions": ["sales.date", "sales.customer.tier"],
+                                   "metrics": ["sales.orders.revenue", "count(sales.*)"]})
+    assert response.columns == ["sales.date", "sales.customer.tier", "sales.orders.revenue", "sales._count"]
+
+
+@MODULE_LOOP
+async def test_a_composite_is_a_table_in_slayer_sql(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await run(shop, "SELECT id, plan FROM customer ORDER BY id")
+    assert_rows(response, [(1, "pro"), (2, "free"), (3, "pro"), (4, None), (5, None)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A key composite's rows are its members' keys
+# --------------------------------------------------------------------------- #
+CUSTOMER_UNION = {"population": "customer",
+                  "dimensions": ["customer.id", "customer.plan", "customer.channel", "customer.zone"],
+                  "order": asc("customer.id")}
+
+
+@MODULE_LOOP
+async def test_a_key_composite_holds_the_union_of_its_members_keys(shop: SlayerQueryEngine, backend: str) -> None:
+    assert_rows(await shop.execute(CUSTOMER_UNION),
+                [(1, "pro", None, "north"), (2, "free", "ads", None), (3, "pro", "seo", None),
+                 (4, None, "ads", None), (5, None, None, "south")], backend=backend)
+
+
+@MODULE_LOOP
+async def test_count_star_counts_a_key_composites_rows(shop: SlayerQueryEngine, backend: str) -> None:
+    assert_rows(await shop.execute({"metrics": ["count(customer.*)"]}), [(5,)], backend=backend)
+
+
+async def test_a_complete_member_alone_gives_the_keys(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[_complete_customer()]) as engine:
+        ids = await engine.execute({"population": "customer", "dimensions": ["customer.id"],
+                                    "order": asc("customer.id")})
+        assert_rows(ids, [(1,), (2,), (3,)], backend=backend)
+        assert_rows(await engine.execute({"metrics": ["count(customer.*)"]}), [(3,)], backend=backend)
+
+
+async def test_a_key_with_a_null_part_is_no_row(backend: Backend, tmp_path: Path) -> None:
+    acquisition = Table(name="acquisition", columns=ACQUISITION.columns, rows=(*ACQUISITION.rows, (None, "mail")))
+    async with shop_engine(backend, tmp_path, composites=[customer_def()], tables=[acquisition]) as engine:
+        assert_rows(await engine.execute({"metrics": ["count(customer.*)"]}), [(5,)], backend=backend)
+
+
+async def test_a_to_many_member_counts_its_own_rows_once(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(customer_def())
+    definition["composite"]["members"].append({"dataset": "orders", "on": {"id": "customer_id"}})
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "customer", "dimensions": ["customer.id"],
+                                         "metrics": ["sum(customer.orders.amount)"], "order": asc("customer.id")})
+    assert_rows(response, [(1, 150), (2, 70), (3, None), (4, None), (5, None)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A shared composite's rows are its members' rows stacked
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_every_member_stacks_on_one_date(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({
+        "population": "sales", "time_dimensions": [month("sales.date")],
+        "metrics": ["sum(sales.orders.amount)", "sum(sales.returns.amount)", "count(sales.events.*)"],
+        "order": asc("sales.date")})
+    assert_rows(response, [(JAN, 100, None, 1), (FEB, 120, 30, 0), (MAR, 5, None, 0), (APR, None, 10, 0),
+                           (MAY, None, None, 1)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_count_star_counts_every_members_rows(shop: SlayerQueryEngine, backend: str) -> None:
+    assert_rows(await shop.execute({"metrics": ["count(sales.*)"]}), [(8,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_the_metrics_choose_the_rows_when_no_population_is_named(shop: SlayerQueryEngine,
+                                                                       backend: str) -> None:
+    orders_only = await shop.execute({"time_dimensions": [month("sales.date")],
+                                      "metrics": ["sum(sales.orders.amount)"], "order": asc("sales.date")})
+    assert_rows(orders_only, [(JAN, 100), (FEB, 120), (MAR, 5)], backend=backend)
+    with_returns = await shop.execute({"time_dimensions": [month("sales.date")],
+                                       "metrics": ["sum(sales.orders.amount)", "sum(sales.returns.amount)"],
+                                       "order": asc("sales.date")})
+    assert_rows(with_returns, [(JAN, 100, None), (FEB, 120, 30), (MAR, 5, None), (APR, None, 10)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_member_that_binds_no_customer_falls_in_the_null_row(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({"population": "sales", "dimensions": ["sales.customer.tier"],
+                                   "metrics": ["sum(sales.orders.amount)", "count(sales.events.*)"]})
+    assert_rows(response, [("gold", 150, 0), ("silver", 70, 0), (None, 5, 2)], backend=backend, ordered=False)
+
+
+async def test_one_dataset_under_two_aliases_stacks_twice(backend: Backend, tmp_path: Path) -> None:
+    definition = {"name": "return_days", "data_source": SHOP_DS,
+                  "composite": {"shared": [{"name": "date", "time": True}], "members": [
+                      {"dataset": "returns", "alias": "returned", "on": {"date": "return_date"}},
+                      {"dataset": "returns", "alias": "processed", "on": {"date": "processed_at"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({
+            "population": "return_days", "time_dimensions": [month("return_days.date")],
+            "metrics": ["sum(return_days.returned.amount)", "sum(return_days.processed.amount)"],
+            "order": asc("return_days.date")})
+    assert_rows(response, [(JAN, 30, None), (FEB, None, 30), (APR, 10, 10)], backend=backend)
+
+
+async def test_a_metric_across_members(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(sales_def(),
+                        metrics=[{"name": "net", "expression": "AGG(orders.revenue) - AGG(returns.return_amount)"}])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "sales", "time_dimensions": [month("sales.date")],
+                                         "metrics": ["sales.net"], "order": asc("sales.date")})
+    february = [row for row in result_rows(response) if logical_problem(row[0], FEB, engine=backend) is None]
+    assert len(february) == 1, response.sql
+    assert logical_problem(february[0][1], 90, engine=backend) is None, february
+
+
+# --------------------------------------------------------------------------- #
+# A base composite's rows are its base's rows
+# --------------------------------------------------------------------------- #
+DESK_BY_TIER = {"population": "order_desk", "dimensions": ["order_desk.customers.tier"],
+                "metrics": ["sum(order_desk.orders.amount)"]}
+
+
+@MODULE_LOOP
+async def test_an_inner_member_restricts_the_base_rows(shop: SlayerQueryEngine, backend: str) -> None:
+    assert_rows(await shop.execute(DESK_BY_TIER), [("gold", 150), ("silver", 70)], backend=backend, ordered=False)
+    assert_rows(await shop.execute({"metrics": ["count(order_desk.*)"]}), [(3,)], backend=backend)
+
+
+async def test_a_left_member_never_restricts_the_base_rows(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def())
+    member(definition, "customers")["type"] = "left"
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        assert_rows(await engine.execute(DESK_BY_TIER), [("gold", 150), ("silver", 70), (None, 5)],
+                    backend=backend, ordered=False)
+        assert_rows(await engine.execute({"metrics": ["count(order_desk.*)"]}), [(4,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_second_hop(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({"population": "order_desk", "dimensions": ["order_desk.regions.name"],
+                                   "metrics": ["sum(order_desk.orders.amount)"]})
+    assert_rows(response, [("North", 150), ("South", 70)], backend=backend, ordered=False)
+
+
+async def test_one_dataset_under_two_aliases_joins_twice(backend: Backend, tmp_path: Path) -> None:
+    definition = {"name": "payments", "data_source": SHOP_DS,
+                  "composite": {"base": "orders", "members": [
+                      {"dataset": "customers", "alias": "buyer", "on": {"customer_id": "id"}},
+                      {"dataset": "customers", "alias": "payer", "on": {"payer_id": "id"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        by_payer = await engine.execute({"population": "payments", "dimensions": ["payments.payer.name"],
+                                         "metrics": ["sum(payments.orders.amount)"]})
+        by_buyer = await engine.execute({"population": "payments", "dimensions": ["payments.buyer.name"],
+                                         "metrics": ["sum(payments.orders.amount)"]})
+    assert_rows(by_payer, [("Ann", 50), ("Bob", 170), ("Cy", 5)], backend=backend, ordered=False)
+    assert_rows(by_buyer, [("Ann", 150), ("Bob", 70), (None, 5)], backend=backend, ordered=False)
+
+
+@MODULE_LOOP
+async def test_adding_a_measure_changes_no_row(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({**DESK_BY_TIER,
+                                   "metrics": [*DESK_BY_TIER["metrics"], "count(order_desk.regions.*)"]})
+    _assert_projected(response, [("gold", 150), ("silver", 70)], width=2, backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A relation composite reads as its joined relation
+# --------------------------------------------------------------------------- #
+async def test_a_relation_composite_reads_as_its_range_join(backend: Backend, tmp_path: Path) -> None:
+    definition = {"name": "emp_grades", "data_source": QUERY_DS,
+                  "composite": {"relation": joined("emp", "e", join("inner", "salgrade", "s",
+                                                                    on="e.sal BETWEEN s.losal AND s.hisal")),
+                                "members": [{"alias": "e"}, {"alias": "s"}]}}
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.storage.save_dataset(composite(definition))
+        response = await engine.execute({"population": "emp_grades", "dimensions": ["emp_grades.e.deptno"],
+                                         "metrics": ["emp_grades.e.emp_count", "emp_grades.s.grade_count"],
+                                         "order": asc("emp_grades.e.deptno")})
+    assert_rows(response, [(10, 3, 3), (20, 5, 2), (30, 6, 4)], backend=backend)
+
+
+async def test_a_relation_composite_reads_as_its_full_self_join(backend: Backend, tmp_path: Path) -> None:
+    definition = {"name": "emp_mgr", "data_source": QUERY_DS,
+                  "composite": {"relation": self_join("full"), "members": [{"alias": "e"}, {"alias": "m"}]}}
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.storage.save_dataset(composite(definition))
+        response = await engine.execute({"population": "emp_mgr",
+                                         "metrics": ["emp_mgr.e.emp_count", "emp_mgr.m.emp_count"]})
+    assert_rows(response, [(14, 14)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A member read through a composite holds the rows its rows reach
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_member_holds_only_the_rows_the_base_reaches(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({"metrics": ["count(order_desk.customers.*)", "count(customers.*)"]})
+    assert_rows(response, [(2, 3)], backend=backend)
+
+
+async def test_a_complete_member_lacking_a_key_holds_only_the_rows_reached(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[_complete_customer()]) as engine:
+        response = await engine.execute({"metrics": ["count(customer.acquisition.*)"]})
+    assert_rows(response, [(2,)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A composite's filters decide its rows
+# --------------------------------------------------------------------------- #
+async def test_a_filter_on_the_base_decides_every_members_rows(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), filters=["orders.amount > 80"])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"metrics": ["count(order_desk.*)", "sum(order_desk.orders.amount)",
+                                                     "count(order_desk.customers.*)"]})
+    assert_rows(response, [(1, 100, 1)], backend=backend)
+
+
+async def test_a_filter_on_a_shared_relationship(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(sales_def(), filters=["date >= '2025-02-01'"])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        assert_rows(await engine.execute({"metrics": ["count(sales.*)"]}), [(6,)], backend=backend)
+
+
+async def test_a_filtered_composite_as_a_relationship_target_finds_no_row_it_filters(backend: Backend,
+                                                                                      tmp_path: Path) -> None:
+    definition = edited(customer_def(), filters=["plan = 'pro'"])
+    async with shop_engine(backend, tmp_path, composites=[definition],
+                           datasets=plain_datasets(orders=_orders_to_customer())) as engine:
+        response = await engine.execute({"population": "orders", "dimensions": ["customer.plan"],
+                                         "metrics": ["sum(orders.amount)"]})
+    assert_rows(response, [("pro", 150), (None, 75)], backend=backend, ordered=False)
+
+
+# --------------------------------------------------------------------------- #
+# A composite's rows never depend on what a query reads
+# --------------------------------------------------------------------------- #
+async def test_a_member_not_read_is_absent_from_the_sql(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[_complete_customer()]) as engine:
+        response = await engine.execute({"population": "customer", "dimensions": ["customer.id", "customer.plan"]},
+                                        dry_run=True)
+    sql = response.sql or ""
+    assert _names_table(sql, "profiles"), sql
+    assert not _names_table(sql, "acquisition"), sql
+    assert not _names_table(sql, "delivery"), sql
+
+
+@MODULE_LOOP
+async def test_the_same_rows_whichever_field_is_read(shop: SlayerQueryEngine, backend: str) -> None:
+    for field in ("customer.plan", "customer.zone"):
+        response = await shop.execute({"population": "customer", "dimensions": ["customer.id", field],
+                                       "order": asc("customer.id")})
+        _assert_projected(response, [(1,), (2,), (3,), (4,), (5,)], width=1, backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A composite is used as any dataset
+# --------------------------------------------------------------------------- #
+async def test_a_relationship_onto_a_key_composite(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[customer_def()],
+                           datasets=plain_datasets(orders=_orders_to_customer())) as engine:
+        response = await engine.execute({"population": "orders", "dimensions": ["customer.channel"],
+                                         "metrics": ["sum(orders.amount)"]})
+    assert_rows(response, [("ads", 70), (None, 155)], backend=backend, ordered=False)
+
+
+async def test_a_composite_as_a_shared_relationships_target(backend: Backend, tmp_path: Path) -> None:
+    sales = edited(sales_def())
+    sales["composite"]["shared"] = [{"name": "date", "time": True}, {"name": "customer", "to": "customer"}]
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), sales]) as engine:
+        response = await engine.execute({"population": "sales", "dimensions": ["sales.customer.channel"],
+                                         "metrics": ["sum(sales.orders.amount)"]})
+    assert_rows(response, [("ads", 70), (None, 155)], backend=backend, ordered=False)
+
+
+@MODULE_LOOP
+async def test_a_composite_as_a_joined_relation_operand(shop: SlayerQueryEngine, backend: str) -> None:
+    population = joined("orders", "o", join("left", "customer", "c", on="o.customer_id = c.id"))
+    response = await shop.execute({"population": population, "dimensions": ["c.plan"], "metrics": ["count(o.*)"]})
+    assert_rows(response, [("pro", 2), ("free", 1), (None, 1)], backend=backend, ordered=False)
+
+
+# --------------------------------------------------------------------------- #
+# A read through a composite is an ordinary query
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_dry_run_returns_sql_reading_every_member(shop: SlayerQueryEngine) -> None:
+    response = await shop.execute(CUSTOMER_UNION, dry_run=True)
+    sql = response.sql or ""
+    for table in ("profiles", "acquisition", "delivery"):
+        assert _names_table(sql, table), sql
+
+
+async def test_a_saved_query_through_a_composite_reads_the_edited_metric(backend: Backend, tmp_path: Path) -> None:
+    saved = SlayerDataset(name="sales_revenue", data_source=SHOP_DS,
+                          source_queries=[SlayerQuery.model_validate({"population": "sales",
+                                                                      "metrics": ["sales.orders.revenue"]})])
+    async with shop_engine(backend, tmp_path) as engine:
+        await engine.storage.save_dataset(saved)
+        assert_rows(await engine.execute("sales_revenue"), [(225,)], backend=backend)
+        orders = plain_definitions()["orders"]
+        orders["metrics"] = [{"name": "revenue", "expression": "sum(amount) * 2"}]
+        await engine.storage.save_dataset(SlayerDataset.model_validate(orders))
+        assert_rows(await engine.execute("sales_revenue"), [(450,)], backend=backend)

@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from scripts import expensive_ci_gate as gate
+from tests._ossie_gate import SERVER
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -536,9 +537,34 @@ def test_unit_artifacts_keep_their_per_python_per_shard_names(python: str) -> No
     assert names == {f"{kind}-{python}-{shard}" for kind in ("hang-reports", "shard-durations") for shard in range(1, 5)}
 
 
+def _integration_suite_command() -> str:
+    """The full tier's integration command over the whole ``tests/`` tree."""
+    [command] = [c for c in pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"]) if "pytest tests/ " in c]
+    return command
+
+
 def test_the_full_tiers_integration_job_ignores_the_db_specific_suites() -> None:
-    [command] = pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"])
-    assert set(re.findall(r"--ignore[ =](\S+)", command)) == gate.DB_SPECIFIC
+    assert set(re.findall(r"--ignore[ =](\S+)", _integration_suite_command())) == gate.DB_SPECIFIC
+
+
+#: Each Tier-1 server engine's workflow and job, and the engine name the composite module selects there.
+COMPOSITE_ENGINE_JOBS = {"postgres": ("full-tier.yml", "integration-tests"), "mysql": ("integration-mysql.yml", "pytest"),
+                         "clickhouse": ("integration-clickhouse.yml", "pytest"),
+                         "tsql": ("integration-sqlserver.yml", "pytest"), "trino": ("integration-trino.yml", "pytest"),
+                         "snowflake": ("integration-snowflake.yml", "snowflake-integration"),
+                         "bigquery": ("ci.yml", "bigquery-example")}
+
+
+def test_composite_engine_jobs_cover_every_server_engine() -> None:
+    assert set(COMPOSITE_ENGINE_JOBS) == set(SERVER)
+
+
+@pytest.mark.parametrize("engine", sorted(COMPOSITE_ENGINE_JOBS))
+def test_each_server_engines_job_runs_the_composite_module_on_it_alone(engine: str) -> None:
+    workflow, job = COMPOSITE_ENGINE_JOBS[engine]
+    steps = [s for s in load(workflow)["jobs"][job]["steps"]
+             if re.search(r"(?<!--ignore=)tests/integration/test_integration_composites\.py", s.get("run", ""))]
+    assert [s.get("env", {}).get("SLAYER_GATE_ENGINES") for s in steps] == [engine]
 
 
 def test_no_workflow_uses_the_full_tiers_old_artifact_layout() -> None:
@@ -855,9 +881,8 @@ def test_unit_shards_use_worksteal(workflow: str, job_id: str) -> None:
 
 
 def test_the_integration_job_keeps_loadscope() -> None:
-    commands = pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"])
-    assert len(commands) == 1
-    assert re.search(r"--dist[ =]loadscope\b", commands[0]), commands[0]
+    command = _integration_suite_command()
+    assert re.search(r"--dist[ =]loadscope\b", command), command
 
 
 # --- the nightly tier ----------------------------------------------------------------------------------------------

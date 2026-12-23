@@ -583,10 +583,11 @@ def test_the_cube_import_reports_each_failure_once(tmp_path: Path, monkeypatch: 
     storage_dir = tmp_path / "store"
     assert run_cli("import-cube", CUBE_PROJECT, "--datasource", "cube_ds", "--storage", str(storage_dir)) == 0
     report = json.loads((storage_dir / "cube_import_report.json").read_text())
-    failed = [i for i in report["issues"] if i["category"] == "save_failed"]
-    assert sorted((i["cube"], f"{i['cube']} refused" in i["message"]) for i in failed) == [
-        ("clicks", True), ("customers", True)]
+    failed = {i["cube"]: i["message"] for i in report["issues"] if i["category"] == "save_failed"}
+    assert sorted(failed) == ["clicks", "customers", "orders_overview"]
+    assert "clicks refused" in failed["clicks"] and "customers refused" in failed["customers"]
+    assert "customers" in failed["orders_overview"]  # a view over a refused member is refused with it
     assert len(calls) == 1
     stored = asyncio.run(YAMLStorage(base_dir=str(storage_dir)).list_datasets("cube_ds"))
-    assert {"orders", "orders_overview"} <= set(stored)
-    assert not {"customers", "clicks"} & set(stored)
+    assert "orders" in stored
+    assert not {"customers", "clicks", "orders_overview"} & set(stored)

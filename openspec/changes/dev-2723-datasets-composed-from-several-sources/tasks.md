@@ -12,38 +12,38 @@ Standing conditions for every stage:
 
 ## 1. Failing tests
 
-- [ ] 1.1 `tests/_composite_shop.py`: the shop tables, datasets and the composites `customer`, `sales`, `order_desk`
+- [x] 1.1 `tests/_composite_shop.py`: the shop tables, datasets and the composites `customer`, `sales`, `order_desk`
   as dataset definitions. Verify the plain datasets load and query on SQLite and DuckDB.
-- [ ] 1.2 `tests/test_composite_model.py` (specs `models/composite-datasets` › A dataset has exactly one of three
+- [x] 1.2 `tests/test_composite_model.py` (specs `models/composite-datasets` › A dataset has exactly one of three
   source modes, the four "A composite by …" requirements, Members expose…, A composite's keys…): construction and
   refusals. Verify each fails on `main` with an unknown-key or missing-mode error.
-- [ ] 1.3 `tests/test_composite_save_rules.py` (› A composite that every read would fail is refused when saved): one
+- [x] 1.3 `tests/test_composite_save_rules.py` (› A composite that every read would fail is refused when saved): one
   case per listed problem, and the several-problems case. Verify they fail.
-- [ ] 1.4 `tests/test_composite_datasets.py` (specs `queries/composite-datasets`: names, key rows, shared rows, base
+- [x] 1.4 `tests/test_composite_datasets.py` (specs `queries/composite-datasets`: names, key rows, shared rows, base
   rows, relation, member rows reached, filters, rows never depend on what is read, used as any dataset): every
   scenario with its stated rows, on SQLite and DuckDB. This is the file Axiom 17 names. Verify they fail.
-- [ ] 1.5 `tests/test_composite_boundary.py` (› A composite is a boundary): the four scenarios, plus no leak through
+- [x] 1.5 `tests/test_composite_boundary.py` (› A composite is a boundary): the four scenarios, plus no leak through
   `recommend_population`, search results and the SQL catalog. Verify they fail.
-- [ ] 1.6 `tests/test_composite_time_axis.py` (specs `queries/time-spine` › A composite assigns its members' axes):
+- [x] 1.6 `tests/test_composite_time_axis.py` (specs `queries/time-spine` › A composite assigns its members' axes):
   the five scenarios. This is the file Axiom 15 names. Verify they fail.
-- [ ] 1.7 `tests/test_law_composites_are_ordinary.py`: no module after the rewrite reads `.composite`, over the
+- [x] 1.7 `tests/test_law_composites_are_ordinary.py`: no module after the rewrite reads `.composite`, over the
   downstream list of `tests/test_law_concept_queries_are_ordinary.py` plus `slayer/sql/generator.py`, type inference
   and profiling; and a dry run of each shop composite returns SQL. Verify it fails.
-- [ ] 1.8 `tests/test_composite_stays_valid.py` (› Stored composites stay valid): delete, removed field, collision
+- [x] 1.8 `tests/test_composite_stays_valid.py` (› Stored composites stay valid): delete, removed field, collision
   from a new field, a document written composite-first, drift. Verify they fail.
-- [ ] 1.9 `tests/test_composite_access.py` (› A composite is hidden with anything it reads): hidden member, nested
+- [x] 1.9 `tests/test_composite_access.py` (› A composite is hidden with anything it reads): hidden member, nested
   hidden member, row policy on a member. Verify they fail.
-- [ ] 1.10 `tests/test_composite_storage.py` (› A composite is stored as written; specs `importers/osi-export` › A
+- [x] 1.10 `tests/test_composite_storage.py` (› A composite is stored as written; specs `importers/osi-export` › A
   composite dataset exports…): file and document round trips, the hand-edited core, export with and without
   extensions. Verify they fail.
-- [ ] 1.11 `tests/test_composite_interfaces.py` (› Every dataset interface takes and shows a composite): MCP, REST,
+- [x] 1.11 `tests/test_composite_interfaces.py` (› Every dataset interface takes and shows a composite): MCP, REST,
   CLI and client create; `inspect`, `datasets_summary`, search, catalog and GraphQL output. Verify they fail.
-- [ ] 1.12 `tests/test_composite_data_checks.py` (› A complete member is checked against the data, › Drift reports a
+- [x] 1.12 `tests/test_composite_data_checks.py` (› A complete member is checked against the data, › Drift reports a
   composite as a dependent). Verify they fail.
-- [ ] 1.13 Cube views (specs `importers/cube-import`): new cases in `tests/test_cube_views.py`,
+- [x] 1.13 Cube views (specs `importers/cube-import`): new cases in `tests/test_cube_views.py`,
   `tests/test_cube_parser.py` and `tests/test_cube_js_parser.py` for every scenario of the five ADDED requirements.
   Verify they fail.
-- [ ] 1.14 Align the tests that pin the copied-facade output of a Cube view (design.md decision 40, approved by the
+- [x] 1.14 Align the tests that pin the copied-facade output of a Cube view (design.md decision 40, approved by the
   user). Values a view returns stay as asserted; only shape assertions change:
   - `tests/test_cube_views.py`:
     - `test_view_facade_model_basic_shape`, `test_view_root_dimension_is_local_derived_column`,
@@ -67,11 +67,11 @@ Standing conditions for every stage:
     through the composite.
   - `tests/test_cube_report.py`: no change expected.
   Any other test found pinning the facade goes to the user before it is edited.
-- [ ] 1.15 Add the composite models to the payload tables of
+- [x] 1.15 Add the composite models to the payload tables of
   `tests/test_law_dataset_objects_validate_assignment.py` and to any law test that enumerates dataset source modes
   (`tests/test_law_stage_dataset_parity.py`, `tests/test_law_load_never_writes.py`). Verify the law tests fail only
   for the missing models.
-- [ ] 1.16 Composite reading scenarios on the Tier-1 integration suites, beside the existing cross-database cases
+- [x] 1.16 Composite reading scenarios on the Tier-1 integration suites, beside the existing cross-database cases
   (marked `integration`). Verify they are collected and skip without their databases.
 
 ## 2. Architecture

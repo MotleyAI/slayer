@@ -1,0 +1,258 @@
+"""Spec: models/composite-datasets › A composite that every read would fail is refused when saved."""
+
+from __future__ import annotations
+
+import re
+import warnings
+from collections.abc import AsyncGenerator, Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from slayer.engine.query_engine import SlayerQueryEngine
+from tests._composite_shop import (
+    INVALID_ERROR, SHOP_DS, Backend, composite, customer_def, edited, member, order_desk_def, sales_def, shop_engine,
+    shop_fixtures,
+)
+from tests._dev2501_fixtures import raise_inside
+from tests._slayer_sql_fixtures import MODULE_LOOP
+
+backend, _shop = shop_fixtures()
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="plain_shop")
+async def plain_shop(backend: Backend, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    """The shop's plain datasets, no composite stored."""
+    async with shop_engine(backend, tmp_path_factory.mktemp(f"plain_{backend}"), composites=[]) as engine:
+        yield engine
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+def _reasons(refused: BaseException) -> list[str]:
+    reasons = getattr(refused, "reasons", None)
+    assert reasons, f"no reasons on {refused!r}"
+    return [str(r) for r in reasons]
+
+
+def _names(text: str, *names: str) -> None:
+    for name in names:
+        assert re.search(rf"\b{re.escape(name)}\b", text), f"{name!r} not named in: {text}"
+
+
+async def _refused(engine: SlayerQueryEngine, definition: dict[str, Any]) -> BaseException:
+    """The typed save refusal of ``definition``; asserts nothing new was stored."""
+    before = await engine.storage.get_dataset(definition["name"], data_source=SHOP_DS)
+    with pytest.raises(Exception) as raised:  # noqa: B017 — the typed refusal is found below
+        await engine.storage.save_dataset(composite(definition))
+    after = await engine.storage.get_dataset(definition["name"], data_source=SHOP_DS)
+    assert after == before, f"{definition['name']} was stored after a refusal"
+    return raise_inside(raised.value, INVALID_ERROR)
+
+
+def _with(definition: dict[str, Any], change: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
+    out = edited(definition)
+    change(out)
+    return out
+
+
+def _members(*entries: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+    return lambda d: d["composite"]["members"].extend(entries)
+
+
+def _on(alias: str, /, **changes: Any) -> Callable[[dict[str, Any]], None]:
+    return lambda d: member(d, alias).update(changes)
+
+
+def _binding(alias: str, name: str, value: Any) -> Callable[[dict[str, Any]], None]:
+    return lambda d: member(d, alias)["on"].__setitem__(name, value)
+
+
+def _fields(*entries: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+    return lambda d: d.setdefault("fields", []).extend(entries)
+
+
+def _metrics(*entries: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+    return lambda d: d.setdefault("metrics", []).extend(entries)
+
+
+def _filters(*predicates: str) -> Callable[[dict[str, Any]], None]:
+    return lambda d: d.setdefault("filters", []).extend(predicates)
+
+
+def _all(*changes: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], None]:
+    def apply(d: dict[str, Any]) -> None:
+        for change in changes:
+            change(d)
+    return apply
+
+
+ORDERS_ON_KEY = {"dataset": "orders", "on": {"id": "customer_id"}}
+
+
+def _without_regions(d: dict[str, Any]) -> None:
+    d["composite"]["members"] = [m for m in d["composite"]["members"] if m["dataset"] != "regions"]
+
+
+def _homeless() -> dict[str, Any]:
+    """A base over ``customers`` with ``orders`` and ``returns`` each joined on an unproven hop."""
+    return {"name": "x", "data_source": SHOP_DS,
+            "composite": {"base": "customers", "members": [
+                {"dataset": "orders", "on": {"id": "customer_id"}},
+                {"dataset": "returns", "on": {"id": "customer_id"}}]},
+            "fields": [{"name": "both", "expression": "orders.amount + returns.amount"}]}
+
+
+def _case(case_id: str, definition: dict[str, Any], *names: str) -> Any:
+    return pytest.param(edited(definition, name=case_id), names, id=case_id)
+
+
+# --------------------------------------------------------------------------- #
+# One case per listed problem, the scenarios among them
+# --------------------------------------------------------------------------- #
+CASES = [
+    # a member names no dataset of the datasource
+    _case("unknown_member", _with(customer_def(), _members({"dataset": "nowhere", "on": {"id": "id"}})), "nowhere"),
+    # two members share an alias
+    _case("shared_alias", _with(customer_def(), _all(_on("acquisition", alias="twin"), _on("delivery", alias="twin"))),
+          "twin"),
+    # a composite contains itself
+    _case("self_member", _with(customer_def(), _members({"dataset": "self_member", "on": {"id": "id"}})),
+          "self_member"),
+    # Scenario: An unbound key part
+    _case("unbound_key_part", _with(customer_def(), _on("delivery", on={})), "delivery", "id"),
+    # more than one member is complete
+    _case("two_complete", _with(customer_def(), _all(_on("profiles", complete=True), _on("acquisition", complete=True))),
+          "profiles", "acquisition"),
+    # Scenario: A field over a to-many member
+    _case("field_over_to_many", _with(customer_def(), _all(
+        _members(ORDERS_ON_KEY), _fields({"name": "last_amount", "expression": "orders.amount"}))),
+        "last_amount", "orders"),
+    # a shared relationship's to names no dataset
+    _case("unknown_target", _with(sales_def(), lambda d: d["composite"]["shared"][1].update(to="nobody")), "nobody"),
+    # a binding's count does not fit the target's primary key
+    _case("binding_count", _with(sales_def(), _binding("orders", "customer", ["customer_id", "payer_id"])),
+          "orders", "customer"),
+    # a binding's type does not fit the target's primary key
+    _case("binding_type", _with(sales_def(), _binding("orders", "customer", "order_date")),
+          "orders", "customer", "order_date"),
+    # a binding by relationship names no relationship of the member to the target
+    _case("unknown_relationship", _with(sales_def(), _binding("orders", "customer", {"relationship": "nope"})),
+          "orders", "nope"),
+    # Scenario: A time binding that is no time field
+    _case("time_binding_not_axis", _with(sales_def(), _binding("events", "date", "amount")), "events", "date", "amount"),
+    # two shared relationships are time
+    _case("two_time", _with(sales_def(), _all(
+        lambda d: d["composite"]["shared"].append({"name": "booked", "time": True}),
+        _binding("orders", "booked", "order_date"))), "date", "booked"),
+    # a base member's from names no member
+    _case("unknown_from", _with(order_desk_def(), _on("regions", **{"from": "nowhere"})), "regions", "nowhere"),
+    # a base join's on names a field its from side does not have
+    _case("join_from_field", _with(order_desk_def(), _on("customers", on={"no_such": "id"})), "customers", "no_such"),
+    # a base join's on names a field its member side does not have
+    _case("join_member_field", _with(order_desk_def(), _on("customers", on={"customer_id": "no_such"})),
+          "customers", "no_such"),
+    # a base join's type is neither left nor inner
+    _case("join_type", _with(order_desk_def(), _on("customers", type="full")), "customers", "full"),
+    # an exposure entry names no field of its member
+    _case("exposed_field", _with(order_desk_def(), _on("customers", fields=["nope"])), "customers", "nope"),
+    # an exposure entry leaves out no field of its member
+    _case("excluded_field", _with(order_desk_def(), _on("customers", fields=["*", "!nope"])), "customers", "nope"),
+    # an exposure entry names no metric of its member
+    _case("exposed_metric", _with(sales_def(), _on("orders", metrics=["nope"])), "orders", "nope"),
+    # two names of the composite collide: a key part and an own field
+    _case("key_part_collision", _with(customer_def(), _fields({"name": "id", "expression": "profiles.id"})), "id"),
+    # two names of the composite collide: a shared relationship and an own field
+    _case("shared_collision", _with(sales_def(), _fields({"name": "customer", "expression": "date"})), "customer"),
+    # Scenario: A collision from flattening
+    _case("flatten_collision", _with(sales_def(), _all(_on("orders", flatten=True), _on("returns", flatten=True))),
+          "amount", "orders", "returns"),
+    # an expression does not parse: a field, a metric, a filter
+    _case("unparsed_field", _with(customer_def(), _fields({"name": "broken", "expression": "profiles.plan +"})),
+          "broken"),
+    _case("unparsed_metric", _with(sales_def(), _metrics({"name": "broken", "expression": "sum(orders.amount"})),
+          "broken"),
+    _case("unparsed_filter", _with(customer_def(), _filters("plan = ")), "plan"),
+    # an expression reads a name the composite does not reach
+    _case("unreached_member", _with(customer_def(), _fields({"name": "lost", "expression": "nowhere.plan"})),
+          "lost", "nowhere"),
+    _case("unreached_field", _with(customer_def(), _fields({"name": "lost", "expression": "profiles.nope"})),
+          "lost", "nope"),
+    _case("unexposed_field", _with(customer_def(), _on("acquisition", fields=["*", "!channel"])),
+          "channel", "acquisition"),
+    _case("undeclared_relationship", _with(order_desk_def(), _all(
+        _without_regions, _fields({"name": "region", "expression": "customers.regions.name"}))), "region", "regions"),
+    _case("unreached_metric", _with(sales_def(), _metrics({"name": "lost", "expression": "sum(nowhere.amount)"})),
+          "lost", "nowhere"),
+    # a composite field has no home dataset
+    _case("no_home", _homeless(), "both"),
+    # a filter reads what not every row has: a member field of a shared composite, a to-many member of a key one
+    _case("shared_member_filter", _with(sales_def(), _filters("orders.amount > 10")), "orders"),
+    _case("to_many_filter", _with(customer_def(), _all(_members(ORDERS_ON_KEY), _filters("orders.amount > 10"))),
+          "orders"),
+]
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("definition", "names"), CASES)
+async def test_a_composite_every_read_would_fail_is_refused_naming_the_problem(
+        plain_shop: SlayerQueryEngine, definition: dict[str, Any], names: tuple[str, ...]) -> None:
+    refused = await _refused(plain_shop, definition)
+    _names(str(refused), definition["name"])
+    _names("\n".join(_reasons(refused)), *names)
+
+
+@MODULE_LOOP
+async def test_several_problems_at_once_are_all_listed(plain_shop: SlayerQueryEngine) -> None:
+    definition = _with(edited(customer_def(), name="several"), _all(
+        _members({"dataset": "nowhere", "on": {"id": "id"}}),
+        _on("acquisition", alias="twin"), _on("delivery", alias="twin")))
+    reasons = _reasons(await _refused(plain_shop, definition))
+    unknown = [r for r in reasons if re.search(r"\bnowhere\b", r)]
+    aliased = [r for r in reasons if re.search(r"\btwin\b", r)]
+    assert unknown and aliased and set(unknown) != set(aliased), reasons
+
+
+# --------------------------------------------------------------------------- #
+# Scenario: A containment cycle
+# --------------------------------------------------------------------------- #
+def _keyed(name: str, *inner: str) -> dict[str, Any]:
+    """A ``key`` composite over ``profiles`` and each of ``inner``, on ``id``."""
+    return {"name": name, "data_source": SHOP_DS,
+            "composite": {"key": ["id"], "members": [
+                {"dataset": "profiles", "on": {"id": "id"}}, *({"dataset": n, "on": {"id": "id"}} for n in inner)]}}
+
+
+@pytest.mark.parametrize("chain", [("a", "b"), ("a", "b", "c")], ids=["direct", "through_another"])
+async def test_a_containment_cycle_is_refused_naming_the_composites(backend: Backend, tmp_path: Path,
+                                                                   chain: tuple[str, ...]) -> None:
+    *heads, last = chain
+    stored = [_keyed(last)] + [_keyed(name, nxt) for name, nxt in reversed(list(zip(heads, chain[1:])))]
+    async with shop_engine(backend, tmp_path, composites=stored) as engine:
+        refused = await _refused(engine, _keyed(last, chain[0]))
+        kept = await engine.storage.get_dataset(last, data_source=SHOP_DS)
+    assert kept is not None
+    assert [m.get("dataset") for m in kept.model_dump(mode="json", exclude_none=True, by_alias=True)[
+        "composite"]["members"]] == ["profiles"]
+    _names("\n".join(_reasons(refused)), *chain)
+
+
+# --------------------------------------------------------------------------- #
+# An unproven hop saves with the derived-field warning
+# --------------------------------------------------------------------------- #
+async def test_a_field_across_an_unproven_hop_saves_with_the_derived_field_warning(backend: Backend,
+                                                                                  tmp_path: Path) -> None:
+    definition = {"name": "customer_orders", "data_source": SHOP_DS,
+                  "composite": {"base": "customers", "members": [{"dataset": "orders", "on": {"id": "customer_id"}}]},
+                  "fields": [{"name": "last_amount", "expression": "orders.amount"}]}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            await engine.storage.save_dataset(composite(definition))
+        assert await engine.storage.get_dataset("customer_orders", data_source=SHOP_DS) is not None
+    hop = [str(w.message) for w in recorded if "unproven relationship hop" in str(w.message)]
+    assert any(re.search(r"\blast_amount\b", m) and re.search(r"\borders\b", m) for m in hop), [
+        str(w.message) for w in recorded]
