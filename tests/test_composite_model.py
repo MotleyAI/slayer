@@ -16,12 +16,12 @@ from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
-    INVALID_ERROR, SHOP_DS, SOURCE_MODE_ERROR, Backend, composite, customer_def, edited, member, order_desk_def,
+    INVALID_ERROR, ORDERS, SHOP_DS, SOURCE_MODE_ERROR, Backend, composite, customer_def, edited, member, order_desk_def,
     plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
 )
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2501_fixtures import JOINED_RELATION_ERROR, join, joined, raise_inside
-from tests._ossie_gate_fixtures import QUERY_DS
+from tests._ossie_gate_fixtures import QUERY_DS, Table
 from tests._query_input_fixtures import refusal
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows, scott_engine
 
@@ -350,6 +350,25 @@ async def test_a_member_edit_is_seen_without_saving_the_composite(backend: Backe
         await engine.storage.save_dataset(SlayerDataset.model_validate(orders))
         reply = await _inspected(engine, "sales")
     assert NEW_DESCRIPTION in json.dumps(reply)
+
+
+async def test_a_member_named_like_its_composite_reads_as_that_member(backend: Backend, tmp_path: Path) -> None:
+    """Spec scenario: A member named like its composite."""
+    orders_view = {**plain_definitions()["orders"], "name": "orders_view", "source": "orders_view", "hidden": True,
+                   "relationships": []}
+    datasets = [d for d in plain_datasets() if d.name != "orders"] + [SlayerDataset.model_validate(orders_view)]
+    table = Table(name="orders_view", columns=ORDERS.columns, rows=ORDERS.rows)
+    definition = {"name": "orders", "data_source": SHOP_DS,
+                  "composite": {"base": {"dataset": "orders_view", "alias": "orders"}, "members": [
+                      {"dataset": "customers", "on": {"customer_id": "id"}}]},
+                  "metrics": [{"name": "total", "expression": "sum(orders.amount)"}]}
+    async with shop_engine(backend, tmp_path, composites=[definition], datasets=datasets, tables=[table]) as engine:
+        response = await engine.execute({"population": "orders",
+                                         "metrics": ["sum(orders.orders.amount)", "orders.total"]})
+        by_tier = await engine.execute({"population": "orders", "dimensions": ["orders.customers.tier"],
+                                        "metrics": ["sum(orders.orders.amount)"]})
+    assert_rows(response, [(225, 225)], backend=backend)
+    assert_rows(by_tier, [("gold", 150), ("silver", 70), (None, 5)], backend=backend, ordered=False)
 
 
 @pytest.mark.parametrize("part", ["fields", "metrics"])

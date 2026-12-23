@@ -292,7 +292,9 @@ class _Reduction:
                                                                                    _type_of(base.dataset, k))),
                        "alias": f"_slayer_row_{i}"} for i, k in enumerate(key)]
         columns = [d["alias"] for d in dimensions]
-        self.reach(base, to_columns=list(columns))
+        if self.dataset.filters or any(isinstance(m.entry, CompositeMember) and (m.entry.type or "left") == "inner"
+                                       for m in self.resolution.members[1:]):
+            self.reach(base, to_columns=list(columns))
         for flat in base_columns(self.resolution):
             target = flat.target or ""
             kind = self.typed(flat.name, _type_of(base.dataset, target))
@@ -385,7 +387,7 @@ class _Reduction:
             sources = [union]
         head = sources[0]
         self.columns = list(columns)
-        query: dict[str, Any] = {"population": head,
+        query: dict[str, Any] = {"name": self.stage_name("rows_read"), "population": head,
                                  "dimensions": [{"field": qualified_reference(head, c), "alias": c} for c in columns]}
         if all_rows:
             query["distinct_dimension_values"] = False

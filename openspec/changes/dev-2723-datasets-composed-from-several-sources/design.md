@@ -199,6 +199,8 @@ The parsers (`cube/parser.py`, `cube/js_parser.py`) and `CubeView` / `CubeViewCu
 40. The tests that pin the copied-facade output of a Cube view are aligned with the composite a view now imports as,
     file by file and test by test as tasks.md 1.14 lists; values a view returns stay as asserted. The
     `VIEW_FANOUT_RISK` warning goes: a composite counts each member's rows once. (user)
+41. A composite's own definitions and filters take `{var}` placeholders, defaulted by its `query_variables`. Weighed:
+    refusing them, which drops a Looker explore whose always-applied filter takes a parameter. (user)
 
 ## Risks / Trade-offs
 

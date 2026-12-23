@@ -139,7 +139,9 @@ a name on the composite; `flatten: {prefix: <text>}` SHALL prefix those names. A
 row-level Mode B expression over its members' fields, its shared relationships and its key parts; a composite's own
 metric SHALL read like a dataset metric (`models/column-definitions`), a bare name naming a field or metric of the
 composite. A definition for a database's own dialect SHALL be refused in a composite's fields, metrics, bindings and
-filters.
+filters. A composite's own fields, metrics and filters MAY hold `{var}` placeholders, bound as in any Mode B expression
+from the query's variables, then the composite's `query_variables`; a placeholder with no value SHALL fail as an
+undefined variable does.
 
 #### Scenario: A star minus one
 - **WHEN** a composite lists member `customers` with `fields: ['*', '!tier']`
@@ -156,6 +158,15 @@ filters.
 #### Scenario: A dialect definition
 - **WHEN** a composite field carries an expression entry for one database's dialect
 - **THEN** the save is refused naming the field
+
+#### Scenario: A member named like its composite
+- **WHEN** composite `orders` over base `orders_view` aliases it `orders` and a query selects `sum(orders.orders.amount)`
+- **THEN** it returns 225
+
+#### Scenario: A filter with a variable
+- **WHEN** `order_desk` carries the filter `customers.tier = '{tier}'` and `count(order_desk.*)` is queried with
+  variables `{"tier": "gold"}`
+- **THEN** it returns 2, and without the variable the query fails naming `tier`
 
 ### Requirement: A composite's keys come from its rows
 
