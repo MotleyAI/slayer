@@ -17,7 +17,7 @@ from typing import Optional
 
 import slayer
 import slayer.core.errors as errors_module
-from slayer.core.errors import QueryTypeError
+from slayer.core.errors import PartKind, QueryTypeError, Remedy, RemedyKind, native_remedy
 
 from tests._dev1871_raise_ledger import ROWS, LedgerRow
 from tests._law_harness import DEFERRAL_SITES
@@ -47,6 +47,45 @@ def _literal(node: ast.expr) -> str:
     return PLACEHOLDER
 
 
+def _enum_member(node: ast.expr | None, enum: str) -> str | None:
+    """The member name of ``<enum>.<MEMBER>``, else None."""
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == enum:
+        return node.attr
+    return None
+
+
+def _keyword(call: ast.Call, name: str) -> ast.expr | None:
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def _part(node: ast.expr) -> str:
+    """A typed ``part=QueryPart(kind=PartKind.X, name=…)`` as its ``at`` text; any other value collapses."""
+    if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "QueryPart":
+        member = _enum_member(_keyword(node, "kind"), "PartKind")
+        if member is not None:
+            label = PartKind[member].label
+            return label if _keyword(node, "name") is None else f"{label} {PLACEHOLDER}"
+    return PLACEHOLDER
+
+
+def _remedies(node: ast.expr) -> str:
+    """A ``remedies=[Remedy(kind=RemedyKind.X, references=[…]), …]`` list in native wording, ``…`` per reference;
+    any other value collapses."""
+    if not isinstance(node, ast.List):
+        return PLACEHOLDER
+    texts = []
+    for element in node.elts:
+        if not (isinstance(element, ast.Call) and getattr(element.func, "id", None) == "Remedy"):
+            return PLACEHOLDER
+        member = _enum_member(_keyword(element, "kind"), "RemedyKind")
+        if member is None:
+            return PLACEHOLDER
+        refs = _keyword(element, "references")
+        count = len(refs.elts) if isinstance(refs, ast.List) else 0
+        texts.append(native_remedy(Remedy(kind=RemedyKind[member], references=[PLACEHOLDER] * count)))
+    return " ".join(texts)
+
+
 def _collapsed(exc: ast.expr | None) -> str:
     if not isinstance(exc, ast.Call):
         return ""
@@ -59,9 +98,13 @@ def _collapsed(exc: ast.expr | None) -> str:
     }
     if "summary" not in keywords:
         return ""
+    texts = {name: _literal(keywords[name]) for name, _ in _KEYWORD_LINES if name in keywords}
+    if "part" in keywords and "location" not in keywords:
+        texts["location"] = _part(keywords["part"])
+    if "remedies" in keywords and "suggestion" not in keywords:
+        texts["suggestion"] = _remedies(keywords["remedies"])
     return _literal(keywords["summary"]) + "".join(
-        prefix + _literal(keywords[name])
-        for name, prefix in _KEYWORD_LINES if name in keywords
+        prefix + texts[name] for name, prefix in _KEYWORD_LINES if name in texts
     )
 
 

@@ -121,10 +121,10 @@ def parts_of(text: str) -> Parts:
 
 
 def _from(text: str, summary: str) -> Parts:
-    """The refusal ``summary`` heads, inside a door's wider message."""
+    """The refusal ``summary`` heads, inside a door's wider message (Flight's transport detail cut)."""
     start = text.find(summary.split(":", 1)[0] + ":")
     assert start >= 0, text
-    return parts_of(text[start:])
+    return parts_of(text[start:].split(". Detail: ", 1)[0])
 
 
 def assert_in_sql(parts: Parts, case: Case) -> None:

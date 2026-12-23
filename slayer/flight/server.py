@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.flight as fl
 from google.protobuf.any_pb2 import Any as PbAny
 
+from slayer.core.errors import SlayerError
 from slayer.facade.errors import TranslationError
 from slayer.flight import _flight_sql_pb2 as fsql_pb
 from slayer.flight.auth import (
@@ -85,11 +86,16 @@ def _parse_action_body(body_bytes: bytes, msg_cls: type):
 
 
 def _translation_error_to_flight(exc: TranslationError) -> fl.FlightServerError:
-    """A statement the wire itself refuses (a write, a failing catalog query) as a Flight error. A statement SLayer
-    SQL refuses raises its typed error, which reaches the client as ``INVALID_ARGUMENT``."""
+    """A statement the wire itself refuses (a write, a failing catalog query) as a Flight error."""
     # Clients often swallow the failed statement; log it server-side, as the Postgres facade does.
     logger.warning("flight: cannot answer the statement: %s", exc)
     return fl.FlightServerError(str(exc))
+
+
+def _refusal_to_flight(exc: SlayerError) -> pa.ArrowInvalid:
+    """A statement SLayer refuses as ``INVALID_ARGUMENT`` carrying its message alone, never its traceback."""
+    logger.warning("flight: refused the statement: %s", exc)
+    return pa.ArrowInvalid(str(exc))
 
 
 _CONFORMANCE_MIDDLEWARE = "conformance"
@@ -142,6 +148,8 @@ class FlightSqlServer(fl.FlightServerBase):
             return self._dispatch_get_flight_info(descriptor, type_url, msg, conformance=_conformance(context))
         except TranslationError as exc:
             raise _translation_error_to_flight(exc) from exc
+        except SlayerError as exc:
+            raise _refusal_to_flight(exc) from None
 
     def _dispatch_get_flight_info(
         self,
@@ -205,6 +213,8 @@ class FlightSqlServer(fl.FlightServerBase):
             return self._dispatch_do_get(type_url, msg, conformance=_conformance(context))
         except TranslationError as exc:
             raise _translation_error_to_flight(exc) from exc
+        except SlayerError as exc:
+            raise _refusal_to_flight(exc) from None
 
     def _dispatch_do_get(self, type_url: str, msg: object, *, conformance: str | None):
         h = self._handlers
@@ -252,6 +262,8 @@ class FlightSqlServer(fl.FlightServerBase):
             bound = self._handlers.handle_bind(handle, reader.read_all(), conformance=_conformance(context))
         except TranslationError as exc:
             raise _translation_error_to_flight(exc) from exc
+        except SlayerError as exc:
+            raise _refusal_to_flight(exc) from None
         writer.write(pa.py_buffer(bound))
 
     # ----- do_action dispatch ------------------------------------------------
@@ -288,6 +300,8 @@ class FlightSqlServer(fl.FlightServerBase):
                 return
         except TranslationError as exc:
             raise _translation_error_to_flight(exc) from exc
+        except SlayerError as exc:
+            raise _refusal_to_flight(exc) from None
         raise fl.FlightServerError(f"Unsupported action type: {action_type!r}")
 
 

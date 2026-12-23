@@ -427,11 +427,15 @@ def check_keyless_window_anchor(*, window: WindowKey, dataset: str, keyless: boo
         )
 
 
-def metric_part(dm: DeclaredMetric) -> QueryPart:
-    """Metric ``dm`` as a refusal's location, its index in the metrics when it was declared there."""
+def metric_index(dm: DeclaredMetric) -> Optional[int]:
+    """``dm``'s index among the query's metrics, when it was declared there."""
     origin = dm.origin
-    index = origin.index if origin is not None and origin.kind == PartKind.METRICS else None
-    return QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=index)
+    return origin.index if origin is not None and origin.kind == PartKind.METRICS else None
+
+
+def metric_part(dm: DeclaredMetric) -> QueryPart:
+    """Metric ``dm`` as a refusal's location."""
+    return QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm))
 
 
 def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
@@ -455,13 +459,13 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
                 summary=f"'{bare}' needs an aggregation inside an expression. This metric "
                 f"references row-level {names}, not available at the query grain (not "
                 f"among the query dimensions).",
-                part=metric_part(dm),
+                part=QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm)),
                 remedies=[Remedy(kind=RemedyKind.WRAP_IN_AGGREGATE, references=[bare])],
             )
         raise PositionTypingError(
             summary=f"This metric references row-level {names}, not available at the "
             f"query grain (not among the query dimensions).",
-            part=metric_part(dm),
+            part=QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm)),
             remedies=[Remedy(kind=RemedyKind.GROUP_OR_AGGREGATE,
                              references=[_key_display(k) for k in blockers])],
         )
