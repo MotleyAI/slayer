@@ -57,4 +57,4 @@ hop deep. The LookML importer (DEV-2725) is blocked on one object that holds all
 - Interfaces: MCP `create_dataset` / `edit_dataset` / `inspect` / `datasets_summary`, REST, CLI, the Python client,
   search, the SQL catalog and BI facade, GraphQL.
 - Docs: a new concept page, `datasets.md`, `time.md`, `cube_import.md`, the reference pages and the MCP help memory.
-- Stored format: the dataset schema version is bumped; no migration.
+- Stored format: a composite's `SLAYER` payload is version 5; every other payload stays version 4; no migration.

@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import (
     BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr, SerializerFunctionWrapHandler, TypeAdapter,
-    WrapSerializer,
+    WrapSerializer, model_validator,
 )
 
 from slayer.core.enums import DataType, DesiredDirection, ObjectKind
@@ -30,8 +30,10 @@ from slayer.core.ossie_expression import OSINonportableExtension
 
 VENDOR = "SLAYER"
 PAYLOAD_VERSION = 4
+#: The version of a dataset payload holding a composite, the first that reads ``source.composite``.
+COMPOSITE_VERSION = 5
 #: Every payload version ``decode`` reads.
-KNOWN_VERSIONS = (1, 2, 3, PAYLOAD_VERSION)
+KNOWN_VERSIONS = (1, 2, 3, PAYLOAD_VERSION, COMPOSITE_VERSION)
 #: Fingerprint version 1 (2.x) hashes the payload as written; version 2 its minimal form.
 _FINGERPRINT_VERSION = 2
 #: The keys every payload holds, whatever its content.
@@ -207,6 +209,7 @@ class SourceStructure(BaseModel):
 
 
 class DatasetPayload(_Payload):
+    version: Literal[4, 5] = PAYLOAD_VERSION
     kind: Literal["dataset"] = "dataset"
     source: SourceStructure = SourceStructure()
     hidden: bool = False
@@ -224,6 +227,12 @@ class DatasetPayload(_Payload):
     primary_key: list[str] = []
     unique_keys: list[list[str]] = []
     document_index: DatasetDocumentIndex | None = None
+
+    @model_validator(mode="after")
+    def _composite_version(self) -> DatasetPayload:
+        """A payload holding a composite is version 5, the oldest reader of its shape; any other is version 4."""
+        self.version = COMPOSITE_VERSION if self.source.composite is not None else PAYLOAD_VERSION
+        return self
 
 
 class ModelMetricContent(BaseModel):

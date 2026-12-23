@@ -33,7 +33,7 @@ class _Store:
 
     async def datasets(self, data_source: str) -> dict[str, SlayerDataset]:
         if data_source not in self.peers:
-            loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=data_source))
+            loaded = DocumentLoadFailures(report=False).skip(await self.storage.load_datasets(data_source=data_source))
             self.peers[data_source] = {d.name: d for d in loaded}
         return self.peers[data_source]
 

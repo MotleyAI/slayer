@@ -153,7 +153,8 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
     if entry.matched:
         values["enforced_keys"] = [list(k) for k in payload.enforced_keys]
         values["enforced_not_null"] = list(payload.enforced_not_null)
-    values["fields"] = _with_extra_fields(core, payload=payload, notes=notes, target=target)
+    at, field_notes = len(notes), list[ExtensionNote]()
+    values["fields"] = _with_extra_fields(core, payload=payload, notes=field_notes, target=target)
     values.update(_keys(core, payload))
     if payload.document_index is not None:
         values["document_index"] = payload.document_index
@@ -168,6 +169,8 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
                       unique_keys=[list(k) for k in payload.unique_keys],
                       default_time_dimension=payload.default_time_dimension)
         return values, written
+    # A composite's core fields are its names, so only another dataset's SLayer-only fields can collide.
+    notes[at:at] = field_notes
     values["metrics"] = [*core.get("metrics", []), *payload.metrics]
     values["relationships"] = [*core.get("relationships", []), *payload.relationships]
     return values, written

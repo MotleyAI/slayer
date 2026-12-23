@@ -89,8 +89,10 @@ Standing conditions for every stage:
   cases of 1.2 pass and no existing model test changes.
 - [x] 3.3 Typed errors: the boundary error and the unresolved-composite error, as `SlayerError` subclasses. Verify
   their messages in 1.5 and 1.8.
-- [ ] 3.4 Bump the dataset schema version and the `SLAYER` payload version; no stored migration. Verify
-  `tests/test_law_load_never_writes.py` and the format-freeze corpus tests pass.
+- [x] 3.4 Write a composite's dataset payload as `SLAYER` payload version 5, the first version that reads
+  `source.composite`. Every other payload stays version 4 and the dataset schema version stays 36; no stored
+  migration. Verify that `tests/test_law_load_never_writes.py`, the format-freeze corpus tests and the version cases
+  in `tests/test_composite_storage.py` pass.
 
 ## 4. One tuple-union builder
 

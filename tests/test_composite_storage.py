@@ -27,7 +27,7 @@ from tests._composite_shop import (
     shop_provider,
 )
 from tests._engine_helpers import owned_query_engine
-from tests._osi_export_helpers import export_text, mentions, slayer_entries, validate
+from tests._osi_export_helpers import export_text, mentions, payload, slayer_entries, validate
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows
 from tests._stored_format_fixtures import (
     STORAGES, folder, make_storage, model_documents, model_file, recorded, reopen, sqlite_path, texts,
@@ -128,6 +128,32 @@ async def test_a_composite_round_trips_in_a_document(tmp_path: Path, kind: str) 
     loaded = dumped(await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS))
     assert loaded["composite"]["key"] == ["id"]
     assert bindings(loaded["composite"]) == MEMBERS
+
+
+def _versions(entity: dict[str, Any]) -> list[Any]:
+    """The payload version of each ``SLAYER`` entry on ``entity`` and its fields, metrics and relationships."""
+    members = [m for key in ("fields", "metrics", "relationships") for m in entity.get(key) or []]
+    return [e["data"]["version"] for item in (entity, *members) for e in slayer_entries(item)]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_composites_payload_is_version_5(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: A composite's payload is version 5."""
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        profiles = await engine.storage.get_dataset("profiles", data_source=SHOP_DS)
+        assert profiles is not None
+        # A row filter is SLayer-only, so ``profiles`` gets a ``SLAYER`` entry.
+        await engine.save_dataset(profiles.model_copy(update={"filters": ["id IS NOT NULL"]}))
+        await engine.save_dataset(composite(customer_def()))
+        await engine.storage.create_semantic_model(data_source=SHOP_DS, name=DOC, layout="flat",
+                                                   datasets=[*MEMBERS, "customer"])
+    document = model_documents(kind=kind, base=tmp_path, data_source=SHOP_DS)[DOC]
+    assert payload(core_entry(document, "customer"))["version"] == 5
+    assert _versions(core_entry(document, "profiles")) == [4]
+    store = reopen(kind=kind, base=tmp_path)
+    for name in ["customer", *MEMBERS]:
+        loaded = await store.get_dataset(name, data_source=SHOP_DS)
+        assert loaded is not None and loaded.extension_notes == [], name
 
 
 @pytest.mark.parametrize("kind", STORAGES)
