@@ -34,6 +34,9 @@ Where a database lacks a feature, the query fails before it runs. The error name
 Each install replaces the one before it. For several databases, list them in one command:
 `uv tool install 'motley-slayer[postgres,snowflake]'`. `uv tool install 'motley-slayer[all]'` installs every extra.
 
+If SLayer runs inside your Python project, install the extra in that project's environment instead:
+`uv pip install 'motley-slayer[postgres]'`.
+
 [Datasources](configuration/datasources.md#database-drivers) shows the connection settings for each type.
 
 ### What a tier means

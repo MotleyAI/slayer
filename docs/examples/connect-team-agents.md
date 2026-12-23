@@ -78,19 +78,6 @@ After making changes, commit and push the models.
 
 ## 3. Run the MCP server
 
-On the server host:
-
-```bash
-uv tool install 'motley-slayer[postgres]'  # or whatever driver you need
-git clone <your-repo-url> && cd <repo-dir>
-export DB_PASSWORD='your-password'
-slayer serve --read-only-storage --storage ./slayer_data  # the SLayer dir
-```
-
-`--read-only-storage` means editing tools are not available to connecting agents, and in this mode SLayer will never write anything to the models. Agents can only search, inspect and query the semantic layer. They can't save memories on the server either: add those on your side and push them.
-
-When you change the models later, push them and run `git pull` on the server. The running server picks up the changes on the next query, no restart needed.
-
 !!! warning
 
     The server has no login. Anyone who can reach port 5143 can query your data, so the network has to keep everyone else out.
@@ -103,6 +90,19 @@ When you change the models later, push them and run `git pull` on the server. Th
     ```bash
     slayer serve --read-only-storage --storage ./slayer_data --host <private-address>
     ```
+
+On the server host:
+
+```bash
+uv tool install 'motley-slayer[postgres]'  # or whatever driver you need
+git clone <your-repo-url> && cd <repo-dir>
+export DB_PASSWORD='your-password'
+slayer serve --read-only-storage --storage ./slayer_data  # the SLayer dir
+```
+
+`--read-only-storage` means editing tools are not available to connecting agents, and in this mode SLayer will never write anything to the models. Agents can only search, inspect and query the semantic layer. They can't save memories on the server either: add those on your side and push them.
+
+When you change the models later, push them and run `git pull` on the server. The running server picks up the changes on the next query, no restart needed.
 
 ## 4. Connect other agents
 
