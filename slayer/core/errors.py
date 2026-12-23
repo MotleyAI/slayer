@@ -2292,6 +2292,14 @@ class UndeterminedDatasourceError(SlayerError):
         )
 
 
+class DatasourceNotFoundError(SlayerError):
+    """A named datasource holds no dataset in the store as the caller sees it."""
+
+    def __init__(self, *, data_source: str) -> None:
+        self.data_source = data_source
+        super().__init__(f"datasource {data_source!r} holds no dataset in this store")
+
+
 class StoredDocumentLoadError(SlayerError, ValueError):
     """One stored dataset, memory or ontology could not be loaded; the original failure is ``__cause__``. ``datasets``: what a
     ``semantic_model``'s document lists, empty when unreadable; ``holder``: a ``relationship``'s dataset."""
