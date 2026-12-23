@@ -90,7 +90,7 @@ Standing conditions for every stage:
 - [x] 3.3 Typed errors: the boundary error and the unresolved-composite error, as `SlayerError` subclasses. Verify
   their messages in 1.5 and 1.8.
 - [x] 3.4 Write a composite's dataset payload as `SLAYER` payload version 5, the first version that reads
-  `source.composite`. Every other payload stays version 4 and the dataset schema version stays 36; no stored
+  `source.composite`. Every other payload stays version 4 and the dataset schema version is left as it is; no stored
   migration. Verify that `tests/test_law_load_never_writes.py`, the format-freeze corpus tests and the version cases
   in `tests/test_composite_storage.py` pass.
 
