@@ -395,6 +395,16 @@ def every_dataset_listed() -> Generator[None]:
         _STANDALONE_ONLY.reset(token)
 
 
+def _stored_spelling(name: str | None, *, identities: Sequence[tuple[str, str]]) -> str | None:
+    """The stored dataset name ``name`` reaches by SLayer's name rule; ``name`` itself when none or several do."""
+    if name is None:
+        return None
+    try:
+        return match_name(name=name, declared=[n for _, n in identities], quoted=False) or name
+    except AmbiguousReferenceError:
+        return name
+
+
 def _memory_in_datasource(
     data: dict, *, data_source: str, identities: Sequence[tuple[str, str]], priority: Sequence[str],
 ) -> bool:
@@ -405,6 +415,7 @@ def _memory_in_datasource(
         return inline_data_source == data_source
     if memory_fallback_population(data, identities=identities)[0]:
         return raw_memory_datasource(data, identities=identities) == data_source
+    source = _stored_spelling(source, identities=identities)
     if (data_source, source) not in identities:
         return False
     holders = {d for d, n in identities if n == source}
@@ -3140,6 +3151,7 @@ class StorageBackend(ABC):
         if memory_fallback_population(data, identities=identities)[0]:
             pinned = raw_memory_datasource(data, identities=identities)
             return [pinned] if pinned is not None else []
+        source = _stored_spelling(source, identities=identities)
         return sorted({d for d, n in identities if n == source})
 
     async def _granularity_renames(self) -> Mapping[str, Renames]:

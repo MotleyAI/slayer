@@ -337,6 +337,13 @@ async def test_without_a_datasource_name_or_priority_a_shared_population_is_refu
     assert uq.DS2 in reason
 
 
+async def test_a_shared_population_in_another_case_reads_its_datasources_renames(tmp_path: Path) -> None:
+    storage = await _shared_orders_store(tmp_path, backend="yaml")
+    result = await _upgraded(storage, {"q": {**LEFT_BUCKETED, "source_model": "ORDERS"}})
+    assert result.refused == []
+    assert [t["granularity"] for t in query_of(result, "q")["time_dimensions"]] == ["left_granularity"]
+
+
 async def test_a_field_level_entity_pins_a_shared_populations_datasource(tmp_path: Path) -> None:
     storage = await _shared_orders_store(tmp_path, backend="yaml", priority=(uq.DS2, uq.DS),
                                          entities=[f"{uq.DS}.orders.amount"])
