@@ -15,11 +15,9 @@ import sqlglot
 from pydantic import BaseModel, ConfigDict, Field
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
-from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType, JoinType, NUMERIC_DATATYPES, RelationshipCardinality, invert_cardinality
 from slayer.core.format import NumberFormat, NumberFormatType
-from slayer.core.field_expression import ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric, SlayerDataset
 from slayer.core.vocabulary import query_source
 from slayer.core.query import render_probe_text
@@ -39,11 +37,11 @@ from slayer.cube.models import (
     CubeFilterParamRef,
     CubeMeasure,
     CubeView,
-    CubeViewCubeRef,
 )
 from slayer.cube.refs import (
     CubeSql, ForeignRef, JoinSide, MarkerPrefixes, classify_cube_refs, parse_join_keys, translate_cube_refs,
 )
+from slayer.cube.views import ViewConversion
 from slayer.cube.report import (
     CubeConversionIssue,
     CubeConversionReport,
@@ -75,7 +73,6 @@ from slayer.importers.physical import (
 from slayer.database.client import SqlClient
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.ossie_source import ossie_source
-from slayer.sql.root_scope import respelled_qualifier, root_scope_field_ids
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +124,19 @@ def _case_when_predicates(dim) -> list[dict]:
 
 
 class _MeasureInfo(BaseModel):
-    """How a converted cube measure can be re-aggregated by a view facade."""
-    kind: str  # "agg" | "calc" | "star_count"
+    """A converted cube measure: the metric it imported as, and the field it aggregates."""
     underlying_col: str | None = None
-    suffix: str | None = None  # the source measure's aggregation suffix, window included
-    emitted_name: str | None = None  # the emitted DatasetMetric name (for pruning)
+    emitted_name: str | None = None
+
+
+class _PendingJoin(BaseModel):
+    """A cube join's key sides, resolved to fields once every cube is built."""
+
+    target: str
+    alias: str | None
+    relationship: str | None
+    sql: str
+    keys: list[tuple[JoinSide, JoinSide]]
 
 
 class _Names:
@@ -370,7 +375,8 @@ class CubeToSlayerConverter:
         # dataset name → {metric name → _MeasureInfo}
         self._measure_info: dict[str, dict[str, _MeasureInfo]] = {}
         # cube → [(join target, relationship, key sides)], resolved once every cube is built
-        self._pending_joins: dict[str, list[tuple[str, str | None, str, list[tuple[JoinSide, JoinSide]]]]] = {}
+        self._pending_joins: dict[str, list[_PendingJoin]] = {}
+        self._live_sources: dict[str, LiveSource | None] = {}
         # Per-cube FILTER_PARAMS state (set in _convert_cube, consumed by the
         # Mode-A translate helpers).
         self._active_refs: list[CubeFilterParamRef] = []
@@ -395,7 +401,7 @@ class CubeToSlayerConverter:
     def convert(self) -> CubeConversionResult:
         """Convert from the collected metadata (pure: the database is read by ``collect_metadata``)."""
         self._offline_noted = set()
-        self._datasets, self._measure_info, self._pending_joins = {}, {}, {}
+        self._datasets, self._measure_info, self._pending_joins, self._live_sources = {}, {}, {}, {}
         self._undecidable = []
         report = CubeConversionReport(issues=list(self.parse_issues))
 
@@ -489,6 +495,7 @@ class CubeToSlayerConverter:
         if isinstance(live, str):
             build.offline, live = live, None
             self._note_offline(build, report)
+        self._live_sources[cube.name] = live
         self._drop_unreadable(build, live=live, report=report)
         self._resolve_markers(build)
         self._type_fields(build, live=live, report=report)
@@ -897,7 +904,7 @@ class CubeToSlayerConverter:
         if meas.type == "count" and not meas.sql:
             if self._emit_metric(build, name=name, expression=functional_agg_text(source="*", suffix=suffix),
                                   meas=meas, report=report):
-                build.info[meas.name] = _MeasureInfo(kind="star_count", suffix=suffix, emitted_name=name)
+                build.info[meas.name] = _MeasureInfo(emitted_name=name)
             return
 
         operand = self._refs(build, meas.sql or meas.name)
@@ -918,8 +925,7 @@ class CubeToSlayerConverter:
         build.sources[name].append((col_name, agg))
         if self._emit_metric(build, name=name, expression=functional_agg_text(source=col_name, suffix=suffix),
                               meas=meas, report=report):
-            build.info[meas.name] = _MeasureInfo(kind="agg", underlying_col=col_name, suffix=suffix,
-                                                 emitted_name=name)
+            build.info[meas.name] = _MeasureInfo(underlying_col=col_name, emitted_name=name)
 
     def _convert_calc_measure(self, build: _CubeBuild, meas: CubeMeasure, report) -> None:
         name = build.measure_names[meas.name]
@@ -934,7 +940,7 @@ class CubeToSlayerConverter:
             raise Unconvertible(f"its SQL {meas.sql!r} has no expression form ({result.reason})")
         if self._emit_metric(build, name=name, expression=result.expression, meas=meas, report=report,
                               result_type=_DIM_TYPE_MAP.get(meas.type)):
-            build.info[meas.name] = _MeasureInfo(kind="calc", emitted_name=name)
+            build.info[meas.name] = _MeasureInfo(emitted_name=name)
 
     def _parse(self, text: str) -> exp.Expr:
         try:
@@ -1180,24 +1186,26 @@ class CubeToSlayerConverter:
 
     # ── joins ──────────────────────────────────────────────────────────────
 
-    def _join_keys(self, cube: CubeCube, report) -> list[tuple[str, str | None, str, list[tuple[JoinSide, JoinSide]]]]:
+    def _join_keys(self, cube: CubeCube, report) -> list[_PendingJoin]:
         """Each join's key sides, parsed now and resolved once every cube is built."""
         out = []
         for cj in cube.joins:
-            keys = parse_join_keys(cj.sql, source_cube=cube.name, target_cube=cj.name)
+            keys = parse_join_keys(cj.sql, source_cube=cube.name, target_cube=cj.alias or cj.name)
             if keys is None:
                 report.add(CubeConversionIssue(
                     category=CubeIssueCategory.UNSUPPORTED_JOIN, severity="warning", cube=cube.name, member=cj.name,
                     message=f"Join ON '{cj.sql}' is not an equality of columns; dropped."))
                 continue
-            out.append((cj.name, cj.relationship, cj.sql, keys))
+            out.append(_PendingJoin(target=cj.name, alias=cj.alias, relationship=cj.relationship, sql=cj.sql,
+                                    keys=keys))
         return out
 
     def _resolve_relationships(self, datasets: list[SlayerDataset], report) -> None:
         """Map each join's key sides to base fields of both cubes, adding a hidden one for a free physical name."""
         by_name = {m.name: m for m in datasets}
         for dataset in datasets:
-            for target_name, relationship, on_sql, keys in self._pending_joins.get(dataset.name, []):
+            for join in self._pending_joins.get(dataset.name, []):
+                target_name, relationship, on_sql, keys = join.target, join.relationship, join.sql, join.keys
                 target = by_name.get(target_name)
                 if target is None:
                     report.add(CubeConversionIssue(
@@ -1224,7 +1232,7 @@ class CubeToSlayerConverter:
                         message=(f"Unrecognized join relationship {relationship!r}; "
                                  f"cardinality left unset (metrics crossing it broadcast).")))
                 dataset.relationships.append(DatasetRelationship(
-                    to=target_name, from_columns=[s for (s, _, _), _ in pairs], to_columns=[t for _, (t, _, _) in pairs],
+                    name=join.alias, to=target_name, from_columns=[s for (s, _, _), _ in pairs], to_columns=[t for _, (t, _, _) in pairs],
                     join_type=JoinType.LEFT, cardinality=cardinality))
 
     def _drop_unreachable(self, datasets: list[SlayerDataset], report) -> None:
@@ -1267,7 +1275,12 @@ class CubeToSlayerConverter:
             return side.name, f"no field of {dataset.name!r} can read the physical column {side.name!r}", None
         taken = {*(c.name for c in dataset.fields), *(m.name for m in dataset.metrics)}
         name = raw_name(side.name, taken=taken) if side.name in taken else side.name
-        return name, None, DatasetField(name=name, expression=side.name if name != side.name else None, hidden=True)
+        reader = DatasetField(name=name, expression=side.name if name != side.name else None, hidden=True)
+        live = self._live_sources.get(dataset.name)
+        typed = live.field(ident) if live is not None else None
+        if typed is not None:
+            reader.assign(datatype=typed[0], element_type=typed[1])
+        return name, None, reader
 
     @staticmethod
     def _declare_hidden_key(dataset: SlayerDataset, field: DatasetField | None) -> None:
@@ -1349,290 +1362,11 @@ class CubeToSlayerConverter:
         info = self._measure_info.get(dataset.name, {})
         self._measure_info[dataset.name] = {k: v for k, v in info.items() if v.emitted_name in surviving}
 
-    # ── views → facade datasets ──────────────────────────────────────────────
+    # ── views → composite datasets ───────────────────────────────────────────
 
     def _convert_view(self, view: CubeView, report) -> SlayerDataset | None:
-        if not view.cubes:
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.AMBIGUOUS_VIEW_ROOT, severity="warning",
-                view=view.name, message="View has no cubes; skipped."))
-            return None
-        root_cube_name = view.cubes[0].join_path.split(".")[0]
-        root_cube = self._cubes.get(root_cube_name)
-        root_dataset = self._datasets.get(root_cube_name)
-        if root_cube is None or root_dataset is None:
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.AMBIGUOUS_VIEW_ROOT, severity="warning",
-                view=view.name,
-                message=f"View root cube '{root_cube_name}' was not emitted; view dropped."))
-            return None
-
-        meta: dict[str, Any] = {"cube_kind": "view"}
-        unmapped: dict = {}
-        if view.folders:
-            unmapped["folders"] = view.folders
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.FOLDERS_UNMAPPED, severity="info",
-                view=view.name, message="Folders have no SLayer hierarchy; stashed in meta."))
-
-        names = _Names()
-        fields: list[DatasetField] = []
-        metrics: list[DatasetMetric] = []
-        relationship_targets: set[str] = set()
-
-        for ref in view.cubes:
-            self._convert_view_ref(view, ref, root_cube_name, root_dataset,
-                                   fields, metrics, names, relationship_targets, report)
-
-        relationships = [
-            j for j in root_dataset.relationships
-            if j.to in relationship_targets and self._facade_relationship_keys(
-                relationship=j, root_dataset=root_dataset, fields=fields, names=names,
-                view=view, report=report)
-        ]
-        filters = self._view_default_filters(view, root_cube_name, fields, report)
-        if unmapped:
-            meta["cube_unmapped"] = unmapped
-
-        try:
-            return SlayerDataset(
-                name=view.name, data_source=self.data_source,
-                hidden=not view.public, description=view.description, meta=meta,
-                fields=fields, metrics=metrics, relationships=relationships, filters=filters,
-                source=root_dataset.source,
-            )
-        except Exception as exc:  # noqa: BLE001
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.PARSE_ERROR, severity="error",
-                view=view.name, message=f"Could not build facade dataset: {exc}"))
-            return None
-
-    def _facade_relationship_keys(self, *, relationship: DatasetRelationship, root_dataset: SlayerDataset, fields, names, view, report) -> bool:
-        """Declare a carried relationship's source keys on the facade (hidden); ``False`` drops it."""
-        for src, _ in relationship.column_pairs:
-            col = next((c for c in fields if c.name == src), None)
-            root_col = root_dataset.get_field(src)
-            if col is None and root_col is not None and src not in names.used:
-                names.reserve(src)
-                fields.append(DatasetField(name=src, datatype=root_col.datatype, hidden=True).model_copy(
-                    update=self._facade_definition(root_col, cube=root_dataset.name, view=view.name)))
-            elif col is None or not col.is_base or col.filter is not None:
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.UNSUPPORTED_JOIN, severity="warning",
-                    view=view.name, member=relationship.to,
-                    message=f"Relationship key '{src}' is not a base field of the facade; relationship dropped."))
-                return False
-        return True
-
-    def _convert_view_ref(self, view: CubeView, ref: CubeViewCubeRef, root_cube_name: str, root_dataset: SlayerDataset,
-                          fields, metrics, names, relationship_targets, report) -> None:
-        path = ref.join_path.split(".")
-        cube_name = path[-1]
-        cube = self._cubes.get(cube_name)
-        cube_dataset = self._datasets.get(cube_name)
-        is_root = (len(path) == 1 and cube_name == root_cube_name)
-
-        if cube is None or cube_dataset is None:
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.DISCONNECTED_VIEW, severity="warning",
-                view=view.name, member=ref.join_path,
-                message=f"View member cube '{cube_name}' not available; skipped."))
-            return
-
-        if not is_root:
-            join = next((j for j in root_cube.joins if j.name == cube_name), None) \
-                if (root_cube := self._cubes.get(root_cube_name)) else None
-            if join is None or not any(j.to == cube_name for j in root_dataset.relationships):
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.DISCONNECTED_VIEW, severity="warning",
-                    view=view.name, member=ref.join_path,
-                    message=f"'{cube_name}' is not joined to root '{root_cube_name}'; skipped."))
-                return
-            if join.relationship in ("one_to_many", "has_many"):
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.VIEW_FANOUT_RISK, severity="warning",
-                    view=view.name, member=ref.join_path,
-                    message=f"Join to '{cube_name}' is {join.relationship}; root metrics may fan out."))
-            relationship_targets.add(cube_name)
-
-        prefix = f"{ref.alias or cube_name}_" if ref.prefix else ""
-        dim_names, meas_names = self._selected_members(cube, ref, view, report)
-
-        for dname in dim_names:
-            self._facade_dimension(cube, cube_dataset, dname, prefix, is_root,
-                                   fields, names, view, report)
-        for mname in meas_names:
-            self._facade_metric(view, cube_name, cube_dataset, mname, prefix, is_root,
-                                 fields, metrics, names, report)
-
-    def _selected_members(self, cube: CubeCube, ref: CubeViewCubeRef, view, report) -> tuple[list[str], list[str]]:
-        dims = [d.name for d in cube.dimensions if d.type not in ("geo", "switch") and not d.sub_query]
-        meas = [m.name for m in cube.measures]
-        exclude = set(ref.excludes or [])
-        if ref.includes in (None, "*"):
-            # `includes: "*"` must not re-export members the cube marked private.
-            private = {d.name for d in cube.dimensions if not d.public} \
-                | {m.name for m in cube.measures if not m.public}
-            chosen = [n for n in dims + meas if n not in exclude and n not in private]
-        else:
-            chosen = self._include_names(ref.includes, exclude, view, report)
-        chosen_set = set(chosen)
-        return ([d for d in dims if d in chosen_set], [m for m in meas if m in chosen_set])
-
-    def _include_names(self, includes, exclude, view, report) -> list[str]:
-        """Extract member names from an ``includes`` list. Cube's per-member
-        override object form (``{name, format, meta, …}``) is accepted so it
-        doesn't crash the view; the overrides are reported as unsupported. An
-        entry with no valid ``name`` (Cube requires one) — e.g. ``{}`` or
-        ``{"alias": ...}`` — is reported as a parse error rather than silently
-        dropped or reported with a confusing ``member=None``."""
-        names: list[str] = []
-        for entry in includes:
-            name = entry.get("name") if isinstance(entry, dict) else entry
-            if not isinstance(name, str) or not name:
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.PARSE_ERROR, severity="warning",
-                    view=view.name,
-                    message=f"View include entry {entry!r} has no valid 'name'; skipped."))
-                continue
-            if isinstance(entry, dict) and any(k != "name" for k in entry):
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.UNMAPPED_INFRA, severity="info",
-                    view=view.name, member=name,
-                    message=f"Per-member override on '{name}' is not applied (Stage 1)."))
-            if name not in exclude:
-                names.append(name)
-        return names
-
-    def _facade_dimension(self, cube: CubeCube, cube_dataset: SlayerDataset, dname, prefix, is_root, fields, names, view, report) -> None:
-        col = cube_dataset.get_field(dname)
-        if col is None:
-            return
-        if is_root and not self._carry(cube_dataset=cube_dataset, pending=self._field_refs(col, cube=cube.name),
-                                       fields=fields, names=names, view=view, member=dname, report=report):
-            return
-        exported = names.take(f"{prefix}{dname}")
-        field = DatasetField(name=exported, datatype=col.datatype, label=col.label, description=col.description,
-                             format=col.format)
-        if not is_root:
-            fields.append(field.model_copy(update={"expression": f"{cube.name}.{col.name}"}))
-            return
-        definition = self._facade_definition(col, cube=cube.name, view=view.name)
-        if definition["expression"] is None and definition["sql"] is None and exported != col.name:
-            definition["expression"] = col.name
-        fields.append(field.model_copy(update={**definition, "filter": None}))
-
-    def _facade_metric(self, view, cube_name, cube_dataset, mname, prefix, is_root,
-                        fields, metrics, names, report) -> None:
-        info = self._measure_info.get(cube_name, {}).get(mname)
-        if info is None:
-            return
-        exported = names.take(f"{prefix}{mname}", suffix="_measure")
-        if is_root and info.kind == "agg" and info.underlying_col and not self._carry(
-                cube_dataset=cube_dataset, pending=[info.underlying_col], fields=fields, names=names,
-                view=view, member=mname, report=report):
-            return
-        expression = self._facade_metric_expression(info=info, cube_name=cube_name, is_root=is_root)
-        if expression is None:
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.COMPLEX_MEASURE, severity="info",
-                view=view.name, member=mname,
-                message=f"Calculated measure '{mname}' re-export not supported in Stage 1."))
-            return
-        try:
-            metrics.append(DatasetMetric(name=exported, expression=expression))
-        except Exception as exc:  # noqa: BLE001
-            report.add(CubeConversionIssue(
-                category=CubeIssueCategory.COMPLEX_MEASURE, severity="warning",
-                view=view.name, member=mname, message=f"Facade metric failed: {exc}"))
-
-    @staticmethod
-    def _facade_metric_expression(*, info, cube_name, is_root) -> str | None:
-        """Functional facade expression for a base measure; ``None`` for a calc measure."""
-        if not info.suffix:
-            return None
-        if info.kind == "star_count":
-            return functional_agg_text(source="*" if is_root else f"{cube_name}.*", suffix=info.suffix)
-        if info.kind != "agg" or not info.underlying_col:
-            return None
-        source = info.underlying_col if is_root else f"{cube_name}.{info.underlying_col}"
-        return functional_agg_text(source=source, suffix=info.suffix)
-
-    def _facade_definition(self, col: DatasetField, *, cube: str, view: str) -> dict[str, Any]:
-        """``col``'s ``expression``, ``sql`` and ``filter`` on facade ``view``: its paths through ``cube`` respelled."""
-        def respell(text: str | None) -> str | None:
-            return respelled_qualifier(text, old=cube, new=view, dialect=self._dialect) if text else text
-
-        expression = col.expression
-        if isinstance(expression, ExpressionObject) and expression.nonportable_dialects:
-            expression = expression.model_copy(update={"nonportable_dialects": [
-                e.model_copy(update={"expression": respell(e.expression)}) for e in expression.nonportable_dialects]})
-        return {"expression": expression, "sql": respell(col.sql), "filter": respell(col.filter)}
-
-    def _field_refs(self, col: DatasetField, *, cube: str) -> list[str]:
-        """The fields of ``cube`` that ``col``'s native texts and filter read by path."""
-        out: list[str] = []
-        for text in (*col.native_texts, col.filter):
-            try:
-                tree = sqlglot.parse_one(render_probe_text(text), read=self._dialect) if text else None
-            except SqlglotError:
-                continue
-            if not isinstance(tree, Expression):
-                continue
-            root = root_scope_field_ids(parsed=tree)
-            out += [c.name for c in tree.find_all(exp.Column)
-                    if id(c) in root and c.table == cube and not c.args.get("db")]
-        return out
-
-    def _carry(self, *, cube_dataset: SlayerDataset, pending: list[str], fields: list[DatasetField], names: _Names,
-               view, member: str, report) -> bool:
-        """Copy onto the facade, hidden, each cube field named in ``pending`` and every one it reads (transitively);
-        ``False`` when one's name is already taken there by a different field."""
-        pending = list(pending)
-        while pending:
-            col = cube_dataset.get_field(pending.pop())
-            if col is None:
-                continue
-            copy = col.model_copy(update={
-                "hidden": True, **self._facade_definition(col, cube=cube_dataset.name, view=view.name)})
-            taken = next((c for c in fields if c.name == col.name), None)
-            if taken is not None and (taken.expression, taken.sql, taken.filter) == (
-                    copy.expression, copy.sql, copy.filter):
-                continue
-            if taken is not None:
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.COMPLEX_SQL, severity="warning", view=view.name, member=member,
-                    message=f"'{member}' reads {cube_dataset.name}.{col.name}, whose name the view already "
-                            f"uses for another member; skipped."))
-                return False
-            names.reserve(col.name)
-            fields.append(copy)
-            pending += self._field_refs(col, cube=cube_dataset.name)
-        return True
-
-    def _view_default_filters(self, view, root_cube_name, fields: list[DatasetField], report) -> list[str]:
-        filters: list[str] = []
-        for df in view.default_filters or []:
-            member = df.get("member", "")
-            op = df.get("operator")
-            values = df.get("values") or []
-            col = self._resolve_view_member(member, root_cube_name)
-            if any(f.name == col for f in fields):
-                col = f"{view.name}.{col}"
-            if op == "equals" and len(values) == 1:
-                filters.append(f"{col} = {_sql_str_literal(values[0])}")
-            elif op in ("equals", "in") and values:
-                vlist = ", ".join(_sql_str_literal(v) for v in values)
-                filters.append(f"{col} IN ({vlist})")
-            else:
-                report.add(CubeConversionIssue(
-                    category=CubeIssueCategory.UNSUPPORTED_DEFAULT_FILTER, severity="info",
-                    view=view.name, member=member,
-                    message=f"default_filter operator '{op}' not mapped; dropped."))
-        return filters
-
-    def _resolve_view_member(self, member: str, root_cube_name: str) -> str:
-        parts = member.split(".")
-        if parts and parts[0] == root_cube_name:
-            parts = parts[1:]
-        return ".".join(parts) if parts else member
+        return ViewConversion(
+            view, datasets=self._datasets, cubes=self._cubes, data_source=self.data_source, report=report,
+            metric_names={cube: {name: info.emitted_name for name, info in measures.items() if info.emitted_name}
+                          for cube, measures in self._measure_info.items()},
+            map_format=_map_format).run()

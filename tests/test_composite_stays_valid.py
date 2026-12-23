@@ -20,6 +20,7 @@ from tests._composite_shop import (
 )
 from tests._dev2243_fixtures import store_document
 from tests._slayer_sql_fixtures import assert_rows
+from tests._stored_format_fixtures import STORAGES, make_storage
 
 backend, shop = shop_fixtures()
 
@@ -153,6 +154,14 @@ async def test_a_batch_save_with_the_composite_before_its_members_saves(backend:
         assert _composite_part(await _stored(engine, "customer"))["key"] == ["id"]
         assert_rows(await engine.execute({"population": "customer", "metrics": ["count(customer.*)"]}), [(5,)],
                     backend=backend)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_batch_into_a_new_datasource_saves_the_composite_with_its_members(tmp_path: Path, kind: str) -> None:
+    storage = make_storage(kind=kind, base=tmp_path)
+    failures = await storage.save_datasets([composite(order_desk_def()), *plain_datasets()])
+    assert failures == []
+    assert (await storage.get_dataset("order_desk", data_source=SHOP_DS)) is not None
 
 
 async def test_a_document_holding_the_composite_before_its_members_saves(backend: Backend, tmp_path: Path) -> None:

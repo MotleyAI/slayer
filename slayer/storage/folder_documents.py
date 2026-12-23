@@ -319,7 +319,11 @@ class FolderDocuments:
 
     async def _list_semantic_model_identities(self) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
-        for ds in await self._folder_data_sources():
+        sources = await self._folder_data_sources()
+        batch = BATCH.get()
+        if batch is not None and batch.owner is self and batch.data_source not in sources:
+            sources = sorted([*sources, batch.data_source])  # a bulk save's first documents, not yet written
+        for ds in sources:
             layout = classify(await self._read_folder(ds))
             out += [(ds, n) for n in sorted({*layout.models, *layout.unreadable})]
         return out

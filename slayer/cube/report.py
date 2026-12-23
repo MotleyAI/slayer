@@ -1,4 +1,4 @@
-"""Structured report for Cube → SLayer conversion (DEV-1608, §10).
+"""Structured report for Cube → SLayer conversion.
 
 Everything the converter cannot map cleanly is recorded as a
 ``CubeConversionIssue`` rather than silently dropped or raised. The full
@@ -31,7 +31,10 @@ class CubeIssueCategory(str, Enum):
     GRANULARITY_UNMAPPED = "granularity_unmapped"
     DISCONNECTED_VIEW = "disconnected_view"
     AMBIGUOUS_VIEW_ROOT = "ambiguous_view_root"
-    VIEW_FANOUT_RISK = "view_fanout_risk"
+    VIEW_DEFAULT_FILTER_UNLESS = "view_default_filter_unless"
+    VIEW_ACCESS_POLICY = "view_access_policy"
+    VIEW_MULTI_STAGE_MEASURE = "view_multi_stage_measure"
+    VIEW_TIME_REMAP = "view_time_remap"
     FOLDERS_UNMAPPED = "folders_unmapped"
     EXTENDS_CYCLE = "extends_cycle"
     NO_SOURCE = "no_source"
