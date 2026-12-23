@@ -19,7 +19,11 @@ from slayer.core.enums import (
     natural_origin,
 )
 
-class CustomGranularity(BaseModel, frozen=True):
+def _without_docstring(schema: dict[str, Any]) -> None:
+    schema.pop("description", None)
+
+
+class CustomGranularity(BaseModel, frozen=True, json_schema_extra=_without_docstring):
     """A named granularity: boundaries at ``origin + k × multiple × base``. Lenient at
     construction; ``definition_error`` states the save-time rules."""
 
