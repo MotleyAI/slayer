@@ -8465,8 +8465,8 @@ def _statement_datasets(planned_queries, *, bundle) -> Dict[str, SlayerDataset]:
     """Every dataset a statement's stages resolve, by name."""
     out = dict(bundle.datasets_by_name)
     for planned in planned_queries:
-        if planned.stage_bundle is not None:
-            out.update(planned.stage_bundle.datasets_by_name)
+        if planned.statement_bundle is not None:
+            out.update(planned.statement_bundle.datasets_by_name)
     return out
 
 

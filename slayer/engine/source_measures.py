@@ -21,7 +21,7 @@ __all__ = ["check_measure_reads", "read_measure_relations"]
 
 def _read_datasets(plan: PlannedQuery, *, bundle: ResolvedSourceBundle) -> dict[str, tuple[SlayerDataset, set[str]]]:
     """Each dataset ``plan`` reads, with the fields it reads of it: a field read, or its population's filters."""
-    own = plan.stage_bundle or bundle
+    own = plan.statement_bundle or bundle
     universe = dict(own.datasets_by_name)
     if own.population is not None:
         universe[own.population.name] = own.population
@@ -69,7 +69,7 @@ def check_measure_reads(plans: Sequence[PlannedQuery], *, bundle: ResolvedSource
     """Refuse ``plans`` reading a source measure outside ``AGG``: a field read, or the dataset filters of a read
     measure-relation dataset (``MeasureReadError``)."""
     for plan in plans:
-        own = plan.stage_bundle or bundle
+        own = plan.statement_bundle or bundle
         for name, (dataset, fields) in sorted(_read_datasets(plan, bundle=bundle).items()):
             catalog = own.measure_columns.get(name) or bundle.measure_columns.get(name)
             measured = {c.name for c in catalog or () if c.is_measure}

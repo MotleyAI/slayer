@@ -1181,7 +1181,7 @@ class _Prepared(BaseModel):
 
 def _zones_in_play(rendered: "_Rendered") -> set[str]:
     """Every zone a statement may convert between: its stages' zones and the source zones its datasets declare."""
-    bundles = [rendered.bundle, *(p.stage_bundle for p in rendered.emitted_list if p.stage_bundle is not None)]
+    bundles = [rendered.bundle, *(b for p in rendered.emitted_list if (b := p.statement_bundle) is not None)]
     zones = {b.time_zone for b in bundles} | {rendered.datasource.time_zone}
     zones |= {f.time_zone for b in bundles for d in b.datasets_by_name.values() for f in d.fields}
     return {z for z in zones if z is not None and z != CIVIL}
@@ -2039,7 +2039,7 @@ class SlayerQueryEngine:
         """Offline, the untyped fields the statement reads, which no probe typed."""
         if not self.offline:
             return []
-        bundles = [p.stage_bundle or rendered.bundle for p in rendered.emitted_list]
+        bundles = [p.statement_bundle or rendered.bundle for p in rendered.emitted_list]
         datasets = [d for b in bundles for d in (*b.datasets_by_name.values(), *([b.population] if b.population else []))]
         fields = untyped_reads(rendered.element_reads.fields, datasets=datasets)
         return [UntypedFieldsWarning(fields=fields)] if fields else []

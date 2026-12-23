@@ -16,6 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from slayer.core.query import SlayerQuery
+from slayer.engine import query_engine
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
 from tests._dev2015_fixtures import m, spine_engine, spine_query
@@ -166,6 +167,25 @@ async def test_each_stage_is_bound_once_per_attempt(planning: Planning, backend:
         planning.reset()
         await execute(eng, CASES[case])
     assert planning.binds == planning.attempts
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("case", list(CASES))
+async def test_the_statement_reads_the_fields_it_read_before(
+        monkeypatch: pytest.MonkeyPatch, backend: str, case: str) -> None:
+    # A statement emitted from its home reads its keys there, not at the host (schema-drift attribution reads these).
+    seen: list[set[tuple[str, str]]] = []
+    reads = query_engine.statement_reads
+
+    def spy(**kw: Any) -> Any:
+        out = reads(**kw)
+        seen.append(out.fields)
+        return out
+
+    monkeypatch.setattr(query_engine, "statement_reads", spy)
+    async with case_engine(backend, CASES[case]) as eng:
+        await execute(eng, CASES[case])
+    assert seen[-1] == READS[case]
 
 
 #: Captured on the engine before the host stopped following the metrics; ``sql`` per backend, for a stage planned
@@ -2884,4 +2904,40 @@ BASELINE: dict[str, dict[str, Any]] = {
         ],
         "sql": {"sqlite": None, "duckdb": None},
     },
+}
+
+
+#: Each case's statement reads, captured on the engine before the host stopped following the metrics.
+READS: dict[str, set[tuple[str, str]]] = {
+    "aggregate_filter_clause": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id"), ("orders", "status")},
+    "ambiguous_detour": {("customers", "customer_id"), ("customers", "region_id"), ("orders", "amount"), ("orders", "customer_id"), ("regions", "name"), ("regions", "region_id")},
+    "computed_dimension_alias_filter": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "extended_operand": {("customers", "customer_id"), ("customers", "region"), ("customers", "segment"), ("orders", "customer_id"), ("orders", "order_id"), ("returns", "amount"), ("returns", "customer_id")},
+    "extension_and_variables": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "field_filter": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "fill": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "joined_home": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "linkage": {("items", "order_id"), ("items", "sku"), ("orders", "id"), ("products", "sku"), ("supplies", "cost"), ("supplies", "id"), ("supplies", "sku")},
+    "measure_filter": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "own_home": {("customers", "region")},
+    "own_home_finer_anchor": {("orders", "amount"), ("orders", "status")},
+    "parallel_own_home": {("orders", "amount"), ("orders", "order_id")},
+    "parallel_two_homes": {("customers", "customer_id"), ("customers", "order_id"), ("orders", "amount"), ("orders", "customer_id"), ("orders", "order_id")},
+    "partition_by": {("customers", "customer_id"), ("customers", "region"), ("customers", "segment"), ("orders", "amount"), ("orders", "customer_id")},
+    "product_hop": {("customers", "priority"), ("customers", "region"), ("tickets", "priority")},
+    "query_window": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "ranking_and_order": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "raw_row_carry": {("__slayer_stage_s", "amount"), ("__slayer_stage_s", "customer_id"), ("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id"), ("orders", "order_id"), ("orders", "ordered_at"), ("orders", "status")},
+    "re_aggregation": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "routed_filter": {("customers", "customer_id"), ("customers", "region_id"), ("orders", "amount"), ("orders", "customer_id"), ("regions", "name"), ("regions", "region_id")},
+    "several_homes": {("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id"), ("returns", "amount"), ("returns", "customer_id")},
+    "sibling_beside_a_home": {("__slayer_stage_isl", "code"), ("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id"), ("tickets", "ticket_id")},
+    "sibling_unit": {("__slayer_stage_isl", "code"), ("orders", "amount"), ("tickets", "ticket_id")},
+    "spine": {("customers", "id"), ("customers", "order_date"), ("customers", "region"), ("customers", "return_date"), ("orders", "amount"), ("orders", "customer_id"), ("orders", "order_date"), ("returns", "amount"), ("returns", "customer_id"), ("returns", "return_date"), ("time_spine", "timestamp")},
+    "stored_inferred_stage": {("by_region", "orders__total_revenue"), ("by_region", "region"), ("customers", "customer_id"), ("customers", "region"), ("orders", "amount"), ("orders", "customer_id")},
+    "transform": {("orders", "amount"), ("orders", "ordered_at")},
+    "unit": {("orders", "amount")},
+    "unit_filter_named": {("customers", "customer_id"), ("customers", "region"), ("orders", "customer_id")},
+    "unit_one_home": {("orders", "amount")},
+    "windowed_under_a_zone": {("orders", "amount"), ("orders", "ordered_at")},
 }
