@@ -33,9 +33,11 @@ entry whose type is not orderable. `start` and `end` MAY be of any orderable typ
 
 ### Requirement: An end defined as the next start makes an as-of key
 
-A range key whose `end` field is defined as `lead(<start>) over (partition by <key fields> order by <start>)`, in any
-order of the partition fields, SHALL be an as-of key: each row is valid from its start until the next start of the
-same key, and the last row has no end. A range key with any other `end` SHALL be an ordinary range key. On an as-of
+A range key whose `end` field's portable definition is `lead(<start>) over (partition by <key fields> order by
+<start>)`, in any order of the partition fields, SHALL be an as-of key: each row is valid from its start until the next start of the
+same key, and the last row has no end. A range key with any other `end`, or whose `end` has no portable definition,
+SHALL be an ordinary range key. An as-of key with `end_inclusive: true` SHALL be refused at save time: each row's
+range would hold the next row's start. On an as-of
 key, of two rows with one key and one start, at most one SHALL match any instant.
 
 #### Scenario: A change log
@@ -44,6 +46,16 @@ key, of two rows with one key and one start, at most one SHALL match any instant
   `valid_to = lead(changed_at) over (partition by customer_id order by changed_at)` and the range key
   `{key: [customer_id], start: changed_at, end: valid_to}`
 - **THEN** the range key is an as-of key, and each row's `valid_to` is the next `changed_at` of its customer
+
+#### Scenario: An inclusive as-of key
+
+- **WHEN** the same range key sets `end_inclusive: true`
+- **THEN** the save is refused with a typed error naming the range key
+
+#### Scenario: An end defined only for one dialect
+
+- **WHEN** `valid_to` holds the same `lead(...)` only as a `DUCKDB` entry, with no portable definition
+- **THEN** the range key is an ordinary range key, not an as-of key
 
 #### Scenario: A different window is an ordinary range key
 

@@ -97,7 +97,6 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
 - Native as-of joins on Spark and Trino.
 - An instant set at query time (dataset parameters).
 - Cube and LookML importers mapping their non-equality joins onto conditions.
-- A per-dialect form of a condition.
 
 ## Decisions
 
@@ -122,7 +121,10 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
    > - **3.5 Conditioned relationships.** A relationship may carry a **condition**, a boolean row-level expression over its two datasets' rows: the rows it relates are those satisfying its key equalities and its condition, and a conditioned hop belongs to no path identity (3.4). A dataset's **range key** — key fields, a start and an end, a NULL end reading as the greatest value of its type — states that rows agreeing on the key fields have disjoint ranges. A hop whose key equalities cover a range key's fields and whose condition tests one value of the source row, its **instant**, for membership in that range is provably to-one (Axiom 1), and trusted (Axiom 4) when the end is by definition the next start of the same key. In a condition, `as_of()` is the instant of the nearest earlier such hop on the path; a path with none is refused. [enforced: test:tests/test_conditioned_relationships.py]
 
 10. **Range keys over any orderable type**, not only temporal. (user)
-11. **Portable expression only** for a condition. (user)
+11. **A condition is typed as a field's `expression` is** (`str | ExpressionObject`): a string is shorthand for
+    `{sql: …}`, and `nonportable_dialects` entries are accepted. Options: a plain portable string (first approved,
+    then withdrawn: it diverged from Ossie's expression shape for no gain). All analysis reads the portable `sql`; a
+    condition with dialect entries only is opaque. (user)
 12. **Native as-of on MotherDuck** as well as DuckDB, ClickHouse and Snowflake; not on Spark or Trino. (user)
 13. **A ClickHouse server-version floor** for conditioned hops, over a workaround on older servers. (user)
 14. **The dbt importer drops, with a report,** a relationship whose instant is not one field of the referring model.
@@ -145,8 +147,8 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
     holding a condition or a range key, so every other entity stays byte for byte as stored (`models/stored-format` ›
     The format-freeze corpus loads with no migration). (default)
 24. **The data check runs in every `validate_datasets`**, report-only, like the ontology checks. (default)
-25. **A condition is stored as written**, in the payload, not as core `sql`; it is not rewritten to `OSSIE_SQL_2026`.
-    (default)
+25. **A condition is stored as written**, as an expression in the payload; its portable `sql` is not rewritten to
+    `OSSIE_SQL_2026`, which has no `as_of()`. (default)
 26. **The oriented edge carries the condition** with its declared direction; reversal, inheritance and alias copies
     keep it; SQL, inspect and route identity read it from there. (codex)
 27. **`as_of()` is resolved once per join path, before SQL,** into the instant's expression and the alias that bound
@@ -172,6 +174,17 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
     start matches nothing. The probe returned one row per order on a tie on all three databases. The test Codex asks
     for is added (`models/range-keys` › An as-of hop is trusted).
 
+37. **A query-declared condition is portable only**; a dialect entry there is refused (semantics Principle 2.3).
+    (codex)
+38. **A dialect entry is never rewritten:** the open-end bound and the native as-of join apply only where the
+    portable form is the one emitted. (codex)
+39. **A dialect entry is checked at save time** for aggregates, window functions and subqueries; whether it is
+    boolean is left to the database. (codex)
+40. **An empty condition object is refused**, as an empty field expression is. (codex)
+41. **An as-of key with `end_inclusive: true` is refused at save time:** its ranges would overlap by construction,
+    which also voids the argument of decision 36. (codex)
+42. **As-of recognition reads the end field's portable definition only.** (codex)
+
 ## Risks / Trade-offs
 
 - [A site that reads `column_pairs` is missed and silently treats a conditioned hop as a plain one] → the audit
@@ -184,7 +197,7 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
 - [ClickHouse semantics for a range in `LEFT JOIN … ON` differ by version and by `join_use_nulls`] → a live probe
   pins the floor before the dialect work; below it the query is refused before it runs.
 - [Ossie standardises a different shape, e.g. Ossie's predicate replaces the column pairs where ours adds to them,
-  or its expressions are `{sql: …}` objects where ours is text] → everything is in the `SLAYER` entry under its own payload version, so the
+  or it names the key differently] → everything is in the `SLAYER` entry under its own payload version, so the
   follow-up is a payload upgrade, not a change of meaning.
 - [An instant equal to the type's greatest value matches no open-ended row] → by definition (decision 8), documented.
 

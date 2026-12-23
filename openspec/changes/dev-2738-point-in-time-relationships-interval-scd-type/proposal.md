@@ -12,8 +12,8 @@ relationship, with as-of joins a separate later step. This change takes that sha
 
 ## What Changes
 
-- A relationship may carry a `condition`: a portable boolean expression over the fields of its two datasets. Its
-  equality pairs may then be empty.
+- A relationship may carry a `condition`: a boolean expression over the fields of its two datasets, written as a
+  field's `expression` is (a string, or Ossie's expression object). Its equality pairs may then be empty.
 - A dataset may declare `range_keys`: key fields plus a start and an end field, stating that rows agreeing on the key
   have disjoint ranges. An end defined as the next start of the same key (a windowed column) makes it an as-of key.
 - A hop whose keys cover a range key and whose condition tests one value of the source row for membership in the

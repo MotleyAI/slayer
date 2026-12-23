@@ -8,11 +8,15 @@ stages and the inspection surfaces treat a conditioned hop.
 
 ### Requirement: A relationship may carry a condition
 
-A relationship SHALL accept `condition`, a portable boolean expression. The rows the relationship relates SHALL be
+A relationship SHALL accept `condition`, a boolean expression written as a field's `expression` is: a string, or
+an object holding portable `sql`, `nonportable_dialects` entries, or both, a string being shorthand for `{sql: …}`.
+The rows the relationship relates SHALL be
 exactly the pairs of rows satisfying every equality pair and the condition. `join_type`, `cardinality`, `trusted`,
 the name and the aliases SHALL keep their meaning. A relationship with a condition MAY have empty `from_columns` and
 `to_columns`; a relationship with neither pairs nor a condition SHALL be refused. A relationship without a condition
-SHALL behave exactly as before this change. A join a query declares SHALL accept a condition with the same meaning.
+SHALL behave exactly as before this change. An object holding neither `sql` nor a dialect entry SHALL be refused. A
+join a query declares SHALL accept a condition with the same meaning, in its portable form only: a query carries no
+datasource SQL, so a dialect entry there SHALL be refused with a typed error.
 
 #### Scenario: A filter on the join
 
@@ -31,18 +35,62 @@ SHALL behave exactly as before this change. A join a query declares SHALL accept
 - **WHEN** a relationship is declared with empty `from_columns` and `to_columns` and no condition
 - **THEN** it is refused with a typed error naming the relationship
 
+#### Scenario: An empty condition object
+
+- **WHEN** a relationship declares `condition: {}`
+- **THEN** it is refused with a typed error naming the relationship
+
+#### Scenario: A query-declared join with a dialect entry
+
+- **WHEN** a query declares a join whose condition holds a `POSTGRES` entry
+- **THEN** the query is refused with a typed error naming the join and saying a query carries no datasource SQL
+
 #### Scenario: A query-declared join with a condition
 
 - **WHEN** a query declares a join from `orders` to `tier_history` with the pair `customer_id = customer_id` and an
   interval condition on `order_date`
 - **THEN** the query returns what the same relationship stored on `orders` returns
 
+### Requirement: A condition's dialect entry runs on its dialect, and its portable form is what is analysed
+
+On a datasource whose dialect a condition has an entry for, the entry SHALL be the condition emitted, as the
+datasource's own SQL, reaching the database as a field's dialect entry does (`models/field-expressions`) and never
+rewritten; elsewhere the portable `sql` SHALL be, and a condition with no form for the datasource's dialect
+SHALL be refused with a typed error naming the relationship and the dialect. The interval-hop proof
+(`models/range-keys`), `as_of()`, stage inheritance and the open-end bound (`sql/conditioned-joins`) SHALL read the
+portable `sql` only. A condition with no portable `sql` SHALL therefore be to-one only by its equality pairs or its
+declared `cardinality`, SHALL NOT be inherited by a stage, and SHALL NOT use `as_of()`.
+
+#### Scenario: A string is shorthand for the object
+
+- **WHEN** one relationship declares `condition: "active_account.is_active = true"` and another
+  `condition: {sql: "active_account.is_active = true"}`
+- **THEN** the two are equal, and each is stored as written
+
+#### Scenario: A dialect entry runs on its dialect
+
+- **WHEN** a condition holds portable `sql` and a `POSTGRES` entry, and is queried on Postgres and on DuckDB
+- **THEN** the Postgres statement's `ON` holds the entry's SQL and the DuckDB statement's the portable form
+
+#### Scenario: The proof reads the portable form
+
+- **WHEN** `tier_at_sale` holds the interval test as portable `sql` and a `POSTGRES` entry
+- **THEN** the hop is an interval hop on every dialect
+
+#### Scenario: Dialect entries only
+
+- **WHEN** a condition holds only a `POSTGRES` entry, and its relationship declares no cardinality
+- **THEN** the hop is unproven and read by association on Postgres, a query on DuckDB is refused with a typed error
+  naming the relationship and the dialect, and a stage does not inherit the relationship
+
 ### Requirement: A condition reads fields of its two datasets
 
-Inside a condition, a bare name or a name qualified by the declaring dataset's name SHALL be a field of the declaring
+Inside a condition's portable `sql`, a bare name or a name qualified by the declaring dataset's name SHALL be a field of the declaring
 dataset, and a name qualified by the relationship's name, else by the target dataset's name, SHALL be a field of the
 target. A relationship from a dataset to itself that carries a condition SHALL be refused unless it is named. A
 condition SHALL be row-level: an aggregate, a window function, or a path beyond the two datasets SHALL be refused. A
+dialect entry SHALL read the two datasets as a field's dialect entry reads its own, and SHALL be refused at save time
+when it holds an aggregate, a window function or a subquery; whether it is boolean is left to the database. A
 field a condition reads MAY be a derived or windowed field.
 
 #### Scenario: Target fields are read through the relationship's name
@@ -61,6 +109,11 @@ field a condition reads MAY be a derived or windowed field.
 - **WHEN** a condition is `sum(amount) > tier_at_sale.threshold`
 - **THEN** the dataset is refused at save time with a typed error naming the relationship and the aggregate
 
+#### Scenario: An aggregate in a dialect entry
+
+- **WHEN** a condition's `POSTGRES` entry is `SUM(amount) > t.threshold`, or holds a subquery
+- **THEN** the dataset is refused at save time with a typed error naming the relationship and the dialect
+
 #### Scenario: A path beyond the target
 
 - **WHEN** a condition on `orders → tier_history` reads `tier_at_sale.customers.region`
@@ -68,7 +121,7 @@ field a condition reads MAY be a derived or windowed field.
 
 ### Requirement: A condition is checked when its dataset is saved
 
-Saving a dataset SHALL refuse a condition that does not parse, is not boolean, reads a name that is no field of
+Saving a dataset SHALL refuse a condition whose portable `sql` does not parse, is not boolean, reads a name that is no field of
 either dataset, or uses `as_of()` outside a relationship condition. The check of target-side names SHALL run wherever
 the target dataset is available at save time; query time SHALL keep the same checks as a fail-closed backstop.
 

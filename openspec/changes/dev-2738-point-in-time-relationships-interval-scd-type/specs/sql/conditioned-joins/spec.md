@@ -30,11 +30,12 @@ expression over the alias of the join that bound it.
 
 ### Requirement: An open end is compared with the type's greatest value
 
-For an interval hop on a range key whose bounds are dates or timestamps, the upper test SHALL be emitted as a
+For an interval hop on a range key whose bounds are dates or timestamps, where the condition's portable form is the
+one emitted, the upper test SHALL be emitted as a
 comparison of the instant with `COALESCE(end, <greatest value>)`, the greatest value being the greatest the database's
 type holds (its infinity where the type has one), with no `OR`. An instant equal to that greatest value SHALL
 therefore match no open-ended row with an exclusive end. A range key of any other type SHALL keep the test as
-written. A condition whose upper test omits the `end is null or` guard SHALL be emitted as written, so its open-ended
+written, and a dialect entry SHALL be emitted as written. A condition whose upper test omits the `end is null or` guard SHALL be emitted as written, so its open-ended
 rows match nothing.
 
 #### Scenario: The emitted bound
@@ -48,6 +49,12 @@ rows match nothing.
 - **WHEN** an order is dated at the database's greatest date and its customer's last version is open-ended
 - **THEN** on every Tier 1 database the order joins no version
 
+#### Scenario: A dialect entry is not rewritten
+
+- **WHEN** `tier_at_sale` holds the interval test as portable `sql` and as a `POSTGRES` entry, and is generated for
+  Postgres and for DuckDB
+- **THEN** the Postgres `ON` holds the entry as written, and the DuckDB `ON` the `COALESCE` form
+
 #### Scenario: A numeric band keeps its test
 
 - **WHEN** a band lookup's range key is over integers and its condition is `sal >= g.losal and (g.hisal is null or sal <= g.hisal)`
@@ -56,7 +63,8 @@ rows match nothing.
 ### Requirement: A pure as-of hop uses the native as-of join
 
 On DuckDB, MotherDuck, ClickHouse and Snowflake, an interval hop SHALL be emitted as the database's native as-of join
-when the range key is an as-of key, the condition's conjuncts are exactly the two interval tests, the instant is not
+when the range key is an as-of key, the condition's portable form is the one emitted and its conjuncts are exactly
+the two interval tests, the instant is not
 a constant, and, on ClickHouse, the hop has at least one equality pair. Every other hop, and every other database,
 SHALL use the join of the first requirement over the windowed end. Both forms SHALL return the same rows, except that
 of two rows with one key and one start either form may pick either.

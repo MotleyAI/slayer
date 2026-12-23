@@ -21,14 +21,18 @@ Tests that execute on in-process DuckDB / SQLite or `pytest-postgresql` are unit
 ## 2. Tests (pr-tests): each fails before sections 3–9
 
 - [ ] 2.1 `tests/test_conditioned_relationships.py` (the law test of semantics 3.5 and `models/relationship-conditions`):
-  declaration, pairs-or-condition refusal, what a condition reads, the unnamed self-relationship refusal, aggregate /
+  declaration (string and object forms equal, the empty object refused, a dialect entry on a query-declared join
+  refused, an aggregate or subquery in a dialect entry refused), a dialect entry on and off its dialect, the proof reading the portable
+  form, a dialect-only condition (unproven, refused elsewhere, not inherited), pairs-or-condition refusal, what a
+  condition reads, the unnamed self-relationship refusal, aggregate /
   window / long-path refusals, filter-on-join and band-lookup results, reverse direction, association of an unproven
   condition, two bindings to one table, the ambiguous target name, path distinctness, a query-declared join with a
   condition. DuckDB and SQLite.
 - [ ] 2.2 `tests/test_range_keys.py` (`models/range-keys`): declaration and its refusals, band table, as-of key
   recognition (and the non-recognised window), interval-hop proof for every accepted spelling (operand order, with and
   without the NULL guard, `end_inclusive`), the non-proofs (inclusive test on an exclusive end, one test only),
-  tier-at-sale and tier-now results, overlap not double counted with and without `trusted`, the as-of tie (no
+  an inclusive as-of key refused, a dialect-only end not an as-of key, tier-at-sale and tier-now results, overlap not
+  double counted with and without `trusted`, the as-of tie (no
   duplicate version survives), the incomparable-instant refusal.
 - [ ] 2.3 `tests/test_carried_instants.py` (`queries/carried-instants`): two versioned hops, the unversioned middle,
   a transformed instant, a carried constant; the three refusals (root, plain hop, reversed interval hop) with the
@@ -36,7 +40,7 @@ Tests that execute on in-process DuckDB / SQLite or `pytest-postgresql` are unit
   filter and spine dimensions leave the version unchanged.
 - [ ] 2.4 `tests/test_conditioned_join_sql.py` (`sql/conditioned-joins`, emission): one `LEFT` join with equality and
   range in `ON`; a carried instant reading the first hop's alias; `COALESCE(end, <greatest>)` and no `OR` for DuckDB
-  and SQL Server; a numeric band kept as written; an unguarded upper test kept as written; native as-of text for
+  and SQL Server; a numeric band kept as written; a dialect entry not rewritten; an unguarded upper test kept as written; native as-of text for
   DuckDB, MotherDuck, ClickHouse and Snowflake; the generic form for a constant instant and for an extra conjunct;
   every statement parses in its dialect. Add emission cases for Athena and Databricks.
 - [ ] 2.5 Audit regressions, one condition-only (band) and one interval case per site, in the test file that already
@@ -70,7 +74,8 @@ Tests that execute on in-process DuckDB / SQLite or `pytest-postgresql` are unit
 
 ## 3. Declarations and checks
 
-- [ ] 3.1 `condition` on `DatasetRelationship`; pairs may be empty with a condition; `range_keys` on `SlayerDataset`
+- [ ] 3.1 `condition: Expression | None` on `DatasetRelationship` (`core/field_expression.py`), its running form
+  chosen as a field's is; pairs may be empty with a condition; `range_keys` on `SlayerDataset`
   (a Pydantic model per entry); `as_of()` in the expression grammar (`core/syntax.py` — the one reader of Mode B),
   valid only in a relationship condition. Verify: 2.1 and 2.2 declaration tests pass.
 - [ ] 3.2 Condition binding: both sides' references resolved to fields by the canonical hop spelling; row-level and
