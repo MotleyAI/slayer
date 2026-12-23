@@ -2334,11 +2334,12 @@ class _ProducerSynthesisContext(BaseModel):
 
 
 def _query_dim_display(prebound: PreboundQuery, key: ValueKey) -> str:
-    """A key's query name: its first explicitly declared dimension name, else its expression text."""
-    for dm in prebound.declared_metrics[: prebound.n_dims + prebound.n_time_dimensions]:
+    """A key's query name: its first declared dimension's name as the query writes it, else its expression text."""
+    grain = prebound.declared_metrics[: prebound.n_dims + prebound.n_time_dimensions]
+    for dm in grain:
         if dm.name_is_explicit and dm.bound.value_key == key:
             return dm.declared_name
-    return key_display(key)
+    return next((dm.public_name for dm in grain if dm.bound.value_key == key and dm.public_name), key_display(key))
 
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
@@ -4648,6 +4649,11 @@ def _evaluation_at_home(
     return _EvaluationRows(rows_on=rows_on)
 
 
+#: An inferred stage whose rows are one home's own cells is emitted from that home (semantics Law 6); off, its rows are
+#: the general row supply.
+LOWER_SINGLE_HOME = True
+
+
 def _stage_rows(
     context: _ProducerSynthesisContext, *, producer_registry: Optional[Dict[Hashable, PlannedQuery]],
 ) -> Tuple[Optional[RowPlan], Optional[_RowsOn]]:
@@ -4659,7 +4665,10 @@ def _stage_rows(
     grain = context.prebound.grain_declared_metrics
     keys = [dm.bound.value_key for dm in grain]
     metrics = [dm.bound.value_key for dm in context.prebound.declared_metrics[len(grain):]]
-    plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor)
+    plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor, lower=LOWER_SINGLE_HOME)
+    if not plan.supplied and plan.host != typing.host.name:
+        # Emitted from its host, not its base: the general row supply (semantics Law 6).
+        plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor, lower=False)
     if not plan.supplied:
         return plan, None
 

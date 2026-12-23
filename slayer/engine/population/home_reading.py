@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from slayer.core.keys import (
     display_token,
     KeyPath,
+    SPINE_TOKEN,
     AggregateKey,
     StarKey,
     TransformKey,
@@ -22,13 +23,16 @@ from slayer.core.keys import (
     FieldSqlKey,
     Grain,
     ValueKey,
+    WindowKey,
     field_leaf,
     framed_aggregate,
+    is_attached_source,
     is_framed_path,
     reroot_value_key,
     source_leaf_paths,
     substitute_value_keys,
     token_anchor,
+    walk_value_keys,
 )
 from slayer.core.deprecation import scheduled_notice
 from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
@@ -43,7 +47,7 @@ from slayer.engine.population.anchors import anchor_route, explicit_spellings
 
 __all__ = [
     "Frame", "ReadNotice", "anchored_spelling", "collect_read_notices", "home_frame", "home_reach", "home_read",
-    "outside_aggregates", "product_anchors", "reads_the_spine",
+    "lowered_read", "outside_aggregates", "product_anchors", "reads_the_spine",
 ]
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
@@ -393,6 +397,88 @@ def home_read(
                 return None
             mapping[r] = read
     return substitute_value_keys(key, mapping) if mapping else key
+
+
+def lowered_read(
+    key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[_KeyT]:
+    """``key``, as the population ``host`` reads it, read by ``home`` for a statement emitted from it (semantics Law
+    6): ``home_read``, a re-aggregation's operand and a filled member's values read there too."""
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for r in outside_aggregates(key):
+        if r in mapping:
+            continue
+        if isinstance(r, AggregateKey):
+            read = _lowered_aggregate(r, home=home, host=host, datasets_by_name=datasets_by_name)
+        elif isinstance(r, (FieldKey, FieldSqlKey)):
+            read = _read_leaf(_frame_anchored(r), home=home, host=host, datasets_by_name=datasets_by_name)
+        else:
+            continue
+        if read is None:
+            return None
+        mapping[r] = read
+    read_key = substitute_value_keys(key, mapping) if mapping else key
+    windows: Dict[ValueKey, ValueKey] = {}
+    for w in outside_aggregates(read_key):
+        if isinstance(w, WindowKey) and w.row_level and w not in windows and (anchor := _window_anchor(w)) != w.anchor:
+            windows[w] = w.model_copy(update={"anchor": anchor})
+    return substitute_value_keys(read_key, windows) if windows else read_key
+
+
+def _frame_anchored(r: FieldKey | FieldSqlKey) -> FieldKey | FieldSqlKey:
+    """A grain reference keyed by its anchor alone (read from that anchor's frame) with its anchored spelling."""
+    framed = token_anchor(r.path[0]) if r.anchor is None and r.path else None
+    return r if framed is None else r.model_copy(update={"anchor": (framed, *r.path[1:])})
+
+
+def _window_anchor(window: WindowKey) -> Optional[KeyPath]:
+    """The route to the dataset a row-level window's references meet at: the common prefix of each reference's route
+    to its anchor; ``None`` when it names none."""
+    routes: List[KeyPath] = []
+    for leaf in walk_value_keys(window):
+        path = tuple(getattr(leaf, "path", ()) or ())
+        if path and path[0] in (TIME_SPINE_DATASET, SPINE_TOKEN):
+            continue
+        if isinstance(leaf, (FieldKey, FieldSqlKey)):
+            routes.append(() if leaf.anchor is None else path[:max(0, len(path) - (len(leaf.anchor) - 1))])
+        elif isinstance(leaf, StarKey) and not leaf.path:
+            routes.append(())
+    if not routes:
+        return None
+    prefix = routes[0]
+    for route in routes[1:]:
+        n = 0
+        while n < min(len(prefix), len(route)) and prefix[n] == route[n]:
+            n += 1
+        prefix = prefix[:n]
+    return prefix
+
+
+def _lowered_aggregate(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """An aggregate read by the home a statement is emitted from: a re-aggregation's operand read there whole."""
+    if is_attached_source(agg.source):
+        source = lowered_read(agg.source, home=home, host=host, datasets_by_name=datasets_by_name)
+        if source is None:
+            return None
+        grain = None if agg.partition_keys is None else [
+            lowered_read(p, home=home, host=host, datasets_by_name=datasets_by_name) for p in agg.partition_keys]
+        if grain is not None and any(p is None for p in grain):
+            return None
+        read: Optional[AggregateKey] = agg.model_copy(update={"source": source, "partition_keys": None if grain is None
+                                                              else Grain.of(p for p in grain if p is not None)})
+    else:
+        read = _aggregate_at_home(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+    if read is None or not agg.fills:
+        return read
+    fills = [f.model_copy(update={
+        "member": lowered_read(f.member, home=home, host=host, datasets_by_name=datasets_by_name),
+        "values": lowered_read(f.values, home=home, host=host, datasets_by_name=datasets_by_name)})
+        for f in agg.fills]
+    if any(f.member is None or f.values is None for f in fills):
+        return None
+    return read.model_copy(update={"fills": tuple(fills)})
 
 
 def home_reach(

@@ -8497,12 +8497,13 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
 
 def _stamped_stage_bundle(planned: PlannedQuery):
     """A multi-stage plan's per-stage bundle."""
-    if planned.stage_bundle is None:
+    bundle = planned.statement_bundle
+    if bundle is None:
         raise ValueError(
             f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
             "multi-stage plans come from plan_stages",
         )
-    return planned.stage_bundle
+    return bundle
 
 
 def _raise_failed_read(planned: PlannedQuery, *, unbuilt: Dict[str, VariableError]) -> None:
@@ -8643,7 +8644,7 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
     single._gen_splice_chain = getattr(bundle, "splice_chain", ())
     single._gen_splice_failures = getattr(bundle, "splice_failures", {})
     # The stage's own universe: its query extensions overlaid.
-    stage_bundle = planned.stage_bundle or bundle
+    stage_bundle = planned.statement_bundle or bundle
     with single._stage_scope(None), single._in_zone(stage_bundle):
         statement = single._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
         top, final = single._split_top_ctes(statement)

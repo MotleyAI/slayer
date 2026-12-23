@@ -16,7 +16,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.core.refs import key_display
 from slayer.core.scope import DatasetScope, StageSchema, root_spelling
-from slayer.engine.bind_inputs import bind_query_inputs
+from slayer.engine.bind_inputs import bind_query_inputs, check_bound_inputs
 from slayer.engine.field_dependency import check_dataset_filters
 from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.elaborate_env import (
@@ -54,12 +54,16 @@ def elaborate_query(
     bundle: ResolvedSourceBundle,
     stage_schemas: Optional[Dict[str, StageSchema]] = None,
     prebound: Optional[PreboundQuery] = None,
+    check_bound: bool = False,
 ) -> ElaboratedStage:
     """Elaborate one user-authored query stage; ``prebound=`` skips the parse/bind
-    sub-phase. Splits host-rooted filter strings into per-conjunct masks."""
+    sub-phase (``check_bound``: one bound without its checks, run here). Splits host-rooted filter strings into
+    per-conjunct masks."""
     stage_schemas = stage_schemas or {}
     if prebound is None:
         prebound = bind_query_inputs(query=query, bundle=bundle, scope=resolve_scope(bundle=bundle))
+    elif check_bound:
+        check_bound_inputs(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))
     prebound = database_windows(prebound, bundle=bundle)
     scope = resolve_scope(bundle=bundle)
     if scope.population is not None:
@@ -105,15 +109,15 @@ def _typed_filters(
     return typed, filter_typings, homes
 
 
-def typing_bind(
+def bind_inferred_stage(
     *, query: SlayerQuery, bundle: ResolvedSourceBundle,
-) -> Tuple[PreboundQuery, AggregateHomes]:
-    """``query``'s dimensions and metrics bound and their aggregates homed, its filters and order left out and nothing
-    checked: what an inferred stage's row plan reads."""
-    bare = query.model_copy(update={"filters": None, "order": None})
-    prebound = bind_query_inputs(query=bare, bundle=bundle, scope=resolve_scope(bundle=bundle), checks=False)
-    prebound = database_windows(prebound, bundle=bundle)
-    return prebound, resolve_homes(prebound, bundle=bundle, scope=resolve_scope(bundle=bundle))
+) -> Tuple[PreboundQuery, PreboundQuery, AggregateHomes]:
+    """An inferred stage bound once under its host, unchecked, each reference the host routes ambiguously deferred: the
+    bound query ``elaborate_query`` takes, it with its database windows, and the homes of the aggregates it reads."""
+    scope = resolve_scope(bundle=bundle)
+    prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope, checks=False, defer_routes=True)
+    windowed = database_windows(prebound, bundle=bundle)
+    return prebound, windowed, resolve_homes(windowed, bundle=bundle, scope=scope)
 
 
 def _check_product_hops(

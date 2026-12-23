@@ -7,9 +7,12 @@ multi-stage DAG through it, splicing the stored query-backed datasets its stages
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 from functools import partial
-from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple
+from typing import (
+    AbstractSet, Any, Dict, Hashable, Iterator, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple,
+)
 
 from pydantic import BaseModel, Field
 
@@ -32,8 +35,9 @@ from slayer.core.scope import (
     StageDisplay, StageSchema, collect_metric_reads, collect_stale_spellings, stale_spelling_stage,
 )
 from slayer.engine.compile import compile_query, row_supply
+from slayer.engine.compile import stages as compile_stages
 from slayer.engine.definitions import resolved_dataset
-from slayer.engine.elaborate import elaborate_query, typing_bind
+from slayer.engine.elaborate import bind_inferred_stage, elaborate_query
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
 from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, joined_population,
@@ -46,7 +50,7 @@ from slayer.engine.stage_ordering import (
     stages_in_read_order,
     topologically_order_stages,
 )
-from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedSetRelation, RowPlan, SetRelationInput
+from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedSetRelation, SetRelationInput
 from slayer.ir.prebound import PreboundQuery
 from slayer.ir.source_bundle import (
     ROOT_STAGE,
@@ -84,14 +88,16 @@ def plan_query(
     prebound: Optional[PreboundQuery] = None,
     producer_registry: Optional[Dict[Hashable, PlannedQuery]] = None,
     attaches: Optional[AttachTable] = None,
+    check_bound: bool = False,
 ) -> PlannedQuery:
     """Plan one user-authored query stage: elaborate, then compile (its attached values in its statement's
-    ``attaches``)."""
+    ``attaches``); ``check_bound``: ``prebound`` was bound without its checks."""
     elaborated = elaborate_query(
         query=query,
         bundle=bundle,
         stage_schemas=stage_schemas,
         prebound=prebound,
+        check_bound=check_bound,
     )
     planned = compile_query(
         elaborated=elaborated,
@@ -211,18 +217,11 @@ class _State(BaseModel):
         )
 
 
-#: A stage and its dataset under another host.
-_Reroot = Callable[[str], Tuple[SlayerQuery, Optional[SlayerDataset]]]
-
-
 class _Rows(BaseModel):
     """How an inferred stage's rows are planned: its supply flags, and its anchor when its metrics plan them."""
 
-    model_config = {"arbitrary_types_allowed": True}
-
     supply: Optional[RowSupply] = None
     anchor: Optional[StageAnchor] = None
-    reroot: _Reroot
 
 
 class _StagePlanner:
@@ -281,20 +280,19 @@ class _StagePlanner:
     def plan_stage(
         self, query: SlayerQuery, *, chain: Tuple[str, ...], stage_dataset: Optional[SlayerDataset],
         single: bool = False, owner: Optional[str] = None, row_supply: Optional[RowSupply] = None,
-        anchor: Optional[StageAnchor] = None, reroot: Optional[_Reroot] = None,
-        variables: Optional[Dict[str, Any]] = None,
+        anchor: Optional[StageAnchor] = None, variables: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Plan ``query`` after every query-backed dataset it names or reads is spliced; an inferred stage's
-        ``row_supply`` rides its bundle, and with its ``anchor`` its rows are planned from its metrics, hosting it where
-        they pick (``reroot`` names the stage and its dataset under another host). With ``variables`` (a stage's
-        own layers), every dataset the stage reads is bound under them. The stage plans in its effective zone."""
+        ``row_supply`` rides its bundle, and with its ``anchor`` its rows are planned from its metrics. With
+        ``variables`` (a stage's own layers), every dataset the stage reads is bound under them. The stage plans in its
+        effective zone."""
         statement = self.bundle
         zoned = zoned_bundle(statement, zone=query.time_zone or self.time_zone)
         self.bundle = zoned if variables is None else bind_read_datasets(zoned, layers=variables)
         try:
             if isinstance(query.population, JoinedRelation):
                 query, stage_dataset = self._joined(query, chain=chain)
-            rows = _Rows(supply=row_supply, anchor=anchor, reroot=reroot or self._reroot(query))
+            rows = _Rows(supply=row_supply, anchor=anchor)
             self._plan_stage(query, chain=chain, stage_dataset=stage_dataset, single=single, owner=owner, rows=rows)
             if query.name and not single and query.distinct_dimension_values is False:
                 self._carry(query, chain=chain, stage_dataset=stage_dataset, owner=owner, rows=rows)
@@ -440,14 +438,6 @@ class _StagePlanner:
             name += "_"
         return StageDisplay(name=name, dataset=group)
 
-    def _reroot(self, query: SlayerQuery) -> _Reroot:
-        """A statement stage under another host: its population that dataset, as the stage's bundle binds it."""
-        def hosted(host: str) -> Tuple[SlayerQuery, Optional[SlayerDataset]]:
-            dataset = self.bundle.datasets_by_name.get(host)
-            return (query.model_copy(update={"population": host}),
-                    None if dataset is None else query_host(self.bundle.factor_free(dataset), query=query))
-        return hosted
-
     def _plan_stage(
         self, query: SlayerQuery, *, chain: Tuple[str, ...], stage_dataset: Optional[SlayerDataset],
         single: bool, owner: Optional[str], rows: "_Rows",
@@ -478,37 +468,75 @@ class _StagePlanner:
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool, rows: "_Rows",
     ) -> "Tuple[Optional[PlannedQuery], Optional[Exception], Dict[str, bool], ResolvedSourceBundle, SlayerQuery]":
         """One planning attempt over the placeholders: its result or failure, what it traversed, and the stage as
-        hosted. An inferred stage whose metrics plan its rows is first typed under its provisional host, then planned
-        under the host its rows pick (design: type first, then host)."""
+        hosted. An inferred stage whose metrics plan its rows is bound once under its host; its statement is emitted
+        from the base its row plan picks (semantics Law 6)."""
         failure: Optional[Exception] = None
         planned: Optional[PlannedQuery] = None
         stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
         with observe_traversals() as seen:
             try:
-                supply, typed = rows.supply, None
-                if rows.anchor is not None:
-                    typed = self._row_plan(query, bundle=stamped, anchor=rows.anchor)
-                    supply = (supply or RowSupply()).model_copy(update={
-                        "supplied": typed.supplied, "product": typed.product, "anchor": typed.anchor})
-                    host = stamped.population
-                    if host is not None and typed.host != host.name:
-                        query, stage_dataset = rows.reroot(typed.host)
-                        stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
-                stamped = stamped.model_copy(update={"row_supply": supply, "stage_anchor": rows.anchor})
-                planned = self._plan_once(query, bundle=self._with_placeholders(stamped), single=single)
-                if typed is not None and planned.row_plan != typed:
-                    raise RuntimeError(f"an inferred stage's row plan moved with its host: {typed} != {planned.row_plan}")
+                stamped = stamped.model_copy(update={"row_supply": rows.supply, "stage_anchor": rows.anchor})
+                if rows.anchor is None:
+                    planned = self._plan_once(query, bundle=self._with_placeholders(stamped), single=single)
+                else:
+                    stamped, planned = self._plan_inferred(query, bundle=stamped, single=single, rows=rows)
             except Exception as exc:  # noqa: BLE001 — a miss may be a missing splice; retried by the caller
                 failure = exc
         return planned, failure, seen, stamped, query
 
-    def _row_plan(self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, anchor: StageAnchor) -> RowPlan:
-        """An inferred stage's row plan, from its dimensions and metrics bound under its provisional host."""
-        typed_bundle = self._with_placeholders(bundle)
-        prebound, homes = typing_bind(query=query, bundle=typed_bundle)
-        assert typed_bundle.population is not None
-        return row_supply.stage_row_plan(prebound, homes=homes, host=typed_bundle.population, bundle=typed_bundle,
-                                         anchor=anchor)
+    def _plan_inferred(
+        self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool, rows: "_Rows",
+    ) -> Tuple[ResolvedSourceBundle, PlannedQuery]:
+        """An inferred stage bound once under its host and planned from the base its row plan picks: its bundle and
+        its plan."""
+        with self._spelled(query, single=single) as spellings:
+            bundle, planned = self._bound_and_planned(query, bundle=bundle, single=single, rows=rows)
+        return bundle, planned.model_copy(update={"stale_spellings": spellings})
+
+    def _bound_and_planned(
+        self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool, rows: "_Rows",
+    ) -> Tuple[ResolvedSourceBundle, PlannedQuery]:
+        assert rows.anchor is not None
+        hosted = self._with_placeholders(bundle)
+        host = hosted.population
+        assert host is not None
+        prebound, windowed, homes = bind_inferred_stage(query=query, bundle=hosted)
+        plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
+                                         lower=compile_stages.LOWER_SINGLE_HOME)
+        lowered = None if plan.supplied or plan.host == host.name else self._lowered(
+            query, prebound=prebound, base=plan.host, host=hosted, single=single)
+        if lowered is None and not plan.supplied and plan.host != host.name:
+            # A base that cannot read every reference: the general row supply (semantics Law 6).
+            plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
+                                             lower=False)
+        if lowered is None and prebound.unrouted and row_supply.stage_reads_host_rows(
+                windowed, plan=plan, homes=homes, host=host, bundle=hosted, anchor=rows.anchor):
+            raise next(iter(prebound.unrouted.values()))
+        supply = (rows.supply or RowSupply()).model_copy(update={
+            "supplied": plan.supplied, "product": plan.product, "anchor": plan.anchor})
+        bundle = bundle.model_copy(update={"row_supply": supply})
+        if lowered is not None:
+            base_query, base_bundle, read = lowered
+            emitted = base_bundle.model_copy(update={"row_supply": supply, "stage_anchor": rows.anchor})
+            planned = self._planned(base_query, bundle=self._with_placeholders(emitted), single=single, prebound=read)
+            return bundle, planned.model_copy(update={"emitted_bundle": emitted})
+        return bundle, self._planned(query, bundle=self._with_placeholders(bundle), single=single, prebound=prebound)
+
+    def _lowered(
+        self, query: SlayerQuery, *, prebound: PreboundQuery, base: str, host: ResolvedSourceBundle, single: bool,
+    ) -> Optional[Tuple[SlayerQuery, ResolvedSourceBundle, PreboundQuery]]:
+        """``query`` emitted from ``base``: hosted there, its universe, and its bound keys as ``base`` reads them;
+        ``None`` when ``base`` cannot read one."""
+        dataset = self.bundle.datasets_by_name.get(base)
+        hosted = query.model_copy(update={"population": base})
+        universe = self._universe(
+            hosted, single=single,
+            stage_dataset=None if dataset is None else query_host(self.bundle.factor_free(dataset), query=query))
+        emitted = universe.population
+        assert host.population is not None and emitted is not None
+        read = row_supply.read_at_base(prebound, base=emitted, host=host.population,
+                                       datasets_by_name=host.datasets_by_name)
+        return None if read is None else (hosted, universe, read)
 
     def _with_placeholders(self, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
         return bundle.model_copy(update={"referenced_datasets": [*bundle.referenced_datasets, *self._placeholders()]})
@@ -557,6 +585,13 @@ class _StagePlanner:
     def _plan_once(
         self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool,
     ) -> PlannedQuery:
+        with self._spelled(query, single=single) as spellings:
+            planned = self._planned(query, bundle=bundle, single=single)
+        return planned.model_copy(update={"stale_spellings": spellings})
+
+    @contextlib.contextmanager
+    def _spelled(self, query: SlayerQuery, *, single: bool) -> Iterator[List[Any]]:
+        """The stale spellings met while planning ``query``, each labelled by its stage."""
         display = self.state.displays.get(query.name) if query.name else None
         if display:
             label = display.label
@@ -566,13 +601,17 @@ class _StagePlanner:
             label = f"stages[{len(self.state.planned)}]"
         with collect_stale_spellings() as spellings:
             if single:
-                planned = plan_query(query=query, bundle=bundle, attaches=self.attaches)
+                yield spellings
             else:
                 with stale_spelling_stage(label):
-                    planned = plan_query(
-                        query=query, bundle=bundle, stage_schemas=self.state.schemas, attaches=self.attaches,
-                    )
-        return planned.model_copy(update={"stale_spellings": spellings})
+                    yield spellings
+
+    def _planned(
+        self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool,
+        prebound: Optional[PreboundQuery] = None,
+    ) -> PlannedQuery:
+        return plan_query(query=query, bundle=bundle, stage_schemas=None if single else self.state.schemas,
+                          attaches=self.attaches, prebound=prebound, check_bound=prebound is not None)
 
     def _universe(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool,
@@ -608,19 +647,18 @@ class _StagePlanner:
         reads = self._stage_reads(query, seen=seen)
         # A set relation renders just before the stage reading it.
         position.update({n: len(self.state.planned) for n in reads if n not in position})
-        # A read of a dataset still in flight, or one that failed to splice, stays in the
-        # universe in stored form so its emission raises the cause.
-        if raw:
-            stamped = stamped.model_copy(update={"referenced_datasets": [
-                *stamped.referenced_datasets, *(self.bundle.query_backed[n] for n in raw),
-            ]})
-        update: Dict[str, Any] = {
-            "stage_reads": sorted(reads, key=position.__getitem__),
-            "stage_bundle": stamped.model_copy(update={
+        def stamp(universe: ResolvedSourceBundle) -> ResolvedSourceBundle:
+            # A read of a dataset still in flight, or one that failed to splice, stays in the
+            # universe in stored form so its emission raises the cause.
+            return universe.model_copy(update={
+                "referenced_datasets": [*universe.referenced_datasets, *(self.bundle.query_backed[n] for n in raw)],
                 "splice_chain": chain,
                 "splice_failures": {n: self.failures[n] for n in raw if n in self.failures},
-            }),
-        }
+            })
+
+        update: Dict[str, Any] = {"stage_reads": sorted(reads, key=position.__getitem__), "stage_bundle": stamp(stamped)}
+        if planned.emitted_bundle is not None:
+            update["emitted_bundle"] = stamp(planned.emitted_bundle)
         if planned.stage_schema is not None:
             update["stage_schema"] = self._stamped_schema(planned.stage_schema, query=query, owner=owner)
         planned = planned.model_copy(update=update)
@@ -734,20 +772,11 @@ class _StagePlanner:
             record.footprint |= placeholders
             self.plan_stage(prepared, chain=chain, stage_dataset=source, owner=name,
                             variables=self._stage_layers(prepared, chain=chain),
-                            row_supply=self.bundle.stored_supplies.get(key), anchor=anchor,
-                            reroot=self._spliced_reroot(stage, chain=chain, private=own))
+                            row_supply=self.bundle.stored_supplies.get(key), anchor=anchor)
         for child in record.children:
             if child in self.state.spliced:
                 record.footprint |= self.state.spliced[child].footprint
         record.context = self._context(chain=chain)
-
-    def _spliced_reroot(self, stage: SlayerQuery, *, chain: Tuple[str, ...], private: Set[str]) -> _Reroot:
-        """A spliced stage under another host, prepared as its pin was."""
-        def hosted(host: str) -> Tuple[SlayerQuery, Optional[SlayerDataset]]:
-            prepared, source, _placeholders, _variables = self._prepare(
-                stage.model_copy(update={"population": host}), chain=chain, private=private)
-            return prepared, source
-        return hosted
 
     def _prepare(
         self, stage: SlayerQuery, *, chain: Tuple[str, ...], private: Set[str],
