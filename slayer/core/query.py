@@ -2040,6 +2040,19 @@ class SlayerQuery(QueryInput):
         out._row_filters = {**self._row_filters, **{k: tuple(v) for k, v in filters.items() if v}}
         return out
 
+    # Runtime-only: the defaults of the definitions respelled into this query, below every other variable layer.
+    _definition_variables: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    @property
+    def definition_variables(self) -> dict[str, Any]:
+        return self._definition_variables
+
+    def with_definition_variables(self, variables: Mapping[str, Any]) -> "SlayerQuery":
+        """A copy whose lowest variable layer is ``variables``."""
+        out = self.model_copy()
+        out._definition_variables = dict(variables)
+        return out
+
     variables: dict[str, Any] | None = Field(
         default=None,
         description=(

@@ -186,7 +186,8 @@ def _apply_source(update: dict[str, Any], *, name: str, entry: Entry, notes: lis
                                    message=f"dataset {name!r}: {STALE}; its source is the document's"))
         return ()
     if source.composite is not None:
-        update.update(source=None, filters=list(source.filters or []), composite=dict(source.composite))
+        update.update(source=None, filters=list(source.filters or []), composite=dict(source.composite),
+                      query_variables=dict(source.query_variables))
         return ()
     if not source.source_queries:
         held = update.get("source")

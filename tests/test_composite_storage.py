@@ -23,7 +23,8 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._composite_shop import (
-    SHOP_DS, Backend, composite, customer_def, plain_datasets, sales_def, shop_fixtures, shop_provider,
+    SHOP_DS, Backend, composite, customer_def, edited, order_desk_def, plain_datasets, sales_def, shop_fixtures,
+    shop_provider,
 )
 from tests._engine_helpers import owned_query_engine
 from tests._osi_export_helpers import export_text, mentions, slayer_entries, validate
@@ -103,6 +104,16 @@ async def test_a_composite_round_trips_as_a_file(tmp_path: Path, kind: str) -> N
     assert loaded is not None
     # ``semantic_model`` is runtime-only: a load names the document it read the dataset from.
     assert loaded.model_copy(update={"semantic_model": None}) == given
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_composites_query_variables_round_trip(tmp_path: Path, kind: str) -> None:
+    given = composite(edited(order_desk_def(), filters=["customers.tier = '{tier}'"], query_variables={"tier": "gold"}))
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        await engine.save_dataset(given)
+    loaded = await reopen(kind=kind, base=tmp_path).get_dataset("order_desk", data_source=SHOP_DS)
+    assert loaded is not None
+    assert loaded.query_variables == {"tier": "gold"}
 
 
 @pytest.mark.parametrize("kind", STORAGES)

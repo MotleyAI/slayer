@@ -781,7 +781,7 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else spelled_name(d.name) if d.name else d.field
+        ref.spelling if (ref := d.ref) is not None and not d.is_computed else spelled_name(d.alias) if d.alias else d.field
         for d in query.dimensions or []
     ]
     time_dimensions = [
@@ -2198,7 +2198,8 @@ class SlayerQueryEngine:
             source = stage_sources.get(nm)
             layers = stage_layers[nm] = {**(root_vars or {}), **(nq.variables or {}), **(runtime_kwarg or {})}
             # The stage's text reads its own source-dataset defaults as the lowest layer.
-            stage_vars = {**((source.query_variables if source is not None else fallback_vars) or {}), **layers}
+            stage_vars = {**nq.definition_variables,
+                          **((source.query_variables if source is not None else fallback_vars) or {}), **layers}
             normed_named[nm] = bind_extension_metrics(
                 query=apply_variables_to_query(query=nq, variables=stage_vars), variables=stage_vars,
             )

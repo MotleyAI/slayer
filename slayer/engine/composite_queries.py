@@ -3,14 +3,14 @@ reading, and the store as a query reads it, every composite its reading (``queri
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from slayer.core.composite import Resolution, is_composite, resolve
 from slayer.core.errors import CompositeBoundaryError, UnresolvedCompositeError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import JoinedRelation, SetQuery, SlayerQuery
-from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references
+from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references, variable_names
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.written import Written, WrittenSpellings
 from slayer.engine.composite_reading import is_copy, own_field_expressions, reduced, under
@@ -19,6 +19,8 @@ from slayer.storage.document_loading import DocumentLoadFailures
 
 Entry = SlayerQuery | SetQuery
 _ITEMS = (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "metric"))
+#: Two composites default one variable differently: neither default holds.
+_CLASH = object()
 
 
 class _Store:
@@ -69,6 +71,12 @@ class _Respeller:
         #: The result keys the entry's items set: a bare name naming one reads it, not the composite.
         self.item_aliases: set[str] = set()
         self.columns: dict[tuple[str, tuple[str, ...], str], tuple[str, tuple[str, ...], str]] = {}
+        #: The composites' defaults of the variables their respelled own fields read; ``_CLASH`` where two disagree.
+        self.defaults: dict[str, Any] = {}
+
+    def default(self, defaults: Mapping[str, Any]) -> None:
+        for name, value in defaults.items():
+            self.defaults[name] = value if self.defaults.get(name, value) == value else _CLASH
 
     async def text(self, text: str) -> str:
         found: dict[int, Any] = {}
@@ -173,9 +181,11 @@ class _Respeller:
             if expression is None:
                 return None
             text = under(expression, *prefix)
+            self.default({n: dataset.query_variables[n] for n in variable_names(text) if n in dataset.query_variables})
             self.columns[(prefix[0], (*prefix[1:],), segment)] = (prefix[0], (*prefix[1:],), segment)
             inner = _Respeller(self.store, data_source=dataset.data_source, siblings=self.siblings)
             text = await inner.text(text)
+            self.default(inner.defaults)
             parsed = parse_expr(text)
             if isinstance(parsed, DottedRef):
                 self.columns[(parsed.parts[0], parsed.parts[1:-1], parsed.parts[-1])] = (
@@ -231,7 +241,8 @@ class _Respeller:
             for item, text in zip(getattr(out, key) or [], texts):
                 if text is not None:
                     item._written = Written(text=text, spellings=spellings)
-        return out
+        defaults = {k: v for k, v in self.defaults.items() if v is not _CLASH}
+        return out.with_definition_variables({**defaults, **query.definition_variables}) if defaults else out
 
 
 async def respelled(entries: Sequence[Any], *, storage: StorageBackend, data_source: str | None) -> list[Any]:

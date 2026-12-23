@@ -289,6 +289,18 @@ async def test_a_filtered_composite_as_a_relationship_target_finds_no_row_it_fil
     assert_rows(response, [("pro", 150), (None, 75)], backend=backend, ordered=False)
 
 
+async def test_an_own_field_expression_is_a_dimension_in_the_default_order(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(customer_def(), fields=[{"name": "loud", "expression": "upper(profiles.plan)"}])
+    async with shop_engine(backend, tmp_path, composites=[definition],
+                           datasets=plain_datasets(orders=_orders_to_customer())) as engine:
+        own = await engine.execute({"population": "customer", "dimensions": ["customer.loud"]})
+        through = await engine.execute({"population": "orders", "dimensions": ["customer.loud"],
+                                        "metrics": ["sum(orders.amount)"]})
+    assert own.columns == ["customer.loud"]
+    assert_rows(own, [("FREE",), ("PRO",), (None,)], backend=backend)
+    assert_rows(through, [("FREE", 70), ("PRO", 150), (None, 5)], backend=backend)
+
+
 # --------------------------------------------------------------------------- #
 # A composite's rows never depend on what a query reads
 # --------------------------------------------------------------------------- #

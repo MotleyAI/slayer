@@ -123,7 +123,8 @@ async def build_resolved_source_bundle(
         stage=query.variables,
         outer=outer_variables,
         # A query-backed root's own defaults layer its spliced stages, not the root.
-        dataset_defaults=None if source_dataset.source_queries else source_dataset.query_variables,
+        dataset_defaults={**query.definition_variables,
+                          **({} if source_dataset.source_queries else source_dataset.query_variables)},
     )
 
     ds = await storage.get_datasource(source_dataset.data_source) if source_dataset.data_source else None

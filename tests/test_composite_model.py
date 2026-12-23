@@ -371,6 +371,88 @@ async def test_a_member_named_like_its_composite_reads_as_that_member(backend: B
     assert_rows(by_tier, [("gold", 150), ("silver", 70), (None, 5)], backend=backend, ordered=False)
 
 
+async def test_a_filter_with_a_variable_takes_the_querys_value(backend: Backend, tmp_path: Path) -> None:
+    """Spec scenario: A filter with a variable."""
+    definition = edited(order_desk_def(), filters=["customers.tier = '{tier}'"])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        gold = await engine.execute({"metrics": ["count(order_desk.*)"], "variables": {"tier": "gold"}})
+        with pytest.raises(ValueError, match="Undefined variable 'tier'"):
+            await engine.execute({"metrics": ["count(order_desk.*)"]})
+    assert_rows(gold, [(2,)], backend=backend)
+
+
+async def test_an_own_field_with_a_variable_defaults_to_the_composites_value(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), fields=[{"name": "scaled", "expression": "orders.amount * {k}"}],
+                        query_variables={"k": 2})
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        defaulted = await engine.execute({"metrics": ["sum(order_desk.scaled)"]})
+        given = await engine.execute({"metrics": ["sum(order_desk.scaled)"], "variables": {"k": 3}})
+    assert_rows(defaulted, [(440,)], backend=backend)
+    assert_rows(given, [(660,)], backend=backend)
+
+
+SCALED = {"fields": [{"name": "scaled", "expression": "orders.amount * {k}"}], "query_variables": {"k": 2}}
+SCALED_STAGE = {"name": "s", "population": "order_desk", "dimensions": ["order_desk.orders.id"],
+                "metrics": ["sum(order_desk.scaled)"]}
+
+
+async def test_an_own_field_with_a_variable_in_a_sibling_stage(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[edited(order_desk_def(), **SCALED)]) as engine:
+        defaulted = await engine.execute([SCALED_STAGE, {"population": "s", "metrics": ["sum(s.scaled_sum)"]}])
+        given = await engine.execute([{**SCALED_STAGE, "variables": {"k": 3}},
+                                      {"population": "s", "metrics": ["sum(s.scaled_sum)"]}])
+    assert_rows(defaulted, [(440,)], backend=backend)
+    assert_rows(given, [(660,)], backend=backend)
+
+
+@pytest.mark.parametrize(("stored", "want"), [({}, 440), ({"k": 5}, 1100)])
+async def test_an_own_field_with_a_variable_in_a_stored_dataset(backend: Backend, tmp_path: Path,
+                                                                 stored: dict[str, Any], want: int) -> None:
+    """A stored query-backed dataset's own variables win over the composite's default."""
+    reader = {"name": "desk_rows", "data_source": SHOP_DS, "source_queries": [SCALED_STAGE], "query_variables": stored}
+    async with shop_engine(backend, tmp_path, composites=[edited(order_desk_def(), **SCALED)]) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate(reader))
+        response = await engine.execute({"metrics": ["sum(desk_rows.scaled_sum)"]})
+    assert_rows(response, [(want,)], backend=backend)
+
+
+async def test_two_composites_defaulting_a_variable_differently_leave_it_undefined(backend: Backend,
+                                                                                   tmp_path: Path) -> None:
+    def tagged(name: str, tag: str) -> dict[str, Any]:
+        return {**edited(customer_def(), fields=[{"name": "tagged", "expression": "profiles.plan || '{k}'"}],
+                         query_variables={"k": tag}), "name": name}
+    orders = plain_definitions()["orders"]
+    orders["relationships"] = [*orders["relationships"], *(
+        {"to": to, "from_columns": [column], "to_columns": ["id"], "cardinality": "many_to_one"}
+        for to, column in (("payee", "customer_id"), ("payer", "payer_id")))]
+    datasets = [d for d in plain_datasets() if d.name != "orders"] + [SlayerDataset.model_validate(orders)]
+    query = {"population": "orders", "dimensions": ["orders.id", "orders.payee.tagged", "orders.payer.tagged"],
+             "filters": ["orders.id = 10"]}
+    async with shop_engine(backend, tmp_path, composites=[tagged("payee", "-a"), tagged("payer", "-b")],
+                           datasets=datasets) as engine:
+        with pytest.raises(ValueError, match="Undefined variable 'k'"):
+            await engine.execute(query)
+        given = await engine.execute({**query, "variables": {"k": "-z"}})
+    assert_rows(given, [(10, "pro-z", "free-z")], backend=backend)
+
+
+async def test_an_own_metric_with_a_variable_defaults_to_the_composites_value(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), metrics=[{"name": "total_k", "expression": "sum(orders.amount) * {k}"}],
+                        query_variables={"k": 2})
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        defaulted = await engine.execute({"metrics": ["order_desk.total_k"]})
+        given = await engine.execute({"metrics": ["order_desk.total_k"], "variables": {"k": 1}})
+    assert_rows(defaulted, [(440,)], backend=backend)
+    assert_rows(given, [(220,)], backend=backend)
+
+
+async def test_an_own_metric_with_an_undefined_variable_fails_naming_it(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), metrics=[{"name": "total_k", "expression": "sum(orders.amount) * {k}"}])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        with pytest.raises(ValueError, match="Undefined variable 'k'"):
+            await engine.execute({"metrics": ["order_desk.total_k"], "variables": {"other": 1}})
+
+
 @pytest.mark.parametrize("part", ["fields", "metrics"])
 async def test_a_dialect_definition_is_refused_naming_it(backend: Backend, tmp_path: Path, part: str) -> None:
     native = "upper(plan)" if part == "fields" else "count(*)"

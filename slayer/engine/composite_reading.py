@@ -477,6 +477,7 @@ class _Reduction:
         reading = SlayerDataset.model_validate({
             "name": self.name, "data_source": self.dataset.data_source, "description": self.dataset.description,
             "source_queries": self.stages, "hidden": self.dataset.hidden, "access_tags": list(self.dataset.access_tags),
+            "query_variables": dict(self.dataset.query_variables),
             "default_time_dimension": self.definition.time.name if self.definition.time is not None else None,
             "relationships": [*self.relationships, *self.dataset.relationships],
             "metrics": [self.own_metric(m) for m in self.resolution.metrics if m.name],

@@ -938,8 +938,9 @@ def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: Slay
     key = list(new.composite.key or []) if new.composite is not None else []
     if key:
         entry["primary_key"] = key
-    structure = ext.SourceStructure(filters=list(new.filters) or None, composite=new.composite.model_dump(
-        mode="json", exclude_none=True, by_alias=True, exclude_defaults=True))
+    structure = ext.SourceStructure(filters=list(new.filters) or None, query_variables=dict(new.query_variables),
+                                    composite=new.composite.model_dump(
+                                        mode="json", exclude_none=True, by_alias=True, exclude_defaults=True))
     payload = ext.DatasetPayload(
         entity=new.name, source=structure, hidden=new.hidden, access_tags=list(new.access_tags),
         default_time_dimension=new.default_time_dimension, meta=new.meta, fields=list(new.fields),
