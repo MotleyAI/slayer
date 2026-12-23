@@ -485,6 +485,24 @@ async def test_view_fanout_risk_reported(backend: str, tmp_path: Path) -> None:
     assert_rows(response, [(3, 35)], backend=backend)
 
 
+async def test_a_dimension_across_a_to_many_join_stays_on_its_member(backend: str, tmp_path: Path) -> None:
+    """Spec scenario: A dimension across a to-many join."""
+    line_items = {"name": "line_items", "sql_table": "line_items",
+                  "dimensions": [ID, _dim("order_id", type="number"), _dim("sku")]}
+    orders = {**ORDERS_CUBE, "joins": [{"name": "line_items", "relationship": "one_to_many",
+                                        "sql": "{CUBE}.id = {line_items}.order_id"}]}
+    view = {"name": "ov", "cubes": [{"join_path": "orders", "includes": ["count"]},
+                                    {"join_path": "orders.line_items", "includes": ["sku"]}]}
+    async with imported(backend, tmp_path, project([orders, line_items], view)) as (engine, models, report):
+        assert "sku" not in own_names(models["ov"], "fields")
+        assert "sku" in exposed(members_of(composite_of(models["ov"]))["line_items"], "fields", models["line_items"])
+        assert any(_names(i, "sku") for i in report.issues if i.view == "ov")
+        response = await engine.execute({"population": "ov", "dimensions": ["ov.line_items.sku"],
+                                         "metrics": ["count(ov.line_items.*)"]})
+    # order 3 has no line item: its row reaches none
+    assert_rows(response, [("a", 2), ("b", 1), (None, 0)], backend=backend, ordered=False)
+
+
 def test_view_extends_flattens_member_lists():
     base = CubeView(name="base_view", cubes=[
         CubeViewCubeRef(join_path="orders", includes=["status"])])

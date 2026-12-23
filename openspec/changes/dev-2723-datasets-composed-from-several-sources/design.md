@@ -102,7 +102,8 @@ query-backed dataset's is; `export-osi` without extensions renders its SQL throu
    cardinality and name from the relationship that cube join imported as. A hop whose join was dropped at cube import
    drops the view, reported.
 4. Exposure: `includes` and `excludes` become member lists; each included member gets its view name as a composite
-   field or metric by reference, carrying per-member overrides.
+   field or metric by reference, carrying per-member overrides. A dimension of a member reached over a to-many join
+   keeps no view name: it is read through its member, and reported.
 5. `dimension_remap`: the cube's own dimension binds that field; a path through a join binds the path expression,
    and for a time dimension the join's own key field.
 6. View `measures` and `dimensions`: `{CUBE.x}` and `{x}` read the view's names.
@@ -201,6 +202,8 @@ The parsers (`cube/parser.py`, `cube/js_parser.py`) and `CubeView` / `CubeViewCu
     `VIEW_FANOUT_RISK` warning goes: a composite counts each member's rows once. (user)
 41. A composite's own definitions and filters take `{var}` placeholders, defaulted by its `query_variables`. Weighed:
     refusing them, which drops a Looker explore whose always-applied filter takes a parameter. (user)
+42. A Cube view's dimension across a to-many join stays on its member, reported, because a composite field reads its
+    members to-one. Weighed: a view field (refused by the save rule) and dropping the view. (default)
 
 ## Risks / Trade-offs
 

@@ -17,8 +17,10 @@ imported as. A cube reached twice, under two join aliases or two `cubes` entries
 members. `includes` (a list, or `"*"`) and `excludes` SHALL select what each member exposes. Each included member
 SHALL have a name on the view as Cube gives it: its own name, prefixed by the cube's name or `alias` under
 `prefix: true`, or the per-member `alias`; a per-member `title`, `description`, `format` or `meta` SHALL override the
-cube's on the view alone. A view with `public: false` SHALL import hidden. A view naming a cube that did not import,
-or a join that was dropped, SHALL be dropped with a report naming it.
+cube's on the view alone. A dimension of a cube reached over a to-many join SHALL stay on its member, read through the
+view as `<view>.<member>.<dimension>`, and SHALL be reported, since a composite field reads its members to-one. A view
+with `public: false` SHALL import hidden. A view naming a cube that did not import, or a join that was dropped, SHALL
+be dropped with a report naming it.
 
 #### Scenario: A view over one cube
 - **WHEN** a view includes `orders.paid_sum` (`sum` over `{CUBE}.amount`, filter `{CUBE}.status = 'paid'`) and
@@ -34,6 +36,10 @@ or a join that was dropped, SHALL be dropped with a report naming it.
 #### Scenario: Prefix and alias
 - **WHEN** a view lists `orders.customers` with `prefix: true`, `alias: buyer` and `includes: [name]`
 - **THEN** the view has the field `buyer_name`
+
+#### Scenario: A dimension across a to-many join
+- **WHEN** `orders` joins `line_items` one-to-many and a view lists `orders` and `orders.line_items` including `sku`
+- **THEN** the view has no field `sku`, `ov.line_items.sku` reads it, and the report names `sku`
 
 #### Scenario: A hidden view
 - **WHEN** a view declares `public: false`

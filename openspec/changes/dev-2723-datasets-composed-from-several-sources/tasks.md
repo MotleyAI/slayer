@@ -151,10 +151,10 @@ Standing conditions for every stage:
 
 ## 10. Cube importer
 
-- [ ] 10.1 Parse view `dimensions` (with `shared`), `measures`, `dimension_remap` and join `alias`, in YAML and
+- [x] 10.1 Parse view `dimensions` (with `shared`), `measures`, `dimension_remap` and join `alias`, in YAML and
   JavaScript. Verify the parser cases of 1.13.
-- [ ] 10.2 Convert views by design A8; remove the facade conversion. Verify 1.13 and 1.14.
-- [ ] 10.3 Report categories for the constructs that do not import. Verify the reported cases of 1.13.
+- [x] 10.2 Convert views by design A8; remove the facade conversion. Verify 1.13 and 1.14.
+- [x] 10.3 Report categories for the constructs that do not import. Verify the reported cases of 1.13.
 
 ## 11. Docs
 
