@@ -33,7 +33,8 @@ expression over the alias of the join that bound it.
 For an interval hop on a range key whose bounds are dates or timestamps, where the condition's portable form is the
 one emitted, the upper test SHALL be emitted as a
 comparison of the instant with `COALESCE(end, <greatest value>)`, the greatest value being the greatest the database's
-type holds (its infinity where the type has one), with no `OR`. An instant equal to that greatest value SHALL
+type holds (its infinity where the type has one; on Snowflake, whose timestamps have no greatest value, the last
+instant of its greatest date), with no `OR`. An instant equal to that greatest value SHALL
 therefore match no open-ended row with an exclusive end. A range key of any other type SHALL keep the test as
 written, and a dialect entry SHALL be emitted as written. A condition whose upper test omits the `end is null or` guard SHALL be emitted as written, so its open-ended
 rows match nothing.

@@ -9,14 +9,54 @@ Tests that execute on in-process DuckDB / SQLite or `pytest-postgresql` are unit
 
 ## 1. Probes before the tests (pr-tests)
 
-- [ ] 1.1 ClickHouse floor: with the repo's testcontainers fixture, find the least server version on which a range
+- [x] 1.1 ClickHouse floor: with the repo's testcontainers fixture, find the least server version on which a range
   test in a `LEFT JOIN`'s `ON` runs under the settings SLayer's ClickHouse dialect sends (24.10 refuses, 25.8 accepts;
   `join_use_nulls=1` refuses on both), and how SLayer's dialect emits `lead(...) over` there (24.10 has no `LEAD`).
   Record the version and the findings in this file under the task. Verify by the probe's output.
-- [ ] 1.2 Greatest values: for each Tier 1 database, the greatest value its `DATE` and timestamp types hold, as a
+
+  Findings (2026-12-23; servers 24.10.2, 24.10.4, 24.11.5, 24.12.6, 25.1.8, 25.3.14, 25.4.13, 25.5.11, 25.6.13,
+  25.7.8, 25.8.33; no settings sent beyond SLayer's defaults):
+  - **Floor: 24.12.** A `LEFT JOIN … ON key = key AND range` runs from 24.12 on, in both the `COALESCE` and the
+    `OR` form. On 24.11 and older it is refused (`join expression contains column from left and right table`) unless
+    `allow_experimental_join_condition = 1` is sent. The test image `24-alpine` is 24.10.2, below the floor.
+  - **A hop with no equality pair fails on every version** (`Cannot determine join keys`), with
+    `allow_experimental_join_condition = 1` or an `ON 1 = 1 AND …` too: a condition-only hop (the band lookup) is
+    refused before it runs on ClickHouse at any version, under `sql/conditioned-joins` › Limits.
+  - `join_use_nulls = 1` refuses a range test in `ON` on every version; SLayer does not send it.
+  - SLayer emits `lead(x) over (…)` as `leadInFrame(x) OVER (… ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED
+    FOLLOWING)`, which runs on every version (`lead` itself exists only from 25.6, and there refuses an explicit
+    frame). Over a non-`Nullable` column the last row gets the type's default (`1970-01-01` for `Date`), not NULL;
+    `leadInFrame(toNullable(x))` gives NULL.
+  - Native `ASOF LEFT JOIN … ON k = k AND t >= s` runs on every version; with no equality it is refused
+    (`ASOF join needs at least one equi-join column`).
+  - Greatest values: `Date` 2149-06-06, `Date32` 2299-12-31, `DateTime` 2106-02-07 06:28:15, `DateTime64`
+    2299-12-31 23:59:59.999999 (depends on the column's type, not only on SLayer's logical type).
+- [x] 1.2 Greatest values: for each Tier 1 database, the greatest value its `DATE` and timestamp types hold, as a
   literal the dialect can emit (infinity on Postgres and DuckDB). Record the table here. Verify by a live
   `SELECT <instant> < COALESCE(NULL, <literal>)` per database that runs locally; the rest from documentation, checked
   in CI by task 2.14.
+
+  Findings (2026-12-23). "Live" means probed with `<lesser> < COALESCE(NULL, <literal>)` true,
+  `<literal> < COALESCE(NULL, <literal>)` false, and one step past the literal refused or wrapping:
+
+  | Database | Date | Timestamp | Source |
+  |---|---|---|---|
+  | SQLite | `'9999-12-31'` (ISO text) | `'9999-12-31 23:59:59.999999'` | live |
+  | DuckDB | `DATE 'infinity'` | `TIMESTAMP 'infinity'`, `TIMESTAMPTZ 'infinity'` | live (1.5) |
+  | MotherDuck | as DuckDB | as DuckDB | DuckDB's engine; no token here |
+  | Postgres | `DATE 'infinity'` | `TIMESTAMP 'infinity'`, `TIMESTAMPTZ 'infinity'` | live (16) |
+  | Redshift | `DATE '5874897-12-31'` (no date infinity) | `TIMESTAMP 'infinity'` | live (Serverless) |
+  | MySQL, MariaDB | `DATE '9999-12-31'` | `TIMESTAMP '9999-12-31 23:59:59.999999'` (a `DATETIME(6)`) | live (8.0, 11.8) |
+  | SQL Server | `CAST('9999-12-31' AS DATE)` | `CAST('9999-12-31 23:59:59.9999999' AS DATETIME2)` | live (2022) |
+  | Oracle | `DATE '9999-12-31'` | `TIMESTAMP '9999-12-31 23:59:59.999999999'` | live (23 free) |
+  | ClickHouse | `toDate32('2299-12-31')`; a `Date` column holds at most 2149-06-06 | `toDateTime64('2299-12-31 23:59:59.999999', 6)`; `DateTime` at most 2106-02-07 06:28:15 | live (task 1.1) |
+  | Trino | `DATE '5881580-07-11'` | `TIMESTAMP '294247-01-10 04:00:54.775807'` | live (483); one day more is refused |
+  | Presto | `DATE '5881580-07-11'` | `TIMESTAMP '292278994-08-17 07:12:55.807'` | live (0.300); one step more wraps silently |
+  | Spark | `DATE '+5881580-07-11'` | `TIMESTAMP '+294247-01-10 04:00:54.775807'` | live (3.5.10, 4.3.0); 9999-12-31 is not the greatest |
+  | Snowflake | `DATE '5881580-07-11'` (days are 32-bit: one more wraps to -5877641-06-23; a later literal parses but compares as negative) | none exists (`TIMESTAMP_NTZ_FROM_PARTS` orders year 2,144,632,036); the bound is `'5881580-07-11 23:59:59.999999999'` per decision 31 | live |
+  | BigQuery | `DATE '9999-12-31'` | `TIMESTAMP '9999-12-31 23:59:59.999999+00'`, `DATETIME '9999-12-31 23:59:59.999999'` | live |
+
+  A Python driver cannot read most of these values back, so a test compares them in SQL, never in a result row.
 
 ## 2. Tests (pr-tests): each fails before sections 3–9
 

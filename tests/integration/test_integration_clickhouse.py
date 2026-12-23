@@ -102,6 +102,13 @@ from tests._dev2120_fixtures import (
     server_table_statements as dev2120_table_statements,
 )
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_parity,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
@@ -2944,3 +2951,106 @@ def non_null_ds(clickhouse_container) -> Generator[DatasourceConfig]:
 @pytest.mark.integration
 class TestClickHouseNonNullIngestion(NonNullIngestionChecks):
     seed = NonNullSeed(keys=False)
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant, › Parity, › An old ClickHouse server), on a server at the floor and one below it
+# ---------------------------------------------------------------------------
+
+_CONDITIONED_IMAGE = "clickhouse/clickhouse-server:25.8"
+
+
+def _conditioned_storage(container, db_name: str, tmp_path_factory) -> YAMLStorage:
+    with disposable_engine(_ds_url_for_db(container, db_name)) as engine:
+        with engine.begin() as conn:
+            for stmt in conditioned_statements("clickhouse"):
+                conn.execute(sa.text(stmt))
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("clickhouse_conditioned")))
+    run_sync(storage.save_datasource(_ds_config(container, db_name)))
+    for model in conditioned_datasets(data_source="testclickhouse"):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+@pytest.fixture(scope="module")
+def _clickhouse_conditioned_storage(tmp_path_factory):
+    container = ClickHouseContainer(_CONDITIONED_IMAGE).with_env("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1")
+    with container as c:
+        db_name = _create_module_db(c)
+        try:
+            yield _conditioned_storage(c, db_name, tmp_path_factory)
+        finally:
+            _drop_module_db(c, db_name)
+
+
+@pytest.fixture(scope="module")
+def _old_clickhouse_conditioned_storage(clickhouse_container, tmp_path_factory):
+    db_name = _create_module_db(clickhouse_container)
+    try:
+        yield _conditioned_storage(clickhouse_container, db_name, tmp_path_factory)
+    finally:
+        _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.mark.integration
+class TestClickHouseConditionedRelationships:
+    async def test_tier_at_sale_tier_now_and_as_of(self, _clickhouse_conditioned_storage) -> None:
+        await check_tiers(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
+
+    async def test_the_boundary_instant_joins_no_version(self, _clickhouse_conditioned_storage) -> None:
+        await check_boundary(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
+
+    async def test_native_and_generic_as_of_return_the_same_rows(self, _clickhouse_conditioned_storage) -> None:
+        await check_parity(SlayerQueryEngine(storage=_clickhouse_conditioned_storage), read="clickhouse")
+
+    async def test_a_server_below_the_floor_refuses_before_running(self, _old_clickhouse_conditioned_storage) -> None:
+        engine = SlayerQueryEngine(storage=_old_clickhouse_conditioned_storage)
+        with pytest.raises(SlayerError) as raised:
+            await engine.execute(SlayerQuery.model_validate({
+                "dimensions": ["orders.tier_at_sale.tier"],
+                "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}]}))
+        assert "24.12" in str(raised.value) and "ClickHouse" in str(raised.value)
+
+
+# ---------------------------------------------------------------------------
+# lag / lead past a partition's edge read NULL on a non-Nullable column
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _clickhouse_offsets_storage(clickhouse_container, tmp_path_factory):
+    db_name = _create_module_db(clickhouse_container)
+    try:
+        with disposable_engine(_ds_url_for_db(clickhouse_container, db_name)) as engine:
+            with engine.begin() as conn:
+                conn.execute(sa.text("CREATE TABLE changes (customer_id Int32, changed_at Date) "
+                                     "ENGINE = MergeTree ORDER BY customer_id"))
+                conn.execute(sa.text("INSERT INTO changes VALUES (7, '2023-01-01'), (7, '2025-01-01'), "
+                                     "(8, '2024-06-01')"))
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("clickhouse_offsets")))
+        run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
+        window = "over (partition by customer_id order by changed_at)"
+        run_sync(storage.save_dataset(SlayerDataset(
+            name="changes", source="changes", data_source="testclickhouse",
+            fields=[
+                DatasetField(name="customer_id", datatype=DataType.INTEGER),
+                DatasetField(name="changed_at", datatype=DataType.DATE),
+                DatasetField(name="next_at", datatype=DataType.DATE, expression=f"lead(changed_at) {window}"),
+                DatasetField(name="prev_at", datatype=DataType.DATE, expression=f"lag(changed_at) {window}"),
+            ],
+        )))
+        yield storage
+    finally:
+        _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.mark.integration
+class TestClickHouseOffsetsPastTheEdge:
+    async def test_lead_and_lag_read_null_past_the_partition(self, _clickhouse_offsets_storage) -> None:
+        resp = await SlayerQueryEngine(storage=_clickhouse_offsets_storage).execute(SlayerQuery.model_validate({
+            "population": "changes",
+            "dimensions": ["changes.customer_id", "changes.changed_at", "changes.next_at", "changes.prev_at"]}))
+        got = sorted((r["changes.customer_id"], str(r["changes.changed_at"]), r["changes.next_at"],
+                      r["changes.prev_at"]) for r in resp.data)
+        assert got == [(7, "2023-01-01", date(2025, 1, 1), None), (7, "2025-01-01", None, date(2023, 1, 1)),
+                       (8, "2024-06-01", None, None)]

@@ -15,9 +15,11 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import (
     PopulationInferenceError, UnrelatedDatasetError, UnresolvableDimensionRelationshipError,
 )
+from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 
+from tests import _conditioned_fixtures as cf
 from tests._dev2219_fixtures import (
     DIALECTS,
     DS,
@@ -428,3 +430,61 @@ class TestRootLessConsumer:
             named = await outcome(engine, q(population="pc", dimensions=dimensions, **RAW))
         assert named[0] == "ok"
         assert named[1]
+
+
+# --------------------------------------------------------------------------- #
+# Conditioned edges (spec: models/relationship-conditions › A stage inherits a conditioned edge only with every field
+# it reads)
+# --------------------------------------------------------------------------- #
+_STAGE_REVENUE = {"metric": "sum(orders.amount)", "alias": "revenue"}
+_FINAL_REVENUE = {"metric": "sum(s.revenue)", "alias": "revenue"}
+_COUNT_S = {"metric": "count(s.*)", "alias": "n"}
+
+
+def _over_orders(*dimensions: str) -> SlayerQuery:
+    return q(name="s", population="orders", dimensions=["orders.id", *dimensions], metrics=[_STAGE_REVENUE])
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+class TestConditionedEdges:
+    async def test_the_instant_passes_through(self, cond_backend: str) -> None:
+        stages = [_over_orders("orders.customer_id", "orders.order_date"),
+                  q(population="s", dimensions=["s.tier_at_sale.tier"], metrics=[_FINAL_REVENUE])]
+        async with cf.engine(cond_backend) as eng:
+            resp = await eng.execute(stages)
+        assert by(resp, key="s.tier_at_sale.tier", value="revenue") == cf.TIER_AT_SALE_REVENUE
+
+    async def test_the_instant_dropped_drops_the_edge(self, cond_backend: str) -> None:
+        stages = [_over_orders("orders.customer_id"),
+                  q(population="s", dimensions=["s.tier_at_sale.tier"], metrics=[_FINAL_REVENUE])]
+        async with cf.engine(cond_backend) as eng:
+            with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
+                await eng.execute(stages)
+        assert "tier_at_sale" in str(refused.value), str(refused.value)
+
+    async def test_a_renamed_non_key_field_the_condition_reads_is_remapped(self, cond_backend: str) -> None:
+        stages = [q(name="s", population="emp", dimensions=["emp.empno", {"field": "emp.sal", "alias": "salary"}]),
+                  q(population="s", dimensions=["s.grade.grade"], metrics=[_COUNT_S])]
+        async with cf.engine(cond_backend) as eng:
+            resp = await eng.execute(stages)
+        assert by(resp, key="s.grade.grade", value="n") == {1: 1, 3: 1, 4: 1, 5: 1}
+
+    async def test_an_as_of_edge_is_not_inherited(self, cond_backend: str) -> None:
+        stages = [q(name="s", population="plan_history", dimensions=[
+            "plan_history.customer_id", "plan_history.plan_id", "plan_history.valid_from", "plan_history.valid_to"]),
+            q(population="s", dimensions=["s.plan.name"], metrics=[_COUNT_S])]
+        async with cf.engine(cond_backend) as eng:
+            with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
+                await eng.execute(stages)
+        assert "plan" in str(refused.value), str(refused.value)
+
+    async def test_a_dialect_only_condition_is_not_inherited(self, cond_backend: str) -> None:
+        text = "sal >= grade.losal AND sal <= grade.hisal"
+        band = cf.rel("salgrade", name="grade", condition=ExpressionObject(nonportable_dialects=[
+            DialectEntry(dialect="DUCKDB", expression=text), DialectEntry(dialect="SQLITE", expression=text)]))
+        stages = [q(name="s", population="emp", dimensions=["emp.empno", "emp.sal"]),
+                  q(population="s", dimensions=["s.grade.grade"], metrics=[_COUNT_S])]
+        async with cf.engine(cond_backend, cf.all_datasets(emp=cf.emp_dataset(relationships=[band]))) as eng:
+            with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
+                await eng.execute(stages)
+        assert "grade" in str(refused.value), str(refused.value)

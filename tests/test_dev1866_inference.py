@@ -9,17 +9,22 @@ No SQL is executed here — executed-value parity lives in
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from slayer.core.enums import TimeGranularity
 from slayer.core.errors import PopulationErrorReason, PopulationInferenceError
+from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import QueryDimension, SlayerQuery, TimeDimension
 from slayer.engine.population.inference import (
     PopulationChoice,
     determination_items,
     infer_population,
 )
+from slayer.storage.yaml_storage import YAMLStorage
 
+from tests import _conditioned_fixtures as cf
 from tests._dev1866_fixtures import (
     DS_CHAIN,
     DS_NAMED,
@@ -344,3 +349,37 @@ class TestDeterminationItems:
             ),
         )
         assert items == {"customers.region"}
+
+
+# --------------------------------------------------------------------------- #
+# Conditioned hops determine by their proof (spec: models/relationship-conditions › A conditioned hop's cardinality
+# is proven, declared or unproven; › Conditioned hops work wherever hops work)
+# --------------------------------------------------------------------------- #
+async def _conditioned_storage(tmp_path: Path, datasets: list[SlayerDataset]) -> YAMLStorage:
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+    await storage.save_datasource(DatasourceConfig(name=cf.DS, type="sqlite", database=":memory:"))
+    for dataset in datasets:
+        await storage.save_dataset(dataset, _validate=False)
+    return storage
+
+
+class TestConditionedHops:
+    async def test_a_band_hop_determines_its_grade(self, tmp_path: Path) -> None:
+        storage = await _conditioned_storage(tmp_path, cf.all_datasets())
+        choice = await infer_population(query=SlayerQuery.model_validate(
+            {"dimensions": ["emp.ename", "salgrade.grade"]}), storage=storage)
+        assert choice.dataset_name == "emp"
+
+    async def test_an_interval_hop_determines_its_version(self, tmp_path: Path) -> None:
+        datasets = cf.all_datasets(orders=cf.orders_dataset(relationships=[cf.tier_at_sale()]))
+        storage = await _conditioned_storage(tmp_path, datasets)
+        choice = await infer_population(query=SlayerQuery.model_validate(
+            {"dimensions": ["orders.id", "tier_history.tier"]}), storage=storage)
+        assert choice.dataset_name == "orders"
+
+    async def test_an_unproven_band_hop_determines_nothing(self, tmp_path: Path) -> None:
+        datasets = cf.all_datasets(salgrade=cf.salgrade_dataset(with_range_key=False))
+        storage = await _conditioned_storage(tmp_path, datasets)
+        with pytest.raises(PopulationInferenceError):
+            await infer_population(query=SlayerQuery.model_validate(
+                {"dimensions": ["emp.ename", "salgrade.grade"]}), storage=storage)

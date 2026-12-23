@@ -100,6 +100,12 @@ from tests._dev2120_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._exact_decimal_fixtures import SUM_AMOUNT, big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
@@ -2168,3 +2174,26 @@ def non_null_ds(spark_server: Server) -> Iterator[DatasourceConfig]:
 
 class TestSparkNonNullIngestion(NonNullIngestionChecks):
     seed = NonNullSeed(keys=False, stated=False)
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _spark_conditioned_storage(spark_server: Server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[YAMLStorage]:
+    with _seeded_database(spark_server, conditioned_statements("spark")) as database:
+        yield _storage(
+            str(tmp_path_factory.mktemp("spark_conditioned")), _datasource(*spark_server, schema_name=database),
+            conditioned_datasets(data_source=_DS),
+        )
+
+
+class TestSparkConditionedRelationships:
+    async def test_tier_at_sale_tier_now_and_as_of(self, _spark_conditioned_storage: YAMLStorage) -> None:
+        await check_tiers(SlayerQueryEngine(storage=_spark_conditioned_storage))
+
+    async def test_the_boundary_instant_joins_no_version(self, _spark_conditioned_storage: YAMLStorage) -> None:
+        await check_boundary(SlayerQueryEngine(storage=_spark_conditioned_storage))

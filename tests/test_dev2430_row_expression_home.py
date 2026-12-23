@@ -28,6 +28,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 
+from tests import _conditioned_fixtures as cf
 from tests._dev1945_fixtures import UNPARSEABLE_SQL
 from tests._dev2119_fixtures import bucket
 from tests._dev2212_fixtures import (
@@ -434,3 +435,35 @@ async def test_a_field_filter_with_sibling_operands_still_restricts_by_associati
                          filters=[f"{SIBLINGS} > 100"])
     assert table(resp, R, "m") == rows(("EAST", 1))
     assert kinds(resp, "semi_join_pushed")
+
+
+# --------------------------------------------------------------------------- #
+# A combination across a conditioned hop is homed by the hop's proof (spec: models/relationship-conditions › A
+# conditioned hop's cardinality is proven, declared or unproven)
+# --------------------------------------------------------------------------- #
+async def _one(eng: SlayerQueryEngine, population: str, metric: str) -> Any:
+    resp = await eng.execute(cf.q(population=population, metrics=[{"metric": metric, "alias": "v"}]))
+    (row,) = resp.data
+    return cf.norm(row["v"])
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_combination_across_an_interval_hop_is_homed_on_the_source(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        got = await _one(eng, "orders", "sum(case when orders.tier_at_sale.tier = 'gold' then orders.amount else 0 end)")
+    assert got == 500.0
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_combination_across_a_band_hop_is_homed_on_the_source(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        got = await _one(eng, "emp", "sum(case when emp.grade.grade >= 4 then 1 else 0 end)")
+    assert got == 2.0
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_combination_across_an_unproven_condition_is_refused(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        with pytest.raises(UnsafeRelationshipInputError) as refused:
+            await _one(eng, "orders", "sum(case when orders.later_returns.reason = 'late' then orders.amount else 0 end)")
+    assert "later_returns" in str(refused.value), str(refused.value)

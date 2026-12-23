@@ -97,6 +97,12 @@ from tests._dev2120_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_list_refusals
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._dotted_schema import DottedSchemaChecks, Seed, seed_statements as dotted_seed_statements
 from tests._engine_helpers import disposable_engine
@@ -2319,3 +2325,23 @@ def non_null_ds(oracle: _Server) -> Iterator[DatasourceConfig]:
 
 class TestOracleNonNullIngestion(NonNullIngestionChecks):
     pass
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _oracle_conditioned(oracle: _Server, tmp_path_factory):
+    with _seeded_user(oracle, conditioned_statements("oracle")) as ds:
+        yield _storage(str(tmp_path_factory.mktemp("ora_conditioned")), ds, conditioned_datasets(data_source=_DS))
+
+
+class TestOracleConditionedRelationships:
+    async def test_tier_at_sale_tier_now_and_as_of(self, _oracle_conditioned) -> None:
+        await check_tiers(SlayerQueryEngine(storage=_oracle_conditioned))
+
+    async def test_the_boundary_instant_joins_no_version(self, _oracle_conditioned) -> None:
+        await check_boundary(SlayerQueryEngine(storage=_oracle_conditioned))

@@ -161,6 +161,7 @@ and `importers` groups, already mapped in `architecture/index.yaml`.
 30. **A conditioned hop is identical only to itself** in route counting, canonical paths and home selection. (codex)
 31. **The greatest value is the greatest the database's type holds**: infinity on Postgres and DuckDB, where it is a
     value of the type, the greatest finite date or timestamp elsewhere; the boundary instant is tested live. (codex)
+    ; on Snowflake, whose timestamps have no greatest value, the last instant of its greatest date. (user)
 32. **Stage inheritance extracts the fields a condition reads on each side** and remaps the stage side to the
     stage's pass-through fields. (codex)
 33. **Stored-format mechanics:** a version-5 reader and writer, the relationship fingerprint covers the condition,
