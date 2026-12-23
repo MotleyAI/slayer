@@ -1,0 +1,138 @@
+## REMOVED Requirements
+
+### Requirement: View facades carry their dependencies
+**Reason**: A view no longer imports as a dataset holding copies of its cubes' fields and measures. It imports as a
+composite dataset whose members expose them by reference, so nothing is copied and no dependency has to be carried.
+**Migration**: Import the Cube project again; each view is written as a composite dataset
+(`models/composite-datasets`). Datasets imported from views before this change keep working as stored.
+
+## ADDED Requirements
+
+### Requirement: A view imports as a composite dataset
+
+A Cube view whose `cubes` entries all start at one root cube SHALL import as a `base` composite dataset
+(`models/composite-datasets`) over the datasets its cubes imported as: the root as the base, and one member for each
+cube on each `join_path`, at any depth, joined by the keys, type and cardinality of the relationship that cube join
+imported as. A cube reached twice, under two join aliases or two `cubes` entries with an `alias`, SHALL be two
+members. `includes` (a list, or `"*"`) and `excludes` SHALL select what each member exposes. Each included member
+SHALL have a name on the view as Cube gives it: its own name, prefixed by the cube's name or `alias` under
+`prefix: true`, or the per-member `alias`; a per-member `title`, `description`, `format` or `meta` SHALL override the
+cube's on the view alone. A view with `public: false` SHALL import hidden. A view naming a cube that did not import,
+or a join that was dropped, SHALL be dropped with a report naming it.
+
+#### Scenario: A view over one cube
+- **WHEN** a view includes `orders.paid_sum` (`sum` over `{CUBE}.amount`, filter `{CUBE}.status = 'paid'`) and
+  `orders.status`
+- **THEN** it imports as a composite with base `orders`, and `paid_sum` on the view returns 30
+
+#### Scenario: A join path two cubes deep
+- **WHEN** `orders` joins `customers`, `customers` joins `regions`, and a view lists `orders`, `orders.customers` and
+  `orders.customers.regions`, including `regions.name` as `region`
+- **THEN** it imports with members `customers` and `regions`, and counting orders by `region` on the view returns the
+  counts the same query returns over the three datasets
+
+#### Scenario: Prefix and alias
+- **WHEN** a view lists `orders.customers` with `prefix: true`, `alias: buyer` and `includes: [name]`
+- **THEN** the view has the field `buyer_name`
+
+#### Scenario: A hidden view
+- **WHEN** a view declares `public: false`
+- **THEN** it imports as a hidden composite
+
+#### Scenario: A member cube that did not import
+- **WHEN** a view lists `orders.ghost` and no cube `ghost` exists
+- **THEN** the view is dropped and the report names `ghost`
+
+### Requirement: View members are references
+
+A member a view includes SHALL read the cube's imported field or metric itself, never a copy: every included measure
+SHALL be available on the view, calculated measures and measures built on other measures included, and a later edit
+of the imported field or metric SHALL change what the view returns.
+
+#### Scenario: A calculated measure
+- **WHEN** cube `orders` declares `paid_share` as `{paid_sum} / {total}` over its measures `paid_sum` and `total`
+  (`sum` of `amount`), and a view includes only `paid_share`
+- **THEN** the view imports with `paid_share`, which returns 30 / 35
+
+#### Scenario: An edit of the cube's metric
+- **WHEN** the imported `orders.paid_sum` is edited to filter on `status = 'open'`
+- **THEN** `paid_sum` on the view returns 5 without the view being imported or saved again
+
+### Requirement: A multi-fact view imports as a shared composite
+
+A view whose `cubes` entries start at several root cubes and declares no shared dimension SHALL import as a `shared`
+composite dataset: each root cube that another root cube joins SHALL become a shared relationship to its dataset,
+bound by each other root cube through its join path to it; every other root cube SHALL be a member. A member with no
+join path to such a cube SHALL leave that shared relationship unbound.
+
+#### Scenario: Two facts over common dimension cubes
+- **WHEN** cubes `orders` and `returns` each join `customers` and `dates`, and a view lists `orders`, `returns`,
+  `customers` and `dates` at root level
+- **THEN** it imports with members `orders` and `returns` and shared relationships to `customers` and `dates`, and a
+  query for an `orders` measure and a `returns` measure by `customers.name` on the view returns each customer once
+  with each measure counted over its own cube's rows
+
+#### Scenario: A fact with no path to a dimension cube
+- **WHEN** a third root cube `ad_spend` joins `dates` and not `customers`
+- **THEN** the view imports with `ad_spend` leaving the `customers` shared relationship unbound, and its measure by
+  `customers.name` is in the row whose name is NULL
+
+### Requirement: Shared view dimensions import as shared relationships
+
+A view dimension with `shared: true` SHALL import as a shared value of a `shared` composite, bound for each `cubes`
+entry by that entry's `dimension_remap`: to the cube's own dimension, or through a join path to another cube's
+dimension. A shared dimension every entry remaps to a time dimension SHALL be the composite's time shared
+relationship, each member bound to the field that time dimension imported as; a time remap that reaches a date cube
+through a join SHALL bind the field the join is keyed on. Two `cubes` entries for one cube under two `alias`es SHALL
+be two members.
+
+#### Scenario: Facts with dimensions of their own
+- **WHEN** a view declares shared dimensions `date` and `branch`, and lists `income` remapping `date` to
+  `income.received_at` and `branch` to `income.branch`, and `expenses` remapping them to `expenses.spent_at` and
+  `expenses.branch`
+- **THEN** it imports as a `shared` composite with the time shared relationship `date` and the shared value `branch`,
+  and grouping both cubes' `amount` sums by `branch` and month of `date` returns one row per branch and month either
+  cube has
+
+#### Scenario: One fact in two roles
+- **WHEN** a view lists `tickets` as `opened` remapping `date` to `tickets.opened_on.date` and as `resolved` remapping
+  it to `tickets.resolved_on.date`, `opened_on` and `resolved_on` being join aliases to `dates` keyed on the day of
+  `opened_at` and of `resolved_at`
+- **THEN** it imports with members `opened` and `resolved`, and counting each by `date` places a ticket opened on one
+  day and resolved on another in two different rows
+
+### Requirement: View measures, dimensions and default filters import
+
+A view's own `measures` and non-shared `dimensions` SHALL import as the composite's metrics and fields, their
+references to the view's members read by the names the view gives them. A view's `default_filters` SHALL import as
+the composite's `filters`.
+
+#### Scenario: A measure across facts
+- **WHEN** a multi-fact view declares `refund_rate` as
+  `{CUBE.returns_total_refund} / NULLIF({CUBE.orders_total_amount}, 0)`
+- **THEN** the composite has the metric `refund_rate`, which by customer returns each customer's refunds over their
+  order total
+
+#### Scenario: A default filter
+- **WHEN** a view declares the default filter `status` equals `paid`
+- **THEN** counting the view's rows returns 2
+
+### Requirement: View constructs that do not import are reported
+
+Each of these SHALL be reported under a category of its own, naming the view and the member, and SHALL NOT be
+converted: a `default_filters` entry with `unless`, or whose operator has no Mode B form (the rest of the view
+imports without that filter); a view `access_policy`; a view measure with `multi_stage`; a time remap that is neither
+a cube's own time dimension nor the key of a join to a date cube (the view is dropped). `folders` SHALL be kept in
+the composite's `meta` and reported, as before.
+
+#### Scenario: A default filter with unless
+- **WHEN** a view's default filter carries `unless`
+- **THEN** the view imports without that filter and the report names the view and the filter
+
+#### Scenario: An access policy
+- **WHEN** a view declares `access_policy`
+- **THEN** the view imports and the report names the policy as not converted
+
+#### Scenario: A multi-stage view measure
+- **WHEN** a view measure declares `multi_stage: true`
+- **THEN** the view imports without that measure and the report names it
