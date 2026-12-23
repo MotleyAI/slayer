@@ -150,3 +150,33 @@ def test_validity_dimensions_without_a_natural_entity(db: Path) -> None:
     assert history.get_field("valid_to") is not None
     assert _range_keys(history) == []
     assert [e for e in _naming(result, "tier_history") if re.search(r"validity|window", e.message, re.IGNORECASE)]
+
+
+def _unread_dimension(name: str) -> Any:
+    """The model with dimension ``name``'s SQL unparseable, so the import drops it."""
+    def edit(model: dict[str, Any]) -> dict[str, Any]:
+        model["dimensions"] = [{**d, "expr": f"{name} +"} if d["name"] == name else d
+                               for d in model["dimensions"]]
+        return model
+    return edit
+
+
+def test_a_dropped_instant_drops_the_relationship_with_a_report(db: Path) -> None:
+    result = import_dbt(_models(orders=_unread_dimension("order_date")), db=db)
+    found = datasets_of(result)
+    assert found["orders"].get_field("order_date") is None
+    assert _to_history(found["orders"]) == []
+    assert [e for e in _naming(result, "orders", "order_date") if re.search(r"validity|version", e.message,
+                                                                             re.IGNORECASE)], result.entries
+
+
+def test_a_dropped_window_bound_drops_the_range_key_and_the_relationship_with_a_report(db: Path) -> None:
+    result = import_dbt(_models(tier_history=_unread_dimension("valid_to")), db=db)
+    found = datasets_of(result)
+    assert found["tier_history"].get_field("valid_to") is None
+    assert _range_keys(found["tier_history"]) == []
+    assert _to_history(found["orders"]) == []
+    assert [e for e in _naming(result, "tier_history", "valid_to") if re.search(r"validity|window", e.message,
+                                                                                 re.IGNORECASE)], result.entries
+    assert [e for e in _naming(result, "orders", "valid_to") if re.search(r"validity|version", e.message,
+                                                                          re.IGNORECASE)], result.entries

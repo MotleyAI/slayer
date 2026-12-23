@@ -13,7 +13,7 @@ from slayer.core.relationship_walker import OrientedRelationship, declared_token
 from slayer.core import vocabulary
 from slayer.core.names import check_name
 from slayer.core.models import (
-    DatasetRelationship, SlayerDataset, _check_relationship_keys, check_relationship_key_lists,
+    DatasetRelationship, SlayerDataset, _check_relationship_keys, check_relationship_key_lists, condition_identity,
 )
 
 __all__ = [
@@ -112,9 +112,8 @@ def _check_unique(matches: list[_Candidate], *, label: str) -> None:
 
 def _same_condition(candidate: _Candidate, *, relationship: DatasetRelationship, declaring: str) -> bool:
     """Does ``candidate`` join on ``relationship``'s condition? A condition reads from its declaring side."""
-    if candidate.relationship.condition is None and relationship.condition is None:
-        return True
-    return candidate.declaring == declaring and candidate.relationship.condition == relationship.condition
+    mine, theirs = condition_identity(candidate.relationship.condition), condition_identity(relationship.condition)
+    return mine == theirs and (mine is None or candidate.declaring == declaring)
 
 
 def _cardinality_label(cardinality: RelationshipCardinality | None) -> str:

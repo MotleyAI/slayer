@@ -3025,10 +3025,10 @@ def _clickhouse_offsets_storage(clickhouse_container, tmp_path_factory):
     try:
         with disposable_engine(_ds_url_for_db(clickhouse_container, db_name)) as engine:
             with engine.begin() as conn:
-                conn.execute(sa.text("CREATE TABLE changes (customer_id Int32, changed_at Date) "
+                conn.execute(sa.text("CREATE TABLE changes (customer_id Int32, changed_at Date, tags Array(String)) "
                                      "ENGINE = MergeTree ORDER BY customer_id"))
-                conn.execute(sa.text("INSERT INTO changes VALUES (7, '2023-01-01'), (7, '2025-01-01'), "
-                                     "(8, '2024-06-01')"))
+                conn.execute(sa.text("INSERT INTO changes VALUES (7, '2023-01-01', ['a']), (7, '2025-01-01', ['b']), "
+                                     "(8, '2024-06-01', ['c'])"))
         storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("clickhouse_offsets")))
         run_sync(storage.save_datasource(_ds_config(clickhouse_container, db_name)))
         window = "over (partition by customer_id order by changed_at)"
@@ -3039,6 +3039,11 @@ def _clickhouse_offsets_storage(clickhouse_container, tmp_path_factory):
                 DatasetField(name="changed_at", datatype=DataType.DATE),
                 DatasetField(name="next_at", datatype=DataType.DATE, expression=f"lead(changed_at) {window}"),
                 DatasetField(name="prev_at", datatype=DataType.DATE, expression=f"lag(changed_at) {window}"),
+                DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
+                DatasetField(name="next_tags", datatype=DataType.ARRAY, element_type=DataType.STRING,
+                             expression=f"lead(tags) {window}"),
+                DatasetField(name="prev_tags", datatype=DataType.ARRAY, element_type=DataType.STRING,
+                             expression=f"lag(tags) {window}"),
             ],
         )))
         yield storage
@@ -3056,3 +3061,11 @@ class TestClickHouseOffsetsPastTheEdge:
                       r["changes.prev_at"]) for r in resp.data)
         assert got == [(7, "2023-01-01", date(2025, 1, 1), None), (7, "2025-01-01", None, date(2023, 1, 1)),
                        (8, "2024-06-01", None, None)]
+
+    async def test_a_list_reads_its_empty_value_past_the_partition(self, _clickhouse_offsets_storage) -> None:
+        resp = await SlayerQueryEngine(storage=_clickhouse_offsets_storage).execute(SlayerQuery.model_validate({
+            "population": "changes",
+            "dimensions": ["changes.customer_id", "changes.changed_at", "changes.next_tags", "changes.prev_tags"]}))
+        got = sorted((r["changes.customer_id"], str(r["changes.changed_at"]), list(r["changes.next_tags"]),
+                      list(r["changes.prev_tags"])) for r in resp.data)
+        assert got == [(7, "2023-01-01", ["b"], []), (7, "2025-01-01", [], ["a"]), (8, "2024-06-01", [], [])]

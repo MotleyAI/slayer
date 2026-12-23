@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import tempfile
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator
 from typing import Any, Optional
 
 import pytest
@@ -20,7 +20,9 @@ from slayer.core.errors import SlayerError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.engine import query_engine as query_engine_module
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.sql.generator import build_planned_statement, generate_from_planned
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._conditioned_fixtures import (
     DS,
@@ -38,6 +40,7 @@ from tests._conditioned_fixtures import (
     range_key,
     rel,
     rows,
+    tables,
     tier_asof,
     tier_at_sale,
     tier_changes_dataset,
@@ -101,10 +104,9 @@ async def emission_engine(dialect: str, datasets: Optional[list[SlayerDataset]] 
 
 
 @pytest.fixture
-def clickhouse_profile(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def clickhouse_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     """ClickHouse dry runs read a server at 25.8."""
     patch_profile(monkeypatch, version=(25, 8))
-    yield
 
 
 async def emitted(dialect: str, body: dict[str, Any], datasets: Optional[list[SlayerDataset]] = None) -> exp.Expr:
@@ -465,3 +467,104 @@ async def test_clickhouse_offsets_read_null_past_the_edge(function: str) -> None
                                  dry_run=True)
     sql = " ".join((resp.sql or "").split())
     assert f"{function}InFrame(toNullable(" in sql, sql
+
+
+@pytest.mark.parametrize("function", ["lead", "lag"])
+async def test_clickhouse_offsets_over_a_list_stay_non_nullable(function: str) -> None:
+    """``toNullable`` cannot hold an array: a list's offset reads ``[]`` past the edge."""
+    contractors = dataset("contractors", [
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="skills", datatype=DataType.ARRAY, element_type=DataType.STRING),
+        DatasetField(name="neighbour", datatype=DataType.ARRAY, element_type=DataType.STRING,
+                     expression=f"{function}(skills) over (order by id)")])
+    async with emission_engine("clickhouse", [contractors]) as eng:
+        resp = await eng.execute(q({"population": "contractors",
+                                    "dimensions": ["contractors.id", "contractors.neighbour"]}), dry_run=True)
+    sql = " ".join((resp.sql or "").split())
+    assert f"{function}InFrame(" in sql, sql
+    assert "toNullable" not in sql, sql
+
+
+# --------------------------------------------------------------------------- #
+# Spark's greatest timestamps read the same in every session time zone
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("dialect", ["spark", "databricks"])
+@pytest.mark.parametrize(("datatype", "cast"), [
+    pytest.param(DataType.DATETIME, "CAST('+294247-01-10 04:00:54.775807' AS TIMESTAMP_NTZ)", id="naive"),
+    pytest.param(DataType.DATETIME_TZ, "CAST('+294247-01-10 04:00:54.775807Z' AS TIMESTAMP)", id="zoned"),
+])
+async def test_spark_greatest_timestamps_name_their_zone(dialect: str, datatype: DataType, cast: str) -> None:
+    history = tier_history_dataset(relationships=[], fields=[
+        DatasetField(name="customer_id", datatype=DataType.INTEGER), DatasetField(name="tier"),
+        DatasetField(name="valid_from", datatype=datatype), DatasetField(name="valid_to", datatype=datatype)])
+    orders = orders_dataset(relationships=[tier_at_sale(interval_test("ordered_at", via="tier_at_sale"))],
+                            fields=[DatasetField(name="ordered_at", datatype=datatype)])
+    on = join_of(await emitted(dialect, TIER_QUERY, [orders, history]), "tier_history").args["on"]
+    assert cast in coalesce_bound(on, end="valid_to").sql(dialect=sqlglot_name(dialect)), on.sql(dialect="spark")
+
+
+# --------------------------------------------------------------------------- #
+# Native and generic forms return the same rows (spec: sql/conditioned-joins › Parity)
+# --------------------------------------------------------------------------- #
+#: Customer 7's open gold and customer 8's open bronze match nothing under an unguarded upper test.
+UNGUARDED_ROWS = [(1.0, "silver"), (2.0, None), (3.0, None), (4.0, None), (5.0, None), (6.0, None)]
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+async def test_an_unguarded_as_of_test_keeps_its_upper_test(backend: str) -> None:
+    unguarded = "order_date >= tier_asof.changed_at and order_date < tier_asof.valid_to"
+    datasets = all_datasets(orders=orders_dataset([tier_asof(unguarded)]))
+    async with seed_engine(backend, datasets) as eng:
+        resp = await eng.execute(q({"dimensions": ["orders.id", "orders.tier_asof.tier"], "metrics": [REVENUE]}))
+    assert rows(resp, "orders.id", "orders.tier_asof.tier") == UNGUARDED_ROWS
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+async def test_a_computed_end_is_bounded_whole(backend: str) -> None:
+    """``end2`` closes every open range on 2024-06-15: gold's range is empty, bronze's ends before order 5."""
+    end2 = DatasetField(name="end2", datatype=DataType.DATE, expression="coalesce(valid_to, cast('2024-06-15' as date))")
+    history = tier_history_dataset(range_keys=[range_key(["customer_id"], end="end2")], fields=[
+        DatasetField(name="customer_id", datatype=DataType.INTEGER), DatasetField(name="tier"),
+        DatasetField(name="valid_from", datatype=DataType.DATE), DatasetField(name="valid_to", datatype=DataType.DATE),
+        end2])
+    orders = orders_dataset([tier_at_sale(interval_test("order_date", via="tier_at_sale", end="end2"))])
+    async with seed_engine(backend, all_datasets(orders=orders, tier_history=history)) as eng:
+        resp = await eng.execute(q({"dimensions": ["orders.id", "orders.tier_at_sale.tier"], "metrics": [REVENUE]}))
+    assert rows(resp, "orders.id", "orders.tier_at_sale.tier") == UNGUARDED_ROWS
+
+
+@pytest.mark.parametrize("dimension", ["orders.tier_asof.tier", "orders.tier_at_sale.tier"])
+async def test_an_instant_at_the_greatest_date_matches_no_open_range(dimension: str) -> None:
+    """The native as-of join and the generic join agree: no version, and the order is kept."""
+    at_infinity = ORDERS.model_copy(update={"rows": [*ORDERS.rows, (7, 7, 1, "infinity", 1.0)]})
+    seeded = [at_infinity if t.name == "orders" else t for t in tables()]
+    async with seeded_exec_engine(dialect="duckdb", seed=lambda p: seed_backend("duckdb", p, seeded),
+                                  datasets=all_datasets(), cache=False) as (eng, _):
+        resp = await eng.execute(q({"dimensions": ["orders.id", dimension], "metrics": [REVENUE]}))
+    assert (7.0, None) in rows(resp, "orders.id", dimension)
+    assert ("ASOF" in (resp.sql or "")) is (dimension == "orders.tier_asof.tier")
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+async def test_a_dataset_filter_through_a_condition_reading_the_row(backend: str) -> None:
+    """``later_returns`` reads ``orders.order_date``: the filter's correlated join reads it from its spine."""
+    datasets = all_datasets(orders=orders_dataset(filters=["later_returns.reason = 'damaged'"]))
+    async with seed_engine(backend, datasets) as eng:
+        resp = await eng.execute(q({"dimensions": ["orders.id"], "metrics": [REVENUE]}))
+    assert rows(resp, "orders.id", "revenue") == [(1.0, 100.0), (4.0, 40.0), (5.0, 50.0)]
+
+
+async def test_both_render_entries_read_no_omitted_as_of_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Projecting an as-of key's windowed end needs it materialised: neither entry joins natively."""
+    seen: list[tuple[Any, Any]] = []
+
+    def spy(planned: Any, *, bundle: Any, **kw: Any) -> Any:
+        seen.append((planned, bundle))
+        return build_planned_statement(planned, bundle=bundle, **kw)
+
+    monkeypatch.setattr(query_engine_module, "build_planned_statement", spy)
+    async with emission_engine("duckdb") as eng:
+        resp = await eng.execute(q({"dimensions": ["orders.id", "orders.tier_asof.valid_to"]}), dry_run=True)
+    planned, bundle = seen[-1]
+    assert "ASOF" not in (resp.sql or "")
+    assert "ASOF" not in generate_from_planned(planned[-1], bundle=bundle, dialect="duckdb")

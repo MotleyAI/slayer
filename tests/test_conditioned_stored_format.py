@@ -190,6 +190,15 @@ def test_a_version_5_payload_reads_its_condition_and_range_key() -> None:
     assert [getattr(r, "condition") for r in held.relationships] == [TIER_AT_SALE]
 
 
+def test_a_condition_in_a_saved_querys_extension_writes_version_5() -> None:
+    query = {"population": "orders", "dimensions": ["orders.id"],
+             "extensions": [{"dataset": "orders", "relationships": [_dumped(tier_at_sale())]}]}
+    payload = ext.DatasetPayload(entity="sales", source=ext.SourceStructure(source_queries=[query]))
+    assert payload.holds_new_content()
+    plain = {**query, "extensions": [{"dataset": "orders", "relationships": [_dumped(plain_tier_at_sale())]}]}
+    assert not ext.DatasetPayload(entity="sales", source=ext.SourceStructure(source_queries=[plain])).holds_new_content()
+
+
 def test_the_fingerprint_covers_the_condition() -> None:
     def fingerprint(condition: str) -> str:
         payload = ext.decode({"version": 5, "entity": "orders", "kind": "dataset",

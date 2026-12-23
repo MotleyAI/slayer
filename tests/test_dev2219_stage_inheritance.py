@@ -13,7 +13,8 @@ import pytest
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import (
-    PopulationInferenceError, UnrelatedDatasetError, UnresolvableDimensionRelationshipError,
+    AmbiguousRelationshipPathError, PopulationInferenceError, UnrelatedDatasetError,
+    UnresolvableDimensionRelationshipError,
 )
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, SlayerDataset
@@ -477,6 +478,18 @@ class TestConditionedEdges:
             with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
                 await eng.execute(stages)
         assert "plan" in str(refused.value), str(refused.value)
+
+    async def test_edges_differing_only_in_condition_stay_ambiguous(self, cond_backend: str) -> None:
+        active, closed = (cf.rel("accounts", pairs=[("account_id", "id")], condition=f"accounts.is_active = {v}")
+                          for v in ("true", "false"))
+        datasets = cf.all_datasets(orders=cf.orders_dataset(relationships=[active, closed]))
+        stages: list[SlayerQuery | dict] = [_over_orders("orders.account_id"),
+                                            q(population="s", dimensions=["s.accounts.name"], metrics=[_FINAL_REVENUE])]
+        async with cf.engine(cond_backend, datasets) as eng:
+            with pytest.raises(AmbiguousRelationshipPathError):
+                await eng.execute(q(dimensions=["orders.accounts.name"], metrics=[cf.REVENUE]))
+            with pytest.raises(AmbiguousRelationshipPathError):
+                await eng.execute(stages)
 
     async def test_a_dialect_only_condition_is_not_inherited(self, cond_backend: str) -> None:
         text = "sal >= grade.losal AND sal <= grade.hisal"

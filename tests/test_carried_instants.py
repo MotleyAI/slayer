@@ -18,8 +18,10 @@ from tests._conditioned_fixtures import (
     PLAN,
     PLAN_BEFORE_NAME_REVENUE,
     PLAN_NAME_REVENUE,
+    REGION_AT,
     REGION_AT_SALE_REVENUE,
     REVENUE,
+    TIER_AT_SALE,
     TIER_AT_SALE_REVENUE,
     _f,
     all_datasets,
@@ -32,9 +34,13 @@ from tests._conditioned_fixtures import (
     rel,
     revenue_by,
     rows,
+    tier_at_sale,
+    tier_history_dataset,
+    to_customer,
 )
 
 YEAR = {"field": "orders.order_date", "granularity": "year"}
+MONTH = {"field": "orders.order_date", "granularity": "month"}
 
 
 @pytest.fixture(params=BACKENDS)
@@ -78,6 +84,21 @@ class TestCarried:
         async with engine(backend) as eng:
             assert await revenue_by(eng, "orders.tier_now.holder.region_at.region") == {
                 "US": 600.0, "EU": 90.0, None: 60.0}
+
+    async def test_an_instant_spelled_bare_and_qualified_is_carried(self, backend: str) -> None:
+        mixed = ("order_date >= tier_at_sale.valid_from and (tier_at_sale.valid_to is null or "
+                 "orders.order_date < tier_at_sale.valid_to)")
+        regions = [{}, {}]
+        for i, condition in enumerate((TIER_AT_SALE, mixed)):
+            datasets = all_datasets(
+                orders=orders_dataset(relationships=[tier_at_sale(condition=condition), to_customer()]),
+                tier_history=tier_history_dataset(relationships=[
+                    rel("region_history", pairs=[("customer_id", "customer_id")], condition=REGION_AT,
+                        name="region_at")]))
+            async with engine(backend, datasets) as eng:
+                regions[i] = await revenue_by(eng, "orders.tier_at_sale.region_at.region")
+        assert regions[1] == regions[0]
+        assert regions[0], regions
 
     async def test_as_of_inside_a_larger_expression(self, backend: str) -> None:
         widened = rel("plans", pairs=[("plan_id", "plan_id")], name="plan", condition=(
@@ -159,15 +180,16 @@ class TestRowValue:
             ("2024", "silver"): 100.0, ("2024", "bronze"): 50.0, ("2024", None): 100.0, ("2025", "gold"): 500.0}
 
     async def test_a_shifted_measure(self, backend: str) -> None:
-        async with engine(backend) as eng:
-            shifted = await eng.execute(q(time_dimensions=[YEAR], dimensions=["orders.tier_at_sale.tier"], metrics=[
+        # Customer 8 is silver from June 2024, so July's silver cell has a June silver predecessor.
+        tiers = [(7, "silver", "2023-01-01", "2025-01-01"), (7, "gold", "2025-01-01", None),
+                 (8, "silver", "2024-06-01", None)]
+        async with engine(backend, tier_rows=tiers) as eng:
+            resp = await eng.execute(q(time_dimensions=[MONTH], dimensions=["orders.tier_at_sale.tier"], metrics=[
                 REVENUE, {"metric": "time_shift(sum(orders.amount), -1)", "alias": "prior"}]))
-        current = {("2024", "silver"): 100.0, ("2024", "bronze"): 50.0, ("2024", None): 100.0,
-                   ("2025", "gold"): 500.0}
-        prior = _year_tier(shifted, "prior")
-        assert prior, shifted.data
-        for (year, tier), value in prior.items():
-            assert value == current.get((str(int(year) - 1), tier)), (year, tier, shifted.data)
+        assert rows(resp, "orders.order_date", "orders.tier_at_sale.tier", "revenue", "prior") == [
+            ("2024-01-01", None, 40.0, None), ("2024-06-01", "silver", 100.0, None),
+            ("2024-07-01", "silver", 50.0, 100.0), ("2024-07-01", None, 60.0, None),
+            ("2025-01-01", "gold", 200.0, None), ("2025-03-01", "gold", 300.0, None)]
 
     async def test_a_time_filter(self, backend: str) -> None:
         async with engine(backend) as eng:
@@ -207,3 +229,30 @@ class TestRowValue:
             totals[row["orders.tier_at_sale.tier"]] = totals.get(row["orders.tier_at_sale.tier"], 0.0) + row["revenue"]
         assert plain == TIER_AT_SALE_REVENUE == totals
 
+
+
+# --------------------------------------------------------------------------- #
+# Every join of a hop carries the instant: semi-joins, dataset filters and windows, beside a path's joins
+# --------------------------------------------------------------------------- #
+class TestCarriedOffThePath:
+    async def test_a_filter_through_a_fanning_semi_join(self, backend: str) -> None:
+        async with engine(backend) as eng:
+            resp = await eng.execute(q(population="customers", dimensions=["customers.name"],
+                                       metrics=[{"metric": "count(customers.*)", "alias": "n"}],
+                                       filters=["customers.orders.plan_at_sale.plan.name = 'Pro'"]))
+        assert rows(resp, "customers.name", "n") == [("Ann", 1.0)]
+
+    async def test_a_dataset_filter(self, backend: str) -> None:
+        datasets = all_datasets(orders=orders_dataset(filters=["plan_at_sale.plan.name = 'Pro'"]))
+        async with engine(backend, datasets) as eng:
+            resp = await eng.execute(q(dimensions=["orders.id"], metrics=[REVENUE]))
+        assert rows(resp, "orders.id", "revenue") == [(2.0, 200.0), (3.0, 300.0)]
+
+    @pytest.mark.parametrize("read", ["plan_at_sale.plan.name", "tier_asof.tier"])
+    async def test_a_windowed_field(self, backend: str, read: str) -> None:
+        shifted = _f("shifted", expression=f"lag({read}) over (order by id)")
+        async with engine(backend, all_datasets(orders=orders_dataset(fields=[shifted]))) as eng:
+            plain = await eng.execute(q(dimensions=["orders.id", f"orders.{read}"]))
+            windowed = await eng.execute(q(dimensions=["orders.id", "orders.shifted"]))
+        values = [v for _, v in rows(plain, "orders.id", f"orders.{read}")]
+        assert [v for _, v in rows(windowed, "orders.id", "orders.shifted")] == [None, *values[:-1]]

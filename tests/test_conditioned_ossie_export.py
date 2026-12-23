@@ -99,3 +99,22 @@ async def test_export_without_extensions_omits_both_and_reports_each(env: Env) -
     assert mentions(result, "tier_at_sale", severity="dropped")
     assert any("order_date" in e.message for e in mentions(result, "tier_at_sale")), result.entries
     assert range_key_entries(result), result.entries
+
+
+THROUGH_CONDITION = [{"name": "mixed", "expression": "sum(amount) + count(tier_at_sale.tier)"},
+                     {"name": "tiers", "expression": "count(tier_at_sale.tier)"}]
+
+
+@pytest.mark.parametrize("extensions", [True, False], ids=["extensions", "core only"])
+async def test_a_metric_reading_through_a_condition_stays_out_of_core(env: Env, extensions: bool) -> None:
+    orders = orders_dataset(relationships=[tier_at_sale(), to_customer("buyer")], metrics=THROUGH_CONDITION)
+    result = await export_datasets(env, customers_dataset(relationships=[]), tier_history_dataset(), orders,
+                                   extensions=extensions)
+    document = result.document
+    validate(document)
+    core = [m["name"] for m in document.get("metrics") or []]
+    core += [m["name"] for d in document["datasets"] for m in d.get("metrics") or []]
+    assert not [n for n in core if n in {"mixed", "tiers", "orders_tiers"}], core
+    for name in ("mixed", "tiers"):
+        [entry] = [e for e in result.entries if e.metric_name == name]
+        assert entry.severity == ("info" if extensions else "dropped"), entry

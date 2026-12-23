@@ -13,6 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.core.enums import DataType
+from slayer.engine import query_engine as query_engine_module
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._cli_inprocess import run_cli_in_process
 from tests._conditioned_fixtures import (
@@ -21,6 +23,8 @@ from tests._conditioned_fixtures import (
     DS,
     TIED_CHANGE_ROWS,
     TIER_ROWS,
+    _f,
+    dataset,
     engine,
     range_key,
     tier_changes_dataset,
@@ -110,6 +114,34 @@ async def test_an_empty_range_is_not_inverted_when_the_end_is_inclusive(backend:
     rows = [(8, "bronze", "2024-06-01", "2024-06-01")]
     async with histories(backend, tier_rows=rows, tier_keys=[range_key(["customer_id"], end_inclusive=True)]) as eng:
         assert kinds(await findings(eng), dataset="tier_history") == set()
+
+
+async def test_an_empty_range_is_inverted_but_overlaps_nothing(backend: str) -> None:
+    rows = [(7, "silver", "2023-01-01", "2025-01-01"), (7, "gold", "2024-01-01", "2024-01-01")]
+    async with histories(backend, tier_rows=rows) as eng:
+        found = await findings(eng)
+    assert kinds(found, dataset="tier_history") == {"inverted"}
+    assert only(found, dataset="tier_history", kind="inverted")["violations"] == 1
+
+
+async def test_field_names_with_dots_and_spaces_are_checked(backend: str) -> None:
+    history = dataset("tier_history", [
+        _f("customer id", DataType.INTEGER, "customer_id"), _f("tier"), _f("valid.from", DataType.DATE, "valid_from"),
+        _f("valid to", DataType.DATE, "valid_to")],
+        range_keys=[range_key(["customer id"], start="valid.from", end="valid to")])
+    async with engine(backend, [history, tier_changes_dataset()], tier_rows=OVERLAP) as eng:
+        found = await findings(eng)
+    assert only(found, dataset="tier_history", kind="overlap")["violations"] == 2, found
+
+
+async def test_an_unchecked_range_key_names_an_exception_with_no_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(**_: Any) -> None:
+        raise TimeoutError()
+
+    monkeypatch.setattr(query_engine_module, "range_key_check", refuse)
+    async with histories("duckdb") as eng:
+        hit = only(await findings(eng), dataset="tier_history", kind="not_checked")
+    assert hit["detail"] == "TimeoutError"
 
 
 async def test_an_as_of_key_is_checked_for_duplicate_starts_only(backend: str) -> None:

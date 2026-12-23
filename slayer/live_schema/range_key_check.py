@@ -9,6 +9,7 @@ from pydantic import BaseModel, computed_field
 from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 
+from slayer.core.names import qualified_reference
 from slayer.core.range_keys import RangeKey, range_key_text
 from slayer.core.query import SlayerQuery
 
@@ -57,7 +58,7 @@ def rows_query(*, dataset: str, entry: RangeKey, as_of_key: bool) -> SlayerQuery
              *([] if as_of_key else [(entry.end, _END)])]
     return SlayerQuery.model_validate({
         "population": dataset, "distinct_dimension_values": False,
-        "dimensions": [{"field": f"{dataset}.{field}", "alias": alias} for field, alias in reads]})
+        "dimensions": [{"field": qualified_reference(dataset, field), "alias": alias} for field, alias in reads]})
 
 
 class RangeKeyCheck(BaseModel):
@@ -104,19 +105,23 @@ def _flags(entry: RangeKey, *, as_of_key: bool) -> dict[RangeKeyKind, Expression
     lt = exp.LTE if entry.end_inclusive else exp.LT
     before: Literal["before"] = "before"
     after: Literal["after"] = "after"
-    open_before = exp.GT(this=exp.Sub(
-        this=_window(exp.Count(this=exp.Star()), partition=keys, frame=before),
-        expression=_window(exp.Count(this=end.copy()), partition=keys, frame=before)),
-        expression=exp.Literal.number(0))
-    ends_after = lt(this=start.copy(), expression=_window(exp.Max(this=end.copy()), partition=keys, frame=before))
-    next_start = _window(exp.Min(this=start.copy()), partition=keys, frame=after)
-    overlapped = exp.and_(exp.Not(this=exp.Is(this=next_start, expression=exp.Null())), exp.or_(
-        exp.Is(this=end.copy(), expression=exp.Null()), lt(this=next_start.copy(), expression=end.copy())))
-    out["overlap"] = _flag(exp.or_(open_before, ends_after, overlapped))
     inverted = exp.LT(this=end.copy(), expression=start.copy())
     if not entry.end_inclusive:
         inverted = exp.or_(inverted, exp.EQ(this=end.copy(), expression=start.copy()))
-    out["inverted"] = _flag(exp.and_(exp.Not(this=exp.Is(this=end.copy(), expression=exp.Null())), inverted))
+    empty = exp.and_(exp.Not(this=exp.Is(this=end.copy(), expression=exp.Null())), inverted)
+    # An empty range overlaps nothing: its own partition keeps it out of every other row's windows.
+    ranges = [*keys, _flag(empty.copy())]
+    open_before = exp.GT(this=exp.Sub(
+        this=_window(exp.Count(this=exp.Star()), partition=ranges, frame=before),
+        expression=_window(exp.Count(this=end.copy()), partition=ranges, frame=before)),
+        expression=exp.Literal.number(0))
+    ends_after = lt(this=start.copy(), expression=_window(exp.Max(this=end.copy()), partition=ranges, frame=before))
+    next_start = _window(exp.Min(this=start.copy()), partition=ranges, frame=after)
+    overlapped = exp.and_(exp.Not(this=exp.Is(this=next_start, expression=exp.Null())), exp.or_(
+        exp.Is(this=end.copy(), expression=exp.Null()), lt(this=next_start.copy(), expression=end.copy())))
+    out["overlap"] = _flag(exp.and_(exp.Not(this=exp.Paren(this=empty.copy())),
+                                   exp.Paren(this=exp.or_(open_before, ends_after, overlapped))))
+    out["inverted"] = _flag(empty)
     if entry.contiguous:
         previous = exp.Lag(this=end.copy())
         out["gap"] = _flag(exp.LT(this=_window(previous, partition=keys), expression=start.copy()))

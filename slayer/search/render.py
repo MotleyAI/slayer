@@ -223,7 +223,7 @@ def _relationship_lines(dataset: SlayerDataset) -> list[str]:
     # Named-child mentions (target dataset name + kind).
     lines = ["Relationships: " + _named_children_csv([(j.to, "dataset") for j in dataset.relationships])]
     conditions = [f"{j.name or j.to}: {text}" for j in dataset.relationships
-                  if (text := portable_text(j.condition)) is not None]
+                  if j.condition is not None and (text := expression_text(j.condition))]
     if conditions:
         lines.append("Relationship conditions: " + "; ".join(conditions))
     for j in dataset.relationships:

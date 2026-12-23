@@ -7,7 +7,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from slayer.core.enums import JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousRelationshipPathError
 from slayer.core.keys import FieldKey, FieldSqlKey, ValueKey
-from slayer.core.models import DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.models import DatasetRelationship, RelationshipOrigin, SlayerDataset, condition_identity
 from slayer.core.relationship_condition import ConditionRef, condition_reading, respelled_condition
 from slayer.core.relationship_walker import OrientedRelationship, follow, neighbors, unobserved
 from slayer.core.syntax import DottedRef, Ref
@@ -18,7 +18,7 @@ __all__ = [
     "pass_through",
 ]
 
-_EdgeId = Tuple[str, str, str, Optional[str], frozenset]
+_EdgeId = Tuple[str, str, str, Optional[str], frozenset, Optional[str]]
 _Position = Tuple[_EdgeId, ...]
 
 
@@ -47,7 +47,8 @@ def _renamed_base(dataset: Optional[SlayerDataset], leaf: str) -> bool:
 
 
 def _edge_id(edge: OrientedRelationship) -> _EdgeId:
-    return (edge.declaring_dataset, edge.source_dataset, edge.to, edge.name, frozenset(edge.column_pairs))
+    return (edge.declaring_dataset, edge.source_dataset, edge.to, edge.name, frozenset(edge.column_pairs),
+            condition_identity(edge.condition))
 
 
 def _pairs(pairs: Iterable[Sequence[str]]) -> frozenset:
@@ -61,8 +62,9 @@ def _declaration(edge: OrientedRelationship, datasets_by_name: Mapping[str, Slay
     forward = edge.source_dataset == edge.declaring_dataset
     target = edge.to if forward else edge.source_dataset
     pairs = _pairs(edge.column_pairs if forward else [(t, s) for s, t in edge.column_pairs])
-    return next((j for j in declaring.relationships
-                 if j.to == target and j.name == edge.name and _pairs(j.column_pairs) == pairs), None)
+    condition = condition_identity(edge.condition)
+    return next((j for j in declaring.relationships if j.to == target and j.name == edge.name
+                 and _pairs(j.column_pairs) == pairs and condition_identity(j.condition) == condition), None)
 
 
 def _origin(
@@ -78,6 +80,7 @@ def _origin(
         dataset=declaring.name, dataset_spelling=declaring.spelling,
         relationship=declaration.name or (target.spelling if target is not None else declaration.to),
         to=declaration.to, name=declaration.name, pairs=_pairs(declaration.column_pairs), forward=forward,
+        condition=condition_identity(declaration.condition),
     )
 
 

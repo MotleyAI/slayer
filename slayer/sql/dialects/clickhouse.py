@@ -279,19 +279,6 @@ def _decimal_type_text(value: Decimal) -> str:
     return f"DECIMAL({max(len(digits), scale, 1)}, {scale})"
 
 
-def _nullable_offset(node: Expression) -> Expression:
-    """``lead`` / ``lag`` over a non-``Nullable`` column read its type's default past a partition's edge: read NULL."""
-    if isinstance(node, (exp.Lead, exp.Lag)):
-        if not _nullable(node.this):
-            node.set("this", anon("toNullable", node.this))
-        return node
-    if isinstance(node, exp.Anonymous) and str(node.this).lower() in ("leadinframe", "laginframe") and node.expressions:
-        first = node.expressions[0]
-        if not _nullable(first):
-            first.replace(anon("toNullable", first.copy()))
-    return node
-
-
 def _nullable(value: Expression) -> bool:
     return isinstance(value, exp.Anonymous) and str(value.this).lower() == "tonullable"
 
@@ -325,6 +312,14 @@ class ClickhouseDialect(SqlDialect):
         """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable; a
         compound one cannot be (nor need be, for a variant), and its pad reads as its empty value."""
         return value if compound else exp.Anonymous(this="toNullable", expressions=[value])
+
+    def window_call(self, key: WindowKey, args: list[Expression], *, input_type: Optional[DataType] = None) -> Expression:
+        """``lead`` / ``lag`` over a non-``Nullable`` scalar read its type's default past a partition's edge: read NULL. A
+        list or opaque value cannot be ``Nullable``, and reads its empty value there."""
+        if (key.function in ("lag", "lead") and args and not _nullable(args[0])
+                and input_type not in (DataType.ARRAY, DataType.OPAQUE)):
+            args = [anon("toNullable", args[0]), *args[1:]]
+        return super().window_call(key, args, input_type=input_type)
 
     def finish_window(
         self, key: WindowKey, window: exp.Window,
@@ -873,7 +868,7 @@ class ClickhouseDialect(SqlDialect):
 
         A windowed projection keeps its alias. ``PERCENTILE_DISC`` is ranked: no native quantile picks ``⌈p·n⌉``.
         """
-        statement = split_percentile_selects(statement.copy(), columns=ranked_percentiles).transform(_nullable_offset)
+        statement = split_percentile_selects(statement.copy(), columns=ranked_percentiles)
         for select in statement.find_all(exp.Select):
             order = select.args.get("order")
             if order is None:

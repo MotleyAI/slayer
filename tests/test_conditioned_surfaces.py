@@ -94,6 +94,12 @@ def test_search_text_holds_the_condition_and_the_range_key() -> None:
     assert "range" in history.lower(), history
 
 
+def test_search_text_holds_a_condition_written_for_one_database_only() -> None:
+    dialect_only = {"nonportable_dialects": [{"dialect": "DUCKDB", "expression": TIER_AT_SALE}]}
+    orders = render_dataset_text(dataset=orders_dataset(relationships=[tier_at_sale(condition=dialect_only)]))
+    assert f"DUCKDB: {TIER_AT_SALE}" in orders, orders
+
+
 def test_search_text_keeps_the_relationship_keys_without_a_range_key() -> None:
     orders = render_dataset_text(dataset=orders_dataset(relationships=[tier_at_sale()]))
     assert "Relationship keys to tier_history: customer_id=customer_id" in orders, orders

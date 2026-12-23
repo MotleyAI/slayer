@@ -110,6 +110,18 @@ class TestDeclaration:
             await _save(tmp_path, dataset)
         assert "valid_from" in refusal(raised.value), refusal(raised.value)
 
+    @pytest.mark.parametrize(("start_type", "end_type", "named"), [
+        (None, DataType.BOOLEAN, "valid_to"), (DataType.BOOLEAN, None, "valid_from")],
+        ids=["unknown start, unorderable end", "unorderable start, unknown end"])
+    async def test_one_unorderable_bound_is_refused_naming_it(self, tmp_path, start_type: DataType | None,
+                                                              end_type: DataType | None, named: str) -> None:
+        fields = [_f("customer_id", DataType.INTEGER), _f("tier"), DatasetField(name="valid_from", datatype=start_type),
+                  DatasetField(name="valid_to", datatype=end_type)]
+        dataset = tier_history_dataset(fields=fields, relationships=[])
+        with pytest.raises(ValueError) as raised:
+            await _save(tmp_path, dataset)
+        assert named in refusal(raised.value), refusal(raised.value)
+
     async def test_bounds_of_any_orderable_type_are_accepted(self, tmp_path) -> None:
         fields = [_f("customer_id", DataType.INTEGER), _f("tier"), _f("valid_from", DataType.STRING),
                   _f("valid_to", DataType.STRING)]
@@ -165,6 +177,24 @@ class TestAsOfKeys:
         changes = tier_changes_dataset(end="lead(changed_at) over (order by changed_at)")
         assert not trusted_to_one(edge=tier_asof(), target_dataset=changes)
 
+    @pytest.mark.parametrize("remapped", [
+        DatasetField(name="customer_id", datatype=DataType.INTEGER, expression="seg"),
+        DatasetField(name="changed_at", datatype=DataType.DATE, expression="cast(seen_at as date)"),
+        DatasetField(name="customer_id", datatype=DataType.INTEGER, filter="customer_id > 0"),
+    ], ids=["key field reads another column", "start reads another column", "filtered key field"])
+    def test_a_window_whose_names_read_other_columns_is_an_ordinary_range_key(self, remapped: DatasetField) -> None:
+        fields = {f.name: f for f in tier_changes_dataset().fields}
+        changes = dataset("tier_changes", list({**fields, remapped.name: remapped}.values()),
+                          primary_key=["customer_id", "changed_at"],
+                          range_keys=[range_key(["customer_id"], start="changed_at")])
+        assert provably_to_one(edge=tier_asof(), target_dataset=changes)
+        assert not trusted_to_one(edge=tier_asof(), target_dataset=changes)
+
+    def test_a_window_over_the_declared_fields_is_an_as_of_key(self) -> None:
+        end = ("lead(tier_changes.changed_at) over (partition by tier_changes.customer_id "
+               "order by tier_changes.changed_at)")
+        assert trusted_to_one(edge=tier_asof(), target_dataset=tier_changes_dataset(end=end))
+
     async def test_an_as_of_hop_is_trusted_and_a_tie_keeps_one_version(self, backend: str) -> None:
         async with engine(backend, change_rows=TIED_CHANGE_ROWS) as eng:
             per_order = await eng.execute(q(dimensions=["orders.id"], metrics=[
@@ -192,11 +222,14 @@ class TestIntervalHopProof:
         "order_date >= tier_at_sale.valid_from and order_date < tier_at_sale.valid_to",
         f"{GUARDED} and tier_at_sale.tier <> 'gold'",
         interval_test("orders.order_date", via="tier_at_sale"),
+        ("order_date >= tier_at_sale.valid_from and (tier_at_sale.valid_to is null or "
+         "orders.order_date < tier_at_sale.valid_to)"),
         interval_test("current_date()", via="tier_at_sale"),
         interval_test("date '2025-06-01'", via="tier_at_sale"),
         interval_test("order_date + interval '30 day'", via="tier_at_sale"),
     ], ids=["guarded", "operands reversed", "conjuncts reversed", "no NULL guard", "an extra conjunct",
-            "qualified instant", "current date", "a date literal", "an expression over the row"])
+            "qualified instant", "bare and qualified instant", "current date", "a date literal",
+            "an expression over the row"])
     def test_an_accepted_spelling_is_an_interval_hop(self, condition: str) -> None:
         hop = tier_at_sale(condition=condition)
         assert provably_to_one(edge=hop, target_dataset=tier_history_dataset())

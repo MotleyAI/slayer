@@ -418,7 +418,7 @@ how queries use them.
 |-----|------|--------------|
 | `to` | string | Required. The other dataset. |
 | `from_columns` | list | Key fields on this dataset. Required unless there is a `condition`. |
-| `to_columns` | list | Matching key fields on the other dataset. |
+| `to_columns` | list | Matching key fields on the other dataset. Required unless there is a `condition`. |
 | `condition` | string or object | A condition the joined rows must also meet. See [Relationship conditions](#relationship-conditions). |
 | `cardinality` | string | `many_to_one`, `one_to_one`, `one_to_many` or `many_to_many`. See [below](#relationship-cardinality). |
 | `join_type` | string | `left` (default) or `inner`. |
@@ -456,9 +456,9 @@ dataset's name.
 A condition reads one row of each dataset. It cannot aggregate or reach a third dataset. Like a field's
 [expression](#field-expressions), it can have an object form with SQL for one database.
 
-The join counts each row once only when SLayer can prove it matches at most one row. A condition proves that when it
-tests one value against a [range key](#range-keys) of the other dataset, and the key fields cover the range key's
-`key`. These spellings work:
+A row can match several rows of the other dataset. Totals still count it once, but it can appear in several groups.
+A condition matches at most one row when it tests one value against both the start and the end of a
+[range key](#range-keys), joined by `and`, and the key fields cover the range key's `key`. These spellings work:
 
 | Test | Example |
 |------|---------|
@@ -486,8 +486,8 @@ A range key says that rows with the same `key` fields have ranges that never ove
 | `end_inclusive` | bool | The end belongs to the range. Default `false`. |
 | `contiguous` | bool | Each range starts where the one before ends. `validate-datasets` then reports gaps. Default `false`. |
 
-`start` and `end` can be dates, times, numbers or text. An empty end is compared with the latest value the database
-can hold. A row dated exactly at that value matches no open range.
+`start` and `end` can be dates, times, numbers or text. An empty end means the range never ends. Test it with
+`(t.valid_to is null or order_date < t.valid_to)`: a plain `order_date < t.valid_to` skips rows with an empty end.
 
 <a id="as-of-keys"></a>A change log stores only each row's start. Give it an `end` field defined as the next start of
 the same key: `lead(changed_at) over (partition by customer_id order by changed_at)`. The range key is then an

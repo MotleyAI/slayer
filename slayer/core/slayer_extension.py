@@ -234,7 +234,10 @@ class DatasetPayload(_Payload):
     range_keys: list[RangeKey] = []
 
     def holds_new_content(self) -> bool:
-        return bool(self.range_keys) or any(r.condition is not None for r in self.relationships)
+        queried = (r for q in self.source.source_queries or () for e in q.get("extensions") or ()
+                   if isinstance(e, dict) for r in e.get("relationships") or () if isinstance(r, dict))
+        return (bool(self.range_keys) or any(r.condition is not None for r in self.relationships)
+                or any(r.get("condition") is not None for r in queried))
 
 
 class ModelMetricContent(BaseModel):

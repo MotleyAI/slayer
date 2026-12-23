@@ -9,16 +9,21 @@ import contextlib
 import re
 import tempfile
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import pytest
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import SlayerError, UnresolvableDimensionRelationshipError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.engine.plan import plan_stages
+from slayer.engine.statement_reads import time_of_day_construct
+from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.relationship_walker import provably_to_one
+from slayer.engine.cardinality.inference import CardinalityVerdict
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -266,6 +271,18 @@ class TestRows:
                                        extensions=[extension]))
         assert by(resp, "orders.active_account.name") == {"acme": 300.0, "gamma": 110.0, None: 340.0}
 
+    @pytest.mark.parametrize("condition", [ACTIVE, {"sql": ACTIVE}], ids=["shorthand", "object"])
+    async def test_a_query_declared_join_repeating_a_stored_edge_is_that_edge(self, backend: str,
+                                                                              condition: Any) -> None:
+        extension = {"dataset": "orders", "relationships": [{
+            "to": "accounts", "name": "active_account", "from_columns": ["account_id"], "to_columns": ["id"],
+            "condition": condition}]}
+        async with engine(backend) as eng:
+            resp = await eng.execute(q(dimensions=["orders.active_account.name"], metrics=[REVENUE],
+                                       extensions=[extension]))
+            stored = await eng.execute(q(dimensions=["orders.active_account.name"], metrics=[REVENUE]))
+        assert by(resp, "orders.active_account.name") == by(stored, "orders.active_account.name")
+
     async def test_a_query_declared_join_naming_an_edge_with_another_condition_is_refused(self, backend: str) -> None:
         extension = {"dataset": "orders", "relationships": [{
             "to": "accounts", "name": "active_account", "from_columns": ["account_id"], "to_columns": ["id"]}]}
@@ -385,6 +402,24 @@ class TestCardinality:
             resp = await eng.execute(q(metrics=[REVENUE], filters=["orders.later_returns.reason = 'damaged'"]))
         assert [r["revenue"] for r in resp.data] == [190.0]
 
+    async def test_profiling_skips_a_conditioned_relationship_and_reads_the_plain_one_beside_it(self) -> None:
+        async with engine("duckdb") as eng:
+            report = await eng.detect_relationship_cardinality(data_source=DS, persist=True)
+            stored = await eng.storage.get_dataset("orders", data_source=DS)
+        verdicts = {(f.dataset, f.to, tuple(f.column_pairs)): f.verdict for f in report.findings}
+        assert verdicts[("orders", "customers", (("customer_id", "id"),))] == CardinalityVerdict.FILLS_NONE
+        conditioned = [f for f in report.findings if (f.dataset, f.to) in {
+            ("orders", "tier_history"), ("orders", "tier_changes"), ("orders", "plan_history"),
+            ("orders", "accounts"), ("orders", "returns"), ("emp", "salgrade")}]
+        assert conditioned
+        assert {f.verdict for f in conditioned} == {CardinalityVerdict.SKIPPED_UNSUPPORTED}, conditioned
+        assert stored is not None
+        assert {r.name or r.to: r.cardinality for r in stored.relationships if r.condition is not None} == {
+            "tier_at_sale": None, "tier_now": None, "tier_asof": None, "plan_at_sale": None, "active_account": None,
+            "later_returns": None}
+        assert [r.cardinality for r in stored.relationships if r.condition is None] == [
+            RelationshipCardinality.MANY_TO_ONE]
+
 
 # --------------------------------------------------------------------------- #
 # A conditioned hop is its own path
@@ -476,3 +511,34 @@ async def _small_engine(backend: str, *, tables: list[tuple[str, list[tuple[str,
     async with exec_engine(backend, tables=specs, datasets=datasets) as eng:
         yield eng
 
+
+
+# --------------------------------------------------------------------------- #
+# A condition reading the clock makes its query read the clock
+# --------------------------------------------------------------------------- #
+async def _prepared(eng: Any, payload: Any) -> Any:
+    main, named, ds, chain = await eng._normalize_input(payload, runtime_kwarg={}, prefer_data_source=None)
+    return await eng._prepare_pipeline(query=main, named_queries=named, runtime_kwarg={}, prefer_data_source=ds,
+                                       splice_chain=chain)
+
+
+class TestClock:
+    @pytest.mark.parametrize(("dimension", "zone", "clock"), [
+        ("orders.tier_now.tier", None, True), ("orders.tier_now.tier", "Europe/Berlin", True),
+        ("orders.tier_at_sale.tier", None, False)], ids=["current date", "current date under a zone", "no clock"])
+    async def test_a_crossed_condition_reading_the_clock_reads_the_clock(
+        self, dimension: str, zone: str | None, clock: bool,
+    ) -> None:
+        async with engine("duckdb") as eng:
+            prepared = await _prepared(eng, q(dimensions=[dimension], metrics=[REVENUE],
+                                              **({"time_zone": zone} if zone else {})))
+        assert prepared.reads_clock is clock
+
+    def test_a_condition_reading_the_time_of_day_is_a_time_of_day_construct(self) -> None:
+        at_shift = rel("tier_history", pairs=[("customer_id", "customer_id")], name="t",
+                       condition="current_time() >= time '09:00' and t.tier = 'gold'")
+        orders = orders_dataset(relationships=[at_shift])
+        bundle = ResolvedSourceBundle(dialect="clickhouse", population=orders,
+                                      referenced_datasets=[tier_history_dataset()])
+        plan = plan_stages(queries=[q(dimensions=["orders.t.tier"])], bundle=bundle)[-1]
+        assert time_of_day_construct(plans=[plan], bundle=bundle) == "current_time()"

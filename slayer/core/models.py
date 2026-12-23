@@ -83,6 +83,7 @@ from slayer.core.field_expression import (
     unquoted_identifier,
 )
 from slayer.core.range_keys import RangeKey, is_as_of_end, orderable, range_key_text
+from slayer.core.syntax import DottedRef, Ref
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
@@ -1430,6 +1431,12 @@ def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_col
         check_name(key, label="Relationship key name")
 
 
+def condition_identity(condition: Expression | None) -> str | None:
+    """A relationship condition's identity: equal for the string shorthand and its ``{sql: …}`` object."""
+    found = expression_object(condition)
+    return None if found is None else found.model_dump_json(exclude_defaults=True)
+
+
 class RelationshipOrigin(BaseModel):
     """The declared edge an inherited stage edge derives from, and the direction it is read in."""
 
@@ -1444,6 +1451,8 @@ class RelationshipOrigin(BaseModel):
     name: str | None = None
     pairs: frozenset[tuple[str, str]]
     forward: bool
+    #: The declared edge's ``condition_identity``.
+    condition: str | None = None
 
 
 class DatasetRelationship(DatasetPart):
@@ -1568,7 +1577,7 @@ class DatasetRelationship(DatasetPart):
         if not isinstance(other, DatasetRelationship):
             return NotImplemented
         mine, theirs = self.condition, other.condition
-        if mine != theirs and expression_object(mine) == expression_object(theirs):
+        if mine != theirs and condition_identity(mine) == condition_identity(theirs):
             return super().__eq__(other.model_copy(update={"condition": mine}))
         return super().__eq__(other)
 
@@ -1639,6 +1648,17 @@ def _check_relationship_keys(*, dataset_name: str, fields: list[DatasetField], r
                 raise err
 
 
+def _source_read(name: str, *, quoted: bool) -> tuple[str, str]:
+    return "column", name if quoted else name.casefold()
+
+
+def _field_read(field: DatasetField) -> tuple[str, str]:
+    """What ``field`` reads: its source column when it reads one unfiltered, else itself."""
+    if field.is_physical_reader:
+        return _source_read(field.physical_name, quoted=field.physical_quoted)
+    return "field", field.name
+
+
 def check_range_keys(dataset: "SlayerDataset") -> None:
     """Refuse a range key of ``dataset`` naming what it may not (``RangeKeyError``)."""
     if not dataset.awaits_fields:
@@ -1662,9 +1682,10 @@ def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
         raise RangeKeyError(summary=f"{label}: start {entry.start!r} ({start.datatype}) and end {entry.end!r} "
                                     f"({end.datatype}) are of different types",
                             suggestion="give the bounds one type")
-    if not orderable(start.datatype):
-        raise RangeKeyError(summary=f"{label}: start {entry.start!r} and end {entry.end!r} are {start.datatype}, a "
-                                    f"type with no order", suggestion="bound a range by ordered values")
+    unordered = next((f for f in (start, end) if not orderable(f.datatype)), None)
+    if unordered is not None:
+        raise RangeKeyError(summary=f"{label}: {unordered.name!r} is {unordered.datatype}, a type with no order",
+                            suggestion="bound a range by ordered values")
     if entry.end_inclusive and dataset.as_of_key(entry):
         raise RangeKeyError(
             summary=f"{label}: end {entry.end!r} is the next {entry.start!r} of its key, so an inclusive end would "
@@ -1999,9 +2020,23 @@ class SlayerDataset(DatasetPart):
         return self
 
     def as_of_key(self, entry: RangeKey) -> bool:
-        """Whether ``entry``'s end is by definition the next start of the same key."""
-        end = self.get_field(entry.end)
-        return end is not None and is_as_of_end(expression=end.expression, start=entry.start, key=entry.key)
+        """Whether ``entry``'s end is by definition the next start of the same key, comparing what each name reads."""
+        end, start = self.get_field(entry.end), self.get_field(entry.start)
+        keys = [self.get_field(k) for k in entry.key]
+        if end is None or start is None or any(k is None for k in keys):
+            return False
+        return is_as_of_end(expression=end.expression, start=_field_read(start),
+                            key=[_field_read(k) for k in keys if k is not None], reads=self._definition_read)
+
+    def _definition_read(self, node: Any) -> Optional[tuple[str, str]]:
+        """What a reference in one of this dataset's field definitions reads: a bare name its source column, a name
+        qualified by the dataset that field."""
+        if isinstance(node, Ref):
+            return _source_read(node.name, quoted=node.quoted)
+        if isinstance(node, DottedRef) and len(node.parts) == 2 and node.parts[0] == self.name:
+            field = self.get_field(node.parts[1])
+            return _field_read(field) if field is not None else None
+        return None
 
     @model_validator(mode="after")
     def _validate_list_element_types(self) -> "SlayerDataset":

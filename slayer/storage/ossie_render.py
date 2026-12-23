@@ -156,6 +156,14 @@ class RenderedMetric(BaseModel):
 #: ``(from_dataset, to, from_columns, to_columns)``.
 
 
+class _CoreRefusal(BaseModel):
+    """Why Ossie core cannot hold a relationship: the report's message after its label, category and suggestion."""
+
+    message: str
+    category: str
+    suggestion: str
+
+
 class _Relationship(BaseModel):
     """One relationship in its declared direction, its Ossie ``cardinality`` and the SLayer relationship it stands
     for."""
@@ -713,46 +721,50 @@ class OssieRenderer:
     # ---- relationships ----
 
     def _relationship(self, name: str, relationship: DatasetRelationship) -> None:
-        target = relationship.to
-        label = f"Relationship {relationship.name or target!r} from {name!r} to {target!r}"
-        if target not in self.osi_datasets:
-            missing = [target]
-            self._report(f"{label}: {target!r} is not exported; not exported.", severity="dropped",
-                         category="subset", suggestion=self._needs_suggestion(missing), dataset=name)
-            return
-        if relationship.condition is not None:
+        label = f"Relationship {relationship.name or relationship.to!r} from {name!r} to {relationship.to!r}"
+        if relationship.to in self.osi_datasets and relationship.condition is not None:
             self._conditioned_relationship(name, relationship, label=label)
             return
-        if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:
-            self._report(f"{label} is many-to-many, which Ossie relationships cannot express; not exported.",
-                         severity="dropped", category="relationship", dataset=name,
-                         suggestion="Model the bridge as its own dataset with many-to-one relationships to both sides.")
+        shape = self._core_shape(name, relationship)
+        if isinstance(shape, _CoreRefusal):
+            self._report(f"{label}{shape.message}; not exported.", severity="dropped", category=shape.category,
+                         suggestion=shape.suggestion, dataset=name)
             return
-        sources = [p[0] for p in relationship.column_pairs]
-        targets = [p[1] for p in relationship.column_pairs]
-        bad = self._bad_keys(name, target, sources) + self._bad_keys(target, name, targets)
-        if bad:
-            self._report(f"{label} keys on {bad}; not exported.", severity="dropped", category="relationship",
-                         suggestion="Key the relationship on unfiltered base fields exported as fields.", dataset=name)
-            return
-        cardinality = self._ossie_cardinality(relationship, name=name, target=target, sources=sources,
-                                              targets=targets)
-        if cardinality is None:
-            self._report(f"{label} has no cardinality and its keys are a primary or unique key of neither "
-                         f"side; not exported.", severity="dropped", category="relationship", dataset=name,
-                         suggestion="Set the relationship's cardinality.")
-            return
-        self.relationships.append(_Relationship(
-            from_dataset=name, to=target, from_columns=sources, to_columns=targets,
-            cardinality=None if cardinality == "ManyToOne" else cardinality,
-            declaration=ext.RelationshipDeclaration(dataset=name, relationship=relationship)))
+        self.relationships.append(shape)
         plain = (relationship.cardinality is not None and relationship.join_type.value == "left"
                  and relationship.name is None and not relationship.trusted)
         if not plain:
             self._lossy(f"{label} ({relationship.cardinality.value if relationship.cardinality else 'no cardinality'}, "
                         f"{relationship.join_type.value}{', named' if relationship.name else ''}"
                         f"{', trusted' if relationship.trusted else ''}) imports back as a plain untrusted "
-                        f"{cardinality} left join.", dataset=name)
+                        f"{shape.cardinality or 'ManyToOne'} left join.", dataset=name)
+
+    def _core_shape(self, name: str, relationship: DatasetRelationship) -> "_Relationship | _CoreRefusal":
+        """``relationship``, declared on ``name``, as Ossie core holds it, or why core cannot."""
+        target = relationship.to
+        if target not in self.osi_datasets:
+            return _CoreRefusal(message=f": {target!r} is not exported", category="subset",
+                                suggestion=self._needs_suggestion([target]))
+        if relationship.condition is not None:
+            return _CoreRefusal(message=" joins on a condition", category="relationship", suggestion=_RESTORE)
+        if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:
+            return _CoreRefusal(message=" is many-to-many, which Ossie relationships cannot express",
+                                category="relationship", suggestion="Model the bridge as its own dataset with "
+                                                                    "many-to-one relationships to both sides.")
+        sources = [p[0] for p in relationship.column_pairs]
+        targets = [p[1] for p in relationship.column_pairs]
+        bad = self._bad_keys(name, target, sources) + self._bad_keys(target, name, targets)
+        if bad:
+            return _CoreRefusal(message=f" keys on {bad}", category="relationship",
+                                suggestion="Key the relationship on unfiltered base fields exported as fields.")
+        cardinality = self._ossie_cardinality(relationship, name=name, target=target, sources=sources,
+                                              targets=targets)
+        if cardinality is None:
+            return _CoreRefusal(message=" has no cardinality and its keys are a primary or unique key of neither side",
+                                category="relationship", suggestion="Set the relationship's cardinality.")
+        return _Relationship(from_dataset=name, to=target, from_columns=sources, to_columns=targets,
+                             cardinality=None if cardinality == "ManyToOne" else cardinality,
+                             declaration=ext.RelationshipDeclaration(dataset=name, relationship=relationship))
 
     def _conditioned_relationship(self, name: str, relationship: DatasetRelationship, *, label: str) -> None:
         """Carry a conditioned relationship in the ``SLAYER`` entry, which Ossie core cannot hold."""
@@ -915,9 +927,9 @@ class OssieRenderer:
             src, dst = self.graph.get(hop.source_dataset), self.graph.get(hop.to)
             if src is None or dst is None:  # a synthetic hop (a list's elements) has no Ossie route
                 return False
-            edges = [j for j in src.relationships if j.to == dst.name]
-            edges += [j for j in dst.relationships if j.to == src.name]
-            if len(edges) != 1:
+            edges = [(src.name, j) for j in src.relationships if j.to == dst.name]
+            edges += [(dst.name, j) for j in dst.relationships if j.to == src.name]
+            if len(edges) != 1 or isinstance(self._core_shape(*edges[0]), _CoreRefusal):
                 return False
         return True
 

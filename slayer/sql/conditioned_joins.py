@@ -21,8 +21,8 @@ from slayer.sql.dialects import SqlDialect
 from slayer.sql.render.parse import parse_predicate
 
 __all__ = [
-    "CONDITIONED_HOP", "HopSide", "RenderedCondition", "bounded_condition", "conditioned_hops", "rendered_condition",
-    "stamp_conditioned",
+    "CONDITIONED_HOP", "HopSide", "RenderedCondition", "bounded_condition", "conditioned_hops", "native_match",
+    "rendered_condition", "stamp_conditioned",
 ]
 
 #: Meta key on a conditioned hop's ``ON``: ``(relationship label, keyless)``.
@@ -58,12 +58,25 @@ class RenderedCondition(BaseModel):
         """The interval hop's instant, as read at the hop's source."""
         return self.instant_tree.copy() if self.instant_tree is not None else None
 
-    def match(self) -> Optional[Expression]:
-        """The lower test, the native as-of join's match condition."""
-        if self.interval is None or self.conjuncts is None:
-            return None
-        lower = self.conjuncts[self.interval.lower]
-        return lower.copy() if isinstance(lower, (exp.GTE, exp.LTE)) else None
+
+def native_match(rendered: RenderedCondition, *, target: SlayerDataset, dialect: SqlDialect) -> Optional[Expression]:
+    """The native as-of join's match condition: a guarded interval's lower test, its instant NULL at a date or timestamp
+    end's greatest value, which no open range holds; ``None`` for any other condition."""
+    interval, conjuncts = rendered.interval, rendered.conjuncts
+    if interval is None or conjuncts is None or not interval.guarded:
+        return None  # an unguarded upper test matches no open range: only the generic join keeps it
+    lower = conjuncts[interval.lower]
+    if not isinstance(lower, (exp.GTE, exp.LTE)):
+        return None
+    out = lower.copy()
+    end = target.get_field(interval.range_key.end)
+    datatype = end.datatype if end is not None else None
+    if datatype in _TEMPORAL:
+        side = "this" if interval.lower_instant_left else "expression"
+        instant = out.args[side]
+        out.set(side, exp.Case(ifs=[exp.If(this=exp.EQ(this=instant.copy(), expression=dialect.greatest_value(datatype)),
+                                           true=exp.Null())], default=instant.copy()))
+    return out
 
 
 def label(edge: OrientedRelationship) -> str:
@@ -200,21 +213,21 @@ def bounded_condition(rendered: RenderedCondition, *, target: SlayerDataset, ali
     if left == right:
         return rendered.tree
     bound = test.this if left else test.expression
-    bounded = _coalesced(bound, greatest=dialect.greatest_value(datatype), alias=alias)
+    assert end is not None
+    bounded = _coalesced(bound, greatest=dialect.greatest_value(datatype), alias=alias, computed=not end.is_base)
     rewritten = type(test)(this=bounded if left else test.this.copy(),
                            expression=test.expression.copy() if left else bounded)
     parts = [rewritten if i == interval.upper else c.copy() for i, c in enumerate(conjuncts)]
     return exp.and_(*(exp.Paren(this=p) if isinstance(p, exp.Or) else p for p in parts))
 
 
-def _coalesced(bound: Expression, *, greatest: Expr, alias: str) -> Expression:
-    """``bound`` with its read of the end, a column of ``alias``, as ``COALESCE(end, greatest)``."""
-    if isinstance(bound, exp.Column):
-        return exp.Coalesce(this=bound.copy(), expressions=[greatest])
+def _coalesced(bound: Expression, *, greatest: Expr, alias: str, computed: bool) -> Expression:
+    """``bound``, the end's read, as ``COALESCE(end, greatest)``: a ``computed`` end whole, else its column of
+    ``alias`` inside any read conversion."""
     out = bound.copy()
-    inner = next(c for c in out.find_all(exp.Column) if c.table == alias)
-    inner.replace(exp.Coalesce(this=inner.copy(), expressions=[greatest]))
-    return out
+    end = out if computed or isinstance(out, exp.Column) else next(
+        c for c in out.find_all(exp.Column) if c.table == alias)
+    return _replaced(out, end, exp.Coalesce(this=end.copy(), expressions=[greatest]))
 
 
 def _guarded_test(node: Expression) -> Optional[Expression]:

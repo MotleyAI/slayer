@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from collections.abc import Callable, Hashable
 from typing import Any, Sequence
 
 from pydantic import ConfigDict, Field
@@ -10,9 +11,9 @@ from pydantic import ConfigDict, Field
 from slayer.core.assignment import AtomicAssignment
 from slayer.core.enums import DataType
 from slayer.core.field_expression import Expression, portable_text
-from slayer.core.syntax import OrderItem, Ref, ScalarCall, WindowCall, parse_expr
+from slayer.core.syntax import OrderItem, ScalarCall, WindowCall, parse_expr
 
-__all__ = ["RangeKey", "is_as_of_end", "orderable", "range_key_text"]
+__all__ = ["RangeKey", "Read", "ReadOf", "is_as_of_end", "orderable", "range_key_text"]
 
 
 class RangeKey(AtomicAssignment):
@@ -49,25 +50,26 @@ def _parsed(text: str) -> Any:
         return None
 
 
-def _names(node: Any) -> str | None:
-    return node.name if isinstance(node, Ref) else None
+#: What a reference reads, comparable across spellings; ``None``: unknown, never equal to anything.
+Read = Hashable
+ReadOf = Callable[[Any], Read | None]
 
 
-def is_as_of_end(*, expression: Expression | None, start: str, key: Sequence[str]) -> bool:
+def is_as_of_end(*, expression: Expression | None, start: Read, key: Sequence[Read], reads: ReadOf) -> bool:
     """Whether ``expression``'s portable form is ``lead(<start>) over (partition by <key> order by <start>)``, the
-    partition fields in any order."""
+    partition fields in any order; ``reads`` maps a reference of ``expression`` to what it reads."""
     text = portable_text(expression)
     window = _parsed(text) if text is not None else None
     if not isinstance(window, WindowCall) or window.frame is not None or window.excluding:
         return False
     call = window.function
-    if not isinstance(call, ScalarCall) or call.name != "lead" or len(call.args) != 1 or _names(call.args[0]) != start:
+    if not isinstance(call, ScalarCall) or call.name != "lead" or len(call.args) != 1 or reads(call.args[0]) != start:
         return False
-    partition = [_names(p) for p in window.partition]
+    partition = [reads(p) for p in window.partition]
     if None in partition or len(partition) != len(set(partition)) or set(partition) != set(key):
         return False
-    return len(window.order) == 1 and _ascending_on(window.order[0], start)
+    return len(window.order) == 1 and _ascending_on(window.order[0], start, reads=reads)
 
 
-def _ascending_on(item: OrderItem, start: str) -> bool:
-    return not item.descending and _names(item.value) == start
+def _ascending_on(item: OrderItem, start: Read, *, reads: ReadOf) -> bool:
+    return not item.descending and reads(item.value) == start

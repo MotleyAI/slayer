@@ -37,6 +37,8 @@ class StatementReads(BaseModel):
     relationships: set[RelationshipRead] = Field(default_factory=set)
     metrics: set[tuple[str, str]] = Field(default_factory=set)
     aggregations: set[tuple[str, str]] = Field(default_factory=set)
+    #: The clock functions the conditions of crossed relationships call.
+    clock: set[str] = Field(default_factory=set)
 
 
 def statement_reads(
@@ -60,6 +62,7 @@ def statement_reads(
         reads.fields |= local.fields
         reads.relationships |= local.relationships
         reads.aggregations |= local.aggregations
+        reads.clock |= local.clock
     return reads
 
 
@@ -77,6 +80,8 @@ def time_of_day_construct(*, plans: list[PlannedQuery], bundle: ResolvedSourceBu
     """The first construct of ``plans`` that computes or reads a time of day, named for an error; ``None``: none does."""
     keys = (key for plan in plans for _, root_key in plan_value_keys_by_root(plan) for key in walk_value_keys(root_key))
     construct = next((found for found in map(_time_of_day_key, keys) if found is not None), None)
+    if construct is None and "current_time" in statement_reads(plans=plans, bundle=bundle).clock:
+        return "current_time()"
     return construct if construct is not None else _time_field_read(plans=plans, bundle=bundle)
 
 
@@ -124,6 +129,9 @@ def _add_path(reads: StatementReads, *, path: KeyPath, root: SlayerDataset, data
         reads.fields.update((edge.declaring_dataset, s) for s, _ in pairs)
         reads.fields.update((target, t) for _, t in pairs)
         reads.fields.update(_condition_fields(edge, target=target, datasets=datasets))
+        reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset,
+                                    qualifier=edge.name or target)
+        reads.clock |= reading.clock if reading is not None else frozenset()
 
 
 def _condition_fields(edge: OrientedRelationship, *, target: str,

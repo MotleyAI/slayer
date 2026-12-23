@@ -308,7 +308,7 @@ from slayer.storage.semantic_models import given_dataset
 from slayer.storage.dependents import database_driven
 from slayer.storage.yaml_storage import YAMLStorage
 import slayer.engine.bundle_builder
-from slayer.core.models import DatasetRelationship
+from slayer.core.models import DatasetRelationship, condition_identity
 
 logger = logging.getLogger(__name__)
 
@@ -2052,7 +2052,7 @@ class SlayerQueryEngine:
             population=rendered.population,
             population_inferred=rendered.population_inferred,
             row_sources=rendered.row_sources,
-            reads_clock=plans_read_clock(rendered.emitted_list),
+            reads_clock=plans_read_clock(rendered.emitted_list, condition_clock=rendered.element_reads.clock),
             time_zone=root_planned.stage_bundle.time_zone if root_planned.stage_bundle is not None else None,
             zones=get_dialect(dialect).converted_zones(statement, zones=_zones_in_play(rendered)),
         )
@@ -3933,14 +3933,19 @@ class SlayerQueryEngine:
                 verdict=CardinalityVerdict.SKIPPED_UNSUPPORTED, note=note,
             ), None
 
+        if relationship.condition is not None:
+            return skipped("a conditioned relationship's cardinality depends on its condition; cardinality profiling "
+                           "reads key fields only")
         note = _detection_skip_reason(dataset=dataset, target=target, src_cols=src_cols, tgt_cols=tgt_cols)
         if note is not None:
             return skipped(note)
-        # Keys are read in the form each side runs on this datasource; no other field is resolved.
+        # Keys are read in the form each side runs on this datasource; no other field, relationship or range key is
+        # resolved.
         peers = list(by_name.values())
         src_keyed, tgt_keyed = [
             await self._resolved(side.model_copy(update={
-                "fields": [f for f in side.fields if f.name in keys], "metrics": [],
+                "fields": [f for f in side.fields if f.name in keys], "metrics": [], "relationships": [],
+                "range_keys": [],
                 **keys_without(side, removed={f.name for f in side.fields if f.name not in keys})}),
                 datasource=datasource_cfg, datasets=peers)
             for side, keys in ((dataset, src_cols), (target, tgt_cols))
@@ -4068,7 +4073,7 @@ class SlayerQueryEngine:
         new_relationships = []
         for j in m.relationships:
             d = sig_to_detected.get(_relationship_signature(j))
-            if d is not None and j.cardinality != d:
+            if d is not None and j.cardinality != d and j.condition is None:
                 new_relationships.append(j.model_copy(update={"cardinality": d}))
                 changed = True
             else:
@@ -4156,7 +4161,7 @@ class SlayerQueryEngine:
                         next(iter(r.values())) if len(r) == 1 else list(r.values()) for r in sampled]))
             return out
         except Exception as exc:  # noqa: BLE001 — report-only: a check the engine or database refuses is listed
-            return [RangeKeyFinding(**head, kind="not_checked", detail=str(exc).splitlines()[0])]
+            return [RangeKeyFinding(**head, kind="not_checked", detail=_first_line(exc))]
 
     async def _ontology_findings(self, data_source: str) -> List[OntologyFinding]:
         """``data_source``'s ontology findings: the model checks, what is not checked, and the data checks run as
@@ -4770,8 +4775,14 @@ def _entry_client_key(entry: _CacheEntry) -> ClientCacheKey:
 
 
 def _relationship_signature(relationship: DatasetRelationship) -> tuple:
-    """Stable identity for a relationship: (to, sorted key pairs)."""
-    return (relationship.to, tuple(sorted((p[0], p[1]) for p in relationship.column_pairs)))
+    """Stable identity for a relationship: (to, sorted key pairs, condition)."""
+    return (relationship.to, tuple(sorted((p[0], p[1]) for p in relationship.column_pairs)),
+            condition_identity(relationship.condition))
+
+
+def _first_line(exc: BaseException) -> str:
+    """``exc``'s first message line, else its class name."""
+    return next(iter(str(exc).splitlines()), type(exc).__name__)
 
 
 def _scan_failed_finding(*, data_source, dataset, relationship: DatasetRelationship, exc) -> RelationshipCardinalityFinding:
@@ -4788,7 +4799,7 @@ def _scan_failed_finding(*, data_source, dataset, relationship: DatasetRelations
         stored=relationship.cardinality,
         detected=None,
         verdict=CardinalityVerdict.SCAN_FAILED,
-        note=f"profiling scan failed: {exc}",
+        note=f"profiling scan failed: {str(exc) or type(exc).__name__}",
     )
 
 
@@ -4810,7 +4821,7 @@ def _detection_skip_reason(
                                  side=mdl.name, fields=mdl.fields)
             if err is not None:
                 return (
-                    f"{str(err).splitlines()[0]}; cardinality profiling "
+                    f"{_first_line(err)}; cardinality profiling "
                     f"supports keys over each dataset's own source only"
                 )
     return None

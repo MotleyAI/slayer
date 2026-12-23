@@ -2197,3 +2197,12 @@ class TestSparkConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, _spark_conditioned_storage: YAMLStorage) -> None:
         await check_boundary(SlayerQueryEngine(storage=_spark_conditioned_storage))
+
+    @pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles", "Asia/Tokyo"])
+    def test_the_greatest_timestamps_read_in_every_session_zone(self, spark_server: Server, zone: str) -> None:
+        dialect = dialect_for_ds_type("spark")
+        naive, zoned = (dialect.greatest_value(t).sql(dialect="spark") for t in (DataType.DATETIME, DataType.DATETIME_TZ))
+        rows = _run(spark_server, [f"SET spark.sql.session.timeZone={zone}",
+                                   f"SELECT CAST('2025-01-01' AS TIMESTAMP_NTZ) < COALESCE(NULL, {naive}), "
+                                   f"CAST('2025-01-01T00:00:00Z' AS TIMESTAMP) < COALESCE(NULL, {zoned})"])
+        assert rows == [(True, True)], (zone, naive, zoned, rows)

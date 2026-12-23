@@ -18,7 +18,7 @@ reason + workaround, and the raw construct is stashed into the owning entity's
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Literal, TypeVar
 
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
@@ -175,6 +175,12 @@ def _validity_window(sm: DbtSemanticModel) -> tuple[str, str] | None:
     return (start, end) if start is not None and end is not None else None
 
 
+def _missing(names: Iterable[str], *, cols: list[DatasetField]) -> str | None:
+    """The first of ``names`` no field of ``cols`` holds."""
+    held = {c.name for c in cols}
+    return next((n for n in names if n not in held), None)
+
+
 def _key_field(*, expr: str, cols: list[DatasetField]) -> DatasetField | None:
     """The unfiltered base field reading the column entity ``expr`` names (a same-named one first)."""
     phys = _entity_column(expr)
@@ -286,6 +292,8 @@ class DbtToSlayerConverter:
         self._dbt_models_by_name: dict[str, DbtSemanticModel] = {}
         # Filtered-field dedup: {(dataset, column_expr, normalized_filter): col_name}
         self._filtered_fields: dict[tuple[str, str, str | None], str] = {}
+        #: A validity relationship's (source, target) → the target's window bounds.
+        self._validity_windows: dict[tuple[str, str], tuple[str, str]] = {}
         # {regular_model_name: raw_code} — used to inline SQL into semantic
         # models whose underlying dbt model is a query rather than a table.
         self._regular_models_sql: dict[str, str] = {
@@ -344,6 +352,7 @@ class DbtToSlayerConverter:
         self._datasets_by_name = {}
         self._dbt_models_by_name = {}
         self._filtered_fields = {}
+        self._validity_windows = {}
 
     def _convert(self) -> ConversionResult:
         self._reset()
@@ -651,6 +660,12 @@ class DbtToSlayerConverter:
                         f"imported: it has no natural entity naming one column, so no key the window is per.",
                 suggestion="Declare the versioned key as a natural entity."))
             return []
+        if missing := _missing(window, cols=cols):
+            self._warnings.append(ConversionWarning(
+                dataset_name=sm.name, category="validity", severity="dropped",
+                message=f"Semantic model {sm.name!r}: its validity window ({window[0]!r}, {window[1]!r}) was not "
+                        f"imported: its dimension {missing!r} was dropped."))
+            return []
         return [RangeKey(key=[key], start=window[0], end=window[1])]
 
     def _validity_relationships(self, *, sm: DbtSemanticModel, cols: list[DatasetField],
@@ -668,6 +683,10 @@ class DbtToSlayerConverter:
                 key = self._declare_key(key=entity.expr or entity.name, cols=cols, metric_names=metric_names)
                 if instant is None or key is None:
                     continue
+                if _missing([instant], cols=cols):
+                    self._warn_dropped_version(sm_name=sm.name, entity=entity.name, dropped=instant)
+                    continue
+                self._validity_windows[(sm.name, target.name)] = window
                 start, end = (f"{quoted_name(target.name)}.{quoted_name(w)}" for w in window)
                 at = quoted_name(instant)
                 out.append(DatasetRelationship(
@@ -818,11 +837,17 @@ class DbtToSlayerConverter:
         return kept
 
     def _resolve_target_keys(self) -> None:
-        """Rewrite each relationship's physical target key to the target field's name, dropping unresolvable ones."""
+        """Rewrite each relationship's physical target key to the target field's name, dropping unresolvable ones
+        and validity relationships whose target lost a window bound."""
         for dataset in self._datasets_by_name.values():
             kept: list[DatasetRelationship] = []
             for relationship in dataset.relationships:
                 target = self._datasets_by_name[relationship.to]
+                window = self._validity_windows.get((dataset.name, target.name))
+                if relationship.condition is not None and window is not None and (
+                        missing := _missing(window, cols=target.fields)):
+                    self._warn_dropped_version(sm_name=dataset.name, entity=target.name, dropped=missing)
+                    continue
                 tgts = [col.name if (col := _key_field(expr=tgt, cols=target.fields)) else None
                         for _, tgt in relationship.column_pairs]
                 bad = next((tgt for (_, tgt), name in zip(relationship.column_pairs, tgts) if name is None), None)
@@ -831,6 +856,12 @@ class DbtToSlayerConverter:
                     continue
                 self._warn_dropped_relationship(dataset_name=dataset.name, target=target.name, key=bad)
             dataset.relationships = kept
+
+    def _warn_dropped_version(self, *, sm_name: str, entity: str, dropped: str) -> None:
+        self._warnings.append(ConversionWarning(
+            dataset_name=sm_name, category="validity", severity="dropped",
+            message=f"Semantic model {sm_name!r}: its relationship to the versions of {entity!r} was not imported: "
+                    f"the dimension {dropped!r} it reads was dropped."))
 
     def _warn_dropped_relationship(self, *, dataset_name: str, target: str, key: str) -> None:
         self._warnings.append(ConversionWarning(

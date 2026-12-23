@@ -20,13 +20,13 @@ from sqlglot.errors import SqlglotError
 
 from slayer.core.errors import AsOfOutsideConditionError
 from slayer.core.field_expression import Expression, portable_text, token
-from slayer.core.keys import AS_OF
+from slayer.core.keys import AS_OF, CLOCK_FUNCTIONS
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.range_keys import RangeKey
 from slayer.core.syntax import (
-    AsOf,
-    AggCall, BoolOp, Cmp, DottedRef, Literal as LiteralNode, Ref, TransformCall, WindowCall, parse_expr, respell_references, walk_parsed,
+    AsOf, AggCall, BoolOp, Cmp, DottedRef, Literal as LiteralNode, Ref, ScalarCall, TransformCall, WindowCall,
+    map_refs, parse_expr, respell_references, walk_parsed,
 )
 
 __all__ = [
@@ -97,6 +97,8 @@ class ConditionReading(BaseModel):
     conjuncts: tuple[Any, ...] = ()
     refs: tuple[ConditionRef, ...] = ()
     uses_as_of: bool = False
+    #: The clock functions the condition calls; the database's clock, under a query zone too.
+    clock: frozenset[str] = frozenset()
     #: Why the condition cannot be read as a row-level expression over its two datasets; ``None`` when it can.
     problem: Optional[str] = None
 
@@ -173,6 +175,7 @@ def _reading(text: str, declaring: Optional[str], qualifier: str) -> ConditionRe
         return ConditionReading(problem=f"does not parse: {first}")
     refs: list[ConditionRef] = []
     uses_as_of = False
+    clock: set[str] = set()
     for node in walk_parsed(parsed):
         problem = _row_level_problem(node)
         if problem is not None:
@@ -184,8 +187,10 @@ def _reading(text: str, declaring: Optional[str], qualifier: str) -> ConditionRe
             refs.append(side)
         elif isinstance(node, AsOf):
             uses_as_of = True
+        elif isinstance(node, ScalarCall) and node.name in CLOCK_FUNCTIONS:
+            clock.add(node.name)
     return ConditionReading(parsed=parsed, conjuncts=tuple(_flatten(parsed)), refs=tuple(dict.fromkeys(refs)),
-                            uses_as_of=uses_as_of)
+                            uses_as_of=uses_as_of, clock=frozenset(clock))
 
 
 def condition_reading(*, condition: Expression | None, declaring: Optional[str], qualifier: str) -> ConditionReading | None:
@@ -213,6 +218,8 @@ class _Test(BaseModel):
 
     index: int
     instant: Any
+    #: ``instant`` with each read of the source row spelled one way, so two spellings of one value compare equal.
+    canonical: Any
     field: str
     instant_left: bool
     inclusive: bool = False
@@ -252,7 +259,8 @@ def _tests(text: str, declaring: Optional[str], qualifier: str) -> tuple[tuple[_
     for i, conjunct in enumerate(reading.conjuncts):
         lower = _comparison(conjunct, ops={">=": True}, declaring=declaring, qualifier=qualifier)
         if lower is not None:
-            lowers.append(_Test(index=i, instant=lower[0], field=lower[1], instant_left=lower[2]))
+            lowers.append(_Test(index=i, instant=lower[0], field=lower[1], instant_left=lower[2],
+                                canonical=_canonical(lower[0], declaring=declaring, qualifier=qualifier)))
         upper = _upper(conjunct, index=i, declaring=declaring, qualifier=qualifier)
         if upper is not None:
             uppers.append(upper)
@@ -263,15 +271,27 @@ def _upper(node: Any, *, index: int, declaring: Optional[str], qualifier: str) -
     ops = {"<": False, "<=": True}
     found = _comparison(node, ops=ops, declaring=declaring, qualifier=qualifier)
     if found is not None:
-        return _Test(index=index, instant=found[0], field=found[1], instant_left=found[2], inclusive=found[3])
+        return _Test(index=index, instant=found[0], field=found[1], instant_left=found[2], inclusive=found[3],
+                     canonical=_canonical(found[0], declaring=declaring, qualifier=qualifier))
     if not (isinstance(node, BoolOp) and node.op == "or" and len(node.operands) == 2):
         return None
     for guard, test in (node.operands, tuple(reversed(node.operands))):
         found = _comparison(test, ops=ops, declaring=declaring, qualifier=qualifier)
         if found is not None and _is_null_test(guard, field=found[1], declaring=declaring, qualifier=qualifier):
             return _Test(index=index, instant=found[0], field=found[1], instant_left=found[2], inclusive=found[3],
-                         guarded=True)
+                         guarded=True, canonical=_canonical(found[0], declaring=declaring, qualifier=qualifier))
     return None
+
+
+def _canonical(instant: Any, *, declaring: Optional[str], qualifier: str) -> Any:
+    """``instant`` with each source-row read a bare name, case-folded unless quoted."""
+    def spelled(ref: Ref | DottedRef) -> Any:
+        side = _side(ref, declaring=declaring, qualifier=qualifier)
+        if not isinstance(side, ConditionRef) or side.side != "source":
+            return ref
+        quoted = ref.quoted if isinstance(ref, Ref) else ref.quoted_at(1)
+        return Ref(name=side.field if quoted else side.field.casefold(), quoted=quoted)
+    return map_refs(instant, spelled)
 
 
 def _same_field(written: str, declared: str) -> bool:
@@ -314,7 +334,7 @@ def interval_hop(
 
 def _bounds(lower: Any, upper: Any, entry: RangeKey) -> bool:
     """``upper`` tests ``lower``'s instant against ``entry``'s end, inclusively only on an inclusive end."""
-    return (upper.instant == lower.instant and _same_field(upper.field, entry.end)
+    return (upper.canonical == lower.canonical and _same_field(upper.field, entry.end)
             and (entry.end_inclusive or not upper.inclusive))
 
 
