@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Inventory every existing test that reads the listed MCP schema shape (`anyOf` / `title` / `default` /
+- [x] 1.1 Inventory every existing test that reads the listed MCP schema shape (`anyOf` / `title` / `default` /
   `outputSchema` / `structured_content`). Known: `test_output_schema_is_the_wrapped_result_string`
   (`tests/test_mcp_tool_metadata.py`), `test_query_schema_within_size_budget` and
   `test_metric_expression_points_to_the_metrics_field` (reads `DatasetExtension.metrics["anyOf"]`, which collapses)
@@ -9,33 +9,37 @@
   `test_dev1922_source_model_union.py`, `test_dev2501_joined_relations.py`, `test_ossie_l3_binding_surfaces.py`,
   `test_inspect_surfaces.py`, `test_memory_description.py`. Ask the user's approval for each alignment, naming the
   file and the change, before editing. Verify: the approved list is recorded here.
-- [ ] 1.2 Compaction unit tests on hand-written schemas: `title` dropped but a property named `title` kept; a
+  Approved: `tests/test_mcp_tool_metadata.py` drops `test_output_schema_is_the_wrapped_result_string`;
+  `tests/test_mcp_surface_budget.py` replaces `QUERY_SCHEMA_BUDGET` / `test_query_schema_within_size_budget` with
+  `TOTAL_SURFACE_BUDGET` / `test_total_surface_within_budget`, and `test_metric_expression_points_to_the_metrics_field`
+  reads `extension["items"]`. No other test reads the changed shape.
+- [x] 1.2 Compaction unit tests on hand-written schemas: `title` dropped but a property named `title` kept; a
   `default: null` node collapsed; a multi-branch `anyOf` keeping its non-null branches; a node without a null
   default keeping its null branch; a key clash keeping a one-branch `anyOf`; `additionalProperties: true` dropped
   and `false` kept; the input not mutated. Verify: the tests fail before implementation.
-- [ ] 1.3 Listed-surface tests: no `title` keyword, no `default: null` and no `additionalProperties: true` in any
+- [x] 1.3 Listed-surface tests: no `title` keyword, no `default: null` and no `additionalProperties: true` in any
   listed input schema; the four null-clears parameters and the `date_range` bounds still admit null; the
   `descriptions_max_chars` scenario; `additionalProperties: false` kept; explicit null for `descriptions_max_chars`
   accepted through `call_tool`; the registered tool's schema equals the listed one, with `tools/list` read through a
   real client session (in-memory transport). Verify: they fail before implementation.
-- [ ] 1.4 Output-schema tests: no tool lists `outputSchema`; `tools/call` through a client session returns text
+- [x] 1.4 Output-schema tests: no tool lists `outputSchema`; `tools/call` through a client session returns text
   content and no `structuredContent`, for a current spelling and for a deprecated one (warning line intact).
   Verify: they fail before implementation.
-- [ ] 1.5 Enum tests: the listed enums of `inspect.entity_type`, every `format` parameter and `search.kinds` items
+- [x] 1.5 Enum tests: the listed enums of `inspect.entity_type`, every `format` parameter and `search.kinds` items
   equal the validating constants; `entity_type="model"` runs as `dataset` with a deprecation warning;
   `format="JSON"` returns JSON. Verify: the enum tests fail before implementation, and the acceptance ones pass.
-- [ ] 1.6 Internals tests: no `population_inferred` or `load_warning` anywhere in the `query` input schema, or in the
+- [x] 1.6 Internals tests: no `population_inferred` or `load_warning` anywhere in the `query` input schema, or in the
   REST OpenAPI query and dataset schemas; the custom-granularity definition has no `description` in both datasource
   tools and in OpenAPI, while each `granularities` parameter keeps its description; a stored query carrying
   `population_inferred` loads and returns the same rows; REST input carrying the fields is accepted. Verify: the
   absence tests fail before implementation.
-- [ ] 1.7 Report tests (`scripts/mcp_surface_report.py`, imported as `scripts.mcp_surface_report`): every served
+- [x] 1.7 Report tests (`scripts/mcp_surface_report.py`, imported as `scripts.mcp_surface_report`): every served
   tool once; group subtotals sum to the total; tokens = ceil(chars / 4); the total equals the budget test's figure;
   `--read-only-storage` lists exactly the read-only tools; a served tool missing from `TOOL_GROUPS` fails; the
   report's parser accepts exactly the shared tool-config flags; `slayer mcp` and `slayer serve` take their
   tool-config flags from the shared registration, with help text and env vars unchanged. Verify: they fail before
   implementation.
-- [ ] 1.8 Replace `QUERY_SCHEMA_BUDGET` and `test_query_schema_within_size_budget` with one total-surface budget
+- [x] 1.8 Replace `QUERY_SCHEMA_BUDGET` and `test_query_schema_within_size_budget` with one total-surface budget
   test for the full server that computes the total with the report's own function. Its constant is a placeholder
   until 2.8 (approval per 1.1). Verify: the test exists and reads the shared function.
 

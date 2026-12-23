@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import re
 import tempfile
 import warnings
@@ -17,6 +16,7 @@ from pydantic import BaseModel, Field
 from pydantic.json_schema import PydanticJsonSchemaWarning
 
 import slayer.mcp.server as server_mod
+from scripts.mcp_surface_report import build_parser, report, served_tools
 from slayer.mcp.server import create_mcp_server
 from slayer.memories.help_seed import load_help_topics
 from slayer.storage.yaml_storage import YAMLStorage
@@ -33,8 +33,9 @@ from tests._mcp_idiom_fixtures import (
 )
 
 DESCRIPTION_BUDGET = 2048
-# The query schema ships with every request; the measured size + ~10%, raised for the SQL-grammar guidance.
-QUERY_SCHEMA_BUDGET = 32_000
+#: The full server's tool-list size in chars; a placeholder until the measured total after compaction is chosen.
+TOTAL_SURFACE_BUDGET = 62_000
+_TOOL_CONFIG_ENV = ("SLAYER_READ_ONLY_STORAGE", "SLAYER_MCP_ALWAYS_LOAD_QUERY")
 FIVE_TOPICS = {"aggregations", "transforms", "time", "relationships", "queries"}
 
 #: Distinctive guidance phrase → its one owning ($defs model, field) in the query schema.
@@ -335,9 +336,11 @@ def test_dimensions_require_a_readable_label() -> None:
     )
 
 
-def test_query_schema_within_size_budget() -> None:
-    size = len(json.dumps(_tools()["query"].input_schema))
-    assert size <= QUERY_SCHEMA_BUDGET, f"query inputSchema is {size} chars"
+def test_total_surface_within_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _TOOL_CONFIG_ENV:
+        monkeypatch.delenv(name, raising=False)
+    total = report(tools=served_tools(build_parser().parse_args([]))).chars
+    assert total <= TOTAL_SURFACE_BUDGET, f"the MCP tool list is {total} chars"
 
 
 # --------------------------------------------------------------------------- #
@@ -433,7 +436,7 @@ def test_refinement_clauses_point_to_the_query_fields() -> None:
 
 def test_metric_expression_points_to_the_metrics_field() -> None:
     extension = _tools()["query"].input_schema["$defs"]["DatasetExtension"]["properties"]["metrics"]
-    [metric] = [form["items"] for form in extension["anyOf"] if form.get("type") == "array"]
+    metric = extension["items"]
     text = metric["properties"]["expression"].get("description") or ""
     assert "metrics" in text
     assert len(text) <= 200, text
