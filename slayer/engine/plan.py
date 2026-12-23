@@ -11,13 +11,13 @@ import contextlib
 import itertools
 from functools import partial
 from typing import (
-    AbstractSet, Any, Dict, Hashable, Iterator, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple,
+    AbstractSet, Any, Dict, Generator, Hashable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple,
 )
 
 from pydantic import BaseModel, Field
 
 from slayer.core.minting import mint
-from slayer.core.errors import QueryBackedCycleError
+from slayer.core.errors import QueryBackedCycleError, UnresolvableDimensionRelationshipError
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
@@ -503,15 +503,16 @@ class _StagePlanner:
         prebound, windowed, homes = bind_inferred_stage(query=query, bundle=hosted)
         plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
                                          lower=compile_stages.LOWER_SINGLE_HOME)
-        lowered = None if plan.supplied or plan.host == host.name else self._lowered(
-            query, prebound=prebound, base=plan.host, host=hosted, single=single)
-        if lowered is None and not plan.supplied and plan.host != host.name:
+        lowered = None if plan.supplied or plan.base == host.name else self._lowered(
+            query, prebound=prebound, base=plan.base, host=hosted, single=single)
+        if lowered is None and not plan.supplied and plan.base != host.name:
             # A base that cannot read every reference: the general row supply (semantics Law 6).
             plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
                                              lower=False)
         if lowered is None and prebound.unrouted and row_supply.stage_reads_host_rows(
                 windowed, plan=plan, homes=homes, host=host, bundle=hosted, anchor=rows.anchor):
-            raise next(iter(prebound.unrouted.values()))
+            error: UnresolvableDimensionRelationshipError = next(iter(prebound.unrouted.values()))
+            raise error
         supply = (rows.supply or RowSupply()).model_copy(update={
             "supplied": plan.supplied, "product": plan.product, "anchor": plan.anchor})
         bundle = bundle.model_copy(update={"row_supply": supply})
@@ -590,7 +591,7 @@ class _StagePlanner:
         return planned.model_copy(update={"stale_spellings": spellings})
 
     @contextlib.contextmanager
-    def _spelled(self, query: SlayerQuery, *, single: bool) -> Iterator[List[Any]]:
+    def _spelled(self, query: SlayerQuery, *, single: bool) -> Generator[List[Any], None, None]:
         """The stale spellings met while planning ``query``, each labelled by its stage."""
         display = self.state.displays.get(query.name) if query.name else None
         if display:
@@ -766,8 +767,8 @@ class _StagePlanner:
                 continue
             key = (name, original.name or ROOT_STAGE)
             anchor = self.bundle.stored_anchors.get(key)
-            if anchor is not None and anchor.provisional is not None:
-                stage = stage.model_copy(update={"population": anchor.provisional})
+            if anchor is not None and anchor.host is not None:
+                stage = stage.model_copy(update={"population": anchor.host})
             prepared, source, placeholders, _variables = self._prepare(stage, chain=chain, private=own)
             record.footprint |= placeholders
             self.plan_stage(prepared, chain=chain, stage_dataset=source, owner=name,

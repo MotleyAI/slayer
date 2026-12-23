@@ -399,7 +399,7 @@ async def test_every_planning_pass_binds_the_other_groups_dimension_anchored(
     monkeypatch.setattr(elaborate, "bind_query_inputs", spy)
     async with seed_engine("duckdb") as eng:
         await _execute_dry(eng, dimensions=[R, P], metrics=[metric])
-    assert len(keys) >= 2
+    assert len(keys) == 1
     assert len(set(keys)) == 1, keys
     assert isinstance(keys[0], FieldKey)
     assert keys[0].anchor == ("tickets",)

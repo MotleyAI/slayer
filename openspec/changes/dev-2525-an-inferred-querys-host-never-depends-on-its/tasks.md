@@ -15,25 +15,25 @@
 
 ## 3. Binding
 
-- [ ] 3.1 At `binding._anchored_parts`, bind a reference the host reaches by more than one path as an anchored key carrying its routing error (design decision 6). Verify: 2.4's negative cases still raise today's error text; `tests/test_dev2277_routing.py` and `tests/test_dev2212_home_routing.py` pass.
-- [ ] 3.2 Raise the deferred error where the host's own rows are read: its cells are supplied, or an aggregation is homed on it. Verify: the delta scenario *The same filter is refused when the anchor's rows are read*.
+- [x] 3.1 At `binding._anchored_parts`, bind a reference the host reaches by more than one path as an anchored key carrying its routing error (design decision 6). Verify: 2.4's negative cases still raise today's error text; `tests/test_dev2277_routing.py` and `tests/test_dev2212_home_routing.py` pass.
+- [x] 3.2 Raise the deferred error where the host's own rows are read: its cells are supplied, or an aggregation is homed on it. Verify: the delta scenario *The same filter is refused when the anchor's rows are read*.
 
 ## 4. One bind
 
-- [ ] 4.1 `plan._StagePlanner._attempt` binds once under the stage's host; remove `_row_plan`, `_Reroot`, `_Rows.reroot`, `_reroot`, `_spliced_reroot`, the "row plan moved with its host" check and `elaborate.typing_bind`. Verify: 2.1 and the one-bind assertions of 2.5 pass.
-- [ ] 4.2 `_splice` hosts a stored inferred stage at its pin with no re-root. Verify: the spliced-stored-stage parity case.
+- [x] 4.1 `plan._StagePlanner._attempt` binds once under the stage's host; remove `_row_plan`, `_Reroot`, `_Rows.reroot`, `_reroot`, `_spliced_reroot`, the "row plan moved with its host" check and `elaborate.typing_bind`. Verify: 2.1 and the one-bind assertions of 2.5 pass.
+- [x] 4.2 `_splice` hosts a stored inferred stage at its pin with no re-root. Verify: the spliced-stored-stage parity case.
 
 ## 5. The lowering
 
-- [ ] 5.1 `compile/row_supply.py`: the row plan's host becomes the emission base (design decision 5); `_unit_plan` and `_supplied_host` choose a base. Verify: 2.2.
-- [ ] 5.2 `compile/stages.py`: emit the statement from the home for a one-branch own-cells supply, re-reading every bound key there by one recursive mapping over `ValueKey` (design decisions 2, 7); fall back to the general supplied form when a key cannot be re-read (decision 8). Verify: 2.5, 2.6.
-- [ ] 5.3 `RowSupply.anchor`, `_anchor_witness` and the `field_relation` block read the host directly. Verify: column names and stage schema in 2.5; `tests/test_law_stage_output_names.py`.
-- [ ] 5.4 Messages name a dimension as written (design decision 14). Verify: the delta scenario *A warning names the dimension as written*.
-- [ ] 5.5 `query_engine._row_sources`, `_dimensionless_components` and `memories/resolver.py` read the host and the emission base under their new meaning. Verify: `row_sources` and unrelated-dataset warnings in 2.5; the resolver's tests.
+- [x] 5.1 `compile/row_supply.py`: the row plan's host becomes the emission base (design decision 5); `_unit_plan` and `_supplied_host` choose a base. Verify: 2.2.
+- [x] 5.2 `compile/stages.py`: emit the statement from the home for a one-branch own-cells supply, re-reading every bound key there by one recursive mapping over `ValueKey` (design decisions 2, 7); fall back to the general supplied form when a key cannot be re-read (decision 8). Verify: 2.5, 2.6.
+- [x] 5.3 `RowSupply.anchor`, `_anchor_witness` and the `field_relation` block read the host directly. Verify: column names and stage schema in 2.5; `tests/test_law_stage_output_names.py`.
+- [x] 5.4 Messages name a dimension as written (design decision 14). Verify: the delta scenario *A warning names the dimension as written*.
+- [x] 5.5 `query_engine._row_sources`, `_dimensionless_components` and `memories/resolver.py` read the host and the emission base under their new meaning. Verify: `row_sources` and unrelated-dataset warnings in 2.5; the resolver's tests.
 
 ## 6. Renames and gates
 
-- [ ] 6.1 Rename `inference.provisional_host`, `StageAnchor.provisional` and `RowPlan.host` with the `trmv:rename-move` skill, step by step (design decision 15). Verify: its full gate.
-- [ ] 6.2 Run the golden SQL suites in the local test scope. Any diff for a single-home query: stop, show the user the diff with its equivalence and weight argument, and re-bless only on sign-off (design decision 13). Verify: no unapproved golden change in `git diff`.
-- [ ] 6.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check`. If `la-arch-check` asks for a model or arc42 edit, stop and present the exact edit (design decision 16). Verify: all three green.
-- [ ] 6.4 Remove the probe scripts' leftovers, if any were copied into the tree. Verify: `git status` lists only this change's files.
+- [x] 6.1 Rename `inference.provisional_host`, `StageAnchor.provisional` and `RowPlan.host` with the `trmv:rename-move` skill, step by step (design decision 15). Verify: its full gate.
+- [x] 6.2 Run the golden SQL suites in the local test scope. Any diff for a single-home query: stop, show the user the diff with its equivalence and weight argument, and re-bless only on sign-off (design decision 13). Verify: no unapproved golden change in `git diff`.
+- [x] 6.3 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check`. If `la-arch-check` asks for a model or arc42 edit, stop and present the exact edit (design decision 16). Verify: all three green.
+- [x] 6.4 Remove the probe scripts' leftovers, if any were copied into the tree. Verify: `git status` lists only this change's files.

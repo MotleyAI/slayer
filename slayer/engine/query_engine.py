@@ -117,7 +117,7 @@ from slayer.engine.population.inference import (
     infer_spine_population,
     item_blockers,
     items_anchor,
-    provisional_host,
+    inferred_host,
     select_anchor,
     spine_datasource,
     spine_pin_anchor,
@@ -614,15 +614,15 @@ def _stored_stage_rows(
     if pin is None:
         if spine or stage.dimensions or stage.time_dimensions:
             return None
-        host = provisional_host(stage, anchor=DimensionAnchor(), siblings=siblings)
-        return (RowSupply(unit=True), StageAnchor(provisional=host)) if host is not None else None
+        host = inferred_host(stage, anchor=DimensionAnchor(), siblings=siblings)
+        return (RowSupply(unit=True), StageAnchor(host=host)) if host is not None else None
     if not stage.population_inferred or (pin not in datasets_by_name and pin != TIME_SPINE_DATASET):
         return None
     if spine:
         return _stored_spine_rows(stage, pin=pin, datasets_by_name=datasets_by_name)
     if not stage.distinct_dimension_values or not stage.metrics:
         return RowSupply(anchor=pin), None
-    return RowSupply(), StageAnchor(datasets=(pin,), provisional=pin)
+    return RowSupply(), StageAnchor(datasets=(pin,), host=pin)
 
 
 def _stored_spine_rows(
@@ -631,11 +631,11 @@ def _stored_spine_rows(
     """A stored inferred spine stage: anchored at its pin, a pin of the spine at its other dimensions' anchor (none:
     the spine's own rows)."""
     if pin != TIME_SPINE_DATASET:
-        return RowSupply(), StageAnchor(datasets=(pin,), provisional=pin)
+        return RowSupply(), StageAnchor(datasets=(pin,), host=pin)
     found = spine_pin_anchor(stage, datasets_by_name=datasets_by_name)
     datasets = found.required()
     return RowSupply(), StageAnchor(datasets=datasets, linkages=found.linkages,
-                                    provisional=datasets[0]) if datasets else None
+                                    host=datasets[0]) if datasets else None
 
 
 #: ``row_sources`` of a stage with no dimensions.
@@ -653,7 +653,7 @@ def _row_sources(inference: "_Inference", *, planned: PlannedQuery, displays: Di
 def _inferred_rows(
     found: "_StageInference", *, free: SlayerQuery, anchor: DimensionAnchor, siblings: Dict[str, str],
 ) -> "_StageInference":
-    """An inferred stage's provisional host, with its rows decided here when its metrics play no part (raw rows, no
+    """An inferred stage's host, with its rows decided here when its metrics play no part (raw rows, no
     metrics), else its anchor for its row plan. ``siblings``: its sibling stages' names → identities."""
     query = found.query
 
@@ -665,26 +665,26 @@ def _inferred_rows(
         (host, *_rest) = anchor.required()
         return hosted(host, supply=RowSupply(anchor=host), row_sources=[host], reported=host)
     if not (free.dimensions or free.time_dimensions):
-        host = provisional_host(free, anchor=anchor, siblings=siblings)
+        host = inferred_host(free, anchor=anchor, siblings=siblings)
         if host is None:
             anchor.required()
             raise NoRowSourceError(metrics=[m.alias or m.metric for m in free.metrics or []])
-        return hosted(host, supply=RowSupply(unit=True), anchor=StageAnchor(provisional=host), reported=None)
+        return hosted(host, supply=RowSupply(unit=True), anchor=StageAnchor(host=host), reported=None)
     if not free.metrics:
         datasets = anchor.required()
         if anchor.linkages:
             # A linkage's cells are a supply of their own, read from its reader.
             return hosted(datasets[0], supply=RowSupply(), anchor=StageAnchor(
-                datasets=datasets, linkages=anchor.linkages, provisional=datasets[0]))
+                datasets=datasets, linkages=anchor.linkages, host=datasets[0]))
         return hosted(datasets[0], supply=RowSupply(product=len(datasets) > 1,
                                                     anchor=datasets[0] if len(datasets) == 1 else None),
                       row_sources=sorted(datasets))
-    host = provisional_host(free, anchor=anchor, siblings=siblings)
+    host = inferred_host(free, anchor=anchor, siblings=siblings)
     if host is None:
         anchor.required()
         raise ValueError("an inferred query with metrics names no dataset")
     return hosted(host, supply=RowSupply(), anchor=StageAnchor(
-        datasets=anchor.datasets, linkages=anchor.linkages, error=anchor.error, provisional=host))
+        datasets=anchor.datasets, linkages=anchor.linkages, error=anchor.error, host=host))
 
 
 def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional[str]:
@@ -2393,7 +2393,7 @@ class SlayerQueryEngine:
                                    supply=RowSupply(), row_sources=[UNIT_ROWS], pin=p)
         return _StageInference(
             query=inferred, data_source=data_source_p, reported=choice.display, supply=RowSupply(),
-            anchor=StageAnchor(datasets=tuple(choice.datasets), linkages=choice.linkages, provisional=p),
+            anchor=StageAnchor(datasets=tuple(choice.datasets), linkages=choice.linkages, host=p),
             pin=p if choice.single else None,
         )
 

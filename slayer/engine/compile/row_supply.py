@@ -389,8 +389,8 @@ def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typ
                    anchor: StageAnchor, on: Optional[Sequence[ValueKey]] = None) -> List[SupplyBranch]:
     """An inferred stage's rows: each metric's at the stage's dimensions, united (semantics 12.4); read on ``on``."""
     def stage_anchor() -> StageAnchor:
-        # A grain reading no dataset anchors at the stage's provisional host.
-        return anchor if anchor.required() else StageAnchor(datasets=(anchor.provisional or typing.host.name,))
+        # A grain reading no dataset anchors at the stage's host.
+        return anchor if anchor.required() else StageAnchor(datasets=(anchor.host or typing.host.name,))
 
     rule = _Rule(typing=typing, stage_anchor=stage_anchor,
                  stage_keys=frozenset(k for k in keys if k not in typing.buckets),
@@ -482,13 +482,13 @@ def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: S
     anchor_datasets = anchor.required() if stage_anchored else anchor.datasets
     single = anchor_datasets[0] if len(anchor_datasets) == 1 and not anchor.linkages else None
     if typing.buckets:
-        host = (anchor_datasets or tuple(homes) or (anchor.provisional or TIME_SPINE_DATASET,))[0]
-        return RowPlan(host=host, supplied=True, row_sources=sources, product=len(anchor_datasets) > 1,
+        base = (anchor_datasets or tuple(homes) or (anchor.host or TIME_SPINE_DATASET,))[0]
+        return RowPlan(base=base, supplied=True, row_sources=sources, product=len(anchor_datasets) > 1,
                        anchor=single)
     if _own_cells(branches):
-        return RowPlan(host=homes[0], supplied=not lower, row_sources=sources, anchor=anchor.single)
-    host = single or _supplied_host(branches, anchor_datasets=anchor_datasets, anchor=anchor)
-    return RowPlan(host=host, supplied=True, row_sources=sources or (host,), product=len(anchor_datasets) > 1,
+        return RowPlan(base=homes[0], supplied=not lower, row_sources=sources, anchor=anchor.single)
+    base = single or _supplied_base(branches, anchor_datasets=anchor_datasets, anchor=anchor)
+    return RowPlan(base=base, supplied=True, row_sources=sources or (base,), product=len(anchor_datasets) > 1,
                    anchor=single)
 
 
@@ -510,10 +510,10 @@ def reads_host_rows(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], ty
 def _unit_plan(metrics: Sequence[ValueKey], *, typing: SupplyTyping, anchor: StageAnchor, lower: bool) -> RowPlan:
     """A dimensionless stage's one row, emitted from its first supplying home (else its host)."""
     homes = sorted(set(_unit_homes(metrics, typing=typing)))
-    base = homes[0] if homes else anchor.provisional
+    base = homes[0] if homes else anchor.host
     if base is None:
         raise NoRowSourceError(metrics=[])
-    return RowPlan(host=base, supplied=not lower, row_sources=(UNIT,))
+    return RowPlan(base=base, supplied=not lower, row_sources=(UNIT,))
 
 
 def _own_cells(branches: Sequence[SupplyBranch]) -> bool:
@@ -522,11 +522,11 @@ def _own_cells(branches: Sequence[SupplyBranch]) -> bool:
         branches[0].cells.witnesses)
 
 
-def _supplied_host(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[str, ...], anchor: StageAnchor) -> str:
-    """A supplied stage's host with no single anchor: its first supplying dataset, else the anchor's first, else its
-    provisional host."""
+def _supplied_base(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[str, ...], anchor: StageAnchor) -> str:
+    """A supplied stage's emission base with no single anchor: its first supplying dataset, else the anchor's first,
+    else its host."""
     owned = sorted({b.cells.home for b in branches if not b.cells.anchor or b.cells.anchor != anchor.datasets})
-    host = (owned or list(anchor_datasets) or [anchor.provisional])[0]
+    host = (owned or list(anchor_datasets) or [anchor.host])[0]
     if host is None:
         anchor.required()
         raise ValueError("an inferred stage with metrics names no dataset")

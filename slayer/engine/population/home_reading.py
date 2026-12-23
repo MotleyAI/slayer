@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, cast
 
 from pydantic import BaseModel
 
@@ -18,6 +18,7 @@ from slayer.core.keys import (
     AggregateKey,
     StarKey,
     TransformKey,
+    VALUE_KEY_TYPES,
     anchor_token,
     FieldKey,
     FieldSqlKey,
@@ -443,8 +444,10 @@ def _window_anchor(window: WindowKey) -> Optional[KeyPath]:
             routes.append(() if leaf.anchor is None else path[:max(0, len(path) - (len(leaf.anchor) - 1))])
         elif isinstance(leaf, StarKey) and not leaf.path:
             routes.append(())
-    if not routes:
-        return None
+    return _common_prefix(routes) if routes else None
+
+
+def _common_prefix(routes: Sequence[KeyPath]) -> KeyPath:
     prefix = routes[0]
     for route in routes[1:]:
         n = 0
@@ -458,27 +461,8 @@ def _lowered_aggregate(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[AggregateKey]:
     """An aggregate read by the home a statement is emitted from: a re-aggregation's operand read there whole."""
-    if is_attached_source(agg.source):
-        def at_home(k: ValueKey) -> Optional[ValueKey]:
-            return lowered_read(k, home=home, host=host, datasets_by_name=datasets_by_name)
-
-        source, grain = at_home(agg.source), [at_home(p) for p in agg.partition_keys or ()]
-        args, kwargs = [at_home(a) for a in agg.args], [(k, at_home(v)) for k, v in agg.kwargs]
-        filter_, order = None if agg.filter is None else at_home(agg.filter), [at_home(o) for o in agg.order]
-        if source is None or any(v is None for v in (*grain, *args, *(v for _, v in kwargs), *order)) or (
-                agg.filter is not None and filter_ is None):
-            return None
-        read: Optional[AggregateKey] = agg.model_copy(update={
-            "source": source, "args": tuple(args), "kwargs": tuple(kwargs), "filter": filter_, "order": tuple(order),
-            "partition_keys": None if agg.partition_keys is None else Grain.of(p for p in grain if p is not None)})
-    else:
-        nested = _nested_lowered(agg, home=home, host=host, datasets_by_name=datasets_by_name)
-        if nested is None:
-            return None
-        try:
-            read = _aggregate_at_home(nested, home=home, host=host, datasets_by_name=datasets_by_name)
-        except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
-            read = _framed_at_host(nested, home=home, host=host)
+    lower = _reaggregation_at_home if is_attached_source(agg.source) else _first_order_at_home
+    read = lower(agg, home=home, host=host, datasets_by_name=datasets_by_name)
     if read is None or not agg.fills:
         return read
     fills = [f.model_copy(update={
@@ -488,6 +472,44 @@ def _lowered_aggregate(
     if any(f.member is None or f.values is None for f in fills):
         return None
     return read.model_copy(update={"fills": tuple(fills)})
+
+
+def _reaggregation_at_home(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """A re-aggregation read whole by the home: its operand, parameters and grain are the host's coordinates."""
+    failed = False
+
+    def at_home(k: _KeyT) -> _KeyT:
+        nonlocal failed
+        read = lowered_read(k, home=home, host=host, datasets_by_name=datasets_by_name)
+        failed = failed or read is None
+        return k if read is None else read
+
+    def param(v: object) -> object:
+        """A parameter as the home reads it; a literal value as written."""
+        return at_home(cast(ValueKey, v)) if isinstance(v, VALUE_KEY_TYPES) else v
+
+    read = agg.model_copy(update={
+        "source": at_home(agg.source), "args": tuple(param(a) for a in agg.args),
+        "kwargs": tuple((k, param(v)) for k, v in agg.kwargs),
+        "filter": None if agg.filter is None else at_home(agg.filter),
+        "order": tuple(at_home(o) for o in agg.order),
+        "partition_keys": None if agg.partition_keys is None else Grain.of(at_home(p) for p in agg.partition_keys)})
+    return None if failed else read
+
+
+def _first_order_at_home(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """A first-order aggregate read by the home: its interior in its own frame, its grain through the home."""
+    nested = _nested_lowered(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+    if nested is None:
+        return None
+    try:
+        return _aggregate_at_home(nested, home=home, host=host, datasets_by_name=datasets_by_name)
+    except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
+        return _framed_at_host(nested, home=home, host=host)
 
 
 def _nested_lowered(

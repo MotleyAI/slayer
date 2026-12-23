@@ -473,8 +473,8 @@ BASELINE: dict[str, dict[str, Any]] = {
                 "kind": "degenerate_reaggregation",
                 "metric": "v",
                 "location": "stages[0]",
-                "operand_grain": ["region", "segment"],
-                "outer_grain": ["region", "segment"],
+                "operand_grain": ["customers.region", "customers.segment"],
+                "outer_grain": ["customers.region", "customers.segment"],
                 "hint": "add a finer partition_by= to the inner aggregate so the outer aggregation combines across distinct cells",  # noqa: E501
             }
         ],

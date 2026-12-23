@@ -50,7 +50,7 @@ Principles that apply: semantics Axioms 2.5, 2.9, 12.2–12.4, 14, Principle 1, 
 
 8. **The lowering is total over today's straight-from-home shapes; the general supplied form is a fail-safe only.** A key that cannot be re-read at the home makes compile emit the general form, which is the row supply rule itself: never an error, never a changed value. A query that runs today and reaches the fail-safe is a defect; the parity suite asserts the lowered path was taken for every case in it. (default; the assertion from codex)
 
-9. **Only `_anchored_parts` is host-sensitive at bind time.** Aggregation interiors, `FILTER`, `partition_by` and parameters bind in the aggregation's frame. No second bind is kept for any construct. (codex: the enumeration folded; rejected (codex): "retain a second bind for any construct whose key depends on the host", which contradicts the issue's first acceptance line)
+9. **Only `_anchored_parts` routes from the host at bind time.** Aggregation interiors, `FILTER`, `partition_by` and parameters bind in the aggregation's frame. The operand-grain, temporal-axis and ranking-key checks judge a key where the statement is emitted, so they run there, on the one bound query. No second bind is kept for any construct. (codex: the enumeration folded; rejected (codex): "retain a second bind for any construct whose key depends on the host", which contradicts the issue's first acceptance line)
 
 10. **Rejected (codex): "refuse, or keep the old path, when a key cannot be lowered".** The general form is correct by construction; refusing would turn a slower query into an error. (rejected (codex))
 

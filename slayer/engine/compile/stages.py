@@ -4668,7 +4668,7 @@ def _stage_rows(
     keys = [dm.bound.value_key for dm in grain]
     metrics = [dm.bound.value_key for dm in context.prebound.declared_metrics[len(grain):]]
     plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor, lower=LOWER_SINGLE_HOME)
-    if not plan.supplied and plan.host != typing.host.name:
+    if not plan.supplied and plan.base != typing.host.name:
         # Emitted from its host, not its base: the general row supply (semantics Law 6).
         plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor, lower=False)
     if not plan.supplied:

@@ -1071,12 +1071,12 @@ class PlannedRowSupply(BaseModel):
 
 
 class RowPlan(BaseModel):
-    """How an inferred stage's rows are planned from its metrics: its host, whether its rows are a supply of their own,
-    the datasets supplying them, and its product and single-anchor flags."""
+    """How an inferred stage's rows are planned from its metrics: the base its statement is emitted from, whether its
+    rows are a supply of their own, the datasets supplying them, and its product and single-anchor flags."""
 
     model_config = ConfigDict(frozen=True)
 
-    host: str
+    base: str
     supplied: bool
     row_sources: Tuple[str, ...]
     product: bool = False

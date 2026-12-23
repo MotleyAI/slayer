@@ -302,6 +302,27 @@ def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: C
         for other in (slot_of(f.column).key for f in fills if f is not fill))
 
 
+def _supply_union(branches: Sequence[Expression], *, keyed: bool) -> Expression:
+    """A row supply's keys: its branches' distinct union; a dimensionless stage's, the unit's one row (semantics
+    Axiom 12.4)."""
+    if not branches:
+        if keyed:
+            raise ValueError("a row supply with dimensions has no branch")
+        return exp.select(exp.alias_("1", "__unit", quoted=True))
+    union = branches[0]
+    for b in branches[1:]:
+        union = exp.union(union, b, distinct=True)
+    return union
+
+
+def _keys_joined_to_host(wrapped: exp.Select, *, host: str, on: Optional[Expression]) -> exp.Select:
+    """The keys left-joined to the host's base; the unit's one row survives a host base with none."""
+    if not wrapped.expressions:
+        wrapped = wrapped.select(exp.alias_(exp.Literal.number(1), "_placeholder"))
+    return wrapped.join(host, on=on if on is not None else exp.EQ(
+        this=exp.Literal.number(1), expression=exp.Literal.number(1)), join_type="LEFT")
+
+
 def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
     """A bucket of the spine field, as a spine stage's host reads it."""
     return isinstance(key, TimeTruncKey) and isinstance(key.source, FieldKey) \
@@ -4698,12 +4719,7 @@ class SQLGenerator:
             ]
         finally:
             self._gen_split_consumers.pop()
-        if not branches and dims:
-            raise ValueError("a row supply with dimensions has no branch")
-        # A dimensionless stage's rows are the unit: one row (semantics Axiom 12.4).
-        union: Expression = branches[0] if branches else exp.select(exp.alias_("1", "__unit", quoted=True))
-        for b in branches[1:]:
-            union = exp.union(union, b, distinct=True)
+        union = _supply_union(branches, keyed=bool(dims))
         series_mark = len(self._gen_spine_ctes)
         if spine_sids:
             union = self._spine_crossed(union=union, tuple_names=[key_names[sid] for sid in tuple_sids],
@@ -4733,11 +4749,7 @@ class SQLGenerator:
                 cell=key_values, bundle=bundle,
             ).as_(alias, quoted=True) for sid, alias in local),
         ).from_(keys)
-        if not wrapped.expressions:
-            wrapped = wrapped.select(exp.alias_(exp.Literal.number(1), "_placeholder"))
-        # The unit's one row survives a host base with none.
-        wrapped = wrapped.join(host, on=on if on is not None else exp.EQ(
-            this=exp.Literal.number(1), expression=exp.Literal.number(1)), join_type="LEFT")
+        wrapped = _keys_joined_to_host(wrapped, host=host, on=on)
         ctes = [
             *hoisted,
             CteEntry(name=host, query=base_select, depends_on=list(base_deps)),
