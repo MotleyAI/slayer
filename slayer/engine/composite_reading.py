@@ -418,9 +418,10 @@ class _Reduction:
         """A composite filter read over its final stage ``head``: its names on the stage, a member through an edge
         of the stage's own."""
         def respell(node: Any) -> Any:
-            parts = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
-            if parts is None:
+            found = node.parts if isinstance(node, DottedRef) else (node.name,) if isinstance(node, Ref) else None
+            if found is None:
                 return None
+            parts = list(found)
             if parts[0] == self.name and len(parts) > 1 and self.resolution.member(parts[0]) is None:
                 parts = parts[1:]
             fresh = self.edge_name(parts[0], "filter")

@@ -8627,7 +8627,7 @@ def _build_planned_stages_ast(
         entries=entries, final=root_final,
         external_names=generator._external_cte_names(),
     )
-    combined = _unshadowed(combined, relations=generator._gen_shadowed_tables)
+    _unshadow(combined, relations=generator._gen_shadowed_tables)
     _fit_overlimit_identifiers(
         combined, dialect=dialect, exempt=_user_authored_exemptions(bundle=bundle, dialect=dialect),
         stage_fields={
@@ -8655,10 +8655,10 @@ def _shadowed_tables(datasets: Mapping[str, SlayerDataset], *, relations: Abstra
     return {table: frozenset(names) for table, names in out.items()}
 
 
-def _unshadowed(statement: Expression, *, relations: Mapping[str, FrozenSet[str]]) -> Expression:
-    """``statement`` with each stage relation named like a table it reads renamed, so the table stays readable."""
+def _unshadow(statement: Expression, *, relations: Mapping[str, FrozenSet[str]]) -> None:
+    """Rename in ``statement`` each stage relation named like a table it reads, so the table stays readable."""
     if not relations:
-        return statement
+        return
     taken = {t.name for t in statement.find_all(exp.Table)} | {c.alias for c in statement.find_all(exp.CTE)}
     renamed: Dict[str, str] = {}
     for name in sorted(relations):
@@ -8677,7 +8677,6 @@ def _unshadowed(statement: Expression, *, relations: Mapping[str, FrozenSet[str]
             table.set("this", exp.to_identifier(renamed[table.name]))
             if not table.alias:
                 table.set("alias", exp.TableAlias(this=exp.to_identifier(alias)))
-    return statement
 
 
 def _statement_attached_types(planned_queries: Sequence[PlannedQuery]) -> Dict[str, AttachedType]:

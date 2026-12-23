@@ -55,8 +55,9 @@ def _names(dataset: SlayerDataset | None, names: list[str], *, metrics: bool) ->
         entry: dict[str, Any] = {"name": name}
         if part is not None and part.description:
             entry["description"] = part.description
-        if not metrics and part is not None and getattr(part, "datatype", None) is not None:
-            entry["datatype"] = part.datatype.value
+        datatype = getattr(part, "datatype", None)
+        if not metrics and datatype is not None:
+            entry["datatype"] = datatype.value
         out.append(entry)
     return out
 

@@ -935,7 +935,8 @@ def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: Slay
     if new.description is not None:
         entry["description"] = new.description
     write_ossie(entry, new=new)
-    key = list(new.composite.key or []) if new.composite is not None else []
+    assert new.composite is not None
+    key = list(new.composite.key or [])
     if key:
         entry["primary_key"] = key
     structure = ext.SourceStructure(filters=list(new.filters) or None, query_variables=dict(new.query_variables),

@@ -4155,7 +4155,7 @@ class SlayerQueryEngine:
                 *complete, *await self._ontology_findings(data_source)]
 
     async def _rows_of(self, queries: List[Dict[str, Any]], *, data_source: str) -> List[Dict[str, Any]]:
-        return (await self.execute(query=queries, data_source=data_source)).data
+        return (await self.execute(query=[*queries], data_source=data_source)).data
 
     async def _ontology_findings(self, data_source: str) -> List[OntologyFinding]:
         """``data_source``'s ontology findings: the model checks, what is not checked, and the data checks run as

@@ -5,7 +5,7 @@ data, › Drift reports a composite as a dependent)."""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Any
+from typing import Any, TypeVar
 
 from slayer.core.composite import expression_text, is_composite, resolve
 from slayer.core.models import SlayerDataset
@@ -16,6 +16,7 @@ from slayer.live_schema.schema_drift import CompleteMemberFinding, DeleteReason,
 #: Runs a query list, returning its rows.
 Execute = Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
 _SAMPLES = 5
+_Entry = TypeVar("_Entry", bound=DriftReportEntry)
 
 
 def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str]) -> list[str] | None:
@@ -98,14 +99,13 @@ def _after(entry: DriftReportEntry, peers: dict[str, SlayerDataset]) -> dict[str
     return None
 
 
-def with_composite_dependents(entries: list[DriftReportEntry], *,
-                              datasets: Sequence[SlayerDataset]) -> list[DriftReportEntry]:
+def with_composite_dependents(entries: list[_Entry], *, datasets: Sequence[SlayerDataset]) -> list[_Entry]:
     """``entries``, each delete naming the composites it leaves unresolved and why."""
     peers = {d.name: d for d in datasets}
     composites = [d for d in datasets if is_composite(d)]
     if not composites:
         return entries
-    out: list[DriftReportEntry] = []
+    out: list[_Entry] = []
     for entry in entries:
         after = _after(entry, peers)
         if after is None or not isinstance(entry, (WholeDatasetDelete, EditDatasetDelete)):

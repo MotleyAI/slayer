@@ -456,18 +456,19 @@ class _Resolver:
     def reached(self, path: tuple[str, ...], *, label: str, metric: bool = False) -> ResolvedMember | None:
         """The member ``path`` reads (``None``: a name of the composite itself); a path it does not reach is a
         problem."""
-        if path[0] == self.dataset.name and len(path) > 1 and self.member(path[0]) is None:
-            path = path[1:]
-        head = path[0]
-        if len(path) == 1:
+        parts = list(path)
+        if parts[0] == self.dataset.name and len(parts) > 1 and self.member(parts[0]) is None:
+            parts = parts[1:]
+        head = parts[0]
+        if len(parts) == 1:
             if self.name(head) is None and head != "*":
                 self.problems.append(f"{label} reads '{head}', which the composite does not reach")
             return None
         member = self.member(head)
         if member is not None:
-            leaf = path[1]
-            if len(path) > 2:
-                self.problems.append(f"{label} reads '{'.'.join(path)}': '{path[1]}' is past member '{head}', which "
+            leaf = parts[1]
+            if len(parts) > 2:
+                self.problems.append(f"{label} reads '{'.'.join(parts)}': '{parts[1]}' is past member '{head}', which "
                                      "the composite does not reach")
             elif leaf != "*" and leaf not in member.fields + (member.metrics if metric else []):
                 self.problems.append(f"{label} reads '{head}.{leaf}', which member '{head}' does not expose")
@@ -475,8 +476,8 @@ class _Resolver:
         name = self.name(head)
         if name is not None and name.kind == "shared" and name.target is not None:
             target = self.peers.get(name.target)
-            if target is not None and len(path) == 2 and path[1] != "*" and target.get_field(path[1]) is None:
-                self.problems.append(f"{label} reads '{'.'.join(path)}', which '{name.target}' does not have")
+            if target is not None and len(parts) == 2 and parts[1] != "*" and target.get_field(parts[1]) is None:
+                self.problems.append(f"{label} reads '{'.'.join(parts)}', which '{name.target}' does not have")
             return None
         if name is not None and name.kind == "relationship":
             return None
