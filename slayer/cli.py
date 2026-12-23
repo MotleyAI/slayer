@@ -139,19 +139,35 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
 
 
-class _ServerFlags(TypedDict):
-    ingest_on_startup: bool
+class ToolConfig(TypedDict):
     always_load_query: bool
     read_only_storage: bool
 
 
-def _server_flags(args) -> _ServerFlags:
-    """``ingest_on_startup`` / ``always_load_query`` / ``read_only_storage`` from the CLI flag or its env var."""
+class _ServerFlags(ToolConfig):
+    ingest_on_startup: bool
+
+
+def add_tool_config_args(parser: argparse.ArgumentParser) -> None:
+    """Register the flags that change the MCP tool surface."""
+    parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
+    parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
+
+
+def tool_config(args: argparse.Namespace) -> ToolConfig:
+    """``create_mcp_server``'s tool-config keyword arguments, each from its CLI flag or env var."""
     return {
-        "ingest_on_startup": getattr(args, "ingest_on_startup", False) or _env_flag("SLAYER_INGEST_ON_STARTUP"),
         "always_load_query": getattr(args, "always_load_query", False) or _env_flag("SLAYER_MCP_ALWAYS_LOAD_QUERY"),
         "read_only_storage": getattr(args, "read_only_storage", False) or _env_flag("SLAYER_READ_ONLY_STORAGE"),
     }
+
+
+def _server_flags(args) -> _ServerFlags:
+    """``ingest_on_startup`` and the tool config, each from its CLI flag or env var."""
+    return _ServerFlags(
+        ingest_on_startup=getattr(args, "ingest_on_startup", False) or _env_flag("SLAYER_INGEST_ON_STARTUP"),
+        **tool_config(args),
+    )
 
 
 def _server_storage(args, flags: _ServerFlags) -> StorageBackend:
@@ -693,8 +709,7 @@ examples:
         action="store_true",
         help=_INGEST_ON_STARTUP_HELP,
     )
-    serve_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
-    serve_parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
+    add_tool_config_args(serve_parser)
     serve_parser.add_argument(
         "--graphiql", action="store_true",
         help="Also serve the GraphiQL page at GET /graphql.",
@@ -741,8 +756,7 @@ examples:
         action="store_true",
         help=_INGEST_ON_STARTUP_HELP,
     )
-    mcp_parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
-    mcp_parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
+    add_tool_config_args(mcp_parser)
     _add_storage_arg(mcp_parser)
 
     # ── query ─────────────────────────────────────────────────────────
