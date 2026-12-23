@@ -4,35 +4,35 @@ Spec: `queries/computed-dimensions` › A named computed dimension keys by its n
 `integration`). Reuse `tests/_dev1739_fixtures.py` (orders/customers/regions; amount by `customers.region_id` 1/2 =
 160/50) as `tests/test_joined_path_dimension_names.py` does.
 
-- [ ] 1.1 `tests/test_dev2783_dimension_alias.py`: grouped and raw-row `{"field": "orders.id", "alias": "orders_id"}`
+- [x] 1.1 `tests/test_dev2783_dimension_alias.py`: grouped and raw-row `{"field": "orders.id", "alias": "orders_id"}`
   and `orders.amount`/`orders_amount` return those columns; root-relative `{"field": "id", "alias": "id"}` returns
   `id`. Verify: fail on `fdb5a940e` (columns `orders.id`, `orders.amount`, `orders.id`).
-- [ ] 1.2 Same file: stage `s` with the `orders_id` alias read as `s.orders_id` executes; read as `s.id` fails with
+- [x] 1.2 Same file: stage `s` with the `orders_id` alias read as `s.orders_id` executes; read as `s.id` fails with
   `UnknownReferenceError` listing `orders_id`. Verify: both fail today (reversed outcome).
-- [ ] 1.3 Same file: `customers_region_id` on `customers.region_id` with `revenue`, single query and across stage `cr`
+- [x] 1.3 Same file: `customers_region_id` on `customers.region_id` with `revenue`, single query and across stage `cr`
   — rows `(1, 160)`, `(2, 50)`. Verify: fails today.
-- [ ] 1.4 Same file: static vs compiled names — a query-backed dataset whose query declares the `orders_id` alias
+- [x] 1.4 Same file: static vs compiled names — a query-backed dataset whose query declares the `orders_id` alias
   lists column `orders_id` without compiling (the static stage-output-names reader), and a query over it reads that
   column. Verify: fails today.
-- [ ] 1.5 Same file: parity — with `customers_region_id` / root-relative `customer_id`-on-`customer_id` versus alias
+- [x] 1.5 Same file: parity — with `customers_region_id` / root-relative `customer_id`-on-`customer_id` versus alias
   `x`: same inferred population, same rows, same errors under every `to_many_handling` mode; plus the unrelated-dataset
   check and schema-drift attribution reading the entry's references alike. Verify: fails today on the population or
   row comparison where the old path differed.
-- [ ] 1.6 Same file: refinement parity — a saved query with `{orders.id, alias: orders_id}` refined with the same
+- [x] 1.6 Same file: refinement parity — a saved query with `{orders.id, alias: orders_id}` refined with the same
   entry, with alias `oid`, and with unaliased `orders.id`, each merging/executing as the `pk`-aliased saved query does
   with `pk` in place of `orders_id`. Verify: fails today.
-- [ ] 1.7 Same file: deprecated `{"expression": "orders.id", "name": "orders_id"}` keyed `orders.id`,
+- [x] 1.7 Same file: deprecated `{"expression": "orders.id", "name": "orders_id"}` keyed `orders.id`,
   `{"expression": "orders.id", "name": "oid"}` keyed `oid`, each with a `deprecated_input` warning naming
   `expression`. Verify: passes today (pins kept behaviour).
-- [ ] 1.8 Same file: SLayer SQL `SELECT orders.id AS orders_id FROM orders GROUP BY 1` returns `orders_id`. Verify:
+- [x] 1.8 Same file: SLayer SQL `SELECT orders.id AS orders_id FROM orders GROUP BY 1` returns `orders_id`. Verify:
   passes today (pins kept behaviour).
-- [ ] 1.9 `tests/test_dev2783_stored_alias_migration.py`: raw stored dicts, each at its stored version, with stage
+- [x] 1.9 `tests/test_dev2783_stored_alias_migration.py`: raw stored dicts, each at its stored version, with stage
   `s` declaring `{"field": "orders.id", "alias": "orders_id"}` and a later stage reading `s.id` — a saved query
   (`SlayerQuery` v25), a query-backed dataset at v36 and one at a version before the derived-names step (v32), a
   memory's query (`Memory` v19), and an Ossie document whose SLAYER payload holds the source queries — load with no
   warnings, run keyed as before, and dump without the alias; a fresh (versionless) dict keeps the alias. Verify: the
   dump assertions fail today (alias kept); after 2.1 alone the stored runs fail (until 2.3–2.5).
-- [ ] 1.10 `tests/test_migrations.py`: `CURRENT_VERSIONS` is `SlayerQuery` 26, `SlayerModel` 37, `Memory` 20, and
+- [x] 1.10 `tests/test_migrations.py`: `CURRENT_VERSIONS` is `SlayerQuery` 26, `SlayerModel` 37, `Memory` 20, and
   the new steps are registered stored-only. Verify: fails today.
 - [ ] 1.11 Align existing tests that pin the old no-op alias, if any surface — approval request to the user per file
   (none known: the `<parts>_` aliases in `test_dev2501_carried_measures.py`, `test_ossie_shapes_query_entries.py`,
