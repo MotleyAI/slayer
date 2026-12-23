@@ -23,7 +23,7 @@ Principles that apply: semantics Axioms 2.5, 2.9, 12.2–12.4, 14, Principle 1, 
 
 - One host rule, read from dimensions and named datasets; one bind per planning attempt.
 - Today's SQL for every single-home query, produced by a lowering inside compile.
-- The same rows, values, column names, `row_sources`, reported population, warnings and stage schema for every query that runs today.
+- The same rows, values, column names, `row_sources`, reported population and stage schema for every query that runs today; warnings name a dimension as the query writes it.
 
 **Non-Goals:**
 
@@ -56,11 +56,11 @@ Principles that apply: semantics Axioms 2.5, 2.9, 12.2–12.4, 14, Principle 1, 
 
 11. **Rejected (codex): "the linkage host is not its reader".** `StageAnchor` lists a linkage factor by its reader, so the anchor's first listed dataset is the reader. The plan's wording is the first listed dataset, and a test covers a reader that is not alphabetically first among its linkage's datasets. (rejected (codex); the test folded)
 
-12. **The parity matrix covers every bind-time surface** (codex): computed dimensions and dimension aliases in filters, saved metrics, aggregate `FILTER`, measure-typed filters, `partition_by`, ranking and order keys, query windows and windowed columns under a query zone, transforms and fills, query extensions and variables, a sibling-stage population, a spliced stored inferred stage, a spine query, and raw-row carry. Each case asserts rows, values, warnings, column names, stage schema and `row_sources` against values captured on `main` before the change, and that the stage bound once. (codex)
+12. **The parity matrix covers every bind-time surface** (codex): computed dimensions and dimension aliases in filters, saved metrics, aggregate `FILTER`, measure-typed filters, `partition_by`, ranking and order keys, query windows and windowed columns under a query zone, transforms and fills, query extensions and variables, a sibling-stage population, a spliced stored inferred stage, a spine query, and raw-row carry. Each case asserts rows, values, warnings, column names, stage schema and `row_sources` against values captured on `main` before the change, a warning's dimensions respelled as the query writes them (decision 14), and that the stage bound once. (codex)
 
 13. **Golden SQL diffs need the user's sign-off one by one.** No golden changes for a single-home query. Any diff is shown with its equivalence and weight argument; none is re-blessed without sign-off. A diff that changes meaning is a defect. (default)
 
-14. **Messages name a dimension as written.** The association warning and the unresolvable-dimension error print `orders.order_id` whichever dataset the statement is emitted from. (default)
+14. **Messages name a dimension as written.** The association warning and the unresolvable-dimension error print `orders.order_id` whichever dataset hosts the query or emits its statement; a warning that prints a bare `region` today prints `customers.region`. (user)
 
 15. **Renames go through `trmv:rename-move`.** `inference.provisional_host`, `StageAnchor.provisional` and `RowPlan.host` are renamed to say what they are (the host; the emission base). (default)
 

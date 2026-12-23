@@ -1,7 +1,8 @@
-"""An inferred stage's row plan does not depend on the host it was typed under (DEV-2524 design decisions 8, 14)."""
+"""An inferred stage is bound once, under a host its metrics never choose, and planned once."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -13,13 +14,13 @@ from tests._dev1737_fixtures import seed_backend
 from tests._dev2015_fixtures import m, spine_engine, spine_query
 from tests._dev2212_fixtures import BACKENDS, run, seed_engine
 from tests._engine_helpers import seeded_exec_engine
+from tests._inferred_host_fixtures import Planning, observing
 import tests.test_dev2212_home_routing as home_routing
 
 AB = ("coalesce(sum(returns.amount, partition_by=[customers.region]), 0) + "
       "coalesce(count(orders.order_id, partition_by=[customers.segment]), 0)")
 
-#: case → (query, seed): each typed under its dimension anchor (else the first dataset it names) and planned from
-#: the host its rows pick.
+#: case → (query, seed): each bound once under its dimension anchor (else the first dataset it names).
 CASES: dict[str, tuple[dict[str, Any], str]] = {
     # typed under customers, planned from orders, which reaches customers
     "reachability": ({"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}, "appendix_b"),
@@ -40,18 +41,9 @@ CASES: dict[str, tuple[dict[str, Any], str]] = {
 
 
 @pytest.fixture
-def plans(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Every row plan computed while the test runs; ``row_plan`` is called through its module."""
-    seen: list[Any] = []
-    real = row_supply.row_plan
-
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        out = real(*args, **kwargs)
-        seen.append(out)
-        return out
-
-    monkeypatch.setattr(row_supply, "row_plan", spy)
-    return seen
+def planning(monkeypatch: pytest.MonkeyPatch) -> Iterator[Planning]:
+    with observing(monkeypatch) as seen:
+        yield seen
 
 
 async def _execute(backend: str, query: dict[str, Any], seed: str) -> None:
@@ -64,30 +56,30 @@ async def _execute(backend: str, query: dict[str, Any], seed: str) -> None:
         await run(eng, **query)
 
 
-def _assert_one_plan(plans: list[Any]) -> None:
-    assert len(plans) >= 2, f"expected the typing plan and the final plan, got {len(plans)}"
-    assert all(p == plans[0] for p in plans[1:]), plans
+def _assert_one_plan(planning: Planning) -> None:
+    assert (planning.binds, planning.attempts) == (1, 1), (planning.binds, planning.attempts)
+    plans = planning.row_plans
+    assert plans and all(p == plans[0] for p in plans[1:]), plans
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("case", list(CASES))
-async def test_the_row_plan_is_the_same_under_the_provisional_and_the_final_host(
-        plans: list[Any], backend: str, case: str) -> None:
+async def test_an_inferred_stage_is_bound_once_and_planned_once(
+        planning: Planning, backend: str, case: str) -> None:
     query, seed = CASES[case]
     await _execute(backend, query, seed)
-    _assert_one_plan(plans)
+    _assert_one_plan(planning)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-async def test_a_spine_row_plan_is_the_same_under_the_provisional_and_the_final_host(
-        plans: list[Any], backend: str) -> None:
+async def test_a_spine_stage_is_bound_once_and_planned_once(planning: Planning, backend: str) -> None:
     async with spine_engine(backend) as eng:
         await eng.execute(spine_query(metrics=[m("sum(orders.amount)", "o"), m("sum(returns.amount)", "r")],
                                       dimensions=["customers.region"]))
-    _assert_one_plan(plans)
+    _assert_one_plan(planning)
 
 
-async def test_a_typing_bind_failure_propagates() -> None:
+async def test_a_bind_failure_propagates() -> None:
     async with seed_engine("duckdb") as eng:
         with pytest.raises(UnknownReferenceError, match="no_such_field"):
             await run(eng, dimensions=["customers.region"], metrics=["sum(orders.no_such_field)"])

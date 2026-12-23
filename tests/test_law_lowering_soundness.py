@@ -6,7 +6,8 @@ value-identical — the claim is scoped to the no-transform branch, the only
 point where a fusion choice exists (transform/combined paths have no fused
 alternative). Untrusted-hop half: the distinct projection equals association
 on data violating declared cardinality, and trusting a hop changes nothing on
-clean data."""
+clean data. Single-home half: an inferred query planned straight from its home
+returns what the general row supply returns."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from slayer.sql.generator import SQLGenerator
 from slayer.core.query import QueryMetric
 
 from slayer.core.enums import RelationshipCardinality
+from slayer.engine.compile import stages
 
 from tests._dev1739_fixtures import dev1739_datasets
 from tests._dev2437_fixtures import (
@@ -35,6 +37,8 @@ from tests._dev2437_fixtures import (
     to_customers,
 )
 from tests._dev2437_fixtures import engine as dev2437_engine
+from tests._inferred_host_fixtures import result_rows
+from tests.test_inferred_host_parity import BASELINE, CASES, case_engine, execute
 from tests._law_harness import (
     make_law_engine,
     month_key,
@@ -193,4 +197,24 @@ class TestUntrustedHop:
             untrusted = await eng.execute(q(**query, metrics=[REVENUE]))
         assert _values(trusted) == pytest.approx(_values(untrusted)), (
             "LAW lowering soundness violated — trusting a hop changed values on clean data"
+        )
+
+
+#: Every parity case planned straight from its home on both backends.
+_SINGLE_HOME = [c for c, e in BASELINE.items() if all(e["sql"][b] is not None for b in ("sqlite", "duckdb"))]
+
+
+class TestSingleHomeLowering:
+    @pytest.mark.parametrize("case", _SINGLE_HOME)
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_the_lowered_statement_equals_the_general_supply(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, case: str,
+    ) -> None:
+        async with case_engine(backend, CASES[case]) as eng:
+            lowered = await execute(eng, CASES[case])
+            monkeypatch.setattr(stages, "LOWER_SINGLE_HOME", False)  # forces the general supplied form
+            general = await execute(eng, CASES[case])
+        assert general.sql != lowered.sql
+        assert result_rows(general) == result_rows(lowered), (
+            "LAW lowering soundness violated — the single-home lowering != the general row supply"
         )

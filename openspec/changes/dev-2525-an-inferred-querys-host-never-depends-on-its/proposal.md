@@ -9,7 +9,7 @@ An inferred query is bound under a host dataset, and today that host follows its
 - The SQL a single-home query gets today, planned straight from its home, is produced by a lowering (semantics Law 6): after the bind, compile emits the statement from the home and re-reads the bound keys there.
 - A query reference the host cannot route is bound by its anchored spelling; its routing error is raised only when the host's own rows are read.
 - A measure homed across one of several parallel relationships runs without a named population.
-- Rows, values, column names, `row_sources`, the reported population, warnings and the stage schema are unchanged for every query that runs today. Golden SQL is unchanged for every single-home query.
+- Rows, values, column names, `row_sources`, the reported population and the stage schema are unchanged for every query that runs today; a warning names a dimension as the query writes it. Golden SQL is unchanged for every single-home query.
 
 ## Capabilities
 
