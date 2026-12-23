@@ -389,7 +389,7 @@ A computed dimension with a user-chosen `name` SHALL surface under that name —
 - **WHEN** stage `cr` over `orders` declares dimension `customers.region_id` read downstream as `customers__region_id`, or declares `{"field": "customer_id", "alias": "cust"}` read downstream as `cust`
 - **THEN** both queries execute with their existing names and values
 
-#### Scenario: A name colliding with a host column is still rejected
+#### Scenario: A name colliding with a host column is accepted
 - **WHEN** `orders` (which has a field `region`) is queried with dimension `{"field": "customers.regions.name", "alias": "region"}` and measure `revenue = sum(amount)`, under either conformance
 - **THEN** it is no longer rejected: the query executes, keyed `region`, with rows `(RegN, 160)` and `(RegS, 50)`; the name is a result key, and `orders.region` still names the field
 
