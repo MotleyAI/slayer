@@ -132,7 +132,7 @@ Tests that execute on in-process DuckDB / SQLite or `pytest-postgresql` are unit
 - [x] 4.2 `provably_to_one` / `trusted_to_one`: the interval and as-of forms. Verify: 2.2 proof and overlap tests
   pass.
 - [x] 4.3 Route identity: a conditioned hop is opaque in path identity and no Ossie step. Verify: 2.1 path tests pass.
-- [ ] 4.4 Audit each site of task 2.5, stating in the PR description whether it reads the pairs, the condition or
+- [x] 4.4 Audit each site of task 2.5, stating in the PR description whether it reads the pairs, the condition or
   both; fix each that assumes a first pair. Verify: every 2.5 regression passes.
 - [x] 4.5 Stage inheritance with reference extraction and remapping. Verify: 2.6 passes.
 - [x] 4.6 Joined populations follow conditioned relationships. Verify: 2.7 passes.
@@ -179,6 +179,6 @@ Tests that execute on in-process DuckDB / SQLite or `pytest-postgresql` are unit
 
 ## 10. Gates
 
-- [ ] 10.1 The local test scope of `/la:pr` passes; `poetry run ruff check slayer/ tests/`,
+- [x] 10.1 The local test scope of `/la:pr` passes; `poetry run ruff check slayer/ tests/`,
   `poetry run basedpyright` (no new errors against the baseline), `poetry run la-arch-check` and
   `npx -y likec4@1.47.0 validate architecture` pass.
