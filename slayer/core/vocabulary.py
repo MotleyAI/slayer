@@ -637,8 +637,8 @@ def is_joined_relation_data(source: Any) -> bool:
     """Whether a raw population is a joined relation: it has ``alias``, or ``joins`` whose entries all carry ``type``."""
     if not isinstance(source, Mapping):
         return False
-    joins = source.get("joins")
-    return "alias" in source or (isinstance(joins, list) and all(isinstance(j, dict) and "type" in j for j in joins))
+    steps = source.get("joins")
+    return "alias" in source or (isinstance(steps, list) and all(isinstance(s, dict) and "type" in s for s in steps))
 
 
 def is_noop_alias(entry: Mapping[str, Any]) -> bool:
