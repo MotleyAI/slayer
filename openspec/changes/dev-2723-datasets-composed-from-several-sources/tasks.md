@@ -76,9 +76,9 @@ Standing conditions for every stage:
 
 ## 2. Architecture
 
-- [ ] 2.1 `architecture/semantics.arc42.md`: Axiom 15's second sentence and tag, and Axiom 17, exactly as design.md
+- [x] 2.1 `architecture/semantics.arc42.md`: Axiom 15's second sentence and tag, and Axiom 17, exactly as design.md
   decisions 5 and 14 quote them. Verify `la-arch-check` passes its status-tag check.
-- [ ] 2.2 After the code lands, run `la-arch-check` and `npx -y likec4@1.47.0 validate architecture`. Verify both
+- [x] 2.2 After the code lands, run `la-arch-check` and `npx -y likec4@1.47.0 validate architecture`. Verify both
   pass with no model change; if a new arrow is reported, stop and ask.
 
 ## 3. The model
