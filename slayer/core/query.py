@@ -796,9 +796,8 @@ class QueryDimension(QueryInput):
 
     @property
     def is_computed(self) -> bool:
-        """Whether the entry projects as a computed dimension: an expression, or a reference under another name."""
-        ref = self.ref
-        return ref is None or (self.alias is not None and self.alias != "_".join(ref.parts))
+        """Whether the entry projects as a computed dimension: an expression, or an aliased reference."""
+        return self.alias is not None or self.ref is None
 
     @property
     def name(self) -> str | None:
@@ -1452,18 +1451,12 @@ def is_joined_relation(source: Any) -> bool:
     """Whether a raw population is a joined relation: it has ``alias``, or ``joins`` whose entries all carry ``type``.
 
     A ``joins`` list mixing joins with relationships (the pre-2.0 spelling) is refused, naming the relationship."""
-    if isinstance(source, JoinedRelation):
+    if isinstance(source, JoinedRelation) or vocabulary.is_joined_relation_data(source):
         return True
-    if not isinstance(source, dict):
-        return False
-    if "alias" in source:
-        return True
-    joins = source.get("joins")
+    joins = source.get("joins") if isinstance(source, dict) else None
     if not isinstance(joins, list):
         return False
     typed = [isinstance(j, dict) and "type" in j for j in joins]
-    if all(typed):
-        return True
     if any(typed):
         stray = next(j for j, t in zip(joins, typed) if not t)
         name = next((stray.get(k) for k in ("to", "target_model", "dataset") if isinstance(stray, dict) and stray.get(k)),
