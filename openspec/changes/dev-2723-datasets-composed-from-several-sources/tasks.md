@@ -83,11 +83,11 @@ Standing conditions for every stage:
 
 ## 3. The model
 
-- [ ] 3.1 `slayer/core`: the composite models (the composite, its member, shared relationship, base join and
+- [x] 3.1 `slayer/core`: the composite models (the composite, its member, shared relationship, base join and
   exposure entries), Pydantic, refusing unknown keys and validating assignment. Verify 1.2 and 1.15 pass.
-- [ ] 3.2 `SlayerDataset.composite` as the third exclusive source mode; `data_source` required. Verify the source-mode
+- [x] 3.2 `SlayerDataset.composite` as the third exclusive source mode; `data_source` required. Verify the source-mode
   cases of 1.2 pass and no existing model test changes.
-- [ ] 3.3 Typed errors: the boundary error and the unresolved-composite error, as `SlayerError` subclasses. Verify
+- [x] 3.3 Typed errors: the boundary error and the unresolved-composite error, as `SlayerError` subclasses. Verify
   their messages in 1.5 and 1.8.
 - [ ] 3.4 Bump the dataset schema version and the `SLAYER` payload version; no stored migration. Verify
   `tests/test_law_load_never_writes.py` and the format-freeze corpus tests pass.
@@ -100,53 +100,53 @@ Standing conditions for every stage:
 
 ## 5. The rewrite
 
-- [ ] 5.1 Resolve a composite: members, bindings, exposure lists against the members, own fields and metrics, name
+- [x] 5.1 Resolve a composite: members, bindings, exposure lists against the members, own fields and metrics, name
   collisions, containment cycles. One resolver, used by save, `inspect`, search, the catalog and the rewrite (design
   A4). Verify the resolved names in 1.11.
-- [ ] 5.2 Entry point beside the concept rewrite, including the single-query path and stored datasets read through
+- [x] 5.2 Entry point beside the concept rewrite, including the single-query path and stored datasets read through
   the bundle hook (design A1). Verify 1.7's dry-run cases reach the rewrite.
-- [ ] 5.3 `key`: key stages, union, wrapper, the complete member, member readings and their relationships. Verify the
+- [x] 5.3 `key`: key stages, union, wrapper, the complete member, member readings and their relationships. Verify the
   key scenarios of 1.4.
-- [ ] 5.4 `shared`: the stacked row stage, shared values and targets, member readings one-to-one. Verify the shared
+- [x] 5.4 `shared`: the stacked row stage, shared values and targets, member readings one-to-one. Verify the shared
   scenarios of 1.4.
-- [ ] 5.5 `base`: the base row stage and the composite's own joins, `inner` as the matched filter. Verify the base
+- [x] 5.5 `base`: the base row stage and the composite's own joins, `inner` as the matched filter. Verify the base
   scenarios of 1.4.
-- [ ] 5.6 `relation`: the joined relation as population, aliases addressed through the composite. Verify the
+- [x] 5.6 `relation`: the joined relation as population, aliases addressed through the composite. Verify the
   relation scenarios of 1.4.
-- [ ] 5.7 Reference respelling and the boundary (design A3). Verify 1.5.
-- [ ] 5.8 Filters inside the row stage; a member's reached rows. Verify the filter and member-row scenarios of 1.4.
-- [ ] 5.9 A composite as a relationship target, a member, a shared relationship's target and a joined-relation
+- [x] 5.7 Reference respelling and the boundary (design A3). Verify 1.5.
+- [x] 5.8 Filters inside the row stage; a member's reached rows. Verify the filter and member-row scenarios of 1.4.
+- [x] 5.9 A composite as a relationship target, a member, a shared relationship's target and a joined-relation
   operand. Verify those scenarios of 1.4.
-- [ ] 5.10 The assigned axis on a member reading (design A2). Verify 1.6.
-- [ ] 5.11 Sites that assume a table or saved stages learn the third mode or are shown never to see one: the bundle
+- [x] 5.10 The assigned axis on a member reading (design A2). Verify 1.6.
+- [x] 5.11 Sites that assume a table or saved stages learn the third mode or are shown never to see one: the bundle
   builder, population inference's stored-dataset reading, `dataset_reads`, the SLayer SQL catalog, row-supply
   pinning, legacy reference handling. Verify 1.7 and the SLayer SQL scenario of 1.4.
 
 ## 6. Saving, staying valid, access
 
-- [ ] 6.1 Engine save: the refusals of the save rule, the unproven-hop warning. Verify 1.3.
-- [ ] 6.2 Dependents guard for composites on save, edit and delete of a member, judged on the end state of a batch;
+- [x] 6.1 Engine save: the refusals of the save rule, the unproven-hop warning. Verify 1.3.
+- [x] 6.2 Dependents guard for composites on save, edit and delete of a member, judged on the end state of a batch;
   database-following changes warn and leave the composite unresolved. Verify 1.8.
-- [ ] 6.3 `datasets_read_by` follows members and shared-relationship targets; a composite is no placeholder. Verify
+- [x] 6.3 `datasets_read_by` follows members and shared-relationship targets; a composite is no placeholder. Verify
   1.9.
-- [ ] 6.4 The CLI path that saves through storage directly validates a composite as the engine does. Verify the CLI
+- [x] 6.4 The CLI path that saves through storage directly validates a composite as the engine does. Verify the CLI
   case of 1.11.
 
 ## 7. Storage and export
 
 - [ ] 7.1 Document mapping and the `SLAYER` entry: write, read, precedence of a hand-edited core; the core `source`
   rendered through the engine. Verify the storage cases of 1.10.
-- [ ] 7.2 `export-osi` with and without extensions, and its report lines. Verify the export cases of 1.10.
+- [x] 7.2 `export-osi` with and without extensions, and its report lines. Verify the export cases of 1.10.
 
 ## 8. Data checks
 
-- [ ] 8.1 `validate_datasets`: the complete-member finding, report only. Verify 1.12.
-- [ ] 8.2 Schema drift: a composite as a broken dependent. Verify 1.12.
+- [x] 8.1 `validate_datasets`: the complete-member finding, report only. Verify 1.12.
+- [x] 8.2 Schema drift: a composite as a broken dependent. Verify 1.12.
 
 ## 9. Interfaces
 
-- [ ] 9.1 MCP `create_dataset` and `edit_dataset`, REST and the client accept `composite`. Verify 1.11.
-- [ ] 9.2 `inspect` and `datasets_summary` rendering; search text; the SQL catalog, BI facade and GraphQL listing;
+- [x] 9.1 MCP `create_dataset` and `edit_dataset`, REST and the client accept `composite`. Verify 1.11.
+- [x] 9.2 `inspect` and `datasets_summary` rendering; search text; the SQL catalog, BI facade and GraphQL listing;
   `recommend_population`. Verify 1.11 and the leak cases of 1.5.
 
 ## 10. Cube importer
