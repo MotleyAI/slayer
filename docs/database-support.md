@@ -15,24 +15,26 @@ Where a database lacks a feature, the query fails before it runs. The error name
 |----------|-------------------|------|---------|
 | SQLite | `sqlite` | 1 | Built in. |
 | DuckDB | `duckdb` | 1 | Built in. |
-| Postgres | `postgres`, `postgresql` | 1 | `pip install 'motley-slayer[postgres]'` |
-| MySQL | `mysql` | 1 | `pip install 'motley-slayer[mysql]'` |
-| MariaDB | `mariadb` | 1 | `pip install 'motley-slayer[mysql]'` |
-| ClickHouse | `clickhouse` | 1 | `pip install 'motley-slayer[clickhouse]'` |
-| SQL Server | `sqlserver`, `mssql`, `tsql` | 1 | `pip install 'motley-slayer[sqlserver]'`, plus the system ODBC Driver 18. |
-| Trino | `trino` | 1 | `pip install 'motley-slayer[trino]'` |
-| Presto | `presto` | 1 | `pip install 'motley-slayer[presto]'` |
-| Snowflake | `snowflake` | 1 | `pip install 'motley-slayer[snowflake]'` |
-| BigQuery | `bigquery` | 1 | `pip install 'motley-slayer[bigquery]'` |
-| MotherDuck | `motherduck` | 1 | `pip install 'motley-slayer[postgres]'` |
-| Redshift | `redshift` | 1 | `pip install 'motley-slayer[redshift]'` |
-| Oracle | `oracle` | 1 | `pip install 'motley-slayer[oracle]'` |
-| Spark | `spark` | 1 | `pip install 'motley-slayer[spark]'` |
-| Athena | `athena` | 2 | `pip install 'motley-slayer[athena]'` |
-| Databricks | `databricks` | 2 | `pip install 'motley-slayer[databricks]'` |
+| Postgres | `postgres`, `postgresql` | 1 | `uv tool install 'motley-slayer[postgres]'` |
+| MySQL | `mysql` | 1 | `uv tool install 'motley-slayer[mysql]'` |
+| MariaDB | `mariadb` | 1 | `uv tool install 'motley-slayer[mysql]'` |
+| ClickHouse | `clickhouse` | 1 | `uv tool install 'motley-slayer[clickhouse]'` |
+| SQL Server | `sqlserver`, `mssql`, `tsql` | 1 | `uv tool install 'motley-slayer[sqlserver]'`, plus the system ODBC Driver 18. |
+| Trino | `trino` | 1 | `uv tool install 'motley-slayer[trino]'` |
+| Presto | `presto` | 1 | `uv tool install 'motley-slayer[presto]'` |
+| Snowflake | `snowflake` | 1 | `uv tool install 'motley-slayer[snowflake]'` |
+| BigQuery | `bigquery` | 1 | `uv tool install 'motley-slayer[bigquery]'` |
+| MotherDuck | `motherduck` | 1 | `uv tool install 'motley-slayer[postgres]'` |
+| Redshift | `redshift` | 1 | `uv tool install 'motley-slayer[redshift]'` |
+| Oracle | `oracle` | 1 | `uv tool install 'motley-slayer[oracle]'` |
+| Spark | `spark` | 1 | `uv tool install 'motley-slayer[spark]'` |
+| Athena | `athena` | 2 | `uv tool install 'motley-slayer[athena]'` |
+| Databricks | `databricks` | 2 | `uv tool install 'motley-slayer[databricks]'` |
 
-`pip install 'motley-slayer[all]'` installs every extra. [Datasources](configuration/datasources.md#database-drivers)
-shows the connection settings for each type.
+Each install replaces the one before it. For several databases, list them in one command:
+`uv tool install 'motley-slayer[postgres,snowflake]'`. `uv tool install 'motley-slayer[all]'` installs every extra.
+
+[Datasources](configuration/datasources.md#database-drivers) shows the connection settings for each type.
 
 ### What a tier means
 
