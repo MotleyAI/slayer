@@ -18,11 +18,10 @@ from slayer.core.keys import (
     AggregateKey,
     FieldKey,
     LiteralKey,
-    Phase,
     StarKey,
     TransformKey,
 )
-from slayer.engine.compile.projection import ValueRegistry
+from slayer.engine.compile.projection import ReadPosition, ValueRegistry
 from tests._slot_typing_fixtures import SHOP_TYPING
 
 
@@ -37,7 +36,7 @@ class TestInterning:
         sid = r.intern(
             key=FieldKey(path=(), leaf="status"),
             declared_name="status",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         assert isinstance(sid, str)
         assert sid
@@ -45,7 +44,7 @@ class TestInterning:
         sid2 = r.intern(
             key=FieldKey(path=(), leaf="status"),
             declared_name="status",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         assert sid == sid2
 
@@ -54,12 +53,12 @@ class TestInterning:
         a = r.intern(
             key=FieldKey(path=(), leaf="status"),
             declared_name="status",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         b = r.intern(
             key=FieldKey(path=(), leaf="amount"),
             declared_name="amount",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         assert a != b
 
@@ -72,8 +71,8 @@ class TestInterning:
         key2 = AggregateKey(
             source=FieldKey(path=(), leaf="amount"), agg="sum",
         )
-        a = r.intern(key=key1, declared_name="amount_sum", phase=Phase.AGGREGATE)
-        b = r.intern(key=key2, declared_name="amount_sum", phase=Phase.AGGREGATE)
+        a = r.intern(key=key1, declared_name="amount_sum", position=ReadPosition.AFTER_AGGREGATION)
+        b = r.intern(key=key2, declared_name="amount_sum", position=ReadPosition.AFTER_AGGREGATION)
         assert a == b
         assert len(r.slots) == 1
 
@@ -90,8 +89,8 @@ class TestInterning:
             agg="percentile",
             kwargs=(("p", Decimal("0.50")),),
         )
-        a = r.intern(key=key1, declared_name="amount_p50", phase=Phase.AGGREGATE)
-        b = r.intern(key=key2, declared_name="amount_p50", phase=Phase.AGGREGATE)
+        a = r.intern(key=key1, declared_name="amount_p50", position=ReadPosition.AFTER_AGGREGATION)
+        b = r.intern(key=key2, declared_name="amount_p50", position=ReadPosition.AFTER_AGGREGATION)
         assert a == b
         assert len(r.slots) == 1
 
@@ -109,7 +108,7 @@ class TestMultiAlias:
         for name, explicit in (("a", explicit_first), ("b", not explicit_first)):
             sid = r.intern(
                 key=key, declared_name=name, public_name=name,
-                phase=Phase.AGGREGATE, type=DataType.INTEGER, type_is_explicit=explicit,
+                position=ReadPosition.AFTER_AGGREGATION, type=DataType.INTEGER, type_is_explicit=explicit,
             )
         slot = r.get(sid)
         assert len(r.slots) == 1
@@ -124,11 +123,11 @@ class TestMultiAlias:
         )
         a = r.intern(
             key=key, declared_name="rev1", public_name="rev1",
-            phase=Phase.AGGREGATE,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         b = r.intern(
             key=key, declared_name="rev2", public_name="rev2",
-            phase=Phase.AGGREGATE,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         assert a == b
         slot = r.get(a)
@@ -144,11 +143,11 @@ class TestMultiAlias:
         )
         hid = r.intern(
             key=key, declared_name="revenue_sum",
-            phase=Phase.AGGREGATE, hidden=True,
+            position=ReadPosition.AFTER_AGGREGATION, hidden=True,
         )
         pub = r.intern(
             key=key, declared_name="rev", public_name="rev",
-            phase=Phase.AGGREGATE,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         assert hid == pub
         slot = r.get(pub)
@@ -172,7 +171,7 @@ class TestAliasCollisions:
             ),
             declared_name="rev",
             public_name="rev",
-            phase=Phase.AGGREGATE,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         key = AggregateKey(source=FieldKey(path=(), leaf="revenue"), agg="sum")
         with pytest.raises(DuplicateMetricNameError):
@@ -180,7 +179,7 @@ class TestAliasCollisions:
                 key=key,
                 declared_name="rev",
                 public_name="rev",
-                phase=Phase.AGGREGATE,
+                position=ReadPosition.AFTER_AGGREGATION,
             )
 
 
@@ -195,7 +194,7 @@ class TestLookup:
         sid = r.intern(
             key=FieldKey(path=(), leaf="status"),
             declared_name="status",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         slot = r.get(sid)
         assert slot.id == sid
@@ -209,7 +208,7 @@ class TestLookup:
     def test_find_by_key_returns_slot_id(self):
         r = ValueRegistry(typing=SHOP_TYPING)
         key = AggregateKey(source=StarKey(), agg="count")
-        sid = r.intern(key=key, declared_name="_count", phase=Phase.AGGREGATE)
+        sid = r.intern(key=key, declared_name="_count", position=ReadPosition.AFTER_AGGREGATION)
         assert r.find_by_key(key) == sid
 
     def test_find_by_key_missing_returns_none(self):
@@ -229,12 +228,12 @@ class TestLiterals:
         a = r.intern(
             key=LiteralKey(value=Decimal(1)),
             declared_name="lit_1",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         b = r.intern(
             key=LiteralKey(value=Decimal(1)),
             declared_name="lit_1",
-            phase=Phase.ROW,
+            position=ReadPosition.PER_ROW,
         )
         assert a == b
 
@@ -253,14 +252,14 @@ class TestParameterizedKeyInterning:
         local = r.intern(
             key=AggregateKey(source=FieldKey(path=(), leaf="revenue"), agg="sum"),
             declared_name="revenue_sum",
-            phase=Phase.AGGREGATE,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         cross = r.intern(
             key=AggregateKey(
                 source=FieldKey(path=("customers",), leaf="revenue"), agg="sum",
             ),
             declared_name="cust_rev",
-            phase=Phase.AGGREGATE,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         assert local != cross
         assert len(r.slots) == 2
@@ -273,12 +272,12 @@ class TestParameterizedKeyInterning:
         t3 = r.intern(
             key=TransformKey(op="ntile", input=agg, kwargs=(("n", Decimal(3)),)),
             declared_name="r_ntile3",
-            phase=Phase.POST,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         t4 = r.intern(
             key=TransformKey(op="ntile", input=agg, kwargs=(("n", Decimal(4)),)),
             declared_name="r_ntile4",
-            phase=Phase.POST,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         assert t3 != t4
 
@@ -296,7 +295,7 @@ class TestParameterizedKeyInterning:
                 kwargs=(("granularity", "day"), ("periods", Decimal(1))),
             ),
             declared_name="ts_a",
-            phase=Phase.POST,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         tb = r.intern(
             key=TransformKey(
@@ -304,7 +303,7 @@ class TestParameterizedKeyInterning:
                 kwargs=(("periods", Decimal(1)), ("granularity", "day")),
             ),
             declared_name="ts_b",
-            phase=Phase.POST,
+            position=ReadPosition.AFTER_AGGREGATION,
         )
         assert ta == tb
         assert len(r.slots) == 1
@@ -318,7 +317,7 @@ class TestParameterizedKeyInterning:
             r.intern(
                 key=TransformKey(op="ntile", input=agg, kwargs=(("n", Decimal(3)),)),
                 declared_name="r_ntile",
-                phase=Phase.POST,
+                position=ReadPosition.AFTER_AGGREGATION,
             )
             for _ in range(5)
         }
