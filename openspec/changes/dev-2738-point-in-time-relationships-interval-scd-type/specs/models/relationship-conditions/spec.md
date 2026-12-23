@@ -1,0 +1,179 @@
+## Purpose
+
+Defines the `condition` a relationship may carry beside its equality pairs: what the expression may read, which rows
+the relationship then relates, how its cardinality is judged, what is checked when it is saved, and how join paths,
+stages and the inspection surfaces treat a conditioned hop.
+
+## ADDED Requirements
+
+### Requirement: A relationship may carry a condition
+
+A relationship SHALL accept `condition`, a portable boolean expression. The rows the relationship relates SHALL be
+exactly the pairs of rows satisfying every equality pair and the condition. `join_type`, `cardinality`, `trusted`,
+the name and the aliases SHALL keep their meaning. A relationship with a condition MAY have empty `from_columns` and
+`to_columns`; a relationship with neither pairs nor a condition SHALL be refused. A relationship without a condition
+SHALL behave exactly as before this change. A join a query declares SHALL accept a condition with the same meaning.
+
+#### Scenario: A filter on the join
+
+- **WHEN** `orders` declares `active_account` to `accounts` on `account_id = id` with condition
+  `active_account.is_active = true`, and a query groups `sum(orders.amount)` by `orders.active_account.name`
+- **THEN** an order whose account is inactive lands in the NULL group, and each order's amount is counted once
+
+#### Scenario: A band lookup with no equality pair
+
+- **WHEN** `emp` declares `grade` to `salgrade` with no key pairs and condition
+  `sal >= grade.losal and sal <= grade.hisal`, and a query groups `count(emp.*)` by `emp.grade.grade`
+- **THEN** each employee is counted under the grade whose band holds its salary
+
+#### Scenario: Neither pairs nor condition
+
+- **WHEN** a relationship is declared with empty `from_columns` and `to_columns` and no condition
+- **THEN** it is refused with a typed error naming the relationship
+
+#### Scenario: A query-declared join with a condition
+
+- **WHEN** a query declares a join from `orders` to `tier_history` with the pair `customer_id = customer_id` and an
+  interval condition on `order_date`
+- **THEN** the query returns what the same relationship stored on `orders` returns
+
+### Requirement: A condition reads fields of its two datasets
+
+Inside a condition, a bare name or a name qualified by the declaring dataset's name SHALL be a field of the declaring
+dataset, and a name qualified by the relationship's name, else by the target dataset's name, SHALL be a field of the
+target. A relationship from a dataset to itself that carries a condition SHALL be refused unless it is named. A
+condition SHALL be row-level: an aggregate, a window function, or a path beyond the two datasets SHALL be refused. A
+field a condition reads MAY be a derived or windowed field.
+
+#### Scenario: Target fields are read through the relationship's name
+
+- **WHEN** `orders` declares `tier_at_sale` to `tier_history` with condition
+  `order_date >= tier_at_sale.valid_from and (tier_at_sale.valid_to is null or order_date < tier_at_sale.valid_to)`
+- **THEN** `order_date` is read from `orders`, and `valid_from` and `valid_to` from `tier_history`
+
+#### Scenario: An unnamed self-relationship with a condition
+
+- **WHEN** `employees` declares an unnamed relationship to `employees` with a condition
+- **THEN** the dataset is refused at save time with a typed error saying the relationship needs a name
+
+#### Scenario: An aggregate in a condition
+
+- **WHEN** a condition is `sum(amount) > tier_at_sale.threshold`
+- **THEN** the dataset is refused at save time with a typed error naming the relationship and the aggregate
+
+#### Scenario: A path beyond the target
+
+- **WHEN** a condition on `orders → tier_history` reads `tier_at_sale.customers.region`
+- **THEN** the dataset is refused at save time with a typed error naming the reference
+
+### Requirement: A condition is checked when its dataset is saved
+
+Saving a dataset SHALL refuse a condition that does not parse, is not boolean, reads a name that is no field of
+either dataset, or uses `as_of()` outside a relationship condition. The check of target-side names SHALL run wherever
+the target dataset is available at save time; query time SHALL keep the same checks as a fail-closed backstop.
+
+#### Scenario: An unknown target field
+
+- **WHEN** a condition reads `tier_at_sale.valid_until` and `tier_history` has no such field
+- **THEN** the save is refused with a typed error naming the relationship and the field
+
+#### Scenario: A non-boolean condition
+
+- **WHEN** a condition is `order_date`
+- **THEN** the save is refused with a typed error saying the condition is not boolean
+
+### Requirement: A conditioned hop's cardinality is proven, declared or unproven
+
+A conditioned hop SHALL be provably to-one when it is an interval hop (`models/range-keys`), when its equality pairs
+cover a key of the target, or when its relationship declares a to-one `cardinality`. A provably to-one conditioned hop
+SHALL be lowered so that no aggregate's home row is counted twice on data violating the claim, unless it is trusted
+(`models/join-cardinality`). Any other conditioned hop SHALL be unproven and read by association. Traversed against
+its declared direction, a conditioned hop SHALL relate the same rows with the inverted cardinality. A declared
+cardinality contradicting what the keys prove SHALL be reported as for an unconditioned relationship.
+
+#### Scenario: An undeclared, unproven condition associates
+
+- **WHEN** `orders` declares `later_returns` to `returns` on `customer_id` with condition
+  `later_returns.return_date >= order_date`, no cardinality, and a query groups `sum(orders.amount)` by
+  `orders.later_returns.reason`
+- **THEN** each order's amount is counted once in every reason group it is associated with, and never multiplied
+  within a group
+
+#### Scenario: The reverse direction
+
+- **WHEN** a query rooted at `tier_history` measures `sum(tier_history.orders.amount)` through the inverse of
+  `tier_at_sale`, grouped by `tier_history.tier`
+- **THEN** each order's amount is counted under the version valid at its `order_date`, once
+
+### Requirement: A conditioned hop is its own path
+
+A conditioned hop SHALL belong to no path identity: two routes through a conditioned hop are the same path only when
+they are the same sequence of hops. A conditioned relationship SHALL NOT be an Ossie step. Two relationships from one
+dataset to one target SHALL be told apart by name, and a hop spelled by the target's name alone SHALL be refused as
+ambiguous when more than one relationship matches, as for unconditioned relationships.
+
+#### Scenario: Two bindings to one table
+
+- **WHEN** `orders` declares `tier_at_sale` (instant `order_date`) and `tier_now` (instant `current_date()`) to
+  `tier_history`, and a query groups `sum(orders.amount)` by `orders.tier_at_sale.tier` and `orders.tier_now.tier`
+- **THEN** each order is counted under its tier at the order date and its tier today
+
+#### Scenario: The target's name is ambiguous
+
+- **WHEN** the same query reads `orders.tier_history.tier`
+- **THEN** it is refused as ambiguous, naming both relationships
+
+#### Scenario: A conditioned route is not identified with a plain one
+
+- **WHEN** `a → b → c` has plain hops whose keys make `a.c ≡ a.b.c`, and `a` also declares a conditioned relationship
+  `c_at` to `c`
+- **THEN** `a.c_at` is a path distinct from `a.c` and `a.b.c`
+
+### Requirement: A stage inherits a conditioned edge only with every field it reads
+
+A query stage SHALL inherit a conditioned relationship only when the stage passes through every field of the stage
+side that the equality pairs and the condition read; the inherited condition SHALL read the stage's fields in their
+place. A relationship whose condition uses `as_of()` SHALL NOT be inherited.
+
+#### Scenario: The instant passes through
+
+- **WHEN** a stage over `orders` passes through `customer_id` and `order_date`, and a later stage reads
+  `stage.tier_at_sale.tier`
+- **THEN** it reads the tier valid at each stage row's `order_date`
+
+#### Scenario: The instant is dropped
+
+- **WHEN** the stage passes through `customer_id` only
+- **THEN** the stage does not inherit `tier_at_sale`
+
+### Requirement: Conditioned hops work wherever hops work
+
+A reference crossing a conditioned hop SHALL be accepted in every position a reference crossing an unconditioned hop
+of the same cardinality is: dimensions, measures, field and measure filters, order keys, raw rows, association,
+restriction of a home by association, and a joined population step that follows a stored relationship.
+
+#### Scenario: A filter across an interval hop
+
+- **WHEN** a query measures `sum(orders.amount)` with the filter `orders.tier_at_sale.tier = 'gold'`
+- **THEN** it sums the orders whose customer was gold at the order date
+
+#### Scenario: A joined population follows a conditioned relationship
+
+- **WHEN** a joined population joins `tier_history` to `orders` by the stored relationship `tier_at_sale`
+- **THEN** its rows are those the relationship's pairs and condition select
+
+### Requirement: Surfaces show and accept conditions
+
+`inspect` (text and JSON), search text, the GraphQL catalogue, and the dataset tools of MCP, REST and the CLI SHALL
+show a relationship's condition and accept it on create and edit. A hop's to-one flag in the GraphQL catalogue SHALL
+follow the proof above.
+
+#### Scenario: Inspect shows the condition
+
+- **WHEN** `orders` is inspected
+- **THEN** the row for `tier_at_sale` shows its key pairs and its condition, and the JSON form carries `condition`
+
+#### Scenario: Edit sets a condition
+
+- **WHEN** `edit_dataset` sets a condition on an existing relationship
+- **THEN** the save-time checks run, and a valid condition is stored and shown by `inspect`
