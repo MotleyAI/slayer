@@ -46,7 +46,7 @@
 
 ## 3. Gates
 
-- [ ] 3.1 Run the new and edited test files locally (`test_planned`, `test_staged_plan`, `test_stage_planner`,
+- [x] 3.1 Run the new and edited test files locally (`test_planned`, `test_staged_plan`, `test_stage_planner`,
   `test_dev1910_association_plan`, `test_dev1777_emit_step_cte`); the affected tests and every golden SQL suite
   run in CI. All pass with no golden re-blessed.
 - [x] 3.2 `poetry run ruff check slayer/ tests/` and `poetry run basedpyright`: clean, no new error against the
