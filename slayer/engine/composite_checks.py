@@ -1,0 +1,124 @@
+"""``validate_datasets`` for composite datasets: a complete member checked against the data, and each composite a
+drift delete leaves unresolved named on it (``models/composite-datasets`` › A complete member is checked against the
+data, › Drift reports a composite as a dependent)."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
+
+from slayer.core.composite import expression_text, is_composite, resolve
+from slayer.core.models import SlayerDataset
+from slayer.core.names import qualified_reference
+from slayer.live_schema.schema_drift import CompleteMemberFinding, DeleteReason, DriftReportEntry, EditDatasetDelete, \
+    WholeDatasetDelete
+
+#: Runs a query list, returning its rows.
+Execute = Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
+_SAMPLES = 5
+
+
+def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str]) -> list[str] | None:
+    values = [expression_text(entry.on.get(p)) for p in parts]
+    if any(v is None or dataset.get_field(v) is None for v in values):
+        return None
+    return [v for v in values if v is not None]
+
+
+def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDataset]) -> list[dict[str, Any]] | None:
+    """The query list whose rows are the key tuples ``dataset``'s other members hold and its complete member lacks;
+    ``None`` when it has no complete member, or a binding is no field."""
+    definition = dataset.composite
+    if definition is None or not definition.key:
+        return None
+    complete = next((m for m in definition.members if m.complete), None)
+    if complete is None or complete.dataset is None or complete.dataset not in peers:
+        return None
+    parts = list(definition.key)
+    held = _plain_key(peers[complete.dataset], entry=complete, parts=parts)
+    if held is None:
+        return None
+    stages: list[dict[str, Any]] = []
+    for i, entry in enumerate(m for m in definition.members if not m.complete):
+        member = peers.get(entry.dataset or "")
+        fields = _plain_key(member, entry=entry, parts=parts) if member is not None else None
+        if member is None or fields is None:
+            return None
+        edge = "_slayer_complete"
+        stages.append({
+            "name": f"_slayer_missing_{i}", "population": member.name,
+            "dimensions": [{"field": qualified_reference(member.name, f), "alias": p} for f, p in zip(fields, parts)],
+            "filters": [*(f"{qualified_reference(member.name, f)} IS NOT NULL" for f in fields),
+                        f"{qualified_reference(member.name, edge, held[0])} IS NULL"],
+            "extensions": [{"dataset": member.name, "relationships": [{
+                "name": edge, "to": complete.dataset, "from_columns": fields, "to_columns": held,
+                "cardinality": "many_to_one"}]}]})
+    if not stages:
+        return None
+    if len(stages) > 1:
+        stages.append({"name": "_slayer_missing", "operation": "union", "inputs": [s["name"] for s in stages]})
+    head = stages[-1]["name"]
+    stages.append({"population": head,
+                   "dimensions": [{"field": qualified_reference(head, p), "alias": p} for p in parts],
+                   "order": [{"field": qualified_reference(head, p)} for p in parts]})
+    return stages
+
+
+async def complete_member_findings(datasets: Sequence[SlayerDataset], *, data_source: str,
+                                   execute: Execute) -> list[CompleteMemberFinding]:
+    """Each key composite's complete member checked: the key tuples another member holds that it lacks."""
+    peers = {d.name: d for d in datasets}
+    out: list[CompleteMemberFinding] = []
+    for dataset in datasets:
+        queries = complete_member_queries(dataset, peers=peers) if is_composite(dataset) else None
+        if queries is None:
+            continue
+        rows = await execute(queries)
+        if not rows:
+            continue
+        assert dataset.composite is not None
+        parts = list(dataset.composite.key or [])
+        samples = [row[parts[0]] if len(parts) == 1 else [row[p] for p in parts] for row in rows[:_SAMPLES]]
+        complete = next(m for m in dataset.composite.members if m.complete)
+        out.append(CompleteMemberFinding(dataset_name=dataset.name, data_source=data_source, member=complete.name,
+                                         missing=len(rows), samples=samples))
+    return out
+
+
+def _after(entry: DriftReportEntry, peers: dict[str, SlayerDataset]) -> dict[str, SlayerDataset] | None:
+    """``peers`` as ``entry`` leaves them; ``None`` for an entry that deletes nothing."""
+    if isinstance(entry, WholeDatasetDelete):
+        return {n: d for n, d in peers.items() if n != entry.dataset_name}
+    if isinstance(entry, EditDatasetDelete) and entry.dataset_name in peers:
+        dataset = peers[entry.dataset_name]
+        gone_fields, gone_metrics = set(entry.remove.fields), set(entry.remove.metrics)
+        return {**peers, dataset.name: dataset.model_copy(update={
+            "fields": [f for f in dataset.fields if f.name not in gone_fields],
+            "metrics": [m for m in dataset.metrics if m.name not in gone_metrics]})}
+    return None
+
+
+def with_composite_dependents(entries: list[DriftReportEntry], *,
+                              datasets: Sequence[SlayerDataset]) -> list[DriftReportEntry]:
+    """``entries``, each delete naming the composites it leaves unresolved and why."""
+    peers = {d.name: d for d in datasets}
+    composites = [d for d in datasets if is_composite(d)]
+    if not composites:
+        return entries
+    out: list[DriftReportEntry] = []
+    for entry in entries:
+        after = _after(entry, peers)
+        if after is None or not isinstance(entry, (WholeDatasetDelete, EditDatasetDelete)):
+            out.append(entry)
+            continue
+        reasons = list(entry.reasons)
+        for composite in composites:
+            if composite.name not in after:
+                continue
+            was = set(resolve(composite, peers=peers).problems)
+            new = [p for p in resolve(composite, peers=after).problems if p not in was]
+            if new:
+                reasons.append(DeleteReason(target=f"dataset:{composite.name}", reason=(
+                    f"composite dataset {composite.name!r} reads it and is left unresolved: {'; '.join(new)}")))
+        out.append(entry.model_copy(update={"reasons": reasons}))
+    return out

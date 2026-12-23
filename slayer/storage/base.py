@@ -1697,7 +1697,7 @@ class StorageBackend(ABC):
     async def _validate_composite(self, dataset: SlayerDataset, *, failures: DocumentLoadFailures) -> None:
         """A composite refused with every problem a read through it would hit; its warnings warned."""
         loaded, unloaded = await self._peers(data_source=dataset.data_source, exclude=dataset.name)
-        peers = {m.name: m for m in failures.skip((loaded, unloaded))}
+        peers = {**{m.name: m for m in failures.skip((loaded, unloaded))}, dataset.name: dataset}
         resolution = resolve_composite(dataset, peers=peers)
         if resolution.problems:
             raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=resolution.problems)

@@ -166,6 +166,14 @@ class _Resolver:
             return None
         return found
 
+    def as_member(self, dataset: SlayerDataset | None) -> SlayerDataset | None:
+        """``dataset`` as a member is read: a composite as the table of its own names."""
+        if dataset is None or dataset.composite is None:
+            return dataset
+        inner = resolve(dataset, peers=self.peers, stack=self.stack)
+        return dataset.model_copy(update={"fields": inner.fields, "metrics": inner.metrics,
+                                          "primary_key": inner.primary_key})
+
     def exposure(self, dataset: SlayerDataset | None) -> tuple[list[str], list[str]]:
         """The fields and metrics ``dataset`` offers a composite: a composite's resolved names."""
         if dataset is None:
@@ -190,7 +198,7 @@ class _Resolver:
         if kind == "base":
             base = self.definition.base_member
             assert base is not None
-            found = self.peer(base.dataset, what="the base")
+            found = self.as_member(self.peer(base.dataset, what="the base"))
             aliases.append(base.alias or base.dataset)
             self.add_member(base, dataset=found, alias=aliases[-1], to_one=True, base=True)
         operands = self.relation_operands() if kind == "relation" else {}
@@ -210,7 +218,7 @@ class _Resolver:
             if entry.dataset is None:
                 self.problems.append(f"member '{alias}' names no dataset")
                 continue
-            found = self.peer(entry.dataset, what=f"member '{alias}'")
+            found = self.as_member(self.peer(entry.dataset, what=f"member '{alias}'"))
             self.add_member(entry, dataset=found, alias=alias, to_one=self.member_to_one(entry, found))
         if kind == "relation":
             for alias, dataset in operands.items():

@@ -341,12 +341,24 @@ class NarrowedAccessFinding(BaseModel):
     narrowed_by: list[str]
 
 
+class CompleteMemberFinding(BaseModel):
+    """Report-only: ``missing`` key tuples other members of key composite ``dataset_name`` hold that its complete
+    member ``member`` lacks, with up to five ``samples``."""
+
+    finding: Literal["complete_member"] = "complete_member"
+    dataset_name: str
+    data_source: str
+    member: str
+    missing: int
+    samples: list[Any] = Field(default_factory=list)
+
+
 #: Validation entries that report rather than delete (cleanup writes an untyped finding in).
-REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding)
+REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, CompleteMemberFinding)
 
 #: One entry of a ``validate_datasets`` report.
 DriftReportEntry = (EditDatasetDelete | WholeDatasetDelete | NarrowedAccessFinding | RetypeFinding | UntypedFinding
-                    | OntologyFinding)
+                    | OntologyFinding | CompleteMemberFinding)
 
 
 def unloadable_dataset_delete(*, error: StoredDocumentLoadError) -> WholeDatasetDelete:

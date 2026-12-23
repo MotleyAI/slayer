@@ -244,6 +244,7 @@ from slayer.engine.stage_ordering import (
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
+from slayer.engine.composite_checks import complete_member_findings, with_composite_dependents
 from slayer.engine.composite_queries import CompositeReadView, respelled
 from slayer.storage.document_mapping import composite_core
 from slayer.engine.concept_queries import read_dataset, rewritten
@@ -4146,8 +4147,14 @@ class SlayerQueryEngine:
             for (ds_name, name), by in sorted(narrowed.items())
             if ds_name == data_source
         ]
+        entries = with_composite_dependents(entries, datasets=datasets)
+        complete = await complete_member_findings(datasets, data_source=data_source,
+                                                  execute=lambda q: self._rows_of(q, data_source=data_source))
         return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes, *findings,
-                *await self._ontology_findings(data_source)]
+                *complete, *await self._ontology_findings(data_source)]
+
+    async def _rows_of(self, queries: List[Dict[str, Any]], *, data_source: str) -> List[Dict[str, Any]]:
+        return (await self.execute(query=queries, data_source=data_source)).data
 
     async def _ontology_findings(self, data_source: str) -> List[OntologyFinding]:
         """``data_source``'s ontology findings: the model checks, what is not checked, and the data checks run as

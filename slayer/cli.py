@@ -76,6 +76,7 @@ from slayer.engine.profiling import (
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.live_schema.schema_drift import (
     REPORT_ONLY_FINDINGS,
+    CompleteMemberFinding,
     DriftReportEntry,
     EditDatasetDelete,
     IdempotentIngestResult,
@@ -2598,6 +2599,11 @@ def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str
             continue
         if isinstance(entry, OntologyFinding):
             lines.append(f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}")
+            continue
+        if isinstance(entry, CompleteMemberFinding):
+            samples = ", ".join(str(s) for s in entry.samples)
+            lines.append(f"COMPLETE MEMBER: composite {entry.dataset_name}'s member {entry.member} lacks "
+                         f"{entry.missing} key(s) other members hold (e.g. {samples})")
             continue
         if entry.tool == "delete_dataset":
             lines.append(

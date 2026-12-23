@@ -68,6 +68,8 @@ class _Copy(BaseModel):
     fields: dict[str, str] = Field(default_factory=dict)
     relationships: list[DatasetRelationship] = Field(default_factory=list)
     filters: list[str] = Field(default_factory=list)
+    #: A composite member, read through its own reading: nothing is copied.
+    inner: bool = False
 
 
 class _Reduction:
@@ -90,8 +92,11 @@ class _Reduction:
         return f"_slayer_{purpose}_{self.name}_{alias}"
 
     def copy(self, member: ResolvedMember) -> _Copy:
+        """``member``'s private copy; a composite member is read through its own reading instead."""
         if member.alias not in self.copies:
-            self.copies[member.alias] = _Copy(name=copy_name(self.name, member.alias))
+            inner = member.dataset is not None and member.dataset.composite is not None
+            name = member.dataset.name if inner and member.dataset is not None else copy_name(self.name, member.alias)
+            self.copies[member.alias] = _Copy(name=name, inner=inner)
         return self.copies[member.alias]
 
     def member(self, alias: str) -> ResolvedMember:
@@ -412,6 +417,8 @@ class _Reduction:
     def copied(self) -> list[SlayerDataset]:
         out: list[SlayerDataset] = []
         for alias, copy in self.copies.items():
+            if copy.inner:
+                continue
             member = self.member(alias)
             assert member.dataset is not None
             dataset = member.dataset
