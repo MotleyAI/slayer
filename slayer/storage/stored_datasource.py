@@ -11,7 +11,8 @@ from slayer.core import vocabulary
 from slayer.core.syntax import entity_segments
 from slayer.core.time_spine import is_spine_spelling
 
-__all__ = ["memory_fallback_population", "raw_entities", "raw_memory_datasource", "uses_fallback_datasource"]
+__all__ = ["entity_pins", "memory_fallback_population", "raw_entities", "raw_memory_datasource",
+           "uses_fallback_datasource"]
 
 
 def raw_entities(data: dict) -> list:
@@ -43,15 +44,20 @@ def memory_fallback_population(data: dict, *, identities: Sequence[tuple[str, st
     return uses_fallback_datasource(population, stored_names={n for _, n in identities}), population
 
 
-def raw_memory_datasource(data: dict, *, identities: Sequence[tuple[str, str]]) -> str | None:
-    """A triggering memory's datasource: the one its dataset-level entities name, else the only one holding a
-    dataset; ``None`` when neither decides."""
+def entity_pins(data: dict, *, identities: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The stored datasets a raw stored memory's dataset- or field-level entities name, datasource-qualified."""
     stored = set(identities)
-    pinned = {
-        parts[0] for entity in raw_entities(data) if isinstance(entity, str)
+    return {
+        (parts[0], parts[1]) for entity in raw_entities(data) if isinstance(entity, str)
         for parts in [entity_segments(entity)]
         if parts is not None and len(parts) in (2, 3) and (parts[0], parts[1]) in stored
     }
+
+
+def raw_memory_datasource(data: dict, *, identities: Sequence[tuple[str, str]]) -> str | None:
+    """A triggering memory's datasource: the one its dataset-level entities name, else the only one holding a
+    dataset; ``None`` when neither decides."""
+    pinned = {ds for ds, _ in entity_pins(data, identities=identities)}
     if len(pinned) == 1:
         return pinned.pop()
     holding = {ds for ds, _ in identities}

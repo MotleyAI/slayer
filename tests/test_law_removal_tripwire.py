@@ -77,6 +77,7 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/core/query.py", "strict"): "3.0",
     ("slayer/core/query.py", "An extension object in `population`"): "3.0",
     ("slayer/core/query.py", "broadcast"): "3.0",
+    ("slayer/storage/base.py", "slayer.storage.base.StorageBackend.qualified_stored_queries"): "3.0",
     # Every deprecated Mode-B spelling: one door.
     ("slayer/core/legacy_spellings.py", ""): "3.0",
     ("slayer/engine/elaborate_env.py", "midnight"): "3.0",

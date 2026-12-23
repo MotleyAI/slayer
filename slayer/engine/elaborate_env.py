@@ -30,6 +30,11 @@ from slayer.core.enums import (
     kind_of,
 )
 from slayer.core.errors import (
+    PartKind,
+    QueryPart,
+    Remedy,
+    RemedyReference,
+    RemedyKind,
     AggregationFilterError,
     ArrayAggUnsupportedError,
     list_databases_text,
@@ -319,8 +324,7 @@ def type_filter_conjunct(
         f"values. Field typing failed: it references {', '.join(_key_display(k) for k in constituents)}, "
         f"available only after aggregation. Metric typing failed: {metric}. Typing as a field over "
         f"its attached values failed: {attached}.",
-        suggestion="Read only fields the population reaches beside the aggregate, or split the top-level AND "
-        "conjuncts so each resolves in one typing.",
+        remedies=[Remedy(kind=RemedyKind.REACHED_FIELDS)],
     )
 
 
@@ -347,6 +351,13 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
 
     _walk(cj)
     return blockers
+
+
+def field_reference(key: ValueKey, *, native: str, population: Optional[SlayerDataset]) -> RemedyReference:
+    """``key`` as a fix names it: ``native``, and the joined population's ``(alias, field)`` it reads, if any."""
+    owner = (population.joined_column_owner(key.leaf) if population is not None and isinstance(key, FieldKey)
+             and not key.path else None)
+    return RemedyReference(native=native, field=owner)
 
 
 def _key_display(k: ValueKey) -> str:
@@ -392,9 +403,8 @@ def type_position_conjunct(
             f"row-level {', '.join(_key_display(k) for k in metric_blockers)}, "
             f"not available at the query grain (not among the query "
             f"dimensions).",
-            suggestion="Split the top-level AND conjuncts so each resolves "
-            "in one typing, or add the row-level reference to the query "
-            "dimensions.",
+            remedies=[Remedy(kind=RemedyKind.SPLIT_OR_GROUP,
+                             references=[RemedyReference(native=_key_display(k)) for k in metric_blockers])],
         )
     raise PositionTypingError(
         summary=f"This {position} expression references "
@@ -425,8 +435,20 @@ def check_keyless_window_anchor(*, window: WindowKey, dataset: str, keyless: boo
         )
 
 
-def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
-    """Every row-level ref of a declared metric outside aggregations is a dimension value."""
+def metric_index(dm: DeclaredMetric) -> Optional[int]:
+    """``dm``'s index among the query's metrics, when it was declared there."""
+    origin = dm.origin
+    return origin.index if origin is not None and origin.kind == PartKind.METRICS else None
+
+
+def metric_part(dm: DeclaredMetric) -> QueryPart:
+    """Metric ``dm`` as a refusal's location."""
+    return QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm))
+
+
+def check_metrics_at_query_grain(prebound: PreboundQuery, *, population: Optional[SlayerDataset] = None) -> None:
+    """Every row-level ref of a declared metric outside aggregations is a dimension value; ``population`` spells
+    a joined one's fields in a fix."""
     if prebound.distinct_dimension_values is False:
         return
     dim_keys = position_classes(
@@ -446,15 +468,16 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
                 summary=f"'{bare}' needs an aggregation inside an expression. This metric "
                 f"references row-level {names}, not available at the query grain (not "
                 f"among the query dimensions).",
-                location=f"metric {dm.public_name!r}",
-                suggestion=f"Wrap it in an aggregation (e.g., 'sum({bare})', 'avg({bare})'), "
-                f"or add it to the query dimensions. For COUNT(*), use 'count(<dataset>.*)'.",
+                part=QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm)),
+                remedies=[Remedy(kind=RemedyKind.WRAP_IN_AGGREGATE, references=[
+                    field_reference(blockers[0], native=bare, population=population)])],
             )
         raise PositionTypingError(
             summary=f"This metric references row-level {names}, not available at the "
             f"query grain (not among the query dimensions).",
-            location=f"metric {dm.public_name!r}",
-            suggestion="Add the row-level reference to the query dimensions, or aggregate it.",
+            part=QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm)),
+            remedies=[Remedy(kind=RemedyKind.GROUP_OR_AGGREGATE, references=[
+                field_reference(k, native=_key_display(k), population=population) for k in blockers])],
         )
 
 
@@ -631,26 +654,26 @@ def position_typing_context(prebound: PreboundQuery) -> Tuple[frozenset, frozens
 def _combined_consumers(
     prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping],
     order_texts: Sequence[Optional[str]],
-) -> List[Tuple[ValueKey, ConsumerPosition, str]]:
+) -> List[Tuple[ValueKey, ConsumerPosition, QueryPart]]:
     """(root, position, error location) of every combined-phase consumer."""
     texts = list(prebound.bound_filter_texts)
-    consumers: List[Tuple[ValueKey, ConsumerPosition, str]] = [
-        (dm.bound.value_key, "metric", f"metric {dm.public_name!r}")
+    consumers: List[Tuple[ValueKey, ConsumerPosition, QueryPart]] = [
+        (dm.bound.value_key, "metric", metric_part(dm))
         for dm in prebound.declared_metrics if not dm.is_dimension
     ]
     for i, sp in enumerate(prebound.order_specs):
         text = order_texts[i] if i < len(order_texts) else i
-        consumers.append((sp.bound.value_key, "order", f"order item {text!r}"))
+        consumers.append((sp.bound.value_key, "order", QueryPart(kind=PartKind.ORDER, name=text, index=i)))
     for i, (bf, ct) in enumerate(zip(prebound.bound_filters, filter_typings, strict=True)):
         if ct.typing == MaskTyping.METRIC:
             text = texts[i] if i < len(texts) else None
-            consumers.append((bf.value_key, "metric_filter", f"filter {text!r}" if text else "filter"))
+            consumers.append((bf.value_key, "metric_filter", QueryPart(kind=PartKind.FILTERS, name=text or None)))
     return consumers
 
 
 def check_combined_partition_keys(
     prebound: PreboundQuery, *, filter_typings: Sequence[ConjunctTyping], witness: GrainWitness,
-    order_texts: Sequence[Optional[str]] = (),
+    order_texts: Sequence[Optional[str]] = (), population: Optional[SlayerDataset] = None,
 ) -> None:
     """Every partition key of a combined-consumed partitioned aggregate — plain,
     cross-dataset or re-aggregation — is determined by the query grain; judged after typing."""
@@ -660,14 +683,14 @@ def check_combined_partition_keys(
         prebound, filter_typings=filter_typings, order_texts=order_texts,
     )
     available = [
-        dm.declared_name for dm in prebound.declared_metrics[:n_grain]
+        RemedyReference(native=dm.declared_name, entry=dm.origin) for dm in prebound.declared_metrics[:n_grain]
         if dm.declared_name is not None
     ]
     for root, position, location in consumers:
         for _, pk in undetermined_partition_keys(root, position=position, classes=classes, witness=witness):
             check_partition_key_resolves(
                 label=location, pk=pk, is_query_dim=False, ambiguous=False, maps_to_bucket=False, lenient=False,
-                available_dims=available,
+                available_dims=available, population=population,
             )
 
 
@@ -777,7 +800,7 @@ def check_computed_dim_name_collision(*, name: str, query_metric_collision: bool
         raise NameCollisionError(
             summary="The computed dimension name collides with a query metric "
             "of the same name.",
-            location=f"dimension {name!r}",
+            part=QueryPart(kind=PartKind.DIMENSIONS, name=name),
             suggestion="Choose a different name.",
         )
 
@@ -854,7 +877,7 @@ def validate_dataset_filter(*, mf: str, references: Iterable[Tuple[SlayerDataset
                 summary=f"The dataset filter references metric {col!r}. "
                 f"Dataset filters can only reference row-level fields (WHERE).",
                 location=f"dataset filter {mf!r}",
-                suggestion="Use query-level filters for metric conditions.",
+                remedies=[Remedy(kind=RemedyKind.METRIC_CONDITION)],
             )
 
 
@@ -957,9 +980,9 @@ def _entry(
 
 
 
-def check_computed_dimension(*, name, bound, distinct_dimension_values, location: Optional[str] = None) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
-    """Grain rules for one computed dimension; ``location`` defaults to ``dimension '<name>'``."""
-    location = location or f"dimension {name!r}"
+def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Optional[QueryPart] = None) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
+    """Grain rules for one computed dimension; ``part`` defaults to the dimension ``name``."""
+    part = part or QueryPart(kind=PartKind.DIMENSIONS, name=name)
     all_keys = list(walk_value_keys(bound.value_key))
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
     for tk in transforms:
@@ -972,7 +995,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
                 summary=f"The transform '{tk.op}' inside the computed dimension "
                 f"must take an aggregate input — a transform acts on "
                 f"aggregates, e.g. {tk.op}(sum(orders.amount, partition_by=orders.city)).",
-                location=location,
+                part=part,
             )
         ungrained = [a for a in inner_aggs if a.partition_keys is None and not is_ranked_over_cells(a)]
         if ungrained:
@@ -982,7 +1005,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
                 f"computed dimension must declare partition_by= explicitly: "
                 f"the ungrained default (the query's own dimensions) would "
                 f"include the dimension being defined.",
-                location=location,
+                part=part,
             )
     aggs = [k for k in all_keys if isinstance(k, AggregateKey)]
     if not aggs:
@@ -991,7 +1014,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
         raise DistinctDimensionValuesError(
             summary="The computed dimension references an aggregate, so it cannot "
             "be used with distinct_dimension_values=False (raw rows).",
-            location=location,
+            part=part,
             suggestion="Remove the flag (the default aggregates) or drop the "
             "aggregate from the dimension.",
         )
@@ -1004,7 +1027,7 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, location
                 "'CASE WHEN sum(orders.amount, partition_by=orders.city) > 5000 THEN 1 ELSE 0 END'. "
                 "Without partition_by the group key is a function of the query's "
                 "own dimensions and adds no grouping.",
-                location=location,
+                part=part,
             )
 
 
@@ -1018,7 +1041,7 @@ def check_opaque_grouping_dim(
         raise DimensionTypeError(
             summary="The field cannot be used as a dimension: its type does "
             "not support the GROUP BY / DISTINCT this query requires.",
-            location=f"dimension {full_name!r}",
+            part=QueryPart(kind=PartKind.DIMENSIONS, name=full_name),
             suggestion="Define a derived field that extracts a comparable value "
             "instead, e.g. sql=\"payload->>'status'\" with type TEXT.",
         )
@@ -1074,14 +1097,14 @@ def check_temporal_axis(
         )
 
 
-_AXIS_REMEDY = "Add a single time_dimensions entry, or set main_time_dimension to select among multiple time dimensions."
+_AXIS_REMEDY = Remedy(kind=RemedyKind.TIME_AXIS)
 
 
-def with_bucket_remedy(suggestion: str, remedy: Optional[str]) -> str:
-    """``suggestion``, led by grouping on ``remedy``'s time bucket when a dimension is an integer extraction."""
+def with_bucket_remedy(main: Remedy, remedy: Optional[str]) -> List[Remedy]:
+    """``main``, led by grouping on ``remedy``'s time bucket when a dimension is an integer extraction."""
     if remedy is None:
-        return suggestion
-    return f"Group by the time bucket {remedy}: an extraction is an integer, never a time axis. {suggestion}"
+        return [main]
+    return [Remedy(kind=RemedyKind.TIME_BUCKET, references=[RemedyReference(native=remedy)]), main]
 
 
 def check_windowed_time_dimension(*, resolved: bool, remedy: Optional[str] = None) -> None:
@@ -1090,15 +1113,11 @@ def check_windowed_time_dimension(*, resolved: bool, remedy: Optional[str] = Non
         return
     raise TimeAxisError(
         summary="Windowed metric could not resolve its time dimension.",
-        suggestion=with_bucket_remedy(_AXIS_REMEDY, remedy),
+        remedies=with_bucket_remedy(_AXIS_REMEDY, remedy),
     )
 
 
-_SPINE_REMEDY = (
-    "Use time_spine.timestamp only as a time dimension with a granularity "
-    "(time_dimensions=[{dimension: time_spine.timestamp, granularity: month, date_range: [...]}]) "
-    "or inside a date_range / bound filter; for other date logic use the fact's own time field."
-)
+_SPINE_REMEDY = Remedy(kind=RemedyKind.SPINE_USE)
 
 
 def check_unrelated_row_read(
@@ -1172,7 +1191,7 @@ def check_spine_raw_rows(*, raw_rows: bool) -> None:
     if raw_rows:
         raise TimeSpineError(
             summary="A time_spine query cannot set distinct_dimension_values=false: the spine has no rows.",
-            suggestion=_SPINE_REMEDY,
+            remedies=[_SPINE_REMEDY],
         )
 
 
@@ -1192,14 +1211,11 @@ def check_spine_plain_use(*, offender: Optional[str], position: str, remedy: Opt
         raise TimeSpineError(
             summary=f"time_spine.timestamp in {position} `{offender}` is not a bucketed time dimension.",
             location=offender,
-            suggestion=with_bucket_remedy(_SPINE_REMEDY, remedy),
+            remedies=with_bucket_remedy(_SPINE_REMEDY, remedy),
         )
 
 
-_SPINE_AXIS_REMEDY = (
-    "Bucket time_spine.timestamp itself (time_dimensions=[{dimension: time_spine.timestamp, granularity: month, "
-    "date_range: [...]}]) and compute other date logic from the fact's own field."
-)
+_SPINE_AXIS_REMEDY = Remedy(kind=RemedyKind.SPINE_BUCKET)
 
 
 def check_spine_time_dimension(*, offender: Optional[str], remedy: Optional[str] = None) -> None:
@@ -1208,8 +1224,8 @@ def check_spine_time_dimension(*, offender: Optional[str], remedy: Optional[str]
         raise TimeSpineError(
             summary=f"Time dimension `{offender}` reads time_spine.timestamp inside an expression; "
             f"an expression is never an axis.",
-            location=f"time dimension {offender!r}",
-            suggestion=with_bucket_remedy(_SPINE_AXIS_REMEDY, remedy),
+            part=QueryPart(kind=PartKind.TIME_DIMENSIONS, name=offender),
+            remedies=with_bucket_remedy(_SPINE_AXIS_REMEDY, remedy),
         )
 
 
@@ -1219,8 +1235,7 @@ def check_spine_filter(*, offender: Optional[str]) -> None:
         raise TimeSpineError(
             summary=f"Filter `{offender}` on time_spine.timestamp is not a lower or upper bound.",
             location=offender,
-            suggestion="Filter the fact's own time field instead, or add it as a time dimension "
-            "(time_dimensions) on that field.",
+            remedies=[Remedy(kind=RemedyKind.SPINE_FILTER)],
         )
 
 
@@ -1270,7 +1285,7 @@ def check_time_dimension_field(
         raise TimeDimensionFieldError(
             summary=f"Field {name!r} has the time role (dimension.is_time) but no calendar type ({field_type}); a time "
             f"dimension needs a Date or DateTime field.",
-            location=f"time dimension {name!r}",
+            part=QueryPart(kind=PartKind.TIME_DIMENSIONS, name=name),
             suggestion=f"Define a Date field over {name!r} (e.g. an expression building the date) and bucket that.",
         )
     if field_type not in TEMPORAL_DATATYPES:
@@ -1278,7 +1293,7 @@ def check_time_dimension_field(
         raise TimeDimensionFieldError(
             summary=f"A time dimension must reference a temporal {kind} "
             f"(DATE / TIMESTAMP); got {kind} type {field_type!r}.",
-            location=f"time dimension {name!r}",
+            part=QueryPart(kind=PartKind.TIME_DIMENSIONS, name=name),
             suggestion="Wrap it in CAST(… AS TIMESTAMP) or CAST(… AS DATE)."
             if is_expression and field_type is None else None,
         )
@@ -1291,7 +1306,7 @@ def check_time_dimension_field(
             summary=f"Cannot re-bucket to '{requested_granularity}': the "
             f"{field} is already bucketed at '{upstream}', which "
             f"does not nest into '{requested_granularity}'.",
-            location=f"time dimension {name!r}",
+            part=QueryPart(kind=PartKind.TIME_DIMENSIONS, name=name),
             suggestion="Request the same or a nesting-coarser granularity, or "
             "bucket the raw field instead.",
         )
@@ -1330,8 +1345,7 @@ def check_raw_row_determined(
         summary=f"distinct_dimension_values=False lists one row per row of {population}, but the {kind} reads "
         f"{leaf} across the fanning or unproven relationship hop to {hop}, which would repeat rows of {population}.",
         location=f"{kind} {name!r}",
-        suggestion="Name the finer dataset as `population`, declare the hop's cardinality or a covering unique key, "
-        "or set distinct_dimension_values=True (the default).",
+        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER)],
     )
 
 
@@ -2501,7 +2515,7 @@ def check_time_transforms_resolved(*, roots, remedy: Optional[str] = None) -> No
             raise TimeAxisError(
                 summary=f"The {kind} requires an unambiguous time dimension.",
                 location=f"{kind} {name!r}",
-                suggestion=with_bucket_remedy(_AXIS_REMEDY, remedy),
+                remedies=with_bucket_remedy(_AXIS_REMEDY, remedy),
             )
 
 
@@ -2550,7 +2564,7 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                     summary="The transform cannot consume a boolean-shaped predicate: its "
                     "desugared arithmetic subtracts the shifted series, and "
                     "subtraction over truth values is undefined.",
-                    location=f"transform {k.op!r}",
+                    part=QueryPart(kind=PartKind.TRANSFORM, name=k.op),
                     suggestion="Shift the predicate itself with time_shift, or compare "
                     "the shifted values instead.",
                 )
@@ -2563,45 +2577,45 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                 f"(non-aggregate) leaf '{disp}', which refines the query "
                 f"grain: it would inflate the base grain to one row per "
                 f"(bucket, {disp}-value).",
-                location=f"transform {k.op!r}",
-                suggestion=f"Aggregate the leaf — e.g. "
-                f"{k.op}(sum({disp})) — project '{disp}' as a query dimension, "
-                f"or compute it in an earlier stage of a multi-stage "
-                f"`source_queries` dataset.",
+                part=QueryPart(kind=PartKind.TRANSFORM, name=k.op),
+                remedies=[Remedy(kind=RemedyKind.TRANSFORM_LEAF,
+                                 references=[RemedyReference(native=k.op), RemedyReference(native=disp)])],
             )
 
 
-def check_partition_rows_keyed(*, label: str, pk: ValueKey, dataset: Optional[str]) -> None:
+def check_partition_rows_keyed(*, label: QueryPart, pk: ValueKey, dataset: Optional[str]) -> None:
     """A dataset named as a partition key stands for its primary key: a keyless one's rows are refused."""
     if isinstance(pk, StarKey):
         raise PartitionKeyWithoutPrimaryKeyError(
             summary=f"The partition_by key names the rows of {dataset!r}, which declares no primary key.",
-            location=label,
+            part=label,
             suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or partition by "
             f"those fields.",
         )
 
 
 def check_partition_key_resolves(
-    *, label: str, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
-    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[str], inner_level: bool = False,
+    *, label: QueryPart, pk: ValueKey, is_query_dim: bool, ambiguous: bool,
+    maps_to_bucket: bool, lenient: bool, available_dims: Sequence[RemedyReference], inner_level: bool = False,
+    population: Optional[SlayerDataset] = None,
 ) -> None:
     """Every rank-family partition_by field resolves to a query dim/td; a lenient key declares a finer producer grain,
-    and a re-aggregation operand's (``inner_level``) any time bucket too."""
+    and a re-aggregation operand's (``inner_level``) any time bucket too; ``population`` spells a joined one's
+    fields in a fix."""
     if is_query_dim or (inner_level and not ambiguous and isinstance(pk, TimeTruncKey)):
         return
     if ambiguous:
         raise PartitionKeyError(
             summary=f"The partition_by field '{dotted_key_display(pk)}' is "
             f"ambiguous — it is a time dimension at multiple granularities.",
-            location=label,
+            part=label,
             suggestion="Partition by a single query dimension instead.",
         )
     if isinstance(pk, TimeTruncKey):
         raise PartitionKeyError(
             summary=f"The partition_by bucket '{key_display(pk)}' is not one of the query's time dimensions.",
-            location=label,
-            suggestion=f"Add it to time_dimensions, or choose one of: {', '.join(available_dims) or '(none)'}.",
+            part=label,
+            remedies=[Remedy(kind=RemedyKind.PARTITION_BUCKET, references=[RemedyReference(native=key_display(pk)), *available_dims])],
         )
     if maps_to_bucket or lenient:
         return
@@ -2609,9 +2623,10 @@ def check_partition_key_resolves(
     raise PartitionKeyError(
         summary=f"The partition_by {'field' if is_field else 'key'} '{dotted_key_display(pk)}' is not a "
         f"query dimension.",
-        location=label,
-        suggestion=f"Add it to dimensions/time_dimensions{'' if is_field else ' (as a computed dimension)'}, "
-        f"or choose one of: {', '.join(available_dims) or '(none)'}.",
+        part=label,
+        remedies=[Remedy(kind=RemedyKind.PARTITION_FIELD if is_field else RemedyKind.PARTITION_KEY,
+                         references=[field_reference(pk, native=dotted_key_display(pk), population=population),
+                                     *available_dims])],
     )
 
 
@@ -2633,7 +2648,7 @@ def check_transform_partition_keys_in_operand_grain(
                     f"'{dotted_key_display(pk)}' is not determined by the transform's "
                     f"operand grain ({members}); a rank-family transform partitions "
                     f"its operand's cells.",
-                    location=f"transform {k.op!r}",
+                    part=QueryPart(kind=PartKind.TRANSFORM, name=k.op),
                     suggestion=f"Add it to the inner aggregate's partition_by=, or "
                     f"partition by one of: {members or '(none)'}.",
                 )
@@ -2671,14 +2686,14 @@ def _window_operand_display(c: ValueKey, *, root: Optional[str]) -> str:
     return dotted_key_display(c)
 
 
-def check_partition_key_analysable(*, label: str, pk: ValueKey, analysable: bool) -> None:
+def check_partition_key_analysable(*, label: QueryPart, pk: ValueKey, analysable: bool) -> None:
     """A partition key whose definition cannot be analysed fails closed in every mode."""
     if analysable:
         return
     raise PartitionKeyError(
         summary=f"The partition_by field '{dotted_key_display(pk)}' has a definition whose relationship "
         f"paths cannot be analysed, so its attributability from the aggregate's home is unknown.",
-        location=label,
+        part=label,
         suggestion="Partition by a field whose definition references other fields by name.",
     )
 
@@ -2691,7 +2706,7 @@ def check_inputs_trusted(*, alias: str, hop: Optional[Tuple[str, str]]) -> None:
     raise UnsafeRelationshipInputError(
         summary=f"The aggregate reads an input across the untrusted relationship {source} → {target}: with "
         f"repeated {target} rows it would read one of several matching values.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion=f"Mark the relationship {source} → {target} trusted, or record its key as an enforced key of "
         f"{target}; or omit to_many_handling to read one matching value per {source} row.",
     )
@@ -2709,14 +2724,14 @@ def check_local_producer_inputs_safe(
         raise UnsafeRelationshipInputError(
             summary=f"The aggregate ranks/reads by {leaf}, which crosses an "
             f"unproven relationship hop to {hop} from {host}.",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion=_RELATIONSHIP_REMEDY,
         )
     if gated_crossings:
         raise UnsafeRelationshipInputError(
             summary=f"The aggregate reads an input across an unproven relationship "
             f"hop to {gated_crossings[0]} from {host}.",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion=_RELATIONSHIP_REMEDY,
         )
     if source_crossings:
@@ -2724,7 +2739,7 @@ def check_local_producer_inputs_safe(
             summary=f"The aggregate reads its source across an unproven or fanning relationship "
             f"hop to {source_crossings[0]} from {host}: a field of {host} cannot be "
             f"aggregated across a to-many target.",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion=f"Aggregate the target field directly "
             f"(<aggregation>({source_crossings[0]}.<field>)), or declare a to-one "
             f"cardinality or a covering unique key if the hop is to-one.",
@@ -2750,7 +2765,7 @@ def check_partition_keys_attributable(
     raise PartitionKeyError(
         summary=f"The aggregate declares partition_by={name}, which {reason}; outside association every "
         f"explicit partition key must be attributable from {root_name}.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion=f"Omit to_many_handling (or set 'associate') to compute at that grain over the distinct "
         f"{root_name} rows, or declare relationship cardinality or a covering unique key on the target.",
     )
@@ -2766,7 +2781,7 @@ def check_dims_attributable(
     raise AssociationError(
         summary=f"The aggregate has unattributable dimension(s) {names} ({unattributable[0][1]}), and "
         "to_many_handling='error' forbids associating them.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion="Omit to_many_handling (or set 'associate') to associate them, declare relationship "
         "cardinality or a covering unique key on the target, or remove the dimension.",
     )
@@ -2780,15 +2795,15 @@ def check_windowed_time_axis_attributable(
     if active_td_name is None:
         raise TimeAxisError(
             summary="The windowed aggregate has no active time dimension.",
-            location=f"metric {alias!r}",
-            suggestion="Add a single time_dimensions entry.",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
+            remedies=[Remedy(kind=RemedyKind.ONE_TIME_AXIS)],
         )
     if not attributable:
         raise TimeAxisError(
             summary=f"The windowed aggregate needs the query's active time "
             f"dimension ('{active_td_name}') attributable from {root_name}, but "
             f"it crosses a fanning relationship.",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion="Omit to_many_handling (or set 'associate') to count each home row once per bucket, "
             "or declare relationship cardinality or a covering unique key on the target.",
         )
@@ -2805,14 +2820,14 @@ def check_cross_dataset_inputs_safe(
         raise UnsafeRelationshipInputError(
             summary=f"The cross-dataset aggregate ranks/reads by {leaf}, which is not "
             f"attributable from {root_name} ({reason}).",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion=_RELATIONSHIP_REMEDY,
         )
     if unsafe_input_hops:
         raise UnsafeRelationshipInputError(
             summary=f"The cross-dataset aggregate reads an input across an unproven "
             f"relationship hop to {unsafe_input_hops[0]} from {root_name}.",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion=_RELATIONSHIP_REMEDY,
         )
 
@@ -2831,14 +2846,14 @@ def check_input_dependencies_analyzable(
             summary="The aggregate has an input dependency whose definition no "
             "supported dialect can analyse for relationship dependencies; an "
             "unanalyzable dependency is unsafe.",
-            location=f"metric {alias!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=alias),
             suggestion="Fix the input's SQL, or remove it from the aggregate.",
         )
     raise UnanalyzableDependencyError(
         summary=f"The aggregate names derived field {field!r}, whose definition "
         f"no supported dialect can analyse for relationship dependencies; an unanalyzable "
         f"dependency is unsafe.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion="Fix the field's SQL, or remove it from the aggregate.",
     )
 
@@ -2865,14 +2880,14 @@ def check_filter_dependencies_analyzable(
             summary="The filter has a dependency whose definition no "
             "supported dialect can analyse for relationship dependencies; an "
             "unanalyzable dependency is unsafe.",
-            location=f"filter {filter_text!r}",
+            part=QueryPart(kind=PartKind.FILTERS, name=filter_text),
             suggestion="Fix the referenced field's SQL, or remove the filter.",
         )
     raise UnanalyzableDependencyError(
         summary=f"The filter names derived field {field!r}, whose "
         f"definition no supported dialect can analyse for relationship dependencies; an "
         f"unanalyzable dependency is unsafe.",
-        location=f"filter {filter_text!r}",
+        part=QueryPart(kind=PartKind.FILTERS, name=filter_text),
         suggestion="Fix the field's SQL, or remove the filter.",
     )
 
@@ -2890,7 +2905,7 @@ def check_parameter_determined(
     raise ParameterGrainError(
         summary=f"Parameter {param_name!r} is not determined by the operand grain "
         f"({grain_display}); the aggregation reads one value per cell of that grain.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion="Aggregate the parameter to that grain, or add its determining "
         "keys to the operand's partition_by=.",
     )
@@ -2922,7 +2937,7 @@ def check_reaggregation_filter_determined(*, alias: str, field: Optional[str], g
     raise AggregationFilterError(
         summary=f"FILTER (WHERE …) reads {field}, which the operand grain ({grain_display}) does not determine; "
         "the outer aggregation filters the operand's cells.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion="Add its determining keys to the operand's partition_by=, or filter the query's rows instead.",
     )
 
@@ -2939,7 +2954,7 @@ def check_reaggregation_dims_attributable(
     raise ReaggregationError(
         summary=f"The re-aggregation cannot attribute dimension(s) {names} "
         f"to the operand dataset under to_many_handling='error'.",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion="Add them to the inner partition_by= so the operand is grained "
         "by them, or omit to_many_handling to associate them.",
         non_cell_keys=non_cell_keys,
@@ -2958,18 +2973,14 @@ def check_reaggregation_outer_keys_determined(
         summary=f"The re-aggregation's explicit outer partition_by key(s) "
         f"{', '.join(undetermined_keys)} are not determined by its operand grain "
         f"({grain_display}).",
-        location=f"metric {alias!r}",
+        part=QueryPart(kind=PartKind.METRICS, name=alias),
         suggestion="Add them to the inner partition_by= so the operand is grained "
         "by them, or omit to_many_handling (or set 'associate').",
         non_cell_keys=non_cell_keys,
     )
 
 
-_RAW_ROW_FIX_HINT = (
-    "Either remove the metric reference, or set "
-    "distinct_dimension_values=True (the default) to keep the "
-    "auto-aggregating behaviour."
-)
+_RAW_ROW_FIX_HINT = Remedy(kind=RemedyKind.RAW_ROWS_NO_REFERENCE)
 
 
 def check_raw_rows_filter_metric_ref(*, offending: Optional[str]) -> None:
@@ -2978,8 +2989,8 @@ def check_raw_rows_filter_metric_ref(*, offending: Optional[str]) -> None:
         raise DistinctDimensionValuesError(
             summary="distinct_dimension_values=False rejects metric references, "
             "but the filter contains one.",
-            location=f"filter {offending!r}",
-            suggestion=_RAW_ROW_FIX_HINT,
+            part=QueryPart(kind=PartKind.FILTERS, name=offending),
+            remedies=[_RAW_ROW_FIX_HINT],
         )
 
 
@@ -2992,23 +3003,23 @@ def check_raw_rows_order_metric_ref(
         raise DistinctDimensionValuesError(
             summary="distinct_dimension_values=False rejects metric references, "
             "but the order item contains one.",
-            location=f"order item {contains!r}",
-            suggestion=_RAW_ROW_FIX_HINT,
+            part=QueryPart(kind=PartKind.ORDER, name=contains),
+            remedies=[_RAW_ROW_FIX_HINT],
         )
     if saved_name is not None:
         raise DistinctDimensionValuesError(
             summary=f"distinct_dimension_values=False rejects metric references, "
             f"but the order item resolves to a saved metric on "
             f"{source_name or 'the source dataset'!r}.",
-            location=f"order item {saved_name!r}",
-            suggestion=_RAW_ROW_FIX_HINT,
+            part=QueryPart(kind=PartKind.ORDER, name=saved_name),
+            remedies=[_RAW_ROW_FIX_HINT],
         )
     if saved_dotted is not None:
         raise DistinctDimensionValuesError(
             summary="distinct_dimension_values=False rejects metric references, "
             "but the order item resolves to a saved metric.",
-            location=f"order item {saved_dotted!r}",
-            suggestion=_RAW_ROW_FIX_HINT,
+            part=QueryPart(kind=PartKind.ORDER, name=saved_dotted),
+            remedies=[_RAW_ROW_FIX_HINT],
         )
 
 
@@ -3018,7 +3029,7 @@ def check_raw_rows_no_aggregate_slots(*, offender: str) -> NoReturn:
         summary=f"distinct_dimension_values=False rejects metric references, but "
         f"this query references the aggregation {offender!r} in its "
         f"filters or order.",
-        suggestion=_RAW_ROW_FIX_HINT,
+        remedies=[_RAW_ROW_FIX_HINT],
     )
 
 
@@ -3097,7 +3108,7 @@ def misplaced_fill_key_error(fill: FillMemberKey) -> PartitionKeyError:
     return PartitionKeyError(
         summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}) fills an inner level of a "
         "re-aggregation: it stands only as a partition_by= member of an aggregation inside another aggregation.",
-        suggestion="To list every value as a query row, name a population, or use a spine time dimension.",
+        remedies=[Remedy(kind=RemedyKind.EVERY_VALUE)],
     )
 
 

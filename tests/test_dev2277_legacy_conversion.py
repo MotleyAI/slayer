@@ -250,12 +250,12 @@ async def test_a_form_used_twice_warns_once(engine: SlayerQueryEngine) -> None:
 
 
 async def test_an_entry_aliased_as_its_own_field_converts(engine: SlayerQueryEngine) -> None:
-    """A 1.x alias naming a field by its own name renamed nothing: the twin drops it."""
+    """An alias naming a field by its own name is a chosen name: the twin keeps it."""
     await assert_converts(
         engine,
         _orders(dimensions=[{"field": "status", "alias": "status"}], metrics=[m("sum(amount)", "total")],
                 filters=["status <> 'x'"]),
-        _orders(dimensions=["orders.status"], metrics=[m("sum(orders.amount)", "total")],
+        _orders(dimensions=[{"field": "orders.status", "alias": "status"}], metrics=[m("sum(orders.amount)", "total")],
                 filters=["orders.status <> 'x'"]),
         {STATUS, AMOUNT},
     )

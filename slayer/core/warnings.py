@@ -522,6 +522,20 @@ class WholeListWarning(SlayerWarning):
                 f"elements; count_distinct({self.list}.value) counts distinct elements")
 
 
+class VariableInStringWarning(SlayerWarning):
+    """A SLayer SQL statement's string literal spells ``{variable}``, a variable it runs with: the literal stays
+    text."""
+
+    kind: Literal["variable_in_string"] = "variable_in_string"
+    variable: str
+    #: Its unquoted spelling, the one a statement binds.
+    placeholder: str
+
+    def human_message(self) -> str:
+        return (f"the string literal holding '{self.placeholder}' is text: a statement binds the variable "
+                f"{self.variable!r} where it is written unquoted, as {self.placeholder}")
+
+
 class UntypedFieldsWarning(SlayerWarning):
     """An offline compile read ``fields`` (``dataset.field``), which declare no datatype, as fields of unknown type."""
 
@@ -823,6 +837,7 @@ AnySlayerWarning = Annotated[
         LibraryNameShadowWarning,
         BrokenDependentWarning,
         WholeListWarning,
+        VariableInStringWarning,
         UntypedFieldsWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
@@ -960,6 +975,17 @@ class SlayerBrokenDependentWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``BrokenDependentWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: BrokenDependentWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerVariableInStringWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``VariableInStringWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: VariableInStringWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

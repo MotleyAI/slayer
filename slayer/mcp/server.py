@@ -1109,8 +1109,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         reference: Annotated[str | list[str] | None, Field(
             description=(
                 "One reference, a list of same-kind references (batch), or omitted for the collection. "
-                "Canonical (mydb, mydb.orders, mydb.orders.amount), a bare name, a relationship path "
-                "(orders.customers.region), memory:<id>, or help:<topic>."
+                "Canonical (mydb, mydb.orders, mydb.orders.amount; a dataset's id also names it in SLayer SQL "
+                "FROM), a bare name, a relationship path (orders.customers.region), memory:<id>, or help:<topic>."
             ),
         )] = None,
         compact: Annotated[bool, Field(
