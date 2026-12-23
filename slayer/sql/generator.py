@@ -5463,31 +5463,37 @@ class SQLGenerator:
             if windows is not None and windows[0] == source_relation:
                 base_from = self._population_window_layers(
                     base_from, layer=windows[1], dataset=source_dataset, alias=source_relation, bundle=bundle)
-        if not joined_paths:
-            return base_from, joins
         for path in joined_paths:
-            current_alias = source_relation
-            chain = self._oriented_hop_chain(
-                source_dataset=source_dataset, path=path, bundle=bundle,
-            )
-            carried = self._hop_instants(chain=chain, source_dataset=source_dataset, source_relation=source_relation,
-                                         path=tuple(path), bundle=bundle) if any(
-                e.condition is not None for e, _ in chain) else [None] * len(chain)
-            prev_dataset = source_dataset
-            for hop_idx, (edge, next_dataset) in enumerate(chain):
-                next_alias = self._join_alias(
-                    root=source_relation, path=path[: hop_idx + 1],
-                )
-                if next_alias not in emitted_aliases:
-                    joins.append(self._hop_join(
-                        edge=edge, prev_dataset=prev_dataset, next_dataset=next_dataset,
-                        current_alias=current_alias, next_alias=next_alias, bundle=bundle,
-                        path=tuple(path[: hop_idx + 1]), carried=carried[hop_idx], native=True,
-                    ))
-                    emitted_aliases.add(next_alias)
-                current_alias = next_alias
-                prev_dataset = next_dataset
+            self._append_path_joins(joins=joins, emitted_aliases=emitted_aliases, source_dataset=source_dataset,
+                                    source_relation=source_relation, path=path, bundle=bundle)
         return base_from, joins
+
+    def _append_path_joins(
+        self,
+        *,
+        joins: List,
+        emitted_aliases: set,
+        source_dataset: SlayerDataset,
+        source_relation: str,
+        path: KeyPath,
+        bundle: ResolvedSourceBundle,
+    ) -> None:
+        """Append to ``joins`` each hop of ``path`` whose alias is not yet in ``emitted_aliases``."""
+        chain = self._oriented_hop_chain(source_dataset=source_dataset, path=path, bundle=bundle)
+        carried = self._hop_instants(chain=chain, source_dataset=source_dataset, source_relation=source_relation,
+                                     path=tuple(path), bundle=bundle) if any(
+            e.condition is not None for e, _ in chain) else [None] * len(chain)
+        current_alias, prev_dataset = source_relation, source_dataset
+        for hop_idx, (edge, next_dataset) in enumerate(chain):
+            next_alias = self._join_alias(root=source_relation, path=path[: hop_idx + 1])
+            if next_alias not in emitted_aliases:
+                joins.append(self._hop_join(
+                    edge=edge, prev_dataset=prev_dataset, next_dataset=next_dataset,
+                    current_alias=current_alias, next_alias=next_alias, bundle=bundle,
+                    path=tuple(path[: hop_idx + 1]), carried=carried[hop_idx], native=True,
+                ))
+                emitted_aliases.add(next_alias)
+            current_alias, prev_dataset = next_alias, next_dataset
 
     def _joined_stage(self, planned: PlannedQuery, *, bundle) -> exp.Select:
         """A joined population's relation, or one alias's distinct rows of it (semantics Axiom 16)."""

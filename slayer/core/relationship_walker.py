@@ -869,9 +869,16 @@ def _walk(
         visited.add(edge.to)
         chain.append(edge)
         current = nxt
+    _check_instants(chain=chain, root=root, datasets_by_name=datasets_by_name)
+    return chain, None
+
+
+def _check_instants(
+    *, chain: Sequence[OrientedRelationship], root: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
+) -> None:
+    """Refuse a walked ``chain`` with an ``as_of()`` hop that no earlier hop gives an instant (not while binding)."""
     if not in_condition_binding():
         instant_sources(chain=chain, root=root, datasets_by_name=datasets_by_name)
-    return chain, None
 
 
 def _reads_as_of(edge: OrientedRelationship) -> bool:

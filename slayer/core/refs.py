@@ -316,9 +316,13 @@ def first_bucket_remedy(keys: Any) -> str | None:
 
 def key_display(key: ValueKey) -> str:
     """User-facing expression text of any key kind."""
-    shown = _leaf_display(key) or _listed_display(key)
+    shown = _leaf_display(key) or _listed_display(key) or _structural_display(key) or _call_like_display(key)
     if shown is not None:
         return shown
+    raise TypeError(f"key_display has no rule for {type(key).__name__}")
+
+
+def _structural_display(key: ValueKey) -> str | None:
     if isinstance(key, TimeTruncKey):
         return f"date_trunc('{key.granularity}', {key_display(key.source)})"
     if isinstance(key, AggregateKey):
@@ -329,6 +333,10 @@ def key_display(key: ValueKey) -> str:
         return window_display(key)
     if isinstance(key, ArithmeticKey):
         return _arithmetic_display(key)
+    return None
+
+
+def _call_like_display(key: ValueKey) -> str | None:
     if isinstance(key, ScalarCallKey):
         return _call_display(key.name, [_arg_display(a) for a in key.args])
     if isinstance(key, CastKey):
@@ -343,7 +351,7 @@ def key_display(key: ValueKey) -> str:
         return _call_display("fill", [key_display(key.member), key_display(key.values)])
     if isinstance(key, AsOfKey):
         return _call_display(AS_OF, [])
-    raise TypeError(f"key_display has no rule for {type(key).__name__}")
+    return None
 
 
 def _decimal_to_plain_str(value: Decimal) -> str:

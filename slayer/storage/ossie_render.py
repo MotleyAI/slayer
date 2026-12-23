@@ -721,11 +721,7 @@ class OssieRenderer:
                          category="subset", suggestion=self._needs_suggestion(missing), dataset=name)
             return
         if relationship.condition is not None:
-            written = portable_text(relationship.condition) or ", ".join(dialect_tokens(relationship.condition))
-            if self.extensions:
-                self.osi_datasets[name].slayer_relationships.append(relationship)
-            self._slayer_only(f"{label} joins on the condition {written!r}, which Ossie relationships cannot express",
-                              dataset=name)
+            self._conditioned_relationship(name, relationship, label=label)
             return
         if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:
             self._report(f"{label} is many-to-many, which Ossie relationships cannot express; not exported.",
@@ -757,6 +753,16 @@ class OssieRenderer:
                         f"{relationship.join_type.value}{', named' if relationship.name else ''}"
                         f"{', trusted' if relationship.trusted else ''}) imports back as a plain untrusted "
                         f"{cardinality} left join.", dataset=name)
+
+    def _conditioned_relationship(self, name: str, relationship: DatasetRelationship, *, label: str) -> None:
+        """Carry a conditioned relationship in the ``SLAYER`` entry, which Ossie core cannot hold."""
+        condition = relationship.condition
+        assert condition is not None
+        written = portable_text(condition) or ", ".join(dialect_tokens(condition))
+        if self.extensions:
+            self.osi_datasets[name].slayer_relationships.append(relationship)
+        self._slayer_only(f"{label} joins on the condition {written!r}, which Ossie relationships cannot express",
+                          dataset=name)
 
     def _ossie_cardinality(self, relationship: DatasetRelationship, *, name: str, target: str, sources: list[str],
                            targets: list[str]) -> str | None:
