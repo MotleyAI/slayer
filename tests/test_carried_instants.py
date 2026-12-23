@@ -100,15 +100,18 @@ class TestNoInstant:
     async def test_a_path_with_no_instant_is_refused_naming_the_relationship(
             self, backend: str, dimension: str, relationship: str, population: str | None) -> None:
         async with engine(backend) as eng:
+            query = q(dimensions=[dimension], **({"population": population} if population else {}))
             with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(dimensions=[dimension], **({"population": population} if population else {})))
+                await eng.execute(query)
         text = refusal(raised.value)
-        assert relationship in text and "instant" in text, text
+        assert relationship in text, text
+        assert "instant" in text, text
 
     async def test_a_filter_on_a_path_with_no_instant_is_refused(self, backend: str) -> None:
         async with engine(backend) as eng:
+            query = q(metrics=[REVENUE], filters=["orders.customer.region_at.region = 'EU'"])
             with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(metrics=[REVENUE], filters=["orders.customer.region_at.region = 'EU'"]))
+                await eng.execute(query)
         assert "region_at" in refusal(raised.value)
 
     async def test_a_plain_relationship_reads_all_versions(self, backend: str) -> None:
@@ -121,15 +124,18 @@ class TestNoInstant:
 
     async def test_as_of_outside_a_relationship_condition_is_refused(self, tmp_path) -> None:
         bad = orders_dataset(relationships=[], fields=[_f("as_of_day", DataType.DATE, expression="as_of()")])
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(ValueError) as raised:
-            await YAMLStorage(base_dir=str(tmp_path)).save_dataset(bad)
+            await storage.save_dataset(bad)
         text = refusal(raised.value)
-        assert "as_of" in text and "as_of_day" in text, text
+        assert "as_of" in text, text
+        assert "as_of_day" in text, text
 
     async def test_as_of_in_a_query_is_refused(self, backend: str) -> None:
         async with engine(backend) as eng:
+            query = q(metrics=[REVENUE], filters=["as_of() > orders.order_date"])
             with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(metrics=[REVENUE], filters=["as_of() > orders.order_date"]))
+                await eng.execute(query)
         assert "as_of" in refusal(raised.value)
 
 
@@ -184,10 +190,11 @@ class TestRowValue:
 
     async def test_the_spine_never_binds_an_instant(self, backend: str) -> None:
         async with engine(backend) as eng:
-            with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(time_dimensions=[{"field": "time_spine.timestamp", "granularity": "year",
+            query = q(time_dimensions=[{"field": "time_spine.timestamp", "granularity": "year",
                                                       "date_range": ["2024-01-01", "2025-12-31"]}],
-                                    dimensions=["plan_history.plan.name"]))
+                                    dimensions=["plan_history.plan.name"])
+            with pytest.raises(SlayerError) as raised:
+                await eng.execute(query)
         assert "plan" in refusal(raised.value)
 
     async def test_the_same_versions_with_and_without_a_time_dimension(self, backend: str) -> None:

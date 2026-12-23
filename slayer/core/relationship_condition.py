@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
+from collections.abc import Generator
 from typing import Any, Callable, Iterator, Literal, Mapping, Optional, Sequence
 
 import sqlglot
@@ -18,7 +19,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from slayer.core.errors import AsOfOutsideConditionError
-from slayer.core.field_expression import Expression, dialect_tokens, portable_text, token
+from slayer.core.field_expression import Expression, portable_text, token
 from slayer.core.keys import AS_OF
 from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
@@ -40,7 +41,7 @@ _BINDING: ContextVar[bool] = ContextVar("slayer_condition_binding", default=Fals
 
 
 @contextmanager
-def condition_binding() -> Iterator[None]:
+def condition_binding() -> Generator[None]:
     """Inside the block a condition is bound: ``as_of()`` binds, and its own hop needs no instant."""
     token = _BINDING.set(True)
     try:
@@ -60,7 +61,7 @@ _RESOLVER: ContextVar[Optional[ConditionResolver]] = ContextVar("slayer_conditio
 
 
 @contextmanager
-def condition_resolver(resolve: ConditionResolver) -> Iterator[None]:
+def condition_resolver(resolve: ConditionResolver) -> Generator[None]:
     """Inside the block, a condition not resolved with its dataset is resolved by ``resolve``."""
     token = _RESOLVER.set(resolve)
     try:
@@ -142,13 +143,13 @@ def _side(ref: Ref | DottedRef, *, declaring: Optional[str], qualifier: str) -> 
     if isinstance(ref, Ref):
         return ConditionRef(side="source", field=ref.name, written=ref.name)
     written = ".".join(ref.parts)
-    if len(ref.parts) > 2:
+    if len(ref.parts) != 2:
         return f"reads {written!r}, a path beyond its two datasets"
-    head, quoted = ref.parts[0], ref.quoted_at(0)
+    (head, leaf), quoted = ref.parts, ref.quoted_at(0)
     if match_name(name=head, declared=[qualifier], quoted=quoted) is not None:
-        return ConditionRef(side="target", field=ref.parts[1], written=written)
+        return ConditionRef(side="target", field=leaf, written=written)
     if declaring is None or match_name(name=head, declared=[declaring], quoted=quoted) is not None:
-        return ConditionRef(side="source", field=ref.parts[1], written=written)
+        return ConditionRef(side="source", field=leaf, written=written)
     return f"reads {written!r}, qualified by neither {declaring!r} nor {qualifier!r}"
 
 
@@ -228,7 +229,7 @@ def _comparison(node: Any, *, ops: Mapping[str, bool], declaring: Optional[str],
     if not isinstance(node, Cmp):
         return None
     for instant, other, op, left in ((node.left, node.right, node.op, True),
-                                     (node.right, node.left, _FLIPPED.get(node.op), False)):
+                                     (node.right, node.left, _FLIPPED.get(node.op, ""), False)):
         field = _target_field(other, declaring=declaring, qualifier=qualifier)
         if op in ops and field is not None and not _reads_target(instant, declaring=declaring, qualifier=qualifier):
             return instant, field, left, ops[op]
@@ -298,19 +299,23 @@ def interval_hop(
     for entry in target.range_keys:
         if not {k.casefold() for k in entry.key} <= covered:
             continue
-        for lower in lowers:
-            if not _same_field(lower.field, entry.start):
-                continue
-            for upper in uppers:
-                if (upper.instant == lower.instant and _same_field(upper.field, entry.end)
-                        and (entry.end_inclusive or not upper.inclusive)):
-                    conjuncts = _reading(text, declaring, qualifier).conjuncts
-                    return IntervalHop(
-                        range_key=entry, instant=lower.instant, lower=lower.index, upper=upper.index,
-                        guarded=upper.guarded, lower_instant_left=lower.instant_left,
-                        upper_instant_left=upper.instant_left, as_of_key=target.as_of_key(entry),
-                        constant=not _reads_row(lower.instant), pure=len(conjuncts) == 2)
+        matched = next(((lo, up) for lo in lowers if _same_field(lo.field, entry.start) for up in uppers
+                        if _bounds(lo, up, entry)), None)
+        if matched is not None:
+            lower, upper = matched
+            conjuncts = _reading(text, declaring, qualifier).conjuncts
+            return IntervalHop(
+                range_key=entry, instant=lower.instant, lower=lower.index, upper=upper.index,
+                guarded=upper.guarded, lower_instant_left=lower.instant_left,
+                upper_instant_left=upper.instant_left, as_of_key=target.as_of_key(entry),
+                constant=not _reads_row(lower.instant), pure=len(conjuncts) == 2)
     return None
+
+
+def _bounds(lower: Any, upper: Any, entry: RangeKey) -> bool:
+    """``upper`` tests ``lower``'s instant against ``entry``'s end, inclusively only on an inclusive end."""
+    return (upper.instant == lower.instant and _same_field(upper.field, entry.end)
+            and (entry.end_inclusive or not upper.inclusive))
 
 
 # --------------------------------------------------------------------------- #
@@ -351,6 +356,17 @@ def relationship_problem(
                              dataset=dataset, target=target)
 
 
+def _dialect_entries_problem(condition: Expression) -> Optional[str]:
+    """Why one of ``condition``'s dialect entries is not row-level."""
+    if isinstance(condition, str):
+        return None
+    for entry in condition.nonportable_dialects or []:
+        problem = _dialect_entry_problem(token(entry.dialect), entry.expression)
+        if problem is not None:
+            return f"has a {token(entry.dialect)} entry that {problem}; a condition is row-level"
+    return None
+
+
 def condition_problem(
     *, condition: Expression | None, name: Optional[str], to: str, dataset: SlayerDataset,
     target: Optional[SlayerDataset],
@@ -361,13 +377,9 @@ def condition_problem(
     if to == dataset.name and name is None:
         return "is a self-relationship with a condition and no name; give the relationship a name its condition " \
                "qualifies the other row's fields with"
-    for dialect in dict.fromkeys(dialect_tokens(condition)):
-        entries = [e for e in condition.nonportable_dialects or [] if token(e.dialect) == token(dialect)] \
-            if not isinstance(condition, str) else []
-        for entry in entries:
-            problem = _dialect_entry_problem(dialect, entry.expression)
-            if problem is not None:
-                return f"has a {token(dialect)} entry that {problem}; a condition is row-level"
+    problem = _dialect_entries_problem(condition)
+    if problem is not None:
+        return problem
     qualifier = name or to
     reading = condition_reading(condition=condition, declaring=dataset.name, qualifier=qualifier)
     if reading is None:

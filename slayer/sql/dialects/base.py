@@ -339,7 +339,7 @@ def _exponent_shifted(text: Expression, *, convert: Callable[[Expression, exp.Da
 
 
 @lru_cache(maxsize=None)
-def _parsed_literal(text: str, *, read: str) -> Expression:
+def _parsed_literal(text: str, *, read: str) -> Expr:
     """``text``, a literal in ``read``'s SQL, as a tree (copy before use)."""
     return sqlglot.parse_one(text, read=read)
 
@@ -3299,7 +3299,7 @@ class SqlDialect(BaseModel):
     #: A native as-of join needs at least one equality.
     native_asof_needs_pairs: ClassVar[bool] = False
 
-    def greatest_value(self, datatype: DataType) -> Expression:
+    def greatest_value(self, datatype: DataType) -> Expr:
         """The greatest value of the date or timestamp ``datatype`` the database holds."""
         if datatype is DataType.DATE:
             text = self.greatest_date_sql

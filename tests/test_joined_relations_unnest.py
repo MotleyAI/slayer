@@ -242,4 +242,5 @@ async def test_an_unnest_through_an_as_of_relationship_carries_no_instant(cond_b
     async with cf.engine(cond_backend) as eng:
         with pytest.raises(SlayerError) as refused:
             await eng.execute(query)
-    assert "plan" in str(refused.value) and "instant" in str(refused.value), str(refused.value)
+    assert "plan" in str(refused.value), str(refused.value)
+    assert "instant" in str(refused.value), str(refused.value)

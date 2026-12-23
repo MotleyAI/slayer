@@ -3006,11 +3006,13 @@ class TestClickHouseConditionedRelationships:
 
     async def test_a_server_below_the_floor_refuses_before_running(self, _old_clickhouse_conditioned_storage) -> None:
         engine = SlayerQueryEngine(storage=_old_clickhouse_conditioned_storage)
-        with pytest.raises(SlayerError) as raised:
-            await engine.execute(SlayerQuery.model_validate({
+        query = SlayerQuery.model_validate({
                 "dimensions": ["orders.tier_at_sale.tier"],
-                "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}]}))
-        assert "24.12" in str(raised.value) and "ClickHouse" in str(raised.value)
+                "metrics": [{"metric": "sum(orders.amount)", "alias": "revenue"}]})
+        with pytest.raises(SlayerError) as raised:
+            await engine.execute(query)
+        assert "24.12" in str(raised.value)
+        assert "ClickHouse" in str(raised.value)
 
 
 # ---------------------------------------------------------------------------

@@ -992,7 +992,7 @@ class _SemiJoinOps:
         table: Callable[[Any, bool], Tuple[Expression, str]],  # pyright: ignore[reportPrivateImportUsage] — sqlglot exports it
         attached: Set[KeyPath],
         computed: Callable[[str, DerivedKey], Expression],  # (table, a derived key)
-        condition: Optional[Callable[[SemiJoinHop, str, str], Expression]] = None,  # (hop, parent table, hop table)
+        condition: Optional[Callable[[SemiJoinHop, str, str], Expr]] = None,  # (hop, parent table, hop table)
     ) -> None:
         self.alias = alias
         self.col = col
@@ -1011,7 +1011,7 @@ class _SemiJoinOps:
     def eqs(self, *, hop: SemiJoinHop, parent: str, parent_name=None) -> List[Any]:
         """``parent_name`` maps a parent key and its quoting to the spine column projecting it."""
         alias = self.alias(tuple(hop.node_path))
-        eqs = [
+        eqs: List[Expr] = [
             exp.EQ(this=(self.col(parent, parent_name(pc, pq), pq) if parent_name
                          else self.key(table=parent, name=pc, quoted=pq, computed=pk)),
                    expression=self.key(table=alias, name=hc, quoted=hq, computed=hk))
@@ -5742,7 +5742,7 @@ class SQLGenerator:
         self, *, edge: OrientedRelationship, prev_dataset: SlayerDataset, next_dataset: SlayerDataset, current_alias: str,
         next_alias: str, bundle, windows: Optional[AbstractSet[str]] = None, context: Context = VALUE,
         path: KeyPath = (), carried: Optional[Expression] = None, native: bool = False,
-    ) -> Tuple[Expression, Optional[exp.Condition], str]:
+    ) -> Tuple[Expression, Optional[Expr], str]:
         """``(join_expr, on_expr, join_type)`` for one oriented hop, ``next_dataset`` materialising ``windows`` (every
         windowed field when ``None``); an unrelated product hop is crossed only under a product anchor (semantics
         12.2), else fails closed. A conditioned hop's ``as_of()`` reads ``carried``; ``native`` admits the native as-of
@@ -5808,7 +5808,7 @@ class SQLGenerator:
             target=HopSide(dataset=next_dataset, alias=next_alias, read=reader(next_dataset, next_alias, path)))
 
     def _native_asof_applies(self, *, edge: OrientedRelationship, rendered: RenderedCondition,
-                             pairs: List[Expression]) -> bool:
+                             pairs: Sequence[Expression]) -> bool:
         """A pure as-of hop on a database with a native as-of join (sql/conditioned-joins)."""
         interval = rendered.interval
         spelling = self._dialect.native_asof
@@ -5820,8 +5820,8 @@ class SQLGenerator:
     def _conditioned_join(
         self, *, edge: OrientedRelationship, prev_dataset: SlayerDataset, next_dataset: SlayerDataset,
         current_alias: str, next_alias: str, bundle, windows: Optional[AbstractSet[str]], context: Context,
-        path: KeyPath, pairs: List[Expression], carried: Optional[Expression], native: bool,
-    ) -> Tuple[Expression, Optional[exp.Condition], str]:
+        path: KeyPath, pairs: Sequence[Expression], carried: Optional[Expression], native: bool,
+    ) -> Tuple[Expression, Optional[Expr], str]:
         """A conditioned hop: one join on its pairs and condition, or, for a pure as-of hop where admitted, the native
         as-of join reading no windowed end."""
         rendered = self._hop_condition(
@@ -5859,7 +5859,7 @@ class SQLGenerator:
     def _semi_join_condition(
         self, *, hop: SemiJoinHop, parent_alias: str, alias: str,
         dataset_at: Callable[[str], Optional[SlayerDataset]], bundle, context: Context = VALUE,
-    ) -> Expression:
+    ) -> Expr:
         """A conditioned semi-join hop's condition, read at its parent node's alias and its own."""
         edge = hop.edge
         prev, target = dataset_at(parent_alias), dataset_at(alias)
@@ -5882,7 +5882,8 @@ class SQLGenerator:
         carried: List[Optional[Expression]] = []
         prev, current_alias = source_dataset, source_relation
         for i, (edge, target) in enumerate(chain):
-            reads = bound[sources[i]] if sources[i] is not None else None
+            source = sources[i]
+            reads = bound[source] if source is not None else None
             carried.append(reads)
             next_alias = self._join_alias(root=source_relation, path=path[: i + 1])
             instant = None
@@ -6801,11 +6802,11 @@ class SQLGenerator:
         self, *, layer: List[str], rendered: Dict[str, Tuple[Expression, List[KeyPath]]],
         chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]], dataset: SlayerDataset,
         rows: str, allocator: AliasAllocator, bundle,
-    ) -> List[Tuple[Expression, Optional[exp.Condition], str]]:
+    ) -> List[Tuple[Expression, Optional[Expr], str]]:
         """The LEFT to-one joins ``layer``'s windows read, each target materialising only the windows they read."""
         limit = self._dialect.max_identifier_bytes
         paths = list(dict.fromkeys(p for name in layer for p in rendered[name][1]))
-        joins: List[Tuple[Expression, Optional[exp.Condition], str]] = []
+        joins: List[Tuple[Expression, Optional[Expr], str]] = []
         for path in paths:
             chain = chains[path]
             edge, target = chain[-1]

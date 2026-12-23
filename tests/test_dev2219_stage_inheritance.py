@@ -90,7 +90,7 @@ class TestPassThrough:
     @pytest.mark.parametrize("expr", ["CAST(orders.customer_id AS TEXT)", "orders.customer_id + 0"])
     async def test_cast_or_computed_key_is_not_inherited(self, engine, expr: str) -> None:
         stage = per_customer(dimensions=[{"field": expr, "alias": "cid"}])
-        stages = [stage, over("per_customer", dimensions=["customers.region"])]
+        stages: list[SlayerQuery | dict] = [stage, over("per_customer", dimensions=["customers.region"])]
         with pytest.raises(UnrelatedDatasetError):
             await engine.execute(stages)
 
@@ -98,7 +98,7 @@ class TestPassThrough:
         stage = q(name="monthly", population="orders",
                   time_dimensions=[{"field": "orders.ordered_at", "granularity": "month"}],
                   metrics=[m("sum(orders.amount)", "revenue")])
-        stages = [stage, over("monthly", dimensions=["calendar.is_holiday"])]
+        stages: list[SlayerQuery | dict] = [stage, over("monthly", dimensions=["calendar.is_holiday"])]
         with pytest.raises(UnrelatedDatasetError):
             await engine.execute(stages)
 
@@ -109,14 +109,14 @@ class TestPassThrough:
 
     async def test_metric_column_is_not_a_pass_through(self, engine) -> None:
         stage = q(name="s", population="orders", dimensions=["orders.status"], metrics=[m("max(orders.customer_id)", "cid")])
-        stages = [stage, over("s", dimensions=["customers.region"], metric="count(s.*)")]
+        stages: list[SlayerQuery | dict] = [stage, over("s", dimensions=["customers.region"], metric="count(s.*)")]
         with pytest.raises(UnrelatedDatasetError):
             await engine.execute(stages)
 
     async def test_a_filter_only_key_is_not_a_pass_through(self, engine) -> None:
         stage = q(name="s", population="orders", dimensions=["orders.status"], filters=["orders.customer_id > 0"],
                   metrics=[m("sum(orders.amount)", "revenue")])
-        stages = [stage, over("s", dimensions=["customers.region"])]
+        stages: list[SlayerQuery | dict] = [stage, over("s", dimensions=["customers.region"])]
         with pytest.raises(UnrelatedDatasetError):
             await engine.execute(stages)
 
@@ -148,7 +148,7 @@ class TestPassThrough:
     async def test_extension_relationship_needs_its_key_passed_through(self, engine) -> None:
         stage = q(name="s", population="orders", extensions=[ext("orders", relationship_to("regions", [("region_id", "id")]))],
                   dimensions=["orders.status"], metrics=[m("sum(orders.amount)", "revenue")])
-        stages = [stage, over("s", dimensions=["regions.name"])]
+        stages: list[SlayerQuery | dict] = [stage, over("s", dimensions=["regions.name"])]
         with pytest.raises(UnrelatedDatasetError):
             await engine.execute(stages)
 
@@ -341,7 +341,7 @@ class TestDeclaredEdgesWin:
     async def test_parallel_distinct_edges_need_their_names(self, engine) -> None:
         stage = q(name="inv", population="invoices", dimensions=["invoices.billing_customer_id", "invoices.shipping_customer_id"],
                   metrics=[m("sum(invoices.total)", "amt")])
-        stages = [stage, over("inv", dimensions=["customers.name"], metric="sum(inv.amt)")]
+        stages: list[SlayerQuery | dict] = [stage, over("inv", dimensions=["customers.name"], metric="sum(inv.amt)")]
         with pytest.raises(UnresolvableDimensionRelationshipError):
             await engine.execute(stages)
         resp = await engine.execute([stage, over("inv", dimensions=["inv.billing.name"], metric="sum(inv.amt)")])
@@ -351,7 +351,7 @@ class TestDeclaredEdgesWin:
     async def test_one_source_edge_on_two_key_mappings_is_two_edges(self, engine, roles: tuple[str, str]) -> None:
         stage = q(name="inv", population="invoices", dimensions=[f"invoices.{r}.region_id" for r in roles],
                   metrics=[m("sum(invoices.total)", "amt")])
-        stages = [stage, over("inv", dimensions=["regions.name"], metric="sum(inv.amt)")]
+        stages: list[SlayerQuery | dict] = [stage, over("inv", dimensions=["regions.name"], metric="sum(inv.amt)")]
         with pytest.raises(UnresolvableDimensionRelationshipError):
             await engine.execute(stages)
 
@@ -448,14 +448,14 @@ def _over_orders(*dimensions: str) -> SlayerQuery:
 @pytest.mark.parametrize("cond_backend", cf.BACKENDS)
 class TestConditionedEdges:
     async def test_the_instant_passes_through(self, cond_backend: str) -> None:
-        stages = [_over_orders("orders.customer_id", "orders.order_date"),
+        stages: list[SlayerQuery | dict] = [_over_orders("orders.customer_id", "orders.order_date"),
                   q(population="s", dimensions=["s.tier_at_sale.tier"], metrics=[_FINAL_REVENUE])]
         async with cf.engine(cond_backend) as eng:
             resp = await eng.execute(stages)
         assert by(resp, key="s.tier_at_sale.tier", value="revenue") == cf.TIER_AT_SALE_REVENUE
 
     async def test_the_instant_dropped_drops_the_edge(self, cond_backend: str) -> None:
-        stages = [_over_orders("orders.customer_id"),
+        stages: list[SlayerQuery | dict] = [_over_orders("orders.customer_id"),
                   q(population="s", dimensions=["s.tier_at_sale.tier"], metrics=[_FINAL_REVENUE])]
         async with cf.engine(cond_backend) as eng:
             with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
@@ -463,14 +463,14 @@ class TestConditionedEdges:
         assert "tier_at_sale" in str(refused.value), str(refused.value)
 
     async def test_a_renamed_non_key_field_the_condition_reads_is_remapped(self, cond_backend: str) -> None:
-        stages = [q(name="s", population="emp", dimensions=["emp.empno", {"field": "emp.sal", "alias": "salary"}]),
+        stages: list[SlayerQuery | dict] = [q(name="s", population="emp", dimensions=["emp.empno", {"field": "emp.sal", "alias": "salary"}]),
                   q(population="s", dimensions=["s.grade.grade"], metrics=[_COUNT_S])]
         async with cf.engine(cond_backend) as eng:
             resp = await eng.execute(stages)
         assert by(resp, key="s.grade.grade", value="n") == {1: 1, 3: 1, 4: 1, 5: 1}
 
     async def test_an_as_of_edge_is_not_inherited(self, cond_backend: str) -> None:
-        stages = [q(name="s", population="plan_history", dimensions=[
+        stages: list[SlayerQuery | dict] = [q(name="s", population="plan_history", dimensions=[
             "plan_history.customer_id", "plan_history.plan_id", "plan_history.valid_from", "plan_history.valid_to"]),
             q(population="s", dimensions=["s.plan.name"], metrics=[_COUNT_S])]
         async with cf.engine(cond_backend) as eng:
@@ -482,7 +482,7 @@ class TestConditionedEdges:
         text = "sal >= grade.losal AND sal <= grade.hisal"
         band = cf.rel("salgrade", name="grade", condition=ExpressionObject(nonportable_dialects=[
             DialectEntry(dialect="DUCKDB", expression=text), DialectEntry(dialect="SQLITE", expression=text)]))
-        stages = [q(name="s", population="emp", dimensions=["emp.empno", "emp.sal"]),
+        stages: list[SlayerQuery | dict] = [q(name="s", population="emp", dimensions=["emp.empno", "emp.sal"]),
                   q(population="s", dimensions=["s.grade.grade"], metrics=[_COUNT_S])]
         async with cf.engine(cond_backend, cf.all_datasets(emp=cf.emp_dataset(relationships=[band]))) as eng:
             with pytest.raises(UnresolvableDimensionRelationshipError) as refused:

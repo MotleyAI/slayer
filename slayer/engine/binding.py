@@ -2580,7 +2580,7 @@ def _bind_agg_source(
     if isinstance(bound, (FieldKey, FieldSqlKey, StarKey)):
         return bound
     if _carries_aggregate(bound):
-        if isinstance(bound, (SqlFragmentKey, ArrayLiteralKey, RelativeGrainKey, FillMemberKey)):
+        if isinstance(bound, (SqlFragmentKey, ArrayLiteralKey, RelativeGrainKey, FillMemberKey, AsOfKey)):
             raise _not_an_aggregation_source(bound, agg=parsed.agg)
         return bound
     # A row-level expression; a field carrying ``DatasetField.filter`` desugars to ``CASE WHEN``.

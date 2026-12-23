@@ -148,8 +148,9 @@ class TestWhatAConditionReads:
         employees = dataset("employees", [_f("id", DataType.INTEGER), _f("mgr", DataType.INTEGER)],
                             primary_key=["id"], relationships=[
                                 rel("employees", pairs=[("mgr", "id")], condition="employees.id <> mgr")])
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(ValueError) as raised:
-            await YAMLStorage(base_dir=str(tmp_path)).save_dataset(employees)
+            await storage.save_dataset(employees)
         assert "name" in refusal(raised.value), refusal(raised.value)
 
     @pytest.mark.parametrize(("condition", "named"), [
@@ -162,10 +163,12 @@ class TestWhatAConditionReads:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_dataset(customers_dataset(relationships=[]))
         await storage.save_dataset(tier_history_dataset())
+        dataset = orders_dataset(relationships=[tier_at_sale(condition=condition)])
         with pytest.raises(ValueError) as raised:
-            await storage.save_dataset(orders_dataset(relationships=[tier_at_sale(condition=condition)]))
+            await storage.save_dataset(dataset)
         text = refusal(raised.value)
-        assert "tier_at_sale" in text and named in text, text
+        assert "tier_at_sale" in text, text
+        assert named in text, text
 
     @pytest.mark.parametrize("entry", ["SUM(amount) > t.threshold", "amount > (SELECT max(x) FROM t)"],
                              ids=["aggregate", "subquery"])
@@ -175,17 +178,20 @@ class TestWhatAConditionReads:
         await storage.save_dataset(tier_history_dataset())
         condition = ExpressionObject(sql=TIER_AT_SALE, nonportable_dialects=[
             DialectEntry(dialect="POSTGRES", expression=entry)])
+        dataset = orders_dataset(relationships=[tier_at_sale(condition=condition)])
         with pytest.raises(ValueError) as raised:
-            await storage.save_dataset(orders_dataset(relationships=[tier_at_sale(condition=condition)]))
+            await storage.save_dataset(dataset)
         text = refusal(raised.value)
-        assert "tier_at_sale" in text and "POSTGRES" in text.upper(), text
+        assert "tier_at_sale" in text, text
+        assert "POSTGRES" in text.upper(), text
 
     async def test_as_of_with_an_argument_is_refused(self, tmp_path) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_dataset(plan_history_dataset(relationships=[]))
+        dataset = plan_history_dataset(relationships=[rel(
+                "plans", pairs=[("plan_id", "plan_id")], name="plan", condition="as_of(1) >= plan.valid_from")])
         with pytest.raises(ValueError) as raised:
-            await storage.save_dataset(plan_history_dataset(relationships=[rel(
-                "plans", pairs=[("plan_id", "plan_id")], name="plan", condition="as_of(1) >= plan.valid_from")]))
+            await storage.save_dataset(dataset)
         assert "plan" in refusal(raised.value), refusal(raised.value)
 
     async def test_a_library_function_in_a_condition_lowers_on_each_database(self, backend: str) -> None:
@@ -250,6 +256,32 @@ class TestRows:
                                        extensions=[extension]))
         assert by(resp, "orders.tier_at_sale.tier") == TIER_AT_SALE_REVENUE
 
+    @pytest.mark.parametrize("population", [None, "orders"])
+    async def test_an_inner_query_declared_join_with_no_key_pair_keeps_the_matched_rows(
+        self, backend: str, population: str | None,
+    ) -> None:
+        extension = {"dataset": "orders", "relationships": [{
+            "to": "tier_history", "name": "t", "join_type": "inner", "from_columns": [], "to_columns": [],
+            "condition": "order_date >= t.valid_from and t.tier = 'gold'"}]}
+        query = q(metrics=[REVENUE], extensions=[extension], **({"population": population} if population else {}))
+        async with engine(backend, all_datasets(orders=orders_dataset(relationships=[]))) as eng:
+            resp = await eng.execute(query)
+        assert [r["revenue"] for r in resp.data] == [500.0]
+
+    async def test_an_inner_query_declared_join_with_no_key_pair_onto_a_keyless_target_is_refused(
+        self, backend: str,
+    ) -> None:
+        keyless = dataset("customers", [_f("id", DataType.INTEGER), _f("name")])
+        extension = {"dataset": "orders", "relationships": [{
+            "to": "customers", "name": "c", "join_type": "inner", "from_columns": [], "to_columns": [],
+            "condition": "customer_id = c.id"}]}
+        query = q(metrics=[REVENUE], extensions=[extension])
+        datasets = all_datasets(orders=orders_dataset(relationships=[]), customers=keyless)
+        async with engine(backend, datasets) as eng:
+            with pytest.raises(SlayerError) as raised:
+                await eng.execute(query)
+        assert "primary key" in refusal(raised.value), refusal(raised.value)
+
     def test_a_query_declared_join_with_a_dialect_entry_is_refused(self) -> None:
         extension = {"dataset": "orders", "relationships": [{
             "to": "tier_history", "name": "tier_at_sale", "from_columns": ["customer_id"],
@@ -259,7 +291,8 @@ class TestRows:
         with pytest.raises(ValueError) as raised:
             q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE], extensions=[extension])
         text = refusal(raised.value)
-        assert "tier_at_sale" in text and "datasource" in text.lower(), text
+        assert "tier_at_sale" in text, text
+        assert "datasource" in text.lower(), text
 
 
 # --------------------------------------------------------------------------- #
@@ -287,17 +320,20 @@ class TestDialectEntries:
     async def test_a_dialect_only_condition_is_refused_on_another_dialect(self) -> None:
         datasets = all_datasets(orders=orders_dataset(relationships=[tier_at_sale(condition=DIALECT_ONLY)]))
         async with dry_engine("duckdb", datasets) as eng:
+            query = q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE])
             with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE]), dry_run=True)
+                await eng.execute(query, dry_run=True)
         text = refusal(raised.value)
-        assert "tier_at_sale" in text and "DUCKDB" in text.upper(), text
+        assert "tier_at_sale" in text, text
+        assert "DUCKDB" in text.upper(), text
 
     async def test_a_dialect_only_condition_is_read_by_association_on_its_dialect(self) -> None:
         datasets = all_datasets(orders=orders_dataset(relationships=[tier_at_sale(condition=DIALECT_ONLY)]))
         async with dry_engine("postgres", datasets) as eng:
             sql = (await eng.execute(q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE]),
                                      dry_run=True)).sql
-        assert sql is not None and POSTGRES_TEST.split(" and ")[0] in sql
+        assert sql is not None
+        assert POSTGRES_TEST.split(" and ")[0] in sql
 
 
 # --------------------------------------------------------------------------- #
@@ -338,7 +374,8 @@ class TestPaths:
             with pytest.raises(SlayerError) as raised:
                 await revenue_by(eng, "orders.tier_history.tier")
         text = refusal(raised.value)
-        assert "tier_at_sale" in text and "tier_now" in text, text
+        assert "tier_at_sale" in text, text
+        assert "tier_now" in text, text
 
     async def test_a_conditioned_route_is_not_identified_with_a_plain_one(self, backend: str) -> None:
         a = dataset("a", [_f("id", DataType.INTEGER), _f("b_id", DataType.INTEGER), _f("c_id", DataType.INTEGER),

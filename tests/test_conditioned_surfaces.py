@@ -66,7 +66,8 @@ async def test_inspect_shows_the_condition() -> None:
         text = await inspected(eng.storage, "orders")
         as_json = json.loads(await inspected(eng.storage, "orders", fmt="json"))
     [row] = [line for line in text.splitlines() if "tier_at_sale" in line]
-    assert "customer_id = customer_id" in row and TIER_AT_SALE in row, row
+    assert "customer_id = customer_id" in row, row
+    assert TIER_AT_SALE in row, row
     [relationship] = [r for r in as_json["relationships"] if r["name"] == "tier_at_sale"]
     assert relationship["condition"] == TIER_AT_SALE
 
@@ -75,7 +76,9 @@ async def test_inspect_shows_the_range_key() -> None:
     async with engine("duckdb", [tier_history_dataset(relationships=[])]) as eng:
         text = await inspected(eng.storage, "tier_history")
         as_json = json.loads(await inspected(eng.storage, "tier_history", fmt="json"))
-    assert "range_keys" in text and "valid_from" in text and "valid_to" in text, text
+    assert "range_keys" in text, text
+    assert "valid_from" in text, text
+    assert "valid_to" in text, text
     assert [{k: key[k] for k in ("key", "start", "end")} for key in as_json["range_keys"]] == [RANGE_KEY]
 
 
@@ -86,7 +89,14 @@ def test_search_text_holds_the_condition_and_the_range_key() -> None:
     orders = render_dataset_text(dataset=orders_dataset(relationships=[tier_at_sale()]))
     assert TIER_AT_SALE in orders, orders
     history = render_dataset_text(dataset=tier_history_dataset(relationships=[]))
-    assert "valid_from" in history and "valid_to" in history and "range" in history.lower(), history
+    assert "valid_from" in history, history
+    assert "valid_to" in history, history
+    assert "range" in history.lower(), history
+
+
+def test_search_text_keeps_the_relationship_keys_without_a_range_key() -> None:
+    orders = render_dataset_text(dataset=orders_dataset(relationships=[tier_at_sale()]))
+    assert "Relationship keys to tier_history: customer_id=customer_id" in orders, orders
 
 
 # --------------------------------------------------------------------------- #
@@ -104,7 +114,8 @@ async def test_the_graphql_to_one_flag_follows_the_interval_proof() -> None:
     async with engine("duckdb", datasets) as eng:
         with TestClient(create_app(storage=eng.storage)) as client:
             app = client.app
-            assert isinstance(app, FastAPI) and client.portal is not None
+            assert isinstance(app, FastAPI)
+            assert client.portal is not None
             built = client.portal.call(app.state.graphql_schema.get)
     hops = _hops(built, "orders")
     assert hops["tier_at_sale"].to_one is True
@@ -167,8 +178,10 @@ async def test_rest_creates_and_updates_both() -> None:
         saved_orders = await eng.storage.get_dataset("orders", data_source=DS)
     assert (created.status_code, orders.status_code, updated.status_code) == (200, 200, 200), (
         created.text, orders.text, updated.text)
-    assert saved_history is not None and stored_range_keys(saved_history) == [RANGE_KEY]
-    assert saved_orders is not None and condition_of(saved_orders, "tier_at_sale") == TIER_AT_SALE
+    assert saved_history is not None
+    assert stored_range_keys(saved_history) == [RANGE_KEY]
+    assert saved_orders is not None
+    assert condition_of(saved_orders, "tier_at_sale") == TIER_AT_SALE
 
 
 async def test_rest_refuses_a_condition_reading_an_unknown_field() -> None:
@@ -176,7 +189,8 @@ async def test_rest_refuses_a_condition_reading_an_unknown_field() -> None:
         response = TestClient(create_app(storage=eng.storage)).post(
             "/datasets", json=_orders_body("order_date >= tier_at_sale.valid_until"))
     assert response.status_code == 400, response.text
-    assert "valid_until" in response.text and "Unknown key" not in response.text, response.text
+    assert "valid_until" in response.text, response.text
+    assert "Unknown key" not in response.text, response.text
 
 
 def _cli(eng: Any, *args: str) -> Any:
@@ -209,4 +223,5 @@ async def test_the_cli_refuses_a_condition_reading_an_unknown_field(tmp_path: Pa
     async with engine("duckdb", [tier_history_plain()]) as eng:
         result = _cli(eng, "datasets", "create", str(orders))
     assert result.returncode != 0
-    assert "valid_until" in result.stderr + result.stdout and "Unknown key" not in result.stderr + result.stdout
+    assert "valid_until" in result.stderr + result.stdout
+    assert "Unknown key" not in result.stderr + result.stdout

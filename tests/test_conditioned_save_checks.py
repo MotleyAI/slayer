@@ -61,17 +61,20 @@ async def refused_orders(tmp_path: Path, build: Any, *, target: Any = tier_histo
 async def test_an_unknown_target_field_is_refused(tmp_path: Path) -> None:
     text = await refused_orders(tmp_path, lambda: orders_tier_at_sale(
         "order_date >= tier_at_sale.valid_until"))
-    assert "tier_at_sale" in text and "valid_until" in text, text
+    assert "tier_at_sale" in text, text
+    assert "valid_until" in text, text
 
 
 async def test_an_unknown_source_field_is_refused(tmp_path: Path) -> None:
     text = await refused_orders(tmp_path, lambda: orders_tier_at_sale("ordered_on >= tier_at_sale.valid_from"))
-    assert "tier_at_sale" in text and "ordered_on" in text, text
+    assert "tier_at_sale" in text, text
+    assert "ordered_on" in text, text
 
 
 async def test_a_non_boolean_condition_is_refused(tmp_path: Path) -> None:
     text = await refused_orders(tmp_path, lambda: orders_tier_at_sale("order_date"))
-    assert "tier_at_sale" in text and "boolean" in text.lower(), text
+    assert "tier_at_sale" in text, text
+    assert "boolean" in text.lower(), text
 
 
 async def test_an_unparseable_condition_is_refused(tmp_path: Path) -> None:
@@ -104,13 +107,15 @@ async def test_an_empty_condition_object_is_refused_naming_the_relationship(tmp_
 # --------------------------------------------------------------------------- #
 async def test_an_aggregate_in_a_condition_is_refused(tmp_path: Path) -> None:
     text = await refused_orders(tmp_path, lambda: orders_tier_at_sale("sum(amount) > 100"))
-    assert "tier_at_sale" in text and "sum" in text.lower(), text
+    assert "tier_at_sale" in text, text
+    assert "sum" in text.lower(), text
 
 
 async def test_a_window_function_in_a_condition_is_refused(tmp_path: Path) -> None:
     text = await refused_orders(tmp_path, lambda: orders_tier_at_sale(
         "row_number() over (order by order_date) = 1"))
-    assert "tier_at_sale" in text and "row_number" in text.lower(), text
+    assert "tier_at_sale" in text, text
+    assert "row_number" in text.lower(), text
 
 
 async def test_a_path_beyond_the_target_is_refused(tmp_path: Path) -> None:
@@ -126,14 +131,17 @@ async def test_an_unnamed_self_relationship_with_a_condition_is_refused(tmp_path
         await store.save_dataset(emp_dataset(relationships=[
             rel("emp", pairs=[("empno", "empno")], condition="sal > 0")]))
     text = await refusal(save)
-    assert "emp" in text and "relationship" in text.lower() and "name" in text.lower(), text
+    assert "emp" in text, text
+    assert "relationship" in text.lower(), text
+    assert "name" in text.lower(), text
 
 
 @pytest.mark.parametrize("expression", ["SUM(amount) > 0", "order_date IN (SELECT valid_from FROM tier_history)"],
                          ids=["aggregate", "subquery"])
 async def test_a_dialect_entry_with_an_aggregate_or_subquery_is_refused(tmp_path: Path, expression: str) -> None:
     text = await refused_orders(tmp_path, lambda: orders_tier_at_sale(postgres_entry(expression)))
-    assert "tier_at_sale" in text and "POSTGRES" in text.upper(), text
+    assert "tier_at_sale" in text, text
+    assert "POSTGRES" in text.upper(), text
 
 
 async def test_a_dialect_entry_is_not_checked_for_being_boolean(tmp_path: Path) -> None:
@@ -195,13 +203,15 @@ async def test_a_non_orderable_range_key_is_refused(tmp_path: Path) -> None:
               DatasetField(name="valid_from", datatype=DataType.OPAQUE),
               DatasetField(name="valid_to", datatype=DataType.OPAQUE)]
     text = await _refused_range_key(tmp_path, lambda: tier_history_dataset(fields=fields, relationships=[]))
-    assert "valid_from" in text and "Opaque" in text, text
+    assert "valid_from" in text, text
+    assert "Opaque" in text, text
 
 
 async def test_an_inclusive_as_of_key_is_refused(tmp_path: Path) -> None:
     text = await _refused_range_key(tmp_path, lambda: tier_changes_dataset(
         range_keys=[range_key(["customer_id"], start="changed_at", end_inclusive=True)]))
-    assert "changed_at" in text and "valid_to" in text, text
+    assert "changed_at" in text, text
+    assert "valid_to" in text, text
 
 
 async def test_an_inclusive_ordinary_range_key_saves(tmp_path: Path) -> None:
@@ -255,10 +265,12 @@ async def test_edit_dataset_refuses_a_range_key_naming_an_undeclared_field() -> 
 ], ids=["unknown target field", "not boolean"])
 async def test_a_stored_condition_failing_the_checks_is_refused_at_query_time(condition: str, named: str) -> None:
     async with engine("duckdb", [tier_history_plain(), orders_tier_at_sale(condition)]) as eng:
+        query = q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE])
         with pytest.raises(SlayerError) as raised:
-            await eng.execute(q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE]))
+            await eng.execute(query)
     text = str(raised.value)
-    assert "tier_at_sale" in text and named in text.lower(), text
+    assert "tier_at_sale" in text, text
+    assert named in text.lower(), text
 
 
 async def test_a_stored_incomparable_instant_is_refused_at_query_time() -> None:
@@ -266,6 +278,8 @@ async def test_a_stored_incomparable_instant_is_refused_at_query_time() -> None:
     orders = orders_with(rel("tier_history", pairs=[("customer_id", "customer_id")], condition=condition,
                              name="tier_at_sale"), fields=[ORDER_CODE])
     async with engine("duckdb", [tier_history_dataset(relationships=[]), orders]) as eng:
+        query = q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE])
         with pytest.raises(SlayerError) as raised:
-            await eng.execute(q(dimensions=["orders.tier_at_sale.tier"], metrics=[REVENUE]))
-    assert "order_code" in str(raised.value) and "valid_from" in str(raised.value), str(raised.value)
+            await eng.execute(query)
+    assert "order_code" in str(raised.value), str(raised.value)
+    assert "valid_from" in str(raised.value), str(raised.value)

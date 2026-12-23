@@ -86,17 +86,20 @@ async def test_a_conditioned_relationship_and_a_range_key_round_trip(tmp_path: P
     assert "tier_at_sale" not in core_relationship_names(kind, tmp_path)
     orders_payload = slayer_entry(stored_dataset(kind, tmp_path, "orders", data_source=DS))
     history_payload = slayer_entry(stored_dataset(kind, tmp_path, "tier_history", data_source=DS))
-    assert orders_payload is not None and history_payload is not None
+    assert orders_payload is not None
+    assert history_payload is not None
     assert (orders_payload["version"], history_payload["version"]) == (5, 5)
     [held] = [r for r in orders_payload["relationships"] if r.get("name") == "tier_at_sale"]
     assert held["condition"] == condition
     [key] = history_payload["range_keys"]
-    assert {k: key[k] for k in ("key", "start", "end")} == RANGE_KEY and flags_default(key)
+    assert {k: key[k] for k in ("key", "start", "end")} == RANGE_KEY
+    assert flags_default(key)
     assert_ossie_valid(kind, tmp_path)
     fresh = reopen(kind, tmp_path)
     loaded_orders = await fresh.get_dataset("orders", data_source=DS)
     loaded_history = await fresh.get_dataset("tier_history", data_source=DS)
-    assert loaded_orders is not None and loaded_history is not None
+    assert loaded_orders is not None
+    assert loaded_history is not None
     assert [r.model_dump() for r in loaded_orders.relationships] == [r.model_dump() for r in orders.relationships]
     assert loaded_history.model_dump()["range_keys"] == history.model_dump()["range_keys"]
 
@@ -108,7 +111,8 @@ async def test_a_conditioned_relationship_across_models_is_held_by_its_document(
     sales = model_documents(kind, tmp_path, data_source=DS)["sales"]
     assert [r for r in sales.get("relationships") or [] if r.get("name") == "tier_at_sale"] == []
     payload = slayer_entry(sales)
-    assert payload is not None and payload["version"] == 5
+    assert payload is not None
+    assert payload["version"] == 5
     [declared] = [d for d in payload["relationships"] if d["relationship"].get("name") == "tier_at_sale"]
     assert declared["relationship"]["condition"] == TIER_AT_SALE
     loaded = await reopen(kind, tmp_path).get_dataset("orders", data_source=DS)
@@ -132,7 +136,8 @@ async def test_a_dataset_with_neither_is_saved_byte_for_byte_at_version_4(tmp_pa
         await fresh.save_dataset(loaded, _validate=False)
     assert texts(kind, tmp_path, data_source=DS) == before
     payload = slayer_entry(stored_dataset(kind, tmp_path, "orders", data_source=DS))
-    assert payload is not None and payload["version"] == 4
+    assert payload is not None
+    assert payload["version"] == 4
 
 
 # --------------------------------------------------------------------------- #

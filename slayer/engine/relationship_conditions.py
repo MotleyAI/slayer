@@ -96,15 +96,18 @@ def _native(key: ValueKey, *, universe: Mapping[str, SlayerDataset], declaring: 
 
 
 def _family(datatype: DataType) -> str:
-    return "number" if datatype.is_numeric else "instant" if datatype.is_temporal else str(datatype)
+    if datatype.is_numeric:
+        return "number"
+    if datatype.is_temporal:
+        return "instant"
+    return str(datatype)
 
 
 def _reads_target(key: ValueKey) -> bool:
     return any(isinstance(k, (FieldKey, FieldSqlKey)) and k.path for k in walk_value_keys(key))
 
 
-def _problem(key: ValueKey, *, relationship: DatasetRelationship, declaring: SlayerDataset,
-             target: Optional[SlayerDataset], field_type: FieldType) -> Optional[str]:
+def _problem(key: ValueKey, *, target: Optional[SlayerDataset], field_type: FieldType) -> Optional[str]:
     """Why bound condition ``key`` cannot hold: not boolean, or an instant compared with a range-key bound of
     another kind."""
     datatype = value_type(key, field_type=field_type)
@@ -150,6 +153,8 @@ def _resolved(relationship: DatasetRelationship, *, declaring: SlayerDataset, pe
               ds_type: Optional[str]) -> DatasetRelationship:
     """``relationship`` carrying its condition (and an interval hop's instant) as the datasource's SQL, or the error
     refusing it to its readers; a dialect entry runs as written, its instant read from the portable form."""
+    if relationship.condition is None:
+        return relationship
     label = relationship_label(to=relationship.to, name=relationship.name)
     try:
         form = running_form(owner=f"{label.capitalize()}'s condition", expression=relationship.condition,
@@ -168,7 +173,7 @@ def _resolved(relationship: DatasetRelationship, *, declaring: SlayerDataset, pe
             summary=f"dataset {declaring.name!r}: {label}'s condition does not bind: {_first_line(exc)}"))
     with condition_binding(), unobserved():
         field_type = dataset_field_type(dataset=declaring, datasets_by_name=universe)
-        problem = _problem(key, relationship=relationship, declaring=declaring, target=target, field_type=field_type)
+        problem = _problem(key, target=target, field_type=field_type)
         if problem is not None:
             return relationship.with_native_condition(None, error=RelationshipConditionError(
                 summary=f"dataset {declaring.name!r}: {label} {problem}"))

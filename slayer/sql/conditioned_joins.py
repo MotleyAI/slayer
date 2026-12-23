@@ -7,7 +7,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType
 from slayer.core.errors import MissingInstantError, RelationshipConditionError
@@ -87,6 +87,26 @@ def _side_field(side: HopSide, name: str, *, edge: OrientedRelationship) -> Data
     return field
 
 
+def _column_side(column: exp.Column, *, edge: OrientedRelationship, declaring: HopSide, declared_target: HopSide,
+                 qualifier: str) -> HopSide:
+    """The side ``column`` reads: unqualified or qualified by the declaring dataset, else the target's token."""
+    head = column.table
+    if head and match_name(name=head, declared=[qualifier], quoted=False) is not None:
+        return declared_target
+    if not head or match_name(name=head, declared=[edge.declaring_dataset], quoted=False) is not None:
+        return declaring
+    raise RelationshipConditionError(
+        summary=f"relationship {label(edge)!r}: its condition reads {column.sql()!r}, qualified by neither "
+                f"{edge.declaring_dataset!r} nor {qualifier!r}")
+
+
+def _replaced(tree: Expression, node: Expression, by: Expression) -> Expression:
+    if node is tree:
+        return by
+    node.replace(by)
+    return tree
+
+
 def _read(text: str, *, edge: OrientedRelationship, source: HopSide, target: HopSide, dialect: SqlDialect,
           carried: Optional[Expression]) -> Expression:
     """Native condition ``text`` with each field read at its side's alias and ``as_of()`` as ``carried``."""
@@ -94,30 +114,14 @@ def _read(text: str, *, edge: OrientedRelationship, source: HopSide, target: Hop
     qualifier = label(edge) if edge.name else declared_target.dataset.name
     tree = parse_predicate(sql=text, target_dialect=dialect)
     for column in list(tree.find_all(exp.Column)):  # NOSONAR(S7504) — materialised before in-place replace
-        head = column.table
-        if not head or (match_name(name=head, declared=[qualifier], quoted=False) is None
-                        and match_name(name=head, declared=[edge.declaring_dataset], quoted=False) is not None):
-            side = declaring
-        elif match_name(name=head, declared=[qualifier], quoted=False) is not None:
-            side = declared_target
-        else:
-            raise RelationshipConditionError(
-                summary=f"relationship {label(edge)!r}: its condition reads {column.sql()!r}, qualified by neither "
-                        f"{edge.declaring_dataset!r} nor {qualifier!r}")
-        read = side.read(_side_field(side, column.name, edge=edge))
-        if column is tree:
-            tree = read
-        else:
-            column.replace(read)
-    for call in list(tree.find_all(exp.Anonymous)):  # NOSONAR(S7504) — materialised before in-place replace
-        if str(call.this).lower() == AS_OF:
-            if carried is None:
-                raise MissingInstantError(summary=f"relationship {label(edge)!r} reads as_of(), but its path carries "
-                                                  f"no instant")
-            if call is tree:
-                tree = carried.copy()
-            else:
-                call.replace(carried.copy())
+        side = _column_side(column, edge=edge, declaring=declaring, declared_target=declared_target,
+                            qualifier=qualifier)
+        tree = _replaced(tree, column, side.read(_side_field(side, column.name, edge=edge)))
+    for call in [c for c in tree.find_all(exp.Anonymous) if str(c.this).lower() == AS_OF]:
+        if carried is None:
+            raise MissingInstantError(summary=f"relationship {label(edge)!r} reads as_of(), but its path carries "
+                                              f"no instant")
+        tree = _replaced(tree, call, carried.copy())
     return tree
 
 
@@ -127,12 +131,13 @@ def rendered_condition(
 ) -> RenderedCondition:
     """``edge``'s condition as resolved for the datasource, each field read at its side's alias and ``as_of()`` as
     ``carried``; a condition that cannot run there is refused."""
-    assert edge.condition is not None
+    condition = edge.condition
+    assert condition is not None
     edge = _resolved(edge, source=source, target=target, dialect=dialect)
     if edge.condition_error is not None:
         raise edge.condition_error
     assert edge.native_condition is not None
-    native = running_form(owner=f"Relationship {label(edge)!r}'s condition", expression=edge.condition,
+    native = running_form(owner=f"Relationship {label(edge)!r}'s condition", expression=condition,
                           dialect=dialect.ossie_token).native
 
     def read(text: str) -> Expression:
@@ -178,14 +183,15 @@ def _reads(node: Expression, alias: str) -> bool:
 
 
 def bounded_condition(rendered: RenderedCondition, *, target: SlayerDataset, alias: str,
-                      dialect: SqlDialect) -> Expression:
+                      dialect: SqlDialect) -> Expr:
     """The condition with a guarded upper test on a date or timestamp range key compared with
     ``COALESCE(end, <greatest value>)``; anything else as written."""
     interval, conjuncts = rendered.interval, rendered.conjuncts
     if interval is None or conjuncts is None or not interval.guarded:
         return rendered.tree
     end = target.get_field(interval.range_key.end)
-    if end is None or end.datatype not in _TEMPORAL:
+    datatype = end.datatype if end is not None else None
+    if datatype is None or datatype not in _TEMPORAL:
         return rendered.tree
     test = _guarded_test(conjuncts[interval.upper])
     if test is None:
@@ -194,14 +200,14 @@ def bounded_condition(rendered: RenderedCondition, *, target: SlayerDataset, ali
     if left == right:
         return rendered.tree
     bound = test.this if left else test.expression
-    bounded = _coalesced(bound, greatest=dialect.greatest_value(end.datatype), alias=alias)
+    bounded = _coalesced(bound, greatest=dialect.greatest_value(datatype), alias=alias)
     rewritten = type(test)(this=bounded if left else test.this.copy(),
                            expression=test.expression.copy() if left else bounded)
     parts = [rewritten if i == interval.upper else c.copy() for i, c in enumerate(conjuncts)]
     return exp.and_(*(exp.Paren(this=p) if isinstance(p, exp.Or) else p for p in parts))
 
 
-def _coalesced(bound: Expression, *, greatest: Expression, alias: str) -> Expression:
+def _coalesced(bound: Expression, *, greatest: Expr, alias: str) -> Expression:
     """``bound`` with its read of the end, a column of ``alias``, as ``COALESCE(end, greatest)``."""
     if isinstance(bound, exp.Column):
         return exp.Coalesce(this=bound.copy(), expressions=[greatest])
@@ -221,7 +227,7 @@ def _guarded_test(node: Expression) -> Optional[Expression]:
     return tests[0] if len(tests) == 1 and isinstance(tests[0], (exp.LT, exp.LTE, exp.GT, exp.GTE)) else None
 
 
-def stamp_conditioned(on: Expression, *, edge: OrientedRelationship, keyless: bool) -> Expression:
+def stamp_conditioned(on: Expr, *, edge: OrientedRelationship, keyless: bool) -> Expr:
     """Mark ``on`` as a conditioned hop's join condition."""
     on.meta[CONDITIONED_HOP] = (label(edge), keyless)
     return on

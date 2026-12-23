@@ -79,7 +79,8 @@ class TestAValidityWindowAndAReferringModel:
         history = datasets_of(imported)["tier_history"]
         assert _range_keys(history) == [{"key": ["customer_id"], "start": "valid_from", "end": "valid_to",
                                          "end_inclusive": False, "contiguous": False}]
-        assert history.get_field("valid_from") is not None and history.get_field("valid_to") is not None
+        assert history.get_field("valid_from") is not None
+        assert history.get_field("valid_to") is not None
 
     def test_the_referring_model_imports_an_interval_relationship(self, imported: ConversionResult) -> None:
         found = datasets_of(imported)
@@ -145,6 +146,7 @@ def _no_natural_entity(model: dict[str, Any]) -> dict[str, Any]:
 def test_validity_dimensions_without_a_natural_entity(db: Path) -> None:
     result = import_dbt(_models(tier_history=_no_natural_entity), db=db)
     history = datasets_of(result)["tier_history"]
-    assert history.get_field("valid_from") is not None and history.get_field("valid_to") is not None
+    assert history.get_field("valid_from") is not None
+    assert history.get_field("valid_to") is not None
     assert _range_keys(history) == []
     assert [e for e in _naming(result, "tier_history") if re.search(r"validity|window", e.message, re.IGNORECASE)]

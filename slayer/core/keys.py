@@ -2025,10 +2025,9 @@ def _window_argument(key: object) -> Optional["ValueKey"]:
 def temporal_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataType]:
     """DATE / TIMESTAMP when ``key`` is provably temporal, else ``None``; field leaves type via ``field_type``."""
     if isinstance(key, AsOfKey):
-        return key.datatype if key.datatype in TEMPORAL_TYPES else None
+        return _temporal_or_none(key.datatype)
     if isinstance(key, FIELD_TYPED_KINDS):
-        t = field_type(key)
-        return t if t in TEMPORAL_TYPES else None
+        return _temporal_or_none(field_type(key))
     if isinstance(key, TimeTruncKey):
         source = temporal_type(key.source, field_type=field_type)
         return None if source is None else bucket_type(source, key.granularity)
@@ -2039,8 +2038,12 @@ def temporal_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataType]
     if isinstance(key, ScalarCallKey):
         return _scalar_temporal_type(key, field_type=field_type)
     if isinstance(key, CastKey):
-        return key.data_type if key.data_type in TEMPORAL_TYPES else None
+        return _temporal_or_none(key.data_type)
     return None
+
+
+def _temporal_or_none(datatype: Optional[DataType]) -> Optional[DataType]:
+    return datatype if datatype in TEMPORAL_TYPES else None
 
 
 def _derived_temporal_type(

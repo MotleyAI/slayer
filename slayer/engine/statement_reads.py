@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from pydantic import BaseModel, Field
 
 from slayer.core.errors import AmbiguousRelationshipPathError, CircularRelationshipPathError
 from slayer.core.names import match_name
 from slayer.core.relationship_condition import condition_reading
-from slayer.core.relationship_walker import aggregation_owner, follow, resolved_terminal, with_list_children
+from slayer.core.relationship_walker import (
+    OrientedRelationship, aggregation_owner, follow, resolved_terminal, with_list_children,
+)
 from datetime import time
 
 from slayer.core.enums import DataType
@@ -121,13 +123,19 @@ def _add_path(reads: StatementReads, *, path: KeyPath, root: SlayerDataset, data
         reads.relationships.add((edge.declaring_dataset, target, edge.name, frozenset(pairs)))
         reads.fields.update((edge.declaring_dataset, s) for s, _ in pairs)
         reads.fields.update((target, t) for _, t in pairs)
-        reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset,
-                                    qualifier=edge.name or target)
-        for ref in reading.refs if reading is not None else ():
-            owner = datasets.get(edge.declaring_dataset if ref.side == "source" else target)
-            if owner is not None:
-                name = match_name(name=ref.field, declared=[f.name for f in owner.fields], quoted=False)
-                reads.fields.add((owner.name, name or ref.field))
+        reads.fields.update(_condition_fields(edge, target=target, datasets=datasets))
+
+
+def _condition_fields(edge: OrientedRelationship, *, target: str,
+                      datasets: dict[str, SlayerDataset]) -> Iterator[tuple[str, str]]:
+    """The fields ``edge``'s condition reads, as ``(dataset, field)``."""
+    reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset,
+                                qualifier=edge.name or target)
+    for ref in reading.refs if reading is not None else ():
+        owner = datasets.get(edge.declaring_dataset if ref.side == "source" else target)
+        if owner is not None:
+            name = match_name(name=ref.field, declared=[f.name for f in owner.fields], quoted=False)
+            yield owner.name, name or ref.field
 
 
 def _close_fields(reads: StatementReads, *, datasets: dict[str, SlayerDataset], dialect: SqlDialect) -> None:

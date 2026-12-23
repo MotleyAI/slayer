@@ -7,7 +7,7 @@ from typing import Any, List, Literal, Optional, Sequence
 
 from pydantic import BaseModel, computed_field
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.range_keys import RangeKey, range_key_text
 from slayer.core.query import SlayerQuery
@@ -65,8 +65,8 @@ class RangeKeyCheck(BaseModel):
 
     model_config = {"arbitrary_types_allowed": True}
 
-    counts: Expression
-    samples: dict[str, Expression]
+    counts: exp.Select
+    samples: dict[RangeKeyKind, exp.Select]
 
 
 def _col(name: str) -> exp.Column:
@@ -87,18 +87,18 @@ def _window(fn: Expression, *, partition: Sequence[Expression], order: bool = Tr
     return exp.Window(**spec)
 
 
-def _flag(condition: Expression) -> Expression:
+def _flag(condition: Expr) -> Expression:
     return exp.Case(ifs=[exp.If(this=condition, true=exp.Literal.number(1))], default=exp.Literal.number(0))
 
 
-def _flags(entry: RangeKey, *, as_of_key: bool) -> dict[str, Expression]:
+def _flags(entry: RangeKey, *, as_of_key: bool) -> dict[RangeKeyKind, Expression]:
     """Each kind's per-row flag over the rows' columns, 1 on a violating row; an as-of key's end cannot overlap,
     invert or leave a gap, so it is checked for duplicate starts only."""
     keys = [_col(_key(i)) for i in range(len(entry.key))]
     start, end = _col(_START), _col(_END)
     duplicate = exp.GT(this=_window(exp.Count(this=exp.Star()), partition=[*keys, start], order=False),
                        expression=exp.Literal.number(1))
-    out: dict[str, Expression] = {"duplicate_start": _flag(duplicate)}
+    out: dict[RangeKeyKind, Expression] = {"duplicate_start": _flag(duplicate)}
     if as_of_key:
         return out
     lt = exp.LTE if entry.end_inclusive else exp.LT
@@ -123,7 +123,7 @@ def _flags(entry: RangeKey, *, as_of_key: bool) -> dict[str, Expression]:
     return out
 
 
-def range_key_check(*, rows: Expression, entry: RangeKey, as_of_key: bool) -> RangeKeyCheck:
+def range_key_check(*, rows: Expr, entry: RangeKey, as_of_key: bool) -> RangeKeyCheck:
     """The statements over ``rows`` (``rows_query``'s statement) counting and sampling each kind's violations."""
     flags = _flags(entry, as_of_key=as_of_key)
     keys = [_col(_key(i)) for i in range(len(entry.key))] or [_col(_START)]
@@ -137,7 +137,7 @@ def range_key_check(*, rows: Expression, entry: RangeKey, as_of_key: bool) -> Ra
 
     counts = exp.select(*(exp.Coalesce(this=exp.Sum(this=_col(k)), expressions=[exp.Literal.number(0)]).as_(
         exp.to_identifier(k, quoted=True)) for k in flags)).from_(over_flags())
-    samples = {k: exp.select(*(c.copy() for c in keys)).distinct().from_(over_flags()).where(
+    samples: dict[RangeKeyKind, exp.Select] = {k: exp.select(*(c.copy() for c in keys)).distinct().from_(over_flags()).where(
         exp.EQ(this=_col(k), expression=exp.Literal.number(1))).order_by(*(c.copy() for c in keys)).limit(SAMPLES)
         for k in flags}
     return RangeKeyCheck(counts=counts, samples=samples)

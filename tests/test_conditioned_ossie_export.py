@@ -75,7 +75,8 @@ async def test_export_with_extensions_carries_both_in_the_slayer_entries(env: En
     assert relationship["condition"] == TIER_AT_SALE
     assert range_key_of(payload(dataset(document, "tier_history"))) == [RANGE_KEY]
     [entry] = mentions(result, "tier_at_sale")
-    assert entry.severity == "info" and "order_date" in entry.message, entry
+    assert entry.severity == "info", entry
+    assert "order_date" in entry.message, entry
     assert range_key_entries(result) == []
 
 

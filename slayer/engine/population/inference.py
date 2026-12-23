@@ -287,9 +287,9 @@ def _query_dimension_refs(query: SlayerQuery) -> list[str]:
 
 
 def _restriction_refs(query: SlayerQuery) -> list[str]:
-    """Each query-declared INNER join, read as a field filter on its declaring dataset's key."""
+    """Each query-declared INNER join, read as a field filter on its declaring dataset's key (its token, with none)."""
     return [
-        f"{e.dataset}.{j.column_pairs[0][0]}"
+        f"{e.dataset}.{j.column_pairs[0][0] if j.column_pairs else j.name or j.to}"
         for e in query.extensions or [] for j in e.relationships or [] if j.join_type is JoinType.INNER
     ]
 

@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 from sqlglot.expressions.datatypes import DType
 
 from slayer.core.format import encode_json
@@ -575,7 +575,7 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 class OracleDialect(SqlDialect):
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
 
-    def greatest_value(self, datatype: DataType) -> Expression:
+    def greatest_value(self, datatype: DataType) -> Expr:
         """A timestamp keeps its nine fractional digits (a round trip of the literal reads six)."""
         if datatype is DataType.DATE:
             return super().greatest_value(datatype)

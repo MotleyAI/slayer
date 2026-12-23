@@ -166,5 +166,6 @@ async def check_parity(engine: SlayerQueryEngine, *, read: str) -> None:
             "dimensions": ["parity_orders.id", f"parity_orders.{hop}.tier"],
             "metrics": [{"metric": "sum(parity_orders.amount)", "alias": "revenue"}]}))
         found[hop] = (rows(resp, "parity_orders.id", f"parity_orders.{hop}.tier"), _asof_joins(resp.sql, read=read))
-    assert found["native"][1] == 1 and found["generic"][1] == 0, found
+    assert found["native"][1] == 1, found
+    assert found["generic"][1] == 0, found
     assert found["native"][0] == found["generic"][0] == PARITY_TIERS

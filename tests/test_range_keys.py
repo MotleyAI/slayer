@@ -83,8 +83,9 @@ class TestDeclaration:
     async def test_mismatched_bound_types_are_refused_naming_both(self, tmp_path) -> None:
         fields = [_f("customer_id", DataType.INTEGER), _f("tier"), _f("valid_from", DataType.DATE),
                   _f("valid_to", DataType.STRING)]
+        dataset = tier_history_dataset(fields=fields, relationships=[])
         with pytest.raises(ValueError) as raised:
-            await _save(tmp_path, tier_history_dataset(fields=fields, relationships=[]))
+            await _save(tmp_path, dataset)
         text = refusal(raised.value)
         assert all(word in text for word in ("valid_from", "valid_to", "Date", "String")), text
 
@@ -94,15 +95,17 @@ class TestDeclaration:
         (range_key(["customer_id"], end="valid_from"), "valid_from"),
     ], ids=["undeclared end", "undeclared key field", "start and end one field"])
     async def test_a_malformed_range_key_is_refused(self, tmp_path, entry: dict, named: str) -> None:
+        dataset = tier_history_dataset(range_keys=[entry], relationships=[])
         with pytest.raises(ValueError) as raised:
-            await _save(tmp_path, tier_history_dataset(range_keys=[entry], relationships=[]))
+            await _save(tmp_path, dataset)
         assert named in refusal(raised.value), refusal(raised.value)
 
     async def test_an_unorderable_bound_type_is_refused(self, tmp_path) -> None:
         fields = [_f("customer_id", DataType.INTEGER), _f("tier"), _f("valid_from", DataType.BOOLEAN),
                   _f("valid_to", DataType.BOOLEAN)]
+        dataset = tier_history_dataset(fields=fields, relationships=[])
         with pytest.raises(ValueError) as raised:
-            await _save(tmp_path, tier_history_dataset(fields=fields, relationships=[]))
+            await _save(tmp_path, dataset)
         assert "valid_from" in refusal(raised.value), refusal(raised.value)
 
     async def test_bounds_of_any_orderable_type_are_accepted(self, tmp_path) -> None:
@@ -141,7 +144,8 @@ class TestAsOfKeys:
         with pytest.raises(ValueError) as raised:
             await _save(tmp_path, inclusive)
         text = refusal(raised.value)
-        assert "changed_at" in text and "valid_to" in text, text
+        assert "changed_at" in text, text
+        assert "valid_to" in text, text
 
     def test_an_end_defined_only_for_one_dialect_is_an_ordinary_range_key(self) -> None:
         end = DatasetField(name="valid_to", datatype=DataType.DATE, expression=ExpressionObject(

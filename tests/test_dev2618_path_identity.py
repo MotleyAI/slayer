@@ -341,9 +341,11 @@ def test_only_the_band_hop_is_a_to_one_route() -> None:
 @pytest.mark.parametrize("cond_backend", cf.BACKENDS)
 async def test_an_anchored_target_of_two_interval_hops_is_ambiguous(cond_backend: str) -> None:
     async with cf.engine(cond_backend) as eng:
+        query = cf.q(population="orders", dimensions=["tier_history.tier"], metrics=[cf.REVENUE])
         with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
-            await eng.execute(cf.q(population="orders", dimensions=["tier_history.tier"], metrics=[cf.REVENUE]))
-    assert "tier_at_sale" in str(refused.value) and "tier_now" in str(refused.value), str(refused.value)
+            await eng.execute(query)
+    assert "tier_at_sale" in str(refused.value), str(refused.value)
+    assert "tier_now" in str(refused.value), str(refused.value)
 
 
 @pytest.mark.parametrize("cond_backend", cf.BACKENDS)
@@ -366,7 +368,8 @@ async def test_an_anchored_band_target_takes_the_band_hop(cond_backend: str) -> 
 async def test_an_anchored_target_of_two_unproven_band_hops_is_ambiguous(cond_backend: str) -> None:
     datasets = cf.all_datasets(**_bands(range_key=False))
     async with cf.engine(cond_backend, datasets) as eng:
+        query = cf.q(population="emp", dimensions=["salgrade.grade"],
+                                   metrics=[{"metric": "count(emp.*)", "alias": "n"}])
         with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
-            await eng.execute(cf.q(population="emp", dimensions=["salgrade.grade"],
-                                   metrics=[{"metric": "count(emp.*)", "alias": "n"}]))
+            await eng.execute(query)
     assert "grade_floor" in str(refused.value), str(refused.value)

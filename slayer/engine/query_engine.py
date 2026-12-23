@@ -75,6 +75,7 @@ from slayer.engine.cardinality.inference import (
 )
 from slayer.core.policy import SessionPolicy
 from slayer.core.format import NumberFormat, encode_text, format_number
+from slayer.core.range_keys import RangeKey
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
     DatasetMetric,
@@ -4123,34 +4124,39 @@ class SlayerQueryEngine:
     ) -> List[RangeKeyFinding]:
         """Each range key's violating rows in ``ds``, one finding per range key and kind; its rows are read as a query
         under this engine's policies, a check that cannot run is listed as not checked."""
-        out: List[RangeKeyFinding] = []
-        for dataset in datasets:
-            for entry in dataset.range_keys:
-                as_of_key = dataset.as_of_key(entry)
-                head = {"data_source": ds.name, "dataset_name": dataset.name, "range_key": entry}
-                try:
-                    rendered = await self._rendered_unrun(
-                        rows_query(dataset=dataset.name, entry=entry, as_of_key=as_of_key), data_source=ds.name)
-                    rows = await self._apply_policy(statement=rendered.statement.copy(), dialect=rendered.dialect,
-                                                    datasource=rendered.datasource)
-                    check = range_key_check(rows=rows, entry=entry, as_of_key=as_of_key)
+        return [f for dataset in datasets for entry in dataset.range_keys
+                for f in await self._range_key_finding(ds, dataset=dataset, entry=entry)]
 
-                    def text(tree: Expr, built: PlannedStatement = rendered.built) -> str:
-                        assert isinstance(tree, exp.Select)
-                        return built.model_copy(update={"statement": tree, "aliases": []}).render(
-                            policy_scoped=bool(self.policy))
+    async def _range_key_finding(
+        self, ds: DatasourceConfig, *, dataset: SlayerDataset, entry: RangeKey,
+    ) -> List[RangeKeyFinding]:
+        """``entry``'s findings over ``dataset``'s rows, or one not-checked finding."""
+        as_of_key = dataset.as_of_key(entry)
+        head = {"data_source": ds.name, "dataset_name": dataset.name, "range_key": entry}
+        try:
+            rendered = await self._rendered_unrun(
+                rows_query(dataset=dataset.name, entry=entry, as_of_key=as_of_key), data_source=ds.name)
+            rows = await self._apply_policy(statement=rendered.statement.copy(), dialect=rendered.dialect,
+                                            datasource=rendered.datasource)
+            check = range_key_check(rows=rows, entry=entry, as_of_key=as_of_key)
 
-                    client = self.client_for(rendered.datasource)
-                    counts = (await client.execute(text(check.counts))).rows
-                    for kind, count in (counts[0] if counts else {}).items():
-                        if not count:
-                            continue
-                        sampled = (await client.execute(text(check.samples[kind]))).rows
-                        out.append(RangeKeyFinding(**head, kind=kind, violations=int(count), samples=[
-                            next(iter(r.values())) if len(r) == 1 else list(r.values()) for r in sampled]))
-                except Exception as exc:  # noqa: BLE001 — report-only: a check the engine or database refuses is listed
-                    out.append(RangeKeyFinding(**head, kind="not_checked", detail=str(exc).splitlines()[0]))
-        return out
+            def text(tree: exp.Select, built: PlannedStatement = rendered.built) -> str:
+                return built.model_copy(update={"statement": tree, "aliases": []}).render(
+                    policy_scoped=bool(self.policy))
+
+            client = self.client_for(rendered.datasource)
+            counts = (await client.execute(text(check.counts))).rows
+            totals = counts[0] if counts else {}
+            out: List[RangeKeyFinding] = []
+            for kind, sample in check.samples.items():
+                count = totals.get(kind)
+                if count:
+                    sampled = (await client.execute(text(sample))).rows
+                    out.append(RangeKeyFinding(**head, kind=kind, violations=int(count), samples=[
+                        next(iter(r.values())) if len(r) == 1 else list(r.values()) for r in sampled]))
+            return out
+        except Exception as exc:  # noqa: BLE001 — report-only: a check the engine or database refuses is listed
+            return [RangeKeyFinding(**head, kind="not_checked", detail=str(exc).splitlines()[0])]
 
     async def _ontology_findings(self, data_source: str) -> List[OntologyFinding]:
         """``data_source``'s ontology findings: the model checks, what is not checked, and the data checks run as

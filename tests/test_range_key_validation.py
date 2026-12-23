@@ -75,7 +75,8 @@ async def test_overlapping_versions_are_reported(backend: str) -> None:
     hit = only(found, dataset="tier_history", kind="overlap")
     assert declared_key(hit) == CUSTOMER_KEY
     assert hit["violations"] == 2
-    assert 7 in flat(hit["samples"]) and 8 not in flat(hit["samples"])
+    assert 7 in flat(hit["samples"])
+    assert 8 not in flat(hit["samples"])
     assert kinds(found, dataset="tier_history") == {"overlap"}
 
 
@@ -159,7 +160,8 @@ async def test_the_cli_prints_the_finding() -> None:
         text = _cli(eng)
         as_json = _cli(eng, "--format", "json")
     assert text.returncode == 0, text.stderr
-    assert "tier_history" in text.stdout and "overlap" in text.stdout, text.stdout
+    assert "tier_history" in text.stdout, text.stdout
+    assert "overlap" in text.stdout, text.stdout
     assert as_json.returncode == 0, as_json.stderr
     found = range_key_findings(json.loads(as_json.stdout)["drift"])
     assert only(found, dataset="tier_history", kind="overlap")["violations"] == 2
@@ -172,5 +174,6 @@ async def test_force_clean_changes_nothing_for_a_range_key_finding() -> None:
         after = await eng.storage.get_dataset("tier_history", data_source=DS)
     assert result.returncode == 0, result.stderr
     assert "overlap" in result.stdout
-    assert before is not None and after is not None
+    assert before is not None
+    assert after is not None
     assert after.model_dump() == before.model_dump()

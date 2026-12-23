@@ -275,10 +275,12 @@ async def test_a_dialect_entry_is_not_rewritten() -> None:
                                  nonportable_dialects=[DialectEntry(dialect="POSTGRES", expression=_POSTGRES_ENTRY)])
     datasets = all_datasets(orders=orders_dataset([tier_at_sale(condition)]))
     pg_on = join_of(await emitted("postgres", TIER_QUERY, datasets), "tier_history").args["on"]
-    assert list(pg_on.find_all(exp.Or)) and list(pg_on.find_all(exp.Cast))
+    assert list(pg_on.find_all(exp.Or))
+    assert list(pg_on.find_all(exp.Cast))
     assert not list(pg_on.find_all(exp.Coalesce))
     duck_on = join_of(await emitted("duckdb", TIER_QUERY, datasets), "tier_history").args["on"]
-    assert list(duck_on.find_all(exp.Coalesce)) and not list(duck_on.find_all(exp.Or))
+    assert list(duck_on.find_all(exp.Coalesce))
+    assert not list(duck_on.find_all(exp.Or))
 
 
 # --------------------------------------------------------------------------- #
@@ -301,7 +303,8 @@ async def test_native_asof_on_snowflake() -> None:
     tree = await emitted("snowflake", ASOF_QUERY)
     join = join_of(tree, "tier_changes")
     match = join.args.get("match_condition")
-    assert str(join.args.get("method") or "").upper() == "ASOF" and match is not None
+    assert str(join.args.get("method") or "").upper() == "ASOF"
+    assert match is not None
     assert compares(match, "order_date", "changed_at", (exp.GTE, exp.LTE))
     assert compares(join.args["on"], "customer_id", "customer_id", (exp.EQ,))
     assert not leads(join)
@@ -408,7 +411,8 @@ async def test_an_old_clickhouse_server_refuses_a_conditioned_hop(monkeypatch: p
     with pytest.raises(SlayerError) as raised:
         await emitted("clickhouse", TIER_QUERY)
     text = str(raised.value)
-    assert "ClickHouse" in text and "24.12" in text
+    assert "ClickHouse" in text
+    assert "24.12" in text
 
 
 @pytest.mark.parametrize("version", [CLICKHOUSE_FLOOR, (25, 8)])
@@ -431,7 +435,8 @@ async def test_clickhouse_refuses_a_hop_with_no_pairs_at_every_version(monkeypat
     with pytest.raises(SlayerError) as raised:
         await emitted("clickhouse", {"dimensions": ["emp.grade.grade"], "metrics": ["count(emp.*)"]})
     text = str(raised.value)
-    assert "ClickHouse" in text and "grade" in text
+    assert "ClickHouse" in text
+    assert "grade" in text
 
 
 async def test_clickhouse_refuses_an_asof_hop_with_no_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
