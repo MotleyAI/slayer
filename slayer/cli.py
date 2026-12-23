@@ -89,6 +89,7 @@ from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology
 from slayer.osi.importer import import_osi
 from slayer.ontology.documents import document_name
 from slayer.ontology.findings import OntologyFinding
+from slayer.live_schema.range_key_check import RangeKeyFinding
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
@@ -2598,6 +2599,9 @@ def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str
             continue
         if isinstance(entry, OntologyFinding):
             lines.append(f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}")
+            continue
+        if isinstance(entry, RangeKeyFinding):
+            lines.append(f"RANGE KEY {entry.kind.upper().replace('_', ' ')}: {entry.summary}")
             continue
         if entry.tool == "delete_dataset":
             lines.append(

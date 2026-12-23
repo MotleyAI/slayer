@@ -1,0 +1,73 @@
+"""A dataset's range key: the declaration, and the as-of key whose end is the next start of the same key."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any, Sequence
+
+from pydantic import ConfigDict, Field
+
+from slayer.core.assignment import AtomicAssignment
+from slayer.core.enums import DataType
+from slayer.core.field_expression import Expression, portable_text
+from slayer.core.syntax import OrderItem, Ref, ScalarCall, WindowCall, parse_expr
+
+__all__ = ["RangeKey", "is_as_of_end", "orderable", "range_key_text"]
+
+
+class RangeKey(AtomicAssignment):
+    """Rows agreeing on ``key`` hold disjoint ranges ``[start, end)``, ``[start, end]`` when ``end_inclusive``."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+    key: list[str] = Field(default_factory=list, description="The fields rows of one range agree on; empty: all rows.")
+    start: str = Field(description="The field holding each row's range start.")
+    end: str = Field(description="The field holding each row's range end; NULL reads as the greatest value.")
+    end_inclusive: bool = Field(default=False, description="The end belongs to the range.")
+    contiguous: bool = Field(default=False, description="Each row of a key starts where the previous one ends.")
+
+
+def range_key_text(entry: RangeKey) -> str:
+    """``entry`` as an author reads it, for messages."""
+    closing = "]" if entry.end_inclusive else ")"
+    return f"range key [{', '.join(entry.key)}] [{entry.start}, {entry.end}{closing}"
+
+
+_UNORDERED = (DataType.BOOLEAN, DataType.OPAQUE, DataType.ARRAY)
+
+
+def orderable(datatype: DataType | None) -> bool:
+    """Whether values of ``datatype`` have an order a range can use (unknown: assumed so)."""
+    return datatype not in _UNORDERED
+
+
+@lru_cache(maxsize=1024)
+def _parsed(text: str) -> Any:
+    try:
+        return parse_expr(text)
+    except ValueError:
+        return None
+
+
+def _names(node: Any) -> str | None:
+    return node.name if isinstance(node, Ref) else None
+
+
+def is_as_of_end(*, expression: Expression | None, start: str, key: Sequence[str]) -> bool:
+    """Whether ``expression``'s portable form is ``lead(<start>) over (partition by <key> order by <start>)``, the
+    partition fields in any order."""
+    text = portable_text(expression)
+    window = _parsed(text) if text is not None else None
+    if not isinstance(window, WindowCall) or window.frame is not None or window.excluding:
+        return False
+    call = window.function
+    if not isinstance(call, ScalarCall) or call.name != "lead" or len(call.args) != 1 or _names(call.args[0]) != start:
+        return False
+    partition = [_names(p) for p in window.partition]
+    if None in partition or len(partition) != len(set(partition)) or set(partition) != set(key):
+        return False
+    return len(window.order) == 1 and _ascending_on(window.order[0], start)
+
+
+def _ascending_on(item: OrderItem, start: str) -> bool:
+    return not item.descending and _names(item.value) == start

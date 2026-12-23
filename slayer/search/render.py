@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 from typing_extensions import deprecated
 
+from slayer.core.field_expression import portable_text
+from slayer.core.range_keys import range_key_text
 from slayer.core.field_expression import Expression, ExpressionObject, portable_text
 from slayer.core.enums import TIME_ROLE_DATATYPES
 from slayer.core.models import (
@@ -215,6 +217,12 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
                 [(j.to, "dataset") for j in dataset.relationships]
             )
         )
+        conditions = [f"{j.name or j.to}: {text}" for j in dataset.relationships
+                      if (text := portable_text(j.condition)) is not None]
+        if conditions:
+            lines.append("Relationship conditions: " + "; ".join(conditions))
+    if dataset.range_keys:
+        lines.append("Range keys: " + "; ".join(range_key_text(k) for k in dataset.range_keys))
         # Non-named-child: the relationship keys in full.
         for j in dataset.relationships:
             pairs = "; ".join(f"{src}={tgt}" for src, tgt in j.column_pairs)

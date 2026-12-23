@@ -11,7 +11,7 @@ import pytest
 from slayer.core.keys import KeyPath
 from slayer.core import relationship_search
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
-from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.relationship_search import HopFilter, Route, count_routes, routes
 from slayer.core.relationship_walker import OrientedRelationship, list_child_name, with_list_children
@@ -341,7 +341,7 @@ def test_only_the_band_hop_is_a_to_one_route() -> None:
 @pytest.mark.parametrize("cond_backend", cf.BACKENDS)
 async def test_an_anchored_target_of_two_interval_hops_is_ambiguous(cond_backend: str) -> None:
     async with cf.engine(cond_backend) as eng:
-        with pytest.raises(AmbiguousRelationshipPathError) as refused:
+        with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
             await eng.execute(cf.q(population="orders", dimensions=["tier_history.tier"], metrics=[cf.REVENUE]))
     assert "tier_at_sale" in str(refused.value) and "tier_now" in str(refused.value), str(refused.value)
 
@@ -366,7 +366,7 @@ async def test_an_anchored_band_target_takes_the_band_hop(cond_backend: str) -> 
 async def test_an_anchored_target_of_two_unproven_band_hops_is_ambiguous(cond_backend: str) -> None:
     datasets = cf.all_datasets(**_bands(range_key=False))
     async with cf.engine(cond_backend, datasets) as eng:
-        with pytest.raises(AmbiguousRelationshipPathError) as refused:
+        with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
             await eng.execute(cf.q(population="emp", dimensions=["salgrade.grade"],
                                    metrics=[{"metric": "count(emp.*)", "alias": "n"}]))
     assert "grade_floor" in str(refused.value), str(refused.value)

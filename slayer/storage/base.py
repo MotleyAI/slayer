@@ -67,6 +67,7 @@ from slayer.engine.field_dependency import (
     check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
     check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
 )
+from slayer.core.relationship_condition import check_relationship_conditions, refuse_stray_as_of
 from slayer.core.relationship_walker import edges_between
 from slayer.core.names import check_name, entity_reference, folded_collisions, match_name
 from slayer.core.legacy_spellings import LegacySpan, emit_deprecations
@@ -77,6 +78,7 @@ from slayer.core.models import (
     DatasetRelationship,
     SlayerDataset,
     checked_document_index,
+    check_range_keys,
     case_collisions,
     name_collision_warnings,
     is_base_field_sql,
@@ -1653,6 +1655,8 @@ class StorageBackend(ABC):
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
         check_enforced_not_null(dataset)
+        check_range_keys(dataset)
+        refuse_stray_as_of(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
         if datasource is not None and not dataset.source_queries:
@@ -1681,6 +1685,7 @@ class StorageBackend(ABC):
         check_metric_filters(dataset=dataset, reachable=peers, dialect=dialect.sqlglot_name)
         await _check_live_source_measures(dataset, datasource=datasource)
         self._validate_relationship_edges(dataset, peers=peers)
+        check_relationship_conditions(dataset, peers=peers)
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
         check_default_time_dimension(dataset)

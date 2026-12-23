@@ -576,7 +576,7 @@ class TestDialectEmission:
 async def test_a_target_measure_joins_back_on_an_interval_grain(cond_backend: str) -> None:
     async with cf.engine(cond_backend) as eng:
         resp = await eng.execute(cf.q(dimensions=["orders.tier_at_sale.tier"], metrics=[
-            cf.REVENUE, {"metric": "count(tier_history.*)", "alias": "versions"}]))
+            cf.REVENUE, {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))
     # Orders 4 and 6 match no version: their NULL cell holds their revenue and no version.
     assert cf.rows(resp, "orders.tier_at_sale.tier", "revenue", "versions") == expected_rows(
         ("silver", 100, 1), ("gold", 500, 1), ("bronze", 50, 1), (None, 100, 0))

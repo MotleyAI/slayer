@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
+    AsOfOutsideConditionError,
     ArrayAggOrderError,
     NameCollisionError,
     AggArgumentError,
@@ -70,7 +71,7 @@ from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
-from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
+from slayer.core.keys import AS_OF, display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
 from slayer.engine.relative_grains import (
     check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
 )
@@ -3238,6 +3239,10 @@ def _check_list_membership(parsed: ScalarCall, *, values: ValueKey, field_type: 
 
 def _check_scalar_call(parsed: ScalarCall, *, spelled: list[str], bundle: ResolvedSourceBundle) -> None:
     """An allowlisted name, its arity and its literal-only arguments; ``spelled`` are ``name = value`` arguments."""
+    if parsed.name == AS_OF:
+        raise AsOfOutsideConditionError(
+            summary="as_of() reads the instant a join path carries, and is valid only in a relationship's condition",
+            suggestion="read a field of the row, or declare the relationship's condition with as_of()")
     if parsed.name not in SCALAR_FUNCTIONS:
         # Defence in depth: direct ParsedExpr construction bypasses the parser.
         raise UnknownFunctionError(

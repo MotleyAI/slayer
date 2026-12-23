@@ -965,6 +965,8 @@ _PLAIN_TIMESTAMP_CASTS = frozenset({
 
 
 class SqliteDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "'9999-12-31'"
+    greatest_timestamp_sql: ClassVar[str] = "'9999-12-31 23:59:59.999999'"
     enforces_unique_keys: ClassVar[bool] = True
     name_equality: ClassVar[NameEquality] = NameEquality.uniform("ascii")
     sqlglot_name: str = "sqlite"

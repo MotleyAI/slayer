@@ -92,16 +92,16 @@ class TestCarried:
 # A path with no instant is refused
 # --------------------------------------------------------------------------- #
 class TestNoInstant:
-    @pytest.mark.parametrize(("dimension", "relationship"), [
-        ("plan_history.plan.name", "plan"),
-        ("orders.customer.region_at.region", "region_at"),
-        ("tier_history.tier_at_sale.customer.region_at.region", "region_at"),
+    @pytest.mark.parametrize(("dimension", "relationship", "population"), [
+        ("plan_history.plan.name", "plan", None),
+        ("orders.customer.region_at.region", "region_at", None),
+        ("tier_history.tier_at_sale.customer.region_at.region", "region_at", "tier_history"),
     ], ids=["the versioned dataset is the root", "reached by a plain hop", "reached against an interval hop"])
     async def test_a_path_with_no_instant_is_refused_naming_the_relationship(
-            self, backend: str, dimension: str, relationship: str) -> None:
+            self, backend: str, dimension: str, relationship: str, population: str | None) -> None:
         async with engine(backend) as eng:
             with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(dimensions=[dimension]))
+                await eng.execute(q(dimensions=[dimension], **({"population": population} if population else {})))
         text = refusal(raised.value)
         assert relationship in text and "instant" in text, text
 

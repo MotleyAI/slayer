@@ -377,9 +377,9 @@ class TestConditionedHops:
             {"dimensions": ["orders.id", "tier_history.tier"]}), storage=storage)
         assert choice.dataset_name == "orders"
 
-    async def test_an_unproven_band_hop_determines_nothing(self, tmp_path: Path) -> None:
+    async def test_an_unproven_band_hop_associates(self, tmp_path: Path) -> None:
         datasets = cf.all_datasets(salgrade=cf.salgrade_dataset(with_range_key=False))
         storage = await _conditioned_storage(tmp_path, datasets)
-        with pytest.raises(PopulationInferenceError):
-            await infer_population(query=SlayerQuery.model_validate(
-                {"dimensions": ["emp.ename", "salgrade.grade"]}), storage=storage)
+        choice = await infer_population(query=SlayerQuery.model_validate(
+            {"dimensions": ["emp.ename", "salgrade.grade"]}), storage=storage)
+        assert choice.dataset_name == "emp"

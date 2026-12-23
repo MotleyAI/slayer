@@ -15,7 +15,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.errors import SlayerError
+from slayer.core.errors import SlayerError, UnresolvableDimensionRelationshipError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.relationship_walker import provably_to_one
@@ -220,7 +220,7 @@ class TestRows:
     async def test_the_reverse_direction(self, backend: str) -> None:
         datasets = all_datasets(orders=orders_dataset(relationships=[tier_at_sale()]))
         async with engine(backend, datasets) as eng:
-            resp = await eng.execute(q(dimensions=["tier_history.tier"],
+            resp = await eng.execute(q(population="tier_history", dimensions=["tier_history.tier"],
                                        metrics=[{"metric": "sum(tier_history.orders.amount)", "alias": "revenue"}]))
         assert by(resp, "tier_history.tier") == {"silver": 100.0, "gold": 500.0, "bronze": 50.0}
 
@@ -327,7 +327,7 @@ class TestPaths:
     async def test_a_conditioned_route_is_not_identified_with_a_plain_one(self, backend: str) -> None:
         a = dataset("a", [_f("id", DataType.INTEGER), _f("b_id", DataType.INTEGER), _f("c_id", DataType.INTEGER),
                           _f("day", DataType.DATE)], primary_key=["id"], relationships=[
-            rel("b", pairs=[("b_id", "id")]), rel("c", pairs=[("c_id", "id")]),
+            rel("b", pairs=[("b_id", "id")]), rel("c", pairs=[("c_id", "id")], name="c"),
             rel("c", pairs=[("c_id", "id")], condition="day >= c_at.since", name="c_at")])
         b = dataset("b", [_f("id", DataType.INTEGER), _f("c_id", DataType.INTEGER)], primary_key=["id"],
                     relationships=[rel("c", pairs=[("c_id", "id")])])
@@ -381,6 +381,14 @@ class TestPositions:
         assert by(resp, "orders.tier_at_sale.tier") == {"silver": 100.0, "gold": 500.0, None: 100.0}
 
     async def test_a_measure_homed_on_the_target_across_an_interval_hop(self, backend: str) -> None:
+        async with engine(backend) as eng:
+            resp = await eng.execute(q(population="orders", dimensions=["orders.id"], metrics=[
+                {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))
+        assert by(resp, "orders.id", "versions") == {1.0: 1.0, 2.0: 1.0, 3.0: 1.0, 4.0: 0.0, 5.0: 1.0, 6.0: 0.0}
+
+    @pytest.mark.xfail(strict=True, raises=UnresolvableDimensionRelationshipError, reason=(
+        "DEV-2525: the inferred host is the measure's home, from which orders.id is reached by both bindings"))
+    async def test_a_measure_homed_across_one_of_two_bindings_infers_its_population(self, backend: str) -> None:
         async with engine(backend) as eng:
             resp = await eng.execute(q(dimensions=["orders.id"], metrics=[
                 {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))

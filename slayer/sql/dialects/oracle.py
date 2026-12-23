@@ -573,6 +573,14 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 
 
 class OracleDialect(SqlDialect):
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
+
+    def greatest_value(self, datatype: DataType) -> Expression:
+        """A timestamp keeps its nine fractional digits (a round trip of the literal reads six)."""
+        if datatype is DataType.DATE:
+            return super().greatest_value(datatype)
+        return anon("TO_TIMESTAMP", exp.Literal.string("9999-12-31 23:59:59.999999999"),
+                    exp.Literal.string("YYYY-MM-DD HH24:MI:SS.FF9"))
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "oracle"
     database_name: ClassVar[str] = "Oracle"

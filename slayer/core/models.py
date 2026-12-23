@@ -53,7 +53,7 @@ from slayer.core.enums import (
     type_display,
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
-from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
@@ -78,9 +78,11 @@ from slayer.core.field_expression import (
     ExpressionObject,
     column_reading,
     dialect_tokens,
+    expression_object,
     portable_text,
     unquoted_identifier,
 )
+from slayer.core.range_keys import RangeKey, is_as_of_end, orderable, range_key_text
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
@@ -1394,13 +1396,28 @@ class SourceDatasetOrigin(AtomicAssignment):
         self.agg_field_names = value
 
 
-def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_columns: Sequence[str]) -> None:
-    """Raise ``RelationshipKeyError`` unless the key lists are non-empty, of equal length, and valid field names."""
-    if not from_columns and not to_columns:
+def _condition_data(value: Expression | None) -> Any:
+    """A condition as written: the shorthand string, else the object's set keys."""
+    if isinstance(value, ExpressionObject):
+        return value.model_dump(mode="json", exclude_none=True)
+    return value
+
+
+def relationship_label(*, to: str, name: str | None) -> str:
+    """A relationship as messages name it: its name, else its target."""
+    return f"relationship {name!r}" if name else f"relationship to {to!r}"
+
+
+def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_columns: Sequence[str],
+                                 name: str | None = None, conditioned: bool = False) -> None:
+    """Raise ``RelationshipKeyError`` unless the key lists are non-empty (or ``conditioned``), of equal length, and
+    valid field names."""
+    if not from_columns and not to_columns and not conditioned:
         raise RelationshipKeyError(
-            summary=f"relationship to {to!r} has empty from_columns and to_columns",
-            suggestion="to combine a dataset no relationship path reaches, drop the relationship and aggregate "
-                       "its fields in the query (e.g. count(events.id) / count(customers.*))",
+            summary=f"{relationship_label(to=to, name=name)} has empty from_columns and to_columns and no condition",
+            suggestion="declare its key pairs or a condition; to combine a dataset no relationship path reaches, drop "
+                       "the relationship and aggregate its fields in the query (e.g. count(events.id) / "
+                       "count(customers.*))",
         )
     if len(from_columns) != len(to_columns):
         raise RelationshipKeyError(
@@ -1434,6 +1451,12 @@ class DatasetRelationship(DatasetPart):
     to: str                               # Name of the joined dataset
     from_columns: list[str] = Field(description="This dataset's key fields, in pair order with to_columns.")
     to_columns: list[str] = Field(description="The joined dataset's key fields, in pair order with from_columns.")
+    condition: Annotated[Expression | None, PlainSerializer(_condition_data)] = Field(
+        default=None,
+        description=(
+            "A boolean expression the related rows also satisfy, written as a field's expression is: a bare name reads "
+            "this dataset, <name>.field the target, as_of() the instant an earlier interval hop binds."),
+    )
     join_type: JoinType = JoinType.LEFT             # LEFT (default) or INNER
     # Relationship arity, read source->target; None = undetermined.
     cardinality: RelationshipCardinality | None = None
@@ -1502,8 +1525,27 @@ class DatasetRelationship(DatasetPart):
 
     @model_validator(mode="after")
     def _check_key_lists(self) -> "DatasetRelationship":
-        check_relationship_key_lists(to=self.to, from_columns=self.from_columns, to_columns=self.to_columns)
+        condition = self.condition
+        if isinstance(condition, ExpressionObject) and not condition.sql and not condition.nonportable_dialects:
+            raise RelationshipConditionError(
+                summary=f"{relationship_label(to=self.to, name=self.name)}: its condition has neither sql nor a "
+                        f"dialect entry",
+                suggestion="write the condition as a string, or give the object its portable sql")
+        if isinstance(condition, str) and not condition.strip():
+            raise RelationshipConditionError(
+                summary=f"{relationship_label(to=self.to, name=self.name)}: its condition is empty")
+        check_relationship_key_lists(to=self.to, from_columns=self.from_columns, to_columns=self.to_columns,
+                                     name=self.name, conditioned=condition is not None)
         return self
+
+    def __eq__(self, other: object) -> bool:
+        """Equal whether a condition is written as its string shorthand or as ``{sql: …}``."""
+        if not isinstance(other, DatasetRelationship):
+            return NotImplemented
+        mine, theirs = self.condition, other.condition
+        if mine != theirs and expression_object(mine) == expression_object(theirs):
+            return super().__eq__(other.model_copy(update={"condition": mine}))
+        return super().__eq__(other)
 
     @property
     def column_pairs(self) -> list[tuple[str, str]]:
@@ -1572,6 +1614,39 @@ def _check_relationship_keys(*, dataset_name: str, fields: list[DatasetField], r
                 raise err
 
 
+def check_range_keys(dataset: "SlayerDataset") -> None:
+    """Refuse a range key of ``dataset`` naming what it may not (``RangeKeyError``)."""
+    if not dataset.awaits_fields:
+        for entry in dataset.range_keys:
+            _check_range_key(dataset, entry)
+
+
+def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
+    """``entry`` names declared fields, distinct bounds of one orderable type, and is no inclusive as-of key."""
+    label = f"dataset {dataset.name!r}: {range_key_text(entry)}"
+    for name in (*entry.key, entry.start, entry.end):
+        if dataset.get_field(name) is None:
+            raise RangeKeyError(summary=f"{label} names {name!r}, no field of the dataset",
+                                suggestion="name declared fields")
+    if entry.start == entry.end:
+        raise RangeKeyError(summary=f"{label}: start and end are one field, {entry.start!r}",
+                            suggestion="name the start and the end fields")
+    start, end = dataset.get_field(entry.start), dataset.get_field(entry.end)
+    assert start is not None and end is not None
+    if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
+        raise RangeKeyError(summary=f"{label}: start {entry.start!r} ({start.datatype}) and end {entry.end!r} "
+                                    f"({end.datatype}) are of different types",
+                            suggestion="give the bounds one type")
+    if not orderable(start.datatype):
+        raise RangeKeyError(summary=f"{label}: start {entry.start!r} and end {entry.end!r} are {start.datatype}, a "
+                                    f"type with no order", suggestion="bound a range by ordered values")
+    if entry.end_inclusive and dataset.as_of_key(entry):
+        raise RangeKeyError(
+            summary=f"{label}: end {entry.end!r} is the next {entry.start!r} of its key, so an inclusive end would "
+                    f"hold the next row's start",
+            suggestion="drop end_inclusive")
+
+
 def _check_field_metric_namespace(
     *, dataset_name: str, fields: list[DatasetField], metrics: list[DatasetMetric]
 ) -> None:
@@ -1635,6 +1710,10 @@ class SlayerDataset(DatasetPart):
     unique_keys: list[list[str]] = Field(
         default_factory=list,
         description="Further sets of fields unique on each row, each of one field or several.")
+    range_keys: list[RangeKey] = Field(
+        default_factory=list,
+        description=("Ranges disjoint per key: each entry's key fields, start and end fields (a NULL end reads as the "
+                     "greatest value), end_inclusive and contiguous."))
     ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     query_variables: dict[str, Any] = Field(default_factory=dict)
@@ -1893,6 +1972,11 @@ class SlayerDataset(DatasetPart):
         if not self.awaits_fields:
             _check_relationship_keys(dataset_name=self.name, fields=self.fields, relationships=self.relationships)
         return self
+
+    def as_of_key(self, entry: RangeKey) -> bool:
+        """Whether ``entry``'s end is by definition the next start of the same key."""
+        end = self.get_field(entry.end)
+        return end is not None and is_as_of_end(expression=end.expression, start=entry.start, key=entry.key)
 
     @model_validator(mode="after")
     def _validate_list_element_types(self) -> "SlayerDataset":

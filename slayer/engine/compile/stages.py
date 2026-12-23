@@ -61,6 +61,7 @@ from slayer.core.relationship_walker import (
     dataset_field_type,
     product_token,
     reverse_token,
+    reversed_edge,
 )
 from slayer.engine.cardinality.relationship_safety import (
     UNREACHABLE_NO_PATH,
@@ -1588,7 +1589,7 @@ def _path_edges_exist(
 def _register_hop(
     nodes: Dict[KeyPath, SemiJoinHop], *, node_path: KeyPath,
     target_dataset: str, keys: List[Tuple[DatasetField, DatasetField]], declared_left: bool, lateral: Optional[str] = None,
-    untrusted: bool = False,
+    untrusted: bool = False, edge: Optional[OrientedRelationship] = None,
 ) -> None:
     nodes.setdefault(node_path, SemiJoinHop(
         to=target_dataset,
@@ -1597,6 +1598,7 @@ def _register_hop(
         declared_left=declared_left,
         lateral=lateral,
         untrusted=untrusted,
+        edge=edge if edge is not None and edge.condition is not None else None,
     ))
 
 
@@ -1633,6 +1635,7 @@ def _forward_hops(
             declared_left=edge.join_type == JoinType.LEFT and not _alias_rows_back(edge, datasets=datasets),
             lateral=_forward_lateral(edge),
             untrusted=is_untrusted_hop(edge=edge, target=datasets[edge.to]),
+            edge=edge,
         )
     return node_path
 
@@ -1682,6 +1685,7 @@ def _reverse_hops(
             nodes, node_path=node_path, target_dataset=edge.source_dataset,
             keys=[(tgt, src) for src, tgt in keys],
             declared_left=False,
+            edge=reversed_edge(edge),
         )
     return node_path
 

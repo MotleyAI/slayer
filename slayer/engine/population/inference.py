@@ -22,6 +22,7 @@ from slayer.core.errors import (
     AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
+    MissingInstantError,
     PopulationErrorReason,
     PopulationInferenceError,
     SlayerError,
@@ -343,7 +344,7 @@ def _walk_to_one(
         chain = walk(root=start, path=tokens, via=via, datasets_by_name=datasets_by_name)
     except AmbiguousRelationshipPathError:
         return (None, _AMBIGUOUS, ())
-    except CircularRelationshipPathError:
+    except (CircularRelationshipPathError, MissingInstantError):
         return (None, _UNREACHABLE, ())
     if chain is None:
         return (None, _NO_EDGE, ())
@@ -446,7 +447,7 @@ def item_blockers(*, root: str, item: str, datasets_by_name: dict[str, SlayerDat
     except AmbiguousRelationshipPathError as e:
         return [p for p in unaddressable_pairs(datasets_by_name=datasets_by_name)
                 if {p.source_dataset, p.to} == {e.source_dataset, e.target_dataset}]
-    except CircularRelationshipPathError:
+    except (CircularRelationshipPathError, MissingInstantError):
         return []
     return blocking_pairs(root=start, target=first, datasets_by_name=datasets_by_name)
 

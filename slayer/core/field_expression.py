@@ -10,7 +10,7 @@ from slayer.core.syntax import lone_name
 
 __all__ = [
     "OSSIE_SQL", "DialectEntry", "Expression", "ExpressionObject", "RunningForm", "bare_identifier", "column_reading",
-    "dialect_entries",
+    "dialect_entries", "expression_object",
     "dialect_tokens", "portable_text", "running_form", "stored_definition_text", "token", "unquoted_identifier",
 ]
 
@@ -66,6 +66,11 @@ def bare_identifier(expression: Expression | None) -> str | None:
     """The identifier a shorthand or portable ``sql`` names alone, else ``None``."""
     text = portable_text(expression)
     return unquoted_identifier(text) if text is not None else None
+
+
+def expression_object(expression: Expression | None) -> ExpressionObject | None:
+    """``expression`` as the object: the shorthand string is ``{sql: …}``."""
+    return ExpressionObject(sql=expression) if isinstance(expression, str) else expression
 
 
 def portable_text(expression: Expression | None) -> str | None:

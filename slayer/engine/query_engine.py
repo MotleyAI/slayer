@@ -40,6 +40,7 @@ from slayer.core.enums import (
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
     DatasetKeyError,
+    RelationshipConditionError,
     NonCellKey,
     MeasureCatalogError,
     UnevaluableEntityError,
@@ -294,6 +295,7 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.live_schema.range_key_check import RangeKeyFinding, range_key_check, rows_query
 from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
@@ -1614,6 +1616,21 @@ class SlayerQueryEngine:
         if reason is not None:
             raise SlayerError(f"{lead} {reason} Alternatively, restructure the filter.")
 
+    async def _require_conditioned_joins(self, *, dialect: str, datasource: DatasourceConfig, built: Any) -> None:
+        """Fail closed where the database cannot run the statement's conditioned hops (sql/conditioned-joins)."""
+        sql_dialect = get_dialect(dialect)
+        if not sql_dialect.conditioned_joins_gated:
+            return
+        profile = ServerProfile()
+        if not built.keyless:
+            try:
+                profile = await self.client_for(datasource).server_profile()
+            except Exception:  # noqa: BLE001 — an unreadable profile is refused like an unknown version
+                profile = ServerProfile()
+        reason = sql_dialect.conditioned_join_refusal(profile, conditioned=built.conditioned, keyless=built.keyless)
+        if reason is not None:
+            raise RelationshipConditionError(summary=reason)
+
     async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
         """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
         name equality (unreadable: no), and its spelling as reads take it."""
@@ -1995,6 +2012,8 @@ class SlayerQueryEngine:
                 dialect=dialect, datasource=datasource, planned_list=rendered.emitted_list,
                 statement=built.statement, associated=rendered.associated,
             )
+        if built.conditioned:
+            await self._require_conditioned_joins(dialect=dialect, datasource=datasource, built=built)
         # Forced-filter rewrite before dry-run / explain / execute so all three
         # (and the cache key) see the policy-rewritten SQL; no-op without a policy.
         statement = await self._apply_policy(statement=built.statement, dialect=dialect, datasource=datasource)
@@ -4093,7 +4112,41 @@ class SlayerQueryEngine:
             if ds_name == data_source
         ]
         return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes, *findings,
-                *await self._ontology_findings(data_source)]
+                *await self._ontology_findings(data_source), *await self._range_key_findings(ds, datasets=datasets)]
+
+    async def _range_key_findings(
+        self, ds: DatasourceConfig, *, datasets: Sequence[SlayerDataset],
+    ) -> List[RangeKeyFinding]:
+        """Each range key's violating rows in ``ds``, one finding per range key and kind; its rows are read as a query
+        under this engine's policies, a check that cannot run is listed as not checked."""
+        out: List[RangeKeyFinding] = []
+        for dataset in datasets:
+            for entry in dataset.range_keys:
+                as_of_key = dataset.as_of_key(entry)
+                head = {"data_source": ds.name, "dataset_name": dataset.name, "range_key": entry}
+                try:
+                    rendered = await self._rendered_unrun(
+                        rows_query(dataset=dataset.name, entry=entry, as_of_key=as_of_key), data_source=ds.name)
+                    rows = await self._apply_policy(statement=rendered.statement.copy(), dialect=rendered.dialect,
+                                                    datasource=rendered.datasource)
+                    check = range_key_check(rows=rows, entry=entry, as_of_key=as_of_key)
+
+                    def text(tree: Expr, built: PlannedStatement = rendered.built) -> str:
+                        assert isinstance(tree, exp.Select)
+                        return built.model_copy(update={"statement": tree, "aliases": []}).render(
+                            policy_scoped=bool(self.policy))
+
+                    client = self.client_for(rendered.datasource)
+                    counts = (await client.execute(text(check.counts))).rows
+                    for kind, count in (counts[0] if counts else {}).items():
+                        if not count:
+                            continue
+                        sampled = (await client.execute(text(check.samples[kind]))).rows
+                        out.append(RangeKeyFinding(**head, kind=kind, violations=int(count), samples=[
+                            next(iter(r.values())) if len(r) == 1 else list(r.values()) for r in sampled]))
+                except Exception as exc:  # noqa: BLE001 — report-only: a check the engine or database refuses is listed
+                    out.append(RangeKeyFinding(**head, kind="not_checked", detail=str(exc).splitlines()[0]))
+        return out
 
     async def _ontology_findings(self, data_source: str) -> List[OntologyFinding]:
         """``data_source``'s ontology findings: the model checks, what is not checked, and the data checks run as

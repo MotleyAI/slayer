@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy.exc import DatabaseError, OperationalError
 
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
+from slayer.core.field_expression import Expression, ExpressionObject, dialect_tokens, portable_text
+from slayer.core.range_keys import range_key_text
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, neighbors
 from pydantic import BaseModel
@@ -461,6 +463,19 @@ def _backing_query_markdown_section(info: dict) -> str:
     return "\n".join(lines)
 
 
+def _condition_cell(condition: Expression | None) -> str:
+    """A relationship's condition as a table cell: its portable form, else the dialects it is written for."""
+    if condition is None:
+        return ""
+    text = portable_text(condition)
+    return text if text is not None else f"(written for {', '.join(dialect_tokens(condition))})"
+
+
+def _condition_data(condition: Expression) -> Any:
+    return condition.model_dump(mode="json", exclude_none=True) if isinstance(condition, ExpressionObject) \
+        else condition
+
+
 def _key_text(key: list[str]) -> str:
     return "(" + ", ".join(f"`{n}`" for n in key) + ")"
 
@@ -686,6 +701,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         meta.append(f"- **primary_key:** {_key_text(dataset.primary_key)}")
     if dataset.unique_keys:
         meta.append(f"- **unique_keys:** {', '.join(_key_text(k) for k in dataset.unique_keys)}")
+    if dataset.range_keys:
+        meta.append(f"- **range_keys:** {'; '.join(range_key_text(k) for k in dataset.range_keys)}")
     if dataset.default_time_dimension:
         meta.append(
             f"- **default_time_dimension:** `{dataset.default_time_dimension}`"
@@ -853,15 +870,18 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                 "name": h.name or "",
                 "to": h.to,
                 "keys": "; ".join(f"{src} = {tgt}" for src, tgt in h.column_pairs),
+                "condition": _condition_cell(h.condition),
                 "cardinality": str(h.cardinality) if h.cardinality else "",
                 "inherited": "" if origin is None else f"inherited from {origin.dataset_spelling}.{origin.relationship}",
                 "ai_context": _ai_cell(context),
             })
+        conditioned = ["condition"] if any(h.condition is not None for h in hops) else []
         out_sections.append(
             f"## Relationships ({len(relationship_rows)})\n\n"
             + _markdown_table(
                 rows=relationship_rows,
-                fields=["name", "to", "keys", "cardinality", *(["inherited"] if any(origins) else []), "ai_context"],
+                fields=["name", "to", "keys", *conditioned, "cardinality", *(["inherited"] if any(origins) else []),
+                        "ai_context"],
             )
         )
     elif hops:
@@ -972,6 +992,8 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             payload["source"] = dataset.source
         payload["primary_key"] = list(dataset.primary_key)
         payload["unique_keys"] = [list(k) for k in dataset.unique_keys]
+        if dataset.range_keys:
+            payload["range_keys"] = [k.model_dump(mode="json") for k in dataset.range_keys]
         payload["nonportable_extensions"] = dataset.nonportable_extensions
         if backing_info is not None:
             payload["backing_query"] = backing_info
@@ -1069,6 +1091,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
                     "to": h.to,
                     "from_columns": [src for src, _ in h.column_pairs],
                     "to_columns": [tgt for _, tgt in h.column_pairs],
+                    **({} if h.condition is None else {"condition": _condition_data(h.condition)}),
                     "cardinality": h.cardinality,
                     **({} if origin is None else {
                         "inherited": True,

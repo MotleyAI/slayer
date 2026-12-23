@@ -7,7 +7,9 @@ from typing import Callable, Container, Dict, List, Mapping, Optional, Sequence,
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
-from slayer.core.errors import JoinedRelationError, ListTypeError, SlayerError
+from slayer.core.errors import (
+    JoinedRelationError, ListTypeError, MissingInstantError, RelationshipConditionError, SlayerError,
+)
 from slayer.core.keys import AggregateKey, FieldKey, TransformKey, ValueKey, walk_value_keys
 from slayer.core.models import (
     DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset,
@@ -15,6 +17,7 @@ from slayer.core.models import (
 from slayer.core.minting import mint
 from slayer.core.names import match_name, quoted_name
 from slayer.core.query import JoinedRelation, QueryDimension, RelationJoin, RelationJoinType, merged_key
+from slayer.core.relationship_condition import condition_over_aliases, condition_reading
 from slayer.core.relationship_walker import OrientedRelationship, resolve_hop
 from slayer.core.scope import CarriedAlias, DatasetScope, StageField, StageSchema
 from slayer.core.field_expression import portable_text
@@ -159,8 +162,24 @@ class _Builder:
 
 
 def _key_text(edge: OrientedRelationship, *, parent: str, alias: str) -> str:
-    return _AND.join(f"{quoted_name(parent)}.{quoted_name(s)} = {quoted_name(alias)}.{quoted_name(t)}"
-                     for s, t in edge.column_pairs)
+    """The step's join: the relationship's key equalities and its condition, over the two aliases."""
+    keys = [f"{quoted_name(parent)}.{quoted_name(s)} = {quoted_name(alias)}.{quoted_name(t)}"
+            for s, t in edge.column_pairs]
+    if edge.condition is None:
+        return _AND.join(keys)
+    label = edge.name or (edge.to if edge.forward else edge.source_dataset)
+    reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset, qualifier=label)
+    if reading is not None and reading.uses_as_of:
+        raise MissingInstantError(
+            summary=f"relationship {label!r} reads as_of(), but a joined population's step carries no instant",
+            suggestion="join the versioned dataset with an `on` testing the instant against its range")
+    declaring, other = (parent, alias) if edge.forward else (alias, parent)
+    text = condition_over_aliases(condition=edge.condition, declaring=edge.declaring_dataset, qualifier=label,
+                                  source=declaring, target=other)
+    if text is None:
+        raise RelationshipConditionError(
+            summary=f"relationship {label!r} has a condition with no portable sql, which a joined population reads")
+    return _AND.join([*keys, f"({text})"])
 
 
 def _token(step: RelationJoin, i: int) -> str:

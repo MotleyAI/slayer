@@ -162,6 +162,10 @@ class ScalarSpec(BaseModel, frozen=True):
         return argc in self.ossie_arg_counts
 
 
+#: ``as_of()``, the instant a join path carries.
+AS_OF = "as_of"
+
+
 def _spec(
     low: int, high: Optional[int], *, sql: bool = True, result: Optional[DataType] = None, numeric: bool = False,
     ossie: tuple[int, ...] = (),
@@ -236,6 +240,8 @@ SCALAR_SPECS: Mapping[str, ScalarSpec] = MappingProxyType({
     "current_date": _spec(0, 0, sql=False, ossie=(0,)),
     "now": _spec(0, 0, sql=False),
     "current_time": _spec(0, 0, sql=False, result=DataType.TIME, ossie=(0,)),
+    # The instant an earlier interval hop binds; read in a relationship's condition only.
+    AS_OF: _spec(0, 0, sql=False),
 })
 
 SCALAR_FUNCTIONS: frozenset[str] = frozenset(SCALAR_SPECS)

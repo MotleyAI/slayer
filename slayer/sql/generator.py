@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import (
     AbstractSet,
     Any,
@@ -41,6 +42,7 @@ from slayer.core.errors import (
     DatasetFieldCycleError,
     DatasetFilterCycleError,
     QueryBackedCycleError,
+    RelationshipConditionError,
     VariableError,
     UnknownReferenceError,
     UnsupportedJoinError,
@@ -53,10 +55,13 @@ from slayer.core.time_spine import TIME_SPINE_FIELD, is_spine, spine_field
 from slayer.core.time_bounds import is_frame_bound
 from slayer.core.time_zones import CIVIL
 from slayer.core.keys import PathToken, CORRELATION_PATH, KeyPath, path_order, split_top_level_and, filters_rows, restricts_own_rows, BOOL_CONNECTIVE_OPS, KIND_POLICY, REGROUP_LEAF_PREFIX, is_slot_composite, is_query_window, TEMPORAL_TYPES, VALUE_KEY_TYPES, AggregateKey, SourceMeasureKey, AttachedKey, ArithmeticKey, CastKey, FieldKey, FieldSqlKey, FieldTypeFn, InKey, ListSetKey, LiteralKey, Phase, ScalarCallKey, StarKey, TimePointCmpKey, TimeTruncKey, TransformKey, TRANSFORM_KINDS, ValueKey, WindowKey, aggregation_source_type, display_token, is_ranked, field_path, date_add_type, is_boolean_shaped, parameter_row_leaves, shift_offset_of, source_anchor_path, substitute_value_keys, list_valued, literal_type, value_type, walk_value_keys, TEXT_RESULT_SCALARS
+from slayer.core.relationship_condition import condition_problem
 from slayer.core.relationship_walker import (
     OrientedRelationship,
     aggregation_owner,
+    edge_interval,
     follow,
+    instant_sources,
     is_lateral_edge,
     is_unrelated_edge,
     relationship_key_fields,
@@ -128,6 +133,9 @@ from slayer.sql.dialects.base import (
     COMPARISON_NODES, LIST_POSITION, LIST_VALUE, ArrayAggOrder, bare_comparands, stating_nulls,
 )
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
+from slayer.sql.conditioned_joins import (
+    HopSide, RenderedCondition, bounded_condition, conditioned_hops, rendered_condition, stamp_conditioned,
+)
 from slayer.sql.naming import (
     OUTER_WRAP_ALIAS,
     base_identifier,
@@ -773,6 +781,11 @@ def _layer_batches_at_level(
 
 logger = logging.getLogger(__name__)
 
+#: Whether a pure as-of hop may use the native as-of join; off for a statement reading such a hop's end.
+_NATIVE_ASOF: ContextVar[bool] = ContextVar("slayer_native_asof", default=True)
+#: Meta key on a native as-of join's relation: ``(alias, column)`` of the windowed end it does not materialise.
+_NATIVE_ASOF_END = "slayer_native_asof_end"
+
 # Consumer policy from the kind registry (core/keys.KIND_POLICY records intent).
 _MATERIALISED_ORDER_KINDS = tuple(
     k for k in VALUE_KEY_TYPES if KIND_POLICY[k].materialised_order
@@ -932,11 +945,16 @@ def _cte_table(name: str) -> exp.Table:
 
 
 def _apply_joins(*, select: exp.Select, joins) -> exp.Select:
-    """Apply ``(join_expr, on_expr, join_type)`` triples to ``select`` in order (``ARRAY``: ClickHouse's ARRAY JOIN)."""
+    """Apply ``(join_expr, on_expr, join_type)`` triples to ``select`` in order (``ARRAY``: ClickHouse's ARRAY JOIN; a
+    built ``exp.Join`` as it stands)."""
     for join_expr, on_expr, join_type in joins:
         if join_type == "ARRAY":
             select = select.copy()
             select.append("joins", exp.Join(this=join_expr, kind="ARRAY"))
+            continue
+        if isinstance(join_expr, exp.Join):
+            select = select.copy()
+            select.append("joins", join_expr)
             continue
         select = select.join(join_expr, on=on_expr, join_type=join_type)
     return select
@@ -976,12 +994,14 @@ class _SemiJoinOps:
         table: Callable[[Any, bool], Tuple[Expression, str]],  # pyright: ignore[reportPrivateImportUsage] — sqlglot exports it
         attached: Set[KeyPath],
         computed: Callable[[str, DerivedKey], Expression],  # (table, a derived key)
+        condition: Optional[Callable[[SemiJoinHop, str, str], Expression]] = None,  # (hop, parent table, hop table)
     ) -> None:
         self.alias = alias
         self.col = col
         self.table = table
         self.attached = attached
         self.computed = computed
+        self.condition = condition
 
     def key(self, *, table: str, name: str, quoted: bool, computed: Optional[DerivedKey]) -> Expression:
         """One side's key read from ``table``: its column, or a derived key's read."""
@@ -993,12 +1013,16 @@ class _SemiJoinOps:
     def eqs(self, *, hop: SemiJoinHop, parent: str, parent_name=None) -> List[Any]:
         """``parent_name`` maps a parent key and its quoting to the spine column projecting it."""
         alias = self.alias(tuple(hop.node_path))
-        return [
+        eqs = [
             exp.EQ(this=(self.col(parent, parent_name(pc, pq), pq) if parent_name
                          else self.key(table=parent, name=pc, quoted=pq, computed=pk)),
                    expression=self.key(table=alias, name=hc, quoted=hq, computed=hk))
             for (pc, hc), (pq, hq), (pk, hk) in zip(hop.join_pairs, _hop_quoting(hop), _hop_computed(hop))
         ]
+        if hop.edge is not None and self.condition is not None:
+            # The condition reads the parent node's own row, never a spine column.
+            eqs.append(self.condition(hop, self.alias(tuple(hop.node_path[:-1])), alias))
+        return eqs
 
     def join(self, *, inner: exp.Select, hop: SemiJoinHop, eqs: List[Any]) -> exp.Select:
         relation, kind = self.table(hop, False)
@@ -5448,6 +5472,9 @@ class SQLGenerator:
             chain = self._oriented_hop_chain(
                 source_dataset=source_dataset, path=path, bundle=bundle,
             )
+            carried = self._hop_instants(chain=chain, source_dataset=source_dataset, source_relation=source_relation,
+                                         path=tuple(path), bundle=bundle) if any(
+                e.condition is not None for e, _ in chain) else [None] * len(chain)
             prev_dataset = source_dataset
             for hop_idx, (edge, next_dataset) in enumerate(chain):
                 next_alias = self._join_alias(
@@ -5457,7 +5484,7 @@ class SQLGenerator:
                     joins.append(self._hop_join(
                         edge=edge, prev_dataset=prev_dataset, next_dataset=next_dataset,
                         current_alias=current_alias, next_alias=next_alias, bundle=bundle,
-                        path=tuple(path[: hop_idx + 1]),
+                        path=tuple(path[: hop_idx + 1]), carried=carried[hop_idx], native=True,
                     ))
                     emitted_aliases.add(next_alias)
                 current_alias = next_alias
@@ -5716,11 +5743,12 @@ class SQLGenerator:
     def _hop_join(
         self, *, edge: OrientedRelationship, prev_dataset: SlayerDataset, next_dataset: SlayerDataset, current_alias: str,
         next_alias: str, bundle, windows: Optional[AbstractSet[str]] = None, context: Context = VALUE,
-        path: KeyPath = (),
+        path: KeyPath = (), carried: Optional[Expression] = None, native: bool = False,
     ) -> Tuple[Expression, Optional[exp.Condition], str]:
         """``(join_expr, on_expr, join_type)`` for one oriented hop, ``next_dataset`` materialising ``windows`` (every
         windowed field when ``None``); an unrelated product hop is crossed only under a product anchor (semantics
-        12.2), else fails closed."""
+        12.2), else fails closed. A conditioned hop's ``as_of()`` reads ``carried``; ``native`` admits the native as-of
+        join."""
         if is_unrelated_edge(edge):
             if bundle.row_supply is not None and bundle.row_supply.product:
                 return self._emit_relation(
@@ -5749,6 +5777,11 @@ class SQLGenerator:
                 edge=edge, source=prev_dataset, target=next_dataset,
             )
         ]
+        if edge.condition is not None:
+            return self._conditioned_join(
+                edge=edge, prev_dataset=prev_dataset, next_dataset=next_dataset, current_alias=current_alias,
+                next_alias=next_alias, bundle=bundle, windows=windows, context=context, path=path, pairs=join_on_parts,
+                carried=carried, native=native)
         join_expr = self._emit_relation(dataset=next_dataset, alias=next_alias, bundle=bundle, windows=windows)
         if not join_on_parts:
             return join_expr, None, "CROSS"  # the population's product with its spine
@@ -5759,6 +5792,116 @@ class SQLGenerator:
         # Root-relative join type: LEFT keeps the querying root whole in the traversal
         # direction, INNER is symmetric; RIGHT is never emitted.
         return join_expr, on_expr, edge.join_type.value.upper()
+
+    def _hop_condition(
+        self, *, edge: OrientedRelationship, prev_dataset: SlayerDataset, next_dataset: SlayerDataset,
+        current_alias: str, next_alias: str, bundle, context: Context = VALUE, path: KeyPath = (),
+        carried: Optional[Expression] = None,
+    ) -> RenderedCondition:
+        """``edge``'s condition read at ``current_alias`` and ``next_alias``; a stored condition failing its checks is
+        refused (the query-time backstop of the save-time checks)."""
+        declaring, target = (prev_dataset, next_dataset) if edge.forward else (next_dataset, prev_dataset)
+        problem = condition_problem(condition=edge.condition, name=edge.name, to=target.name, dataset=declaring,
+                                    target=target)
+        if problem is not None:
+            raise RelationshipConditionError(summary=f"relationship {(edge.name or target.name)!r} {problem}")
+
+        def reader(dataset: SlayerDataset, alias: str, at: KeyPath) -> Callable[[DatasetField], Expression]:
+            return lambda field: self._join_key(field=field, dataset=dataset, alias=alias, bundle=bundle,
+                                                context=context, path=at)
+
+        return rendered_condition(
+            edge=edge, dialect=self._dialect, carried=carried,
+            source=HopSide(dataset=prev_dataset, alias=current_alias, read=reader(prev_dataset, current_alias, path[:-1])),
+            target=HopSide(dataset=next_dataset, alias=next_alias, read=reader(next_dataset, next_alias, path)))
+
+    def _native_asof_applies(self, *, edge: OrientedRelationship, rendered: RenderedCondition,
+                             pairs: List[Expression]) -> bool:
+        """A pure as-of hop on a database with a native as-of join (sql/conditioned-joins)."""
+        interval = rendered.interval
+        spelling = self._dialect.native_asof
+        return (interval is not None and spelling is not None and _NATIVE_ASOF.get() and edge.forward
+                and interval.as_of_key and interval.pure and not interval.constant and not rendered.native
+                and (bool(pairs) or not self._dialect.native_asof_needs_pairs)
+                and (edge.join_type is JoinType.LEFT or spelling == "join_type"))
+
+    def _conditioned_join(
+        self, *, edge: OrientedRelationship, prev_dataset: SlayerDataset, next_dataset: SlayerDataset,
+        current_alias: str, next_alias: str, bundle, windows: Optional[AbstractSet[str]], context: Context,
+        path: KeyPath, pairs: List[Expression], carried: Optional[Expression], native: bool,
+    ) -> Tuple[Expression, Optional[exp.Condition], str]:
+        """A conditioned hop: one join on its pairs and condition, or, for a pure as-of hop where admitted, the native
+        as-of join reading no windowed end."""
+        rendered = self._hop_condition(
+            edge=edge, prev_dataset=prev_dataset, next_dataset=next_dataset, current_alias=current_alias,
+            next_alias=next_alias, bundle=bundle, context=context, path=path, carried=carried)
+        keyless = not pairs
+        match = rendered.match() if native and self._native_asof_applies(
+            edge=edge, rendered=rendered, pairs=pairs) else None
+        if match is not None:
+            interval = rendered.interval
+            assert interval is not None
+            end = interval.range_key.end
+            demand = {f.name for f in next_dataset.fields if f.windowed} if windows is None else set(windows)
+            relation = self._emit_relation(dataset=next_dataset, alias=next_alias, bundle=bundle,
+                                           windows=demand - {end})
+            relation.meta[_NATIVE_ASOF_END] = (next_alias, windowed_column(end, dataset=next_dataset))
+            left = edge.join_type is JoinType.LEFT
+            if self._dialect.native_asof == "match_condition":
+                on = _conjunction(pairs)
+                join = exp.Join(this=relation, on=on, method="ASOF", match_condition=stamp_conditioned(
+                    match, edge=edge, keyless=keyless))
+                return join, None, "JOINED"
+            on = stamp_conditioned(exp.and_(*pairs, match), edge=edge, keyless=keyless)
+            return relation, on, "ASOF LEFT" if left else "ASOF"
+        relation = self._emit_relation(dataset=next_dataset, alias=next_alias, bundle=bundle, windows=windows)
+        if provably_to_one(edge=edge, target_dataset=next_dataset) and not trusted_to_one(
+                edge=edge, target_dataset=next_dataset):
+            mark_untrusted(relation)
+        condition = rendered.tree if rendered.native else bounded_condition(
+            rendered, target=next_dataset, dialect=self._dialect)
+        parts = [*pairs, exp.Paren(this=condition) if isinstance(condition, exp.Or) else condition]
+        on = stamp_conditioned(exp.and_(*parts) if len(parts) > 1 else parts[0], edge=edge, keyless=keyless)
+        return relation, on, edge.join_type.value.upper()
+
+    def _semi_join_condition(
+        self, *, hop: SemiJoinHop, parent_alias: str, alias: str,
+        dataset_at: Callable[[str], Optional[SlayerDataset]], bundle, context: Context = VALUE,
+    ) -> Expression:
+        """A conditioned semi-join hop's condition, read at its parent node's alias and its own."""
+        edge = hop.edge
+        prev, target = dataset_at(parent_alias), dataset_at(alias)
+        assert edge is not None and prev is not None and target is not None, (parent_alias, alias)
+        rendered = self._hop_condition(edge=edge, prev_dataset=prev, next_dataset=target, current_alias=parent_alias,
+                                       next_alias=alias, bundle=bundle, context=context)
+        condition = rendered.tree if rendered.native else bounded_condition(
+            rendered, target=target, dialect=self._dialect)
+        return stamp_conditioned(exp.Paren(this=condition) if isinstance(condition, exp.Or) else condition,
+                                 edge=edge, keyless=not hop.join_pairs)
+
+    def _hop_instants(
+        self, *, chain: List[Tuple[OrientedRelationship, SlayerDataset]], source_dataset: SlayerDataset,
+        source_relation: str, path: KeyPath, bundle, context: Context = VALUE,
+    ) -> List[Optional[Expression]]:
+        """Per hop of ``chain``, the instant its ``as_of()`` reads (``queries/carried-instants``)."""
+        sources = instant_sources(chain=[e for e, _ in chain], root=source_dataset,
+                                  datasets_by_name=bundle.datasets_by_name)
+        bound: List[Optional[Expression]] = []
+        carried: List[Optional[Expression]] = []
+        prev, current_alias = source_dataset, source_relation
+        for i, (edge, target) in enumerate(chain):
+            reads = bound[sources[i]] if sources[i] is not None else None
+            carried.append(reads)
+            next_alias = self._join_alias(root=source_relation, path=path[: i + 1])
+            instant = None
+            if edge.condition is not None and edge_interval(edge=edge, target_dataset=target) is not None:
+                instant = self._hop_condition(
+                    edge=edge, prev_dataset=prev, next_dataset=target, current_alias=current_alias,
+                    next_alias=next_alias, bundle=bundle, context=context, path=path[: i + 1],
+                    carried=reads).instant()
+            bound.append(instant)
+            prev, current_alias = target, next_alias
+        return carried
 
     def _spine_side(self, key: Expression, *, dataset: SlayerDataset, field: DatasetField,
                     other: SlayerDataset) -> Expression:
@@ -6803,7 +6946,7 @@ class SQLGenerator:
             hops.append(SemiJoinHop(
                 to=target.name, node_path=path, declared_left=declared_left,
                 null_extended=declared_left, lateral=edge.lateral if lateral else None,
-                **SemiJoinHop.key_args(keys),
+                **SemiJoinHop.key_args(keys), edge=edge if edge.condition is not None else None,
             ))
         node_datasets = {(): dataset, **{p: chain[-1][1] for p, chain in chains.items()}}
 
@@ -6829,6 +6972,9 @@ class SQLGenerator:
             attached={tuple(h.node_path) for h in hops if len(h.node_path) == 1},
             computed=lambda table_alias, key: self._computed_key(
                 key=key, dataset=by_alias[table_alias], alias=table_alias, bundle=bundle, context=STORED),
+            condition=lambda hop, parent, table_alias: self._semi_join_condition(
+                hop=hop, parent_alias=parent, alias=table_alias, dataset_at=by_alias.get, bundle=bundle,
+                context=STORED),
         )
         inner = _semi_join_spine(ops=ops, hops=hops, inner=exp.select(exp.Literal.number(1)),
                                  carries_outer_keys=self._dialect.spine_carries_outer_keys)
@@ -7553,6 +7699,8 @@ class SQLGenerator:
             },
             computed=lambda table, key: self._computed_key(key=key, dataset=hop_dataset(table), alias=table,
                                                            bundle=bundle),
+            condition=lambda hop, parent, table: self._semi_join_condition(
+                hop=hop, parent_alias=parent, alias=table, dataset_at=hop_dataset, bundle=bundle),
         )
         inner = exp.select(exp.Literal.number(1))
         # Outer reads share the spine with its correlation columns, which are named after source keys.
@@ -8358,6 +8506,9 @@ class PlannedStatement(BaseModel):
     associated: Set[str] = Field(default_factory=set)
     #: The column names composing the statement minted.
     minted: FrozenSet[str] = frozenset()
+    #: The relationships it joins by a condition, and those of them with no key pair.
+    conditioned: Tuple[str, ...] = ()
+    keyless: Tuple[str, ...] = ()
 
     def render(self, *, policy_scoped: bool = False) -> str:
         """The statement's one render (``policy_scoped``: a session policy rewrote it)."""
@@ -8394,6 +8545,16 @@ def build_planned_statement(
         statement = project_untrusted_hops(_build_planned_stages_ast(
             planned_queries, bundle=bundle, dialect=dialect, kept_stages=kept,
         ))
+        if _reads_native_asof_end(statement):
+            token = _NATIVE_ASOF.set(False)
+            try:
+                kept.clear()
+                statement = project_untrusted_hops(_build_planned_stages_ast(
+                    planned_queries, bundle=bundle, dialect=dialect, kept_stages=kept,
+                ))
+            finally:
+                _NATIVE_ASOF.reset(token)
+    conditioned, keyless = conditioned_hops(statement)
     maybe_check_zoned_reads(statement, datasets=_statement_datasets(planned_queries, bundle=bundle),
                             stamp=_DATASET_STAMP)
     filter_associations = association_datasets(statement)
@@ -8413,8 +8574,15 @@ def build_planned_statement(
     return PlannedStatement(
         statement=statement, dialect=dialect, aliases=list(projection_aliases),
         exempt=_user_authored_exemptions(bundle=bundle, dialect=dialect), kept_stages=kept,
-        associated=filter_associations, minted=frozenset(minted),
+        associated=filter_associations, minted=frozenset(minted), conditioned=tuple(conditioned),
+        keyless=tuple(keyless),
     )
+
+
+def _reads_native_asof_end(statement: Expression) -> bool:
+    """Whether ``statement`` reads the windowed end a native as-of join of it does not materialise."""
+    ends = {n.meta[_NATIVE_ASOF_END] for n in statement.walk() if _NATIVE_ASOF_END in n.meta}
+    return bool(ends) and any((c.table, c.name) in ends for c in statement.find_all(exp.Column))
 
 
 #: The comparisons a pre-filter widens, and each with its operands swapped.

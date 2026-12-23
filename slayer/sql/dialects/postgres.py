@@ -199,6 +199,9 @@ PG_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
 
 
 class PostgresDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMPTZ 'infinity'"
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "postgres"
     varchar_cast_truncates: ClassVar[bool] = True

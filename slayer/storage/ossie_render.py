@@ -19,7 +19,8 @@ from slayer.core.errors import (
 )
 from slayer.core.granularity import CustomGranularity
 from slayer.core.names import match_name
-from slayer.core.field_expression import ExpressionObject, dialect_entries, portable_text, token
+from slayer.core.field_expression import ExpressionObject, dialect_entries, dialect_tokens, portable_text, token
+from slayer.core.range_keys import range_key_text
 from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality, to_ossie_cardinality
 from slayer.core.relationship_walker import (
     aggregation_owner, dataset_field_type, terminal_dataset, walk,
@@ -129,6 +130,8 @@ class RenderedDataset(BaseModel):
     fields: dict[str, DatasetField] = {}
     slayer_fields: list[DatasetField] = []
     slayer_metrics: list[DatasetMetric] = []
+    #: Relationships Ossie core cannot hold (a condition), carried in the dataset's ``SLAYER`` entry.
+    slayer_relationships: list[DatasetRelationship] = []
     primary_key: list[str] = []
     unique_keys: list[list[str]] = []
     metrics: list[dict[str, Any]] = []
@@ -717,6 +720,13 @@ class OssieRenderer:
             self._report(f"{label}: {target!r} is not exported; not exported.", severity="dropped",
                          category="subset", suggestion=self._needs_suggestion(missing), dataset=name)
             return
+        if relationship.condition is not None:
+            written = portable_text(relationship.condition) or ", ".join(dialect_tokens(relationship.condition))
+            if self.extensions:
+                self.osi_datasets[name].slayer_relationships.append(relationship)
+            self._slayer_only(f"{label} joins on the condition {written!r}, which Ossie relationships cannot express",
+                              dataset=name)
+            return
         if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:
             self._report(f"{label} is many-to-many, which Ossie relationships cannot express; not exported.",
                          severity="dropped", category="relationship", dataset=name,
@@ -1124,7 +1134,11 @@ class OssieRenderer:
             primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
             unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],
             document_index=self._exported_document_index(ds),
+            relationships=list(ds.slayer_relationships), range_keys=list(dataset.range_keys),
         )
+        if not self.extensions:
+            for entry in dataset.range_keys:
+                self._slayer_only(f"The {range_key_text(entry)} of {dataset.name!r}", dataset=dataset.name)
         self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))
         return entity
