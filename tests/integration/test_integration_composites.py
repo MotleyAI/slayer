@@ -125,6 +125,16 @@ async def shop(provider: ServerProvider,
         yield engine
 
 
+#: Engines rejecting the correlated subquery that restricts a ``base`` composite's joined member to its reached rows.
+_NO_CORRELATED_MEMBER_ROWS = frozenset({"presto", "trino", "clickhouse"})
+
+
+def _correlated_member_rows(request: pytest.FixtureRequest, *, provider: ServerProvider) -> None:
+    if provider.engine in _NO_CORRELATED_MEMBER_ROWS:
+        # DEV-2804 lets these engines run a dataset filter across a to-many hop.
+        request.applymarker(pytest.mark.xfail(strict=True, raises=Exception, reason="DEV-2804"))
+
+
 def _rows(response: SlayerResponse, want: Sequence[Sequence[Any]], *, provider: ServerProvider,
           ordered: bool = True) -> None:
     assert_rows(response, want, backend=provider.engine, ordered=ordered)
@@ -239,28 +249,36 @@ def _by_tier(desk: str) -> dict[str, Any]:
 
 
 @MODULE_LOOP
-async def test_an_inner_member_restricts_the_base_rows(shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+async def test_an_inner_member_restricts_the_base_rows(shop: SlayerQueryEngine, provider: ServerProvider,
+                                                       request: pytest.FixtureRequest) -> None:
+    _correlated_member_rows(request, provider=provider)
     _rows(await shop.execute(_by_tier("order_desk")), [("gold", 150), ("silver", 70)], provider=provider,
           ordered=False)
     _rows(await shop.execute({"metrics": ["count(order_desk.*)"]}), [(3,)], provider=provider)
 
 
 @MODULE_LOOP
-async def test_a_left_member_never_restricts_the_base_rows(shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+async def test_a_left_member_never_restricts_the_base_rows(shop: SlayerQueryEngine, provider: ServerProvider,
+                                                           request: pytest.FixtureRequest) -> None:
+    _correlated_member_rows(request, provider=provider)
     _rows(await shop.execute(_by_tier("left_desk")), [("gold", 150), ("silver", 70), (None, 5)], provider=provider,
           ordered=False)
     _rows(await shop.execute({"metrics": ["count(left_desk.*)"]}), [(4,)], provider=provider)
 
 
 @MODULE_LOOP
-async def test_a_second_hop(shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+async def test_a_second_hop(shop: SlayerQueryEngine, provider: ServerProvider,
+                            request: pytest.FixtureRequest) -> None:
+    _correlated_member_rows(request, provider=provider)
     response = await shop.execute({"population": "order_desk", "dimensions": ["order_desk.regions.name"],
                                    "metrics": ["sum(order_desk.orders.amount)"]})
     _rows(response, [("North", 150), ("South", 70)], provider=provider, ordered=False)
 
 
 @MODULE_LOOP
-async def test_one_dataset_under_two_aliases_joins_twice(shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+async def test_one_dataset_under_two_aliases_joins_twice(shop: SlayerQueryEngine, provider: ServerProvider,
+                                                         request: pytest.FixtureRequest) -> None:
+    _correlated_member_rows(request, provider=provider)
     by_payer = await shop.execute({"population": "payments", "dimensions": ["payments.payer.name"],
                                    "metrics": ["sum(payments.orders.amount)"]})
     by_buyer = await shop.execute({"population": "payments", "dimensions": ["payments.buyer.name"],
@@ -270,7 +288,9 @@ async def test_one_dataset_under_two_aliases_joins_twice(shop: SlayerQueryEngine
 
 
 @MODULE_LOOP
-async def test_adding_a_measure_changes_no_row(shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+async def test_adding_a_measure_changes_no_row(shop: SlayerQueryEngine, provider: ServerProvider,
+                                               request: pytest.FixtureRequest) -> None:
+    _correlated_member_rows(request, provider=provider)
     query = _by_tier("order_desk")
     response = await shop.execute({**query, "metrics": [*query["metrics"], "count(order_desk.regions.*)"]})
     _assert_projected(response, [("gold", 150), ("silver", 70)], width=2, engine=provider.engine)
@@ -280,8 +300,9 @@ async def test_adding_a_measure_changes_no_row(shop: SlayerQueryEngine, provider
 # A composite's filters decide its rows
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
-async def test_a_filter_on_the_base_decides_every_members_rows(shop: SlayerQueryEngine,
-                                                               provider: ServerProvider) -> None:
+async def test_a_filter_on_the_base_decides_every_members_rows(shop: SlayerQueryEngine, provider: ServerProvider,
+                                                               request: pytest.FixtureRequest) -> None:
+    _correlated_member_rows(request, provider=provider)
     response = await shop.execute({"metrics": ["count(big_desk.*)", "sum(big_desk.orders.amount)",
                                                "count(big_desk.customers.*)"]})
     _rows(response, [(1, 100, 1)], provider=provider)
