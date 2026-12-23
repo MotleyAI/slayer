@@ -7,9 +7,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, InstanceOf
 
-from slayer.core.composite import Resolution, ResolvedMember, expression_text, target_key
+from slayer.core.composite import CompositeName, Resolution, ResolvedMember, expression_text, target_key
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetRelationship, RelationshipBinding, SlayerDataset
 from slayer.core.names import qualified_reference, spelled_name
@@ -66,7 +66,7 @@ class _Copy(BaseModel):
     name: str
     axis: Any = False
     fields: dict[str, str] = Field(default_factory=dict)
-    relationships: list[DatasetRelationship] = Field(default_factory=list)
+    relationships: list[InstanceOf[DatasetRelationship]] = Field(default_factory=list)
     filters: list[str] = Field(default_factory=list)
     #: A composite member, read through its own reading: nothing is copied.
     inner: bool = False
@@ -82,8 +82,15 @@ class _Reduction:
         self.stages: list[SlayerQuery | SetQuery] = []
         self.relationships: list[DatasetRelationship] = []
         self.copies: dict[str, _Copy] = {}
+        #: Each column of the reading's rows, with its type.
+        self.types: dict[str, DataType | None] = {}
+        self.columns: list[str] = []
         #: Each member the final stage's filters read, by the name of its plain copy.
         self.plain: dict[str, str] = {}
+
+    def typed(self, column: str, datatype: DataType | None) -> DataType | None:
+        self.types[column] = datatype
+        return datatype
 
     def stage_name(self, base: str) -> str:
         return f"{self.name}__{base}"
@@ -153,7 +160,8 @@ class _Reduction:
             name = self.stage_name(f"k_{alias}")
             self.stages.append(SlayerQuery.model_validate({
                 "name": name, "population": head,
-                "dimensions": [{"field": _computed(v, self.key_part_type(p)), "alias": p} for v, p in zip(values, parts)],
+                "dimensions": [{"field": _computed(v, self.typed(p, self.key_part_type(p))), "alias": p}
+                               for v, p in zip(values, parts)],
                 "filters": [f"{v} IS NOT NULL" for v in values]}))
             sources.append(name)
         self.wrapped(sources, columns=parts, all_rows=False, filters=self.dataset.filters)
@@ -196,13 +204,13 @@ class _Reduction:
             dimensions: list[dict[str, str]] = []
             for alias, key in identities.items():
                 for i, part in enumerate(key):
-                    value = _computed(qualified_reference(head, part), self.key_type(alias, part)) \
-                        if alias == member.alias else _null(self.key_type(alias, part))
+                    kind = self.typed(f"_slayer_row_{alias}_{i}", self.key_type(alias, part))
+                    value = _computed(qualified_reference(head, part), kind) if alias == member.alias else _null(kind)
                     dimensions.append({"field": value, "alias": f"_slayer_row_{alias}_{i}"})
             for relationship in shared:
                 for column, value in zip(widths[relationship.name], self.bound(entry, member, relationship.name)):
-                    dimensions.append({"field": _computed(under(value, head), self.shared_type(relationship.name))
-                                       if value is not None else _null(self.shared_type(relationship.name)),
+                    kind = self.typed(column, self.shared_type(relationship.name))
+                    dimensions.append({"field": _computed(under(value, head), kind) if value is not None else _null(kind),
                                        "alias": column})
             name = self.stage_name(f"s_{member.alias}")
             query: dict[str, Any] = {"name": name, "population": head, "dimensions": dimensions}
@@ -280,10 +288,16 @@ class _Reduction:
         assert base.dataset is not None
         head = base.dataset.name
         key = list(base.dataset.primary_key)
-        dimensions = [{"field": _computed(qualified_reference(head, k), _type_of(base.dataset, k)),
+        dimensions = [{"field": _computed(qualified_reference(head, k), self.typed(f"_slayer_row_{i}",
+                                                                                   _type_of(base.dataset, k))),
                        "alias": f"_slayer_row_{i}"} for i, k in enumerate(key)]
         columns = [d["alias"] for d in dimensions]
         self.reach(base, to_columns=list(columns))
+        for flat in base_columns(self.resolution):
+            target = flat.target or ""
+            kind = self.typed(flat.name, _type_of(base.dataset, target))
+            dimensions.append({"field": _computed(qualified_reference(head, target), kind), "alias": flat.name})
+            columns.append(flat.name)
         routes: dict[str, tuple[str, ...]] = {base.alias: ()}
         extensions: dict[str, list[dict[str, Any]]] = {}
         filters: list[str] = []
@@ -296,8 +310,9 @@ class _Reduction:
             join: list[str] = []
             for i, left in enumerate(entry.on):
                 column = f"_slayer_on_{member.alias}_{i}"
-                dimensions.append({"field": _computed(qualified_reference(head, *routes[parent], left),
-                                                      _type_of(self.member(parent).dataset, left)), "alias": column})
+                kind = self.typed(column, _type_of(self.member(parent).dataset, left))
+                dimensions.append({"field": _computed(qualified_reference(head, *routes[parent], left), kind),
+                                   "alias": column})
                 columns.append(column)
                 join.append(column)
             right = [str(v) for v in entry.on.values()]
@@ -369,6 +384,7 @@ class _Reduction:
                                                         "inputs": sources}))
             sources = [union]
         head = sources[0]
+        self.columns = list(columns)
         query: dict[str, Any] = {"population": head,
                                  "dimensions": [{"field": qualified_reference(head, c), "alias": c} for c in columns]}
         if all_rows:
@@ -446,6 +462,8 @@ class _Reduction:
             "default_time_dimension": self.definition.time.name if self.definition.time is not None else None,
             "relationships": [*self.relationships, *self.dataset.relationships],
             "metrics": [m for m in self.resolution.metrics if m.name],
+            "fields": [DatasetField(name="_c", datatype=self.types.get(c)).model_copy(update={"name": c})
+                       for c in self.columns],
         })
         return [reading, *self.copied()]
 
@@ -455,10 +473,22 @@ def reduced(resolution: Resolution, *, peers: Mapping[str, SlayerDataset]) -> li
     return _Reduction(resolution, peers=peers).run()
 
 
+def base_columns(resolution: Resolution) -> list[CompositeName]:
+    """A ``base`` composite's flattened fields of its base: columns of its rows."""
+    if resolution.kind != "base" or not resolution.members:
+        return []
+    base = resolution.members[0].alias
+    return [n for n in resolution.names if n.kind == "flat_field" and n.member == base]
+
+
 def own_field_expressions(resolution: Resolution) -> dict[str, str]:
-    """Each own or flattened field of the composite as an expression over its own names and members."""
+    """Each own or flattened field of the composite, but the columns of its rows, as an expression over its own
+    names and members."""
     out: dict[str, str] = {}
+    columns = {n.name for n in base_columns(resolution)}
     for name in resolution.names:
+        if name.name in columns:
+            continue
         if name.kind == "field":
             field = next(f for f in resolution.dataset.fields if f.name == name.name)
             text = expression_text(field.expression)

@@ -78,6 +78,9 @@ COMPOSITE_MINIMAL: dict[str, tuple[dict[str, Any], str]] = {
     "CompositeDefinition": ({"key": ["id"], "members": [{"dataset": "p", "on": {"id": "id"}}]}, "key"),
     "CompositeMember": ({"dataset": "p"}, "dataset"),
     "SharedRelationship": ({"name": "date", "time": True}, "name"),
+    "CompositeBase": ({"dataset": "p"}, "dataset"),
+    "Flatten": ({"prefix": "p_"}, "prefix"),
+    "RelationshipBinding": ({"relationship": "r"}, "relationship"),
 }
 NON_FROZEN = sorted((c for c in reachable_models() if not _frozen(c)), key=lambda c: c.__name__)
 

@@ -35,6 +35,14 @@ class _Store:
             self.peers[data_source] = {d.name: d for d in loaded}
         return self.peers[data_source]
 
+    async def holds_composites(self, data_source: str | None) -> bool:
+        """Whether ``data_source`` (every datasource when ``None``) stores a composite."""
+        sources = [data_source] if data_source is not None else await self.storage.list_datasources()
+        for ds in sources:
+            if any(is_composite(d) for d in (await self.datasets(ds)).values()):
+                return True
+        return False
+
     async def dataset(self, name: str, *, data_source: str | None) -> SlayerDataset | None:
         found = await self.storage.get_dataset(name, data_source=data_source)
         if found is None:
@@ -58,6 +66,8 @@ class _Respeller:
         self.population: str | None = None
         self.aliases: dict[str, str] = {}
         self.changed = False
+        #: The result keys the entry's items set: a bare name naming one reads it, not the composite.
+        self.item_aliases: set[str] = set()
         self.columns: dict[tuple[str, tuple[str, ...], str], tuple[str, tuple[str, ...], str]] = {}
 
     async def text(self, text: str) -> str:
@@ -67,7 +77,10 @@ class _Respeller:
         def collect(node: Any) -> Any:
             nodes.append(node)
             return None
-        respell_references(text, respell=collect)
+        try:
+            respell_references(text, respell=collect)
+        except ValueError:  # a template not yet bound, or text that does not parse: binding reports it
+            return text
         for node in nodes:
             new = await self.reference(node)
             if new is not None:
@@ -79,7 +92,7 @@ class _Respeller:
 
     async def reference(self, node: Any) -> Any:
         if isinstance(node, Ref):
-            if self.population is None or node.name in self.siblings:
+            if self.population is None or node.name in self.siblings or node.name in self.item_aliases:
                 return None
             head = await self.store.dataset(self.population, data_source=self.data_source)
             if not is_composite(head):
@@ -188,6 +201,8 @@ class _Respeller:
                 if resolution.problems:
                     raise UnresolvedCompositeError(composite=dataset.name, problems=resolution.problems)
         data = query.model_dump(mode="json", exclude_none=True)
+        self.item_aliases = {i["alias"] for key, _ in _ITEMS for i in data.get(key) or []
+                             if isinstance(i, dict) and i.get("alias")}
         written: dict[str, list[str | None]] = {}
         for key, field in _ITEMS:
             items: list[Any] = []
@@ -223,6 +238,8 @@ async def respelled(entries: Sequence[Any], *, storage: StorageBackend, data_sou
     """``entries`` with each reference through a composite checked against its boundary and respelled onto its
     reading; a composite left unresolved fails the read."""
     store = _Store(storage)
+    if not await store.holds_composites(data_source):
+        return list(entries)
     siblings = {e.name for e in entries if getattr(e, "name", None)}
     out: list[Any] = []
     for entry in entries:

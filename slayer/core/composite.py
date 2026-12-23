@@ -122,7 +122,7 @@ def _dialect_specific(expression: Any) -> bool:
     return isinstance(expression, ExpressionObject) and bool(expression.nonportable_dialects)
 
 
-def expression_text(expression: Any) -> str | None:
+def expression_text(expression: ExpressionObject | str | list[str] | RelationshipBinding | None) -> str | None:
     """A definition's portable text."""
     if isinstance(expression, ExpressionObject):
         return expression.sql

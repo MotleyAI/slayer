@@ -925,8 +925,7 @@ def composite_core(dataset: SlayerDataset) -> tuple[str, list[str]]:
     names = list(dict.fromkeys(names))
     sql = dataset.core_sql
     if sql is None:
-        sql = "SELECT " + ", ".join(f"NULL AS {spelled_name(n)}" for n in names or ["_rows"]) if names else \
-            "SELECT 1 AS _rows"
+        sql = "SELECT " + ", ".join(f"NULL AS {spelled_name(n)}" for n in names) if names else "SELECT 1 AS _rows"
     return sql, names
 
 
