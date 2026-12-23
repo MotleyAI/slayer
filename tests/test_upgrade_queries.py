@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from slayer.core.warnings import SlayerExtensionFieldInlinedWarning, SlayerStore
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend, without_none
 from slayer.storage.migrations import CURRENT_VERSIONS
-from slayer.storage.upgrade import UpgradedQueries, upgrade_queries
+from slayer.storage.upgrade import UpgradedQueries, upgrade_queries, upgrade_store
 from tests import _upgrade_queries_fixtures as uq
 from tests._engine_helpers import owned_query_engine
 from tests._stored_upgrade_fixtures import BACKENDS, run
@@ -301,6 +302,59 @@ async def test_without_a_datasource_name_an_unknown_population_is_refused(tmp_pa
     [refusal] = result.refused
     assert refusal.name == "unknown"
     assert "ordrs" in refusal.reason
+
+
+LEFT_BUCKETED = {"version": 6, "source_model": "orders", "measures": ["amount:sum"],
+                 "time_dimensions": [{"dimension": "created_at", "granularity": "left"}]}
+
+
+async def _shared_orders_store(tmp_path: Path, *, backend: str, priority: Sequence[str] = (uq.DS, uq.DS2),
+                               entities: Sequence[str] = ()) -> StorageBackend:
+    """``orders`` in ``shop`` (defining ``left``) and ``shop2`` under ``priority``; memory ``q`` holds
+    ``LEFT_BUCKETED`` with ``entities``."""
+    db_path = str(tmp_path / "live.db")
+    uq.seed(db_path)
+    storage = await _store(
+        tmp_path, backend=backend,
+        datasets=[uq.orders_doc(joined=False), uq.orders_doc(joined=False, data_source=uq.DS2)],
+        datasources=[uq.datasource_doc(db_path=db_path, granularities=("left",)),
+                     uq.datasource_doc(db_path=db_path, name=uq.DS2, granularities=())],
+        memories=[{**uq.memory_doc(memory_id="q", query=LEFT_BUCKETED), "entities": list(entities)}])
+    await storage.set_datasource_priority(list(priority))
+    return storage
+
+
+async def test_a_field_level_entity_pins_a_shared_populations_datasource(tmp_path: Path) -> None:
+    storage = await _shared_orders_store(tmp_path, backend="yaml", priority=(uq.DS2, uq.DS),
+                                         entities=[f"{uq.DS}.orders.amount"])
+    with uq.quiet():
+        memory = await storage.get_memory("q")
+    assert memory.query is not None
+    assert [t.granularity for t in memory.query.time_dimensions or []] == ["left_granularity"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_without_a_datasource_name_the_priority_picks_a_shared_populations_renames(
+    tmp_path: Path, backend: str,
+) -> None:
+    storage = await _shared_orders_store(tmp_path, backend=backend)
+    expected = [{"field": "orders.created_at", "granularity": "left_granularity"}]
+    with uq.quiet():
+        memory = await storage.get_memory("q")
+        result = await _upgraded(storage, {"q": LEFT_BUCKETED})
+    assert result.refused == []
+    assert query_of(result, "q")["time_dimensions"] == expected
+    assert memory.query is not None
+    assert without_none(memory.query.model_dump(mode="json"))["time_dimensions"] == expected
+
+
+@pytest.mark.parametrize(("data_source", "in_scope"), [(uq.DS, True), (uq.DS2, False)])
+async def test_a_scoped_store_upgrade_reads_a_shared_population_by_the_priority(
+    tmp_path: Path, data_source: str, in_scope: bool,
+) -> None:
+    storage = await _shared_orders_store(tmp_path, backend="yaml")
+    report = await upgrade_store(storage, data_source=data_source, dry_run=True)
+    assert any(o.kind == "memory" and o.name == "q" for o in report.outcomes) is in_scope
 
 
 async def test_a_datasource_name_reads_only_that_datasource(tmp_path: Path) -> None:

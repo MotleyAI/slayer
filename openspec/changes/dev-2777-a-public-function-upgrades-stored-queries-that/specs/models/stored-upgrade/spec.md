@@ -76,6 +76,10 @@ The call SHALL emit no stored-upgrade warning and no 3.0 deprecation; each warni
 - **WHEN** no datasource name is given and one query names the population `ordrs`, which no datasource stores
 - **THEN** that query is refused naming `ordrs`, and the others come back upgraded
 
+#### Scenario: Without a datasource name the priority picks a shared population's renames
+- **WHEN** datasources `shop` and `shop2` both hold `orders`, the datasource priority lists `shop` first, `shop` defines the granularity `left`, no datasource name is given, and a version-6 query on `orders` buckets `created_at` by `left`
+- **THEN** it comes back bucketing by `left_granularity`, as a memory holding that query loads
+
 ### Requirement: A store without raw stored documents upgrades from its loaded ones
 
 When a store offers no raw stored dict for a dataset, every load-time upgrade of a stored query that reads that dataset's field types — the whole-day typing of an extension's own texts included — SHALL read them from the loaded dataset. When it offers no raw stored dict for a datasource, the granularity renames of a stored query written below a rename gate that reads that datasource SHALL be read from the rename records of its loaded datasource config. Reading a loaded dataset SHALL never re-enter the upgrade of that same dataset.

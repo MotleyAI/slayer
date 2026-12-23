@@ -440,8 +440,10 @@ async def _plans(storage: StorageBackend, *, data_source: str | None, skipped_me
     datasets = [(d, n) for d, n in identities
                 if data_source in (None, d) and await storage._owner_of(n, data_source=d) is None]
     raws = {(d, n): await storage._load_raw_dataset_dict(name=n, data_source=d) for d, n in datasets}
+    priority = await storage.get_datasource_priority()
     memories = {m: raw for m, raw in (await storage._raw_memory_dicts()).items() if m not in skipped_memories and (
-        data_source is None or _memory_in_datasource(raw, data_source=data_source, identities=identities))}
+        data_source is None or _memory_in_datasource(raw, data_source=data_source, identities=identities,
+                                                     priority=priority))}
     datasources = {n: raw for n, raw in (await storage._raw_datasource_dicts()).items() if data_source in (None, n)}
     plans: list[_Plan] = []
     unreadable: list[DocumentOutcome] = []

@@ -157,7 +157,7 @@ from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.mode_a_variables import check_placeholders
 from slayer.storage.extension_fields import holds_removed_forms, inline_extension_fields, without_extension_fields
 from slayer.storage.qualified_references import qualified_stages, stage_readings
-from slayer.storage.stored_datasource import memory_fallback_population, raw_entities, raw_memory_datasource
+from slayer.storage.stored_datasource import entity_pins, memory_fallback_population, raw_memory_datasource
 from slayer.storage.stored_literals import LiteralGates, typed_stage
 from slayer.storage.document_mapping import (
     stored_source, validity_errors, with_dataset, with_metrics_in_slayer, without_dataset,
@@ -392,8 +392,11 @@ def every_dataset_listed() -> Generator[None]:
         _STANDALONE_ONLY.reset(token)
 
 
-def _memory_in_datasource(data: dict, *, data_source: str, identities: Sequence[tuple[str, str]]) -> bool:
-    """Whether a raw stored memory's query reads ``data_source`` (the granularity rename's scope)."""
+def _memory_in_datasource(
+    data: dict, *, data_source: str, identities: Sequence[tuple[str, str]], priority: Sequence[str],
+) -> bool:
+    """Whether a raw stored memory's query reads ``data_source`` (the granularity rename's scope); a population several
+    datasources hold reads the one its entities pin, else the first priority-listed one."""
     inline_data_source, source = memory_source_dataset(data)
     if inline_data_source is not None:
         return inline_data_source == data_source
@@ -401,8 +404,13 @@ def _memory_in_datasource(data: dict, *, data_source: str, identities: Sequence[
         return raw_memory_datasource(data, identities=identities) == data_source
     if (data_source, source) not in identities:
         return False
-    return all(d == data_source for d, n in identities if n == source) or (
-        f"{data_source}.{source}" in raw_entities(data))
+    holders = {d for d, n in identities if n == source}
+    if holders == {data_source}:
+        return True
+    pinned = {d for d, n in entity_pins(data, identities=identities) if n == source}
+    if pinned:
+        return data_source in pinned
+    return next((d for d in priority if d in holders), None) == data_source
 
 
 def _incoming_keys(*, sibling: dict, target: str, target_fields: list) -> list[tuple[Any, str | None]]:
@@ -3191,13 +3199,19 @@ class StorageBackend(ABC):
             read = [data_source]
         else:
             identities = await self._list_all_dataset_identities()
+            priority = await self.get_datasource_priority()
             unstored = sorted({d for d, _ in identities} - set(table) - set(stored)) if below_gate else []
             read = [ds for ds in [*table, *unstored]
-                    if any(_memory_in_datasource(p, data_source=ds, identities=identities) for p in probes)]
+                    if any(_memory_in_datasource(p, data_source=ds, identities=identities, priority=priority)
+                           for p in probes)]
         out: list[Renames] = []
         for ds in read:
-            renames = table.get(ds) if ds in table or ds in stored else (
-                await self._loaded_renames(ds) if below_gate else None)
+            if ds in table or ds in stored:
+                renames = table.get(ds)
+            elif below_gate:
+                renames = await self._loaded_renames(ds)
+            else:
+                renames = None
             if renames:
                 out.append(renames)
         return out

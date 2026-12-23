@@ -18,6 +18,8 @@
   store of the same documents (`tests/_storage_upgrade_cli.py`'s `warehouse_store`), and through a snapshot-style store
   of loaded datasets only; every value upgraded, nothing written. Verify: fails on import until 2.4.
 - [x] 1.6 The existing memory stored-upgrade tests stay unchanged. Verify: they pass before and after section 2.
+- [x] 1.7 `tests/test_upgrade_queries.py`: spec › "Without a datasource name the priority picks a shared population's
+  renames", through `upgrade_queries` and through a memory holding the same query. Verify: fails before 2.6.
 
 ## 2. Implementation
 
@@ -33,6 +35,9 @@
   `without_none(model_dump(mode="json"))`). Verify: 1.1 and 1.5 pass.
 - [x] 2.5 `slayer/storage/base.py`: `qualified_stored_queries` emits the 3.0 deprecation through the repo's deprecation
   helpers, behaviour unchanged. Verify: 1.4 passes.
+- [x] 2.6 `slayer/storage/base.py`: the granularity-rename scope of a stored query read without a datasource name
+  resolves a population several datasources hold as the loader does — an entity-qualified pin, else the first
+  priority-listed holder. Verify: 1.7 passes.
 
 ## 3. Docs and gates
 
