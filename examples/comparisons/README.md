@@ -8,7 +8,7 @@ the same data. Some probes expect a specific error or warning instead of a resul
 
 | Engine | Version | Runner |
 |---|---|---|
-| SLayer | this repository at HEAD (2.5.0), Python `duckdb` 1.5.2 | `slayer/run_slayer.py` |
+| SLayer | this repository at HEAD (2.6.0), Python `duckdb` 1.5.2 | `slayer/run_slayer.py` |
 | Malloy | `@malloydata/malloy` and `@malloydata/db-duckdb` 0.0.443 (bundled DuckDB 1.5.5) | `malloy/run_malloy.mjs` |
 | Cube Core | `@cubejs-backend/server` and `@cubejs-backend/duckdb-driver` 1.8.46 (bundled DuckDB 1.5.6) | `cube/run_cube.py` |
 | MetricFlow v1 | `metricflow` 0.214.0, `dbt-metricflow` 0.16.0, `dbt-core` 1.12.8, `dbt-duckdb` 1.12.0 (DuckDB 2.0.1) | `metricflow/run_metricflow.py` |
