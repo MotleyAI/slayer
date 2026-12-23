@@ -757,3 +757,17 @@ def members_first(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
         pending.remove(ready)
         out.append(ready)
     return out
+
+
+def as_table(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> SlayerDataset:
+    """A composite as a table lists it: its own names as fields and metrics, its keys, the relationships declared on
+    it alone."""
+    resolution = resolve(dataset, peers=peers)
+    return dataset.model_copy(update={"fields": resolution.fields, "metrics": resolution.metrics,
+                                      "primary_key": resolution.primary_key})
+
+
+def as_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
+    """``datasets``, each composite :func:`as_table`."""
+    peers = {d.name: d for d in datasets}
+    return [as_table(d, peers=peers) if d.composite is not None else d for d in datasets]

@@ -38,7 +38,9 @@ from slayer.core.enums import (
     TimeGranularity,
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
+from slayer.core.composite import as_tables, resolve as resolve_composite
 from slayer.core.errors import (
+    CompositeBoundaryError,
     DatasetKeyError,
     NonCellKey,
     MeasureCatalogError,
@@ -3352,6 +3354,10 @@ class SlayerQueryEngine:
         if entity_ref.endswith(".*"):
             return await self._resolve_recommend_row_count(raw=raw, entity_ref=entity_ref, suffix=suffix,
                                                            data_source=data_source), warnings
+        through = await self._recommend_composite_item(raw=raw, entity_ref=entity_ref, suffix=suffix,
+                                                       data_source=data_source)
+        if through is not None:
+            return through, warnings
         if data_source and len(name_segments(entity_ref)) == 1:
             ds, dataset_name, leaf = await self._scope_bare_name_to_datasource(
                 raw=raw, name=entity_ref, data_source=data_source,
@@ -3384,6 +3390,36 @@ class SlayerQueryEngine:
             leaf=leaf, suffix=suffix, attachment=attachment,
         )
         return item, warnings
+
+    async def _recommend_composite_item(
+        self, *, raw: str, entity_ref: str, suffix: str | None, data_source: str | None,
+    ) -> "Optional[_ResolvedItem]":
+        """An item read through a composite, on the composite: its own name, or a name a member exposes under the
+        member's alias; anything past what it reaches is refused. ``None`` when ``entity_ref`` reads no composite."""
+        parts = name_segments(entity_ref)
+        if data_source is not None and parts and parts[0] == data_source and len(parts) > 2:
+            parts = parts[1:]
+        if len(parts) < 2:
+            return None
+        head = await self.storage.get_dataset(parts[0], data_source=data_source)
+        if head is None or head.composite is None:
+            return None
+        loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=head.data_source))
+        resolution = resolve_composite(head, peers={d.name: d for d in loaded})
+        name = resolution.name(parts[1])
+        member = resolution.member(parts[1])
+        if len(parts) == 2 and name is not None and name.kind != "member":
+            metric = name.kind in ("metric", "flat_metric")
+            return _ResolvedItem(input_item=raw, data_source=head.data_source, dataset=head.name, leaf=parts[1],
+                                 suffix=suffix, attachment=suffix is not None or metric)
+        if len(parts) == 3 and member is not None and parts[2] in [*member.fields, *member.metrics]:
+            return _ResolvedItem(input_item=raw, data_source=head.data_source, dataset=head.name,
+                                 leaf=f"{parts[1]}.{parts[2]}", suffix=suffix,
+                                 attachment=suffix is not None or parts[2] in member.metrics)
+        place = head.name if name is None else f"{head.name}.{parts[1]}"
+        segment = parts[1] if name is None else parts[2] if len(parts) > 2 else parts[1]
+        raise CompositeBoundaryError(composite=head.name, place=place, segment=segment,
+                                     reachable=resolution.reachable() if member is None else member.fields)
 
     async def _resolve_dotted_recommend_item(
         self, *, raw: str, entity_ref: str, data_source: str | None,
@@ -3506,7 +3542,7 @@ class SlayerQueryEngine:
                 f"pass items from a single datasource (optionally set data_source=...)."
             )
         scoped_paths = [ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()]
-        datasets = await _all_datasets_in_datasource(self.storage, ds)
+        datasets = as_tables(await _all_datasets_in_datasource(self.storage, ds))
         datasets_by_name = {m.name: m for m in datasets}
         all_names = sorted(datasets_by_name)
         warnings = list(base_warnings)

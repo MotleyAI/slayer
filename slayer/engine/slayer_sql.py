@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from pydantic import ValidationError
 
+from slayer.core.composite import as_table, is_composite
 from slayer.core.enums import DataType
 from slayer.core.errors import AmbiguousDatasetError, SlayerSqlValueError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
@@ -23,6 +24,7 @@ from slayer.core.syntax import (
 from slayer.engine.extensions import naming_datasets
 from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
+from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
     OutputColumn, convert_statement, with_defaults,
@@ -88,6 +90,8 @@ class StorageCatalog:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
         peers = await self._source_datasets(model.data_source)
+        if is_composite(dataset):
+            dataset = await self._composite_table(dataset)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
@@ -98,6 +102,10 @@ class StorageCatalog:
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
+
+    async def _composite_table(self, dataset: SlayerDataset) -> SlayerDataset:
+        loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=dataset.data_source))
+        return as_table(dataset, peers={d.name: d for d in loaded})
 
     async def _source_datasets(self, data_source: str) -> Dict[str, SlayerDataset]:
         """``data_source``'s datasets by name, read once."""
