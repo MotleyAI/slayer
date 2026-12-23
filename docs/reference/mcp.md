@@ -452,6 +452,7 @@ field's type to match the database. [Ingestion](../concepts/ingestion.md) explai
 | | `ai_context` | [Agent context](../concepts/datasets.md#agent-context): instructions, synonyms and examples. |
 | | `meta`, `nonportable_extensions` | Your own metadata, and other tools' entries, kept as written. |
 | | `query`, `variables` | A query as the source, instead of a table, with default variables. |
+| | `composite` | Other datasets as the source, instead of a table or a query. See [Composite datasets](../concepts/composite-datasets.md). |
 | | `access_tags` | The access groups that can see it. |
 | | `semantic_model` | Adds it to this semantic model. |
 | `edit_dataset` | `dataset_name` | Required. |
@@ -463,13 +464,14 @@ field's type to match the database. [Ingestion](../concepts/ingestion.md) explai
 | | `primary_key`, `unique_keys` | Replace the keys. `[]` clears them. |
 | | `ai_context` | New agent context. `null` clears it. |
 | | `source`, `source_queries`, `query_variables` | A new source: a table or `SELECT`, or a query. |
+| | `composite` | A new composite definition. It replaces the whole definition. |
 | | `new_data_source` | Moves the dataset to another datasource. |
 | `delete_dataset` | `name`, `data_source` | The dataset to delete. |
 
 `remove` also takes `aggregations`, `relationship_edges` and `enforced_keys`. Removing a field also removes the keys it
 belongs to. A field, metric or relationship in `fields`, `metrics` or `relationships` takes `ai_context` too, and a
 field takes `dimension`, its [time role](../concepts/datasets.md#the-time-role). A delete is refused when a
-model-scoped metric or an ontology mapping still uses the dataset.
+model-scoped metric, an ontology mapping or a composite dataset still uses the dataset.
 
 ### Semantic model tools
 

@@ -12,7 +12,9 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Alias | The name you give a result column, such as `revenue`. | [Queries](queries.md) |
 | Associated metric | A metric split by a dimension it has many values of, so its rows overlap. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Cardinality | How many rows match on each side of a relationship, such as many orders to one customer. | [Datasets](datasets.md#relationship-cardinality) |
+| Composite dataset | A dataset built from other datasets, its members. A query through it reaches only what it lists. | [Composite datasets](composite-datasets.md) |
 | Concept | A thing your business talks about in an ontology, such as `Order` or `Money`. | [Ontologies](ontologies.md) |
+| Constellation | Several facts on shared dimensions. In SLayer, a composite dataset with `shared` relationships. | [Composite datasets](composite-datasets.md#by-shared-relationships) |
 | Conformance | The rules a query or a SLayer SQL statement follows: `slayer`, or `ossie` for the Ossie standard only. | [SLayer SQL](../interfaces/slayer-sql.md#conformances) |
 | Cross-dataset query | A query that uses fields and metrics from several related datasets. SLayer adds the joins. | [Cross-dataset queries](cross-dataset-queries.md) |
 | Dataset | A description of one table: the columns you can query, saved metrics and how it joins to others. | [Datasets](datasets.md) |
@@ -21,6 +23,8 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Date range | The dates a time dimension returns, such as `"last 6 months"`. | [Time](time.md#date_range) |
 | Description | Text on a dataset, field or metric that says what it means. Your agent reads it to choose. | [Datasets](datasets.md) |
 | Dimension | What a query groups by. You get one row per value. | [Queries](queries.md#dimensions) |
+| Entity | MetricFlow's word for one business object over several tables. In SLayer, a composite dataset by `key`. | [Composite datasets](composite-datasets.md#by-key) |
+| Explore | Looker's set of joins from one base view. In SLayer, a composite dataset by `base`. | [Composite datasets](composite-datasets.md#by-base) |
 | Expression | A formula for a value, such as `sum(orders.order_total) / count(orders.*)`. | [Expressions](expressions.md) |
 | Field | A column you can query, as it is in the table or computed with SQL. | [Datasets](datasets.md#fields) |
 | Filter | A condition that chooses which rows a query counts, or which result rows it keeps. | [Filters](filters.md) |
@@ -32,6 +36,7 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Mapping | A document that says which dataset fields hold each concept of an ontology. | [Ontologies](ontologies.md) |
 | MCP | The protocol your agent uses to call SLayer's tools. | [MCP](../reference/mcp.md) |
 | Measure | A metric used as a column in SLayer SQL. | [SLayer SQL](../interfaces/slayer-sql.md) |
+| Member | A dataset a composite dataset reads, under its alias, such as `sales.orders`. | [Composite datasets](composite-datasets.md#members) |
 | Memory | A note about your data, linked to the datasets, fields or metrics it is about. | [Memories](memories.md) |
 | Metric | A number a query returns, such as `count(orders.*)`. A saved metric has a name on its dataset. | [Queries](queries.md#metrics) |
 | Model-scoped metric | A metric over several datasets of a semantic model. Queries name it bare. | [Semantic models](semantic-models.md#model-scoped-metrics) |
@@ -63,3 +68,4 @@ dataset, field, metric and memory. Each entry links to the page that explains it
 | Time zone | The clock a query reads timestamps on, such as `Europe/Berlin`. | [Time](time.md#time-zones) |
 | Transform | A function that reads a metric's values in other result rows, such as `change` or `cumsum`. | [Expressions](expressions.md#transform-functions) |
 | Variable | A `{name}` in a query or dataset, filled with a value when the query runs. | [Filters](filters.md#variables) |
+| View (Cube) | A Cube view: members of several cubes under one name. It imports as a composite dataset. | [Import from Cube](../cube/cube_import.md#a-view-becomes-a-composite-dataset) |

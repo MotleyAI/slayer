@@ -32,6 +32,7 @@ nav = [
   ]},
   { "Model your data" = [
     { "Datasets" = "concepts/datasets.md" },
+    { "Composite datasets" = "concepts/composite-datasets.md" },
     { "Semantic models" = "concepts/semantic-models.md" },
     { "Ontologies and mappings" = "concepts/ontologies.md" },
     { "Ingestion" = "concepts/ingestion.md" },

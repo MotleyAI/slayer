@@ -116,6 +116,7 @@ For the document on [Import from Ossie](osi_import.md), `diff` prints nothing: t
 | A dataset on a table | A dataset whose `source` is the table. |
 | A dataset on a SQL query | A dataset whose `source` is the SQL. |
 | A dataset on a saved query | A dataset whose `source` is the generated SQL, with variables at their defaults. |
+| A [composite dataset](../concepts/composite-datasets.md) | A dataset with the composite's own fields. Its members and what they expose are in its `SLAYER` entry, so an import brings it back as a composite. |
 | A dataset's `filters` | A `source` that selects only the rows that pass. |
 | A field | A field whose expression reads the source's columns. |
 | A field's `filter` | `CASE WHEN <filter> THEN <value> END`. |
@@ -143,6 +144,7 @@ The report lists each item with a workaround.
 | A field that reads a joined dataset, a transform such as `cumsum`, `first` or `last` | Kept only in the `SLAYER` entry. Dropped with `--no-extensions`. |
 | An inner-join or trusted relationship, with `--no-extensions` | Exported, but imports back as a plain left join. |
 | A dataset with access tags, with `--no-extensions` | Dropped, so that it does not become public. |
+| A composite dataset, with `--no-extensions` | Exported as a dataset on the SQL SLayer generates for it, with its own fields. Its members, bindings and exposure are not exported. |
 
 Connections, memories and sampled values are never exported.
 
