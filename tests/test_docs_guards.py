@@ -222,7 +222,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
     },
     "Tutorials": {
         "examples/09_lightning_talk/lightning_talk.md", "examples/04_time/time.md", "examples/15_duckdb/duckdb.md",
-        "examples/schema-drift.md", "examples/11_dbt_metricflow/dbt_metricflow.md",
+        "examples/connect-team-agents.md", "examples/schema-drift.md", "examples/11_dbt_metricflow/dbt_metricflow.md",
         "examples/17_cube_import/cube_import.md", "examples/13_osi_import/osi_import.md",
     },
     "Reference": {

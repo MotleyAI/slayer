@@ -77,6 +77,7 @@ nav = [
   ]},
   { "Tutorials" = [
     { "SLayer in 10 minutes" = "examples/09_lightning_talk/lightning_talk.md" },
+    { "Connect your team's agents" = "examples/connect-team-agents.md" },
     { "Compare revenue over time" = "examples/04_time/time.md" },
     { "Query a CSV file with DuckDB" = "examples/15_duckdb/duckdb.md" },
     { "Fix schema drift" = "examples/schema-drift.md" },
