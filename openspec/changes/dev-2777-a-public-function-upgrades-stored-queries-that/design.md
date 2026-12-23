@@ -87,8 +87,9 @@ inaccessible ≡ deleted), system 5 (async-first), 6 (Pydantic, no dataclasses),
 13. **Docs**: `docs/upgrading/2.0.md` › Python API (`#stored-documents`), after `upgrade_datasets`: a paragraph and
     example (catching `DatasourceNotFoundError`), plus one line on the deprecation. **Tests**: the spec scenarios in the
     stored-upgrade suite; the integrator suite gains `tests/test_integrator_1x_stored_queries.py`, running a 1.x (v6)
-    query set through the integrator's `ReadOnlyStorage` wrapped in `AccessFilteredStorage`, and through a snapshot-style
-    store of loaded datasets only. (default)
+    query set through the integrator's `ReadOnlyStorage`, through `AccessFilteredStorage` over a YAML store of the same
+    documents (an access view lists memories, which `ReadOnlyStorage` refuses), and through a snapshot-style store of
+    loaded datasets only. (default; user for the split)
 
 ## Risks / Trade-offs
 
