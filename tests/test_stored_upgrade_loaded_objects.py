@@ -5,9 +5,11 @@ Spec: models/stored-upgrade › A store without raw stored documents upgrades fr
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
+from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.storage import upgrade as stored_upgrade
 from tests import _upgrade_queries_fixtures as uq
 
@@ -52,6 +54,36 @@ async def test_a_memory_through_a_snapshot_store(tmp_path: Path) -> None:
     loaded = memory.query.model_dump(mode="json", exclude_none=True)
     assert loaded["extensions"][0]["metrics"] == [LATE_UPGRADED]
     assert loaded["time_dimensions"] == LEFT_RENAMED
+
+
+class _UpgradingOnLoad(uq.SnapshotStorage):
+    """No raw stored dicts, but ``get_dataset`` upgrades a stored dict through the base load pipeline."""
+
+    def __init__(self, *, raws: dict[tuple[str, str], dict[str, Any]], datasources: list[DatasourceConfig]) -> None:
+        super().__init__(datasets=[], datasources=datasources)
+        self._raws = raws
+
+    async def get_dataset(self, name: str, data_source: str | None = None) -> SlayerDataset | None:
+        target = await self._resolve_target_or_none(name, data_source=data_source)
+        raw = self._raws.get(target) if target is not None else None
+        if raw is None or target is None:
+            return None
+        return await self._migrate_and_refine_on_load(name=name, data=copy.deepcopy(raw), data_source=target[0])
+
+    async def _list_all_dataset_identities(self) -> list[tuple[str, str]]:
+        return sorted(self._raws)
+
+
+async def test_an_upgrading_store_without_raw_dicts_never_reenters_a_load(tmp_path: Path) -> None:
+    snapshot = await uq.snapshot_of(await uq.shop_store(str(tmp_path)))
+    orders = {**uq.orders_doc(), "measures": [LATE]}
+    storage = _UpgradingOnLoad(raws={(uq.DS, "orders"): orders, (uq.DS, "customers"): uq.customers_doc()},
+                               datasources=[d for n in await snapshot.list_datasources()
+                                            if (d := await snapshot.get_datasource(n))])
+    with uq.quiet():
+        loaded = await storage.get_dataset("orders", data_source=uq.DS)
+    assert loaded is not None
+    assert "late" in {m.name for m in loaded.metrics}
 
 
 async def test_a_query_backed_dataset_in_a_snapshot_store(tmp_path: Path) -> None:

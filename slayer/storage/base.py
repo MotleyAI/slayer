@@ -250,6 +250,8 @@ _RENAME_PASS: ContextVar[dict[object, tuple[Mapping[str, Renames], Mapping[str, 
     "_RENAME_PASS", default=None)
 # The stored datasets whose extension fields are being inlined (their own loads must not recurse into them).
 _INLINING: ContextVar[frozenset[tuple[str, str]]] = ContextVar("_INLINING", default=frozenset())
+# The stored datasets whose upgrade is in progress (never read back as loaded meanwhile).
+_UPGRADING: ContextVar[frozenset[tuple[str, str]]] = ContextVar("_UPGRADING", default=frozenset())
 #: The versions whose saves wrote qualified references.
 _QUALIFIED_AT = {"SlayerModel": 28, "SlayerQuery": 17, "Memory": 13}
 
@@ -3462,11 +3464,15 @@ class StorageBackend(ABC):
                 data, await self._custom_bucket_calls(data_sources=[data_source]),
                 keys=keys_for(entity="SlayerModel", version=pre_version),
             )
-        typing = StoredDatasets()
-        if needs_typing(data):
-            typing = (await self._stored_datasets(data_source)).model_copy(update={"stages": _stage_names(data)})
-        with typing_with(typing):
-            dataset, changes = await self._migrated_dataset(name=name, data=data, data_source=data_source)
+        token = _UPGRADING.set(_UPGRADING.get() | {(data_source, name)})
+        try:
+            typing = StoredDatasets()
+            if needs_typing(data):
+                typing = (await self._stored_datasets(data_source)).model_copy(update={"stages": _stage_names(data)})
+            with typing_with(typing):
+                dataset, changes = await self._migrated_dataset(name=name, data=data, data_source=data_source)
+        finally:
+            _UPGRADING.reset(token)
         return dataset, changes or settled
 
     async def _migrated_dataset(self, *, name: str, data: dict, data_source: str) -> tuple[SlayerDataset, bool]:
@@ -3794,7 +3800,7 @@ class StorageBackend(ABC):
             if ds != data_source:
                 continue
             raw = await self._cached_raw_dataset_dict(name=name, data_source=ds)
-            if raw is None and (ds, name) not in _INLINING.get():
+            if raw is None and (ds, name) not in _INLINING.get() | _UPGRADING.get():
                 raw = await self._loaded_dataset_dict(name=name, data_source=ds)
             if isinstance(raw, dict):
                 datasets[name] = dataset_in(raw, LEGACY_KEYS)
