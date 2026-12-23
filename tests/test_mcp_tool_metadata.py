@@ -1,4 +1,4 @@
-"""Every MCP tool's title, behaviour annotations and output schema, and the behaviour its hints promise."""
+"""Every MCP tool's title, behaviour annotations, no output schema, and the behaviour its hints promise."""
 
 from __future__ import annotations
 
@@ -174,15 +174,6 @@ class TestToolTable:
             hints = (tool.annotations.read_only_hint, tool.annotations.destructive_hint,
                      tool.annotations.idempotent_hint, tool.annotations.open_world_hint)
             assert hints == (read_only, destructive, idempotent, open_world), name
-
-    async def test_output_schema_is_the_wrapped_result_string(self, tmp_path: Path) -> None:
-        for name, tool in (await _listed_tools(tmp_path)).items():
-            schema = tool.output_schema
-            assert schema is not None, name
-            assert schema["type"] == "object", name
-            assert set(schema["properties"]) == {"result"}, name
-            assert schema["properties"]["result"]["type"] == "string", name
-            assert schema["required"] == ["result"], name
 
 
 class TestRegistrationGuard:
