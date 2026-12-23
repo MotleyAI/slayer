@@ -14,6 +14,9 @@ from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, n
 from pydantic import BaseModel
 
 from slayer.core.errors import (
+    PartKind,
+    QueryPart,
+    located,
     AmbiguousRelationshipPathError,
     MetricCycleError,
     QueryExtensionError,
@@ -678,27 +681,22 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     )
 
     # Any time-needing transform still at time_key=None means no resolvable TD.
-    check_time_transforms_resolved(roots=[
-        *(dm.bound.value_key for dm in declared_metrics),
-        *(bf.value_key for bf in bound_filters),
-        *(spec.bound.value_key for spec in order_specs),
-    ], remedy=first_bucket_remedy(dm.bound.value_key for dm in declared_metrics[:n_dims]))
+    axis_remedy = first_bucket_remedy(dm.bound.value_key for dm in declared_metrics[:n_dims])
+    for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
+                                      filter_texts=bound_filter_texts, order_specs=order_specs):
+        with located(entry):
+            check_time_transforms_resolved(roots=[root], remedy=axis_remedy)
 
     # Transform-input typing runs pre-lowering, where change/change_pct are still
     # single nodes (their desugar duplicates the offending input).
     _proj_dim_dms, _proj_td_dms, _ = partition_declared_metrics(
         declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
     )
-    check_transform_inputs(
-        roots=[
-            *(dm.bound.value_key for dm in declared_metrics),
-            *(bf.value_key for bf in bound_filters),
-            *(spec.bound.value_key for spec in order_specs),
-        ],
-        projected_grain_keys=frozenset(
-            dm.bound.value_key for dm in (*_proj_dim_dms, *_proj_td_dms)
-        ),
-    )
+    projected_grain_keys = frozenset(dm.bound.value_key for dm in (*_proj_dim_dms, *_proj_td_dms))
+    for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
+                                      filter_texts=bound_filter_texts, order_specs=order_specs):
+        with located(entry):
+            check_transform_inputs(roots=[root], projected_grain_keys=projected_grain_keys)
 
     declared_metrics, bound_filters, order_specs = _map_bound_keys(
         lambda vk: _resolve_shift_units(vk, bundle=bundle),
@@ -755,8 +753,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
 
     def _validate_partition_keys(key: AggregateKey | TransformKey) -> Grain:
         label = (
-            f"transform {key.op!r}" if isinstance(key, TransformKey)
-            else f"aggregation {key.agg!r}"
+            QueryPart(kind=PartKind.TRANSFORM, name=key.op) if isinstance(key, TransformKey)
+            else QueryPart(kind=PartKind.AGGREGATION, name=key.agg)
         )
         lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys or key in _dimension_transforms
         new_pks = []
@@ -1713,6 +1711,23 @@ def _bound_metric(
         )
 
 
+def _located_roots(declared_metrics: Sequence[DeclaredMetric], *, bound_filters: Sequence[BoundFilter],
+                   filter_texts: Sequence[Optional[str]],
+                   order_specs: Sequence[OrderSpec]) -> List[Tuple[Optional[QueryPart], ValueKey]]:
+    """Every root the query's positions read, each with the native entry holding it."""
+    texts = [*filter_texts, *([None] * (len(bound_filters) - len(filter_texts)))]
+    return [
+        *((dm.origin, dm.bound.value_key) for dm in declared_metrics),
+        *((QueryPart(kind=PartKind.FILTERS, name=t) if t else None, bf.value_key) for bf, t in zip(bound_filters, texts)),
+        *((QueryPart(kind=PartKind.ORDER, index=i), spec.bound.value_key) for i, spec in enumerate(order_specs)),
+    ]
+
+
+def _declared_by(dm: DeclaredMetric, *, kind: PartKind, index: int) -> DeclaredMetric:
+    """``dm`` noting the native entry declaring it."""
+    return dm.model_copy(update={"origin": QueryPart(kind=kind, name=dm.public_name, index=index)})
+
+
 def _merged_metrics(bound: List[_BoundMetric]) -> List[DeclaredMetric]:
     """Unaliased entries sharing a derived key merge when they are one value with one metadata; two different values
     colliding there fail loudly. Aliased collisions raise downstream as declared-more-than-once."""
@@ -1868,9 +1883,11 @@ def _declared_metrics_from_query(
         *(metrics[i].claim for i in sorted(metrics)),
     ])
     declared = [
-        *(dims[i][0] for i in sorted(dims)),
-        *_declared_time_dimensions([tds[i] for i in sorted(tds)], scope=scope, bundle=bundle, guard=guard),
-        *_merged_metrics([metrics[i] for i in sorted(metrics)]),
+        *(_declared_by(dims[i][0], kind=PartKind.DIMENSIONS, index=i) for i in sorted(dims)),
+        *(_declared_by(dm, kind=PartKind.TIME_DIMENSIONS, index=i) for i, dm in zip(sorted(tds), _declared_time_dimensions(
+            [tds[i] for i in sorted(tds)], scope=scope, bundle=bundle, guard=guard), strict=True)),
+        *_merged_metrics([metrics[i].model_copy(update={"declared": _declared_by(
+            metrics[i].declared, kind=PartKind.METRICS, index=i)}) for i in sorted(metrics)]),
     ]
     column_reads = _uncoerced_column_reads(declared)
     positions = QueryNames(frame=frame)
@@ -2487,7 +2504,7 @@ def _check_time_dimension(
         )
         name = td.alias or td.field
         check_computed_dimension(name=name, bound=btd.bound, distinct_dimension_values=distinct_dimension_values,
-                                 location=f"time dimension {name!r}")
+                                 part=QueryPart(kind=PartKind.TIME_DIMENSIONS, name=name))
         field_type = time_dimension_type(source, field_type=scope_field_type(scope=scope, bundle=bundle))
     check_time_dimension_field(
         name=td.field,

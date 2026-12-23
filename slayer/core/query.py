@@ -33,6 +33,8 @@ from slayer.core.direction import normalize_direction
 from slayer.core import vocabulary
 from slayer.core.enums import DataType, TimeGranularity, TypeKind, stored_datatype
 from slayer.core.errors import (
+    Remedy,
+    RemedyKind,
     ColonSpellingError,
     DistinctDimensionValuesError,
     FieldTextError,
@@ -2191,9 +2193,7 @@ class SlayerQuery(QueryInput):
             raise DistinctDimensionValuesError(
                 summary=f"distinct_dimension_values=False requires an empty `metrics` "
                 f"field, but {n} metric(s) were supplied.",
-                suggestion="Either remove the metrics (and any other metric "
-                "references) or set distinct_dimension_values=True (the default) "
-                "to keep the auto-aggregating behaviour.",
+                remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_METRICS)],
             )
         if not self.dimensions and not self.time_dimensions:
             raise DistinctDimensionValuesError(

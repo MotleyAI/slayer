@@ -11,6 +11,8 @@ from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 from slayer.core.keys import KeyPath
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
+    Remedy,
+    RemedyKind,
     SlayerError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
@@ -770,7 +772,7 @@ def _extended(
     if name == TIME_SPINE_DATASET or (dataset is not None and is_spine(dataset)):
         raise TimeSpineError(
             summary=f"{TIME_SPINE_DATASET!r} cannot be extended.",
-            suggestion="Bucket its timestamp in time_dimensions; add fields or relationships to the datasets instead.",
+            remedies=[Remedy(kind=RemedyKind.SPINE_EXTEND)],
         )
     if dataset is not None:
         return dataset

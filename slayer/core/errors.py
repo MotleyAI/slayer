@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Generator
 from enum import Enum
 from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 
@@ -432,8 +433,161 @@ def _format_error_message(
     return "\n".join(lines)
 
 
+class RemedyKind(StrEnum):
+    """A fix a refusal names, one per wording; each language renders it in its own terms."""
+
+    TIME_AXIS = "time_axis"
+    ONE_TIME_AXIS = "one_time_axis"
+    TIME_BUCKET = "time_bucket"
+    PARTITION_FIELD = "partition_field"
+    PARTITION_KEY = "partition_key"
+    PARTITION_BUCKET = "partition_bucket"
+    EVERY_VALUE = "every_value"
+    SPLIT_OR_GROUP = "split_or_group"
+    GROUP_OR_AGGREGATE = "group_or_aggregate"
+    WRAP_IN_AGGREGATE = "wrap_in_aggregate"
+    REACHED_FIELDS = "reached_fields"
+    RAW_ROWS_NO_METRICS = "raw_rows_no_metrics"
+    RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
+    RAW_ROWS_FINER = "raw_rows_finer"
+    SPINE_USE = "spine_use"
+    SPINE_BUCKET = "spine_bucket"
+    SPINE_FILTER = "spine_filter"
+    SPINE_EXTEND = "spine_extend"
+    METRIC_CONDITION = "metric_condition"
+    TRANSFORM_LEAF = "transform_leaf"
+    NON_CELL_KEYS = "non_cell_keys"
+
+
+class Remedy(BaseModel):
+    """A fix of ``kind``, over the ``references`` it names (native spellings)."""
+
+    kind: RemedyKind
+    references: List[str] = []
+
+    def reference(self, index: int, default: str) -> str:
+        return self.references[index] if index < len(self.references) else default
+
+
+def _remedy_list(references: Sequence[str]) -> str:
+    return ", ".join(references) or "(none)"
+
+
+def _remedy_subject(remedy: Remedy) -> str:
+    return remedy.reference(0, "the field")
+
+
+#: Each remedy as a native query object's advice: today's text, byte for byte.
+_NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
+    RemedyKind.TIME_AXIS: lambda r: ("Add a single time_dimensions entry, or set main_time_dimension to select among "
+                                     "multiple time dimensions."),
+    RemedyKind.ONE_TIME_AXIS: lambda r: "Add a single time_dimensions entry.",
+    RemedyKind.TIME_BUCKET: lambda r: (f"Group by the time bucket {_remedy_subject(r)}: an extraction is an integer, never a "
+                                       f"time axis."),
+    RemedyKind.PARTITION_FIELD: lambda r: (f"Add it to dimensions/time_dimensions, or choose one of: "
+                                           f"{_remedy_list(r.references[1:])}."),
+    RemedyKind.PARTITION_KEY: lambda r: (f"Add it to dimensions/time_dimensions (as a computed dimension), or choose "
+                                         f"one of: {_remedy_list(r.references[1:])}."),
+    RemedyKind.PARTITION_BUCKET: lambda r: f"Add it to time_dimensions, or choose one of: {_remedy_list(r.references[1:])}.",
+    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, name a population, or use a spine time "
+                                       "dimension."),
+    RemedyKind.SPLIT_OR_GROUP: lambda r: ("Split the top-level AND conjuncts so each resolves in one typing, or add the "
+                                          "row-level reference to the query dimensions."),
+    RemedyKind.GROUP_OR_AGGREGATE: lambda r: "Add the row-level reference to the query dimensions, or aggregate it.",
+    RemedyKind.WRAP_IN_AGGREGATE: lambda r: (f"Wrap it in an aggregation (e.g., 'sum({_remedy_subject(r)})', "
+                                             f"'avg({_remedy_subject(r)})'), or add it to the query dimensions. For COUNT(*), "
+                                             f"use 'count(<dataset>.*)'."),
+    RemedyKind.REACHED_FIELDS: lambda r: ("Read only fields the population reaches beside the aggregate, or split the "
+                                          "top-level AND conjuncts so each resolves in one typing."),
+    RemedyKind.RAW_ROWS_NO_METRICS: lambda r: ("Either remove the metrics (and any other metric references) or set "
+                                               "distinct_dimension_values=True (the default) to keep the "
+                                               "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: ("Either remove the metric reference, or set "
+                                                 "distinct_dimension_values=True (the default) to keep the "
+                                                 "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
+                                          "covering unique key, or set distinct_dimension_values=True (the default)."),
+    RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "
+                                     "(time_dimensions=[{dimension: time_spine.timestamp, granularity: month, "
+                                     "date_range: [...]}]) or inside a date_range / bound filter; for other date logic "
+                                     "use the fact's own time field."),
+    RemedyKind.SPINE_BUCKET: lambda r: ("Bucket time_spine.timestamp itself (time_dimensions=[{dimension: "
+                                        "time_spine.timestamp, granularity: month, date_range: [...]}]) and compute "
+                                        "other date logic from the fact's own field."),
+    RemedyKind.SPINE_FILTER: lambda r: ("Filter the fact's own time field instead, or add it as a time dimension "
+                                        "(time_dimensions) on that field."),
+    RemedyKind.SPINE_EXTEND: lambda r: ("Bucket its timestamp in time_dimensions; add fields or relationships to the "
+                                        "datasets instead."),
+    RemedyKind.METRIC_CONDITION: lambda r: "Use query-level filters for metric conditions.",
+    RemedyKind.TRANSFORM_LEAF: lambda r: (f"Aggregate the leaf — e.g. {r.reference(0, 'op')}(sum("
+                                          f"{r.reference(1, '<field>')})) — project '{r.reference(1, '<field>')}' as a "
+                                          f"query dimension, or compute it in an earlier stage of a multi-stage "
+                                          f"`source_queries` dataset."),
+    RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_remedy_subject(r)}.",
+}
+
+
+def remedies_text(remedies: Sequence[Remedy], render: Callable[[Remedy], str]) -> str:
+    """``remedies`` rendered by ``render``, one sentence after another."""
+    return " ".join(render(r) for r in remedies)
+
+
+def native_remedy(remedy: Remedy) -> str:
+    """``remedy`` as a native query object's advice."""
+    return _NATIVE_REMEDIES[remedy.kind](remedy)
+
+
+class PartKind(StrEnum):
+    """A part of a native query object a refusal is placed at: an entry list, or a call inside an entry."""
+
+    DIMENSIONS = "dimensions"
+    TIME_DIMENSIONS = "time_dimensions"
+    METRICS = "metrics"
+    FILTERS = "filters"
+    ORDER = "order"
+    TRANSFORM = "transform"
+    AGGREGATION = "aggregation"
+
+    @property
+    def label(self) -> str:
+        return _PART_LABELS[self]
+
+    @classmethod
+    def of_label(cls, label: str) -> "PartKind":
+        return next(k for k, v in _PART_LABELS.items() if v == label)
+
+
+_PART_LABELS = {PartKind.DIMENSIONS: "dimension", PartKind.TIME_DIMENSIONS: "time dimension",
+                PartKind.METRICS: "metric", PartKind.FILTERS: "filter", PartKind.ORDER: "order item",
+                PartKind.TRANSFORM: "transform", PartKind.AGGREGATION: "aggregation"}
+#: The parts a statement writes an entry of.
+ENTRY_KINDS = frozenset({PartKind.DIMENSIONS, PartKind.TIME_DIMENSIONS, PartKind.METRICS, PartKind.FILTERS,
+                         PartKind.ORDER})
+
+
+class QueryPart(BaseModel):
+    """A place in a native query: its ``kind``, the ``name`` it shows (an entry's public name, a filter's text, a
+    call's operator), the ``stage`` holding it (``None`` for the final query) and its ``index`` in its entry list."""
+
+    kind: PartKind
+    name: str | None = None
+    stage: str | None = None
+    index: int | None = None
+
+    @classmethod
+    def labelled(cls, label: str, name: str | None) -> "QueryPart":
+        """The part a native location ``<label> <name>`` names."""
+        return cls(kind=PartKind.of_label(label), name=name)
+
+    def native(self) -> str:
+        """The part as a native query object's location."""
+        return self.kind.label if self.name is None else f"{self.kind.label} {self.name!r}"
+
+
 class QueryTypeError(SlayerError):
-    """Base of the checker's query type errors; only its concrete families are raised."""
+    """Base of the checker's query type errors; only its concrete families are raised. A typed ``part`` and
+    ``remedies`` are rendered as its ``location`` and ``suggestion``; ``entry`` is the native query entry holding the
+    refused part, when known."""
 
     def __init__(
         self,
@@ -443,20 +597,80 @@ class QueryTypeError(SlayerError):
         scope: str | None = None,
         suggestion: str | None = None,
         extras: List[Tuple[str, str]] | None = None,
+        remedies: Sequence[Remedy] | None = None,
+        part: QueryPart | None = None,
     ) -> None:
         if type(self) is QueryTypeError:
             raise TypeError("QueryTypeError is abstract; raise a concrete family class.")
+        self.remedies = list(remedies or [])
+        self.part = part
+        self.entry = part if part is not None and part.kind in ENTRY_KINDS else None
         self.summary = summary
-        self.location = location
+        self.location = part.native() if location is None and part is not None else location
         self.scope = scope
-        self.suggestion = suggestion
+        self.suggestion = remedies_text(self.remedies, native_remedy) if suggestion is None and self.remedies \
+            else suggestion
+        self.extras = list(extras or [])
         super().__init__(_format_error_message(
-            cls_name=type(self).__name__, summary=summary, location=location,
-            scope=scope, suggestion=suggestion, extras=extras,
+            cls_name=type(self).__name__, summary=summary, location=self.location,
+            scope=scope, suggestion=self.suggestion, extras=extras,
         ))
 
     def __reduce__(self):
         return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
+
+    def reworded(self, fn: Callable[[str], str]) -> Self:
+        """This error with ``fn`` applied to its message and text attributes."""
+        args = tuple(fn(a) if isinstance(a, str) else a for a in self.args)
+        exc = type(self).__new__(type(self))
+        Exception.__init__(exc, *args)
+        exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
+        return exc
+
+    def restated(self, *, location: str | None, suggestion: str | None) -> Self:
+        """This error with its place and fix given another wording; its class, summary and parts kept."""
+        exc = type(self).__new__(type(self))
+        state = getattr(self, "__dict__", {})
+        message = _format_error_message(cls_name=type(self).__name__, summary=self.summary, location=location,
+                                        scope=self.scope, suggestion=suggestion, extras=state.get("extras"))
+        Exception.__init__(exc, message)
+        exc.__dict__.update({**state, "location": location, "suggestion": suggestion})
+        exc.__cause__, exc.__context__, exc.__traceback__ = self.__cause__, self.__context__, self.__traceback__
+        exc.__notes__ = list(getattr(self, "__notes__", []))
+        return exc
+
+    def located(self, entry: QueryPart) -> None:
+        """Note ``entry``, the native entry holding the refused part, unless an entry with an index is noted."""
+        held = getattr(self, "entry", None)
+        if held is None or (held.index is None and held.kind == entry.kind):
+            self.entry = entry if held is None else held.model_copy(update={"index": entry.index})
+
+    def staged(self, stage: str | None) -> None:
+        """Note the stage of the native query holding the refused entry."""
+        held = getattr(self, "entry", None)
+        if held is not None and held.stage is None:
+            self.entry = held.model_copy(update={"stage": stage})
+
+
+@contextlib.contextmanager
+def staged_refusals(stage: str | None) -> Generator[None]:
+    """Within the block, a ``QueryTypeError`` raised notes ``stage`` as the native query holding its entry."""
+    try:
+        yield
+    except QueryTypeError as error:
+        error.staged(stage)
+        raise
+
+
+@contextlib.contextmanager
+def located(entry: QueryPart | None) -> Generator[None]:
+    """Within the block, a ``QueryTypeError`` raised notes ``entry`` as the native entry holding its part."""
+    try:
+        yield
+    except QueryTypeError as error:
+        if entry is not None:
+            error.located(entry)
+        raise
 
     def reworded(self, fn: Callable[[str], str]) -> Self:
         """This error with ``fn`` applied to its message and text attributes."""
@@ -620,12 +834,17 @@ class _NonCellKeyRefusal(QueryTypeError):
         suggestion: str | None = None,
         extras: List[Tuple[str, str]] | None = None,
         non_cell_keys: Sequence[NonCellKey] = (),
+        remedies: Sequence[Remedy] | None = None,
+        part: QueryPart | None = None,
     ) -> None:
         self.non_cell_keys = list(non_cell_keys)
         explained = non_cell_keys_text(self.non_cell_keys)
-        if explained:
+        if explained and remedies:
+            remedies = [*remedies, Remedy(kind=RemedyKind.NON_CELL_KEYS, references=[explained])]
+        elif explained:
             suggestion = f"{suggestion} Or: {explained}." if suggestion else f"{explained}."
-        super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras)
+        super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras,
+                         remedies=remedies, part=part)
 
 
 class PartitionKeyError(_NonCellKeyRefusal):
@@ -1031,7 +1250,7 @@ class DuplicateMetricNameError(NameCollisionError):
         self.occurrences = list(occurrences)
         super().__init__(
             summary="The metric name is declared more than once.",
-            location=f"metric {name!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=name),
             extras=[("occurrences", repr(self.occurrences))],
         )
 
@@ -1045,7 +1264,7 @@ class _RetiredCanonicalAliasShadowsFieldError(NameCollisionError):
         self.dataset = dataset
         super().__init__(
             summary=f"The canonical alias {canonical!r} shadows a source field on dataset {dataset!r}.",
-            location=f"metric {expression!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=expression),
         )
 
 

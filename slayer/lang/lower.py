@@ -13,6 +13,7 @@ from slayer.core.minting import mint
 from slayer.core.deprecation import deprecated_input, outside_stacklevel
 from slayer.core.enums import Conformance, DataType
 from slayer.core.errors import (
+    QueryPart,
     GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
     SlayerSqlParameterError, SlayerSqlRelationError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
@@ -31,7 +32,7 @@ from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, t
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
-from slayer.lang.native import Native
+from slayer.lang.native import Native, WrittenPart
 from slayer.lang.options import ITEM_KEYS, read_extensions, read_options, read_settings
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
@@ -92,6 +93,15 @@ class Conversion(BaseModel):
     rows: Optional[List[Dict[str, Any]]] = None
     native_named: List[str] = []
     native_final: bool = False
+    #: The statement part behind each native entry, filter and order entry.
+    parts: List[WrittenPart] = []
+
+    def written(self, part: QueryPart) -> Optional[str]:
+        """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
+        ``None`` when no one part is."""
+        found = {w.text for w in self.parts if w.stage == part.stage and w.kind == str(part.kind) and (
+            w.index == part.index if part.index is not None else part.name is not None and w.native == part.name)}
+        return found.pop() if len(found) == 1 else None
 
     def statement_values(self, entry: Dict[str, Any]) -> bool:
         """Whether native query ``entry`` reads its ``{name}`` placeholders as statement values."""
@@ -124,6 +134,8 @@ class _Item(BaseModel):
     native: Optional[str] = None  # its native entry's alias, once placed: never the SQL alias but as written
     entry: str = ""
     index: int = -1
+    #: Written in the statement: its entry is placed at it.
+    shown: bool = True
 
 
 class _Cte(BaseModel):
@@ -393,6 +405,7 @@ class Lowering:
         self.look_alikes: Dict[str, None] = {}
         self.native_named: Set[str] = set()
         self.native_final = False
+        self.written: List[WrittenPart] = []
         self.strict = conformance is Conformance.OSSIE
         self.prefer = data_source
         self.data_source: Optional[str] = None
@@ -415,11 +428,11 @@ class Lowering:
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
         return (len(self.stages), len(self.guards), len(self.warnings), set(self._warned), self.anchor, self.data_source,
-                dict(self._ctes), set(self.native_named))
+                dict(self._ctes), set(self.native_named), len(self.written))
 
     def rollback(self, mark: Tuple[Any, ...]) -> None:
-        stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named = mark
-        del self.stages[stages:], self.guards[guards:], self.warnings[warnings:]
+        stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written = mark
+        del self.stages[stages:], self.guards[guards:], self.warnings[warnings:], self.written[written:]
         self._warned, self._ctes = warned, ctes
 
     def string_literal(self, text: str) -> None:
@@ -504,7 +517,8 @@ class Lowering:
         guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
-                          native_named=sorted(self.native_named), native_final=self.native_final)
+                          native_named=sorted(self.native_named), native_final=self.native_final,
+                          parts=self.written)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -726,6 +740,7 @@ class Lowering:
             native.dimensions = [{"field": "1", "alias": self.key()}]
         chosen = self.fresh_stage(name)
         self.stages.append(native.dump(chosen))
+        self.written += native.provenance(chosen)
         if native.native_names:
             self.native_named.add(chosen)
         return chosen
@@ -891,6 +906,8 @@ class _SelectLowering:
         self.settings: Dict[str, Any] = {}
         self.extensions: List[Dict[str, Any]] = []
         self.native_names = False
+        #: Each condition this query's filters bind, by its native text: as written.
+        self.conditions: Dict[str, str] = {}
         self.named_keys: Set[int] = set()
         #: Its ``QUALIFY`` holds conditions: its rows are read only after them.
         self.qualified = False
@@ -1278,7 +1295,9 @@ class _SelectLowering:
         self.owner.layer1(expr, _WHERE)
         trees: List[Any] = []
         aggregate = False
-        for i, conjunct in enumerate(self.conjuncts(expr)):
+        conjuncts = self.conjuncts(expr)
+        written = self.written_conditions(expr, conjuncts)
+        for i, conjunct in enumerate(conjuncts):
             self.conjunct = i
             pair = await self.correlation(conjunct, expr)
             if pair is not None:
@@ -1292,6 +1311,7 @@ class _SelectLowering:
             for part in _parts(conjunct, tree):
                 trees.append(part)
                 self.where_filters.append((part, i))
+                self.conditions.setdefault(text_of(part), written[i])
         self.conjunct = None
         if aggregate:
             self.owner.reading(expr.text, _WHERE, "an aggregate in WHERE filters groups only under the slayer "
@@ -1355,12 +1375,21 @@ class _SelectLowering:
             return None
         self.owner.layer1(expr, _HAVING)
         trees: List[Any] = []
-        for conjunct in self.conjuncts(expr):
+        conjuncts = self.conjuncts(expr)
+        written = self.written_conditions(expr, conjuncts)
+        for i, conjunct in enumerate(conjuncts):
             tree, use = await self.bind_tree(conjunct, expr, _HAVING, conjunct=conjunct)
             if use.outer:
                 refuse_correlation(expr.text, f"a correlation in {_HAVING}")
-            trees.extend(_parts(conjunct, tree))
+            for part in _parts(conjunct, tree):
+                trees.append(part)
+                self.conditions.setdefault(text_of(part), written[i])
         return trees
+
+    def written_conditions(self, expr: SqlExpr, conjuncts: List[Any]) -> List[str]:
+        """Each of ``conjuncts``, the conditions of ``expr``, as written."""
+        texts = written_conjuncts(expr) if self.outer is None else []
+        return texts if len(texts) == len(conjuncts) else [statement_text(c) for c in conjuncts]
 
     async def unnested_from(self) -> None:
         """A subquery's ``FROM UNNEST(<path>)`` over an enclosing row: the rows that path reaches, correlated with it."""
@@ -1557,6 +1586,10 @@ class _SelectLowering:
     async def order(self) -> List[Dict[str, Any]]:
         return [self.order_item(o, field=await self.order_key(o.expr)) for o in self.query.order_by]
 
+    def order_texts(self) -> List[str]:
+        """Each ``ORDER BY`` item, as written."""
+        return [o.expr.text for o in self.query.order_by]
+
     @staticmethod
     def order_item(item: SqlOrderItem, *, field: str) -> Dict[str, Any]:
         entry: Dict[str, Any] = {"field": field, "direction": "desc" if item.descending else "asc"}
@@ -1630,14 +1663,13 @@ class _SelectLowering:
         entry.update(options)
         same = next((i for i, e in enumerate(entries) if self.merges(e, entry, tree=tree)), None) \
             if self.top and item.alias is None else None
-        if same is not None:
-            # A repeated entry: the native query reads it as one column of the response.
-            item.entry, item.index = listed, same
-            entries.append(entry)
-            return
-        if not self.keyed_entries:
+        if same is None and not self.keyed_entries:
             self.settle_alias(native, item, entry=entry, listed=listed, identity=identity)
-        item.entry, item.index = listed, len(entries)
+        if item.shown:
+            native.written.append(WrittenPart(kind=listed, index=len(entries), text=item.alias or item.text,
+                                              native=entry.get("alias")))
+        # A repeated entry: the native query reads it as one column of the response.
+        item.entry, item.index = listed, same if same is not None else len(entries)
         entries.append(entry)
 
     @staticmethod
@@ -1718,7 +1750,8 @@ class _SelectLowering:
     def native(self, *, filters: List[Any], distinct: bool = True) -> Native:
         """A native query over this query's relation, with its ``EXTEND`` entries and query-local relationships."""
         return Native(population=self.source.population, filters=[text_of(f) for f in filters], distinct=distinct,
-                      extensions=list(self.extensions), relationships=self.own_relationships())
+                      extensions=list(self.extensions), relationships=self.own_relationships(),
+                      conditions=dict(self.conditions))
 
     def own_relationships(self) -> List[Dict[str, Any]]:
         """The query-local relationships this query's population carries: its relation's and its subqueries'."""
@@ -1771,7 +1804,7 @@ class _SelectLowering:
         hidden: List[Tuple[Any, _Item]] = []
         for key in keys:
             if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
-                placed = _Item(name=text_of(key), text=text_of(key), tree=key, kind="value")
+                placed = _Item(name=text_of(key), text=text_of(key), tree=key, kind="value", shown=False)
                 self.add_entry(native, placed, metric=False)
                 hidden.append((key, placed))
         return hidden
@@ -1942,13 +1975,15 @@ class _SelectLowering:
     async def finish(self, native: Native) -> Lowered:
         """The query at the top; a stage of its fields otherwise."""
         if self.top or self.stage_name is not None or _count(self.query.limit) is not None or _count(self.query.offset) is not None:
-            native.order = native.order or await self.order()
+            if not native.order:
+                native.order, native.order_texts = await self.order(), self.order_texts()
         native.limit, native.offset = _count(self.query.limit), _count(self.query.offset)
         if native.population == self.source.population:
             native.relationships = self.own_relationships()
         native.settings = self.settings
         if self.top:
             self.owner.native_final = native.native_names
+            self.owner.written += native.provenance(None)
             return native.dump(), [OutputColumn(name=i.name, position=_position(native, i),
                                                 metric=i.kind == "aggregate", measure=i.of_measure)
                                    for i in self.items]
@@ -1966,7 +2001,7 @@ class _SelectLowering:
         for item in self.items:
             if item.measure is None:
                 self.add_entry(native, item)
-        native.order = await self.order()
+        native.order, native.order_texts = await self.order(), self.order_texts()
         native.limit, native.offset = _count(self.query.limit), _count(self.query.offset)
         native.settings = self.settings
         stage, names = self.staged(native, name=self.stage_name)
@@ -2001,7 +2036,7 @@ class _SelectLowering:
         }
         for node in (n for tree in trees for n in walk_parsed(tree)):
             if isinstance(node, DottedRef) and len(node.parts) == 2 and node.parts[0] == population and node.parts not in read:
-                projected = _Item(name=node.parts[1], text=text_of(node), tree=node, kind="value")
+                projected = _Item(name=node.parts[1], text=text_of(node), tree=node, kind="value", shown=False)
                 self.add_entry(native, projected)
                 read[node.parts] = _position(native, projected)
         return read
@@ -2059,6 +2094,7 @@ class _SelectLowering:
         for item in self.items:
             self.add_entry(native, item)
         native.order = [self.order_item(o, field=self.native_order_key(o.expr)) for o in self.query.order_by]
+        native.order_texts = self.order_texts()
         native.native_names = True
         return native
 

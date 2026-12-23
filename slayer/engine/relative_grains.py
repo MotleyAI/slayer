@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, Tuple, cast
 
-from slayer.core.errors import TimeAxisError
+from slayer.core.errors import PartKind, QueryPart, Remedy, RemedyKind, TimeAxisError
 from slayer.core.keys import (
     AggregateKey,
     FieldTypeFn,
@@ -69,7 +69,7 @@ def misplaced_fill_error(node: FillKey) -> PartitionKeyError:
     return PartitionKeyError(
         summary=f"`{canonical_metric_text(node)}` fills an inner level of a re-aggregation: it stands only as a "
         "partition_by= member of an aggregation inside another aggregation, finer than its consumer.",
-        suggestion="To list every value as a query row, name a population, or use a spine time dimension.",
+        remedies=[Remedy(kind=RemedyKind.EVERY_VALUE)],
     )
 
 
@@ -199,7 +199,7 @@ class _Axes:
                 raise TimeAxisError(
                     summary=f"The transform {key.op!r} has no time axis: its operand is bucketed on several time "
                     "columns and the query has no time dimension.",
-                    location=f"transform {key.op!r}",
+                    part=QueryPart(kind=PartKind.TRANSFORM, name=key.op),
                     suggestion="Add a time dimension, or set main_time_dimension to choose the axis column.",
                 )
             if not time_fields:
@@ -207,7 +207,7 @@ class _Axes:
                     raise TimeAxisError(
                         summary=f"The transform {key.op!r} requires an unambiguous time dimension: its operand "
                         "grain holds no time bucket and the query has no time dimension.",
-                        location=f"transform {key.op!r}",
+                        part=QueryPart(kind=PartKind.TRANSFORM, name=key.op),
                         suggestion="Include a time bucket in the inner aggregate's partition_by=, e.g. "
                         "partition_by=plus(date_trunc('day', <time field>)), or add a time dimension.",
                     )
@@ -221,7 +221,7 @@ class _Axes:
             raise TimeAxisError(
                 summary=f"The transform {key.op!r} has no time axis: its operand adds the buckets "
                 f"{', '.join(sorted(str(b.granularity) for b in added))}, none finer than all the others.",
-                location=f"transform {key.op!r}",
+                part=QueryPart(kind=PartKind.TRANSFORM, name=key.op),
                 suggestion="Keep one of these buckets in the inner aggregate's partition_by=, or buckets that nest.",
             )
         return finest[0]

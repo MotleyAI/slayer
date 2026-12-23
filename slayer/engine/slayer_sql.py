@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 from pydantic import ValidationError
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AmbiguousDatasetError, SlayerSqlValueError, SubqueryCardinalityError
+from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlValueError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
@@ -26,7 +26,7 @@ from slayer.engine.population.stage_reading import final_stage_names, stage_name
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, with_defaults,
+    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, with_defaults,
 )
 
 if TYPE_CHECKING:
@@ -280,11 +280,20 @@ def _typed_values() -> Generator[None]:
         raise SlayerSqlValueError.of(error) from None
 
 
+@contextlib.contextmanager
+def _refused_in_sql(conversion: Conversion) -> Generator[None]:
+    """A refusal of ``conversion``'s native queries raised placed and fixed in the statement's terms."""
+    try:
+        yield
+    except QueryTypeError as error:
+        raise in_sql(error, conversion).with_traceback(error.__traceback__) from None
+
+
 async def _typed(engine: "SlayerQueryEngine", conversion: Conversion, *, data_source: Optional[str]) -> List[OutputColumn]:
     """``conversion``'s result columns, each with the datatype the final query's output has as a stage."""
     if conversion.rows is not None:
         return conversion.columns
-    with _typed_values():
+    with _typed_values(), _refused_in_sql(conversion):
         types = await engine.planned_column_types(_engine_queries(conversion, conversion.queries),
                                                   data_source=conversion.data_source or data_source)
     return [c.model_copy(update={"datatype": types[c.position]}) for c in conversion.columns]
@@ -348,7 +357,7 @@ async def _check_guards(engine: "SlayerQueryEngine", conversion: Conversion, *, 
                         data_source: Optional[str]) -> None:
     """Fail when a scalar subquery returns more than one row for a row its statement keeps, before any row returns."""
     for guard in conversion.guards:
-        with _typed_values():
+        with _typed_values(), _refused_in_sql(conversion):
             checked = await engine.execute(_engine_queries(conversion, guard.queries), variables=variables,
                                            data_source=data_source)
         largest = checked.data[0].get("n") if checked.data else None
@@ -405,7 +414,7 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     source = conversion.data_source or data_source
     if not (dry_run or explain):
         await _check_guards(engine, conversion, variables=variables, data_source=source)
-    with _typed_values():
+    with _typed_values(), _refused_in_sql(conversion):
         queries = _engine_queries(conversion, limited)
         response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
                                         data_source=source)

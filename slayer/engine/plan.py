@@ -14,7 +14,7 @@ from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, No
 from pydantic import BaseModel, Field
 
 from slayer.core.minting import mint
-from slayer.core.errors import QueryBackedCycleError
+from slayer.core.errors import QueryBackedCycleError, staged_refusals
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
@@ -564,7 +564,9 @@ class _StagePlanner:
             label = f"stage {query.name!r}"
         else:
             label = f"stages[{len(self.state.planned)}]"
-        with collect_stale_spellings() as spellings:
+        # A refusal names its stage as the query list spells it; a spliced stored stage by its label.
+        stage = (display.name if display.dataset is None else display.label) if display else query.name
+        with collect_stale_spellings() as spellings, staged_refusals(stage):
             if single:
                 planned = plan_query(query=query, bundle=bundle, attaches=self.attaches)
             else:

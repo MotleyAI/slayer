@@ -12,6 +12,7 @@ from slayer.lang.catalog import (
 from slayer.lang.lower import DESCRIBE_COLUMNS, Conversion, Lowering, OutputColumn
 from slayer.lang.options import SESSION_SETTINGS, session_option, with_defaults
 from slayer.lang.printer import to_slayer_sql
+from slayer.lang.remedies import in_sql, remedy_sql
 
 
 #: The private state marking a native query a statement lowered as reading its ``{name}`` placeholders as statement
@@ -33,6 +34,6 @@ async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: Cata
 __all__ = [
     "CatalogDataset", "CatalogField", "CatalogMeasure", "CatalogModel", "CatalogRelationship", "CatalogResolver",
     "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "SESSION_SETTINGS", "STATEMENT_VALUES_KEY", "convert_statement",
-    "session_option",
+    "in_sql", "remedy_sql", "session_option",
     "to_slayer_sql", "with_defaults",
 ]

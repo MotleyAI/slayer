@@ -1,0 +1,79 @@
+"""A refusal of the native query a statement lowers to, placed and fixed in SLayer SQL terms."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, remedies_text
+from slayer.lang.lower import Conversion
+
+_BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
+_SPLIT = "split the condition into AND-ed conditions that each resolve in one typing"
+_RAW_ROWS = "aggregate the statement with GROUP BY"
+
+
+def _subject(remedy: Remedy) -> str:
+    return remedy.reference(0, "the field")
+
+
+def _all(remedy: Remedy) -> str:
+    return ", ".join(remedy.references) or "the field"
+
+
+def _rest(remedy: Remedy) -> str:
+    return ", ".join(remedy.references[1:]) or "(none)"
+
+
+#: Each remedy as a statement's fix.
+_SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
+    RemedyKind.TIME_AXIS: lambda r: (f"Group by a time bucket, {_BUCKET}, or set main_time_dimension in WITH (…) to "
+                                     f"choose among several."),
+    RemedyKind.ONE_TIME_AXIS: lambda r: f"Group by one time bucket, {_BUCKET}.",
+    RemedyKind.TIME_BUCKET: lambda r: (f"Group by the time bucket {_subject(r)}: an extraction is an integer, never a "
+                                       f"time axis."),
+    RemedyKind.PARTITION_FIELD: lambda r: f"Add {_subject(r)} to GROUP BY, or partition by one of: {_rest(r)}.",
+    RemedyKind.PARTITION_KEY: lambda r: (f"Add {_subject(r)} to the select list and GROUP BY, or partition by one of: "
+                                         f"{_rest(r)}."),
+    RemedyKind.PARTITION_BUCKET: lambda r: (f"Group by the bucket {_subject(r)} as {_BUCKET}, or partition by one of: "
+                                            f"{_rest(r)}."),
+    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a row, read FROM a dataset holding every value, or group "
+                                       "by a date_trunc('<unit>', timestamp) bucket of time_spine."),
+    RemedyKind.SPLIT_OR_GROUP: lambda r: f"{_SPLIT.capitalize()}, or add {_all(r)} to GROUP BY.",
+    RemedyKind.GROUP_OR_AGGREGATE: lambda r: f"Add {_all(r)} to GROUP BY, or aggregate it.",
+    RemedyKind.WRAP_IN_AGGREGATE: lambda r: (f"Wrap it in an aggregate (e.g. SUM({_subject(r)}), AVG({_subject(r)})), "
+                                             f"or add it to GROUP BY. To count rows, use COUNT(*)."),
+    RemedyKind.REACHED_FIELDS: lambda r: f"Read only fields the FROM dataset reaches beside the aggregate, or {_SPLIT}.",
+    RemedyKind.RAW_ROWS_NO_METRICS: lambda r: f"Either remove the aggregates, or {_RAW_ROWS}.",
+    RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: f"Either remove the measure reference, or {_RAW_ROWS}.",
+    RemedyKind.RAW_ROWS_FINER: lambda r: ("Read the finer dataset in FROM, declare the hop's cardinality or a covering "
+                                          f"unique key, or {_RAW_ROWS}."),
+    RemedyKind.SPINE_USE: lambda r: ("Read time_spine.timestamp only bucketed, as a date_trunc('<unit>', timestamp) item "
+                                     "in GROUP BY, or in a lower or upper bound on it; for other date logic use the "
+                                     "fact's own time field."),
+    RemedyKind.SPINE_BUCKET: lambda r: ("Bucket time_spine.timestamp itself, as a date_trunc('<unit>', timestamp) item "
+                                        "in GROUP BY, and compute other date logic from the fact's own field."),
+    RemedyKind.SPINE_FILTER: lambda r: ("Filter the fact's own time field instead, or group by a date_trunc('<unit>', "
+                                        "<date>) bucket of that field."),
+    RemedyKind.SPINE_EXTEND: lambda r: ("Bucket its timestamp with date_trunc('<unit>', timestamp) in GROUP BY; add "
+                                        "fields or relationships to the datasets instead."),
+    RemedyKind.METRIC_CONDITION: lambda r: "Write a metric condition in the statement's HAVING.",
+    RemedyKind.TRANSFORM_LEAF: lambda r: (f"Aggregate the leaf — e.g. {r.reference(0, 'op')}(SUM("
+                                          f"{r.reference(1, '<field>')})) — add {r.reference(1, '<field>')} to GROUP "
+                                          f"BY, or compute it in an earlier CTE or subquery."),
+    RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_subject(r)}.",
+}
+
+
+def remedy_sql(remedy: Remedy) -> str:
+    """``remedy`` as a statement's fix."""
+    return _SQL_REMEDIES[remedy.kind](remedy)
+
+
+def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
+    """``error``, refusing a native query of ``conversion``, placed at the statement part behind it (none when no one
+    part is) and fixed in SQL terms."""
+    entry = getattr(error, "entry", None)
+    place = conversion.written(entry) if entry is not None else None
+    remedies = getattr(error, "remedies", [])
+    fix = remedies_text(remedies, remedy_sql) if remedies else error.suggestion
+    return error.restated(location=place, suggestion=fix)
