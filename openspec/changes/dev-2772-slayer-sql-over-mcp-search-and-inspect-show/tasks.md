@@ -18,7 +18,7 @@
 - [x] 1.5 `lang/entry-point` scenarios: the three statements, the CTE case, every door and the run, dry-run, explain
   and describe paths; a native query's refusal text unchanged. Assert the class name, the native summary line, the
   place, the SQL fix, and that the text names no key from the spec's list. Verify: each statement case fails today.
-- [ ] 1.6 Byte identity and pickling: for every concrete `QueryTypeError` family, an instance with a typed remedy and
+- [x] 1.6 Byte identity and pickling: for every concrete `QueryTypeError` family, an instance with a typed remedy and
   location renders today's `str()`, and survives a pickle round trip with its typed fields. The existing
   native-wording tests and the raise ledger (`tests/_dev1871_raise_ledger.py`) must keep passing unchanged. Verify:
   fails on import until 2.1.
@@ -44,7 +44,7 @@
 - [x] 2.1 `slayer/core/errors.py`: typed remedy and location models (pydantic) on `QueryTypeError`, added alongside the
   existing fields. The JSON renderer reproduces `_format_error_message` text exactly; `__reduce__` and
   `_rebuild_query_type_error` carry the new state. Verify: 1.6 passes.
-- [ ] 2.2 Convert each raise site in the appendix to typed remedies and locations. Keep a site's free text where it
+- [x] 2.2 Convert each raise site in the appendix to typed remedies and locations. Keep a site's free text where it
   names no listed key. Verify: 1.6, the raise ledger and every native-wording test pass unchanged; 1.7's raise-site
   scan passes.
 
