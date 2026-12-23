@@ -27,7 +27,8 @@ argument.
 
 ## The parts
 
-- **Tables** are [datasets](../concepts/datasets.md), named `<semantic model>.<dataset>`, such as `jaffle_shop.orders`.
+- **Tables** are [datasets](../concepts/datasets.md), named `<semantic model>.<dataset>` or `<datasource>.<dataset>`,
+  such as `jaffle_shop.orders`. One statement reads one datasource.
 - **Columns** are the dataset's fields, then its metrics.
 - **Measures** are the metric columns. `AGG(total_revenue)` computes one for each group.
 - **Paths** read a related dataset's field with no join: `stores.name` in a statement over `orders`.
@@ -180,6 +181,7 @@ The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed v
 |------|---------------|
 | `jaffle_shop.orders` | The dataset `orders` in the semantic model `jaffle_shop`. |
 | `orders` | The same, when only one semantic model has a dataset of that name. |
+| `<datasource>.orders` | The same dataset, named by its datasource: the id `search` and `inspect` show. |
 | `o.status` | A column of the `FROM` item with alias `o`. An alias hides the table's own name. |
 | `stores.name` | A field of a related dataset, through a relationship. Not under `ossie`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
@@ -217,7 +219,7 @@ a subquery or CTE. The subquery's `WHERE` and `LIMIT` limit the rows it computes
 | Subqueries | As a value, and in `IN`, `NOT IN`, `EXISTS`, `ANY`, `SOME` and `ALL`. They can read the outer query. |
 | `DESCRIBE <table>` | Lists the fields, then the measures, then the relationships. Reads no database. |
 | `$1`, `?` | Placeholders for values the client sends. One spelling per statement. |
-| `{name}` | A variable, filled from `variables`. |
+| `{name}` | A variable, filled from `variables`. Write it unquoted: `'{name}'` is text. |
 
 `NULLS DEFAULT` sorts NULLs as a JSON query does: last in both directions. Without a `NULLS` option, NULL is the
 largest value.
@@ -362,7 +364,7 @@ To run SLayer SQL from Python, see
 - **`SUM`, `MIN` and `MAX` over a decimal field keep every digit.** `AVG` returns a float.
 - **Through MCP, a statement without its own `LIMIT` returns 20 rows.** A warning says when there are more.
 - **A window over aggregates sees only the groups `HAVING` keeps,** and every grouping set's rows together.
-- **One statement reads one datasource.**
+- **A look-back still reads rows `WHERE` drops.** `change(m)` with `WHERE` from 1981 on compares 1981 with 1980.
 
 ## See also
 

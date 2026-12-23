@@ -106,7 +106,7 @@ class Binder:
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
                  aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None,
-                 fills: Optional[FillHook] = None) -> None:
+                 fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None) -> None:
         self.source = source
         self.clause = clause
         self.reading = reading
@@ -116,6 +116,8 @@ class Binder:
         self.aliases = aliases or {}
         self.metrics = metrics
         self.fills = fills
+        #: Handed each string literal's text as written.
+        self.strings = strings
         #: The ordinary aggregate whose arguments are being bound, as written.
         self.aggregate: Optional[str] = None
         #: Inside a ``PER``'s expression: each measure there is written out as its aggregates.
@@ -134,6 +136,8 @@ class Binder:
         if isinstance(node, (AggCall, TransformCall, WindowCall)):
             return await self._call(node, use=use, enclosing=enclosing, window=window)
         if isinstance(node, Literal) and isinstance(node.value, str):
+            if self.strings is not None:
+                self.strings(node.value)
             # Native text binds ``{name}`` in strings; a statement's string is verbatim.
             return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
         return await self._children(node, use=use, enclosing=enclosing, window=window)

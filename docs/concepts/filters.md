@@ -259,8 +259,9 @@ name or SQL.
 | The list of `in` | `orders.status in ({statuses})` | A list. SLayer quotes each string. |
 | An argument of a list function | `contains_all(orders.item_skus, {wanted})` | A list. |
 
-Placeholders also work in metrics, dimensions, `order` and `date_range`, such as `["{start}", "{end}"]`. Write `{{`
-and `}}` for literal braces. Braces around numbers, as in the pattern `'[0-9]{3}'`, are left as they are.
+Placeholders also work in metrics, dimensions, `order`, a join's `on` and `date_range`, such as
+`["{start}", "{end}"]`. Write `{{` and `}}` for literal braces. Braces around numbers, as in the pattern
+`'[0-9]{3}'`, are left as they are.
 
 A dataset's own SQL takes variables too. See [Variables in dataset SQL](datasets.md#variables-in-dataset-sql).
 

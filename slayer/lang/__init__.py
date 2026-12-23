@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from slayer.core.enums import Conformance
 from slayer.core.syntax import SqlDescribe, SqlQuery
 from slayer.lang.catalog import (
@@ -10,12 +12,20 @@ from slayer.lang.catalog import (
 from slayer.lang.lower import DESCRIBE_COLUMNS, Conversion, Lowering, OutputColumn
 from slayer.lang.options import SESSION_SETTINGS, session_option, with_defaults
 from slayer.lang.printer import to_slayer_sql
+from slayer.lang.remedies import in_sql, remedy_sql
+
+
+#: The private state marking a native query a statement lowered as reading its ``{name}`` placeholders as statement
+#: values; never a key of a query object.
+STATEMENT_VALUES_KEY = "_statement_values"
 
 
 async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: CatalogResolver,
-                            conformance: Conformance, data_source: str | None = None) -> Conversion:
-    """``statement`` as native query objects under ``conformance``; raises a ``SlayerSqlError`` when refused."""
-    lowering = Lowering(resolver, conformance=conformance, data_source=data_source)
+                            conformance: Conformance, data_source: str | None = None,
+                            variables: Collection[str] = ()) -> Conversion:
+    """``statement`` as native query objects under ``conformance``, run with ``variables``; raises a
+    ``SlayerSqlError`` when refused."""
+    lowering = Lowering(resolver, conformance=conformance, data_source=data_source, variables=variables)
     if isinstance(statement, SqlDescribe):
         return await lowering.describe(statement)
     return await lowering.statement(statement)
@@ -23,6 +33,7 @@ async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: Cata
 
 __all__ = [
     "CatalogDataset", "CatalogField", "CatalogMeasure", "CatalogModel", "CatalogRelationship", "CatalogResolver",
-    "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "SESSION_SETTINGS", "convert_statement", "session_option",
+    "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "SESSION_SETTINGS", "STATEMENT_VALUES_KEY", "convert_statement",
+    "in_sql", "remedy_sql", "session_option",
     "to_slayer_sql", "with_defaults",
 ]

@@ -967,16 +967,25 @@ class InspectService:
         )
 
     async def _model_context(self, dataset: SlayerDataset) -> ModelContext | None:
-        """The semantic model holding ``dataset`` and its instructions, when it has any."""
-        if dataset.semantic_model is None:
+        """The semantic model declaring ``dataset``, with its instructions when its document reads and has any; the
+        datasource model only when it has instructions."""
+        if not dataset.data_source:
             return None
+        name = await self._storage.semantic_model_owner(dataset.name, dataset.data_source)
+        if name is None:
+            return None
+        instructions = await self._document_instructions(name, dataset=dataset)
+        if name == dataset.data_source and not instructions:
+            return None
+        return ModelContext(name=name, instructions=instructions)
+
+    async def _document_instructions(self, name: str, *, dataset: SlayerDataset) -> str | None:
         try:
-            text = await self._storage.get_semantic_model_text(dataset.semantic_model, data_source=dataset.data_source)
+            text = await self._storage.get_semantic_model_text(name, data_source=dataset.data_source)
             doc = parse_document_text(text) if text else {}
         except (UnreadableDocumentError, OssieDocumentInvalidError):
             return None
-        instructions = ai_instructions(document_ai_context(doc if isinstance(doc, dict) else {}))
-        return ModelContext(name=dataset.semantic_model, instructions=instructions) if instructions else None
+        return ai_instructions(document_ai_context(doc if isinstance(doc, dict) else {})) or None
 
     async def _compact_dataset(self, *, dataset: SlayerDataset, data_source: str, canonical: str,
                                held: DatasetAnnotations, fmt: str, descriptions_max_chars: int | None,
