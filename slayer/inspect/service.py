@@ -88,11 +88,11 @@ try:  # SlayerQueryEngine is only needed for the dataset sample-data path.
 except Exception:  # pragma: no cover - engine import always succeeds in-repo
     SlayerQueryEngine = None  # type: ignore[assignment, misc]
 
-VALID_ENTITY_TYPES = {
+VALID_ENTITY_TYPES: tuple[str, ...] = (
     "datasource", "dataset", "field", "metric", "aggregation", "memory", "semantic_model", "ontology",
     "ontology_mapping", HELP_KIND,
-}
-_VALID_FORMATS = {"markdown", "json"}
+)
+VALID_FORMATS: tuple[str, ...] = ("markdown", "json")
 
 _LEAF_KINDS = {"field", "metric", "aggregation"}
 
@@ -266,7 +266,7 @@ def _validated_format(*, entity_type: str, format: str, descriptions_max_chars: 
             f"{', '.join(sorted(VALID_ENTITY_TYPES))}."
         )
     fmt = format.lower().strip()
-    if fmt not in _VALID_FORMATS:
+    if fmt not in VALID_FORMATS:
         raise ValueError(
             f"Invalid format '{format}'. Must be 'markdown' or 'json'."
         )

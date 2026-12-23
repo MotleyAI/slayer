@@ -192,7 +192,13 @@ A datasource needs a `name`, and a `type` or a `connection_string`.
 
 ### Database drivers
 
-Install the extra for your database, such as `pip install 'motley-slayer[postgres]'`. DuckDB and SQLite need none.
+Install the extra for your database, such as `uv tool install 'motley-slayer[postgres]'`. DuckDB and SQLite need none.
+
+Each install replaces the one before it. For several databases, list them in one command:
+`uv tool install 'motley-slayer[postgres,snowflake]'`. `uv tool install 'motley-slayer[all]'` installs every extra.
+
+If SLayer runs inside your Python project, install the extra in that project's environment instead:
+`uv pip install 'motley-slayer[postgres]'`.
 
 | Type | Tier | Install | Connection string |
 |------|------|---------|-------------------|
