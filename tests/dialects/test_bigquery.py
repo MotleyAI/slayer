@@ -287,6 +287,9 @@ def _tickets_dataset() -> SlayerDataset:
             Aggregation(name="d25d", expression="PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY {value} DESC)"),
             Aggregation(name="d0d", expression="PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {value} DESC)"),
             Aggregation(name="dwin", expression="PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY {value}) OVER ()"),
+            Aggregation(name="qf", expression="PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value}) FILTER (WHERE {value} > 1)"),
+            Aggregation(name="dfd", expression="PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY {value} DESC) FILTER (WHERE {value} > 1)"),
+            Aggregation(name="dfwin", expression="PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY {value}) FILTER (WHERE {value} > 1) OVER ()"),
         ],
     )
 
@@ -370,11 +373,26 @@ async def test_author_ordered_set_formulas_are_lowered(metric: str, array: str, 
     _assert_inline(await _tickets_sql([metric], dimensions=dimensions), array)
 
 
-async def test_an_author_ordered_set_formula_under_over_is_refused() -> None:
+@pytest.mark.parametrize("metric", ["dwin(tickets.hours)", "dfwin(tickets.hours)"], ids=["plain", "filtered"])
+async def test_an_author_ordered_set_formula_under_over_is_refused(metric: str) -> None:
     with pytest.raises(WindowFunctionError) as refused:
-        await _tickets_sql(["dwin(tickets.hours)"])
+        await _tickets_sql([metric])
     assert "PERCENTILE_DISC" in str(refused.value).upper(), refused.value
     assert "BigQuery" in str(refused.value), refused.value
+
+
+_MASKED = "IF(tickets.hours > 1, tickets.hours, NULL)"
+
+
+@pytest.mark.parametrize(("metric", "array"), [
+    ("qf(tickets.hours)", f"ARRAY_AGG({_MASKED} IGNORE NULLS ORDER BY {_MASKED})"),
+    ("dfd(tickets.hours)", f"ARRAY_AGG({_MASKED} IGNORE NULLS ORDER BY {_MASKED} DESC)"),
+], ids=["cont", "disc_desc"])
+async def test_an_author_filter_clause_masks_count_and_array_agg(metric: str, array: str) -> None:
+    sql = await _tickets_sql([metric], dimensions=["tickets.team"])
+    tree = _assert_inline(sql, array)
+    assert tree.find(exp.Filter) is None, sql
+    assert all("tickets.hours > 1" in n.sql(dialect="bigquery") for n in tree.find_all(exp.Count)), sql
 
 
 async def test_a_filter_mask_sits_inside_count_and_array_agg() -> None:
@@ -490,13 +508,18 @@ def _assert_rows(got: list[tuple[Any, ...]], expected: list[tuple[Any, ...]]) ->
 
 def _shaped(
     kind: str, p: float, *, descending: bool, grouped: bool, where_false: bool, mask: Optional[str],
+    filter_clause: bool = False,
 ) -> tuple[exp.Select, str]:
-    """(the ordered-set statement, its native DuckDB form) over ``t`` in one oracle shape."""
+    """(the ordered-set statement, its native DuckDB form) over ``t`` in one oracle shape; ``filter_clause`` puts
+    ``mask`` in a ``FILTER (WHERE …)`` instead of the value."""
     value: Expression = exp.column("v", table="t")
-    if mask is not None:
+    if mask is not None and not filter_clause:
         value = exp.Case(ifs=[exp.If(this=sqlglot.parse_one(mask), true=value)])
+    node = _ordered_set(kind, p, value, descending=descending)
+    if mask is not None and filter_clause:
+        node = exp.Filter(this=node, expression=exp.Where(this=sqlglot.parse_one(mask)))
     keys = [exp.column("g", table="t")] if grouped else []
-    select = exp.select(*keys, exp.alias_(_ordered_set(kind, p, value, descending=descending), "r")).from_("t")
+    select = exp.select(*keys, exp.alias_(node, "r")).from_("t")
     if where_false:
         select = select.where(exp.false())
     if grouped:
@@ -519,6 +542,17 @@ def test_inline_percentile_equals_duckdb_quantile(
 ) -> None:
     _assert_rows(*_oracle(*_shaped(kind, p, descending=descending, grouped=grouped, where_false=where_false,
                                    mask=mask)))
+
+
+@pytest.mark.parametrize("p", [0, 0.25, 0.9], ids=["p0", "p025", "p09"])
+@pytest.mark.parametrize(("kind", "descending"), [("cont", False), ("cont", True), ("disc", False), ("disc", True)],
+                         ids=["cont", "cont_desc", "disc", "disc_desc"])
+@pytest.mark.parametrize("grouped", [False, True], ids=["scalar", "grouped"])
+def test_a_filter_clause_on_an_inline_percentile_equals_duckdb_quantile(
+    kind: str, descending: bool, p: float, grouped: bool,
+) -> None:
+    _assert_rows(*_oracle(*_shaped(kind, p, descending=descending, grouped=grouped, where_false=False,
+                                   mask=_ORACLE_MASK, filter_clause=True)))
 
 
 @_ORACLE_SHAPES

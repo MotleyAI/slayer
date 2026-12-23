@@ -166,10 +166,13 @@ def _int64(value: Expression) -> Expression:
     return exp.Cast(this=value, to=_INT64.copy())
 
 
-def _inline_ordered_set(node: exp.WithinGroup) -> Expression:
-    """The group's non-NULL values sorted into an array, read at the percentile's position(s)."""
+def _inline_ordered_set(node: exp.WithinGroup, where: Optional[Expression]) -> Expression:
+    """The group's non-NULL values (those matching ``where``) sorted into an array, read at the percentile's
+    position(s)."""
     p, ordered = node.this.this, node.expression.expressions[0]
     value, descending = ordered.this, bool(ordered.args.get("desc"))
+    if where is not None:
+        value = exp.If(this=where.copy(), true=value.copy(), false=exp.Null())
     count = exp.Count(this=value.copy())
 
     def at(position: Expression) -> Expression:
@@ -192,17 +195,19 @@ def _inline_ordered_set(node: exp.WithinGroup) -> Expression:
 
 
 def _lowered_ordered_set(node: Expr) -> Expr:
-    """An ordered-set node as its inline aggregate; one under ``OVER`` is refused."""
-    if not (isinstance(node, exp.WithinGroup) and isinstance(node.this, _ORDERED_SET)):
+    """An ordered-set node (with its ``FILTER``) as its inline aggregate; one under ``OVER`` is refused."""
+    within, where = node, None
+    if isinstance(node, exp.Filter) and isinstance(node.this, exp.WithinGroup):
+        within, where = node.this, node.expression.this
+    if not (isinstance(within, exp.WithinGroup) and isinstance(within.this, _ORDERED_SET)):
         return node
-    call = node.parent if isinstance(node.parent, exp.Filter) else node
-    if isinstance(call.parent, exp.Window) and call.arg_key == "this":
-        name = "PERCENTILE_CONT" if isinstance(node.this, exp.PercentileCont) else "PERCENTILE_DISC"
+    if isinstance(node.parent, exp.Window) and node.arg_key == "this":
+        name = "PERCENTILE_CONT" if isinstance(within.this, exp.PercentileCont) else "PERCENTILE_DISC"
         raise WindowFunctionError(
             summary=f"{name} … WITHIN GROUP cannot run as a window function on BigQuery.",
             suggestion="Use it as an aggregation, without OVER.",
         )
-    return _inline_ordered_set(node)
+    return _inline_ordered_set(within, where=where)
 
 
 #: Set while SLayer's client executes and fetches: the library's JSON cells stay the server's text.

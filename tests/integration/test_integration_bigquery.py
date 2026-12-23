@@ -614,6 +614,7 @@ _AUTHOR_FORMULAS = {
     "d0d": "PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {value} DESC)",
 }
 _AUTHOR_METRICS = [{"metric": f"{name}(stats.x)", "alias": name} for name in _AUTHOR_FORMULAS]
+_FILTERED_FORMULAS = {f"{name}_f": f"{sql} FILTER (WHERE {{value}} > 1)" for name, sql in _AUTHOR_FORMULAS.items()}
 _NAN, _INF = float("nan"), float("inf")
 
 
@@ -628,7 +629,8 @@ def bq_stats(bq_dataset, tmp_path_factory):
     run_sync(storage.save_datasource(ds))
     (model,) = run_sync(_ingest(ds, include_tables=["stats"]))
     k_signed = DatasetField(name="k_signed", expression=_K_SQL, datatype=DataType.FLOAT)
-    aggregations = [Aggregation(name=name, expression=sql) for name, sql in _AUTHOR_FORMULAS.items()]
+    aggregations = [Aggregation(name=name, expression=sql)
+                    for name, sql in {**_AUTHOR_FORMULAS, **_FILTERED_FORMULAS}.items()]
     run_sync(storage.save_dataset(model.model_copy(update={
         "fields": [*model.fields, k_signed], "aggregations": [*model.aggregations, *aggregations]})))
     return storage, client, dataset_id
@@ -659,6 +661,23 @@ async def test_float64_dimension_groups_as_group_by(bq_stats) -> None:
     assert got.keys() == expected.keys(), (resp.data, resp.sql)
     for key, values in expected.items():
         assert got[key] == [pytest.approx(v, nan_ok=True) for v in values], (key, resp.sql)
+
+
+async def test_an_author_filter_clause_equals_a_query_filter(bq_stats) -> None:
+    storage, _client, _dataset_id = bq_stats
+    engine = SlayerQueryEngine(storage=storage)
+
+    async def rows(metrics: list[str], filters: list[str]) -> dict[Any, list[Any]]:
+        resp = await engine.execute(SlayerQuery.model_validate({
+            "population": "stats", "dimensions": ["stats.g"], "filters": filters,
+            "metrics": [{"metric": f"{m}(stats.x)", "alias": m} for m in metrics]}))
+        return {r["stats.g"]: [num(r[m]) for m in metrics] for r in resp.data}
+
+    filtered, plain = await rows([*_FILTERED_FORMULAS], []), await rows([*_AUTHOR_FORMULAS], ["stats.x > 1"])
+    # Group a keeps 2.0 and 4.0, b keeps 3.0, 6.0 and 9.0; c keeps +inf only (NaN > 1 is false).
+    assert filtered.keys() >= plain.keys(), (filtered, plain)
+    for key, values in plain.items():
+        assert filtered[key] == [pytest.approx(v, nan_ok=True) for v in values], key
 
 
 async def test_results_equal_native_percentiles(bq_stats) -> None:
