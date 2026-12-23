@@ -132,7 +132,9 @@ def test_sql_server_reads_a_descending_percentile_as_its_literal_complement() ->
 def test_bigquery_reads_a_descending_percentile_as_its_literal_complement() -> None:
     query = _percentile_query("0.1", grouped=True).replace("ORDER BY t.x)", "ORDER BY t.x DESC)")
     sql = BigqueryDialect().rewrite_statement(_parsed(query)).sql(dialect="bigquery")
-    assert "PERCENTILE_CONT(t.x, 0.9) OVER (PARTITION BY t.k)" in sql
+    assert "ARRAY_AGG(t.x IGNORE NULLS ORDER BY t.x DESC)" in sql
+    assert "PARTITION BY" not in sql
+    assert "WITHIN GROUP" not in sql
 
 
 def test_sql_server_reads_a_windowed_percentile_per_group() -> None:
@@ -146,7 +148,9 @@ def test_sql_server_reads_a_windowed_percentile_per_group() -> None:
 def test_bigquery_reads_an_analytic_percentile_per_group() -> None:
     query = _percentile_query("0.25", grouped=True)
     sql = BigqueryDialect().rewrite_statement(_parsed(query)).sql(dialect="bigquery")
-    assert "PERCENTILE_CONT(t.x, 0.25) OVER (PARTITION BY t.k)" in sql
+    assert "ARRAY_AGG(t.x IGNORE NULLS ORDER BY t.x)" in sql
+    assert sql.rstrip().endswith("GROUP BY t.k"), sql
+    assert "PARTITION BY" not in sql
     assert "WITHIN GROUP" not in sql
 
 

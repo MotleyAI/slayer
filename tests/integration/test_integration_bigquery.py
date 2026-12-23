@@ -25,7 +25,7 @@ import pytest
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType
 from slayer.core.errors import AggArgumentError, SchemaDriftError
-from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import (
@@ -559,6 +559,167 @@ async def test_collect_over_exact_numerics(bq_amounts) -> None:
     assert got == {"a": {"n": [1.5, 2.25], "big": [1.5, 2.25], "i": [1.0, 2.0]},
                    "b": {"n": [], "big": [], "i": []}}, resp.sql
     assert all(r[f"{c}_set"] is not None for r in resp.data for c in _AMOUNT_FIELDS), resp.data
+
+
+# --------------------------------------------------------------------------- #
+# Spec: aggregations/distinct-and-percentiles — percentiles are exact on BigQuery.
+# --------------------------------------------------------------------------- #
+# Team a: 1.5, 2.25, 1.5 (n, big) and 1, 2, 1 (i); team b: NULL only.
+_MEDIANS = {"n": (1.5, 2.1), "big": (1.5, 2.1), "i": (1.0, 1.8)}
+
+
+@pytest.mark.parametrize("dimensions", [[], ["amounts.team"]], ids=["scalar", "grouped"])
+async def test_median_and_percentile(bq_amounts, dimensions: list[str]) -> None:
+    metrics = [m for c in _AMOUNT_FIELDS for m in (
+        {"metric": f"median(amounts.{c})", "alias": f"{c}_median"},
+        {"metric": f"percentile(amounts.{c}, p=0.9)", "alias": f"{c}_p90"})]
+    resp = await SlayerQueryEngine(storage=bq_amounts).execute(SlayerQuery.model_validate({
+        "population": "amounts", "dimensions": dimensions, "metrics": metrics,
+        "order": [{"field": "n_median", "direction": "desc"}],
+    }))
+
+    def cells(row: dict[str, Any]) -> dict[str, tuple[float | None, float | None]]:
+        return {c: (num(row[f"{c}_median"]), num(row[f"{c}_p90"])) for c in _AMOUNT_FIELDS}
+
+    raw = [r[f"{c}_{m}"] for r in resp.data for c in _AMOUNT_FIELDS for m in ("median", "p90")]
+    assert all(type(v) is float for v in raw if v is not None), raw  # FLOAT64, not NUMERIC / INT64
+    expected = {c: pytest.approx(v) for c, v in _MEDIANS.items()}
+    if dimensions:
+        got = {r["amounts.team"]: cells(r) for r in resp.data}
+        assert got == {"a": expected, "b": {c: (None, None) for c in _AMOUNT_FIELDS}}, resp.sql
+    else:
+        assert [cells(r) for r in resp.data] == [expected], resp.sql
+
+
+def _f(text: str) -> str:
+    return f"CAST('{text}' AS FLOAT64)"
+
+
+# (id, g, k, d, x). BigQuery sorts NaN below -inf, so {NaN, -inf, +inf} sorts NaN, -inf, +inf.
+_STATS_ROWS = [
+    (1, "a", "0.5", "2024-01-05", "1.0"), (2, "a", "0.5", "2024-01-25", "4.0"),
+    (3, "a", "0.0", "2024-02-10", "2.0"), (4, "a", "NULL", "2024-02-20", "NULL"),
+    (5, "b", "0.0", "2024-03-05", "6.0"), (6, "b", "NULL", "2024-03-15", "3.0"),
+    (7, "b", "NULL", "2024-04-10", "9.0"), (8, "b", "0.5", "2024-04-20", "NULL"),
+    (9, "c", "1.5", "2024-12-05", _f("nan")), (10, "c", "1.5", "2024-12-15", _f("inf")),
+    (11, "c", "1.5", "2024-12-25", _f("-inf")),
+]
+_PARITY_P = {"p0": 0.0, "p25": 0.25, "p90": 0.9, "p100": 1.0}
+# BigQuery stores -0.0 as 0.0, so the key's -0.0 is made at query time.
+_K_SQL = "CASE WHEN id = 5 THEN -k ELSE k END"
+_AUTHOR_FORMULAS = {
+    "q25": "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value})",
+    "q25d": "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY {value} DESC)",
+    "d25d": "PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY {value} DESC)",
+    "d0d": "PERCENTILE_DISC(0) WITHIN GROUP (ORDER BY {value} DESC)",
+}
+_AUTHOR_METRICS = [{"metric": f"{name}(stats.x)", "alias": name} for name in _AUTHOR_FORMULAS]
+_FILTERED_FORMULAS = {f"{name}_f": f"{sql} FILTER (WHERE {{value}} > 1)" for name, sql in _AUTHOR_FORMULAS.items()}
+_NAN, _INF = float("nan"), float("inf")
+
+
+@pytest.fixture(scope="module")
+def bq_stats(bq_dataset, tmp_path_factory):
+    client, dataset_id = bq_dataset
+    values = ", ".join(f"({i}, '{g}', {k}, DATE '{d}', {x})" for i, g, k, d, x in _STATS_ROWS)
+    client.query(f"CREATE TABLE {dataset_id}.stats (id INT64, g STRING, k FLOAT64, d DATE, x FLOAT64)").result()
+    client.query(f"INSERT INTO {dataset_id}.stats VALUES {values}").result()
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_stats")))
+    run_sync(storage.save_datasource(ds))
+    (model,) = run_sync(_ingest(ds, include_tables=["stats"]))
+    k_signed = DatasetField(name="k_signed", expression=_K_SQL, datatype=DataType.FLOAT)
+    aggregations = [Aggregation(name=name, expression=sql)
+                    for name, sql in {**_AUTHOR_FORMULAS, **_FILTERED_FORMULAS}.items()]
+    run_sync(storage.save_dataset(model.model_copy(update={
+        "fields": [*model.fields, k_signed], "aggregations": [*model.aggregations, *aggregations]})))
+    return storage, client, dataset_id
+
+
+def _cells(row: dict[str, Any], names: Any) -> dict[str, Any]:
+    return {n: pytest.approx(num(row[n]), nan_ok=True) if row[n] is not None else None for n in names}
+
+
+async def test_float64_dimension_groups_as_group_by(bq_stats) -> None:
+    storage, client, dataset_id = bq_stats
+    (negative_zeros,) = client.query(
+        f"SELECT COUNTIF(k = 0 AND IEEE_DIVIDE(1, k) < 0) FROM (SELECT {_K_SQL} AS k FROM {dataset_id}.stats)").result()
+    assert negative_zeros[0] == 1
+    resp = await SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate({
+        "population": "stats", "dimensions": ["stats.k_signed"],
+        "metrics": [{"metric": "median(stats.x)", "alias": "median"}, {"metric": "percentile(stats.x, p=0.9)", "alias": "p90"},
+                    {"metric": "percentile_disc(stats.x, p=0.5)", "alias": "disc"}, *_AUTHOR_METRICS],
+    }))
+    names = ["median", "p90", "disc", *_AUTHOR_FORMULAS]
+    got = {r["stats.k_signed"]: [num(r[n]) for n in names] for r in resp.data}
+    # Keys 0.5: 1, 4 · zero: 2, 6 · NULL: 3, 9 · 1.5: NaN, -inf, +inf.
+    expected = {0.5: [2.5, 3.7, 1.0, 1.75, 3.25, 4.0, 4.0], 0.0: [4.0, 5.6, 2.0, 3.0, 5.0, 6.0, 6.0],
+                None: [6.0, 8.4, 3.0, 4.5, 7.5, 9.0, 9.0], 1.5: [-_INF, _NAN, -_INF, _NAN, _NAN, _INF, _INF]}
+    assert resp.sql is not None
+    assert "THEN -" in resp.sql, resp.sql  # the -0.0 key reaches the GROUP BY
+    assert len(resp.data) == 4, (resp.data, resp.sql)
+    assert got.keys() == expected.keys(), (resp.data, resp.sql)
+    for key, values in expected.items():
+        assert got[key] == [pytest.approx(v, nan_ok=True) for v in values], (key, resp.sql)
+
+
+async def test_an_author_filter_clause_equals_a_query_filter(bq_stats) -> None:
+    storage, _client, _dataset_id = bq_stats
+    engine = SlayerQueryEngine(storage=storage)
+
+    async def rows(metrics: list[str], filters: list[str]) -> dict[Any, list[Any]]:
+        resp = await engine.execute(SlayerQuery.model_validate({
+            "population": "stats", "dimensions": ["stats.g"], "filters": filters,
+            "metrics": [{"metric": f"{m}(stats.x)", "alias": m} for m in metrics]}))
+        return {r["stats.g"]: [num(r[m]) for m in metrics] for r in resp.data}
+
+    filtered, plain = await rows([*_FILTERED_FORMULAS], []), await rows([*_AUTHOR_FORMULAS], ["stats.x > 1"])
+    # Group a keeps 2.0 and 4.0, b keeps 3.0, 6.0 and 9.0; c keeps +inf only (NaN > 1 is false).
+    assert filtered.keys() >= plain.keys(), (filtered, plain)
+    for key, values in plain.items():
+        assert filtered[key] == [pytest.approx(v, nan_ok=True) for v in values], key
+
+
+async def test_results_equal_native_percentiles(bq_stats) -> None:
+    storage, client, dataset_id = bq_stats
+    metrics = [{"metric": "median(stats.x)", "alias": "median"}, *_AUTHOR_METRICS[:2],
+               *({"metric": f"percentile(stats.x, p={p})", "alias": f"cont_{n}"} for n, p in _PARITY_P.items()),
+               *({"metric": f"percentile_disc(stats.x, p={p})", "alias": f"disc_{n}"} for n, p in _PARITY_P.items())]
+    resp = await SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate({
+        "population": "stats", "dimensions": ["stats.g"], "metrics": metrics}))
+    native_columns = {"median": "PERCENTILE_CONT(x, 0.5)", "q25": "PERCENTILE_CONT(x, 0.25)",
+                      "q25d": "PERCENTILE_CONT(x, 0.75)",
+                      **{f"cont_{n}": f"PERCENTILE_CONT(x, {p})" for n, p in _PARITY_P.items()},
+                      **{f"disc_{n}": f"PERCENTILE_DISC(x, {p})" for n, p in _PARITY_P.items()}}
+    columns = ", ".join(f"{sql} OVER (PARTITION BY g) AS {n}" for n, sql in native_columns.items())
+    native = {r["g"]: {n: r[n] for n in native_columns}
+              for r in client.query(f"SELECT DISTINCT g, {columns} FROM {dataset_id}.stats").result()}
+    got = {r["stats.g"]: {n: num(r[n]) for n in native_columns} for r in resp.data}
+    assert set(got) == set(native) == {"a", "b", "c"}, resp.data
+    for g, cells in native.items():
+        assert got[g] == _cells(cells, native_columns), (g, resp.sql)
+
+
+async def test_author_ordered_set_formulas_ungrouped(bq_stats) -> None:
+    storage, client, dataset_id = bq_stats
+    resp = await SlayerQueryEngine(storage=storage).execute(SlayerQuery.model_validate({
+        "population": "stats", "metrics": [{"metric": "percentile(stats.x, p=0.75)", "alias": "p75"}, *_AUTHOR_METRICS]}))
+    (row,) = resp.data
+    (native,) = client.query(f"SELECT DISTINCT PERCENTILE_CONT(x, 0.75) OVER () AS p75 FROM {dataset_id}.stats").result()
+    # Non-NULL values sort NaN, -inf, 1, 2, 3, 4, 6, 9, +inf.
+    assert {n: num(row[n]) for n in ["p75", *_AUTHOR_FORMULAS]} == _cells(
+        {"p75": native["p75"], "q25": 1.0, "q25d": native["p75"], "d25d": 6.0, "d0d": _INF},
+        ["p75", *_AUTHOR_FORMULAS]), resp.sql
+
+
+async def test_trailing_window_median(bq_stats) -> None:
+    resp = await SlayerQueryEngine(storage=bq_stats[0]).execute(SlayerQuery.model_validate({
+        "population": "stats", "time_dimensions": [{"field": "stats.d", "granularity": "month"}],
+        "metrics": [{"metric": "median(stats.x, window='90d')", "alias": "w"}],
+    }))
+    got = {str(r["stats.d"])[:7]: num(r["w"]) for r in resp.data}
+    assert got == {"2024-01": 2.5, "2024-02": 2.0, "2024-03": 3.0, "2024-04": 4.5,
+                   "2024-12": float("-inf")}, resp.sql
 
 
 # Last in the module: re-ingest re-types the shared ``stale`` dataset too. The BigQuery driver reports a
