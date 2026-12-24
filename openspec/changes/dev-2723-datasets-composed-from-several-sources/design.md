@@ -208,6 +208,24 @@ The parsers (`cube/parser.py`, `cube/js_parser.py`) and `CubeView` / `CubeViewCu
     schema version as it is. A payload's version names the oldest reader that reads its shape, so one model may hold both versions, as it
     already holds released ones beside current ones. Weighed: bumping every payload and the dataset schema version,
     which restamps unchanged shapes; and no bump, which changes the version-4 shape. (user)
+44. A query with no population that reads a member's field relies on DEV-2525's single bind of an inferred stage;
+    its scenarios are strict expected failures here until DEV-2525 lands. Weighed: binding the second pass through the
+    aggregate's frame here, in code DEV-2525 deletes. (user)
+45. A member read through a composite is reached only by a path spelled through it: never a population candidate,
+    never a hop of a route the engine finds unaided. Weighed: a separate issue, leaving those reads failing with
+    private names. (user)
+46. A composite's row columns have one definition, owned by its resolution: key parts, shared relationships and a
+    `base` composite's base fields. A relationship declared on a composite or onto one keys on them, else the save is
+    refused; the composite's relationships are checked at save as any dataset's. Weighed: own fields that read only
+    the rows as columns too, and own fields as declared derived fields of the reading (DEV-2807). (user)
+47. A composite becomes SQL through the query-backed expansion of a dataset projecting its resolved fields as rows;
+    the bespoke rendering is removed, and the save dry-runs the same fields with `count(*)`. Weighed: patching the
+    bespoke rendering, and planning before writing. (user)
+48. With extensions a composite exports as stored, its core `source` its name, in one report line; without, it is
+    rendered as its rows; one with no field of its own is left out and reported, and a star over it refused. Weighed:
+    SQL as core with extensions, a star over the members' fields, and its row-key columns. (user)
+49. A bare YAML `on` key stays a quoting rule in the docs; one YAML reader typing every key as a string is DEV-2806.
+    Weighed: renaming the key, and accepting a `True` key as `on`. (user)
 
 ## Risks / Trade-offs
 

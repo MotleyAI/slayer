@@ -123,6 +123,10 @@ Standing conditions for every stage:
 - [x] 5.11 Sites that assume a table or saved stages learn the third mode or are shown never to see one: the bundle
   builder, population inference's stored-dataset reading, `dataset_reads`, the SLayer SQL catalog, row-supply
   pinning, legacy reference handling. Verify 1.7 and the SLayer SQL scenario of 1.4.
+- [ ] 5.12 The no-population member scenarios (decision 44) as strict expected failures pointing at DEV-2525.
+  Verify they fail as expected, and that the named-population forms pass.
+- [ ] 5.13 A member read through a composite is no population candidate and no unaided route hop (decision 45).
+  Verify "Only the composite is a candidate" and "A member adds no route".
 
 ## 6. Saving, staying valid, access
 
@@ -133,12 +137,18 @@ Standing conditions for every stage:
   1.9.
 - [x] 6.4 The CLI path that saves through storage directly validates a composite as the engine does. Verify the CLI
   case of 1.11.
+- [ ] 6.5 One definition of a composite's row columns; relationship keys on and onto a composite checked at save
+  against it (decision 46). Verify "A relationship keyed on a member's field", "A relationship declared on a
+  composite", and "A relationship onto a key composite" saved through the engine.
 
 ## 7. Storage and export
 
 - [x] 7.1 Document mapping and the `SLAYER` entry: write, read, precedence of a hand-edited core; the core `source`
   the composite's name, as a query-backed dataset's is. Verify the storage cases of 1.10.
 - [x] 7.2 `export-osi` with and without extensions, and its report lines. Verify the export cases of 1.10.
+- [ ] 7.3 A composite's SQL through the query-backed expansion; the save's dry run; the exporter's composite rule;
+  a composite with no fields of its own; the star refusal (decisions 47 and 48). Verify the osi-export scenarios and
+  "A star over a composite with no fields of its own".
 
 ## 8. Data checks
 
@@ -150,6 +160,8 @@ Standing conditions for every stage:
 - [x] 9.1 MCP `create_dataset` and `edit_dataset`, REST and the client accept `composite`. Verify 1.11.
 - [x] 9.2 `inspect` and `datasets_summary` rendering; search text; the SQL catalog, BI facade and GraphQL listing;
   `recommend_population`. Verify 1.11 and the leak cases of 1.5.
+- [ ] 9.3 A query input's unknown-key error lists the keys it takes, for every query input, the recursive joined
+  relation included. Verify with one structural test over every query input.
 
 ## 10. Cube importer
 

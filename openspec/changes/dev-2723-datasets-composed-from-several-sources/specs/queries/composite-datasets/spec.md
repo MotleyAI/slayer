@@ -28,6 +28,11 @@ from the references as written, by the rule every query's keys follow.
 - **WHEN** `SELECT id, plan FROM customer ORDER BY id` is run
 - **THEN** it returns `(1, pro)`, `(2, free)`, `(3, pro)`, `(4, NULL)`, `(5, NULL)`
 
+#### Scenario: A star over a composite with no fields of its own
+- **WHEN** `SELECT * FROM order_desk` is run
+- **THEN** it is refused with a typed error saying `order_desk` has no fields of its own and naming a member field it
+  can select, such as `customers.name`
+
 ### Requirement: A composite is a boundary
 
 A query through a composite SHALL reach only what the composite declares: its members, the fields and metrics they
@@ -85,6 +90,11 @@ for the key. An aggregate over a to-many member SHALL count that member's rows o
   `sum(customer.orders.amount)`
 - **THEN** it returns `(1, 150)`, `(2, 70)` and NULL for ids 3, 4 and 5
 
+#### Scenario: A member's rows with no population
+- **WHEN** a query without `population` selects `count(customer.acquisition.*)` by `customer.acquisition.channel`,
+  and again `count(customer.profiles.*)` by `customer.plan`
+- **THEN** the first returns `(ads, 2)`, `(seo, 1)` and the second `(free, 1)`, `(pro, 2)`
+
 ### Requirement: A shared composite's rows are its members' rows stacked
 
 A `shared` composite's rows SHALL be every row of every member, each carrying the shared relationships its member
@@ -108,6 +118,13 @@ supply all those rows whatever the query reads; with no `population`, the rows S
   again with `sum(sales.returns.amount)` added
 - **THEN** the first returns January, February and March, and the second adds `(2025-04, NULL, 10)` and leaves the
   other rows' order sums unchanged
+
+#### Scenario: A member field with no population
+- **WHEN** a query without `population` selects `sum(sales.orders.amount)` by `sales.orders.customer_id`, again with
+  the filter `sales.orders.customer_id = 1` and no dimension, and again ordered by `sales.orders.customer_id`
+  descending
+- **THEN** the first returns `(1, 150)`, `(2, 70)`, `(NULL, 5)`, the second `150`, the third `(2, 70)`, `(1, 150)`,
+  `(NULL, 5)`
 
 #### Scenario: A member that binds no customer
 - **WHEN** a query with population `sales` groups by `sales.customer.tier` and selects `sum(sales.orders.amount)` and
@@ -151,6 +168,11 @@ over its member's rows once, an aggregate over fields included.
 - **WHEN** the tier query above is run with `count(order_desk.regions.*)` added
 - **THEN** it returns the same two tiers with the same sums
 
+#### Scenario: Members' fields with no population
+- **WHEN** a query without `population` selects `sum(order_desk.orders.amount)` by `order_desk.orders.customer_id`,
+  and again `count(order_desk.customers.*)` by `order_desk.customers.tier`
+- **THEN** the first returns `(1, 150)`, `(2, 70)` and the second `(gold, 1)`, `(silver, 1)`
+
 ### Requirement: A relation composite reads as its joined relation
 
 A `relation` composite SHALL return, for every query, the rows and values the same query returns over the joined
@@ -173,6 +195,10 @@ A member read through a composite SHALL hold the member rows the composite's row
 filters; an aggregate through it SHALL count those rows, each once. The same dataset read directly in the same query
 SHALL hold all its rows.
 
+A member read through a composite SHALL be reached only by a path spelled through the composite: population
+inference SHALL NOT offer it as a population, no route the engine finds unaided SHALL pass through it, and no
+error SHALL name it.
+
 #### Scenario: A base that does not reach every row
 - **WHEN** `count(order_desk.customers.*)` and `count(customers.*)` are queried together with no dimensions
 - **THEN** they return 2 and 3
@@ -180,6 +206,14 @@ SHALL hold all its rows.
 #### Scenario: A complete member that lacks a key
 - **WHEN** `customer` marks `profiles` complete and `count(customer.acquisition.*)` is queried
 - **THEN** it returns 2
+
+#### Scenario: Only the composite is a candidate
+- **WHEN** a query without `population` selects `customer.plan`
+- **THEN** it returns `(free)`, `(pro)`, `(NULL)`
+
+#### Scenario: A member adds no route
+- **WHEN** a query with population `customers` selects `sum(sales.orders.amount)` by `customers.name`
+- **THEN** it returns `(Ann, 150)`, `(Bob, 70)`, `(Cy, NULL)`, read over `sales`'s shared relationship `customer`
 
 ### Requirement: A composite's filters decide its rows
 
@@ -225,6 +259,11 @@ a query SHALL reach what the inner one exposes and nothing past it. A composite 
 - **WHEN** `orders` relates to `customer` on `customer_id` and a query with population `orders` selects
   `sum(orders.amount)` by `customer.channel`
 - **THEN** it returns `(ads, 70)`, `(NULL, 155)`
+
+#### Scenario: A relationship declared on a composite
+- **WHEN** `customer` declares a relationship to `regions` from its key part `id` and a query with population
+  `customer` selects `count(customer.*)` by `customer.regions.name`
+- **THEN** it returns `(North, 1)`, `(South, 1)`, `(NULL, 3)`
 
 #### Scenario: A composite as a shared relationship's target
 - **WHEN** `sales`'s `customer` shared relationship targets `customer` and a query with population `sales` selects
