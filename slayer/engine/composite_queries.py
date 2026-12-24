@@ -6,14 +6,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from slayer.core.composite import Resolution, is_composite, resolve
+from slayer.core.composite import Resolution, is_composite, is_copy, resolve
 from slayer.core.errors import CompositeBoundaryError, UnresolvedCompositeError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import JoinedRelation, SetQuery, SlayerQuery
 from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references, variable_names
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.written import Written, WrittenSpellings
-from slayer.engine.composite_reading import is_copy, own_field_expressions, reduced, under
+from slayer.engine.composite_reading import own_field_expressions, reduced, under
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 

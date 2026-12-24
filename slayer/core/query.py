@@ -723,8 +723,12 @@ def field_ref_of(text: str) -> FieldRef | None:
 
 @functools.cache
 def _advertised_keys(model: type[BaseModel]) -> str:
-    """The keys ``model``'s input schema advertises, as a backticked list."""
-    return ", ".join(f"`{k}`" for k in model.model_json_schema(mode="validation").get("properties", {}))
+    """The keys ``model``'s input schema advertises, as a backticked list; a recursive model's schema is a ``$ref``
+    into its ``$defs``."""
+    schema = model.model_json_schema(mode="validation")
+    if "$ref" in schema:
+        schema = schema["$defs"][schema["$ref"].rsplit("/", 1)[-1]]
+    return ", ".join(f"`{k}`" for k in schema.get("properties", {}))
 
 
 class QueryInput(AtomicAssignment):

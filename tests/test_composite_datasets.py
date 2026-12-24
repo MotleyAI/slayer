@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -260,6 +262,63 @@ async def test_a_complete_member_lacking_a_key_holds_only_the_rows_reached(backe
     async with shop_engine(backend, tmp_path, composites=[_complete_customer()]) as engine:
         response = await engine.execute({"metrics": ["count(customer.acquisition.*)"]})
     assert_rows(response, [(2,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_only_the_composite_is_a_population_candidate(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({"dimensions": ["customer.plan"]})
+    assert_rows(response, [("free",), ("pro",), (None,)], backend=backend, ordered=False)
+
+
+@MODULE_LOOP
+async def test_a_member_adds_no_route(shop: SlayerQueryEngine, backend: str) -> None:
+    response = await shop.execute({"population": "customers", "dimensions": ["customers.name"],
+                                   "metrics": ["sum(sales.orders.amount)"]})
+    assert_rows(response, [("Ann", 150), ("Bob", 70), ("Cy", None)], backend=backend, ordered=False)
+
+
+# --------------------------------------------------------------------------- #
+# A member's field read with no population
+# --------------------------------------------------------------------------- #
+_DESC_CUSTOMER = [{"field": "sales.orders.customer_id", "direction": "desc"}]
+#: ``(composite, query without population, rows, ordered)``; named as population, the composite returns the same rows
+#: plus, for ``customer``, a NULL row for the keys its member lacks.
+_MEMBER_READS: dict[str, tuple[str, dict[str, Any], list[tuple[Any, ...]], bool]] = {
+    "shared-dimension": ("sales", {"dimensions": ["sales.orders.customer_id"], "metrics": ["sum(sales.orders.amount)"]},
+                         [(1, 150), (2, 70), (None, 5)], False),
+    "shared-filter": ("sales", {"metrics": ["sum(sales.orders.amount)"], "filters": ["sales.orders.customer_id = 1"]},
+                      [(150,)], True),
+    "shared-order": ("sales", {"dimensions": ["sales.orders.customer_id"], "metrics": ["sum(sales.orders.amount)"],
+                               "order": _DESC_CUSTOMER}, [(2, 70), (1, 150), (None, 5)], True),
+    "key-member": ("customer", {"dimensions": ["customer.acquisition.channel"],
+                                "metrics": ["count(customer.acquisition.*)"]}, [("ads", 2), ("seo", 1)], False),
+    "key-own-field": ("customer", {"dimensions": ["customer.plan"], "metrics": ["count(customer.profiles.*)"]},
+                      [("free", 1), ("pro", 2)], False),
+    "base-member": ("order_desk", {"dimensions": ["order_desk.orders.customer_id"],
+                                   "metrics": ["sum(order_desk.orders.amount)"]}, [(1, 150), (2, 70)], False),
+    "base-joined-member": ("order_desk", {"dimensions": ["order_desk.customers.tier"],
+                                          "metrics": ["count(order_desk.customers.*)"]},
+                           [("gold", 1), ("silver", 1)], False),
+}
+_NO_KEY_ROWS = {"key-member": [(None, 0)], "key-own-field": [(None, 0)]}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("case", sorted(_MEMBER_READS))
+async def test_a_member_field_read_through_the_named_composite(shop: SlayerQueryEngine, backend: str,
+                                                              case: str) -> None:
+    population, query, rows, ordered = _MEMBER_READS[case]
+    response = await shop.execute({"population": population, **query})
+    assert_rows(response, [*rows, *_NO_KEY_ROWS.get(case, [])], backend=backend, ordered=ordered)
+
+
+@MODULE_LOOP
+@pytest.mark.xfail(strict=True, reason="DEV-2525: an inferred stage is bound once, so a member's field is no revisit")
+@pytest.mark.parametrize("case", sorted(_MEMBER_READS))
+async def test_a_member_field_read_with_no_population(shop: SlayerQueryEngine, backend: str, case: str) -> None:
+    _, query, rows, ordered = _MEMBER_READS[case]
+    response = await shop.execute(query)
+    assert_rows(response, rows, backend=backend, ordered=ordered)
 
 
 # --------------------------------------------------------------------------- #

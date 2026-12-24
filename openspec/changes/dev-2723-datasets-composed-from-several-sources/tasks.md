@@ -123,9 +123,9 @@ Standing conditions for every stage:
 - [x] 5.11 Sites that assume a table or saved stages learn the third mode or are shown never to see one: the bundle
   builder, population inference's stored-dataset reading, `dataset_reads`, the SLayer SQL catalog, row-supply
   pinning, legacy reference handling. Verify 1.7 and the SLayer SQL scenario of 1.4.
-- [ ] 5.12 The no-population member scenarios (decision 44) as strict expected failures pointing at DEV-2525.
+- [x] 5.12 The no-population member scenarios (decision 44) as strict expected failures pointing at DEV-2525.
   Verify they fail as expected, and that the named-population forms pass.
-- [ ] 5.13 A member read through a composite is no population candidate and no unaided route hop (decision 45).
+- [x] 5.13 A member read through a composite is no population candidate and no unaided route hop (decision 45).
   Verify "Only the composite is a candidate" and "A member adds no route".
 
 ## 6. Saving, staying valid, access
@@ -160,7 +160,7 @@ Standing conditions for every stage:
 - [x] 9.1 MCP `create_dataset` and `edit_dataset`, REST and the client accept `composite`. Verify 1.11.
 - [x] 9.2 `inspect` and `datasets_summary` rendering; search text; the SQL catalog, BI facade and GraphQL listing;
   `recommend_population`. Verify 1.11 and the leak cases of 1.5.
-- [ ] 9.3 A query input's unknown-key error lists the keys it takes, for every query input, the recursive joined
+- [x] 9.3 A query input's unknown-key error lists the keys it takes, for every query input, the recursive joined
   relation included. Verify with one structural test over every query input.
 
 ## 10. Cube importer

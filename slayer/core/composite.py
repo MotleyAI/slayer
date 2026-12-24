@@ -16,6 +16,19 @@ from slayer.core.models import (
 )
 from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
 
+#: The prefix of a member's private reading: no stored dataset's name starts with it.
+COPY_PREFIX = "_slayer_member__"
+
+
+def copy_name(composite: str, alias: str) -> str:
+    return f"{COPY_PREFIX}{composite}__{alias}"
+
+
+def is_copy(name: str) -> bool:
+    """Whether ``name`` is a member's private reading: reached only by a path spelled through its composite."""
+    return name.startswith(COPY_PREFIX)
+
+
 #: How a name of the composite is defined.
 NameKind = Literal["key", "shared", "field", "metric", "flat_field", "flat_metric", "member", "relationship"]
 _TO_ONE = (RelationshipCardinality.MANY_TO_ONE, RelationshipCardinality.ONE_TO_ONE)

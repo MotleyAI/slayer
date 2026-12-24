@@ -9,7 +9,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field, InstanceOf
 
-from slayer.core.composite import CompositeName, Resolution, ResolvedMember, expression_text, target_key
+from slayer.core.composite import (
+    COPY_PREFIX, CompositeName, Resolution, ResolvedMember, copy_name, expression_text, target_key,
+)
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
 from slayer.core.names import qualified_reference, spelled_name
@@ -17,21 +19,11 @@ from slayer.core.query import SlayerQuery
 from slayer.core.syntax import DottedRef, Literal, Ref, parse_expr, respell_references
 from slayer.core.tuple_union import Names, TupleUnion, projection
 
-#: The prefix of a member's private reading: no stored dataset's name starts with it.
-COPY_PREFIX = "_slayer_member__"
 _SQL_TYPES = {DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
               DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.DATETIME: "TIMESTAMP"}
 _ONE_TO_ONE = RelationshipCardinality.ONE_TO_ONE
 _MANY_TO_ONE = RelationshipCardinality.MANY_TO_ONE
 _ONE_TO_MANY = RelationshipCardinality.ONE_TO_MANY
-
-
-def copy_name(composite: str, alias: str) -> str:
-    return f"{COPY_PREFIX}{composite}__{alias}"
-
-
-def is_copy(name: str) -> bool:
-    return name.startswith(COPY_PREFIX)
 
 
 def _null(datatype: DataType | None) -> str:

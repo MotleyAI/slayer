@@ -159,7 +159,7 @@ async def test_no_search_hit_offers_a_path_past_the_boundary(bare_desk: SlayerQu
 @MODULE_LOOP
 async def test_the_catalog_lists_a_composites_own_fields_only(bare_desk: SlayerQueryEngine) -> None:
     catalog = StorageCatalog(bare_desk.storage, engine=bare_desk)
-    [model] = [m for m in await catalog.models() if "customer" in m.datasets]
+    [model] = [m for m in await catalog.models() if "customer" in m.datasets and not m.alias]
     listed = await catalog.dataset(model=model, name="customer")
     assert sorted(listed.fields) == ["channel", "id", "plan", "zone"]
     desk = await catalog.dataset(model=model, name="order_desk")

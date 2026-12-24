@@ -17,6 +17,7 @@ from typing import Any, Optional, Sequence
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.keys import PathToken, display_token, KeyPath
+from slayer.core.composite import is_copy
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
     AmbiguousReferenceError,
@@ -979,10 +980,11 @@ def items_anchor(
     items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
     stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
-    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` are never candidates."""
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` and members' private
+    readings are never candidates."""
     if not items:
         return DimensionAnchor()
-    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages}
+    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages and not is_copy(n)}
     groups: dict[str, list[str]] = {}
     for item in items:
         head = name_segments(item)[0]
