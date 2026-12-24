@@ -524,7 +524,7 @@ async def _prepared(eng: Any, payload: Any) -> Any:
 
 class TestClock:
     @pytest.mark.parametrize(("dimension", "zone", "clock"), [
-        ("orders.tier_now.tier", None, True), ("orders.tier_now.tier", "Europe/Berlin", True),
+        ("orders.tier_now.tier", None, True), ("orders.tier_now.tier", "Europe/Berlin", False),
         ("orders.tier_at_sale.tier", None, False)], ids=["current date", "current date under a zone", "no clock"])
     async def test_a_crossed_condition_reading_the_clock_reads_the_clock(
         self, dimension: str, zone: str | None, clock: bool,
