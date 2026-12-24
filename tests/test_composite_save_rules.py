@@ -91,6 +91,14 @@ def _all(*changes: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]]
     return apply
 
 
+def _relationships(*entries: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+    return lambda d: d.setdefault("relationships", []).extend(entries)
+
+
+def _to_regions(from_column: str, *, target: str = "regions", to_column: str = "id") -> dict[str, Any]:
+    return {"to": target, "from_columns": [from_column], "to_columns": [to_column], "cardinality": "many_to_one"}
+
+
 ORDERS_ON_KEY = {"dataset": "orders", "on": {"id": "customer_id"}}
 
 
@@ -194,6 +202,15 @@ CASES = [
     _case("shared_member_filter", _with(sales_def(), _filters("orders.amount > 10")), "orders"),
     _case("to_many_filter", _with(customer_def(), _all(_members(ORDERS_ON_KEY), _filters("orders.amount > 10"))),
           "orders"),
+    # a relationship declared on the composite: an unknown target, a target field it lacks, a key that is no column
+    # of the composite's rows
+    _case("relationship_target", _with(customer_def(), _relationships(_to_regions("id", target="nowhere"))),
+          "nowhere"),
+    _case("relationship_target_field", _with(customer_def(), _relationships(_to_regions("id", to_column="nope"))),
+          "regions", "nope"),
+    _case("relationship_own_field", _with(customer_def(), _relationships(_to_regions("plan"))), "regions", "plan"),
+    _case("relationship_flattened_field", _with(customer_def(), _all(
+        _on("profiles", flatten={"prefix": "p_"}), _relationships(_to_regions("p_plan")))), "regions", "p_plan"),
 ]
 
 
@@ -204,6 +221,14 @@ async def test_a_composite_every_read_would_fail_is_refused_naming_the_problem(
     refused = await _refused(plain_shop, definition)
     _names(str(refused), definition["name"])
     _names("\n".join(_reasons(refused)), *names)
+
+
+@MODULE_LOOP
+async def test_a_relationship_keyed_on_a_members_field_suggests_a_key_part(plain_shop: SlayerQueryEngine) -> None:
+    definition = _with(edited(customer_def(), name="keyed_on_plan"), _relationships(_to_regions("plan")))
+    reasons = "\n".join(_reasons(await _refused(plain_shop, definition)))
+    _names(reasons, "regions", "plan")
+    assert re.search(r"key part", reasons), reasons
 
 
 @MODULE_LOOP

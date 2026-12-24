@@ -4687,9 +4687,9 @@ class SlayerQueryEngine:
     async def _preload_relationship_targets(
         self, dataset: SlayerDataset, *, failures: DocumentLoadFailures,
     ) -> Dict[str, Optional[SlayerDataset]]:
-        """The datasource's loadable datasets by name (``dataset`` itself in place of its stored copy) —
-        the bidirectional closure is the connected component."""
-        peers = failures.skip(await self.storage.load_datasets(data_source=dataset.data_source, exclude=dataset.name))
+        """The datasource's loadable datasets by name as a query reads them, a composite as its reading (``dataset``
+        itself in place of its stored copy) — the bidirectional closure is the connected component."""
+        peers = failures.skip(await self._reads.load_datasets(data_source=dataset.data_source, exclude=dataset.name))
         return {**{m.name: m for m in peers}, dataset.name: dataset}
 
     async def _validate_and_populate_cache(

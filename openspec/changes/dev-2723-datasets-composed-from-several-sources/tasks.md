@@ -137,7 +137,7 @@ Standing conditions for every stage:
   1.9.
 - [x] 6.4 The CLI path that saves through storage directly validates a composite as the engine does. Verify the CLI
   case of 1.11.
-- [ ] 6.5 One definition of a composite's row columns; relationship keys on and onto a composite checked at save
+- [x] 6.5 One definition of a composite's row columns; relationship keys on and onto a composite checked at save
   against it (decision 46). Verify "A relationship keyed on a member's field", "A relationship declared on a
   composite", and "A relationship onto a key composite" saved through the engine.
 

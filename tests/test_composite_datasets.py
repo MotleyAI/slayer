@@ -392,6 +392,36 @@ async def test_a_relationship_onto_a_key_composite(backend: Backend, tmp_path: P
     assert_rows(response, [("ads", 70), (None, 155)], backend=backend, ordered=False)
 
 
+async def test_a_relationship_onto_a_key_composite_saves_through_the_engine(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate(_orders_to_customer()))
+        response = await engine.execute({"population": "orders", "dimensions": ["customer.channel"],
+                                         "metrics": ["sum(orders.amount)"]})
+    assert_rows(response, [("ads", 70), (None, 155)], backend=backend, ordered=False)
+
+
+async def test_a_relationship_onto_a_composite_keyed_on_a_members_field_is_refused(backend: Backend,
+                                                                                    tmp_path: Path) -> None:
+    orders = plain_definitions()["orders"]
+    orders["relationships"] = [*orders["relationships"], {"to": "customer", "from_columns": ["payer_id"],
+                                                          "to_columns": ["plan"], "cardinality": "many_to_one"}]
+    async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
+        with pytest.raises(Exception, match=r"\bplan\b"):  # noqa: B017 — the key error, however it is wrapped
+            await engine.save_dataset(SlayerDataset.model_validate(orders))
+        stored = await engine.storage.get_dataset("orders", data_source=SHOP_DS)
+    assert stored is not None and all(r.to != "customer" for r in stored.relationships)
+
+
+async def test_a_relationship_declared_on_a_composite(backend: Backend, tmp_path: Path) -> None:
+    keyed = edited(customer_def(), relationships=[{"to": "regions", "from_columns": ["id"], "to_columns": ["id"],
+                                                   "cardinality": "many_to_one"}])
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(composite(keyed))
+        response = await engine.execute({"population": "customer", "dimensions": ["customer.regions.name"],
+                                         "metrics": ["count(customer.*)"]})
+    assert_rows(response, [("North", 1), ("South", 1), (None, 3)], backend=backend, ordered=False)
+
+
 async def test_a_composite_as_a_shared_relationships_target(backend: Backend, tmp_path: Path) -> None:
     sales = edited(sales_def())
     sales["composite"]["shared"] = [{"name": "date", "time": True}, {"name": "customer", "to": "customer"}]

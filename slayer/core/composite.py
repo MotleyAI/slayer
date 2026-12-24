@@ -98,8 +98,15 @@ class Resolution(BaseModel):
 
     @property
     def columns(self) -> list[str]:
-        """The names its rows carry: key parts, shared relationships, or a base's flattened fields."""
-        return [n.name for n in self.names if n.kind in ("key", "shared")]
+        """The names its rows carry: key parts, shared relationships, and a ``base`` composite's flattened base
+        fields."""
+        return _row_columns(self.names, base=self.members[0].alias if self.kind == "base" and self.members else None)
+
+    @property
+    def base_columns(self) -> list[CompositeName]:
+        """A ``base`` composite's flattened fields of its base."""
+        base = self.members[0].alias if self.kind == "base" and self.members else None
+        return [n for n in self.names if _base_column(n, base=base)]
 
     def reachable(self) -> list[str]:
         """Every name a path may take at the composite."""
@@ -111,6 +118,15 @@ class Resolution(BaseModel):
 
 def is_composite(dataset: SlayerDataset | None) -> bool:
     return dataset is not None and dataset.composite is not None
+
+
+def _base_column(name: CompositeName, *, base: str | None) -> bool:
+    return base is not None and name.kind == "flat_field" and name.member == base
+
+
+def _row_columns(names: Sequence[CompositeName], *, base: str | None) -> list[str]:
+    """The names a composite's rows carry, of its ``names`` (``base``: a ``base`` composite's base alias)."""
+    return [n.name for n in names if n.kind in ("key", "shared") or _base_column(n, base=base)]
 
 
 def _exposed(entries: Sequence[str] | None, available: Sequence[str], *, kind: str, alias: str,
@@ -678,6 +694,42 @@ class _Resolver:
             return None
         return parts[1]
 
+    # -- relationships --------------------------------------------------------------------------------------------
+    def check_relationships(self) -> None:
+        """Each relationship declared on the composite targets a dataset, on its fields, from columns of its rows."""
+        base = self.members[0].alias if self.definition.row_definition == "base" and self.members else None
+        columns = _row_columns(self.names, base=base)
+        for relationship in self.dataset.relationships:
+            label = f"relationship '{relationship.name or relationship.to}'"
+            for source, _ in relationship.column_pairs:
+                if source not in columns:
+                    self.problems.append(
+                        f"{label} keys on '{source}', which is no column of the composite's rows; key it on a key "
+                        f"part, a shared relationship or a field of a base composite's base "
+                        f"(the rows carry: {', '.join(columns) or 'none'})")
+            offered = self.target_columns(relationship.to, own=columns, label=label)
+            if offered is None:
+                continue
+            for _, key in relationship.column_pairs:
+                if key not in offered:
+                    self.problems.append(f"{label} keys on '{key}', which '{relationship.to}' does not have "
+                                         f"(it has: {', '.join(offered) or 'none'})")
+
+    def target_columns(self, name: str, *, own: list[str], label: str) -> list[str] | None:
+        """What a relationship may key on at dataset ``name``: a composite's row columns, else its fields; ``None``
+        when that is not known here (no such dataset, reported, or a composite resolving this one)."""
+        if name == self.dataset.name:
+            return own
+        target = self.peers.get(name)
+        if target is None:
+            self.problems.append(f"{label} names no dataset '{name}' of datasource '{self.dataset.data_source}'")
+            return None
+        if not is_composite(target):
+            return [f.name for f in target.fields]
+        if target.name in self.stack:
+            return None
+        return resolve(target, peers=self.peers, stack=self.stack).columns
+
     # -- the whole -----------------------------------------------------------------------------------------------
     def run(self) -> Resolution:
         self.resolve_members()
@@ -693,6 +745,7 @@ class _Resolver:
         self.add_own()
         self.check_collisions()
         self.check_own()
+        self.check_relationships()
         primary = self.primary_key()
         return Resolution(dataset=self.dataset, members=self.members, names=self.names, fields=self.fields(),
                           metrics=self.metrics(), primary_key=primary, problems=list(dict.fromkeys(self.problems)),

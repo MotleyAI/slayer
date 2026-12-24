@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import (
-    COPY_PREFIX, CompositeName, Resolution, ResolvedMember, copy_name, expression_text, target_key,
+    COPY_PREFIX, Resolution, ResolvedMember, copy_name, expression_text, target_key,
 )
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
@@ -301,7 +301,7 @@ class _Reduction:
         if self.dataset.filters or any(isinstance(m.entry, CompositeMember) and (m.entry.type or "left") == "inner"
                                        for m in self.resolution.members[1:]):
             self.reach(base, to_columns=list(columns))
-        for flat in base_columns(self.resolution):
+        for flat in self.resolution.base_columns:
             target = flat.target or ""
             kind = self.typed(flat.name, _type_of(base.dataset, target))
             dimensions.append({"field": _computed(qualified_reference(head, target), kind), "alias": flat.name})
@@ -499,19 +499,11 @@ def reduced(resolution: Resolution, *, peers: Mapping[str, SlayerDataset]) -> li
     return _Reduction(resolution, peers=peers).run()
 
 
-def base_columns(resolution: Resolution) -> list[CompositeName]:
-    """A ``base`` composite's flattened fields of its base: columns of its rows."""
-    if resolution.kind != "base" or not resolution.members:
-        return []
-    base = resolution.members[0].alias
-    return [n for n in resolution.names if n.kind == "flat_field" and n.member == base]
-
-
 def own_field_expressions(resolution: Resolution) -> dict[str, str]:
     """Each own or flattened field of the composite, but the columns of its rows, as an expression over its own
     names and members."""
     out: dict[str, str] = {}
-    columns = {n.name for n in base_columns(resolution)}
+    columns = set(resolution.columns)
     for name in resolution.names:
         if name.name in columns:
             continue
