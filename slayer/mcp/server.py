@@ -366,11 +366,8 @@ _OLD_REMOVE_KEYS = {**DATASET_KEYS, "join_edges": "relationship_edges"}
 
 _SOURCE_DOC = ('A table name ("public.orders"; quote a part to read it exactly: "\\"Sales\\".orders") or a SQL query '
                "the dataset reads.")
-_COMPOSITE_DOC = (
-    "Make the dataset a composite of other datasets (excludes source and query): members [{dataset, alias, on, "
-    "fields, metrics, flatten}] and one of key [parts] (one row per key any member holds), shared [{name, to, "
-    "time}] (every member's rows stacked), base (the base member's rows, members joined from it) or relation (a "
-    "joined relation). See inspect(reference='help:datasets').")
+_COMPOSITE_DOC = ("A dataset built from other datasets, instead of source or query: members plus one of key, shared, "
+                  "base or relation. See inspect(reference='help:datasets').")
 _PRIMARY_KEY_DOC = "The fields identifying each row, e.g. [\"order_id\", \"line_no\"]; [] clears it."
 _UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["first_name", "last_name"]]; [] clears them.'
 _EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."

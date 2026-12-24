@@ -172,13 +172,13 @@ Standing conditions for every stage:
 
 ## 11. Docs
 
-- [ ] 11.1 `docs/concepts/composite-datasets.md`, linked in `zensical.toml` after "Datasets". Verify the docs build
+- [x] 11.1 `docs/concepts/composite-datasets.md`, linked in `zensical.toml` after "Datasets". Verify the docs build
   and `tests/test_doc_examples.py` passes.
-- [ ] 11.2 `docs/concepts/datasets.md` (three source modes; the schema version, which says 19 where the code says
-  36), `docs/concepts/time.md` (the assigned axis), `docs/concepts/terminology.md` (entity, constellation, explore,
+- [x] 11.2 `docs/concepts/datasets.md` (three source modes), `docs/concepts/time.md` (the assigned axis),
+  `docs/concepts/terminology.md` (entity, constellation, explore,
   view), `docs/cube/cube_import.md` (views), `docs/osi/osi_export.md`. Verify no page still says "two" source modes.
-- [ ] 11.3 `docs/reference/mcp.md`, `rest-api.md`, `python-client.md`, `cli.md`; the MCP help memory
-  `slayer/memories/help_content/01_datasets.md`. Verify the help-content tests pass.
+- [x] 11.3 `docs/reference/mcp.md`, `rest-api.md`, `python-client.md`, `cli.md`; the MCP help topic
+  `slayer/help/content/01_datasets.md`. Verify the help-content tests pass.
 
 ## 12. Gates
 

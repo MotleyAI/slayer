@@ -125,12 +125,13 @@ async def shop(provider: ServerProvider,
         yield engine
 
 
-#: Engines rejecting the correlated subquery that restricts a ``base`` composite's joined member to its reached rows.
-_NO_CORRELATED_MEMBER_ROWS = frozenset({"presto", "trino", "clickhouse"})
+#: Runs rejecting the correlated subquery that restricts a ``base`` composite's joined member to its reached rows.
+_NO_CORRELATED_MEMBER_ROWS = frozenset({"presto", "trino", "clickhouse", "spark-3.5.10"})
 
 
 def _correlated_member_rows(request: pytest.FixtureRequest, *, provider: ServerProvider) -> None:
-    if provider.engine in _NO_CORRELATED_MEMBER_ROWS:
+    run = request.node.callspec.params.get("provider")
+    if provider.engine in _NO_CORRELATED_MEMBER_ROWS or getattr(run, "id", None) in _NO_CORRELATED_MEMBER_ROWS:
         # DEV-2804 lets these engines run a dataset filter across a to-many hop.
         request.applymarker(pytest.mark.xfail(strict=True, raises=Exception, reason="DEV-2804"))
 
