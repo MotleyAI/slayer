@@ -886,11 +886,27 @@ def members_first(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
 
 
 def as_table(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> SlayerDataset:
-    """A composite as a table lists it: its own names as fields and metrics, its keys, the relationships declared on
-    it alone."""
-    resolution = resolve(dataset, peers=peers)
-    return dataset.model_copy(update={"fields": resolution.fields, "metrics": resolution.metrics,
-                                      "primary_key": resolution.primary_key})
+    """A composite as a table lists it: :func:`table_of` its resolution."""
+    return table_of(resolve(dataset, peers=peers))
+
+
+def table_of(resolution: Resolution) -> SlayerDataset:
+    """A resolved composite as a table lists it: its own names as fields and metrics, its keys, the relationships
+    declared on it alone."""
+    return resolution.dataset.model_copy(update={"fields": resolution.fields, "metrics": resolution.metrics,
+                                                 "primary_key": resolution.primary_key})
+
+
+def table_paths(resolution: Resolution) -> list[str]:
+    """The path heads a composite read as a table reaches past its own names: its members, and its shared
+    relationships that lead to a dataset."""
+    return [*(m.alias for m in resolution.members),
+            *(s.name for s in resolution.definition.shared or [] if s.to is not None)]
+
+
+def member_fields(resolution: Resolution) -> list[str]:
+    """Each field a composite's members expose, as ``<member>.<field>``."""
+    return [f"{m.alias}.{f}" for m in resolution.members for f in m.fields]
 
 
 def as_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:

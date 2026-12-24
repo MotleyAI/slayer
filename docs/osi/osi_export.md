@@ -144,7 +144,8 @@ The report lists each item with a workaround.
 | A field that reads a joined dataset, a transform such as `cumsum`, `first` or `last` | Kept only in the `SLAYER` entry. Dropped with `--no-extensions`. |
 | An inner-join or trusted relationship, with `--no-extensions` | Exported, but imports back as a plain left join. |
 | A dataset with access tags, with `--no-extensions` | Dropped, so that it does not become public. |
-| A composite dataset, with `--no-extensions` | Exported as a dataset on the SQL SLayer generates for it, with its own fields. Its members, bindings and exposure are not exported. |
+| A composite dataset, with `--no-extensions` | Exported as a dataset on the SQL of its rows, one column per field of the composite. Its members, bindings and exposure are not exported. |
+| A composite dataset with no field of its own, with `--no-extensions` | Dropped. Flatten a member to give it columns. |
 
 Connections, memories and sampled values are never exported.
 

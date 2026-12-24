@@ -246,7 +246,6 @@ from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
 from slayer.engine.composite_checks import complete_member_findings, with_composite_dependents
 from slayer.engine.composite_queries import CompositeReadView, respelled
-from slayer.storage.document_mapping import composite_core
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
@@ -315,6 +314,8 @@ logger = logging.getLogger(__name__)
 
 _QueryT = TypeVar("_QueryT")
 _T = TypeVar("_T")
+#: The prefix of the transient dataset reading a composite's rows: no stored dataset's name starts with it.
+_COMPOSITE_ROWS = "_slayer_rows__"
 
 #: Builds the client an engine uses for one datasource; the default builds ``SlayerSQLClient``.
 ClientFactory = Callable[[DatasourceConfig], SqlClient]
@@ -4484,12 +4485,15 @@ class SlayerQueryEngine:
         return dataset
 
     async def _save_composite(self, dataset: SlayerDataset) -> SlayerDataset:
-        """A composite saved as storage validates it, then planned: one read of its rows and own fields; a composite
-        that does not plan is put back as it was."""
+        """A composite saved as storage validates it, then planned: one read of its rows and fields; a composite that
+        does not plan is put back as it was."""
         prior = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
         await self.storage.save_dataset(dataset)
         try:
-            await self.composite_sql(dataset.name, data_source=dataset.data_source)
+            fields = [f.name for f in (await self._composite_resolution(dataset.name,
+                                                                        data_source=dataset.data_source)).fields]
+            await self.execute({"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
+                                "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True)
         except Exception:
             if prior is None:
                 await self.storage.delete_dataset(dataset.name, data_source=dataset.data_source)
@@ -4498,15 +4502,25 @@ class SlayerQueryEngine:
             raise
         return dataset
 
-    async def composite_sql(self, name: str, *, data_source: str) -> str:
-        """The SQL of stored composite ``name``'s rows and its own fields."""
-        stored = await self.storage.get_dataset(name, data_source=data_source)
-        assert stored is not None and stored.composite is not None
-        _sql, names = composite_core(stored)
-        query = {"population": name, "dimensions": [{"field": qualified_reference(name, n), "alias": n} for n in names]}
-        response = await self.execute(query, dry_run=True)
-        assert response.sql is not None
-        return response.sql
+    async def _composite_resolution(self, name: str, *, data_source: str) -> Resolution:
+        loaded, _ = await self.storage.load_datasets(data_source=data_source)
+        peers = {d.name: d for d in loaded}
+        return resolve_composite(peers[name], peers=peers)
+
+    async def expand_composite_dataset(self, name: str, *, data_source: str) -> Optional[SlayerDataset]:
+        """Stored composite ``name`` as the sql-mode dataset of its rows, one typed column per field of it and its
+        primary key; ``None`` for a composite with no field of its own."""
+        resolution = await self._composite_resolution(name, data_source=data_source)
+        if not resolution.fields:
+            return None
+        rows = SlayerDataset.model_validate({
+            "name": f"{_COMPOSITE_ROWS}{name}", "data_source": data_source, "source_queries": [{
+                "population": name, "distinct_dimension_values": False,
+                "dimensions": [{"field": qualified_reference(name, f.name), "alias": f.name}
+                               for f in resolution.fields]}]})
+        expanded = await self._expand_query_backed_dataset(dataset=rows, prefer_data_source=data_source)
+        return expanded.model_copy(update={"name": name, "description": resolution.dataset.description,
+                                           "primary_key": list(resolution.primary_key), "unique_keys": []})
 
     async def _resolved_for_save(
         self, dataset: SlayerDataset, *, datasource: Optional[DatasourceConfig],

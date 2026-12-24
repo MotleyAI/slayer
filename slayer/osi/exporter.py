@@ -26,9 +26,7 @@ from slayer.core.names import match_name
 from slayer.core.warnings import SlayerUnloadableDocumentWarning, UnloadableDocumentWarning
 from slayer.core.field_expression import OSSIE_SQL, token
 from slayer.core.enums import JoinType, RelationshipCardinality
-from slayer.core.composite import resolve as resolve_composite
 from slayer.core.models import (
-    DatasetField,
     DatasetRelationship,
     DatasourceConfig,
     SlayerDataset,
@@ -43,7 +41,7 @@ from slayer.core.ossie_expression import OSIExpression
 from slayer.core.ossie_validity import parse_ossie_sql
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import SqlDialect
-from slayer.storage.document_mapping import composite_core, same_expression
+from slayer.storage.document_mapping import same_expression
 from slayer.storage.ossie_render import Admission, OssieRenderer, RenderedDataset, RenderedMetric, admission, slayer_meta
 from slayer.storage.stored_layout import DATASET_SUFFIX, MODEL_SUFFIX, file_name, iri_of, is_split
 
@@ -99,6 +97,12 @@ def _payload_of(entity: dict[str, Any]) -> Any:
         return ext.decode(found[0]["data"])
     except ValueError:
         return None
+
+
+def _holds_composite(entity: dict[str, Any]) -> bool:
+    """Whether stored ``entity``'s ``SLAYER`` entry defines a composite."""
+    payload = _payload_of(entity)
+    return isinstance(payload, ext.DatasetPayload) and payload.source.composite is not None
 
 
 def _field_changes_core(field: dict[str, Any]) -> bool:
@@ -182,14 +186,16 @@ class _Exporter(OssieRenderer):
         entities = {d["name"]: d for doc in self.documents for d in doc["datasets"]}
         #: Whether the export is a ``--datasets`` selection.
         self.subset = subset
-        #: Each exported loaded dataset's stored entity.
-        self.stored = {n: e for n, e in entities.items() if n in datasets and n in selected}
+        #: Each exported loaded dataset's stored entity; a composite exported without extensions has none: it renders
+        #: as the dataset of its rows.
+        self.stored = {n: e for n, e in entities.items()
+                       if n in datasets and n in selected and (extensions or not _holds_composite(e))}
         #: Stored datasets SLayer loads inert: exported as written (a subset holds none).
         self.inert = {} if self.subset else {n: e for n, e in entities.items() if n not in datasets}
         self._entities = entities
         self._admissions: dict[str, Admission] = {}
-        #: Stored datasets whose SLAYER content changes nothing in their core: exported as stored.
-        self.fixed = {n: e for n, e in self.stored.items() if not self._changes_core(n, e)}
+        #: Stored datasets whose SLAYER content changes nothing in their core, and composites: exported as stored.
+        self.fixed = {n: e for n, e in self.stored.items() if _holds_composite(e) or not self._changes_core(n, e)}
         #: Relationships the stored models hold from one model's dataset into another's.
         self.crossing = crossing or []
         #: The exported name of each stored relationship a merged export renames, by ``(model, stored name)``.
@@ -205,9 +211,15 @@ class _Exporter(OssieRenderer):
 
     def _report_members(self, name: str, entity: dict[str, Any]) -> None:
         """Report a stored dataset's SLayer-only fields and metrics, which travel in its stored entry, and each key of
-        its entry over core fields, which Ossie cannot hold."""
+        its entry over core fields, which Ossie cannot hold; a composite once, as held in its entry."""
         payload = _payload_of(entity)
         if not isinstance(payload, ext.DatasetPayload):
+            return
+        if payload.source.composite is not None:
+            self._report(f"Composite dataset {name!r} is held in its SLAYER entry: its members, bindings and what "
+                         "they expose; its core source is its name.", severity="info", category="extension_only",
+                         suggestion="Re-import the document with `slayer import-osi` to restore it; other Ossie "
+                                    "tools do not see it.", dataset=name)
             return
         core = {str(f.get("name")) for f in entity.get("fields") or []}
         keys = [("primary key", list(payload.primary_key))] if payload.primary_key else []
@@ -728,7 +740,10 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     if unknown:
         raise OsiExportError(f"Unknown dataset(s) in datasource {datasource!r}: {', '.join(unknown)}.")
     selected = sorted(set(datasets)) if datasets is not None else sorted(stored)
-    notes: list[ConversionWarning] = [] if extensions else await _composites_as_sql(engine=engine, stored=stored, selected=selected)
+    notes: list[ConversionWarning] = []
+    if not extensions:
+        notes, left = await _composites_as_sql(engine=engine, stored=stored, selected=selected)
+        selected = [n for n in selected if n not in left]
     virtual = await _expanded_query_backed(engine=engine, stored=stored, selected=selected)
     resolved = await engine.resolved_datasets(list(stored.values()), datasource=config)
     parsed = [data for _, _, data in documents]
@@ -754,29 +769,28 @@ def _access_tagged(*, stored: dict[str, SlayerDataset], parsed: list[Any]) -> bo
 
 
 async def _composites_as_sql(*, engine: SlayerQueryEngine, stored: dict[str, SlayerDataset],
-                             selected: list[str]) -> list[ConversionWarning]:
-    """Replaces each selected composite in ``stored`` with :func:`_composite_as_sql`; a note for each."""
+                             selected: list[str]) -> tuple[list[ConversionWarning], set[str]]:
+    """Replaces each selected composite in ``stored`` with the SQL-backed dataset of its rows; a note for each, and
+    the composites with no field of their own, left out."""
     notes: list[ConversionWarning] = []
+    left_out: set[str] = set()
     for name in [n for n in selected if stored[n].composite is not None]:
-        stored[name] = await _composite_as_sql(engine=engine, dataset=stored[name], stored=stored)
+        expanded = await engine.expand_composite_dataset(name, data_source=stored[name].data_source)
+        if expanded is None:
+            left_out.add(name)
+            notes.append(ConversionWarning(
+                message=f"Composite dataset {name!r} has no field of its own, so it has no rows to export without "
+                        "extensions; it is left out.",
+                severity="dropped", category="dataset", dataset_name=name,
+                suggestion="Flatten one of its members, or export with SLAYER extensions to keep it a composite."))
+            continue
+        stored[name] = expanded
         notes.append(ConversionWarning(
-            message=f"Composite dataset {name!r} exports as the SQL of its rows and own fields; its members, "
-                    "their bindings and what they expose are not exported.",
+            message=f"Composite dataset {name!r} exports as the SQL of its rows; its members, their bindings and "
+                    "what they expose are not exported.",
             severity="dropped", category="dataset", dataset_name=name,
             suggestion="Export with SLAYER extensions to keep it a composite."))
-    return notes
-
-
-async def _composite_as_sql(*, engine: SlayerQueryEngine, dataset: SlayerDataset,
-                            stored: dict[str, SlayerDataset]) -> SlayerDataset:
-    """Composite ``dataset`` as the SQL-backed dataset of its rows and own fields."""
-    sql = await engine.composite_sql(dataset.name, data_source=dataset.data_source)
-    resolution = resolve_composite(dataset, peers=stored)
-    _, names = composite_core(dataset)
-    fields = [DatasetField(name="_c", datatype=f.datatype, description=f.description).model_copy(
-        update={"name": f.name}) for f in resolution.fields if f.name in names]
-    return SlayerDataset(name=dataset.name, data_source=dataset.data_source, source=sql, fields=fields,
-                         description=dataset.description, primary_key=list(resolution.primary_key))
+    return notes, left_out
 
 
 async def export_ontology(*, storage: Any, name: str) -> str:

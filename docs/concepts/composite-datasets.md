@@ -71,7 +71,8 @@ Every name starts with the composite's name.
 | `count(sales.orders.*)` | The rows of member `orders`, read through the composite. |
 
 The member datasets stay queryable on their own. A composite also works as a `population`, as the target of a
-relationship, as a member of another composite, and as a table in [SLayer SQL](../interfaces/slayer-sql.md).
+relationship, as a member of another composite, and as a table in [SLayer SQL](../interfaces/slayer-sql.md). In SLayer
+SQL, a member's field is read from the composite: `SELECT customers.name FROM order_desk`.
 
 ## Examples
 
@@ -273,6 +274,8 @@ A save is refused, with every problem listed, when a composite could never be re
 - an exposure entry names no field or metric of its member;
 - two names of the composite collide, for example after flattening two members without a prefix;
 - a composite field reads a member that is to-many from the composite;
+- a relationship on the composite keys on something other than a key part, a shared relationship or a field of a
+  `base` composite's base;
 - composites contain each other, directly or through others.
 
 A stored composite stays valid. Deleting a member, or removing a field the composite binds or exposes, is refused
@@ -297,7 +300,8 @@ A composite dataset has `name`, `data_source` and `composite`, and no `source` o
 | `relation` | object | Row definition: a joined relation, as a query's `population` takes it. |
 
 These dataset keys work on a composite as on any dataset: `fields`, `metrics`, `filters`, `query_variables`,
-`description`, `ai_context`, `hidden` and `access_tags`. A composite that is not `key` may set
+`relationships`, `description`, `ai_context`, `hidden` and `access_tags`. A relationship to or from a composite keys
+on its key parts, its shared relationships, or a `base` composite's fields of its base. A composite that is not `key` may set
 `primary_key` and `unique_keys`, which a save checks against its rows. Its expressions must work on every database,
 so a [database's own SQL](datasets.md#field-expressions) is refused.
 

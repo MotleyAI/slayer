@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from pydantic import ValidationError
 
-from slayer.core.composite import as_table, is_composite
+from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
 from slayer.core.enums import DataType
 from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlValueError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
@@ -99,8 +99,9 @@ class StorageCatalog:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
         peers = await self._source_datasets(model.data_source)
-        if is_composite(dataset):
-            dataset = await self._composite_table(dataset)
+        resolution = await self._composite_resolution(dataset) if is_composite(dataset) else None
+        if resolution is not None:
+            dataset = table_of(resolution)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
@@ -108,13 +109,17 @@ class StorageCatalog:
                    for r in dataset.relationships or []}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
                                 targets=targets, datasets=peers)
+        if resolution is not None:
+            heads = table_paths(resolution)
+            return found.model_copy(update={"paths": [*found.paths, *heads], "members": heads,
+                                            "member_fields": member_fields(resolution)})
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
 
-    async def _composite_table(self, dataset: SlayerDataset) -> SlayerDataset:
+    async def _composite_resolution(self, dataset: SlayerDataset) -> Resolution:
         loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=dataset.data_source))
-        return as_table(dataset, peers={d.name: d for d in loaded})
+        return resolve(dataset, peers={d.name: d for d in loaded})
 
     async def _source_datasets(self, data_source: str) -> Dict[str, SlayerDataset]:
         """``data_source``'s datasets by name, read once."""

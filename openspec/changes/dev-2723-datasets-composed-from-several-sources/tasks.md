@@ -146,7 +146,7 @@ Standing conditions for every stage:
 - [x] 7.1 Document mapping and the `SLAYER` entry: write, read, precedence of a hand-edited core; the core `source`
   the composite's name, as a query-backed dataset's is. Verify the storage cases of 1.10.
 - [x] 7.2 `export-osi` with and without extensions, and its report lines. Verify the export cases of 1.10.
-- [ ] 7.3 A composite's SQL through the query-backed expansion; the save's dry run; the exporter's composite rule;
+- [x] 7.3 A composite's SQL through the query-backed expansion; the save's dry run; the exporter's composite rule;
   a composite with no fields of its own; the star refusal (decisions 47 and 48). Verify the osi-export scenarios and
   "A star over a composite with no fields of its own".
 

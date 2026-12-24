@@ -23,8 +23,8 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._composite_shop import (
-    SHOP_DS, Backend, composite, customer_def, edited, order_desk_def, plain_datasets, sales_def, shop_fixtures,
-    shop_provider,
+    SHOP_DS, Backend, composite, customer_def, edited, order_desk_def, plain_datasets, sales_def, shop_engine,
+    shop_fixtures, shop_provider,
 )
 from tests._engine_helpers import owned_query_engine
 from tests._osi_export_helpers import export_text, mentions, payload, slayer_entries, validate
@@ -216,7 +216,8 @@ async def test_a_key_composite_exports_with_extensions(shop: SlayerQueryEngine, 
     """Spec scenario: A key composite with extensions."""
     result = await export_osi(engine=shop, datasource=SHOP_DS)
     assert slayer_entries(core_entry(result.document, "customer"))
-    assert mentions(result, "customer", category="extension_only"), result.entries
+    assert len(mentions(result, "customer", category="extension_only")) == 1, result.entries
+    assert not [e for e in mentions(result, "customer") if re.match(r"Field ", e.message)], result.entries
     async with imported(source=shop, result=result, base=tmp_path) as engine:
         loaded = dumped(await engine.storage.get_dataset("customer", data_source=SHOP_DS))
         assert loaded["composite"]["key"] == ["id"]
@@ -236,4 +237,41 @@ async def test_a_composite_exports_without_extensions_as_an_sql_backed_dataset(s
     left_out = " ".join(e.message for e in mentions(result, "customer"))
     for part in (r"member", r"bind", r"expos"):
         assert re.search(part, left_out, re.IGNORECASE), result.entries
+    validate(result.document)
+
+
+@MODULE_LOOP
+async def test_every_row_is_exported_without_extensions(shop: SlayerQueryEngine, backend: Backend,
+                                                        tmp_path: Path) -> None:
+    """Spec scenario: Every row without extensions."""
+    result = await export_osi(engine=shop, datasource=SHOP_DS, extensions=False)
+    async with imported(source=shop, result=result, base=tmp_path) as engine:
+        for name, rows in (("customer", 5), ("sales", 8)):
+            exported = await engine.storage.get_dataset(name, data_source=SHOP_DS)
+            assert exported is not None and exported.composite is None
+            response = await engine.execute({"population": name, "metrics": [f"count({name}.*)"]})
+            assert_rows(response, [(rows,)], backend=backend)
+
+
+async def test_flattened_fields_are_exported_without_extensions(backend: Backend, tmp_path: Path) -> None:
+    """Spec scenario: Flattened fields without extensions."""
+    desk = edited(order_desk_def(), name="flat_desk")
+    desk["composite"]["members"][0]["flatten"] = True
+    async with shop_engine(backend, tmp_path / "source", composites=[desk]) as source:
+        result = await export_osi(engine=source, datasource=SHOP_DS, extensions=False)
+        fields = core_entry(result.document, "flat_desk").get("fields") or []
+        assert [f["name"] for f in fields] == ["id", "name", "tier", "region_id"]
+        assert [f.get("datatype") for f in fields] == ["Integer", "String", "String", "Integer"], fields
+        (tmp_path / "target").mkdir()
+        async with imported(source=source, result=result, base=tmp_path / "target") as engine:
+            response = await engine.execute({"population": "flat_desk", "metrics": ["count(flat_desk.*)"]})
+    assert_rows(response, [(3,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_composite_with_no_fields_is_left_out_without_extensions(shop: SlayerQueryEngine) -> None:
+    """Spec scenario: A composite with no fields of its own."""
+    result = await export_osi(engine=shop, datasource=SHOP_DS, extensions=False)
+    assert "order_desk" not in {d["name"] for d in result.document["datasets"]}
+    assert mentions(result, "order_desk"), result.entries
     validate(result.document)

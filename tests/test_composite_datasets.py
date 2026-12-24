@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from slayer.core.errors import SlayerSqlColumnError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -67,6 +68,24 @@ async def test_each_kind_of_name_runs_keyed_by_the_references_as_written(shop: S
 async def test_a_composite_is_a_table_in_slayer_sql(shop: SlayerQueryEngine, backend: str) -> None:
     response = await run(shop, "SELECT id, plan FROM customer ORDER BY id")
     assert_rows(response, [(1, "pro"), (2, "free"), (3, "pro"), (4, None), (5, None)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_star_over_a_composite_with_no_fields_names_a_member_field(shop: SlayerQueryEngine,
+                                                                          backend: str) -> None:
+    with pytest.raises(SlayerSqlColumnError, match=r"'order_desk' has no fields of its own") as refused:
+        await run(shop, "SELECT * FROM order_desk")
+    suggested = refused.value.candidates[0]
+    assert suggested in str(refused.value)
+    response = await run(shop, f"SELECT count(*) FROM (SELECT {suggested} FROM order_desk) AS picked")
+    assert_rows(response, [(3,)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_member_field_in_slayer_sql_reads_the_member_through_the_composite(shop: SlayerQueryEngine,
+                                                                                  backend: str) -> None:
+    response = await run(shop, "SELECT customers.name FROM order_desk")
+    assert_rows(response, [("Ann",), ("Ann",), ("Bob",)], backend=backend, ordered=False)
 
 
 # --------------------------------------------------------------------------- #
