@@ -82,9 +82,12 @@ async def test_a_star_over_a_composite_with_no_fields_names_a_member_field(shop:
 
 
 @MODULE_LOOP
+@pytest.mark.parametrize("text", ["SELECT customers.name FROM order_desk",
+                                  "SELECT d.customers.name FROM order_desk AS d",
+                                  "SELECT order_desk.customers.name FROM order_desk"])
 async def test_a_member_field_in_slayer_sql_reads_the_member_through_the_composite(shop: SlayerQueryEngine,
-                                                                                  backend: str) -> None:
-    response = await run(shop, "SELECT customers.name FROM order_desk")
+                                                                                  backend: str, text: str) -> None:
+    response = await run(shop, text)
     assert_rows(response, [("Ann",), ("Ann",), ("Bob",)], backend=backend, ordered=False)
 
 

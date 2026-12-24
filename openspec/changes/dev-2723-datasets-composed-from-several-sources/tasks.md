@@ -182,5 +182,5 @@ Standing conditions for every stage:
 
 ## 12. Gates
 
-- [ ] 12.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `la-arch-check`,
+- [x] 12.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `la-arch-check`,
   and the affected tests. Verify all pass.
