@@ -18,6 +18,7 @@ from slayer.core.names import match_name
 from slayer.core.relationship_condition import IntervalHop, condition_reading, resolve_condition
 from slayer.core.relationship_walker import OrientedRelationship, edge_interval
 from slayer.sql.dialects import SqlDialect
+from slayer.sql.render.clock import with_zone_clock
 from slayer.sql.render.parse import parse_predicate
 
 __all__ = [
@@ -71,7 +72,7 @@ def native_match(rendered: RenderedCondition, *, target: SlayerDataset, dialect:
     out = lower.copy()
     end = target.get_field(interval.range_key.end)
     datatype = end.datatype if end is not None else None
-    if datatype in _TEMPORAL:
+    if datatype is not None and datatype in _TEMPORAL:
         side = "this" if interval.lower_instant_left else "expression"
         instant = out.args[side]
         out.set(side, exp.Case(ifs=[exp.If(this=exp.EQ(this=instant.copy(), expression=dialect.greatest_value(datatype)),
@@ -122,10 +123,11 @@ def _replaced(tree: Expression, node: Expression, by: Expression) -> Expression:
 
 def _read(text: str, *, edge: OrientedRelationship, source: HopSide, target: HopSide, dialect: SqlDialect,
           carried: Optional[Expression]) -> Expression:
-    """Native condition ``text`` with each field read at its side's alias and ``as_of()`` as ``carried``."""
+    """Native condition ``text`` with its clock read in the stage's zone, each field read at its side's alias and
+    ``as_of()`` as ``carried``."""
     declaring, declared_target = (source, target) if edge.forward else (target, source)
     qualifier = label(edge) if edge.name else declared_target.dataset.name
-    tree = parse_predicate(sql=text, target_dialect=dialect)
+    tree = with_zone_clock(parse_predicate(sql=text, target_dialect=dialect), dialect=dialect)
     for column in list(tree.find_all(exp.Column)):  # NOSONAR(S7504) — materialised before in-place replace
         side = _column_side(column, edge=edge, declaring=declaring, declared_target=declared_target,
                             qualifier=qualifier)

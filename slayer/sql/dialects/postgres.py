@@ -13,7 +13,7 @@ from pydantic import Field
 from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.json_path import JsonPath
@@ -48,6 +48,7 @@ from slayer.sql.dialects.base import (
     at_time_zone,
     iso_text,
 )
+from slayer.sql.dialects.clock_calls import ClockCall
 from slayer.sql.dialects.patterns import POSTGRES, RegexFlavour
 from slayer.sql.dialects.reflection import (
     ResultColumnType,
@@ -198,6 +199,10 @@ PG_SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast"})
 PG_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
 
 
+#: Postgres's special date/time inputs read from the clock, by their day offset.
+_SPECIAL_DAYS = {"now": 0, "today": 0, "tomorrow": 1, "yesterday": -1}
+
+
 class PostgresDialect(SqlDialect):
     greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
@@ -228,6 +233,17 @@ class PostgresDialect(SqlDialect):
     refused_loops: dict[str, frozenset[str]] = Field(
         default_factory=lambda: {"psycopg": frozenset({"ProactorEventLoop"})},
     )
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """A cast of a special date/time input (``'now'::timestamp``, ``'today'::date``) reads the session's clock."""
+        if isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal) and node.this.is_string:
+            word = str(node.this.this).strip().lower()
+            if word in _SPECIAL_DAYS:
+                reading = "date" if node.to.is_type(exp.DataType.Type.DATE) else (
+                    "time" if node.to.is_type(exp.DataType.Type.TIME, exp.DataType.Type.TIMETZ) else "timestamp")
+                return ClockCall(name="now" if word == "now" else "current_date", reading=reading,
+                                 days=_SPECIAL_DAYS[word])
+        return super().database_clock(node)
 
     database_name: ClassVar[str] = "Postgres"
     system_schemas: ClassVar[frozenset[str]] = PG_SYSTEM_SCHEMAS

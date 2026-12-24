@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 import math
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -45,6 +45,7 @@ from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_rege
 from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
 from slayer.core.minting import mint
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.dialects.clock_calls import ClockCall, generic_clock_call
 from slayer.sql.minted_columns import identifiers_in
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
@@ -1313,10 +1314,24 @@ class SqlDialect(BaseModel):
         return column
 
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
-    #: Whether the database's ``CURRENT_DATE`` carries the time of day.
-    current_date_has_time: ClassVar[bool] = False
     time_zone: Optional[str] = None
     zone_now: Optional[datetime] = None
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """The clock call ``node`` is in this database's SQL; ``None``: it reads no clock."""
+        return generic_clock_call(node)
+
+    def clock_reading(self, call: ClockCall) -> Expression:
+        """``call`` as this stage's one clock reading in its zone (``zone_now`` set)."""
+        now = self.zone_now
+        assert now is not None
+        day = now.date() + timedelta(days=call.days)
+        if call.reading == "time":
+            return self.build_time_literal(now.time())
+        if call.reading == "date":
+            return self.build_temporal_literal(value=day, dt=DataType.DATE)
+        value = now if call.name == "now" else datetime.combine(day, time())
+        return self.build_temporal_literal(value=value, dt=DataType.DATETIME)
 
     def zoned(self, *, zone: Optional[str], now: Optional[datetime]) -> Self:
         """This dialect rendering a stage in ``zone`` (``None``: no conversion) whose wall-clock "now" is ``now``."""

@@ -1189,13 +1189,9 @@ def planned_keys(planned_list) -> Iterator[ValueKey]:
     return (k for planned in planned_list for root in plan_value_keys(planned) for k in walk_value_keys(root))
 
 
-def plans_read_clock(planned_list, *, definition_clock: Iterable[str] = ()) -> bool:
+def plans_read_clock(planned_list) -> bool:
     """Whether any plan reads the clock at execution: ``now()`` / ``current_time()`` anywhere, ``current_date()`` in
-    a stage without a zone (under one it is that day's literal); or a stored definition it reads calls a clock
-    function (``definition_clock``)."""
-    if CLOCK_FUNCTIONS & set(definition_clock):
-        return True
-
+    a stage without a zone (under one it is that day's literal)."""
     def reads(planned, key) -> bool:
         zoned = planned.stage_bundle is not None and planned.stage_bundle.time_zone is not None
         return isinstance(key, ScalarCallKey) and (key.name in ("now", "current_time") or (key.name in CLOCK_FUNCTIONS and not zoned))

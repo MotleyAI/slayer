@@ -200,7 +200,6 @@ from slayer.sql.render.aggregates import (
 )
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate, parse_table
 from slayer.sql.sql_template import SqlTemplate, SqlTemplateError, sql_template
-from slayer.sql.render.clock import with_zone_clock
 from slayer.sql.render.row_expr import _literal, bucket_operand, render_bucket, slot_cast_type
 from slayer.sql.render.value_expr import (
     AliasFacilities,
@@ -1012,7 +1011,7 @@ def _placed_chain(
     return placed
 
 
-def _windows_read(node: Expression, *, dataset: SlayerDataset, alias: str) -> Set[str]:
+def _windows_read(node: Expr, *, dataset: SlayerDataset, alias: str) -> Set[str]:
     """The windowed fields of ``dataset`` whose columns ``node`` reads at ``alias``."""
     columns = {windowed_column(f.name, dataset=dataset): f.name for f in dataset.fields if f.windowed}
     return {columns[c.name] for c in node.find_all(exp.Column) if c.table == alias and c.name in columns}
@@ -5030,12 +5029,6 @@ class SQLGenerator:
         finally:
             self._dialect = base
 
-    def _zone_clocked(self, statement: exp.Select) -> exp.Select:
-        """A stage's statement with its stored definitions' database clock calls read in the stage's zone."""
-        out = with_zone_clock(statement, dialect=self._dialect)
-        assert isinstance(out, exp.Select)
-        return out
-
     @contextmanager
     def _stage_scope(self, relation: Optional[str]) -> Generator[None, None, None]:
         """One multi-stage statement's dep-registry frame; a non-root stage is also a split consumer."""
@@ -5914,20 +5907,38 @@ class SQLGenerator:
         on = stamp_conditioned(exp.and_(*parts) if len(parts) > 1 else parts[0], edge=edge, keyless=keyless)
         return relation, on, edge.join_type.value.upper()
 
+    def _outer_hops(
+        self, *, path: KeyPath, in_group: AbstractSet[KeyPath], source_dataset: SlayerDataset,
+        alias_at: Callable[[KeyPath], str], bundle,
+    ) -> List[_PlacedHop]:
+        """The hops of ``path`` above a semi-join group, at the outer query's aliases."""
+        prefix = next((path[:i] for i in range(len(path)) if path[: i + 1] in in_group), path)
+        placed: List[_PlacedHop] = []
+        source = source_dataset
+        chain = self._oriented_hop_chain(source_dataset=source_dataset, path=prefix, bundle=bundle) if prefix else []
+        for i, (edge, target) in enumerate(chain):
+            placed.append(_PlacedHop(edge=edge, source=source, target=target, source_alias=alias_at(prefix[:i]),
+                                     alias=alias_at(prefix[: i + 1]), path=prefix[: i + 1]))
+            source = target
+        return placed
+
     def _semi_join_condition(
         self, *, hop: SemiJoinHop, hops: Sequence[SemiJoinHop], alias_at: Callable[[KeyPath], str],
         dataset_at: Callable[[str], Optional[SlayerDataset]], bundle, context: Context = VALUE,
+        outer: Callable[[KeyPath], List[_PlacedHop]] = lambda path: [],
     ) -> Expr:
         """A conditioned semi-join hop's condition, read at its parent node's alias and its own; its ``as_of()`` reads
-        the instant of its nearest interval ancestor among ``hops``."""
+        the instant of its nearest interval ancestor among ``hops`` and the ``outer`` hops above them."""
         path = tuple(hop.node_path)
         ancestry = sorted((h for h in hops if h.edge is not None and path[: len(h.node_path)] == tuple(h.node_path)),
                           key=lambda h: len(h.node_path))
-        placed: List[_PlacedHop] = []
+        above = outer(path)
+        placed: List[_PlacedHop] = [h for h in above if h.edge.condition is not None]
+        above_at = {h.alias: h.target for h in above}
         for node in ancestry:
             assert node.edge is not None
             parent_alias, alias = alias_at(tuple(node.node_path[:-1])), alias_at(tuple(node.node_path))
-            source, target = dataset_at(parent_alias), dataset_at(alias)
+            source, target = dataset_at(parent_alias) or above_at.get(parent_alias), dataset_at(alias)
             assert source is not None and target is not None, (parent_alias, alias)
             placed.append(_PlacedHop(edge=node.edge, source=source, target=target, source_alias=parent_alias,
                                      alias=alias))
@@ -7733,7 +7744,9 @@ class SQLGenerator:
             computed=lambda table, key: self._computed_key(key=key, dataset=hop_dataset(table), alias=table,
                                                            bundle=bundle),
             condition=lambda hop: self._semi_join_condition(
-                hop=hop, hops=group.hops, alias_at=_alias, dataset_at=hop_dataset, bundle=bundle),
+                hop=hop, hops=group.hops, alias_at=_alias, dataset_at=hop_dataset, bundle=bundle,
+                outer=lambda path: self._outer_hops(
+                    path=path, in_group=in_group, source_dataset=source_dataset, alias_at=_alias, bundle=bundle)),
         )
         inner = exp.select(exp.Literal.number(1))
         # Outer reads share the spine with its correlation columns, which are named after source keys.
@@ -8730,11 +8743,11 @@ def _non_root_stage_entries(
 ) -> List[CteEntry]:
     """A non-root stage's CTE entries; adds the relations the statement reads from it to ``seeds``."""
     if planned.relation is not None:
-        with generator._stage_scope(relation):
+        with generator._stage_scope(relation), generator._in_zone(bundle):
             body = generator._joined_stage(planned, bundle=bundle)
         return [CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads))]
     with generator._stage_scope(relation), generator._in_zone(bundle):
-        statement = generator._zone_clocked(generator._build_from_planned(planned, bundle=bundle, reuse_allocator=True))
+        statement = generator._build_from_planned(planned, bundle=bundle, reuse_allocator=True)
         hoisted, body = generator._split_ast_ctes(statement)
     if not is_spliced(planned):
         seeds.update([relation, *(h.name for h in hoisted)])
@@ -8795,8 +8808,7 @@ def _build_planned_stages_ast(
         if relation is None:
             _raise_failed_read(planned, unbuilt=unbuilt)
             with generator._stage_scope(None), generator._in_zone(stage_bundle):
-                statement = generator._zone_clocked(
-                    generator._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True))
+                statement = generator._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
                 root_entries, root_final = generator._split_root_ctes(statement)
                 root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
             continue
@@ -8858,7 +8870,7 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
     # The stage's own universe: its query extensions overlaid.
     stage_bundle = planned.stage_bundle or bundle
     with single._stage_scope(None), single._in_zone(stage_bundle):
-        statement = single._zone_clocked(single._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True))
+        statement = single._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
         top, final = single._split_top_ctes(statement)
     if not top:
         return final

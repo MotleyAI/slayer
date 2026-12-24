@@ -118,8 +118,8 @@ def test_a_relation_the_on_defines_is_never_rebound_to_the_spine() -> None:
     on = sqlglot.parse_one(
         "customers.region = a.k AND EXISTS (SELECT 1 FROM UNNEST(o.tags) AS e(v) WHERE e.v = a.k)", read="postgres")
     assert isinstance(on, Expression)
-    [(_, rebound)], projection = _spine_outer_reads(
-        attach_joins=[(exp.to_table("_cm_x"), on)], spine="sp", inner_aliases={"a", "o"},
+    [rebound], projection = _spine_outer_reads(
+        ons=[on], spine="sp", inner_aliases={"a", "o"},
         allocator=AliasAllocator(folds_case=False),
     )
     assert rebound is not None

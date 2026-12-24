@@ -485,9 +485,10 @@ class TestConditionedEdges:
         datasets = cf.all_datasets(orders=cf.orders_dataset(relationships=[active, closed]))
         stages: list[SlayerQuery | dict] = [_over_orders("orders.account_id"),
                                             q(population="s", dimensions=["s.accounts.name"], metrics=[_FINAL_REVENUE])]
+        single = q(dimensions=["orders.accounts.name"], metrics=[cf.REVENUE])
         async with cf.engine(cond_backend, datasets) as eng:
             with pytest.raises(AmbiguousRelationshipPathError):
-                await eng.execute(q(dimensions=["orders.accounts.name"], metrics=[cf.REVENUE]))
+                await eng.execute(single)
             with pytest.raises(AmbiguousRelationshipPathError):
                 await eng.execute(stages)
 

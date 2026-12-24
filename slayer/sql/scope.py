@@ -49,6 +49,7 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
 from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.naming import AliasAllocator, base_identifier, quote_mixed_case_identifiers
+from slayer.sql.render.clock import with_zone_clock
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate
 from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.sql_template import sql_template
@@ -385,7 +386,8 @@ class ScopeFrame(BaseModel):
         if isinstance(ref, SqlFragmentKey):
             # Bound parameter expression: each ref anchors here, substituted into the template.
             template = sql_template(text=ref.template, dialect=self.dialect.sqlglot_name)
-            return template.render({f"r{i}": self._anchor(r) for i, r in enumerate(ref.refs)})
+            own = (lambda tree: with_zone_clock(tree, dialect=self.dialect)) if self.context == VALUE else None
+            return template.render({f"r{i}": self._anchor(r) for i, r in enumerate(ref.refs)}, own=own)
         if isinstance(ref, (
                 ArithmeticKey, ScalarCallKey, LiteralKey, ArrayLiteralKey, TimeTruncKey, InKey, CastKey, ListSetKey)):
             # Row-level expression: each field leaf anchors recursively through this scope.

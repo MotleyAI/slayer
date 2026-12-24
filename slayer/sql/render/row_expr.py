@@ -695,7 +695,7 @@ def render_date_call(
 def _render_clock(*, name: str, dialect: SqlDialect) -> Expression:
     """``now()`` / ``current_date()``: under a zone the stage's one clock reading in its wall clock, else the
     database's clock."""
-    zoned = zone_clock(name, dialect=dialect)
+    zoned = zone_clock("now" if name == "now" else "current_date", dialect=dialect)
     if zoned is not None:
         return zoned
     return dialect.build_current_timestamp() if name == "now" else dialect.build_current_date()

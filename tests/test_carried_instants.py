@@ -18,6 +18,7 @@ from tests._conditioned_fixtures import (
     PLAN,
     PLAN_BEFORE_NAME_REVENUE,
     PLAN_NAME_REVENUE,
+    PRICE_AT,
     REGION_AT,
     REGION_AT_SALE_REVENUE,
     REVENUE,
@@ -25,6 +26,7 @@ from tests._conditioned_fixtures import (
     TIER_AT_SALE_REVENUE,
     _f,
     all_datasets,
+    dataset as _dataset,
     engine,
     norm,
     orders_dataset,
@@ -241,6 +243,24 @@ class TestCarriedOffThePath:
                                        metrics=[{"metric": "count(customers.*)", "alias": "n"}],
                                        filters=["customers.orders.plan_at_sale.plan.name = 'Pro'"]))
         assert rows(resp, "customers.name", "n") == [("Ann", 1.0)]
+
+    @pytest.mark.parametrize(("filter_", "expected"), [
+        ("orders.plan_at_sale.plan.name = 'Basic+'", [("P1", 50.0)]),
+        ("orders.plan_at_sale.plan.price_at.price > 10", [("P1", 50.0), ("P2", 500.0)]),
+    ], ids=["fanning hop", "below a fanning hop"])
+    async def test_a_semi_join_below_an_interval_hop_the_outer_query_joins(
+        self, backend: str, filter_: str, expected: list[tuple[str, float]],
+    ) -> None:
+        """``plans`` has no range key, so ``plan`` fans out: its semi-join reads the order's instant from the outer
+        query, which joins ``plan_at_sale`` for the dimension."""
+        plans = _dataset("plans", [_f("plan_id"), _f("name"), _f("valid_from", DataType.DATE),
+                                   _f("valid_to", DataType.DATE)], primary_key=["plan_id", "valid_from"],
+                         relationships=[rel("plan_prices", pairs=[("plan_id", "plan_id")], condition=PRICE_AT,
+                                            name="price_at")])
+        async with engine(backend, all_datasets(plans=plans)) as eng:
+            resp = await eng.execute(q(dimensions=["orders.plan_at_sale.plan_id"], metrics=[REVENUE],
+                                       filters=[filter_]))
+        assert rows(resp, "orders.plan_at_sale.plan_id", "revenue") == expected
 
     async def test_a_dataset_filter(self, backend: str) -> None:
         datasets = all_datasets(orders=orders_dataset(filters=["plan_at_sale.plan.name = 'Pro'"]))

@@ -26,6 +26,7 @@ from slayer.core.granularity import bucket_type
 from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
+from slayer.sql.dialects.clock_calls import ClockCall
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, number_condition, predicate_number
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.introduced_names import rename_introduced
@@ -584,7 +585,6 @@ class OracleDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "oracle"
     database_name: ClassVar[str] = "Oracle"
-    current_date_has_time: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"GREATEST", "LEAST"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = ORACLE
@@ -1096,6 +1096,20 @@ class OracleDialect(SqlDialect):
 
     def build_current_date(self) -> Expression:
         return _trunc(exp.CurrentDate(), "DD")
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """``CURRENT_DATE`` and ``SYSDATE`` read the session's and the server's clock as a ``DATE`` with its time."""
+        if isinstance(node, exp.CurrentDate) or (isinstance(node, exp.CurrentTimestamp) and node.args.get("sysdate")):
+            converted = isinstance(node.parent, (exp.AtTimeZone, exp.ConvertTimezone))
+            return ClockCall(name="now", local=not converted, reading="date_time")
+        return super().database_clock(node)
+
+    def clock_reading(self, call: ClockCall) -> Expression:
+        """A ``DATE`` reading as ``TO_DATE`` with its time, so ``DATE`` arithmetic stays a number of days."""
+        if call.reading != "date_time" or self.zone_now is None:
+            return super().clock_reading(call)
+        text = exp.Literal.string(self.zone_now.replace(microsecond=0).isoformat(sep=" "))
+        return exp.StrToDate(this=text, format=exp.Literal.string("%Y-%m-%d %H:%M:%S"))
 
     def build_current_timestamp(self) -> Expression:
         return exp.Localtimestamp()

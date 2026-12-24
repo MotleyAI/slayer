@@ -276,6 +276,7 @@ from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import reads_source_measure
 from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, check_placeholders
 from slayer.sql.dialects.base import ServerProfile
+from slayer.sql.render.clock import reads_clock
 from slayer.sql.render.library import check_library_support
 from slayer.sql.naming import key_identifier
 from slayer.sql.render.parse import parse_table
@@ -2052,7 +2053,7 @@ class SlayerQueryEngine:
             population=rendered.population,
             population_inferred=rendered.population_inferred,
             row_sources=rendered.row_sources,
-            reads_clock=plans_read_clock(rendered.emitted_list, definition_clock=rendered.element_reads.clock),
+            reads_clock=plans_read_clock(rendered.emitted_list) or reads_clock(statement, dialect=get_dialect(dialect)),
             time_zone=root_planned.stage_bundle.time_zone if root_planned.stage_bundle is not None else None,
             zones=get_dialect(dialect).converted_zones(statement, zones=_zones_in_play(rendered)),
         )

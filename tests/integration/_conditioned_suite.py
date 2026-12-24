@@ -130,9 +130,9 @@ def suite_datasets(*, data_source: str, prefix: str = "") -> list[SlayerDataset]
     return [_homed(m, data_source=data_source, prefix=prefix, table=t) for m, t in models]
 
 
-def _q(dataset: str, dimension: str) -> SlayerQuery:
+def _q(dataset: str, dimension: str, **extra: Any) -> SlayerQuery:
     return SlayerQuery.model_validate({"dimensions": [f"{dataset}.{dimension}"],
-                                       "metrics": [{"metric": f"sum({dataset}.amount)", "alias": "revenue"}]})
+                                       "metrics": [{"metric": f"sum({dataset}.amount)", "alias": "revenue"}], **extra})
 
 
 async def _revenue(engine: SlayerQueryEngine, dataset: str, dimension: str) -> dict[Any, Any]:
@@ -140,10 +140,14 @@ async def _revenue(engine: SlayerQueryEngine, dataset: str, dimension: str) -> d
 
 
 async def check_tiers(engine: SlayerQueryEngine) -> None:
-    """Tier at sale, tier now and the as-of tier: the groups and sums every database returns."""
+    """Tier at sale, tier now (also under a zone, its clock that zone's day) and the as-of tier: the groups and sums
+    every database returns."""
     assert await _revenue(engine, "orders", "tier_at_sale.tier") == TIER_AT_SALE_REVENUE
     assert await _revenue(engine, "orders", "tier_now.tier") == TIER_NOW_REVENUE
     assert await _revenue(engine, "orders", "tier_asof.tier") == TIER_AT_SALE_REVENUE
+    zoned = await engine.execute(_q("orders", "tier_now.tier", time_zone="Asia/Tokyo"))
+    assert by(zoned, "orders.tier_now.tier") == TIER_NOW_REVENUE
+    assert "CURRENT_DATE" not in (zoned.sql or "").upper()
 
 
 async def check_boundary(engine: SlayerQueryEngine) -> None:

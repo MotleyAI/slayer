@@ -37,6 +37,7 @@ from slayer.core.syntax import drop_root_hop
 from slayer.core.vocabulary import old_keywords
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.naming import base_identifier, windowed_column
+from slayer.sql.render.clock import mark_clock_reads
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import root_scope_field_ids
 from slayer.sql.zoned_reads import STORED, VALUE, Context, ReadSite, field_for_column
@@ -544,6 +545,8 @@ def expand_derived_refs_ast(
             return None
         parsed = cast(Expression, where.this)
         parsed.pop()
+    if sinks.read is not None and sinks.context == VALUE:
+        mark_clock_reads(parsed, dialect=dialect)  # its own calls only: an inlined definition marks its own
     root_scope_ids = root_scope_field_ids(parsed=parsed)
     for node, quals, leaf in reference_sites(parsed, root_scope_ids):
         replacement = _process_reference_site(

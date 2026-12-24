@@ -6,9 +6,7 @@ from collections.abc import Iterable, Iterator
 
 from pydantic import BaseModel, Field
 
-from sqlglot.errors import SqlglotError
-
-from slayer.core.errors import AmbiguousRelationshipPathError, CircularRelationshipPathError, SlayerError
+from slayer.core.errors import AmbiguousRelationshipPathError, CircularRelationshipPathError
 from slayer.core.names import match_name
 from slayer.core.relationship_condition import condition_reading
 from slayer.core.relationship_walker import (
@@ -27,8 +25,6 @@ from slayer.engine.key_metadata import bundle_dialect
 from slayer.ir.planned import PlannedQuery, plan_value_keys_by_root
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SqlDialect
-from slayer.sql.render.clock import clock_reads
-from slayer.sql.render.parse import parse_expression
 
 #: ``(declaring dataset, target dataset, edge name, key pairs)``.
 RelationshipRead = tuple[str, str, str | None, frozenset[tuple[str, str]]]
@@ -41,7 +37,7 @@ class StatementReads(BaseModel):
     relationships: set[RelationshipRead] = Field(default_factory=set)
     metrics: set[tuple[str, str]] = Field(default_factory=set)
     aggregations: set[tuple[str, str]] = Field(default_factory=set)
-    #: The clock functions the read fields' and crossed relationships' stored definitions call.
+    #: The clock functions the portable conditions of crossed relationships call.
     clock: set[str] = Field(default_factory=set)
 
 
@@ -62,9 +58,7 @@ def statement_reads(
             key_root = datasets.get(root_name, root) if root_name else root
             for key in walk_value_keys(root_key):
                 _add_key(local, key=key, root=key_root, datasets=datasets)
-        dialect = bundle_dialect(own)
-        _close_fields(local, datasets=datasets, dialect=dialect)
-        local.clock |= _definition_clock(local, datasets=datasets, dialect=dialect)
+        _close_fields(local, datasets=datasets, dialect=bundle_dialect(own))
         reads.fields |= local.fields
         reads.relationships |= local.relationships
         reads.aggregations |= local.aggregations
@@ -166,28 +160,3 @@ def _close_fields(reads: StatementReads, *, datasets: dict[str, SlayerDataset], 
                 reads.fields.add(read)
                 pending.append(read)
 
-
-def _sql_clock(text: str | None, *, dialect: SqlDialect) -> frozenset[str]:
-    if text is None:
-        return frozenset()
-    try:
-        return clock_reads(parse_expression(sql=text, target_dialect=dialect))
-    except (SqlglotError, SlayerError):  # unparsable SQL fails the statement itself
-        return frozenset()
-
-
-def _definition_clock(reads: StatementReads, *, datasets: dict[str, SlayerDataset], dialect: SqlDialect) -> set[str]:
-    """The clock functions the read fields' native SQL and the crossed relationships' conditions call."""
-    out: set[str] = set()
-    for dataset_name, field_name in reads.fields:
-        host = datasets.get(dataset_name)
-        field = host.get_field(field_name, exact=True) if host is not None else None
-        if field is not None and field.resolved:
-            out |= _sql_clock(field.definition_sql, dialect=dialect) | _sql_clock(field.filter, dialect=dialect)
-    for declaring, target, name, _ in reads.relationships:
-        host = datasets.get(declaring)
-        for relationship in host.relationships if host is not None else ():
-            same = relationship.name == name and (name is not None or relationship.to == target)
-            if same and relationship.native_condition is not None:
-                out |= _sql_clock(relationship.native_condition, dialect=dialect)
-    return out
