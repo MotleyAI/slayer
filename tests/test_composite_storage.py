@@ -248,7 +248,8 @@ async def test_every_row_is_exported_without_extensions(shop: SlayerQueryEngine,
     async with imported(source=shop, result=result, base=tmp_path) as engine:
         for name, rows in (("customer", 5), ("sales", 8)):
             exported = await engine.storage.get_dataset(name, data_source=SHOP_DS)
-            assert exported is not None and exported.composite is None
+            assert exported is not None
+            assert exported.composite is None
             response = await engine.execute({"population": name, "metrics": [f"count({name}.*)"]})
             assert_rows(response, [(rows,)], backend=backend)
 

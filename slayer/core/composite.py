@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.field_expression import ExpressionObject
 from slayer.core.models import (
-    CompositeBase, CompositeDefinition, CompositeMember, DatasetField, DatasetMetric, RelationshipBinding,
-    SharedRelationship, SlayerDataset,
+    CompositeBase, CompositeDefinition, CompositeMember, DatasetField, DatasetMetric, DatasetRelationship,
+    RelationshipBinding, SharedRelationship, SlayerDataset,
 )
 from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
 
@@ -700,20 +700,19 @@ class _Resolver:
         base = self.members[0].alias if self.definition.row_definition == "base" and self.members else None
         columns = _row_columns(self.names, base=base)
         for relationship in self.dataset.relationships:
-            label = f"relationship '{relationship.name or relationship.to}'"
-            for source, _ in relationship.column_pairs:
-                if source not in columns:
-                    self.problems.append(
-                        f"{label} keys on '{source}', which is no column of the composite's rows; key it on a key "
-                        f"part, a shared relationship or a field of a base composite's base "
-                        f"(the rows carry: {', '.join(columns) or 'none'})")
-            offered = self.target_columns(relationship.to, own=columns, label=label)
-            if offered is None:
-                continue
-            for _, key in relationship.column_pairs:
-                if key not in offered:
-                    self.problems.append(f"{label} keys on '{key}', which '{relationship.to}' does not have "
-                                         f"(it has: {', '.join(offered) or 'none'})")
+            self.check_relationship(relationship, columns=columns)
+
+    def check_relationship(self, relationship: DatasetRelationship, *, columns: list[str]) -> None:
+        label = f"relationship '{relationship.name or relationship.to}'"
+        for source in [s for s, _ in relationship.column_pairs if s not in columns]:
+            self.problems.append(
+                f"{label} keys on '{source}', which is no column of the composite's rows; key it on a key part, a "
+                f"shared relationship or a field of a base composite's base (the rows carry: "
+                f"{', '.join(columns) or 'none'})")
+        offered = self.target_columns(relationship.to, own=columns, label=label)
+        for key in [k for _, k in relationship.column_pairs if offered is not None and k not in offered]:
+            self.problems.append(f"{label} keys on '{key}', which '{relationship.to}' does not have "
+                                 f"(it has: {', '.join(offered or []) or 'none'})")
 
     def target_columns(self, name: str, *, own: list[str], label: str) -> list[str] | None:
         """What a relationship may key on at dataset ``name``: a composite's row columns, else its fields; ``None``
