@@ -534,16 +534,16 @@ def _supplied_base(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[s
 
 
 def read_at_base(prebound: PreboundQuery, *, base: SlayerDataset, host: SlayerDataset,
-                 datasets_by_name: Dict[str, SlayerDataset]) -> Optional[PreboundQuery]:
-    """``prebound``, bound under ``host``, as the base its statement is emitted from reads it (semantics Law 6);
-    ``None`` when the base reaches some reference by no single relationship path."""
+                 datasets_by_name: Dict[str, SlayerDataset], frame: Optional[KeyPath] = None) -> Optional[PreboundQuery]:
+    """``prebound``, bound under ``host``, as the base its statement is emitted from reads it (semantics Law 6), by
+    its cells' ``frame``; ``None`` when the base reaches some reference by no single relationship path."""
     datasets = {**datasets_by_name, base.name: base}
     failed = False
 
     def read(key: ValueKey) -> ValueKey:
         nonlocal failed
         try:
-            out = lowered_read(key, home=base, host=host, datasets_by_name=datasets)
+            out = lowered_read(key, home=base, host=host, datasets_by_name=datasets, path=frame)
         except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
             out = None
         failed = failed or out is None
@@ -588,6 +588,19 @@ def stage_typing(prebound: PreboundQuery, *, homes: AggregateHomes, host: Slayer
         associates=prebound.mode_policy.associates,
         buckets=spine_buckets(grain, host=host, datasets_by_name=bundle.datasets_by_name) if spine else (),
     )
+
+
+def stage_cells_frame(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,
+                      bundle: ResolvedSourceBundle, anchor: StageAnchor) -> Optional[KeyPath]:
+    """A bound inferred stage whose rows are one home's own cells: their home path from ``host``, the frame the home
+    reads the stage's references by."""
+    n_grain = prebound.n_dims + prebound.n_time_dimensions
+    keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
+    if not keys:
+        return None
+    branches = stage_branches([dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]], keys=keys,
+                              typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor)
+    return branches[0].cells.path if _own_cells(branches) else None
 
 
 def stage_row_plan(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,

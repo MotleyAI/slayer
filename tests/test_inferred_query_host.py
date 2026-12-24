@@ -91,6 +91,16 @@ class TestTheHostIsMetricFree:
         assert planning.host() == "orders"
 
 
+class TestAReferenceThroughTheHome:
+    async def test_a_dimension_through_the_home_is_read_off_its_row(self, backend: str) -> None:
+        # The home's cells are its own rows' values; no cell is the anchor's alone (a customer with no order).
+        async with seed_engine(backend, orphan=True) as eng:
+            resp = await run(eng, dimensions=["customers.orders.status"],
+                             metrics=[{"metric": "sum(customers.orders.amount)", "alias": "s"}])
+        assert table(resp, "customers.orders.status", "s") == rows(("completed", 150), ("open", 570))
+        assert resp.row_sources == ["orders"]
+
+
 class TestParallelRelationships:
     async def test_a_measure_homed_across_one_of_two_parallel_relationships(self, backend: str) -> None:
         async with parallel_engine(backend) as eng:

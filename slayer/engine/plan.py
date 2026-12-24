@@ -22,7 +22,7 @@ from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.enums import DataType, TypeKind
-from slayer.core.keys import FieldKey, LiteralKey
+from slayer.core.keys import FieldKey, KeyPath, LiteralKey
 from slayer.core.errors import SetOperationError, UnknownReferenceError
 from slayer.core.query import (
     JoinedRelation, QueryDimension, SetQuery, SlayerQuery, extension_dataset_names, extension_variable_refs,
@@ -503,7 +503,8 @@ class _StagePlanner:
         plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
                                          lower=compile_stages.LOWER_SINGLE_HOME)
         lowered = None if plan.supplied or plan.base == host.name else self._lowered(
-            query, prebound=prebound, base=plan.base, host=hosted, single=single)
+            query, prebound=prebound, base=plan.base, host=hosted, single=single,
+            frame=row_supply.stage_cells_frame(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor))
         if lowered is None and not plan.supplied and plan.base != host.name:
             # A base that cannot read every reference: the general row supply (semantics Law 6).
             plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
@@ -523,7 +524,8 @@ class _StagePlanner:
         return bundle, self._planned(query, bundle=self._with_placeholders(bundle), single=single, prebound=prebound)
 
     def _lowered(
-        self, query: SlayerQuery, *, prebound: PreboundQuery, base: str, host: ResolvedSourceBundle, single: bool,
+        self, query: SlayerQuery, *, prebound: PreboundQuery, base: str, frame: Optional[KeyPath],
+        host: ResolvedSourceBundle, single: bool,
     ) -> Optional[Tuple[SlayerQuery, ResolvedSourceBundle, PreboundQuery]]:
         """``query`` emitted from ``base``: hosted there, its universe, and its bound keys as ``base`` reads them;
         ``None`` when ``base`` cannot read one."""
@@ -535,7 +537,7 @@ class _StagePlanner:
         emitted = universe.population
         assert host.population is not None and emitted is not None
         read = row_supply.read_at_base(prebound, base=emitted, host=host.population,
-                                       datasets_by_name=host.datasets_by_name)
+                                       datasets_by_name=host.datasets_by_name, frame=frame)
         return None if read is None else (hosted, universe, read)
 
     def _with_placeholders(self, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:

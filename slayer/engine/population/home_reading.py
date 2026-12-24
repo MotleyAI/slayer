@@ -402,19 +402,17 @@ def home_read(
 
 def lowered_read(
     key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    path: Optional[KeyPath] = None,
 ) -> Optional[_KeyT]:
     """``key``, as the population ``host`` reads it, read by ``home`` for a statement emitted from it (semantics Law
-    6): ``home_read``, a re-aggregation's operand and a filled member's values read there too."""
+    6): ``home_read``, by the frame of the cells homed at ``path`` as the row supply reads them; a re-aggregation's
+    operand and a filled member's values read there too."""
+    frame = _frame_of(path, home=home, host=host, datasets_by_name=datasets_by_name)
     mapping: Dict[ValueKey, ValueKey] = {}
     for r in outside_aggregates(key):
-        if r in mapping:
+        if r in mapping or not isinstance(r, (AggregateKey, FieldKey, FieldSqlKey)):
             continue
-        if isinstance(r, AggregateKey):
-            read = _lowered_aggregate(r, home=home, host=host, datasets_by_name=datasets_by_name)
-        elif isinstance(r, (FieldKey, FieldSqlKey)):
-            read = _read_leaf(_frame_anchored(r), home=home, host=host, datasets_by_name=datasets_by_name)
-        else:
-            continue
+        read = _lowered_reference(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame)
         if read is None:
             return None
         mapping[r] = read
@@ -424,6 +422,18 @@ def lowered_read(
         if isinstance(w, WindowKey) and w.row_level and w not in windows and (anchor := _window_anchor(w)) != w.anchor:
             windows[w] = w.model_copy(update={"anchor": anchor})
     return substitute_value_keys(read_key, windows) if windows else read_key
+
+
+def _lowered_reference(
+    r: AggregateKey | FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset,
+    datasets_by_name: Dict[str, SlayerDataset], frame: Optional[Frame],
+) -> Optional[ValueKey]:
+    """An aggregate or a reference of ``lowered_read``, read by ``home``: a reference by the cells' ``frame``, else from
+    its anchor's frame."""
+    if isinstance(r, AggregateKey):
+        return _lowered_aggregate(r, home=home, host=host, datasets_by_name=datasets_by_name)
+    return _read_leaf(r if frame is not None else _frame_anchored(r), home=home, host=host,
+                      datasets_by_name=datasets_by_name, frame=frame)
 
 
 def _frame_anchored(r: FieldKey | FieldSqlKey) -> FieldKey | FieldSqlKey:
