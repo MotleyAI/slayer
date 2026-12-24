@@ -584,6 +584,7 @@ class OracleDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "oracle"
     database_name: ClassVar[str] = "Oracle"
+    current_date_has_time: ClassVar[bool] = True
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({"GREATEST", "LEAST"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = ORACLE

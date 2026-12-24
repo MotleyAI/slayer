@@ -92,6 +92,7 @@ from slayer.sql.dialects.base import (
     text_length,
 )
 from slayer.ir.planned import ValueSlot
+from slayer.sql.render.clock import zone_clock
 from slayer.sql.render.library import json_operands, render_library_call
 from slayer.sql.render.parse import rewrite_log_aliases as rewrite_log_alias
 from slayer.sql.render.window import render_window
@@ -694,11 +695,9 @@ def render_date_call(
 def _render_clock(*, name: str, dialect: SqlDialect) -> Expression:
     """``now()`` / ``current_date()``: under a zone the stage's one clock reading in its wall clock, else the
     database's clock."""
-    now = dialect.zone_now if dialect.time_zone is not None else None
-    if now is not None:
-        if name == "now":
-            return dialect.build_temporal_literal(value=now, dt=DataType.DATETIME)
-        return dialect.build_temporal_literal(value=now.date(), dt=DataType.DATE)
+    zoned = zone_clock(name, dialect=dialect)
+    if zoned is not None:
+        return zoned
     return dialect.build_current_timestamp() if name == "now" else dialect.build_current_date()
 
 

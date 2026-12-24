@@ -2052,7 +2052,7 @@ class SlayerQueryEngine:
             population=rendered.population,
             population_inferred=rendered.population_inferred,
             row_sources=rendered.row_sources,
-            reads_clock=plans_read_clock(rendered.emitted_list, condition_clock=rendered.element_reads.clock),
+            reads_clock=plans_read_clock(rendered.emitted_list, definition_clock=rendered.element_reads.clock),
             time_zone=root_planned.stage_bundle.time_zone if root_planned.stage_bundle is not None else None,
             zones=get_dialect(dialect).converted_zones(statement, zones=_zones_in_play(rendered)),
         )

@@ -1313,6 +1313,8 @@ class SqlDialect(BaseModel):
         return column
 
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
+    #: Whether the database's ``CURRENT_DATE`` carries the time of day.
+    current_date_has_time: ClassVar[bool] = False
     time_zone: Optional[str] = None
     zone_now: Optional[datetime] = None
 

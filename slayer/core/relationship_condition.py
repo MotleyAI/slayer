@@ -97,7 +97,7 @@ class ConditionReading(BaseModel):
     conjuncts: tuple[Any, ...] = ()
     refs: tuple[ConditionRef, ...] = ()
     uses_as_of: bool = False
-    #: The clock functions the condition calls; the database's clock, under a query zone too.
+    #: The clock functions the condition calls.
     clock: frozenset[str] = frozenset()
     #: Why the condition cannot be read as a row-level expression over its two datasets; ``None`` when it can.
     problem: Optional[str] = None

@@ -11,9 +11,9 @@ from pydantic import ConfigDict, Field
 from slayer.core.assignment import AtomicAssignment
 from slayer.core.enums import DataType
 from slayer.core.field_expression import Expression, portable_text
-from slayer.core.syntax import OrderItem, ScalarCall, WindowCall, parse_expr
+from slayer.core.syntax import DottedRef, OrderItem, Ref, ScalarCall, WindowCall, parse_expr
 
-__all__ = ["RangeKey", "Read", "ReadOf", "is_as_of_end", "orderable", "range_key_text"]
+__all__ = ["RangeKey", "Read", "ReadOf", "is_as_of_end", "orderable", "range_key_text", "reference_of"]
 
 
 class RangeKey(AtomicAssignment):
@@ -53,6 +53,15 @@ def _parsed(text: str) -> Any:
 #: What a reference reads, comparable across spellings; ``None``: unknown, never equal to anything.
 Read = Hashable
 ReadOf = Callable[[Any], Read | None]
+
+
+def reference_of(node: Any) -> tuple[tuple[str, ...], bool] | None:
+    """A parsed reference's written parts and whether a bare name is quoted; ``None`` for any other node."""
+    if isinstance(node, Ref):
+        return (node.name,), node.quoted
+    if isinstance(node, DottedRef):
+        return tuple(node.parts), False
+    return None
 
 
 def is_as_of_end(*, expression: Expression | None, start: Read, key: Sequence[Read], reads: ReadOf) -> bool:

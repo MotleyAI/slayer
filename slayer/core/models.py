@@ -82,8 +82,7 @@ from slayer.core.field_expression import (
     portable_text,
     unquoted_identifier,
 )
-from slayer.core.range_keys import RangeKey, is_as_of_end, orderable, range_key_text
-from slayer.core.syntax import DottedRef, Ref
+from slayer.core.range_keys import RangeKey, is_as_of_end, orderable, range_key_text, reference_of
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
@@ -2031,10 +2030,11 @@ class SlayerDataset(DatasetPart):
     def _definition_read(self, node: Any) -> Optional[tuple[str, str]]:
         """What a reference in one of this dataset's field definitions reads: a bare name its source column, a name
         qualified by the dataset that field."""
-        if isinstance(node, Ref):
-            return _source_read(node.name, quoted=node.quoted)
-        if isinstance(node, DottedRef) and len(node.parts) == 2 and node.parts[0] == self.name:
-            field = self.get_field(node.parts[1])
+        parts, quoted = reference_of(node) or ((), False)
+        if len(parts) == 1:
+            return _source_read(parts[0], quoted=quoted)
+        if len(parts) == 2 and parts[0] == self.name:
+            field = self.get_field(parts[1])
             return _field_read(field) if field is not None else None
         return None
 
