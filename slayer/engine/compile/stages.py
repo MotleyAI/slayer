@@ -6207,7 +6207,7 @@ def _route_top_level(
         population=population,
         evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
-    check_metrics_at_query_grain(typed)
+    check_metrics_at_query_grain(typed, population=scope.population)
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes, inline=regrouped.inline)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.

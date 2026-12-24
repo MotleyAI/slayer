@@ -120,7 +120,7 @@ async def write_raw_store(
         for mem in memories:
             front = {k: v for k, v in mem.items() if k not in ("id", "learning")}
             _write_text(path=os.path.join(base, "memories", f"{mem['id']}.md"),
-                        text=f"---\n{yaml.safe_dump(front)}---\n{mem['learning']}")
+                        text=f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n{mem['learning']}")
         return storage
     db_path = os.path.join(base, "store.db")
     storage = SQLiteStorage(db_path=db_path)

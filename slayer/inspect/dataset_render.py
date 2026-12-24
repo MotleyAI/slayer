@@ -117,10 +117,10 @@ def _cell_is_present(value: Any) -> bool:
 
 
 class ModelContext(BaseModel):
-    """The semantic model holding a dataset, and its ``ai_context`` instructions, shown once on the dataset's view."""
+    """The semantic model declaring a dataset, and its ``ai_context`` instructions, shown once on the dataset's view."""
 
     name: str
-    instructions: str
+    instructions: str | None = None
 
 
 def agent_context_payload(ai_context: AIContext | None, *, compact: bool, max_chars: int | None) -> dict[str, Any]:
@@ -142,12 +142,16 @@ def agent_context_lines(ai_context: AIContext | None, *, compact: bool, max_char
 def model_context_line(context: ModelContext | None, *, max_chars: int | None) -> list[str]:
     if context is None:
         return []
+    if not context.instructions:
+        return [f"Semantic model: `{context.name}`"]
     return [f"Semantic model `{context.name}` instructions: {truncate_description(context.instructions, max_chars)}"]
 
 
 def model_context_payload(context: ModelContext | None, *, max_chars: int | None) -> dict[str, Any]:
     if context is None:
         return {}
+    if not context.instructions:
+        return {"semantic_model": {"name": context.name}}
     return {"semantic_model": {"name": context.name,
                                "instructions": truncate_description(context.instructions, max_chars)}}
 

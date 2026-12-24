@@ -34,6 +34,8 @@ from slayer.core.direction import normalize_direction
 from slayer.core import vocabulary
 from slayer.core.enums import DataType, TimeGranularity, TypeKind, stored_datatype
 from slayer.core.errors import (
+    Remedy,
+    RemedyKind,
     ColonSpellingError,
     DistinctDimensionValuesError,
     FieldTextError,
@@ -452,13 +454,14 @@ def mask_placeholders(text: str, mask: Callable[[str], str]) -> str:
 
 def _mode_b_surfaces(query: "SlayerQuery") -> list[str]:
     """Every Mode-B text of ``query`` that binds ``{var}``: filters, metric expressions,
-    computed-dimension and time-dimension expressions and order expressions."""
+    computed-dimension and time-dimension expressions, order expressions and join conditions."""
     return [
         *query.filter_conditions,
         *(m.metric for m in query.metrics or []),
         *(d.field for d in query.dimensions or []),
         *(o.raw_expression for o in query.order or [] if o.raw_expression),
         *(td.field for td in query.time_dimensions or []),
+        *(query.population.conditions() if isinstance(query.population, JoinedRelation) else []),
     ]
 
 
@@ -1645,6 +1648,22 @@ class JoinedRelation(QueryInput):
         }) for step in self.joins]
         return self.model_copy(update={"dataset": rename(self.dataset), "alias": alias, "joins": joins})
 
+    def conditions(self) -> list[str]:
+        """Every ``on`` condition, nested joins included, left to right."""
+        out: list[str] = []
+        for step in self.joins:
+            out.extend([step.on] if step.on is not None else [])
+            out.extend(step.relation.conditions() if step.relation is not None else [])
+        return out
+
+    def with_conditions(self, bind: Callable[[str], str]) -> JoinedRelation:
+        """This relation with each ``on`` condition, nested joins included, mapped by ``bind``."""
+        joins = [step.model_copy(update={
+            "on": bind(step.on) if step.on is not None else None,
+            "relation": step.relation.with_conditions(bind) if step.relation is not None else None,
+        }) for step in self.joins]
+        return self.model_copy(update={"joins": joins})
+
 
 def check_joined_population(
     relation: JoinedRelation, *, datasets: Mapping[str, SlayerDataset], stages: Container[str],
@@ -2036,6 +2055,13 @@ class SlayerQuery(QueryInput):
     def date_variables(self) -> dict[tuple[tuple[str, ...], str, str, bool], tuple[str, ...]]:
         return self._date_variables
 
+    # Runtime-only: a SLayer SQL statement's query, whose bare ``{name}`` binds a literal of its value's type.
+    _statement_values: bool = PrivateAttr(default=False)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+
+    @property
+    def statement_values(self) -> bool:
+        return self._statement_values
+
     # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
     _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
 
@@ -2194,9 +2220,7 @@ class SlayerQuery(QueryInput):
             raise DistinctDimensionValuesError(
                 summary=f"distinct_dimension_values=False requires an empty `metrics` "
                 f"field, but {n} metric(s) were supplied.",
-                suggestion="Either remove the metrics (and any other metric "
-                "references) or set distinct_dimension_values=True (the default) "
-                "to keep the auto-aggregating behaviour.",
+                remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_METRICS)],
             )
         if not self.dimensions and not self.time_dimensions:
             raise DistinctDimensionValuesError(
