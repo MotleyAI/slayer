@@ -2411,14 +2411,14 @@ async def _empty_ingest_message(
     client: SqlClient,
     retry_hint: str | None = None,
 ) -> str:
-    """Explain an empty ingest and point at the likely fix."""
+    """Explain an empty ingest and point at the likely fix; ``retry_hint``'s ``{example}`` is two listed schemas."""
     schema_label = f" in schema '{schema_name}'" if schema_name else ""
     lines = [f"No tables or views found{schema_label}."]
     schemas = await _get_schemas(client)
     if schemas:
         lines.append(f"Available schemas: {', '.join(schemas)}")
         if retry_hint:
-            lines.append(retry_hint)
+            lines.append(retry_hint.replace("{example}", ",".join(schemas[:2])))
     return "\n".join(lines)
 
 

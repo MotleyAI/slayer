@@ -674,7 +674,8 @@ async def _empty_ingest_message(*, schema_name: str, client: SqlClient) -> str:
         schema_name=schema_name,
         client=client,
         retry_hint=(
-            "Try: ingest_datasource with schema_name set to one of these."
+            "Try: ingest_datasource with schema_name set to one of these, schemas=[...] for several (one call "
+            "keeps the foreign keys between them), or all_schemas=true."
         ),
     )
 

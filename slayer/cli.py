@@ -2563,7 +2563,8 @@ async def _ingest_and_print(*, engine: SlayerQueryEngine, ds: DatasourceConfig, 
         print(await _empty_ingest_message(
             schema_name=args.schema or "",
             client=client,
-            retry_hint="Try re-running with --schema set to one of these.",
+            retry_hint=("Re-run with --schema set to one of these, a comma list such as --schema {example} "
+                        "(one run keeps the foreign keys between them), or --all-schemas."),
         ))
         return None
     print_ingest_result(result, data_source=ds.name)

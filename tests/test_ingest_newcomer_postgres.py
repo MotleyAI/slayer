@@ -15,6 +15,7 @@ from slayer.database.client import SlayerSQLClient
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import IngestionScanReport, _print_ingest_drift_and_errors, ingest_datasource_idempotent
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._cli_inprocess import run_cli_in_process
 from tests._pg_helpers import pg_database
 
 pytest.importorskip("pytest_postgresql")
@@ -123,3 +124,16 @@ class TestPartitions:
             partition = await storage.get_dataset("visits_2024", data_source="ds")
         assert visits is not None and [r.to for r in visits.relationships] == ["customers"]
         assert partition is not None and partition.hidden
+
+
+class TestEmptyDefaultSchema:
+    def test_the_hint_names_the_comma_list_and_all_schemas(self, pg_proc, tmp_path) -> None:
+        statements = ["CREATE SCHEMA hr", "CREATE TABLE hr.staff (id INTEGER PRIMARY KEY)"]
+        with _pg(pg_proc, statements=statements) as ds:
+            url = f"postgresql://{ds.username}@{ds.host}:{ds.port}/{ds.database}"
+            result = run_cli_in_process(
+                ["datasources", "create", url, "--name", "aw", "--ingest"], env={"SLAYER_STORAGE": str(tmp_path / "s")},
+            )
+        assert "No tables or views found." in result.stdout, result.stdout + result.stderr
+        assert "--all-schemas" in result.stdout
+        assert "a comma list such as --schema " in result.stdout
