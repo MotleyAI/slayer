@@ -260,6 +260,16 @@ class TestIntervalHopProof:
         hop = rel("tier_history", condition=GUARDED.replace("tier_at_sale.", "tier_history."))
         assert not provably_to_one(edge=hop, target_dataset=tier_history_dataset())
 
+    @pytest.mark.parametrize(("condition", "proved"), [
+        (interval_test("order_date", via="tier_at_sale", start="VALID_FROM"), False),
+        (interval_test("order_date", via="tier_at_sale"), True),
+    ], ids=["the other field", "the range key's field"])
+    def test_a_field_differing_only_by_case_is_another_field(self, condition: str, proved: bool) -> None:
+        """A stored dataset may still hold names that collide by case: ``VALID_FROM`` is not ``valid_from``."""
+        fields = [*tier_history_dataset().fields, DatasetField(name="VALID_FROM", datatype=DataType.DATE)]
+        history = tier_history_dataset(fields=fields)
+        assert provably_to_one(edge=tier_at_sale(condition=condition), target_dataset=history) is proved
+
     def test_a_dataset_without_a_range_key_proves_nothing(self) -> None:
         assert not provably_to_one(edge=tier_at_sale(), target_dataset=tier_history_dataset(with_range_key=False))
 

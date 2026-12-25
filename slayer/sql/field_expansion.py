@@ -528,23 +528,9 @@ def expand_derived_refs_ast(
     if not sql:
         return None
     visited = visited or ()
-    # Unquoted reserved-word qualifiers (``grant.amount``) parse as ``Command``; prequoting is idempotent.
-    sql = prequote_reserved_identifiers(sql, dialect=dialect)
-    try:
-        parsed = cast(Expression, sqlglot.parse_one(sql, dialect=dialect))
-    except ParseError as exc:
-        raise ModeASqlParseError(
-            fragment=sql,
-            location=f"definition of field {'.'.join(site)!r}" if site else f"a definition on dataset {dataset.name!r}",
-            reason=str(exc).splitlines()[0] if str(exc) else None,
-        ) from exc
-    if isinstance(parsed, exp.Command):
-        # A call spelled like a statement (``replace(...)`` on SQLite / MySQL) is read as an expression.
-        where = sqlglot.parse_one(f"SELECT 1 WHERE {sql}", dialect=dialect).args.get("where")
-        if where is None or where.this is None:
-            return None
-        parsed = cast(Expression, where.this)
-        parsed.pop()
+    parsed = _parsed_definition(sql, dialect=dialect, site=site, dataset=dataset)
+    if parsed is None:
+        return None
     if sinks.read is not None and sinks.context == VALUE:
         mark_clock_reads(parsed, dialect=dialect)  # its own calls only: an inlined definition marks its own
     root_scope_ids = root_scope_field_ids(parsed=parsed)
@@ -568,6 +554,31 @@ def expand_derived_refs_ast(
         if replacement is not None and node is parsed:
             parsed = replacement
     return parsed
+
+
+def _parsed_definition(
+    sql: str, *, dialect: str, site: Optional[Tuple[str, str]], dataset: SlayerDataset,
+) -> Optional[Expression]:
+    """A definition's text parsed; ``None`` when a statement-shaped call holds no expression."""
+    # Unquoted reserved-word qualifiers (``grant.amount``) parse as ``Command``; prequoting is idempotent.
+    sql = prequote_reserved_identifiers(sql, dialect=dialect)
+    try:
+        parsed = cast(Expression, sqlglot.parse_one(sql, dialect=dialect))
+    except ParseError as exc:
+        raise ModeASqlParseError(
+            fragment=sql,
+            location=f"definition of field {'.'.join(site)!r}" if site else f"a definition on dataset {dataset.name!r}",
+            reason=str(exc).splitlines()[0] if str(exc) else None,
+        ) from exc
+    if not isinstance(parsed, exp.Command):
+        return parsed
+    # A call spelled like a statement (``replace(...)`` on SQLite / MySQL) is read as an expression.
+    where = sqlglot.parse_one(f"SELECT 1 WHERE {sql}", dialect=dialect).args.get("where")
+    if where is None or where.this is None:
+        return None
+    out = cast(Expression, where.this)
+    out.pop()
+    return out
 
 
 def wrap_field_filter(*, value_sql: str, filter_sql: Optional[str]) -> str:

@@ -6862,7 +6862,7 @@ class SQLGenerator:
         joins: List[Tuple[Expression, Optional[Expr], str]] = []
         for path in paths:
             chain = chains[path]
-            edge, target = chain[-1]
+            _, target = chain[-1]
             next_alias = allocator.alias_for(root=rows, path=path, limit=limit)
             windowed = {windowed_column(f.name, dataset=target): f.name for f in target.fields if f.windowed}
             # What each window of the layer needs of the target; the hop's own target keys every user needs.

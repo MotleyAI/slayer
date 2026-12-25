@@ -672,27 +672,31 @@ class DbtToSlayerConverter:
                                 metric_names: set) -> list[DatasetRelationship]:
         """Each foreign entity of ``sm`` naming another model's natural entity with a validity window, as a
         relationship joining the version valid at ``sm``'s aggregation time dimension."""
-        out: list[DatasetRelationship] = []
-        for entity in (e for e in sm.entities if e.type == "foreign"):
-            for target in self.project.semantic_models:
-                window = _validity_window(target)
-                natural = next((e for e in target.entities if e.type == "natural" and e.name == entity.name), None)
-                if target.name == sm.name or window is None or natural is None:
-                    continue
-                instant = self._aggregation_time(sm, entity=entity.name)
-                key = self._declare_key(key=entity.expr or entity.name, cols=cols, metric_names=metric_names)
-                if instant is None or key is None:
-                    continue
-                if _missing([instant], cols=cols):
-                    self._warn_dropped_version(sm_name=sm.name, entity=entity.name, dropped=instant)
-                    continue
-                self._validity_windows[(sm.name, target.name)] = window
-                start, end = (f"{quoted_name(target.name)}.{quoted_name(w)}" for w in window)
-                at = quoted_name(instant)
-                out.append(DatasetRelationship(
-                    to=target.name, from_columns=[key], to_columns=[natural.expr or natural.name],
-                    condition=f"{at} >= {start} and ({end} is null or {at} < {end})"))
-        return out
+        found = (self._validity_relationship(sm=sm, entity=entity, target=target, cols=cols, metric_names=metric_names)
+                 for entity in sm.entities if entity.type == "foreign" for target in self.project.semantic_models)
+        return [r for r in found if r is not None]
+
+    def _validity_relationship(self, *, sm: DbtSemanticModel, entity: DbtEntity, target: DbtSemanticModel,
+                               cols: list[DatasetField], metric_names: set) -> DatasetRelationship | None:
+        """``sm``'s relationship joining ``target``'s version valid at ``sm``'s aggregation time dimension, through
+        foreign ``entity``; ``None`` when ``target`` is not versioned on it or the relationship cannot be built."""
+        window = _validity_window(target)
+        natural = next((e for e in target.entities if e.type == "natural" and e.name == entity.name), None)
+        if target.name == sm.name or window is None or natural is None:
+            return None
+        instant = self._aggregation_time(sm, entity=entity.name)
+        key = self._declare_key(key=entity.expr or entity.name, cols=cols, metric_names=metric_names)
+        if instant is None or key is None:
+            return None
+        if _missing([instant], cols=cols):
+            self._warn_dropped_version(sm_name=sm.name, entity=entity.name, dropped=instant)
+            return None
+        self._validity_windows[(sm.name, target.name)] = window
+        start, end = (f"{quoted_name(target.name)}.{quoted_name(w)}" for w in window)
+        at = quoted_name(instant)
+        return DatasetRelationship(
+            to=target.name, from_columns=[key], to_columns=[natural.expr or natural.name],
+            condition=f"{at} >= {start} and ({end} is null or {at} < {end})")
 
     def _aggregation_time(self, sm: DbtSemanticModel, *, entity: str) -> str | None:
         """The one aggregation time dimension of ``sm``'s measures (its default when none declares one); ``None``,

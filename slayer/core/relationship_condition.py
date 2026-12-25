@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from slayer.core.errors import AsOfOutsideConditionError
+from slayer.core.errors import AmbiguousReferenceError, AsOfOutsideConditionError
 from slayer.core.field_expression import Expression, portable_text, token
 from slayer.core.keys import AS_OF, CLOCK_FUNCTIONS
 from slayer.core.models import DatasetRelationship, SlayerDataset
@@ -294,8 +294,17 @@ def _canonical(instant: Any, *, declaring: Optional[str], qualifier: str) -> Any
     return map_refs(instant, spelled)
 
 
-def _same_field(written: str, declared: str) -> bool:
-    return match_name(name=written, declared=[declared], quoted=False) is not None
+def _field_of(written: str, fields: Sequence[str]) -> Optional[str]:
+    """The field of ``fields`` that ``written`` names; ``None`` when none or several do."""
+    try:
+        return match_name(name=written, declared=fields, quoted=False)
+    except AmbiguousReferenceError:
+        return None
+
+
+def _same_field(written: str, declared: str, fields: Sequence[str]) -> bool:
+    found = _field_of(written, fields)
+    return found is not None and found == _field_of(declared, fields)
 
 
 def _reads_row(instant: Any) -> bool:
@@ -315,12 +324,13 @@ def interval_hop(
     lowers, uppers = _tests(text, declaring, qualifier)
     if not lowers or not uppers:
         return None
-    covered = {k.casefold() for k in target_keys}
+    fields = [f.name for f in target.fields]
+    covered = {_field_of(k, fields) for k in target_keys} - {None}
     for entry in target.range_keys:
-        if not {k.casefold() for k in entry.key} <= covered:
+        if not {_field_of(k, fields) for k in entry.key} <= covered:
             continue
-        matched = next(((lo, up) for lo in lowers if _same_field(lo.field, entry.start) for up in uppers
-                        if _bounds(lo, up, entry)), None)
+        matched = next(((lo, up) for lo in lowers if _same_field(lo.field, entry.start, fields) for up in uppers
+                        if _bounds(lo, up, entry, fields)), None)
         if matched is not None:
             lower, upper = matched
             conjuncts = _reading(text, declaring, qualifier).conjuncts
@@ -332,9 +342,9 @@ def interval_hop(
     return None
 
 
-def _bounds(lower: Any, upper: Any, entry: RangeKey) -> bool:
+def _bounds(lower: Any, upper: Any, entry: RangeKey, fields: Sequence[str]) -> bool:
     """``upper`` tests ``lower``'s instant against ``entry``'s end, inclusively only on an inclusive end."""
-    return (upper.canonical == lower.canonical and _same_field(upper.field, entry.end)
+    return (upper.canonical == lower.canonical and _same_field(upper.field, entry.end, fields)
             and (entry.end_inclusive or not upper.inclusive))
 
 

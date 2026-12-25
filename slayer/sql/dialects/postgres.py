@@ -48,7 +48,7 @@ from slayer.sql.dialects.base import (
     at_time_zone,
     iso_text,
 )
-from slayer.sql.dialects.clock_calls import ClockCall
+from slayer.sql.dialects.clock_calls import ClockCall, ClockReading
 from slayer.sql.dialects.patterns import POSTGRES, RegexFlavour
 from slayer.sql.dialects.reflection import (
     ResultColumnType,
@@ -203,6 +203,14 @@ PG_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
 _SPECIAL_DAYS = {"now": 0, "today": 0, "tomorrow": 1, "yesterday": -1}
 
 
+def _cast_reading(to: exp.DataType) -> ClockReading:
+    if to.is_type(exp.DataType.Type.DATE):
+        return "date"
+    if to.is_type(exp.DataType.Type.TIME, exp.DataType.Type.TIMETZ):
+        return "time"
+    return "timestamp"
+
+
 class PostgresDialect(SqlDialect):
     greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
@@ -239,9 +247,7 @@ class PostgresDialect(SqlDialect):
         if isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal) and node.this.is_string:
             word = str(node.this.this).strip().lower()
             if word in _SPECIAL_DAYS:
-                reading = "date" if node.to.is_type(exp.DataType.Type.DATE) else (
-                    "time" if node.to.is_type(exp.DataType.Type.TIME, exp.DataType.Type.TIMETZ) else "timestamp")
-                return ClockCall(name="now" if word == "now" else "current_date", reading=reading,
+                return ClockCall(name="now" if word == "now" else "current_date", reading=_cast_reading(node.to),
                                  days=_SPECIAL_DAYS[word])
         return super().database_clock(node)
 
