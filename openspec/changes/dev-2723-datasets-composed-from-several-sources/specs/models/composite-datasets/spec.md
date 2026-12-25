@@ -55,8 +55,9 @@ dataset namespace.
 
 A `key` composite SHALL list one or more key parts and members that each bind every key part to one of their own
 fields (`on`). The key parts SHALL be fields of the composite and its primary key. At most one member SHALL be marked
-`complete`. A member whose bound fields cover one of its own keys SHALL be to-one from the composite; any other member
-SHALL be to-many.
+`complete`. A member that is a composite SHALL bind each key part to an expression over the columns of that
+composite's rows. A member whose bound fields cover one of its own keys SHALL be to-one from the composite; any
+other member SHALL be to-many.
 
 #### Scenario: The customer entity
 - **WHEN** `customer` is saved
@@ -184,11 +185,13 @@ A `key` composite's primary key SHALL be its key parts. Any other composite MAY 
 ### Requirement: A composite that every read would fail is refused when saved
 
 Saving a composite SHALL be refused, with every problem listed, when any of these holds: a member names no dataset of
-the datasource; two members share an alias; composites contain each other, directly or through others; a `key` member
-leaves a key part unbound; more than one member is `complete`; a composite field reads a member that is provably
-to-many from the composite; a shared relationship's `to` names no dataset; a binding's count or type does not fit the
-target's primary key; a binding by relationship names no relationship of the member to the target; a `time` binding
-is not an axis candidate; two shared relationships are `time`; a `base` member's `from` names no member; a `base`
+the datasource; two members share an alias; a member's alias equals the name of a relationship its dataset declares,
+or, for a composite member, the name of one of its members or of a relationship declared on it; composites contain
+each other, directly or through others; a `key` member leaves a key part unbound; more than one member is `complete`;
+a composite field reads a member that is provably to-many from the composite; a shared relationship's `to` names no
+dataset; a binding's count or type does not fit the target's primary key; a binding by relationship names no
+relationship of the member to the target; a `time` binding is not an axis candidate; two shared relationships are
+`time`; a `base` member's `from` names no member; a `base`
 join's `on` names a field its side does not have; a `base` join's `type` is neither `left` nor `inner`; an exposure
 entry names no field or metric of its member; two names of the composite collide; an expression does not parse, or
 reads a name the composite does not reach; a composite field has no home dataset; a filter reads what not every row of
@@ -335,6 +338,9 @@ path through a composite that the composite does not reach.
 member holds that the complete member lacks, with up to five samples, as a finding of its own kind. The finding SHALL
 report only: it SHALL change no model, and `--force-clean` SHALL not act on it.
 
+A completeness query that fails SHALL be reported as that composite's finding with the error, and SHALL not drop the
+datasource's other findings.
+
 #### Scenario: A member holds a key the complete member lacks
 - **WHEN** `customer` marks `profiles` complete and `validate_datasets` runs
 - **THEN** it reports 2 missing keys for `customer`, with samples `4` and `5`
@@ -342,6 +348,11 @@ report only: it SHALL change no model, and `--force-clean` SHALL not act on it.
 #### Scenario: A complete member that is complete
 - **WHEN** `acquisition` and `delivery` hold only customers 1 to 3
 - **THEN** no such finding is reported
+
+#### Scenario: A completeness check that fails
+- **WHEN** `customer` marks `profiles` complete, the `delivery` table is dropped and `validate_datasets` runs
+- **THEN** it reports `customer` as a broken dependent of `delivery`, and its completeness check as not checked, with
+  the database's error
 
 ### Requirement: Drift reports a composite as a dependent
 

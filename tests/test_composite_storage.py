@@ -23,8 +23,8 @@ from slayer.storage.sqlite_conn import transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._composite_shop import (
-    SHOP_DS, Backend, composite, customer_def, edited, order_desk_def, plain_datasets, sales_def, shop_engine,
-    shop_fixtures, shop_provider,
+    SHOP_DS, Backend, composite, customer_def, edited, order_desk_def, plain_datasets, plain_definitions, sales_def,
+    shop_engine, shop_fixtures, shop_provider,
 )
 from tests._engine_helpers import owned_query_engine
 from tests._osi_export_helpers import export_text, mentions, payload, slayer_entries, validate
@@ -313,3 +313,25 @@ async def test_a_tagged_composite_is_left_out_without_extensions(backend: Backen
         result = await export_osi(engine=source, datasource=SHOP_DS, extensions=False)
     assert "tagged" not in {d["name"] for d in result.document["datasets"]}
     assert any(e.category == "access" for e in mentions(result, "tagged")), result.entries
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_document_that_changes_a_composite_it_breaks_is_refused(tmp_path: Path, kind: str) -> None:
+    """A replacement text changes ``customer`` and drops a field it reads: refused as the composite's own save is."""
+    clean, scratch = tmp_path / "clean", tmp_path / "scratch"
+    await customer_document(kind=kind, base=clean)
+    await customer_document(kind=kind, base=scratch)
+    edits = reopen(kind=kind, base=scratch)
+    await edits.delete_dataset("customer", data_source=SHOP_DS)
+    acquisition = plain_definitions()["acquisition"]
+    acquisition["fields"] = [f for f in acquisition["fields"] if f["name"] != "channel"]
+    await edits.save_dataset(SlayerDataset.model_validate({**acquisition, "semantic_model": DOC}), _validate=False)
+    changed = composite(edited(customer_def(), description="changed")).model_copy(update={"semantic_model": DOC})
+    await edits.save_dataset(changed, _validate=False)
+    text = texts(kind=kind, base=scratch, data_source=SHOP_DS)[model_file(kind, scratch, DOC, data_source=SHOP_DS)]
+    target = reopen(kind=kind, base=clean)
+    before = await target.get_dataset("customer", data_source=SHOP_DS)
+    with pytest.raises(Exception, match=r"channel") as refused:
+        await target.save_semantic_model_text(data_source=SHOP_DS, name=DOC, text=text)
+    assert "CompositeDatasetInvalidError" in type(refused.value).__name__
+    assert await reopen(kind=kind, base=clean).get_dataset("customer", data_source=SHOP_DS) == before

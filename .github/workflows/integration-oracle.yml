@@ -26,6 +26,14 @@ jobs:
           - gvenzl/oracle-xe:18-slim-faststart
           - gvenzl/oracle-xe:21-slim
           - gvenzl/oracle-free:23-slim-faststart
+        # The composite suite starts the release it is given, not the image.
+        include:
+          - image: gvenzl/oracle-xe:18-slim-faststart
+            release: "18"
+          - image: gvenzl/oracle-xe:21-slim
+            release: "21"
+          - image: gvenzl/oracle-free:23-slim-faststart
+            release: "23"
     env:
       SLAYER_ORACLE_IMAGE: ${{ matrix.image }}
       # An environment skip (Docker unreachable, the container never ready) fails the job instead.
@@ -51,6 +59,7 @@ jobs:
         env:
           # Runs this engine alone; it fails if it cannot start.
           SLAYER_GATE_ENGINES: oracle
+          SLAYER_GATE_ORACLE_RELEASE: ${{ matrix.release }}
         run: |
           poetry run pytest tests/integration/test_integration_composites.py \
             -v -rs -m integration --timeout=900

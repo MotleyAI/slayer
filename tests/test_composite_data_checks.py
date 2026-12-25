@@ -125,3 +125,28 @@ async def test_a_dropped_member_table_lists_the_composite_as_its_broken_dependen
     assert all(_names(e, "delivery") for e in dependents), dumps
     # A composite has no live object of its own: no delete of it.
     assert not any(d.get("tool") is not None and d.get("dataset_name") == "customer" for d in dumps), dumps
+
+
+async def test_a_completeness_check_that_fails_keeps_the_drift_findings(backend: Backend, tmp_path: Path) -> None:
+    provider = shop_provider(backend, tmp_path)
+    async with shop_engine(backend, tmp_path, composites=[_complete_customer()], provider=provider):
+        pass
+    provider.run(["DROP TABLE delivery"])
+    async with shop_engine(backend, tmp_path, composites=[], datasets=[], provider=provider) as engine:
+        entries = await engine.validate_datasets(data_source=SHOP_DS)
+    dumps = [e.model_dump(mode="json") for e in entries]
+    assert any(d.get("tool") == "delete_dataset" and d.get("dataset_name") == "delivery" for d in dumps), dumps
+    [finding] = _complete_member_findings(entries, "customer")
+    assert finding["missing"] is None, finding
+    assert re.search(r"delivery", finding["error"] or "", re.IGNORECASE), finding
+
+
+async def test_a_composite_complete_member_is_checked(backend: Backend, tmp_path: Path) -> None:
+    people = {"name": "people", "data_source": SHOP_DS, "composite": {"key": ["id"], "members": [
+        {"dataset": "customer", "on": {"id": "id"}, "complete": True},
+        {"dataset": "events", "on": {"id": "id"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), people]) as engine:
+        entries = await engine.validate_datasets(data_source=SHOP_DS)
+    [finding] = _complete_member_findings(entries, "people")
+    assert finding["missing"] == 2, finding
+    assert sorted(_key(s) for s in finding["samples"]) == [30, 31], finding

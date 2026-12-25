@@ -346,7 +346,8 @@ loads the dataset from it as a plain SQL dataset and warns.
   [access-filtered store](../configuration/storage-in-python.md#access-filtered-storage), a composite with a hidden
   member reads as unknown.
 - **A `complete` member makes `key` reads cheaper**, because the other members' keys are not read.
-  `slayer validate-datasets` reports how many keys another member holds that the complete member lacks.
+  `slayer validate-datasets` reports how many keys another member holds that the complete member lacks, or the error
+  when that check fails.
 
 ## See also
 

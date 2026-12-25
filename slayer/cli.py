@@ -2609,6 +2609,8 @@ def _finding_line(
         return f"UNTYPED: {entry.summary}"
     if isinstance(entry, OntologyFinding):
         return f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}"
+    if entry.error is not None:
+        return f"COMPLETE MEMBER NOT CHECKED: composite {entry.dataset_name}: {entry.error}"
     samples = ", ".join(str(s) for s in entry.samples)
     return (f"COMPLETE MEMBER: composite {entry.dataset_name}'s member {entry.member} lacks "
             f"{entry.missing} key(s) other members hold (e.g. {samples})")

@@ -19,9 +19,12 @@ _SAMPLES = 5
 _Entry = TypeVar("_Entry", bound="schema_drift.DriftReportEntry")
 
 
-def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str]) -> list[str] | None:
+def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str],
+               peers: dict[str, SlayerDataset]) -> list[str] | None:
+    """The fields of ``dataset`` binding ``parts``: its fields, a composite's the columns of its rows."""
+    columns = set(resolve(dataset, peers=peers).columns) if is_composite(dataset) else None
     values = [expression_text(entry.on.get(p)) for p in parts]
-    if any(v is None or dataset.get_field(v) is None for v in values):
+    if any(v is None or (v not in columns if columns is not None else dataset.get_field(v) is None) for v in values):
         return None
     return [v for v in values if v is not None]
 
@@ -36,13 +39,13 @@ def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDa
     if complete is None or complete.dataset is None or complete.dataset not in peers:
         return None
     parts = list(definition.key)
-    held = _plain_key(peers[complete.dataset], entry=complete, parts=parts)
+    held = _plain_key(peers[complete.dataset], entry=complete, parts=parts, peers=peers)
     if held is None:
         return None
     stages: list[dict[str, Any]] = []
     for i, entry in enumerate(m for m in definition.members if not m.complete):
         member = peers.get(entry.dataset or "")
-        fields = _plain_key(member, entry=entry, parts=parts) if member is not None else None
+        fields = _plain_key(member, entry=entry, parts=parts, peers=peers) if member is not None else None
         if member is None or fields is None:
             return None
         edge = "_slayer_complete"
@@ -74,15 +77,20 @@ async def complete_member_findings(datasets: Sequence[SlayerDataset], *, data_so
         queries = complete_member_queries(dataset, peers=peers) if is_composite(dataset) else None
         if queries is None:
             continue
-        rows = await execute(queries)
+        assert dataset.composite is not None
+        complete = next(m for m in dataset.composite.members if m.complete)
+        try:
+            rows = await execute(queries)
+        except Exception as exc:  # noqa: BLE001  # a check the database refuses is listed, not fatal
+            out.append(schema_drift.CompleteMemberFinding(dataset_name=dataset.name, data_source=data_source,
+                                                          member=complete.name, missing=None, error=str(exc)))
+            continue
         if not rows:
             continue
-        assert dataset.composite is not None
         parts = list(dataset.composite.key or [])
         samples = [row[parts[0]] if len(parts) == 1 else [row[p] for p in parts] for row in rows[:_SAMPLES]]
-        complete = next(m for m in dataset.composite.members if m.complete)
-        out.append(schema_drift.CompleteMemberFinding(dataset_name=dataset.name, data_source=data_source, member=complete.name,
-                                         missing=len(rows), samples=samples))
+        out.append(schema_drift.CompleteMemberFinding(dataset_name=dataset.name, data_source=data_source,
+                                                      member=complete.name, missing=len(rows), samples=samples))
     return out
 
 

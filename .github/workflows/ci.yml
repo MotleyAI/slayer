@@ -377,7 +377,6 @@ jobs:
         uses: ./.github/actions/poetry-env
         with:
           python-version: "3.11"
-          install-args: "-E bigquery"
 
       - name: Decode service-account JSON key
         if: steps.gate.outputs.skip != 'true'

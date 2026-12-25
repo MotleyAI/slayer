@@ -89,7 +89,6 @@ jobs:
         uses: ./.github/actions/poetry-env
         with:
           python-version: "3.11"
-          install-args: "-E snowflake"
 
       - name: Write ~/.snowflake/connections.toml and the key-pair key from secrets
         if: steps.gate.outputs.skip != 'true'

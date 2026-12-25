@@ -38,7 +38,9 @@ from slayer.core.enums import (
     TimeGranularity,
 )
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
-from slayer.core.composite import CompositeName, Resolution, ResolvedMember, as_tables, resolve as resolve_composite
+from slayer.core.composite import (
+    CompositeName, Resolution, ResolvedMember, as_routed_tables, is_copy, resolve as resolve_composite,
+)
 from slayer.core.errors import (
     CompositeBoundaryError,
     DatasetKeyError,
@@ -3560,9 +3562,9 @@ class SlayerQueryEngine:
                 f"pass items from a single datasource (optionally set data_source=...)."
             )
         scoped_paths = [ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()]
-        datasets = as_tables(await _all_datasets_in_datasource(self.storage, ds))
+        datasets = as_routed_tables(await _all_datasets_in_datasource(self.storage, ds))
         datasets_by_name = {m.name: m for m in datasets}
-        all_names = sorted(datasets_by_name)
+        all_names = sorted(n for n in datasets_by_name if not is_copy(n))
         warnings = list(base_warnings)
 
         det = [r for r in resolved if not r.attachment]

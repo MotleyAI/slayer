@@ -2241,6 +2241,19 @@ class StorageBackend(ABC):
         datasource = await self.get_datasource(data_source)
         check_document_sources(doc, ds_type=datasource.type if datasource is not None else None)
 
+    async def _check_document_composites(self, *, data_source: str, name: str, datasets: list[SlayerDataset]) -> None:
+        """Refuse a composite that document ``name``'s ``datasets`` add or change and that does not resolve against the
+        datasource as the document leaves it, as its own save would."""
+        before = await self._datasource_scope(data_source)
+        held = {d.name: d.model_copy(update={"semantic_model": None}) for d in before.datasets}
+        peers = {d.name: d for d in before.with_document(name, datasets).datasets}
+        for dataset in datasets:
+            if dataset.composite is None or held.get(dataset.name) == dataset.model_copy(update={"semantic_model": None}):
+                continue
+            problems = resolve_composite(dataset, peers=peers).problems
+            if problems:
+                raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=problems)
+
     async def _guard_document(self, *, change: str, data_source: str, name: str, text: str) -> None:
         """Refuse storing ``text`` as document ``name`` when that breaks a stored dependent; a text that does not
         decompose loads holding nothing."""
@@ -2250,6 +2263,7 @@ class StorageBackend(ABC):
             decomposed = None
         if decomposed is not None:
             _check_decomposed_indexes(decomposed)
+            await self._check_document_composites(data_source=data_source, name=name, datasets=decomposed.datasets)
         await self._guard_dependents(change=change, data_source=data_source, changed=lambda scope: scope.with_document(
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 

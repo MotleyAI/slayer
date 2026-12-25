@@ -87,7 +87,6 @@ jobs:
         uses: ./.github/actions/poetry-env
         with:
           python-version: "3.11"
-          install-args: "-E redshift"
 
       - name: Run Redshift integration tests
         if: steps.gate.outputs.skip != 'true'

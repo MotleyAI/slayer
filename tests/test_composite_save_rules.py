@@ -284,3 +284,24 @@ async def test_a_field_across_an_unproven_hop_saves_with_the_derived_field_warni
     hop = [str(w.message) for w in recorded if "unproven relationship hop" in str(w.message)]
     assert any(re.search(r"\blast_amount\b", m) and re.search(r"\borders\b", m) for m in hop), [
         str(w.message) for w in recorded]
+
+
+def _people(*members: dict[str, Any]) -> dict[str, Any]:
+    return {"name": "people", "data_source": SHOP_DS, "composite": {"key": ["id"], "members": [
+        {"dataset": "profiles", "on": {"id": "id"}, "complete": True}, *members]}}
+
+
+async def test_a_composite_member_bound_to_no_column_of_its_rows_is_refused(backend: Backend, tmp_path: Path) -> None:
+    with_pid = edited(customer_def(), fields=[*customer_def()["fields"], {"name": "pid", "expression": "profiles.id"}])
+    async with shop_engine(backend, tmp_path, composites=[with_pid]) as engine:
+        refused = await _refused(engine, _people({"dataset": "customer", "on": {"id": "pid + 0"}}))
+    _names(" ".join(_reasons(refused)), "customer", "pid")
+
+
+@pytest.mark.parametrize(("alias", "dataset"), [("customers", "orders"), ("acquisition", "customer")])
+async def test_a_member_named_like_an_edge_of_its_dataset_is_refused(backend: Backend, tmp_path: Path, alias: str,
+                                                                     dataset: str) -> None:
+    binding = {"orders": "id", "customer": "id"}[dataset]
+    async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
+        refused = await _refused(engine, _people({"dataset": dataset, "alias": alias, "on": {"id": binding}}))
+    _names(" ".join(_reasons(refused)), alias, dataset)

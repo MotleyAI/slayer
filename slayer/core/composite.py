@@ -18,6 +18,8 @@ from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
 
 #: The prefix of a member's private reading: no stored dataset's name starts with it.
 COPY_PREFIX = "_slayer_member__"
+#: The key a member's boundary table is reached by, for route finding only.
+_BOUNDARY_KEY = "_slayer_boundary"
 
 
 def copy_name(composite: str, alias: str) -> str:
@@ -208,14 +210,29 @@ class _Resolver:
         if dataset is None:
             return [], []
         if dataset.composite is not None:
-            inner = resolve(dataset, peers=self.peers, stack=self.stack)
+            inner = resolve(self.peers.get(dataset.name, dataset), peers=self.peers, stack=self.stack)
             self.problems += [f"member '{dataset.name}': {p}" for p in inner.problems if "contain each other" in p]
             return [f.name for f in inner.fields], [m.name for m in inner.metrics]
         return [f.name for f in dataset.fields], [m.name for m in dataset.metrics if m.name]
 
+    def own_edges(self, dataset: SlayerDataset | None) -> dict[str, str]:
+        """The names a member's private copy reaches onward by: its dataset's relationships, and a composite's members;
+        each to the dataset's name."""
+        if dataset is None:
+            return {}
+        out = {r.name or r.to: dataset.name for r in dataset.relationships}
+        if dataset.composite is not None:
+            stored = self.peers.get(dataset.name, dataset)
+            out |= {m.alias: dataset.name for m in resolve(stored, peers=self.peers, stack=self.stack).members}
+        return out
+
     def add_member(self, entry: CompositeMember | CompositeBase, *, dataset: SlayerDataset | None, alias: str,
                    to_one: bool | None, base: bool = False, parent: str | None = None) -> None:
         offered = self.exposure(dataset)
+        shadowed = self.own_edges(dataset)
+        if alias in shadowed:
+            self.problems.append(f"member '{alias}' is named like an edge of its dataset '{shadowed[alias]}'; "
+                                 f"give it another alias")
         fields = _exposed(entry.fields, offered[0], kind="field", alias=alias, problems=self.problems)
         metrics = _exposed(entry.metrics, offered[1], kind="metric", alias=alias, problems=self.problems)
         self.members.append(ResolvedMember(alias=alias, dataset=dataset, entry=entry, fields=fields, metrics=metrics,
@@ -304,11 +321,14 @@ class _Resolver:
         member = self.member(entry.name)
         if member is None or member.dataset is None:
             return
+        # A composite member's copy is its reading: its key is computed over the columns of its rows.
+        stored = self.peers.get(member.dataset.name, member.dataset)
+        columns = resolve(stored, peers=self.peers, stack=self.stack).columns if stored.composite is not None else None
         for part, binding in entry.on.items():
             if part not in parts:
                 self.problems.append(f"member '{entry.name}' binds '{part}', which is no key part")
             else:
-                self.binding_reads(entry.name, member.dataset, part=part, binding=binding)
+                self.binding_reads(entry.name, member.dataset, part=part, binding=binding, columns=columns)
 
     def check_shared(self) -> None:
         shared = self.definition.shared or []
@@ -389,7 +409,9 @@ class _Resolver:
                 self.problems.append(f"member '{alias}' binds '{relationship.name}' to '{text}' ({got.value}); "
                                      f"'{target.name}.{part}' is {want.value}")
 
-    def binding_reads(self, alias: str, dataset: SlayerDataset, *, part: str, binding: Any) -> None:
+    def binding_reads(self, alias: str, dataset: SlayerDataset, *, part: str, binding: Any,
+                      columns: list[str] | None = None) -> None:
+        """``binding`` reads only fields of ``dataset``, and only ``columns`` when given."""
         if isinstance(binding, RelationshipBinding):
             self.problems.append(f"member '{alias}' binds key part '{part}' by relationship; bind it to a field")
             return
@@ -403,6 +425,9 @@ class _Resolver:
                 if len(path) == 1 and dataset.get_field(path[0]) is None:
                     self.problems.append(f"member '{alias}' binding '{part}' reads '{path[0]}', which is no field "
                                          f"of '{dataset.name}'")
+                elif columns is not None and (len(path) != 1 or path[0] not in columns):
+                    self.problems.append(f"member '{alias}' binding '{part}' reads '{'.'.join(path)}', which is no "
+                                         f"column of composite '{dataset.name}''s rows ({', '.join(columns)})")
 
     def check_base(self) -> None:
         aliases = [m.alias for m in self.members]
@@ -912,3 +937,40 @@ def as_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
     """``datasets``, each composite :func:`as_table`."""
     peers = {d.name: d for d in datasets}
     return [as_table(d, peers=peers) if d.composite is not None else d for d in datasets]
+
+
+def _boundary(resolution: Resolution, member: ResolvedMember) -> SlayerDataset:
+    """``member`` as its composite exposes it: only its exposed names, and no edge onward."""
+    assert member.dataset is not None
+    source = member.dataset
+    fields = [f.model_copy(update={"expression": None, "sql": None, "filter": None})
+              for f in source.fields if f.name in member.fields]
+    key = [DatasetField(name="_k").model_copy(update={"name": _BOUNDARY_KEY})]
+    return SlayerDataset.model_validate({
+        "name": copy_name(resolution.dataset.name, member.alias), "source": source.name,
+        "data_source": resolution.dataset.data_source, "hidden": True,
+        "primary_key": [_BOUNDARY_KEY] if member.to_one else [], "fields": [*key, *fields],
+        "metrics": [m for m in source.metrics if m.name in member.metrics]})
+
+
+def as_routed_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
+    """``datasets`` for route finding: each composite :func:`as_table`, with an edge to each member's boundary table,
+    so a path reaches what a member exposes and nothing past it."""
+    peers = {d.name: d for d in datasets}
+    out: list[SlayerDataset] = []
+    for dataset in datasets:
+        if dataset.composite is None:
+            out.append(dataset)
+            continue
+        resolution = resolve(dataset, peers=peers)
+        table = table_of(resolution)
+        members = [m for m in resolution.members if m.dataset is not None]
+        boundaries = [_boundary(resolution, m) for m in members]
+        edges = [DatasetRelationship(
+            name=m.alias, to=b.name, from_columns=[_BOUNDARY_KEY], to_columns=[_BOUNDARY_KEY],
+            cardinality=RelationshipCardinality.MANY_TO_ONE if m.to_one else RelationshipCardinality.ONE_TO_MANY)
+            for m, b in zip(members, boundaries)]
+        key = DatasetField(name="_k").model_copy(update={"name": _BOUNDARY_KEY})
+        out += [table.model_copy(update={"fields": [*table.fields, key] if edges else table.fields,
+                                         "relationships": [*table.relationships, *edges]}), *boundaries]
+    return out

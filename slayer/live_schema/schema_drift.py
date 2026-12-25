@@ -343,14 +343,15 @@ class NarrowedAccessFinding(BaseModel):
 
 class CompleteMemberFinding(BaseModel):
     """Report-only: ``missing`` key tuples other members of key composite ``dataset_name`` hold that its complete
-    member ``member`` lacks, with up to five ``samples``."""
+    member ``member`` lacks, with up to five ``samples``; ``missing`` is ``None`` when the check failed with ``error``."""
 
     finding: Literal["complete_member"] = "complete_member"
     dataset_name: str
     data_source: str
     member: str
-    missing: int
+    missing: int | None
     samples: list[Any] = Field(default_factory=list)
+    error: str | None = None
 
 
 #: Validation entries that report rather than delete (cleanup writes an untyped finding in).

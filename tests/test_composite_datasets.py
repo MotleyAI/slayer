@@ -514,3 +514,78 @@ async def test_a_composite_keeps_the_type_of_a_time_of_day_field(tmp_path: Path)
         sql = (await engine.execute(query, dry_run=True)).sql or ""
     assert sorted(r["seen.at"] for r in response.data) == [datetime.time(9, 30), datetime.time(17, 5)]
     assert "VARCHAR" not in sql.upper(), sql
+
+
+# --------------------------------------------------------------------------- #
+# A composite as a member of another
+# --------------------------------------------------------------------------- #
+def _people(binding: str = "id") -> dict[str, Any]:
+    """A key composite over ``profiles`` (complete) and the composite ``customer``, bound by ``binding``."""
+    return {"name": "people", "data_source": SHOP_DS,
+            "composite": {"key": ["id"], "members": [
+                {"dataset": "profiles", "on": {"id": "id"}, "complete": True},
+                {"dataset": "customer", "on": {"id": binding}}]}}
+
+
+async def test_a_composite_member_holds_only_the_rows_reached(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), _people()]) as engine:
+        response = await engine.execute({"metrics": ["count(people.customer.*)", "count(customer.*)"]})
+    assert_rows(response, [(3, 5)], backend=backend)
+
+
+@pytest.mark.parametrize("binding", ["id", "id + 0"])
+async def test_a_field_of_a_composite_member(backend: Backend, tmp_path: Path, binding: str) -> None:
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), _people(binding)]) as engine:
+        response = await engine.execute({"dimensions": ["people.customer.channel"], "metrics": ["count(people.*)"]})
+    _assert_projected(response, [("ads", 1), ("seo", 1), (None, 1)], width=2, backend=backend)
+
+
+def _keyed(*members: dict[str, Any], name: str = "people") -> dict[str, Any]:
+    """A key composite on ``id`` over ``profiles`` (complete) and ``members``."""
+    return {"name": name, "data_source": SHOP_DS, "composite": {"key": ["id"], "members": [
+        {"dataset": "profiles", "on": {"id": "id"}, "complete": True}, *members]}}
+
+
+async def test_a_composite_member_reads_its_own_filters_and_metrics(backend: Backend, tmp_path: Path) -> None:
+    pro = edited(customer_def(), filters=["customer.plan = 'pro'"],
+                 metrics=[{"name": "n_pro", "expression": "count(customer.*)"}])
+    async with shop_engine(backend, tmp_path, composites=[pro, _people()]) as engine:
+        response = await engine.execute({"metrics": ["count(people.customer.*)", "people.customer.n_pro"]})
+    assert_rows(response, [(2, 2)], backend=backend)
+
+
+async def test_a_composite_member_two_levels_deep(backend: Backend, tmp_path: Path) -> None:
+    top = _keyed({"dataset": "people", "on": {"id": "id"}}, name="top")
+    member(top, "profiles")["on"] = {"id": "id"}
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), _people(), top]) as engine:
+        response = await engine.execute({"metrics": ["count(top.people.customer.*)"]})
+    assert_rows(response, [(3,)], backend=backend)
+
+
+async def test_a_query_backed_member_with_a_computed_binding(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.create_dataset_from_query({"population": "acquisition", "dimensions": [
+            "acquisition.customer_id", "acquisition.channel"]}, name="acq_q")
+        await engine.storage.save_dataset(composite(_keyed({"dataset": "acq_q", "on": {"id": "customer_id + 0"}})))
+        response = await engine.execute({"population": "people", "dimensions": ["people.acq_q.channel"],
+                                         "metrics": ["count(people.*)"]})
+    _assert_projected(response, [("ads", 1), ("seo", 1), (None, 1)], width=2, backend=backend)
+
+
+async def test_a_complete_member_bound_to_a_derived_field(backend: Backend, tmp_path: Path) -> None:
+    profiles = plain_definitions()["profiles"]
+    profiles["fields"] = [*profiles["fields"], {"name": "pid", "datatype": "Integer", "expression": "id + 0"}]
+    definition = _keyed({"dataset": "acquisition", "on": {"id": "customer_id"}})
+    member(definition, "profiles")["on"] = {"id": "pid"}
+    async with shop_engine(backend, tmp_path, composites=[definition],
+                           datasets=plain_datasets(profiles=profiles)) as engine:
+        response = await engine.execute({"population": "people", "metrics": ["count(people.profiles.*)"]})
+    assert_rows(response, [(3,)], backend=backend)
+
+
+@pytest.mark.xfail(strict=True, reason="DEV-2830: the inferred population's key predicate names a derived key as a column")
+async def test_a_computed_binding_read_with_the_population_inferred(backend: Backend, tmp_path: Path) -> None:
+    definition = _keyed({"dataset": "acquisition", "on": {"id": "customer_id + 0"}})
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"dimensions": ["people.acquisition.channel"]})
+    _assert_projected(response, [("ads",), ("seo",), (None,)], width=1, backend=backend)

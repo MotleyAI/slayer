@@ -13,7 +13,8 @@ import pytest
 import yaml
 
 from scripts import expensive_ci_gate as gate
-from tests._ossie_gate import SERVER
+from tests._ossie_gate import ORACLE_RELEASE_ENV, SERVER
+from tests.integration._ossie_gate_servers import ORACLE_IMAGES as ORACLE_RELEASE_IMAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -706,6 +707,7 @@ ORACLE_WORKFLOW = "integration-oracle.yml"
 ORACLE_SUITE = "tests/integration/test_integration_oracle.py"
 ORACLE_IMAGES = ("gvenzl/oracle-xe:18-slim-faststart", "gvenzl/oracle-xe:21-slim", "gvenzl/oracle-free:23-slim-faststart")
 ORACLE_IMAGE_ENV = "SLAYER_ORACLE_IMAGE"
+COMPOSITE_SUITE = "tests/integration/test_integration_composites.py"
 #: The step limit of the smoke-test workflow the live suite replaced.
 SMOKE_STEP_MINUTES = 30
 
@@ -725,6 +727,16 @@ def test_oracle_runs_one_independent_job_per_release_image() -> None:
     assert job["strategy"]["fail-fast"] is False
     images = [render(str(job["env"][ORACLE_IMAGE_ENV]), job_contexts(workflow, job, combo)) for combo in combos(job)]
     assert sorted(images) == sorted(ORACLE_IMAGES)
+
+
+def test_oracle_runs_the_composites_on_each_images_release() -> None:
+    workflow, job = oracle_job()
+    [step] = [s for s in job["steps"] if COMPOSITE_SUITE in s.get("run", "")]
+    images = {image: release for release, (image, _) in ORACLE_RELEASE_IMAGES.items()}
+    for combo in combos(job):
+        [extra] = [i for i in job["strategy"]["matrix"]["include"] if i["image"] == combo["image"]]
+        contexts = job_contexts(workflow, job, {**combo, **extra})
+        assert render(str(step["env"][ORACLE_RELEASE_ENV]), contexts) == str(images[combo["image"]])
 
 
 def test_oracle_fails_on_environment_skips() -> None:
@@ -941,7 +953,7 @@ def test_redshift_skips_without_its_secrets_and_requires_them_when_present() -> 
     assert "skip=false" in gate["run"]
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
     assert install["if"] == REDSHIFT_SKIP
-    assert install["with"]["install-args"] == "-E redshift"
+    assert "install-args" not in install["with"]  # the default: the gate helper imports every driver
     [suite] = [step for step in steps if "tests/integration/test_integration_redshift.py" in step.get("run", "")]
     assert suite["if"] == REDSHIFT_SKIP
     assert suite["env"] == {**REDSHIFT_SECRETS, "SLAYER_REDSHIFT_REQUIRED": "1"}
@@ -991,7 +1003,7 @@ def test_motherduck_fails_without_its_token() -> None:
     assert _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": ""})
     assert not _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": "t"})
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
-    assert install["with"]["install-args"] == "-E postgres"
+    assert "install-args" not in install["with"]  # the default: the gate helper imports every driver
     [suite] = [step for step in steps if "tests/integration/test_integration_motherduck.py" in step.get("run", "")]
     assert suite["env"] == {
         "SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN,

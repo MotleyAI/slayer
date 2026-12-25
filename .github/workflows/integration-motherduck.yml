@@ -32,7 +32,6 @@ jobs:
       - uses: ./.github/actions/poetry-env
         with:
           python-version: "3.11"
-          install-args: "-E postgres"
 
       - name: Run MotherDuck integration tests
         timeout-minutes: 35

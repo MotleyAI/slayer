@@ -13,7 +13,8 @@ from slayer.core.query import JoinedRelation, SetQuery, SlayerQuery
 from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references, variable_names
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.written import Written, WrittenSpellings
-from slayer.engine.composite_reading import own_field_expressions, reduced, under
+from slayer.engine.composite_reading import own_field_expressions, reduced, under, written_casts
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
 
@@ -49,9 +50,11 @@ class _Store:
         return self.found[key]
 
     async def resolution(self, dataset: SlayerDataset) -> Resolution:
+        """The stored composite of ``dataset``'s name resolved: a member's flattened copy resolves as its original."""
         key = (dataset.data_source, dataset.name)
         if key not in self.resolutions:
-            self.resolutions[key] = resolve(dataset, peers=await self.datasets(dataset.data_source))
+            peers = await self.datasets(dataset.data_source)
+            self.resolutions[key] = resolve(peers.get(dataset.name, dataset), peers=peers)
         return self.resolutions[key]
 
 
@@ -300,6 +303,8 @@ class CompositeReadView:
     async def _readings(self, data_source: str) -> dict[str, SlayerDataset]:
         loaded, _ = await self._inner.load_datasets(data_source=data_source)
         peers = {d.name: d for d in loaded}
+        datasource = await self._inner.get_datasource(data_source)
+        casts = written_casts(dialect_for_ds_type(datasource.type if datasource is not None else None))
         out: dict[str, SlayerDataset] = {}
         for dataset in loaded:
             if not is_composite(dataset):
@@ -307,7 +312,7 @@ class CompositeReadView:
             resolution = resolve(dataset, peers=peers)
             if resolution.problems:
                 continue
-            for reading in reduced(resolution, peers=peers):
+            for reading in reduced(resolution, peers=peers, casts=casts):
                 out[reading.name] = reading
         return out
 
