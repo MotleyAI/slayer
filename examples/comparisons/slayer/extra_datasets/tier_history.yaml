@@ -1,0 +1,12 @@
+# SCD Type 2 tier history: every customer bronze until 2025, its current tier since.
+name: tier_history
+data_source: probe
+sql: "select id as customer_id, 'bronze' as tier, date '2023-01-01' as valid_from, date '2025-01-01' as valid_to from customers
+      union all select id, tier, date '2025-01-01', null from customers"
+fields:
+  - {name: customer_id, datatype: Float}
+  - {name: tier, datatype: String}
+  - {name: valid_from, datatype: Date}
+  - {name: valid_to, datatype: Date}
+range_keys:
+  - {key: [customer_id], start: valid_from, end: valid_to}
