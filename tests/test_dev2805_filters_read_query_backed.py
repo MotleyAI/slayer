@@ -72,7 +72,8 @@ class TestFilterReadsQueryBacked:
         inlined = await _run(engine, {"population": "probe_trusted", "dimensions": ["probe_trusted.id"]})
         association = await _run(engine, {"population": "probe_unproven", "dimensions": ["probe_unproven.id"]})
         assert ids(inlined, "probe_trusted") == ids(association, "probe_unproven") == {10, 11, 12}
-        assert inlined.sql is not None and association.sql is not None
+        assert inlined.sql is not None
+        assert association.sql is not None
         assert not list(sqlglot.parse_one(inlined.sql).find_all(exp.Exists)), inlined.sql
         assert list(sqlglot.parse_one(association.sql).find_all(exp.Exists)), association.sql
 

@@ -23,13 +23,13 @@
 - [ ] 2.1 One qualifier resolver in `slayer/sql/field_expansion.py` with a raising and a lenient caller;
   `_resolve_owner` in `slayer/engine/field_dependency.py` calls the lenient one; verify 1.6 passes and no golden
   SQL changes
-- [ ] 2.2 Extract the row-read closure in `slayer/engine/field_dependency.py`, with the query-backed leg over stage
+- [x] 2.2 Extract the row-read closure in `slayer/engine/field_dependency.py`, with the query-backed leg over stage
   reads only; `_filter_cycle` is "the closure reaches its start"; verify 1.5 and the existing cycle tests pass
-- [ ] 2.3 Close the stage's strict reads under row reads in `_StagePlanner._plan_stage`, seeded from the final host
+- [x] 2.3 Close the stage's strict reads under row reads in `_StagePlanner._plan_stage`, seeded from the final host
   and resolved in the final universe with placeholders; verify 1.2 and 1.3 pass and
   `tests/test_dev1966_splice_demand.py` passes unchanged
-- [ ] 2.4 The backstop in the resolver's raising caller; verify 1.4 passes
-- [ ] 2.5 Grep `docs/` for a statement that filters cannot cross into query-backed datasets and correct it; verify
+- [x] 2.4 The backstop in the resolver's raising caller; verify 1.4 passes
+- [x] 2.5 Grep `docs/` for a statement that filters cannot cross into query-backed datasets and correct it; verify
   by the grep finding none
 - [ ] 2.6 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`,
   `poetry run la-arch-check`; verify all pass

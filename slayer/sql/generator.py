@@ -5412,6 +5412,9 @@ class SQLGenerator:
                 scope_summary=f"relationship paths from dataset {source_dataset.name!r}",
                 suggestion="A joined path must follow declared relationships from the dataset it starts at.",
             )
+        failed = next((e.to for e in chain if e.to in self._gen_splice_failures), None)
+        if failed is not None:
+            raise self._gen_splice_failures[failed]
         return [(edge, datasets_by_name[edge.to]) for edge in chain]
 
     def _build_from_and_joins(
@@ -8640,10 +8643,10 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
     single = SQLGenerator(dialect=dialect)
     single.install_generation()
     single._gen_attached_types = planned.attached_types
-    single._gen_splice_chain = getattr(bundle, "splice_chain", ())
-    single._gen_splice_failures = getattr(bundle, "splice_failures", {})
     # The stage's own universe: its query extensions overlaid.
     stage_bundle = planned.stage_bundle or bundle
+    single._gen_splice_chain = getattr(stage_bundle, "splice_chain", ())
+    single._gen_splice_failures = getattr(stage_bundle, "splice_failures", {})
     with single._stage_scope(None), single._in_zone(stage_bundle):
         statement = single._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
         top, final = single._split_top_ctes(statement)
