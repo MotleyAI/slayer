@@ -454,8 +454,9 @@ it literal.
 
 ## Worth knowing
 
-- **One NULL makes `concat`, `||`, `greatest` and `least` NULL.** Wrap the argument in `coalesce`, or use
-  `concat_ws`, which skips NULLs.
+- **One NULL makes `concat`, `||`, `greatest` and `least` NULL.** This differs from Postgres and DuckDB, whose
+  `GREATEST` and `LEAST` skip NULLs. Wrap the argument in `coalesce`, or use `concat_ws`, which skips NULLs. To skip
+  NULLs in `least(a, b, c)`, rotate the arguments: `least(coalesce(a, b, c), coalesce(b, c, a), coalesce(c, a, b))`.
 - **A value a function cannot take gives NULL, not an error.** `ln` of 0, `sqrt` of a negative number, and `div` or
   `/` by 0 are NULL. Written as a literal, such as `ln(0)`, it is refused.
 - **`date_diff` counts boundaries, not elapsed time.** From January 31 to February 1 is 1 month. `week` counts the
