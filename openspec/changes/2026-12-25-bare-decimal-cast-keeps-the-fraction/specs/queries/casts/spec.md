@@ -91,10 +91,15 @@ Invalid input — text that is not a literal of the target type, or a value outs
 - **WHEN** dimensions are `CAST('9007199254740993e0' AS DECIMAL(20,0))`, `CAST('12345e-2' AS DECIMAL(10,2))`, `CAST('1.2345e1' AS DECIMAL(10,3))` and `CAST('1.25e0' AS DECIMAL(5,1))`
 - **THEN** they yield `9007199254740993`, `123.45`, `12.345` and `1.3` on every Tier-1 dialect, Trino and SQL Server included
 
+#### Scenario: An omitted scale is zero
+
+- **WHEN** a dimension is `CAST(12.5 AS DECIMAL(5))`
+- **THEN** it yields `13` on every Tier-1 dialect
+
 #### Scenario: A bare decimal keeps the fraction
 
-- **WHEN** dimensions are `CAST(12.5 AS DECIMAL)`, `CAST(12.4 AS NUMERIC)`, `CAST(CAST(2.55 AS DOUBLE) AS NUMERIC)` and `CAST(12.5 AS DECIMAL(5))`
-- **THEN** they yield `12.5`, `12.4`, `2.55` and `13` on every Tier-1 dialect
+- **WHEN** dimensions are `CAST(12.5 AS DECIMAL)`, `CAST(12.4 AS NUMERIC)` and `CAST(CAST(2.55 AS DOUBLE) AS NUMERIC)`
+- **THEN** they yield `12.5`, `12.4` and `2.55` on every Tier-1 dialect
 
 #### Scenario: A bare NUMERIC is unconstrained on Postgres
 
