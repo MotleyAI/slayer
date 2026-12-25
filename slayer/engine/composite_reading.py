@@ -12,29 +12,28 @@ from pydantic import BaseModel, Field, InstanceOf
 from slayer.core.composite import (
     COPY_PREFIX, Resolution, ResolvedMember, copy_name, expression_text, target_key,
 )
-from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.enums import CAST_TYPES, DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
 from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import DottedRef, Literal, Ref, parse_expr, respell_references
 from slayer.core.tuple_union import Names, TupleUnion, projection
 
-_SQL_TYPES = {DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
-              DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.DATETIME: "TIMESTAMP"}
 _ONE_TO_ONE = RelationshipCardinality.ONE_TO_ONE
 _MANY_TO_ONE = RelationshipCardinality.MANY_TO_ONE
 _ONE_TO_MANY = RelationshipCardinality.ONE_TO_MANY
 
 
 def _null(datatype: DataType | None) -> str:
-    return f"CAST(NULL AS {_SQL_TYPES.get(datatype, 'VARCHAR') if datatype is not None else 'VARCHAR'})"
+    return f"CAST(NULL AS {CAST_TYPES.get(datatype, 'VARCHAR') if datatype is not None else 'VARCHAR'})"
 
 
 def _computed(text: str, datatype: DataType | None) -> str:
-    """``text`` as a computed column of its type: a stage reading it inherits no edge of the dataset it reads."""
-    if datatype is None:
+    """``text`` as a computed column of its type: a stage reading it inherits no edge of the dataset it reads; a type
+    no cast reaches stays as it is."""
+    if datatype is None or datatype not in CAST_TYPES:
         return text
-    return f"CAST({text} AS {_SQL_TYPES.get(datatype, 'VARCHAR')})"
+    return f"CAST({text} AS {CAST_TYPES[datatype]})"
 
 
 def _type_of(dataset: SlayerDataset | None, name: str) -> DataType | None:

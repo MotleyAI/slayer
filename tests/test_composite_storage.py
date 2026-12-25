@@ -130,6 +130,35 @@ async def test_a_composite_round_trips_in_a_document(tmp_path: Path, kind: str) 
     assert bindings(loaded["composite"]) == MEMBERS
 
 
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_composites_aggregations_round_trip(tmp_path: Path, kind: str) -> None:
+    given = composite(edited(sales_def(), aggregations=[{"name": "sum_sq", "expression": "SUM({value} * {value})"}]))
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        await engine.save_dataset(given)
+    loaded = await reopen(kind=kind, base=tmp_path).get_dataset("sales", data_source=SHOP_DS)
+    assert loaded is not None
+    assert [a.name for a in loaded.aggregations] == ["sum_sq"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_an_extension_save_of_a_composite_keeps_its_core(tmp_path: Path, kind: str) -> None:
+    document = await customer_document(kind=kind, base=tmp_path)
+    core_entry(document, "customer")["description"] = "kept"
+    core_entry(document, "customer")["ai_context"] = "kept too"
+    overwrite(kind=kind, base=tmp_path, document=document,
+              file=model_file(kind=kind, base=tmp_path, name=DOC, data_source=SHOP_DS))
+    store = reopen(kind=kind, base=tmp_path)
+    loaded = await store.get_dataset("customer", data_source=SHOP_DS)
+    assert loaded is not None
+    await store.save_dataset_extensions(loaded.model_copy(update={"description": "changed", "hidden": True}))
+    after = core_entry(model_documents(kind=kind, base=tmp_path, data_source=SHOP_DS)[DOC], "customer")
+    assert {k: v for k, v in after.items() if k != "nonportable_extensions"} == {
+        k: v for k, v in core_entry(document, "customer").items() if k != "nonportable_extensions"}
+    reloaded = await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS)
+    assert reloaded is not None
+    assert reloaded.hidden is True
+
+
 def _versions(entity: dict[str, Any]) -> list[Any]:
     """The payload version of each ``SLAYER`` entry on ``entity`` and its fields, metrics and relationships."""
     members = [m for key in ("fields", "metrics", "relationships") for m in entity.get(key) or []]
@@ -276,3 +305,11 @@ async def test_a_composite_with_no_fields_is_left_out_without_extensions(shop: S
     assert "order_desk" not in {d["name"] for d in result.document["datasets"]}
     assert mentions(result, "order_desk"), result.entries
     validate(result.document)
+
+
+async def test_a_tagged_composite_is_left_out_without_extensions(backend: Backend, tmp_path: Path) -> None:
+    tagged = edited(customer_def(), name="tagged", access_tags=["ops"])
+    async with shop_engine(backend, tmp_path, composites=[tagged]) as source:
+        result = await export_osi(engine=source, datasource=SHOP_DS, extensions=False)
+    assert "tagged" not in {d["name"] for d in result.document["datasets"]}
+    assert any(e.category == "access" for e in mentions(result, "tagged")), result.entries

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 from pydantic import ValidationError
 
 from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
-from slayer.core.enums import DataType
+from slayer.core.enums import CAST_TYPES, DataType
 from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlValueError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
@@ -34,14 +34,6 @@ from slayer.lang import (
 if TYPE_CHECKING:
     from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
     from slayer.storage.base import StorageBackend
-
-
-#: Each logical type as Mode B casts to it.
-_CAST_TYPES = {
-    DataType.STRING: "VARCHAR", DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
-    DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.TIME: "TIME", DataType.DATETIME: "TIMESTAMP",
-    DataType.DATETIME_TZ: "TIMESTAMPTZ",
-}
 
 
 class StorageCatalog:
@@ -143,7 +135,7 @@ class StorageCatalog:
         fields = [held.get(n, CatalogField(name=n)) for n in names]
         return {"listed": [f.model_copy(update={"datatype": types[f.name].value if f.name in types else None})
                            for f in fields],
-                "types": {n: _CAST_TYPES[t] for n, t in types.items() if n in names and t in _CAST_TYPES}}
+                "types": {n: CAST_TYPES[t] for n, t in types.items() if n in names and t in CAST_TYPES}}
 
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
         stored = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
@@ -230,8 +222,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
             name=r.name or r.to, to=r.to, model=(targets or {}).get(r.to, model), from_columns=list(r.from_columns),
             to_columns=list(r.to_columns), cardinality=r.cardinality.value if r.cardinality else None,
             description=r.description) for r in relationships],
-        types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
-               and f.datatype in _CAST_TYPES},
+        types={f.name: CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
+               and f.datatype in CAST_TYPES},
         measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression), label=m.label,
                                  description=m.description, datatype=m.datatype.value if m.datatype else None,
                                  hidden=m.hidden)
@@ -327,7 +319,7 @@ async def describe_slayer_sql(engine: "SlayerQueryEngine", text: str, *, data_so
         [*parameter_types, *[None] * len(inferred)], inferred)]
     with _typed_values():
         conversion = await convert_statement(
-            unbound_positionals(statement, [_CAST_TYPES.get(t) for t in types]), resolver=resolver, conformance=chosen,
+            unbound_positionals(statement, [CAST_TYPES.get(t) for t in types]), resolver=resolver, conformance=chosen,
             data_source=data_source)
     return await _typed(engine, conversion, data_source=data_source)
 

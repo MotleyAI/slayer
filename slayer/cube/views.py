@@ -158,8 +158,11 @@ class ViewConversion:
         self.names.used.add(root)
         for ref in self.view.cubes:
             path = ref.join_path.split(".")
-            alias = self.member_on_path(root, path[1:], entry_alias=ref.alias) if len(path) > 1 else root
-            self.include(ref, alias=alias, cube=path[-1] if len(path) > 1 else root)
+            if len(path) > 1:
+                alias = self.member_on_path(root, path[1:], entry_alias=ref.alias)
+                self.include(ref, alias=alias, cube=self.members[alias].dataset)
+            else:
+                self.include(ref, alias=root, cube=root)
         base: dict[str, Any] = {"dataset": root, "fields": self.base.fields, "metrics": self.base.metrics}
         return {"base": base, "members": [m.entry() for m in self.members.values()]}
 
@@ -172,7 +175,8 @@ class ViewConversion:
             relationship = self.relationship(dataset, hop)
             to_many = to_many or relationship.cardinality in _TO_MANY
             last = depth == len(hops) - 1
-            alias = entry_alias if last and entry_alias else self.by_path.get(path, relationship.name or relationship.to)
+            alias = entry_alias if last and entry_alias else self.by_path.get(path) or self.fresh_alias(
+                relationship.name or relationship.to, parent=parent)
             if alias not in self.members:
                 self.members[alias] = _Member(
                     alias=alias, dataset=relationship.to, parent=parent if parent != root else None,
@@ -182,6 +186,10 @@ class ViewConversion:
             self.by_path.setdefault(path, alias)
             parent, dataset = alias, self.datasets[relationship.to]
         return parent
+
+    def fresh_alias(self, name: str, *, parent: str) -> str:
+        """``name`` for a member a new join path reaches; another path's member keeps its own."""
+        return name if name not in self.members else self.names.take(f"{parent}_{name}", "_")
 
     def relationship(self, dataset: SlayerDataset, hop: str) -> DatasetRelationship:
         found = next((r for r in dataset.relationships if (r.name or r.to) == hop), None)
@@ -194,8 +202,8 @@ class ViewConversion:
 
     def by_roots(self, roots: list[str]) -> dict[str, Any]:
         """Roots another root joins as shared relationships; the rest as members, each bound by its own joins."""
-        joined = [r for r in roots if any(rel.to == r for other in roots if other != r
-                                          for rel in self.datasets[other].relationships)]
+        joined = [r for r in roots if any(rel.to == r and rel.cardinality not in _TO_MANY for other in roots
+                                          if other != r for rel in self.datasets[other].relationships)]
         for target in joined:
             self.shared.append({"name": target, "to": target})
             self.names.used.add(target)
@@ -236,6 +244,7 @@ class ViewConversion:
                 entry["description"] = dimension.description
             self.shared.append(entry)
             self.names.used.add(dimension.name)
+            self.references[dimension.name] = dimension.name
         for ref in self.view.cubes:
             path = ref.join_path.split(".")
             if len(path) > 1:
@@ -437,9 +446,20 @@ class ViewConversion:
                 {"title": dimension.title, "description": dimension.description, "meta": dimension.meta,
                  "format": dimension.format}, self.view.name, dimension.name)})
             self.references[name] = f"({text})"
+            self.view_names.setdefault((self.view.name, dimension.name), name)
 
     def own_measures(self) -> None:
-        for measure in self.view.measures:
+        """Each measure after the view's measures it reads; the rest, a cycle among them, as declared."""
+        pending = list(self.view.measures)
+        ordered: list[CubeMeasure] = []
+        while pending:
+            waiting = {m.name for m in pending}
+            ready = [m for m in pending if not self.names_read(m.sql or "") & waiting]
+            if not ready:
+                break
+            ordered += ready
+            pending = [m for m in pending if m not in ready]
+        for measure in ordered + pending:
             text = self.measure_expression(measure)
             if text is None:
                 continue
@@ -448,6 +468,21 @@ class ViewConversion:
                 {"title": measure.title, "description": measure.description, "meta": measure.meta,
                  "format": measure.format}, self.view.name, measure.name)})
             self.references[name] = name
+
+    @staticmethod
+    def names_read(sql: str) -> set[str]:
+        names: set[str] = set()
+
+        def collect(node: Any) -> Any:
+            name = _view_name_read(node)
+            if name is not None:
+                names.add(name)
+            return None
+        try:
+            respell_references(translate_cube_refs(sql, mode="dsl"), respell=collect)
+        except ValueError:
+            return set()
+        return names
 
     def measure_expression(self, measure: CubeMeasure) -> str | None:
         if measure.multi_stage:
@@ -475,9 +510,12 @@ class ViewConversion:
             column = self.filtered(member)
             values = entry.get("values") or []
             operator = entry.get("operator")
-            if column is not None and operator == "equals" and len(values) == 1:
+            if column is None:
+                self.issue(CubeIssueCategory.DISCONNECTED_VIEW,
+                           f"Default filter on '{member}' reads no name of the view; dropped.", member=member)
+            elif operator == "equals" and len(values) == 1:
                 out.append(f"{column} = {_string_literal(values[0])}")
-            elif column is not None and operator in ("equals", "in") and values:
+            elif operator in ("equals", "in") and values:
                 out.append(f"{column} IN ({', '.join(_string_literal(v) for v in values)})")
             else:
                 self.issue(CubeIssueCategory.UNSUPPORTED_DEFAULT_FILTER,

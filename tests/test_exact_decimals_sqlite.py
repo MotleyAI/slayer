@@ -93,7 +93,8 @@ async def test_comparison_and_membership(engine: SlayerQueryEngine, condition: s
 
 
 @pytest.mark.parametrize(("condition", "kept"), [("small > 2.5", {"A", "B"}), ("small <= 3.33", {"B", "C"}),
-                                                ("small <> 10", {"B", "C"})])
+                                                ("small <> 10", {"B", "C"}), ("(small) > 2.5", {"A", "B"}),
+                                                ("2.5 < (small)", {"A", "B"})])
 async def test_a_dataset_filter_compares_decimals_as_numbers(condition: str, kept: set[str]) -> None:
     async with big_engine("sqlite") as eng:
         big = await eng.storage.get_dataset("big", data_source="test")

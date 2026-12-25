@@ -30,6 +30,7 @@ class _Store:
         self.storage = storage
         self.peers: dict[str, dict[str, SlayerDataset]] = {}
         self.resolutions: dict[tuple[str, str], Resolution] = {}
+        self.found: dict[tuple[str, str], SlayerDataset | None] = {}
 
     async def datasets(self, data_source: str) -> dict[str, SlayerDataset]:
         if data_source not in self.peers:
@@ -37,19 +38,15 @@ class _Store:
             self.peers[data_source] = {d.name: d for d in loaded}
         return self.peers[data_source]
 
-    async def holds_composites(self, data_source: str | None) -> bool:
-        """Whether ``data_source`` (every datasource when ``None``) stores a composite."""
-        sources = [data_source] if data_source is not None else await self.storage.list_datasources()
-        for ds in sources:
-            if any(is_composite(d) for d in (await self.datasets(ds)).values()):
-                return True
-        return False
-
     async def dataset(self, name: str, *, data_source: str | None) -> SlayerDataset | None:
-        found = await self.storage.get_dataset(name, data_source=data_source)
-        if found is None:
-            return None
-        return (await self.datasets(found.data_source)).get(found.name, found)
+        """Only a composite loads its datasource's datasets: it resolves against them."""
+        key = (data_source or "", name)
+        if key not in self.found:
+            found = await self.storage.get_dataset(name, data_source=data_source)
+            if found is not None and is_composite(found):
+                found = (await self.datasets(found.data_source)).get(found.name, found)
+            self.found[key] = found
+        return self.found[key]
 
     async def resolution(self, dataset: SlayerDataset) -> Resolution:
         key = (dataset.data_source, dataset.name)
@@ -275,8 +272,6 @@ async def respelled(entries: Sequence[Any], *, storage: StorageBackend, data_sou
     """``entries`` with each reference through a composite checked against its boundary and respelled onto its
     reading; a composite left unresolved fails the read."""
     store = _Store(storage)
-    if not await store.holds_composites(data_source):
-        return list(entries)
     siblings = {e.name for e in entries if getattr(e, "name", None)}
     out: list[Any] = []
     for entry in entries:
@@ -333,11 +328,10 @@ class CompositeReadView:
         if not any(is_composite(d) for d in loaded):
             return loaded, failures
         sources = sorted({d.data_source for d in loaded if is_composite(d)})
-        readings: dict[str, SlayerDataset] = {}
-        for ds in sources:
-            readings.update(await self._readings(ds))
-        out = [readings[d.name] if is_composite(d) else d for d in loaded if not is_composite(d) or d.name in readings]
-        out += [r for n, r in readings.items() if is_copy(n)]
+        readings = {(ds, n): r for ds in sources for n, r in (await self._readings(ds)).items()}
+        out = [readings[(d.data_source, d.name)] if is_composite(d) else d for d in loaded
+               if not is_composite(d) or (d.data_source, d.name) in readings]
+        out += [r for (_, n), r in readings.items() if is_copy(n)]
         return out, failures
 
     async def list_datasets(self, data_source: str | None = None) -> list[str]:

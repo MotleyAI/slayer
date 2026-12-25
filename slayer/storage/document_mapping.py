@@ -924,11 +924,13 @@ def composite_core(dataset: SlayerDataset) -> tuple[str, list[str]]:
     return dataset.name, list(dict.fromkeys(names))
 
 
-def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset,
-                    reader: str) -> dict[str, Any]:
-    """``doc`` with composite ``new`` written over ``old``: core holds its rows' SQL and its names, the ``SLAYER``
-    entry its definition."""
+def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerDataset, reader: str,
+                    core: bool) -> dict[str, Any]:
+    """``doc`` with composite ``new`` written over ``old``: core holds its source and its names (kept as they are
+    unless ``core``), the ``SLAYER`` entry its definition."""
     out = _own_copy(doc, name=old.name if old is not None else new.name)
+    datasets = out["datasets"]
+    at = next((i for i, d in enumerate(datasets) if d.get("name") in {new.name, old.name if old else new.name}), None)
     sql, names = composite_core(new)
     entry: dict[str, Any] = {"name": new.name, "source": sql,
                              "fields": [{"name": n, "expression": {"sql": spelled_name(n)}} for n in names]}
@@ -944,12 +946,13 @@ def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: Slay
                                         mode="json", exclude_none=True, by_alias=True, exclude_defaults=True))
     payload = ext.DatasetPayload(
         entity=new.name, source=structure, hidden=new.hidden, access_tags=list(new.access_tags),
-        default_time_dimension=new.default_time_dimension, meta=new.meta, fields=list(new.fields),
-        metrics=list(new.metrics), relationships=list(new.relationships), primary_key=list(new.primary_key),
-        unique_keys=[list(k) for k in new.unique_keys])
+        default_time_dimension=new.default_time_dimension, meta=new.meta, aggregations=list(new.aggregations),
+        fields=list(new.fields), metrics=list(new.metrics), relationships=list(new.relationships),
+        primary_key=list(new.primary_key), unique_keys=[list(k) for k in new.unique_keys])
+    if not core and at is not None:
+        entry = datasets[at]
+        sql = entry.get("source", sql)
     set_slayer(entry, ext.encode(payload, ossie=source_digest(sql, reader=reader)))
-    datasets = out["datasets"]
-    at = next((i for i, d in enumerate(datasets) if d.get("name") in {new.name, old.name if old else new.name}), None)
     if at is None:
         datasets.append(entry)
     else:
@@ -964,7 +967,7 @@ def with_dataset(doc: dict[str, Any], *, old: SlayerDataset | None, new: SlayerD
     Ossie core as it is, writing every change as ``SLAYER`` entries but a field's label and extended metadata. The ``osi_*`` stash goes into core, but for the
     entries core rejects, which stay in ``SLAYER`` metadata with a warning (unless not ``warn``)."""
     if new.composite is not None:
-        return _with_composite(doc, old=old, new=new, reader=reader)
+        return _with_composite(doc, old=old, new=new, reader=reader, core=core)
     if warn:
         _warn_rejected_stash(old=old, new=new)
 

@@ -269,6 +269,14 @@ async def test_recommend_population_treats_a_composite_as_a_dataset(shop: Slayer
     assert {p.input_item for p in recommendation.item_paths} == {"customer.plan", "customer.zone"}
 
 
+@MODULE_LOOP
+async def test_recommend_population_gives_a_member_field_its_path(shop: SlayerQueryEngine) -> None:
+    recommendation = await shop.recommend_population(["order_desk.customers.name"], data_source=SHOP_DS)
+    assert recommendation.population == "order_desk", recommendation
+    [item] = recommendation.item_paths
+    assert item.path, recommendation
+
+
 async def test_no_suggestion_past_the_boundary(tmp_path: Path) -> None:
     """Spec scenario: No suggestion past the boundary."""
     desk = copy.deepcopy(order_desk_def())

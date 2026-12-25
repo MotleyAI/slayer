@@ -1461,9 +1461,12 @@ class SqlDialect(BaseModel):
         """``predicate``, rendered as written, with each comparison of a ``Decimal`` it carries compared as one."""
         def compare(node: Expression) -> Expression:
             op = _COMPARISON_OPS.get(type(node))
-            if op is None or not (self.carries_decimal(node.this) or self.carries_decimal(node.expression)):
+            if op is None:
                 return node
-            built = self.build_decimal_comparison(op, node.this, node.expression)
+            left, right = node.this.unnest(), node.expression.unnest()
+            if not (self.carries_decimal(left) or self.carries_decimal(right)):
+                return node
+            built = self.build_decimal_comparison(op, left, right)
             return built if built is not None else node
         return predicate.transform(compare)
 

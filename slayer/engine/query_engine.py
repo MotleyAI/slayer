@@ -389,6 +389,12 @@ class _ResolvedItem(BaseModel):
     # Metrics / aggregation-suffixed items attach (reachability-only)
     # and never steer the recommendation; fields are determination items.
     attachment: bool = False
+    #: The composite member exposing ``leaf``.
+    member: str | None = None
+
+    def segments(self) -> tuple[str, ...]:
+        """What the item reads below its dataset: ``leaf``, under its member when it has one."""
+        return (self.member, self.leaf) if self.member else (self.leaf,)
 
 
 def _anchored_route(
@@ -419,11 +425,11 @@ def _emit_recommend_path(
     root, re-aggregated functionally."""
     if _anchored_route(root=root, dataset=item.dataset, datasets_by_name=datasets_by_name) == tuple(hops):
         entity, _ = split_entity_agg_ref(item.input_item)
-        if _entity_parts(entity) != (item.data_source, item.dataset, item.leaf):
+        if _entity_parts(entity) != (item.data_source, item.dataset, *item.segments()):
             return item.input_item
-        core = _leaf_reference(item.dataset, leaf=item.leaf)  # a datasource prefix is no query reference
+        core = _leaf_reference(item.dataset, *item.segments()[:-1], leaf=item.leaf)  # a datasource prefix is no query reference
         return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
-    core = _leaf_reference(root.spelling, *map(display_token, hops), leaf=item.leaf)
+    core = _leaf_reference(root.spelling, *map(display_token, hops), *item.segments()[:-1], leaf=item.leaf)
     return core if item.suffix is None else functional_agg_text(source=core, suffix=item.suffix)
 
 
@@ -484,7 +490,7 @@ def _auto_root(
     if not det:
         return min(valid, key=lambda n: (0 if n in mentioned else 1, n)), []
     try:
-        return select_anchor(items=[qualified_reference(r.dataset, r.leaf) for r in det], viable=valid,
+        return select_anchor(items=[qualified_reference(r.dataset, *r.segments()) for r in det], viable=valid,
                              datasets_by_name=datasets_by_name, associate=True), []
     except PopulationInferenceError as e:
         return None, list(e.candidates)
@@ -3427,8 +3433,8 @@ class SlayerQueryEngine:
             return _ResolvedItem(input_item=raw, data_source=head.data_source, dataset=head.name, leaf=parts[1],
                                  suffix=suffix, attachment=suffix is not None or metric)
         if len(parts) == 3 and member is not None and parts[2] in [*member.fields, *member.metrics]:
-            return _ResolvedItem(input_item=raw, data_source=head.data_source, dataset=head.name,
-                                 leaf=f"{parts[1]}.{parts[2]}", suffix=suffix,
+            return _ResolvedItem(input_item=raw, data_source=head.data_source, dataset=head.name, leaf=parts[2],
+                                 member=parts[1], suffix=suffix,
                                  attachment=suffix is not None or parts[2] in member.metrics)
         raise _composite_item_boundary(composite=head.name, parts=parts, name=name, member=member,
                                        resolution=resolution)
@@ -3583,7 +3589,7 @@ class SlayerQueryEngine:
                           if (item := r.input_item) in unrelated[name]})
             fallback: dict[str, KeyPath] = {}
             for r in det:
-                item = qualified_reference(r.dataset, r.leaf)
+                item = qualified_reference(r.dataset, *r.segments())
                 path = determined_path(root=name, item=item, datasets_by_name=datasets_by_name)
                 if path is not None:
                     paths[r.input_item] = path
@@ -3647,10 +3653,10 @@ class SlayerQueryEngine:
                 if r.input_item in entry.unreachable_items or r.attachment and r.input_item not in reach[root_dataset.name]:
                     pairs = (blocking_pairs(root=root_dataset, target=r.dataset, datasets_by_name=datasets_by_name)
                              if r.attachment else
-                             item_blockers(root=root_dataset.name, item=qualified_reference(r.dataset, r.leaf),
+                             item_blockers(root=root_dataset.name, item=qualified_reference(r.dataset, *r.segments()),
                                            datasets_by_name=datasets_by_name))
                     warnings.extend(p.describe() for p in pairs if p.describe() not in warnings)
-        linked = items_anchor([qualified_reference(r.dataset, r.leaf) for r in det], datasets_by_name=datasets_by_name)
+        linked = items_anchor([qualified_reference(r.dataset, *r.segments()) for r in det], datasets_by_name=datasets_by_name)
         if linked.linkages and linked.error is None:
             warnings.append(f"No single dataset determines the items; a query omitting `population` reads their "
                             f"linkage {linked.display}.")
@@ -4520,6 +4526,7 @@ class SlayerQueryEngine:
                                for f in resolution.fields]}]})
         expanded = await self._expand_query_backed_dataset(dataset=rows, prefer_data_source=data_source)
         return expanded.model_copy(update={"name": name, "description": resolution.dataset.description,
+                                           "access_tags": list(resolution.dataset.access_tags),
                                            "primary_key": list(resolution.primary_key), "unique_keys": []})
 
     async def _resolved_for_save(

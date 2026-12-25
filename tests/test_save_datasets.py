@@ -583,8 +583,9 @@ def test_the_cube_import_reports_each_failure_once(tmp_path: Path, monkeypatch: 
     storage_dir = tmp_path / "store"
     assert run_cli("import-cube", CUBE_PROJECT, "--datasource", "cube_ds", "--storage", str(storage_dir)) == 0
     report = json.loads((storage_dir / "cube_import_report.json").read_text())
-    failed = {i["cube"]: i["message"] for i in report["issues"] if i["category"] == "save_failed"}
-    assert sorted(failed) == ["clicks", "customers", "orders_overview"]
+    failures = [i for i in report["issues"] if i["category"] == "save_failed"]
+    assert sorted(i["cube"] for i in failures) == ["clicks", "customers", "orders_overview"]
+    failed = {i["cube"]: i["message"] for i in failures}
     assert "clicks refused" in failed["clicks"]
     assert "customers refused" in failed["customers"]
     assert "customers" in failed["orders_overview"]  # a view over a refused member is refused with it

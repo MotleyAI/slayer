@@ -13,7 +13,9 @@ import pytest
 from slayer.core.errors import SlayerSqlColumnError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.engine.composite_queries import CompositeReadView
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._composite_shop import (
     ACQUISITION, SHOP_DS, Backend, asc, composite, customer_def, edited, member, month, order_desk_def,
     plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
@@ -484,3 +486,31 @@ async def test_a_saved_query_through_a_composite_reads_the_edited_metric(backend
         orders["metrics"] = [{"name": "revenue", "expression": "sum(amount) * 2"}]
         await engine.storage.save_dataset(SlayerDataset.model_validate(orders))
         assert_rows(await engine.execute("sales_revenue"), [(450,)], backend=backend)
+
+
+async def test_same_named_composites_of_two_datasources_read_apart(tmp_path: Path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    for ds in ("east", "west"):
+        for dataset in plain_datasets(data_source=ds):
+            await storage.save_dataset(dataset, _validate=False)
+        await storage.save_dataset(composite({**customer_def(data_source=ds), "description": ds}), _validate=False)
+    loaded, _ = await CompositeReadView(storage).load_datasets()
+    assert sorted((d.data_source, d.description) for d in loaded if d.name == "customer") == [
+        ("east", "east"), ("west", "west")]
+
+
+async def test_a_composite_keeps_the_type_of_a_time_of_day_field(tmp_path: Path) -> None:
+    visits = Table(name="visits", columns=(("customer_id", "INT"), ("seen_at", "TIMESTAMP")),
+                   rows=((1, datetime.datetime(2026, 1, 1, 9, 30)), (2, datetime.datetime(2026, 1, 2, 17, 5))))
+    plain = [*plain_datasets(), SlayerDataset.model_validate({
+        "name": "visits", "data_source": SHOP_DS, "source": "visits", "primary_key": ["customer_id"],
+        "fields": [{"name": "customer_id", "datatype": "Integer"},
+                   {"name": "at", "datatype": "Time", "expression": "CAST(seen_at AS TIME)"}]})]
+    seen = {"name": "seen", "data_source": SHOP_DS, "composite": {
+        "base": {"dataset": "visits", "flatten": True}, "members": [{"dataset": "profiles", "on": {"customer_id": "id"}}]}}
+    async with shop_engine("duckdb", tmp_path, composites=[seen], datasets=plain, tables=[visits]) as engine:
+        query = {"population": "seen", "dimensions": ["seen.at"], "filters": ["seen.at IS NOT NULL"]}
+        response = await engine.execute(query)
+        sql = (await engine.execute(query, dry_run=True)).sql or ""
+    assert sorted(r["seen.at"] for r in response.data) == [datetime.time(9, 30), datetime.time(17, 5)]
+    assert "VARCHAR" not in sql.upper(), sql

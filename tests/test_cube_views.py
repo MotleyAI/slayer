@@ -822,3 +822,78 @@ def test_a_time_remap_to_no_time_dimension_drops_the_view() -> None:
     found = view_issues(report, view="ledger", kind=category("VIEW_TIME_REMAP"))
     assert len(found) == 1, report.issues
     assert _names(found[0], "income"), report.issues
+
+
+# --------------------------------------------------------------------------- #
+# Views over joins, inheritance and own definitions
+# --------------------------------------------------------------------------- #
+def test_a_child_view_inherits_its_parents_own_definitions() -> None:
+    parent = {"name": "parent", "cubes": [{"join_path": "orders", "includes": ["status", "total"]}],
+              "dimensions": [{"name": "loud_status", "type": "string", "sql": "UPPER({CUBE.status})"}],
+              "measures": [{"name": "double_total", "type": "number", "sql": "{CUBE.total} * 2"}]}
+    models, _ = convert(project(SHOP_CUBES, parent, {"name": "child", "extends": "parent"}))
+    assert "loud_status" in own_names(models["child"], "fields")
+    assert "double_total" in own_names(models["child"], "metrics")
+
+
+def test_a_view_through_an_aliased_join() -> None:
+    orders = {**ORDERS_CUBE, "joins": [_join("customers", "{CUBE}.customer_id = {buyer}.id", alias="buyer")]}
+    view = {"name": "ov", "cubes": [{"join_path": "orders", "includes": ["count"]},
+                                    {"join_path": "orders.buyer", "includes": ["name"]}]}
+    models, _ = convert(project([orders, CUSTOMERS_CUBE, REGIONS_CUBE], view))
+    assert members_of(composite_of(models["ov"]))["buyer"]["dataset"] == "customers"
+    assert "name" in own_names(models["ov"], "fields")
+
+
+def test_two_join_paths_to_one_cube_are_two_members() -> None:
+    suppliers = {"name": "suppliers", "sql_table": "suppliers", "dimensions": [ID],
+                 "joins": [_join("regions", "{CUBE}.region_id = {regions}.id")]}
+    orders = {**ORDERS_CUBE, "joins": [TO_CUSTOMERS, _join("suppliers", "{CUBE}.supplier_id = {suppliers}.id")]}
+    view = {"name": "ov", "cubes": [
+        {"join_path": "orders", "includes": ["count"]},
+        {"join_path": "orders.customers.regions", "includes": [{"name": "name", "alias": "customer_region"}]},
+        {"join_path": "orders.suppliers.regions", "includes": [{"name": "name", "alias": "supplier_region"}]}]}
+    models, _ = convert(project([orders, CUSTOMERS_CUBE, REGIONS_CUBE, suppliers], view))
+    regions = {m.get("from") for m in members_of(composite_of(models["ov"])).values() if m["dataset"] == "regions"}
+    assert regions == {"customers", "suppliers"}
+
+
+def test_an_inverse_to_many_join_keeps_a_facts_measures() -> None:
+    customers = {**FACT_CUSTOMERS, "joins": [
+        {"name": "orders", "relationship": "one_to_many", "sql": "{CUBE}.id = {orders}.customer_id"}]}
+    models, _ = convert(project([FACT_ORDERS, FACT_RETURNS, customers, DATES_CUBE], _customer_overview()))
+    assert "orders_total_amount" in own_names(models["customer_overview"], "metrics")
+
+
+def test_a_view_measure_reads_one_declared_after_it() -> None:
+    view = {"name": "ov", "cubes": [{"join_path": "orders", "includes": ["total"]}],
+            "measures": [{"name": "half", "type": "number", "sql": "{CUBE.double_total} / 2"},
+                         {"name": "double_total", "type": "number", "sql": "{CUBE.total} * 2"}]}
+    models, report = convert(project(SHOP_CUBES, view))
+    assert {"half", "double_total"} <= own_names(models["ov"], "metrics")
+    assert not view_issues(report, view="ov", kind=CubeIssueCategory.COMPLEX_SQL)
+
+
+def test_a_view_dimension_reads_a_shared_dimension() -> None:
+    view = _ledger_view()
+    view["dimensions"] = [*view["dimensions"], {"name": "loud_branch", "type": "string",
+                                                "sql": "UPPER({CUBE.branch})"}]
+    models, _ = convert(project(LEDGER_CUBES, view))
+    assert "loud_branch" in own_names(models["ledger"], "fields")
+
+
+async def test_a_default_filter_on_a_view_dimension(backend: str, tmp_path: Path) -> None:
+    view = {"name": "labelled", "cubes": [{"join_path": "orders", "includes": ["status", "count"]}],
+            "dimensions": [{"name": "loud_status", "type": "string", "sql": "UPPER({CUBE.status})"}],
+            "default_filters": [{"member": "labelled.loud_status", "operator": "equals", "values": ["PAID"]}]}
+    async with imported(backend, tmp_path, project(SHOP_CUBES, view)) as (engine, _, _):
+        response = await engine.execute({"population": "labelled", "metrics": ["count(labelled.*)"]})
+    assert_rows(response, [(2,)], backend=backend)
+
+
+def test_a_default_filter_on_no_name_of_the_view_is_a_warning() -> None:
+    view = {"name": "ov", "cubes": [{"join_path": "orders", "includes": ["count"]}],
+            "default_filters": [{"member": "ov.ghost", "operator": "equals", "values": ["x"]}]}
+    _, report = convert(project(SHOP_CUBES, view))
+    [found] = view_issues(report, view="ov", kind=CubeIssueCategory.DISCONNECTED_VIEW)
+    assert found.severity == "warning"
