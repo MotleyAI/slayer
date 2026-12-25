@@ -22,6 +22,7 @@ from slayer.core.errors import (
     AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
+    MissingInstantError,
     PopulationErrorReason,
     PopulationInferenceError,
     SlayerError,
@@ -286,9 +287,9 @@ def _query_dimension_refs(query: SlayerQuery) -> list[str]:
 
 
 def _restriction_refs(query: SlayerQuery) -> list[str]:
-    """Each query-declared INNER join, read as a field filter on its declaring dataset's key."""
+    """Each query-declared INNER join, read as a field filter on its declaring dataset's key (its token, with none)."""
     return [
-        f"{e.dataset}.{j.column_pairs[0][0]}"
+        f"{e.dataset}.{j.column_pairs[0][0] if j.column_pairs else j.name or j.to}"
         for e in query.extensions or [] for j in e.relationships or [] if j.join_type is JoinType.INNER
     ]
 
@@ -343,7 +344,7 @@ def _walk_to_one(
         chain = walk(root=start, path=tokens, via=via, datasets_by_name=datasets_by_name)
     except AmbiguousRelationshipPathError:
         return (None, _AMBIGUOUS, ())
-    except CircularRelationshipPathError:
+    except (CircularRelationshipPathError, MissingInstantError):
         return (None, _UNREACHABLE, ())
     if chain is None:
         return (None, _NO_EDGE, ())
@@ -446,7 +447,7 @@ def item_blockers(*, root: str, item: str, datasets_by_name: dict[str, SlayerDat
     except AmbiguousRelationshipPathError as e:
         return [p for p in unaddressable_pairs(datasets_by_name=datasets_by_name)
                 if {p.source_dataset, p.to} == {e.source_dataset, e.target_dataset}]
-    except CircularRelationshipPathError:
+    except (CircularRelationshipPathError, MissingInstantError):
         return []
     return blocking_pairs(root=start, target=first, datasets_by_name=datasets_by_name)
 

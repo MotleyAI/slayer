@@ -7,7 +7,7 @@ import re as _re
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 from urllib.parse import quote
 
 import sqlalchemy as sa
@@ -229,6 +229,10 @@ def _snowflake_path(path: JsonPath) -> str:
 
 class SnowflakeDialect(SqlDialect):
     """Snowflake dialect."""
+    greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
+    greatest_timestamp_sql: ClassVar[str] = "CAST('5881580-07-11 23:59:59.999999999' AS TIMESTAMP_NTZ)"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "CAST('5881580-07-11 23:59:59.999999999' AS TIMESTAMP_TZ)"
+    native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = "match_condition"
     enforces_unique_keys: ClassVar[bool] = False
     windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
 

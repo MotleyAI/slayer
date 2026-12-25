@@ -40,6 +40,7 @@ from slayer.core.enums import (
 from slayer.core.ossie_conformance import parse_conformance, parse_result_binding
 from slayer.core.errors import (
     DatasetKeyError,
+    RelationshipConditionError,
     NonCellKey,
     MeasureCatalogError,
     UnevaluableEntityError,
@@ -74,6 +75,7 @@ from slayer.engine.cardinality.inference import (
 )
 from slayer.core.policy import SessionPolicy
 from slayer.core.format import NumberFormat, encode_text, format_number
+from slayer.core.range_keys import RangeKey
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
     DatasetMetric,
@@ -274,6 +276,7 @@ from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import reads_source_measure
 from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, check_placeholders
 from slayer.sql.dialects.base import ServerProfile
+from slayer.sql.render.clock import reads_clock
 from slayer.sql.render.library import check_library_support
 from slayer.sql.naming import key_identifier
 from slayer.sql.render.parse import parse_table
@@ -294,6 +297,9 @@ from slayer.sql.physical_tables import physical_tables
 from slayer.sql.session_policy import HasColumn, ScopedTable, apply_session_policy, policy_column_checks
 from slayer.sql.stage_wrapper import build_flat_rename_wrapper
 from slayer.ontology.findings import OntologyFinding
+from slayer.core.relationship_condition import condition_resolver
+from slayer.engine.relationship_conditions import condition_resolver_for
+from slayer.live_schema.range_key_check import RangeKeyFinding, range_key_check, rows_query
 from slayer.ontology.checks import ontology_checks
 from slayer.ontology.readings import rule_findings
 from slayer.storage.base import StorageBackend, one_upgrade_pass, report_save_warnings, with_canonical_spellings
@@ -303,7 +309,7 @@ from slayer.storage.semantic_models import given_dataset
 from slayer.storage.dependents import database_driven
 from slayer.storage.yaml_storage import YAMLStorage
 import slayer.engine.bundle_builder
-from slayer.core.models import DatasetRelationship
+from slayer.core.models import DatasetRelationship, condition_identity
 
 logger = logging.getLogger(__name__)
 
@@ -1614,6 +1620,21 @@ class SlayerQueryEngine:
         if reason is not None:
             raise SlayerError(f"{lead} {reason} Alternatively, restructure the filter.")
 
+    async def _require_conditioned_joins(self, *, dialect: str, datasource: DatasourceConfig, built: Any) -> None:
+        """Fail closed where the database cannot run the statement's conditioned hops (sql/conditioned-joins)."""
+        sql_dialect = get_dialect(dialect)
+        if not sql_dialect.conditioned_joins_gated:
+            return
+        profile = ServerProfile()
+        if not built.keyless:
+            try:
+                profile = await self.client_for(datasource).server_profile()
+            except Exception:  # noqa: BLE001 — an unreadable profile is refused like an unknown version
+                profile = ServerProfile()
+        reason = sql_dialect.conditioned_join_refusal(profile, conditioned=built.conditioned, keyless=built.keyless)
+        if reason is not None:
+            raise RelationshipConditionError(summary=reason)
+
     async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
         """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
         name equality (unreadable: no), and its spelling as reads take it."""
@@ -1995,6 +2016,8 @@ class SlayerQueryEngine:
                 dialect=dialect, datasource=datasource, planned_list=rendered.emitted_list,
                 statement=built.statement, associated=rendered.associated,
             )
+        if built.conditioned:
+            await self._require_conditioned_joins(dialect=dialect, datasource=datasource, built=built)
         # Forced-filter rewrite before dry-run / explain / execute so all three
         # (and the cache key) see the policy-rewritten SQL; no-op without a policy.
         statement = await self._apply_policy(statement=built.statement, dialect=dialect, datasource=datasource)
@@ -2030,7 +2053,7 @@ class SlayerQueryEngine:
             population=rendered.population,
             population_inferred=rendered.population_inferred,
             row_sources=rendered.row_sources,
-            reads_clock=plans_read_clock(rendered.emitted_list),
+            reads_clock=plans_read_clock(rendered.emitted_list) or reads_clock(statement, dialect=get_dialect(dialect)),
             time_zone=root_planned.stage_bundle.time_zone if root_planned.stage_bundle is not None else None,
             zones=get_dialect(dialect).converted_zones(statement, zones=_zones_in_play(rendered)),
         )
@@ -2197,7 +2220,8 @@ class SlayerQueryEngine:
             queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
-        with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings:
+        with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings, \
+                condition_resolver(condition_resolver_for(ds_type=datasource.type)):
             built = build_planned_statement(
                 planned_list, bundle=bundle, dialect=render_dialect,
                 # Plan-derived canonical projection keys drive the write-side length
@@ -3069,10 +3093,11 @@ class SlayerQueryEngine:
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned, bundle=bundle,
         )
-        built = build_planned_statement(
-            planned, bundle=bundle, dialect=render_dialect,
-            projection_aliases=projection_result_keys(root_planned=root), type_probe=True,
-        )
+        with condition_resolver(condition_resolver_for(ds_type=datasource.type)):
+            built = build_planned_statement(
+                planned, bundle=bundle, dialect=render_dialect,
+                projection_aliases=projection_result_keys(root_planned=root), type_probe=True,
+            )
         return built, dialect, root
 
     async def get_result_column_types(  # NOSONAR(S3776) — linear probe pipeline: query-backed prelude → bundle → expand-nested → plan → render → execute → result-key map-back. Splitting hides the order; each step is its own try/except + early-return so flatness is the easier read.
@@ -3909,14 +3934,19 @@ class SlayerQueryEngine:
                 verdict=CardinalityVerdict.SKIPPED_UNSUPPORTED, note=note,
             ), None
 
+        if relationship.condition is not None:
+            return skipped("a conditioned relationship's cardinality depends on its condition; cardinality profiling "
+                           "reads key fields only")
         note = _detection_skip_reason(dataset=dataset, target=target, src_cols=src_cols, tgt_cols=tgt_cols)
         if note is not None:
             return skipped(note)
-        # Keys are read in the form each side runs on this datasource; no other field is resolved.
+        # Keys are read in the form each side runs on this datasource; no other field, relationship or range key is
+        # resolved.
         peers = list(by_name.values())
         src_keyed, tgt_keyed = [
             await self._resolved(side.model_copy(update={
-                "fields": [f for f in side.fields if f.name in keys], "metrics": [],
+                "fields": [f for f in side.fields if f.name in keys], "metrics": [], "relationships": [],
+                "range_keys": [],
                 **keys_without(side, removed={f.name for f in side.fields if f.name not in keys})}),
                 datasource=datasource_cfg, datasets=peers)
             for side, keys in ((dataset, src_cols), (target, tgt_cols))
@@ -4044,7 +4074,7 @@ class SlayerQueryEngine:
         new_relationships = []
         for j in m.relationships:
             d = sig_to_detected.get(_relationship_signature(j))
-            if d is not None and j.cardinality != d:
+            if d is not None and j.cardinality != d and j.condition is None:
                 new_relationships.append(j.model_copy(update={"cardinality": d}))
                 changed = True
             else:
@@ -4093,7 +4123,46 @@ class SlayerQueryEngine:
             if ds_name == data_source
         ]
         return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes, *findings,
-                *await self._ontology_findings(data_source)]
+                *await self._ontology_findings(data_source), *await self._range_key_findings(ds, datasets=datasets)]
+
+    async def _range_key_findings(
+        self, ds: DatasourceConfig, *, datasets: Sequence[SlayerDataset],
+    ) -> List[RangeKeyFinding]:
+        """Each range key's violating rows in ``ds``, one finding per range key and kind; its rows are read as a query
+        under this engine's policies, a check that cannot run is listed as not checked."""
+        return [f for dataset in datasets for entry in dataset.range_keys
+                for f in await self._range_key_finding(ds, dataset=dataset, entry=entry)]
+
+    async def _range_key_finding(
+        self, ds: DatasourceConfig, *, dataset: SlayerDataset, entry: RangeKey,
+    ) -> List[RangeKeyFinding]:
+        """``entry``'s findings over ``dataset``'s rows, or one not-checked finding."""
+        as_of_key = dataset.as_of_key(entry)
+        head = {"data_source": ds.name, "dataset_name": dataset.name, "range_key": entry}
+        try:
+            rendered = await self._rendered_unrun(
+                rows_query(dataset=dataset.name, entry=entry, as_of_key=as_of_key), data_source=ds.name)
+            rows = await self._apply_policy(statement=rendered.statement.copy(), dialect=rendered.dialect,
+                                            datasource=rendered.datasource)
+            check = range_key_check(rows=rows, entry=entry, as_of_key=as_of_key)
+
+            def text(tree: exp.Select, built: PlannedStatement = rendered.built) -> str:
+                return built.model_copy(update={"statement": tree, "aliases": []}).render(
+                    policy_scoped=bool(self.policy))
+
+            client = self.client_for(rendered.datasource)
+            counts = (await client.execute(text(check.counts))).rows
+            totals = counts[0] if counts else {}
+            out: List[RangeKeyFinding] = []
+            for kind, sample in check.samples.items():
+                count = totals.get(kind)
+                if count:
+                    sampled = (await client.execute(text(sample))).rows
+                    out.append(RangeKeyFinding(**head, kind=kind, violations=int(count), samples=[
+                        next(iter(r.values())) if len(r) == 1 else list(r.values()) for r in sampled]))
+            return out
+        except Exception as exc:  # noqa: BLE001 — report-only: a check the engine or database refuses is listed
+            return [RangeKeyFinding(**head, kind="not_checked", detail=_first_line(exc))]
 
     async def _ontology_findings(self, data_source: str) -> List[OntologyFinding]:
         """``data_source``'s ontology findings: the model checks, what is not checked, and the data checks run as
@@ -4707,8 +4776,14 @@ def _entry_client_key(entry: _CacheEntry) -> ClientCacheKey:
 
 
 def _relationship_signature(relationship: DatasetRelationship) -> tuple:
-    """Stable identity for a relationship: (to, sorted key pairs)."""
-    return (relationship.to, tuple(sorted((p[0], p[1]) for p in relationship.column_pairs)))
+    """Stable identity for a relationship: (to, sorted key pairs, condition)."""
+    return (relationship.to, tuple(sorted((p[0], p[1]) for p in relationship.column_pairs)),
+            condition_identity(relationship.condition))
+
+
+def _first_line(exc: BaseException) -> str:
+    """``exc``'s first message line, else its class name."""
+    return next(iter(str(exc).splitlines()), type(exc).__name__)
 
 
 def _scan_failed_finding(*, data_source, dataset, relationship: DatasetRelationship, exc) -> RelationshipCardinalityFinding:
@@ -4725,7 +4800,7 @@ def _scan_failed_finding(*, data_source, dataset, relationship: DatasetRelations
         stored=relationship.cardinality,
         detected=None,
         verdict=CardinalityVerdict.SCAN_FAILED,
-        note=f"profiling scan failed: {exc}",
+        note=f"profiling scan failed: {str(exc) or type(exc).__name__}",
     )
 
 
@@ -4747,7 +4822,7 @@ def _detection_skip_reason(
                                  side=mdl.name, fields=mdl.fields)
             if err is not None:
                 return (
-                    f"{str(err).splitlines()[0]}; cardinality profiling "
+                    f"{_first_line(err)}; cardinality profiling "
                     f"supports keys over each dataset's own source only"
                 )
     return None

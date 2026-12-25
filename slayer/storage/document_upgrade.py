@@ -146,7 +146,7 @@ def _released_declaration(rel: dict[str, Any], *, datasets: dict[str, dict[str, 
     data = slayer_data(rel)
     try:
         payload = ext.decode(data) if data is not None else None
-        if not isinstance(payload, ext.RelationshipPayload) or payload.written_version >= ext.PAYLOAD_VERSION:
+        if not isinstance(payload, ext.RelationshipPayload) or payload.written_version >= ext.KEYED_VERSION:
             return None
         matched = ext.relationship_matches(payload, relationship=rel)
     except (ValueError, KeyError, TypeError):

@@ -13,8 +13,8 @@ Hand-rolled (~10 lines) to avoid pulling in a heavy fusion library.
 
 from __future__ import annotations
 
-from typing import TypeVar
 from collections.abc import Hashable
+from typing import TypeVar
 
 K = TypeVar("K", bound=Hashable)
 
@@ -35,9 +35,16 @@ def rrf_fuse(
         ``{document_id: fused_score}`` — sort by score descending to get
         the fused ranking.
     """
+    if k < 0:
+        raise ValueError(f"RRF constant k must be non-negative, got {k}.")
     fused: dict[K, float] = {}
     for ranking in rankings:
-        for index, doc_id in enumerate(ranking):
-            rank = index + 1
+        seen: set[K] = set()
+        rank = 0
+        for doc_id in ranking:
+            if doc_id in seen:
+                continue
+            seen.add(doc_id)
+            rank += 1
             fused[doc_id] = fused.get(doc_id, 0.0) + 1.0 / (k + rank)
     return fused

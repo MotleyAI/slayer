@@ -393,7 +393,8 @@ milliseconds, and Athena SHALL render every date function the way Presto does.
 
 ### Requirement: Clock-dependent queries bypass the result cache
 A query whose computation includes `now()` in any stage, or `current_date()` in a stage without a
-time zone (`queries/time-zones`), SHALL neither be served from nor stored in the engine's result
+time zone (`queries/time-zones`), written in the query or in a stored definition it reads, or a database clock
+call left in its SQL, SHALL neither be served from nor stored in the engine's result
 cache, including on refresh; other queries, including those with `current_date()` only under a time
 zone, SHALL cache as before.
 
@@ -411,6 +412,10 @@ zone, SHALL cache as before.
 
 #### Scenario: Zoned now still bypasses
 - **WHEN** a query with `time_zone: UTC` and the dimension `now()` is executed twice with caching enabled
+- **THEN** both executions run against the database
+
+#### Scenario: A derived field's clock is not cached
+- **WHEN** a query without a zone groups by a field `today = current_date()` and is executed twice with caching enabled
 - **THEN** both executions run against the database
 
 ### Requirement: Date function names are reserved
