@@ -20,15 +20,46 @@ uv tool install 'motley-slayer[postgres]'
 
 See the right way to install for your database here: [Database support](../database-support.md).
 
-Once installed, decide where you want to store the models. We recommend a git repository: it may be an existing one where you already store data configs, or a new one. Either way, set the `SLAYER_STORAGE` environment variable to it.
+Create a database user that can only read. For Postgres, run this as an admin:
 
-Create a read-only user in the DB, with access to the tables you want to connect to. Then add the datasource to SLayer.
+```sql
+CREATE ROLE slayer_ro LOGIN PASSWORD 'choose-one';
+GRANT CONNECT ON DATABASE analytics TO slayer_ro;
+GRANT USAGE ON SCHEMA public TO slayer_ro;
+GRANT SELECT ON public.orders, public.products, public.customers TO slayer_ro;  -- only the approved tables
+ALTER ROLE slayer_ro SET default_transaction_read_only = on;
+```
+
+Name each table that agents may read, and leave out the tables with personal data. Repeat the `USAGE` and `SELECT`
+lines for each schema.
+
+If every table in a schema is safe for agents, you can grant the whole schema, now and later:
+
+```sql
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO slayer_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public GRANT SELECT ON TABLES TO slayer_ro;
+```
+
+Default privileges apply only to tables that the named role creates. Replace `app_owner` with the role that creates
+your tables, such as the one your migrations run as, and repeat the line for each such role.
+
+Decide where to store the models. We recommend a git repository: an existing one where you keep data configs, or a
+new one. Go into it, and set the `SLAYER_STORAGE` environment variable to a folder inside it. Then add the datasource
+to SLayer:
 
 ```bash
+git init analytics-layer && cd analytics-layer   # or cd into an existing repo
 export SLAYER_STORAGE="$PWD/slayer_data"
 export DB_PASSWORD='your-password'
 slayer datasources create 'postgresql://slayer_ro:${DB_PASSWORD}@db.internal/analytics' --name warehouse --ingest
 ```
+
+Keep the single quotes. SLayer saves `${DB_PASSWORD}` as written and reads the variable when it connects, so the
+password never lands in the repo.
+
+Without `--schema`, ingestion reads the default schema (`public` on Postgres). If your tables are in other schemas,
+add `--schema sales,crm`, or `--all-schemas`. Ingest related schemas in one run: a foreign key becomes a relationship
+only when both of its tables are ingested in the same run.
 
 `--ingest` will auto-create a dataset for each table and a field for each column, so the first version of the semantic layer will basically be a mirror of the database schema. If you'd rather start with no datasets, omit it. With it, the output looks like this:
 
@@ -60,6 +91,17 @@ See the right way to connect your agent in [Getting started (MCP)](../getting-st
 
 SLayer provides an agent skill for setting up the first version of the semantic layer: [`slayer-bootstrap`](https://github.com/MotleyAI/slayer/blob/main/skills/slayer-bootstrap/SKILL.md). It guides you through your data setup, gathers all the context you have, and drafts the relevant metrics and memories.
 
+To install it in Claude Code, with the `slayer-maintenance` skill, run these two commands inside Claude Code:
+
+```text
+/plugin marketplace add MotleyAI/slayer
+/plugin install slayer@slayer
+```
+
+Then ask: "Set up my semantic layer". Other agents can use the same files: copy the
+[skills](https://github.com/MotleyAI/slayer/tree/main/skills) folders into the agent's skills folder, such as
+`.claude/skills/` in your repo.
+
 Or you can just ask your agent things like:
 
 > Add a metric `completed_revenue` to orders: the sum of amount for completed orders.
@@ -85,11 +127,8 @@ After making changes, commit and push the models.
     - **You have a VPN or a private cloud network:** run the server on a host inside it, and check that port 5143 is not open to the internet.
     - **You don't:** a mesh VPN such as [Tailscale](https://tailscale.com/) is the quickest route. Install it on the server host and on each teammate's machine, then use the host's Tailscale name in the URLs of step 4.
 
-    If the host also has a public address, bind the server to the private one so it does not listen on the public interface:
-
-    ```bash
-    slayer serve --read-only-storage --storage ./slayer_data --host <private-address>
-    ```
+    By default the server listens on `127.0.0.1`, so only its own host reaches it. `--host` opens it to others. If
+    the host also has a public address, pass the private one, so the server does not listen on the public interface.
 
 On the server host:
 
@@ -97,8 +136,20 @@ On the server host:
 uv tool install 'motley-slayer[postgres]'  # or whatever driver you need
 git clone <your-repo-url> && cd <repo-dir>
 export DB_PASSWORD='your-password'
-slayer serve --read-only-storage --storage ./slayer_data  # the SLayer dir
+slayer serve --read-only-storage --storage ./slayer_data --host <private-address>
 ```
+
+`<private-address>` is the host's address on your private network or its Tailscale address. `--host 0.0.0.0` listens
+on every interface. Without `--host`, only the server host itself can connect.
+
+Check it from a teammate's machine:
+
+```bash
+curl http://<private-address>:5143/health
+```
+
+It returns `{"status": "ok"}`. The MCP endpoint is `http://<private-address>:5143/mcp`. To keep the server running,
+use systemd or `docker run`.
 
 `--read-only-storage` means editing tools are not available to connecting agents, and in this mode SLayer will never write anything to the models. Agents can only search, inspect and query the semantic layer. They can't save memories on the server either: add those on your side and push them.
 

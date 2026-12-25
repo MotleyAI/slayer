@@ -249,6 +249,8 @@ vendor's cloud. They need a public HTTPS address.
 | ChatGPT on the web | OpenAI's cloud | OpenAI's tunnel. See below. |
 
 `slayer serve` has no sign-in. Anyone who can reach its address can query your data, so keep it on a private network.
+It listens on `127.0.0.1` by default, so only your machine reaches it. To let other machines connect, pass
+`--host 0.0.0.0` or the machine's private address. `GET /health` returns `{"status": "ok"}` for a health check.
 
 **Claude Desktop.** Open **Settings**, then **Developer**, then **Edit Config**, and add the server. Then quit Claude
 Desktop and start it again.
@@ -550,7 +552,8 @@ An app that embeds SLayer can serve its own topics. See [The query engine](pytho
 - **`markdown` rounds big numbers**, such as `248K`. Use `json` or `csv` for exact values.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
-  `Host` with HTTP 421. The default bind address, `0.0.0.0`, accepts every host.
+  `Host` with HTTP 421. `slayer serve` binds `127.0.0.1` by default. With `--host 0.0.0.0` or a private address it
+  accepts every host, and it prints a warning, because it has no sign-in.
 - **The server tells your agent to answer each question with one query.** One query can join datasets, rank and
   compare periods.
 

@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any, TextIO, TypeVar
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlglot import exp, parse_one
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify import qualify
@@ -20,6 +20,7 @@ from slayer.core.enums import (
     DataType,
     NUMERIC_DATATYPES,
     ObjectKind,
+    RelationshipCardinality,
     TypeKind,
     finer_datatype,
     kind_of,
@@ -60,6 +61,7 @@ from slayer.sql.dialects.schema_names import schema_name_key
 from slayer.sql.dialects.reflection import (
     NameEquality,
     ReflectedColumn,
+    ReflectedForeignKey,
     ResultColumnType,
     SchemaLocation,
     TableKeyReadFailure,
@@ -148,6 +150,46 @@ def _is_cross_schema_fk(
             != schema_name_key(effective_schema, dialect=dialect, equality=equality))
 
 
+class ForeignTarget(BaseModel):
+    """An object ingested in another schema of the same pass: a cross-schema FK to it binds."""
+
+    model_config = ConfigDict(frozen=True)
+    dataset_name: str
+    live_name: str
+    ref: SchemaRef
+
+
+ForeignTargets = dict[tuple[str | None, str], ForeignTarget]
+
+
+class SkippedForeignKey(BaseModel):
+    """A declared FK that became no relationship, and why."""
+
+    table: str
+    columns: list[str]
+    referred: str
+    reason: str
+
+
+class _FkGroup(BaseModel):
+    """One in-scope FK constraint: its target's live name, its pairs, and, across schemas, the target itself."""
+
+    target: str
+    pairs: list[tuple[str, str]]
+    foreign: ForeignTarget | None = None
+
+
+_SELF_FK_REASON = "self-referential; a dataset cannot join to itself — add an alias dataset (see docs: ingestion)"
+_OUT_OF_SCOPE_FK_REASON = "the referred schema is not ingested in this run; add it with --schema a,b"
+_UNINGESTED_TARGET_FK_REASON = (
+    "the referred table is not ingested in this run: a table filter left it out or it lost a name collision"
+)
+
+
+def _qualified(schema: str | None, table: str) -> str:
+    return f"{schema}.{table}" if schema else table
+
+
 def _fk_groups(
     keys: TableKeys,
     *,
@@ -157,25 +199,67 @@ def _fk_groups(
     default_schema: str | None,
     ctx: SchemaContext,
     ref: SchemaRef | None,
-) -> list[tuple[str, list[tuple[str, str]]]]:
-    """``[(referred_table, [(src_col, tgt_col), ...])]``, one entry per in-scope FK constraint, each referred
-    table matched to its listed name by ``ctx``."""
+    foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
+    skipped_fks: list[SkippedForeignKey] | None = None,
+) -> list[_FkGroup]:
+    """One group per in-scope FK constraint, each referred table matched to its listed name by ``ctx``. A
+    cross-schema FK binds when ``foreign_targets`` holds its target; an FK that binds nowhere goes to ``skipped_fks``."""
     location = ref.location if ref is not None else None
     table_index = {ctx.object_key(t, location=location): t for t in table_set}
     own = ctx.object_key(table_name, location=location)
-    result: list[tuple[str, list[tuple[str, str]]]] = []
+    result: list[_FkGroup] = []
+
+    def skip(fk: ReflectedForeignKey, reason: str) -> None:
+        if skipped_fks is not None:
+            skipped_fks.append(SkippedForeignKey(
+                table=_qualified(schema, table_name), columns=list(fk.columns),
+                referred=_qualified(fk.referred_schema or schema, fk.referred_table), reason=reason,
+            ))
+
     for fk in keys.foreign_keys:
-        referred = ctx.object_key(fk.referred_table, location=location)
-        target = table_index.get(referred)
-        if target is None or referred == own:
-            continue
+        pairs = list(zip(fk.columns, fk.referred_columns))
         if _is_cross_schema_fk(fk.model_dump(), schema=schema, default_schema=default_schema, dialect=ctx.dialect,
                                equality=ctx.name_equality):
+            foreign = _foreign_target(fk, ctx=ctx, foreign_targets=foreign_targets)
+            if foreign is None:
+                in_scope = (fk.referred_schema is not None and scope_schemas is not None
+                            and ctx.schema_key(fk.referred_schema) in scope_schemas)
+                skip(fk, _UNINGESTED_TARGET_FK_REASON if in_scope else _OUT_OF_SCOPE_FK_REASON)
+            elif pairs:
+                result.append(_FkGroup(target=foreign.live_name, pairs=pairs, foreign=foreign))
             continue
-        pairs = list(zip(fk.columns, fk.referred_columns))
+        referred = ctx.object_key(fk.referred_table, location=location)
+        target = table_index.get(referred)
+        if referred == own:
+            skip(fk, _SELF_FK_REASON)
+            continue
+        if target is None:
+            continue
         if pairs:
-            result.append((target, pairs))
+            result.append(_FkGroup(target=target, pairs=pairs))
     return result
+
+
+def _foreign_target(
+    fk: ReflectedForeignKey, *, ctx: SchemaContext, foreign_targets: ForeignTargets | None,
+) -> ForeignTarget | None:
+    """The object of another ingested schema ``fk`` refers to, or ``None``."""
+    if not foreign_targets or fk.referred_schema is None:
+        return None
+    at = SchemaLocation(name=fk.referred_schema)
+    return foreign_targets.get((ctx.schema_key(fk.referred_schema), ctx.object_key(fk.referred_table, location=at)))
+
+
+def foreign_targets_of(
+    winners: dict[str, tuple[SchemaRef, "IngestableObject"]], *, ctx: SchemaContext,
+) -> ForeignTargets:
+    """Every winning object of a multi-schema pass, keyed by its schema and name."""
+    return {
+        (ctx.schema_key(ref.location.name), ctx.object_key(obj.live_name, location=ref.location)):
+            ForeignTarget(dataset_name=name, live_name=obj.live_name, ref=ref)
+        for name, (ref, obj) in winners.items() if ref.location is not None
+    }
 
 
 def _key_sets(keys: TableKeys) -> list[list[str]]:
@@ -215,13 +299,17 @@ async def _generate_relationships(
     default_schema: str | None | _Unread = _UNREAD,
     lost: list[TableKeyReadFailure] | None = None,
     ctx: SchemaContext | None = None,
+    foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
+    skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> list[DatasetRelationship]:
     """Direct DatasetRelationships from the table's own FKs; one grouped relationship per composite FK.
 
     ``schema`` names the table's schema (``ref`` locates it, default: that name alone). Relationships name the
     DATASET (via ``dataset_name_by_table``); a target with no dataset is dropped. ``keys_by_table`` memoizes each
     table's keys across calls; ``default_schema`` is read when not given; ``lost`` collects each key read that fails;
-    names compare by ``ctx`` (read when not given).
+    names compare by ``ctx`` (read when not given). A cross-schema FK binds to a ``foreign_targets`` object;
+    ``skipped_fks`` collects the FKs that bind nowhere.
     """
     resolved_default, ctx = await _relationship_context(client, default_schema=default_schema, ctx=ctx)
     if ref is None and schema is not None:
@@ -248,19 +336,28 @@ async def _generate_relationships(
         default_schema=resolved_default,
         ctx=ctx,
         ref=ref,
+        foreign_targets=foreign_targets,
+        scope_schemas=scope_schemas,
+        skipped_fks=skipped_fks,
     )
     relationships = []
     seen_signatures: set[tuple] = set()
-    for ref_table, pairs in groups:
-        # Dataset names strip `__`, so the live name is not always the dataset name; ``None``: the target collided
-        # on sanitization and was never ingested.
-        target_name = ref_table if dataset_name_by_table is None else dataset_name_by_table.get(ref_table)
-        signature = (ref_table, tuple(pairs))
+    for group in groups:
+        pairs = group.pairs
+        if group.foreign is not None:
+            target_name: str | None = group.foreign.dataset_name
+        else:
+            # Dataset names strip `__`, so the live name is not always the dataset name; ``None``: the target
+            # collided on sanitization and was never ingested.
+            target_name = group.target if dataset_name_by_table is None else dataset_name_by_table.get(group.target)
+        signature = (target_name if group.foreign is not None else group.target, tuple(pairs))
         if target_name is None or signature in seen_signatures:
             continue
         seen_signatures.add(signature)
+        target_keys = (await reflect_table_keys(client=client, table_name=group.target, ref=group.foreign.ref)
+                       if group.foreign is not None else await keys_of(group.target))
         relationships.append(_fk_relationship(
-            to=target_name, pairs=pairs, source_keys=source_keys, target_keys=await keys_of(ref_table),
+            to=target_name, pairs=pairs, source_keys=source_keys, target_keys=target_keys,
         ))
     return relationships
 
@@ -694,6 +791,8 @@ class IngestableObject(BaseModel):
     name: str
     kind: ObjectKind
     quoted: bool = False  # SQLAlchemy's ``quoted_name`` flag on ``name``
+    # The root partitioned table this object is a partition of, in the same schema.
+    partition_of: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -758,6 +857,8 @@ class IngestionScanReport(BaseModel):
     renamed_fields: list[RenamedField] = Field(default_factory=list)
     # Key reads that failed: those keys are missing until a re-ingest reads them.
     key_read_failures: list[TableKeyReadFailure] = Field(default_factory=list)
+    # Declared FKs that became no relationship.
+    skipped_foreign_keys: list[SkippedForeignKey] = Field(default_factory=list)
 
     @property
     def hidden_internals(self) -> list[InternalTable]:
@@ -793,6 +894,14 @@ async def list_ingestable_objects(
 
     objects: list[IngestableObject] = []
     seen: set[tuple[str, bool]] = set()
+    parents = {str(child): str(parent) for child, parent in listing.partition_parents.items()}
+
+    def _root(name: str) -> str | None:
+        parent = parents.get(str(name))
+        hops = 0
+        while parent is not None and parent in parents and hops < len(parents):
+            parent, hops = parents[parent], hops + 1
+        return parent
 
     def _add(names: list[str], kind: ObjectKind) -> None:
         for name in names:
@@ -800,7 +909,7 @@ async def list_ingestable_objects(
                 continue
             seen.add(live_key(name))
             objects.append(
-                IngestableObject(name=name, kind=_resolve_kind(name, kind))
+                IngestableObject(name=name, kind=_resolve_kind(name, kind), partition_of=_root(name))
             )
 
     _add(listing.tables, "table")
@@ -891,6 +1000,9 @@ async def _build_one_dataset(
     default_schema: str | None | _Unread = _UNREAD,
     lost: list[TableKeyReadFailure] | None = None,
     ctx: SchemaContext | None = None,
+    foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
+    skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> SlayerDataset:
     """Introspect one live object into a dataset; raises on failure.
 
@@ -911,6 +1023,9 @@ async def _build_one_dataset(
         default_schema=default_schema,
         lost=lost,
         ctx=ctx,
+        foreign_targets=foreign_targets,
+        scope_schemas=scope_schemas,
+        skipped_fks=skipped_fks,
     )
     keys = keys_by_table[obj.name]
     columns = await _introspect_table_columns(
@@ -976,8 +1091,12 @@ async def _scan_one_schema(
     data_source: str,
     surface_internals: bool,
     ctx: SchemaContext,
+    foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
+    skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> tuple[list[SlayerDataset], list[SkippedTable], list[InternalTable], list[TableKeyReadFailure]]:
-    """Build every winning dataset for one schema, and every failed key read; relationships resolve within this schema only."""
+    """Build every winning dataset for one schema, and every failed key read; relationships resolve within this
+    schema and to the ``foreign_targets`` of the pass's other schemas."""
     table_set = {obj.live_name for _, obj in entries}
     name_by_object = {obj.name: mn for mn, obj in entries}
 
@@ -993,7 +1112,7 @@ async def _scan_one_schema(
         logger.debug("default-schema read failed; reading it per object", exc_info=True)
     for dataset_name, obj in entries:
         # Classified on the live name; still recorded under ``surface_internals``.
-        tool = internal_table_rule(obj.name)
+        tool = f"partition of {obj.partition_of}" if obj.partition_of else internal_table_rule(obj.name)
         try:
             datasets.append(
                 await _build_one_dataset(
@@ -1009,6 +1128,9 @@ async def _scan_one_schema(
                     default_schema=default_schema,
                     lost=lost,
                     ctx=ctx,
+                    foreign_targets=foreign_targets,
+                    scope_schemas=scope_schemas,
+                    skipped_fks=skipped_fks,
                 )
             )
         except Exception as exc:  # noqa: BLE001 — per-object isolation
@@ -1031,7 +1153,72 @@ async def _scan_one_schema(
                     hidden=not surface_internals,
                 )
             )
+    datasets = _with_partition_relationships(
+        datasets, entries=entries, keys_by_table=keys_by_table,
+        schema=ref.location.name if ref.location is not None else None, skipped_fks=skipped_fks,
+    )
     return datasets, skipped, internal_tables, lost
+
+
+def _with_partition_relationships(
+    datasets: list[SlayerDataset],
+    *,
+    entries: list[tuple[str, IngestableObject]],
+    keys_by_table: dict[str, TableKeys],
+    schema: str | None,
+    skipped_fks: list[SkippedForeignKey] | None,
+) -> list[SlayerDataset]:
+    """``datasets`` with each partitioned parent also holding the FK relationships declared on its partitions."""
+    name_by_object = {obj.name: name for name, obj in entries}
+    parent_of = {name: name_by_object.get(obj.partition_of) for name, obj in entries if obj.partition_of}
+    parent_object = {name: obj.name for name, obj in entries}
+    lifted: dict[str, list[DatasetRelationship]] = defaultdict(list)
+    for dataset in datasets:
+        parent = parent_of.get(dataset.name)
+        if parent is not None:
+            lifted[parent].extend(dataset.relationships)
+    if not lifted:
+        return datasets
+    out = []
+    for dataset in datasets:
+        extra = lifted.get(dataset.name)
+        if extra:
+            columns = {f.name for f in dataset.fields}
+            parent_keys = keys_by_table.get(parent_object.get(dataset.name, ""))
+            relationships = list(dataset.relationships)
+            seen = {_lift_signature(r) for r in relationships}
+            for rel in extra:
+                if _lift_signature(rel) in seen or not set(rel.from_columns) <= columns:
+                    continue
+                seen.add(_lift_signature(rel))
+                if rel.to == dataset.name:
+                    # A partition's FK to its own parent would make the parent join to itself.
+                    if skipped_fks is not None:
+                        skipped_fks.append(SkippedForeignKey(
+                            table=_qualified(schema, parent_object.get(dataset.name, dataset.name)),
+                            columns=list(rel.from_columns),
+                            referred=_qualified(schema, rel.to), reason=_SELF_FK_REASON,
+                        ))
+                    continue
+                relationships.append(rel.model_copy(update={"cardinality": _lifted_cardinality(rel, parent_keys)}))
+            dataset = dataset.model_copy(update={"relationships": relationships})
+        out.append(dataset)
+    return out
+
+
+def _lifted_cardinality(rel: DatasetRelationship, parent_keys: TableKeys | None) -> RelationshipCardinality | None:
+    """The cardinality of a lifted relationship: a partition's own unique key does not make the parent unique."""
+    if rel.cardinality is None:
+        return None
+    parent_key_sets = [[_logical_field_name(c) for c in key] for key in _key_sets(parent_keys)] if parent_keys else []
+    return infer_structural_cardinality(
+        source_unique=is_key_set_unique(key_fields=list(rel.from_columns), unique_key_sets=parent_key_sets),
+        target_verified_unique=rel.cardinality in (RelationshipCardinality.ONE_TO_ONE, RelationshipCardinality.MANY_TO_ONE),
+    )
+
+
+def _lift_signature(rel: DatasetRelationship) -> tuple:
+    return rel.to, tuple(rel.from_columns), tuple(rel.to_columns)
 
 
 def _each_once(failures: list[TableKeyReadFailure]) -> list[TableKeyReadFailure]:
@@ -1121,6 +1308,9 @@ async def ingest_datasource_report_async(
     datasets: list[SlayerDataset] = []
     internal_tables: list[InternalTable] = []
     lost: list[TableKeyReadFailure] = []
+    skipped_fks: list[SkippedForeignKey] = []
+    foreign_targets = foreign_targets_of(winners, ctx=scope.ctx) if len(by_schema) > 1 else None
+    scope_schemas = frozenset(scope.ctx.schema_key(r.location.name) for r in scope.schemas if r.location is not None)
     for ref, entries in by_schema.items():
         m, s, i, k = await _scan_one_schema(
             client=client,
@@ -1129,6 +1319,9 @@ async def ingest_datasource_report_async(
             data_source=datasource.name,
             surface_internals=surface_internals,
             ctx=scope.ctx,
+            foreign_targets=foreign_targets,
+            scope_schemas=scope_schemas,
+            skipped_fks=skipped_fks,
         )
         datasets.extend(m)
         skipped.extend(s)
@@ -1145,6 +1338,7 @@ async def ingest_datasource_report_async(
         other_schemas=scope.other_schemas,
         skipped_schemas=scope.skipped,
         key_read_failures=_each_once(lost),
+        skipped_foreign_keys=skipped_fks,
     )
 
 
@@ -2214,6 +2408,7 @@ async def _ingest_datasource_idempotent(
         skipped_schemas=list(scan.skipped_schemas),
         broken_dependents=broken,
         key_read_failures=list(scan.key_read_failures),
+        skipped_foreign_keys=list(scan.skipped_foreign_keys),
     )
 
 
@@ -2263,14 +2458,14 @@ async def _empty_ingest_message(
     client: SqlClient,
     retry_hint: str | None = None,
 ) -> str:
-    """Explain an empty ingest and point at the likely fix."""
+    """Explain an empty ingest and point at the likely fix; ``retry_hint``'s ``{example}`` is two listed schemas."""
     schema_label = f" in schema '{schema_name}'" if schema_name else ""
     lines = [f"No tables or views found{schema_label}."]
     schemas = await _get_schemas(client)
     if schemas:
         lines.append(f"Available schemas: {', '.join(schemas)}")
         if retry_hint:
-            lines.append(retry_hint)
+            lines.append(retry_hint.replace("{example}", ",".join(schemas[:2])))
     return "\n".join(lines)
 
 
@@ -2287,6 +2482,7 @@ def _ingest_result_is_empty(result: "schema_drift.IdempotentIngestResult") -> bo
         or result.errors
         or result.datasource_described
         or result.key_read_failures
+        or result.skipped_foreign_keys
     )
 
 
@@ -2366,6 +2562,15 @@ def key_read_failures_header(count: int) -> str:
     return f"Lost key reads ({count}) — ingested without these keys (their relationships and uniqueness); re-ingest to read them:"
 
 
+def skipped_foreign_keys_header(count: int) -> str:
+    return f"Foreign keys not modelled ({count}) — no relationship was made:"
+
+
+def skipped_foreign_key_line(entry: SkippedForeignKey) -> str:
+    """``<table>(<cols>) → <referred>: <reason>``."""
+    return f"{entry.table}({', '.join(entry.columns)}) → {entry.referred}: {entry.reason}"
+
+
 def key_read_failure_line(entry: TableKeyReadFailure) -> str:
     """``<table>: <read> — <error>``, the table qualified by its catalog and schema."""
     location = entry.location
@@ -2417,6 +2622,11 @@ def _print_ingest_drift_and_errors(
     lost = getattr(result, "key_read_failures", None) or []
     _print_report_section(
         entries=lost, header=f"\n{key_read_failures_header(len(lost))}", line=key_read_failure_line, out=out,
+    )
+    skipped_fks = getattr(result, "skipped_foreign_keys", None) or []
+    _print_report_section(
+        entries=skipped_fks, header=f"\n{skipped_foreign_keys_header(len(skipped_fks))}",
+        line=skipped_foreign_key_line, out=out,
     )
     # Hidden internals never affect the exit code: nothing was declined.
     hidden_internals = getattr(result, "hidden_internals", None) or []

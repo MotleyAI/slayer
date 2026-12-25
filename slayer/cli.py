@@ -697,7 +697,11 @@ examples:
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    serve_parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
+    serve_parser.add_argument(
+        "--host", default="127.0.0.1",
+        help=("Bind address (default: 127.0.0.1, this machine only). Pass 0.0.0.0 or a private address to let other "
+              "machines connect: the server has no sign-in, so keep it on a private network."),
+    )
     serve_parser.add_argument("--port", type=int, default=5143, help="Port number (default: 5143)")
     serve_parser.add_argument(
         "--demo",
@@ -834,6 +838,12 @@ examples:
         choices=["json", "table"],
         default="table",
         help="Output format (default: table)",
+    )
+    query_parser.add_argument(
+        "--abbreviate-numbers",
+        action="store_true",
+        dest="abbreviate_numbers",
+        help="In table output, show numbers in their display format (51805 as 52K). Default: exact values.",
     )
     query_parser.add_argument("--dry-run", action="store_true", help="Generate SQL without executing")
     query_parser.add_argument("--explain", action="store_true", help="Run the database's EXPLAIN on the query")
@@ -1546,13 +1556,16 @@ examples:
     )
     inspect_parser.add_argument(
         "--type",
-        required=True,
+        default=None,
         dest="entity_type",
         choices=[
             "datasource", "dataset", "field", "metric", "aggregation",
             "memory", "semantic_model", "ontology", "ontology_mapping", "help",
         ],
-        help="The kind of item to show.",
+        help=(
+            "The kind of item to show. Optional when the reference tells: memory:<id>, help:<topic>, or a name "
+            "that is one datasource, dataset, field, metric or aggregation. Without a reference: datasets."
+        ),
     )
     inspect_parser.add_argument(
         "--no-compact",
@@ -1815,9 +1828,15 @@ def _run_inspect(*, args, storage) -> None:
             reference = None
         elif len(reference) == 1:
             reference = reference[0]
+    entity_type = args.entity_type
+    if entity_type is None:
+        try:
+            entity_type = engine.run_sync(service.inferred_entity_type(reference))
+        except ValueError as exc:
+            _fail(f"slayer inspect: {exc}")
     out = engine.run_sync(service.inspect(
         reference=reference,
-        entity_type=args.entity_type,
+        entity_type=entity_type,
         compact=args.compact,
         format=args.format,
         num_rows=args.num_rows,
@@ -2315,7 +2334,7 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
         separator = " | ".join("-" * len(c) for c in result.columns)
         print(header)
         print(separator)
-        for cells in result.formatted_rows():
+        for cells in result.formatted_rows(exact=not getattr(args, "abbreviate_numbers", False)):
             print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
@@ -2492,6 +2511,7 @@ def _run_serve(args):
     if getattr(args, "demo", False):
         _prepare_demo(args, storage)
     app = create_app(storage=storage, host=args.host, graphiql=graphiql, **flags)
+    _warn_unless_loopback(host=args.host, port=args.port)
 
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 
@@ -2501,6 +2521,20 @@ def _run_serve(args):
         server.should_exit = True
 
     _serve_until_terminated(run=server.run, stop=stop)
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _warn_unless_loopback(*, host: str, port: int) -> None:
+    """A server bound past loopback answers anyone who reaches it: it has no sign-in."""
+    if host in _LOOPBACK_HOSTS:
+        return
+    print(
+        f"warning: slayer serve is listening on {host}:{port} with no sign-in. Anyone who can reach this address "
+        "can query your data. Keep it on a private network, or pass --host 127.0.0.1 for this machine only.",
+        file=sys.stderr,
+    )
 
 
 def _run_mcp(args):
@@ -2563,7 +2597,8 @@ async def _ingest_and_print(*, engine: SlayerQueryEngine, ds: DatasourceConfig, 
         print(await _empty_ingest_message(
             schema_name=args.schema or "",
             client=client,
-            retry_hint="Try re-running with --schema set to one of these.",
+            retry_hint=("Re-run with --schema set to one of these, a comma list such as --schema {example} "
+                        "(one run keeps the foreign keys between them), or --all-schemas."),
         ))
         return None
     print_ingest_result(result, data_source=ds.name)

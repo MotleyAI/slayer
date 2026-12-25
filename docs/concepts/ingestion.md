@@ -173,6 +173,17 @@ When two foreign keys join the same pair of tables, each relationship gets a nam
 Each name gets its own join. Without the name, `loyalty_accounts.customers.name` is an error, because two
 relationships lead there.
 
+<a id="foreign-keys-not-modelled"></a>
+
+### Foreign keys that become no relationship
+
+A foreign key between two schemas becomes a relationship when one run ingests both: `--schema sales,crm`. Ingestion
+lists every foreign key it could not use under `Foreign keys not modelled`, with the reason:
+
+- The other schema is not in this run. Add it to `--schema`, or pass `--all-schemas`.
+- The key points at its own table, such as `employees.manager_id` → `employees.id`. A dataset cannot join to itself.
+  Add a second dataset over the same table, such as `managers`, and a relationship from `employees.manager_id` to it.
+
 <a id="schema-scope"></a>
 
 ## Schemas
@@ -255,6 +266,15 @@ A dataset is hidden only when ingestion creates it. A later run never hides it a
 - To leave one out of storage, pass `--exclude`. `--include` does not make it visible.
 
 <a id="unmodellable-objects"></a>
+
+
+### Partitions
+
+On Postgres, a partition of a partitioned table, such as `payment_p2022_01` of `payment`, is hidden the same way and
+listed as `partition of payment`. Query the parent: it reads every partition. A foreign key declared only on
+partitions becomes a relationship on the parent too, so `payment.rental.rental_date` works.
+
+Tables that use `INHERITS` stay visible.
 
 ## Skipped objects
 

@@ -17,17 +17,23 @@ def shop(tmp_path: Path) -> str:
 
 
 def test_currency_measure_renders_formatted_in_table(shop: str) -> None:
-    result = run_cli_in_process(["query", TOTAL_QUERY, "--storage", shop])
+    result = run_cli_in_process(["query", TOTAL_QUERY, "--storage", shop, "--abbreviate-numbers"])
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
     assert lines[0] == "orders.order_total_sum"
     assert lines[2] == "$193.65K"
 
 
+def test_the_default_table_shows_the_exact_value(shop: str) -> None:
+    result = run_cli_in_process(["query", TOTAL_QUERY, "--storage", shop])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[2] == "193647.33"
+
+
 def test_text_cell_plain_currency_cell_formatted(shop: str) -> None:
     query = json.dumps({"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.order_total)"],
                         "order": [{"field": "orders.status", "direction": "asc"}]})
-    result = run_cli_in_process(["query", query, "--storage", shop])
+    result = run_cli_in_process(["query", query, "--storage", shop, "--abbreviate-numbers"])
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[2:4] == ["open | $647.33", "paid | $193.00K"]
 

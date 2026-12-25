@@ -43,6 +43,12 @@ A look-back window (`change`, `time_shift`, a trailing window) still reads rows 
 `WHERE hiredate >= DATE '1981-01-01'` compares 1981 with 1980. A refusal names the statement's part and its fix in
 SQL.
 
+Functions keep one meaning on every database, which is not always the database's own. `GREATEST` and `LEAST` are
+NULL when any argument is NULL (Postgres and DuckDB skip NULLs). To skip NULLs, rotate the arguments through
+`coalesce`: `LEAST(coalesce(a, b, c), coalesce(b, c, a), coalesce(c, a, b))`. A bare `CAST(x AS NUMERIC)` /
+`x::numeric` keeps the fraction: all of it on Postgres, nine places elsewhere (`DECIMAL(38, 9)`). For more places,
+cast to `DECIMAL(38, s)`.
+
 ## Rows
 
 Without its own `LIMIT` or `FETCH`, a statement returns at most 20 rows; add a `LIMIT` to the statement for more.

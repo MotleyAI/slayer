@@ -647,6 +647,9 @@ DECIMAL_CAST_TYPES: frozenset[DType] = frozenset({
 })
 #: An omitted DECIMAL precision; ANSI's omitted scale is 0.
 DEFAULT_DECIMAL_PRECISION = 38
+#: The scale of a bare ``DECIMAL`` / ``NUMERIC`` cast on a dialect without an unconstrained decimal: an author who
+#: writes ``x::numeric`` wants the fraction kept, as Postgres keeps it.
+BARE_DECIMAL_SCALE = 9
 #: The decimal a declared ``Decimal`` over a non-decimal value is cast to (BigQuery ``NUMERIC``).
 FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE = 38, 9
 #: Fractional digits a rounded quotient carries past its rounding digit.
@@ -1615,7 +1618,11 @@ class SqlDialect(BaseModel):
             return self.build_varchar_cast(value, length)
         parts = decimal_parts(to)
         if parts is not None:
-            precision, scale = parts[0] or DEFAULT_DECIMAL_PRECISION, parts[1] or 0
+            bare = parts == (None, None) and to.is_type(exp.DataType.Type.DECIMAL)
+            if bare and self.unconstrained_decimal:
+                return self.build_try_cast(value, to) if try_ else self.build_cast(value, to)
+            precision = parts[0] or DEFAULT_DECIMAL_PRECISION
+            scale = BARE_DECIMAL_SCALE if bare else parts[1] or 0
             if to.is_type(exp.DataType.Type.DECIMAL) and None in parts:
                 to = self.decimal_type(precision, scale)
             return self.build_decimal_cast(value, to, precision=precision, scale=scale, source=source, try_=try_)
@@ -1650,6 +1657,8 @@ class SqlDialect(BaseModel):
 
     #: Whether the database's own cast of text to a DECIMAL type reads an exponent (``1.2345e1``).
     decimal_text_exponent: ClassVar[bool] = True
+    #: Whether a bare ``DECIMAL`` / ``NUMERIC`` is unconstrained here, keeping every digit of its value (Postgres).
+    unconstrained_decimal: ClassVar[bool] = False
 
     def integer_text(self, text: Expression) -> Expression:
         """Whether ``text`` is integer text: an optional sign and digits, surrounding spaces ignored."""

@@ -412,6 +412,7 @@ cat statement.sql | slayer query --sql -
 | <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: the values for the statement's $1, $2, … or ? placeholders, as a JSON array. To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}. |
 | <span style="white-space: nowrap">`--data-source <value>`</span> | With `--sql`: the datasource whose tables the statement reads. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `table`. Default: `table`. |
+| <span style="white-space: nowrap">`--abbreviate-numbers`</span> | In table output, show numbers in their display format (51805 as 52K). Default: exact values. |
 | <span style="white-space: nowrap">`--dry-run`</span> | Generate SQL without executing. |
 | <span style="white-space: nowrap">`--explain`</span> | Run the database's EXPLAIN on the query. |
 | <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie. ossie accepts only standard Ossie queries and SQL, and returns Ossie's error codes and column names. ossie-l3 and ossie-l2 are old names for ossie. One of `slayer`, `ossie`, `ossie-l3`, `ossie-l2`. Default: `slayer`. |
@@ -460,13 +461,13 @@ uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duck
 Show one dataset, field, metric, memory or other item in detail, or several of the same kind at once.
 
 ```text
-slayer inspect [<reference>...] --type <value> [options]
+slayer inspect [<reference>...] [options]
 ```
 
 | Argument or option | Description |
 | --- | --- |
 | <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, `memory:<id>` or `help:<topic>`. Pass several of the same kind under one `--type`. Omit it to list every dataset, datasource or help topic. |
-| <span style="white-space: nowrap">`--type <value>`</span> | **Required.** The kind of item to show. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
+| <span style="white-space: nowrap">`--type <value>`</span> | The kind of item to show. Optional when the reference tells: `memory:<id>`, `help:<topic>`, or a name that is one datasource, dataset, field, metric or aggregation. Without a reference: datasets. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
 | <span style="white-space: nowrap">`--no-compact`</span> | Show everything, memories about the item in full, instead of the short description. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `markdown`, `json`. Default: `markdown`. |
 | <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample rows to show, for a dataset. Default: `3`. |
@@ -578,7 +579,7 @@ slayer serve --demo
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Default: `0.0.0.0`. |
+| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Pass 0.0.0.0 or a private address to let other machines connect: the server has no sign-in, so keep it on a private network. Default: `127.0.0.1`. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port number. Default: `5143`. |
 | <span style="white-space: nowrap">`--demo`</span> | Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused. |
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |

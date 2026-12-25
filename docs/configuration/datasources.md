@@ -65,8 +65,11 @@ The tool takes the common keys. For the others, write a YAML file or pass a `con
 slayer datasources create 'postgresql://analyst:${DB_PASSWORD}@db.example.com/shop' --name shop
 ```
 
-Single quotes keep `${DB_PASSWORD}` as a reference, so the password itself is not stored. Add `--ingest` to draft
-datasets from the tables right away. See [Ingestion](../concepts/ingestion.md).
+Single quotes keep `${DB_PASSWORD}` as a reference, so the password itself is not stored. Later saves keep it when
+the field still matches its resolved value: `edit_datasource` then writes `${DB_PASSWORD}` back, not its value. If you
+replace or edit the connection URL, write `${DB_PASSWORD}` into it again, or the save stores the password itself.
+
+Add `--ingest` to draft datasets from the tables right away. See [Ingestion](../concepts/ingestion.md).
 
 ### As a YAML file
 

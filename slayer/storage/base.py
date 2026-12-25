@@ -78,6 +78,7 @@ from slayer.core.models import (
     DatasetRelationship,
     SlayerDataset,
     checked_document_index,
+    env_resolved,
     case_collisions,
     name_collision_warnings,
     is_base_field_sql,
@@ -3975,10 +3976,26 @@ class StorageBackend(ABC):
         for message in datasource.check_connection():
             warnings.warn(SlayerUnreadConnectionFieldWarning(message), stacklevel=2)
         datasource = await self._kept_pending_version(await self._with_stored_rename_records(datasource))
+        datasource = await self._with_stored_env_spellings(datasource)
         datasource.check_granularities()
         connection_policy.check_transaction_pooler(datasource)
         await self._save_datasource_impl(datasource)
         self._forget_granularity_renames()
+
+    async def _with_stored_env_spellings(self, datasource: DatasourceConfig) -> DatasourceConfig:
+        """``datasource`` with each value that equals the stored ``${VAR}`` spelling's resolved form kept as stored:
+        a resolved copy saved back (``get_datasource`` resolves) never writes the secret to disk."""
+        raw = await self._stored_raw(kind="datasource", data_source=None, name=datasource.name)
+        if not isinstance(raw, dict):
+            return datasource
+        update: dict[str, str] = {}
+        for key, stored in raw.items():
+            if not isinstance(stored, str) or "${" not in stored or key not in DatasourceConfig.model_fields:
+                continue
+            current = getattr(datasource, key, None)
+            if isinstance(current, str) and current != stored and current == env_resolved(stored):
+                update[key] = stored
+        return datasource.model_copy(update=update) if update else datasource
 
     async def _with_stored_rename_records(self, datasource: DatasourceConfig) -> DatasourceConfig:
         """``datasource`` with ``renamed_from`` on each new name of a stored rename (pending or recorded) it records

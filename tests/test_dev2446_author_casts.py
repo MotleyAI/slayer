@@ -168,11 +168,25 @@ class TestEmission:
                          dialect=dialect)
         assert re.search(r"\b(SUBSTR|SUBSTRING|LEFT)\(", sql, re.IGNORECASE), sql
 
-    async def test_bigquery_bare_decimal_has_scale_zero(self) -> None:
+    async def test_bigquery_bare_decimal_keeps_nine_fractional_digits(self) -> None:
         sql = await emit(q(dimensions=["orders.id", {"field": "CAST(orders.amount AS DECIMAL)", "alias": "x"}]),
                          dialect="bigquery")
-        assert "CAST(ROUND(orders.amount, 0) AS BIGNUMERIC)" in sql, sql
+        assert "CAST(ROUND(orders.amount, 9) AS NUMERIC)" in sql, sql
         assert not re.search(r"\b(BIG)?NUMERIC\(", sql, re.IGNORECASE), sql
+
+    @pytest.mark.parametrize("spelling", ["CAST(orders.amount AS NUMERIC)", "orders.amount::numeric",
+                                          "TRY_CAST(orders.amount AS DECIMAL)"])
+    async def test_postgres_bare_numeric_is_unconstrained(self, spelling: str) -> None:
+        sql = await emit(q(dimensions=["orders.id", {"field": spelling, "alias": "x"}]), dialect="postgres")
+        assert re.search(r"AS DECIMAL\)", sql), sql
+        assert "DECIMAL(38, 0)" not in sql, sql
+        assert not re.search(r"FLOOR|ROUND", sql, re.IGNORECASE), sql
+
+    @pytest.mark.parametrize("dialect", ["mysql", "snowflake", "tsql", "duckdb"])
+    async def test_bare_decimal_elsewhere_keeps_nine_fractional_digits(self, dialect: str) -> None:
+        sql = await emit(q(dimensions=["orders.id", {"field": "CAST(orders.amount AS NUMERIC)", "alias": "x"}]),
+                         dialect=dialect)
+        assert re.search(r"\(38,\s*9\)", sql), sql
 
     async def test_snowflake_decimal_scale_is_kept(self) -> None:
         sql = await emit(q(dimensions=["orders.id", {"field": "CAST(orders.amount AS DECIMAL(10,2))", "alias": "x"}]),
