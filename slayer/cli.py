@@ -697,7 +697,11 @@ examples:
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    serve_parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
+    serve_parser.add_argument(
+        "--host", default="127.0.0.1",
+        help=("Bind address (default: 127.0.0.1, this machine only). Pass 0.0.0.0 or a private address to let other "
+              "machines connect: the server has no sign-in, so keep it on a private network."),
+    )
     serve_parser.add_argument("--port", type=int, default=5143, help="Port number (default: 5143)")
     serve_parser.add_argument(
         "--demo",
@@ -2507,6 +2511,7 @@ def _run_serve(args):
     if getattr(args, "demo", False):
         _prepare_demo(args, storage)
     app = create_app(storage=storage, host=args.host, graphiql=graphiql, **flags)
+    _warn_unless_loopback(host=args.host, port=args.port)
 
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 
@@ -2516,6 +2521,20 @@ def _run_serve(args):
         server.should_exit = True
 
     _serve_until_terminated(run=server.run, stop=stop)
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _warn_unless_loopback(*, host: str, port: int) -> None:
+    """A server bound past loopback answers anyone who reaches it: it has no sign-in."""
+    if host in _LOOPBACK_HOSTS:
+        return
+    print(
+        f"warning: slayer serve is listening on {host}:{port} with no sign-in. Anyone who can reach this address "
+        "can query your data. Keep it on a private network, or pass --host 127.0.0.1 for this machine only.",
+        file=sys.stderr,
+    )
 
 
 def _run_mcp(args):

@@ -23,3 +23,16 @@ JSON output SHALL be unchanged.
 #### Scenario: A sum past ten thousand
 - **WHEN** `slayer query` sums `250000.25` and `500.5` with the default table format
 - **THEN** the cell reads `250500.75`, and with `--abbreviate-numbers` it reads `251K`
+
+### Requirement: slayer serve binds this machine only by default
+`slayer serve` SHALL bind `127.0.0.1` when `--host` is not given. Bound to any address other than `127.0.0.1`,
+`localhost` or `::1`, it SHALL print one warning line on stderr that names the address and port and says the server
+has no sign-in, and SHALL then serve as before.
+
+#### Scenario: Default bind
+- **WHEN** `slayer serve` runs without `--host`
+- **THEN** it listens on `127.0.0.1` and prints no sign-in warning
+
+#### Scenario: A wider bind warns
+- **WHEN** `slayer serve --host 0.0.0.0` runs
+- **THEN** it listens on `0.0.0.0` and prints `warning: slayer serve is listening on 0.0.0.0:5143 with no sign-in…`

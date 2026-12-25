@@ -579,7 +579,7 @@ slayer serve --demo
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Default: `0.0.0.0`. |
+| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Pass 0.0.0.0 or a private address to let other machines connect: the server has no sign-in, so keep it on a private network. Default: `127.0.0.1`. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port number. Default: `5143`. |
 | <span style="white-space: nowrap">`--demo`</span> | Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused. |
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
