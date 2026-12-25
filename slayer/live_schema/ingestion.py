@@ -200,6 +200,7 @@ def _fk_groups(
     ctx: SchemaContext,
     ref: SchemaRef | None,
     foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
     skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> list[_FkGroup]:
     """One group per in-scope FK constraint, each referred table matched to its listed name by ``ctx``. A
@@ -222,9 +223,8 @@ def _fk_groups(
                                equality=ctx.name_equality):
             foreign = _foreign_target(fk, ctx=ctx, foreign_targets=foreign_targets)
             if foreign is None:
-                in_scope = fk.referred_schema is not None and foreign_targets is not None and any(
-                    schema_key == ctx.schema_key(fk.referred_schema) for schema_key, _ in foreign_targets
-                )
+                in_scope = (fk.referred_schema is not None and scope_schemas is not None
+                            and ctx.schema_key(fk.referred_schema) in scope_schemas)
                 skip(fk, _UNINGESTED_TARGET_FK_REASON if in_scope else _OUT_OF_SCOPE_FK_REASON)
             elif pairs:
                 result.append(_FkGroup(target=foreign.live_name, pairs=pairs, foreign=foreign))
@@ -300,6 +300,7 @@ async def _generate_relationships(
     lost: list[TableKeyReadFailure] | None = None,
     ctx: SchemaContext | None = None,
     foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
     skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> list[DatasetRelationship]:
     """Direct DatasetRelationships from the table's own FKs; one grouped relationship per composite FK.
@@ -336,6 +337,7 @@ async def _generate_relationships(
         ctx=ctx,
         ref=ref,
         foreign_targets=foreign_targets,
+        scope_schemas=scope_schemas,
         skipped_fks=skipped_fks,
     )
     relationships = []
@@ -999,6 +1001,7 @@ async def _build_one_dataset(
     lost: list[TableKeyReadFailure] | None = None,
     ctx: SchemaContext | None = None,
     foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
     skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> SlayerDataset:
     """Introspect one live object into a dataset; raises on failure.
@@ -1021,6 +1024,7 @@ async def _build_one_dataset(
         lost=lost,
         ctx=ctx,
         foreign_targets=foreign_targets,
+        scope_schemas=scope_schemas,
         skipped_fks=skipped_fks,
     )
     keys = keys_by_table[obj.name]
@@ -1088,6 +1092,7 @@ async def _scan_one_schema(
     surface_internals: bool,
     ctx: SchemaContext,
     foreign_targets: ForeignTargets | None = None,
+    scope_schemas: frozenset[str] | None = None,
     skipped_fks: list[SkippedForeignKey] | None = None,
 ) -> tuple[list[SlayerDataset], list[SkippedTable], list[InternalTable], list[TableKeyReadFailure]]:
     """Build every winning dataset for one schema, and every failed key read; relationships resolve within this
@@ -1124,6 +1129,7 @@ async def _scan_one_schema(
                     lost=lost,
                     ctx=ctx,
                     foreign_targets=foreign_targets,
+                    scope_schemas=scope_schemas,
                     skipped_fks=skipped_fks,
                 )
             )
@@ -1304,6 +1310,7 @@ async def ingest_datasource_report_async(
     lost: list[TableKeyReadFailure] = []
     skipped_fks: list[SkippedForeignKey] = []
     foreign_targets = foreign_targets_of(winners, ctx=scope.ctx) if len(by_schema) > 1 else None
+    scope_schemas = frozenset(scope.ctx.schema_key(r.location.name) for r in scope.schemas if r.location is not None)
     for ref, entries in by_schema.items():
         m, s, i, k = await _scan_one_schema(
             client=client,
@@ -1313,6 +1320,7 @@ async def ingest_datasource_report_async(
             surface_internals=surface_internals,
             ctx=scope.ctx,
             foreign_targets=foreign_targets,
+            scope_schemas=scope_schemas,
             skipped_fks=skipped_fks,
         )
         datasets.extend(m)

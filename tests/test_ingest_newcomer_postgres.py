@@ -83,6 +83,12 @@ class TestCrossSchemaForeignKeys:
         reason = next(s.reason for s in report.skipped_foreign_keys if s.referred == "crm.customers")
         assert "--schema" not in reason and "table filter" in reason
 
+    async def test_an_fk_into_a_listed_schema_with_no_tables_left_does_not_suggest_it(self, pg_proc) -> None:
+        with _pg(pg_proc, statements=_TWO_SCHEMAS) as ds:
+            report = await _report(ds, schemas=["sales", "crm"], exclude_tables=["customers"])
+        reason = next(s.reason for s in report.skipped_foreign_keys if s.referred == "crm.customers")
+        assert "--schema" not in reason and "table filter" in reason
+
     async def test_a_self_fk_is_reported(self, pg_proc) -> None:
         with _pg(pg_proc, statements=_TWO_SCHEMAS) as ds:
             report = await _report(ds, schemas=["sales", "crm"])
