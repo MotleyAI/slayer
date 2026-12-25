@@ -55,7 +55,7 @@ from slayer.inspect.truncation import truncate_description
 from slayer.core.markdown import section_anchors, section_subtree, split_anchor
 from slayer.help import HELP_KIND, HelpCatalog, default_catalog, help_links
 from slayer.memories.links import LinkedEntity, linked_entities
-from slayer.memories.models import Memory
+from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.memories.resolver import help_spelling, named_help_topic, resolve_entity
 from slayer.core.syntax import entity_segments
 from slayer.core.names import entity_reference, match_name, qualified_reference
@@ -282,6 +282,50 @@ class InspectService:
     @property
     def help_catalog(self) -> HelpCatalog:
         return self._help_catalog or default_catalog()
+
+    async def inferred_entity_type(self, reference: str | list[str] | None) -> str:
+        """The one kind every reference names: ``memory:`` / ``help:`` by prefix, else by what the name resolves to
+        (datasource, dataset, or one field, metric or aggregation). Raises ``ValueError`` when it cannot tell."""
+        references = [reference] if isinstance(reference, str) else list(reference or [])
+        if not references:
+            return "dataset"
+        kinds = {ref: await self._kind_of(ref) for ref in references}
+        found = set(kinds.values())
+        if len(found) != 1:
+            named = ", ".join(f"{ref!r} is a {kind}" for ref, kind in kinds.items())
+            raise ValueError(f"the references are of different kinds ({named}); inspect them one kind at a time.")
+        return found.pop()
+
+    async def _kind_of(self, reference: str) -> str:
+        if reference.startswith(MEMORY_CANONICAL_PREFIX):
+            return "memory"
+        if reference.startswith(f"{HELP_KIND}:"):
+            return HELP_KIND
+        hint = "pass --type (dataset, field, metric, aggregation, datasource, memory, help, ...)."
+        try:
+            res = await resolve_entity(reference, storage=self._storage, source_dataset=None)
+        except (EntityResolutionError, AmbiguousDatasetError) as exc:
+            raise ValueError(f"cannot tell what {reference!r} is: {exc}; {hint}") from exc
+        if len(res.canonical_forms) != 1:
+            raise ValueError(f"{reference!r} names several things; {hint}")
+        canonical = res.canonical_forms[0]
+        if canonical.startswith((MEMORY_CANONICAL_PREFIX, f"{HELP_KIND}:")):
+            return "memory" if canonical.startswith(MEMORY_CANONICAL_PREFIX) else HELP_KIND
+        segments = entity_segments(canonical) or (canonical,)
+        if len(segments) == 1:
+            return "datasource"
+        if len(segments) == 2:
+            return "dataset"
+        dataset = await self._storage.get_dataset(segments[1], data_source=segments[0])
+        leaf = segments[-1]
+        members = [] if dataset is None or len(segments) != 3 else [
+            kind for kind, found in (("field", dataset.get_field(leaf)), ("metric", dataset.get_metric(leaf)),
+                                     ("aggregation", dataset.get_aggregation(leaf))) if found is not None
+        ]
+        if len(members) != 1:
+            raise ValueError(f"{reference!r} resolves to {canonical!r}, which is not one field, metric or "
+                             f"aggregation; {hint}")
+        return members[0]
 
     async def inspect(
         self,

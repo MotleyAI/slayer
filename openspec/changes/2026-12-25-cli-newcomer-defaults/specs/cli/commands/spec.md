@@ -1,0 +1,16 @@
+## ADDED Requirements
+
+### Requirement: slayer inspect infers the kind its reference names
+`slayer inspect` SHALL take `--type` as optional. Without it, the kind SHALL be `memory` for a `memory:` reference,
+`help` for a `help:` reference, and otherwise the kind the reference resolves to: `datasource` for one segment,
+`dataset` for two, and `field`, `metric` or `aggregation` when the resolved leaf is exactly one of them. A reference
+whose kind cannot be told, or references of different kinds, SHALL fail with an error that names `--type`. No
+reference SHALL list the datasets. An explicit `--type` SHALL behave as before.
+
+#### Scenario: A field without --type
+- **WHEN** `slayer inspect orders.amount` runs on a store whose `orders` has a field `amount`
+- **THEN** it prints the field, as `--type field` does
+
+#### Scenario: An unknown name
+- **WHEN** `slayer inspect nothing_here` runs
+- **THEN** it exits 1 with an error that says to pass `--type`

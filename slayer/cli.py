@@ -1546,13 +1546,16 @@ examples:
     )
     inspect_parser.add_argument(
         "--type",
-        required=True,
+        default=None,
         dest="entity_type",
         choices=[
             "datasource", "dataset", "field", "metric", "aggregation",
             "memory", "semantic_model", "ontology", "ontology_mapping", "help",
         ],
-        help="The kind of item to show.",
+        help=(
+            "The kind of item to show. Optional when the reference tells: memory:<id>, help:<topic>, or a name "
+            "that is one datasource, dataset, field, metric or aggregation. Without a reference: datasets."
+        ),
     )
     inspect_parser.add_argument(
         "--no-compact",
@@ -1815,9 +1818,15 @@ def _run_inspect(*, args, storage) -> None:
             reference = None
         elif len(reference) == 1:
             reference = reference[0]
+    entity_type = args.entity_type
+    if entity_type is None:
+        try:
+            entity_type = engine.run_sync(service.inferred_entity_type(reference))
+        except ValueError as exc:
+            _fail(f"slayer inspect: {exc}")
     out = engine.run_sync(service.inspect(
         reference=reference,
-        entity_type=args.entity_type,
+        entity_type=entity_type,
         compact=args.compact,
         format=args.format,
         num_rows=args.num_rows,
