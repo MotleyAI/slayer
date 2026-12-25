@@ -3455,7 +3455,8 @@
                   ],
                   "join_type": "left",
                   "cardinality": "one_to_many",
-                  "declaring_dataset": "items"
+                  "declaring_dataset": "items",
+                  "forward": false
                 },
                 {
                   "source_dataset": "items",
@@ -3481,7 +3482,8 @@
                   ],
                   "join_type": "left",
                   "cardinality": "one_to_many",
-                  "declaring_dataset": "supplies"
+                  "declaring_dataset": "supplies",
+                  "forward": false
                 }
               ],
               "field": "id"
