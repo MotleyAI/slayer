@@ -76,6 +76,13 @@ class TestCrossSchemaForeignKeys:
         assert "Foreign keys not modelled" in out.getvalue()
         assert "sales.orders(customer_id) → crm.customers" in out.getvalue()
 
+    async def test_an_fk_to_a_filtered_table_does_not_suggest_a_listed_schema(self, pg_proc) -> None:
+        statements = [*_TWO_SCHEMAS, "CREATE TABLE crm.regions (id INTEGER PRIMARY KEY)"]
+        with _pg(pg_proc, statements=statements) as ds:
+            report = await _report(ds, schemas=["sales", "crm"], exclude_tables=["customers"])
+        reason = next(s.reason for s in report.skipped_foreign_keys if s.referred == "crm.customers")
+        assert "--schema" not in reason and "table filter" in reason
+
     async def test_a_self_fk_is_reported(self, pg_proc) -> None:
         with _pg(pg_proc, statements=_TWO_SCHEMAS) as ds:
             report = await _report(ds, schemas=["sales", "crm"])
@@ -108,6 +115,28 @@ class TestPartitions:
         }
         assert _relationships(report, "visits") == [("customers", ["customer_id"], ["id"])]
         assert not next(d for d in report.datasets if d.name == "visits").hidden
+
+    async def test_a_partition_unique_key_does_not_make_the_parent_fk_one_to_one(self, pg_proc) -> None:
+        statements = [*_PARTITIONS, "ALTER TABLE visits_2024 ADD UNIQUE (customer_id)"]
+        with _pg(pg_proc, statements=statements) as ds:
+            report = await _report(ds)
+        cardinality = {d.name: [r.cardinality for r in d.relationships] for d in report.datasets}
+        assert cardinality["visits_2024"] == ["one_to_one"]
+        assert cardinality["visits"] == ["many_to_one"]
+
+    async def test_a_partition_fk_to_its_parent_is_not_lifted(self, pg_proc) -> None:
+        statements = [
+            "CREATE TABLE events (id INTEGER, y INTEGER NOT NULL, parent_id INTEGER, parent_y INTEGER, "
+            "PRIMARY KEY (id, y)) PARTITION BY RANGE (y)",
+            "CREATE TABLE events_2024 PARTITION OF events FOR VALUES FROM (2024) TO (2025)",
+            "ALTER TABLE events_2024 ADD FOREIGN KEY (parent_id, parent_y) REFERENCES events (id, y)",
+        ]
+        with _pg(pg_proc, statements=statements) as ds:
+            report = await _report(ds)
+        assert _relationships(report, "events") == []
+        assert _relationships(report, "events_2024") == [("events", ["parent_id", "parent_y"], ["id", "y"])]
+        reasons = [s.reason for s in report.skipped_foreign_keys if s.table == "public.events"]
+        assert len(reasons) == 1 and "self-referential" in reasons[0]
 
     async def test_inheritance_children_stay_visible(self, pg_proc) -> None:
         with _pg(pg_proc, statements=_PARTITIONS) as ds:

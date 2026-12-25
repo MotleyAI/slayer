@@ -26,13 +26,22 @@ Create a database user that can only read. For Postgres, run this as an admin:
 CREATE ROLE slayer_ro LOGIN PASSWORD 'choose-one';
 GRANT CONNECT ON DATABASE analytics TO slayer_ro;
 GRANT USAGE ON SCHEMA public TO slayer_ro;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO slayer_ro;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO slayer_ro;  -- tables added later
+GRANT SELECT ON public.orders, public.products, public.customers TO slayer_ro;  -- only the approved tables
 ALTER ROLE slayer_ro SET default_transaction_read_only = on;
 ```
 
-Repeat the `USAGE` and `SELECT` lines for each schema. Leave out the tables with personal data that agents must not
-read.
+Name each table that agents may read, and leave out the tables with personal data. Repeat the `USAGE` and `SELECT`
+lines for each schema.
+
+If every table in a schema is safe for agents, you can grant the whole schema, now and later:
+
+```sql
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO slayer_ro;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public GRANT SELECT ON TABLES TO slayer_ro;
+```
+
+Default privileges apply only to tables that the named role creates. Replace `app_owner` with the role that creates
+your tables, such as the one your migrations run as, and repeat the line for each such role.
 
 Decide where to store the models. We recommend a git repository: an existing one where you keep data configs, or a
 new one. Go into it, and set the `SLAYER_STORAGE` environment variable to a folder inside it. Then add the datasource

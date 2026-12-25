@@ -272,8 +272,9 @@ A dataset is hidden only when ingestion creates it. A later run never hides it a
 
 On Postgres, a partition of a partitioned table, such as `payment_p2022_01` of `payment`, is hidden the same way and
 listed as `partition of payment`. Query the parent: it reads every partition. A foreign key declared only on
-partitions becomes a relationship on the parent too, so `payment.rental.rental_date` works. Tables that use
-`INHERITS` stay visible.
+partitions becomes a relationship on the parent too, so `payment.rental.rental_date` works.
+
+Tables that use `INHERITS` stay visible.
 
 ## Skipped objects
 

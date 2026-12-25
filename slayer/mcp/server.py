@@ -674,7 +674,7 @@ async def _empty_ingest_message(*, schema_name: str, client: SqlClient) -> str:
         schema_name=schema_name,
         client=client,
         retry_hint=(
-            "Try: ingest_datasource with schema_name set to one of these, schemas=[...] for several (one call "
+            "Try: ingest_datasource with schema_name set to one of these, schemas='a,b' for several (one call "
             "keeps the foreign keys between them), or all_schemas=true."
         ),
     )
@@ -811,6 +811,7 @@ async def _render_ingest_result(
         and not skipped_schemas
         and not hidden_internals
         and not datasource_described
+        and not skipped_fks
     ):
         # Empty result: either no tables in scope, or all datasets already
         # skipped. Use the scan's own discovered objects (not _fetch_tables,

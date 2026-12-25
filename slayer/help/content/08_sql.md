@@ -46,7 +46,8 @@ SQL.
 Functions keep one meaning on every database, which is not always the database's own. `GREATEST` and `LEAST` are
 NULL when any argument is NULL (Postgres and DuckDB skip NULLs). To skip NULLs, rotate the arguments through
 `coalesce`: `LEAST(coalesce(a, b, c), coalesce(b, c, a), coalesce(c, a, b))`. A bare `CAST(x AS NUMERIC)` /
-`x::numeric` keeps the fraction.
+`x::numeric` keeps the fraction: all of it on Postgres, nine places elsewhere (`DECIMAL(38, 9)`). For more places,
+cast to `DECIMAL(38, s)`.
 
 ## Rows
 

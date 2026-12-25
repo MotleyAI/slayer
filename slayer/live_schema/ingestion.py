@@ -20,6 +20,7 @@ from slayer.core.enums import (
     DataType,
     NUMERIC_DATATYPES,
     ObjectKind,
+    RelationshipCardinality,
     TypeKind,
     finer_datatype,
     kind_of,
@@ -180,6 +181,9 @@ class _FkGroup(BaseModel):
 
 _SELF_FK_REASON = "self-referential; a dataset cannot join to itself — add an alias dataset (see docs: ingestion)"
 _OUT_OF_SCOPE_FK_REASON = "the referred schema is not ingested in this run; add it with --schema a,b"
+_UNINGESTED_TARGET_FK_REASON = (
+    "the referred table is not ingested in this run: a table filter left it out or it lost a name collision"
+)
 
 
 def _qualified(schema: str | None, table: str) -> str:
@@ -218,7 +222,10 @@ def _fk_groups(
                                equality=ctx.name_equality):
             foreign = _foreign_target(fk, ctx=ctx, foreign_targets=foreign_targets)
             if foreign is None:
-                skip(fk, _OUT_OF_SCOPE_FK_REASON)
+                in_scope = fk.referred_schema is not None and foreign_targets is not None and any(
+                    schema_key == ctx.schema_key(fk.referred_schema) for schema_key, _ in foreign_targets
+                )
+                skip(fk, _UNINGESTED_TARGET_FK_REASON if in_scope else _OUT_OF_SCOPE_FK_REASON)
             elif pairs:
                 result.append(_FkGroup(target=foreign.live_name, pairs=pairs, foreign=foreign))
             continue
@@ -1140,15 +1147,25 @@ async def _scan_one_schema(
                     hidden=not surface_internals,
                 )
             )
-    return _with_partition_relationships(datasets, entries=entries), skipped, internal_tables, lost
+    datasets = _with_partition_relationships(
+        datasets, entries=entries, keys_by_table=keys_by_table,
+        schema=ref.location.name if ref.location is not None else None, skipped_fks=skipped_fks,
+    )
+    return datasets, skipped, internal_tables, lost
 
 
 def _with_partition_relationships(
-    datasets: list[SlayerDataset], *, entries: list[tuple[str, IngestableObject]],
+    datasets: list[SlayerDataset],
+    *,
+    entries: list[tuple[str, IngestableObject]],
+    keys_by_table: dict[str, TableKeys],
+    schema: str | None,
+    skipped_fks: list[SkippedForeignKey] | None,
 ) -> list[SlayerDataset]:
     """``datasets`` with each partitioned parent also holding the FK relationships declared on its partitions."""
     name_by_object = {obj.name: name for name, obj in entries}
     parent_of = {name: name_by_object.get(obj.partition_of) for name, obj in entries if obj.partition_of}
+    parent_object = {name: obj.name for name, obj in entries}
     lifted: dict[str, list[DatasetRelationship]] = defaultdict(list)
     for dataset in datasets:
         parent = parent_of.get(dataset.name)
@@ -1161,15 +1178,37 @@ def _with_partition_relationships(
         extra = lifted.get(dataset.name)
         if extra:
             columns = {f.name for f in dataset.fields}
+            parent_keys = keys_by_table.get(parent_object.get(dataset.name, ""))
             relationships = list(dataset.relationships)
             seen = {_lift_signature(r) for r in relationships}
             for rel in extra:
-                if _lift_signature(rel) not in seen and set(rel.from_columns) <= columns:
-                    seen.add(_lift_signature(rel))
-                    relationships.append(rel.model_copy())
+                if _lift_signature(rel) in seen or not set(rel.from_columns) <= columns:
+                    continue
+                seen.add(_lift_signature(rel))
+                if rel.to == dataset.name:
+                    # A partition's FK to its own parent would make the parent join to itself.
+                    if skipped_fks is not None:
+                        skipped_fks.append(SkippedForeignKey(
+                            table=_qualified(schema, parent_object.get(dataset.name, dataset.name)),
+                            columns=list(rel.from_columns),
+                            referred=_qualified(schema, rel.to), reason=_SELF_FK_REASON,
+                        ))
+                    continue
+                relationships.append(rel.model_copy(update={"cardinality": _lifted_cardinality(rel, parent_keys)}))
             dataset = dataset.model_copy(update={"relationships": relationships})
         out.append(dataset)
     return out
+
+
+def _lifted_cardinality(rel: DatasetRelationship, parent_keys: TableKeys | None) -> RelationshipCardinality | None:
+    """The cardinality of a lifted relationship: a partition's own unique key does not make the parent unique."""
+    if rel.cardinality is None:
+        return None
+    parent_key_sets = [[_logical_field_name(c) for c in key] for key in _key_sets(parent_keys)] if parent_keys else []
+    return infer_structural_cardinality(
+        source_unique=is_key_set_unique(key_fields=list(rel.from_columns), unique_key_sets=parent_key_sets),
+        target_verified_unique=rel.cardinality in (RelationshipCardinality.ONE_TO_ONE, RelationshipCardinality.MANY_TO_ONE),
+    )
 
 
 def _lift_signature(rel: DatasetRelationship) -> tuple:

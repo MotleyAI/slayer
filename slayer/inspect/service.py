@@ -293,7 +293,7 @@ class InspectService:
         found = set(kinds.values())
         if len(found) != 1:
             named = ", ".join(f"{ref!r} is a {kind}" for ref, kind in kinds.items())
-            raise ValueError(f"the references are of different kinds ({named}); inspect them one kind at a time.")
+            raise ValueError(f"the references are of different kinds ({named}); inspect them one kind at a time, or name the kind with --type.")
         return found.pop()
 
     async def _kind_of(self, reference: str) -> str:
