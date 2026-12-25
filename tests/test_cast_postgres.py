@@ -145,3 +145,19 @@ async def test_try_cast_to_time_keeps_to_the_clock_day(pg, expr: str, expected) 
     resp = await engine.execute(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]))
     values = {None if v is None else v.isoformat() for v in by_key(resp, "id", "x").values()}
     assert values == {expected}, resp.sql
+
+
+async def test_bare_numeric_keeps_the_fraction(pg) -> None:
+    """``x::numeric`` keeps the value's digits on Postgres: it is unconstrained there, not ``DECIMAL(38, 0)``."""
+    engine, _ = pg
+    resp = await engine.execute(q(population="casts", metrics=[
+        {"metric": "sum(CAST(casts.r AS NUMERIC))", "alias": "s"},
+        {"metric": "sum(casts.r::numeric)", "alias": "t"},
+        {"metric": "round(CAST(avg(casts.r) AS NUMERIC), 2)", "alias": "a"},
+    ]))
+    row = resp.data[0]
+    assert (float(row["s"]), float(row["t"]), float(row["a"])) == (0.9, 0.9, 0.3), resp.sql
+    kept = await engine.execute(q(population="casts", dimensions=["casts.id"], filters=["CAST(casts.r AS NUMERIC) = 1.5"]))
+    assert [r["casts.id"] for r in kept.data] == [1], kept.sql
+    sql = await engine.execute_slayer_sql("SELECT ROUND(AVG(r)::numeric, 2) AS a FROM casts")
+    assert float(sql.data[0]["a"]) == 0.3, sql.sql

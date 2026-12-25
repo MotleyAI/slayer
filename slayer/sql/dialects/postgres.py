@@ -202,6 +202,7 @@ class PostgresDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "postgres"
     varchar_cast_truncates: ClassVar[bool] = True
+    unconstrained_decimal: ClassVar[bool] = True
     array_cast_types: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"postgres", "postgresql"})
     tier1: ClassVar[bool] = True

@@ -242,7 +242,8 @@ type as in SQL.
 | Target type | Result |
 |-------------|--------|
 | `INT`, `BIGINT` and other integer types | Halves round away from zero: `CAST(2.5 AS INT)` is `3`. |
-| `DECIMAL(p, s)`, `NUMERIC(p, s)` | Rounded to `s` decimal places. Without parameters, `s` is 0. |
+| `DECIMAL(p, s)`, `NUMERIC(p, s)` | Rounded to `s` decimal places. `DECIMAL(p)` has `s` = 0. |
+| `DECIMAL`, `NUMERIC`, `x::numeric` | The fraction is kept. On Postgres the type has no limit. On other databases it is `DECIMAL(38, 9)`: digits past the ninth decimal place are rounded. |
 | `DOUBLE`, `REAL` and other floating-point types | A number. |
 | `TEXT`, `VARCHAR(n)` and other character types | Text. `VARCHAR(n)` keeps the first `n` characters. |
 | `BOOLEAN` | A number is true when it is not zero. |
