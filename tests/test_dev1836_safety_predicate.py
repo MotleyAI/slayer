@@ -27,6 +27,8 @@ from tests._dev1836_fixtures import (
 from slayer.engine.cardinality import relationship_safety
 import pytest
 
+from tests import _conditioned_fixtures as cf
+
 
 def _datasets_by_name() -> dict[str, SlayerDataset]:
     return {m.name: m for m in dev1836_datasets()}
@@ -263,3 +265,25 @@ class TestMayInlineSeam:
             "flipping may_inline_crossing_inputs did not change the verdict — "
             "the seam is not consulted"
         )
+
+
+class TestConditionedHops:
+    """Cardinality safety reads a conditioned hop by its proof (spec: models/relationship-conditions › A conditioned
+    hop's cardinality is proven, declared or unproven)."""
+
+    def test_an_interval_hop_does_not_fan(self) -> None:
+        assert not relationship_safety.provably_fans(edge=cf.tier_at_sale(), target_dataset=cf.tier_history_dataset())
+
+    def test_a_band_hop_does_not_fan(self) -> None:
+        band = cf.emp_dataset().relationships[0]
+        assert not relationship_safety.provably_fans(edge=band, target_dataset=cf.salgrade_dataset())
+
+    def test_the_audit_reads_each_conditioned_edge_by_its_proof(self) -> None:
+        findings = relationship_safety.audit_relationship_safety(datasets=cf.all_datasets())
+        forward = {(f.dataset, f.to): [] for f in findings}
+        for f in findings:
+            forward[(f.dataset, f.to)].append((f.forward_provably_to_one, f.reverse_provably_to_one))
+        assert forward[("orders", "tier_history")] == [(True, False), (True, False)]
+        assert forward[("emp", "salgrade")] == [(True, False)]
+        assert forward[("orders", "returns")] == [(False, False)]
+        assert not [f for f in findings if f.severity == "error"]

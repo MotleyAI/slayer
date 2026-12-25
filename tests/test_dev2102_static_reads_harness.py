@@ -14,6 +14,7 @@ from slayer.engine.dataset_reads import datasets_read_by
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.statement_reads import StatementReads
 from slayer.live_schema.schema_drift import ToDeleteEntry, WholeDatasetDelete, field_dependents
+from tests import _conditioned_fixtures as cf
 from tests._dev2102_fixtures import (
     DS, CUSTOMER_PAIRS, base_datasets, customers, ext, relationship_to, q, regions, respelled_dataset, shop,
 )
@@ -268,3 +269,28 @@ async def test_a_stored_derived_column_closes_over_its_own_definition_beside_ano
         _, reads = await _planned(engine, stages)
     assert {("customers", "label"), ("customers", "name")} <= reads.fields
     assert ("customers", "city") not in reads.fields
+
+
+# --------------------------------------------------------------------------- #
+# A crossed conditioned hop reads its pairs and every field its condition reads (spec: models/relationship-conditions
+# › A condition reads fields of its two datasets)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(("payload", "fields", "relationship"), [
+    pytest.param(cf.q(dimensions=["orders.tier_at_sale.tier"], metrics=[cf.REVENUE]),
+                 {("orders", "order_date"), ("tier_history", "valid_from"), ("tier_history", "valid_to")},
+                 ("orders", "tier_history", "tier_at_sale", frozenset({("customer_id", "customer_id")})),
+                 id="interval"),
+    pytest.param(cf.q(population="emp", dimensions=["emp.grade.grade"], metrics=[{"metric": "count(*)", "alias": "n"}]),
+                 {("emp", "sal"), ("salgrade", "losal"), ("salgrade", "hisal")},
+                 ("emp", "salgrade", "grade", frozenset()), id="band"),
+    pytest.param(cf.q(dimensions=["orders.tier_asof.tier"], metrics=[cf.REVENUE]),
+                 {("orders", "order_date"), ("tier_changes", "changed_at"), ("tier_changes", "valid_to")},
+                 ("orders", "tier_changes", "tier_asof", frozenset({("customer_id", "customer_id")})),
+                 id="as-of"),
+])
+async def test_a_conditioned_hop_reads_its_condition_fields(payload: SlayerQuery, fields: set[tuple[str, str]],
+                                                           relationship: tuple) -> None:
+    async with cf.engine("sqlite") as engine:
+        _, reads = await _planned(engine, payload)
+    assert fields <= reads.fields, sorted(reads.fields)
+    assert relationship in reads.relationships, sorted(reads.relationships, key=repr)

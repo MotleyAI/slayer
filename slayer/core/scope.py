@@ -55,11 +55,13 @@ class InheritedEdge(BaseModel):
     cardinality: Optional[RelationshipCardinality] = None
     trusted: bool = False
     origin: RelationshipOrigin
+    #: The edge's condition over the stage's fields and the target's, as the stage declares it.
+    condition: Optional[str] = None
 
     def as_relationship(self) -> DatasetRelationship:
         return DatasetRelationship(
             to=self.to, from_columns=list(self.from_columns), to_columns=list(self.to_columns), name=self.name,
-            join_type=self.join_type, cardinality=self.cardinality, trusted=self.trusted,
+            join_type=self.join_type, cardinality=self.cardinality, trusted=self.trusted, condition=self.condition,
         ).as_inherited(self.origin)
 
 
