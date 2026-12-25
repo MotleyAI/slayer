@@ -14,3 +14,12 @@ reference SHALL list the datasets. An explicit `--type` SHALL behave as before.
 #### Scenario: An unknown name
 - **WHEN** `slayer inspect nothing_here` runs
 - **THEN** it exits 1 with an error that says to pass `--type`
+
+### Requirement: slayer query tables show exact numbers
+`slayer query`'s table output SHALL show every value as its exact text, the text JSON output carries for it, by
+default. `--abbreviate-numbers` SHALL show each number in its column's display format instead (`52K`, `$1.2M`).
+JSON output SHALL be unchanged.
+
+#### Scenario: A sum past ten thousand
+- **WHEN** `slayer query` sums `250000.25` and `500.5` with the default table format
+- **THEN** the cell reads `250500.75`, and with `--abbreviate-numbers` it reads `251K`

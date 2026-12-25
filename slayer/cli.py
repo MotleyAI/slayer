@@ -835,6 +835,12 @@ examples:
         default="table",
         help="Output format (default: table)",
     )
+    query_parser.add_argument(
+        "--abbreviate-numbers",
+        action="store_true",
+        dest="abbreviate_numbers",
+        help="In table output, show numbers in their display format (51805 as 52K). Default: exact values.",
+    )
     query_parser.add_argument("--dry-run", action="store_true", help="Generate SQL without executing")
     query_parser.add_argument("--explain", action="store_true", help="Run the database's EXPLAIN on the query")
     query_parser.add_argument(
@@ -2324,7 +2330,7 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
         separator = " | ".join("-" * len(c) for c in result.columns)
         print(header)
         print(separator)
-        for cells in result.formatted_rows():
+        for cells in result.formatted_rows(exact=not getattr(args, "abbreviate_numbers", False)):
             print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")

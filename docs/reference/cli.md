@@ -412,6 +412,7 @@ cat statement.sql | slayer query --sql -
 | <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: the values for the statement's $1, $2, … or ? placeholders, as a JSON array. To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}. |
 | <span style="white-space: nowrap">`--data-source <value>`</span> | With `--sql`: the datasource whose tables the statement reads. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `table`. Default: `table`. |
+| <span style="white-space: nowrap">`--abbreviate-numbers`</span> | In table output, show numbers in their display format (51805 as 52K). Default: exact values. |
 | <span style="white-space: nowrap">`--dry-run`</span> | Generate SQL without executing. |
 | <span style="white-space: nowrap">`--explain`</span> | Run the database's EXPLAIN on the query. |
 | <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie. ossie accepts only standard Ossie queries and SQL, and returns Ossie's error codes and column names. ossie-l3 and ossie-l2 are old names for ossie. One of `slayer`, `ossie`, `ossie-l3`, `ossie-l2`. Default: `slayer`. |

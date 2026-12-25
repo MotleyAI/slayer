@@ -1123,8 +1123,11 @@ class SlayerResponse(BaseModel):
             return [c.format for c in self.result_columns]
         return [fm.format if (fm := self.attributes.get(c)) is not None else None for c in self.columns]
 
-    def formatted_rows(self) -> List[List[str]]:
-        """Every row's cells as text in column order, each number in its column's format."""
+    def formatted_rows(self, *, exact: bool = False) -> List[List[str]]:
+        """Every row's cells as text in column order, each number in its column's format; ``exact``: every value
+        as its exact text (agents copy a CLI table, and ``52K`` is not 51805)."""
+        if exact:
+            return [[encode_text(value) for value in row] for row in self.positional_rows()]
         formats = self.column_formats()
         return [[_formatted_cell(value, fmt) for value, fmt in zip(row, formats)] for row in self.positional_rows()]
 
