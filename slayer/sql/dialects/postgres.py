@@ -50,12 +50,17 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.dialects.patterns import POSTGRES, RegexFlavour
 from slayer.sql.dialects.reflection import (
+    CatalogConnection,
+    ObjectListing,
     ResultColumnType,
+    SchemaLocation,
     TableLocation,
     all_of,
     call,
     col,
     eq_literal,
+    fetch,
+    recover,
     relation,
     result_column_type_of_name,
 )
@@ -500,6 +505,18 @@ class PostgresDialect(SqlDialect):
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_database()"
 
+    def reflect_schema_objects(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: SchemaLocation | None,
+    ) -> ObjectListing:
+        """The base listing plus each partition's parent, read best-effort from ``pg_inherits``."""
+        listing = super().reflect_schema_objects(connection=connection, inspector=inspector, location=location)
+        try:
+            rows = fetch(connection, _partition_parents_query(location), dialect=self.sqlglot_name)
+        except Exception:  # noqa: BLE001 — partitions only tidy the listing
+            recover(connection)
+            return listing
+        return listing.model_copy(update={"partition_parents": {child: parent for child, parent in rows}})
+
     def column_comments_query(self, location: TableLocation) -> exp.Select:
         scope = (
             eq_literal(col("nspname", "n"), location.schema_name) if location.schema_name
@@ -541,3 +558,24 @@ class PostgresDialect(SqlDialect):
     def rewrite_target_ast(self, tree: exp.Expression) -> exp.Expression:
         """Numeric-cast every 2-arg ROUND's and based LOG's value: their only overloads take ``numeric``."""
         return tree.transform(_cast_round_arg_to_numeric).transform(_cast_log_arg_to_numeric)
+
+
+def _partition_parents_query(location: SchemaLocation | None) -> exp.Select:
+    """``(partition, parent)`` for each partition whose parent is in the same schema (``None``: the visible one)."""
+    scope = (eq_literal(col("nspname", "n"), location.name) if location is not None
+             else call("pg_table_is_visible", col("oid", "c")))
+    return (
+        exp.select(col("relname", "c"), col("relname", "p"))
+        .from_(relation("pg_inherits", db="pg_catalog", alias="i"))
+        .join(relation("pg_class", db="pg_catalog", alias="c"),
+              on=exp.EQ(this=col("oid", "c"), expression=col("inhrelid", "i")))
+        .join(relation("pg_class", db="pg_catalog", alias="p"),
+              on=exp.EQ(this=col("oid", "p"), expression=col("inhparent", "i")))
+        .join(relation("pg_namespace", db="pg_catalog", alias="n"),
+              on=exp.EQ(this=col("oid", "n"), expression=col("relnamespace", "c")))
+        .where(all_of([
+            col("relispartition", "c"),
+            exp.EQ(this=col("relnamespace", "p"), expression=col("relnamespace", "c")),
+            scope,
+        ]))
+    )

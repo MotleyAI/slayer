@@ -148,6 +148,8 @@ class ObjectListing(BaseModel):
     tables: list[LiveName] = Field(default_factory=list)
     views: list[LiveName] = Field(default_factory=list)
     materialized_views: list[LiveName] = Field(default_factory=list)
+    #: Each partition table's partitioned parent, both in this schema (Postgres declarative partitioning).
+    partition_parents: dict[LiveName, LiveName] = Field(default_factory=dict)
 
 
 class ReflectedColumn(BaseModel):

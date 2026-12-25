@@ -782,6 +782,8 @@ class IngestableObject(BaseModel):
     name: str
     kind: ObjectKind
     quoted: bool = False  # SQLAlchemy's ``quoted_name`` flag on ``name``
+    # The root partitioned table this object is a partition of, in the same schema.
+    partition_of: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -883,6 +885,14 @@ async def list_ingestable_objects(
 
     objects: list[IngestableObject] = []
     seen: set[tuple[str, bool]] = set()
+    parents = {str(child): str(parent) for child, parent in listing.partition_parents.items()}
+
+    def _root(name: str) -> str | None:
+        parent = parents.get(str(name))
+        hops = 0
+        while parent is not None and parent in parents and hops < len(parents):
+            parent, hops = parents[parent], hops + 1
+        return parent
 
     def _add(names: list[str], kind: ObjectKind) -> None:
         for name in names:
@@ -890,7 +900,7 @@ async def list_ingestable_objects(
                 continue
             seen.add(live_key(name))
             objects.append(
-                IngestableObject(name=name, kind=_resolve_kind(name, kind))
+                IngestableObject(name=name, kind=_resolve_kind(name, kind), partition_of=_root(name))
             )
 
     _add(listing.tables, "table")
@@ -1090,7 +1100,7 @@ async def _scan_one_schema(
         logger.debug("default-schema read failed; reading it per object", exc_info=True)
     for dataset_name, obj in entries:
         # Classified on the live name; still recorded under ``surface_internals``.
-        tool = internal_table_rule(obj.name)
+        tool = f"partition of {obj.partition_of}" if obj.partition_of else internal_table_rule(obj.name)
         try:
             datasets.append(
                 await _build_one_dataset(
@@ -1130,7 +1140,40 @@ async def _scan_one_schema(
                     hidden=not surface_internals,
                 )
             )
-    return datasets, skipped, internal_tables, lost
+    return _with_partition_relationships(datasets, entries=entries), skipped, internal_tables, lost
+
+
+def _with_partition_relationships(
+    datasets: list[SlayerDataset], *, entries: list[tuple[str, IngestableObject]],
+) -> list[SlayerDataset]:
+    """``datasets`` with each partitioned parent also holding the FK relationships declared on its partitions."""
+    name_by_object = {obj.name: name for name, obj in entries}
+    parent_of = {name: name_by_object.get(obj.partition_of) for name, obj in entries if obj.partition_of}
+    lifted: dict[str, list[DatasetRelationship]] = defaultdict(list)
+    for dataset in datasets:
+        parent = parent_of.get(dataset.name)
+        if parent is not None:
+            lifted[parent].extend(dataset.relationships)
+    if not lifted:
+        return datasets
+    out = []
+    for dataset in datasets:
+        extra = lifted.get(dataset.name)
+        if extra:
+            columns = {f.name for f in dataset.fields}
+            relationships = list(dataset.relationships)
+            seen = {_lift_signature(r) for r in relationships}
+            for rel in extra:
+                if _lift_signature(rel) not in seen and set(rel.from_columns) <= columns:
+                    seen.add(_lift_signature(rel))
+                    relationships.append(rel.model_copy())
+            dataset = dataset.model_copy(update={"relationships": relationships})
+        out.append(dataset)
+    return out
+
+
+def _lift_signature(rel: DatasetRelationship) -> tuple:
+    return rel.to, tuple(rel.from_columns), tuple(rel.to_columns)
 
 
 def _each_once(failures: list[TableKeyReadFailure]) -> list[TableKeyReadFailure]:
