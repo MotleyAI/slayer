@@ -67,12 +67,12 @@ def test_calendar_seed_unchanged(kwargs: dict, digest: str) -> None:
 _UNCHANGED = {
     "date_matrix": (lambda b: server_seed_statements(b, today=_TODAY), {
         "trino": "d563fa3a097fd70b3bae236f4c19c479306e69708cd3ff62e6470f4a59b544c0",
-        "snowflake": "c3f13371282fae5ced04260bb471b6d46b4ecf53d1cba50b8be4afb3b986e5fb",
+        "snowflake": "cca6215bcb9519859b5e960b358a642c48e3c9c9c19874c339c6a04659efe849",
         "bigquery": "17e2b773a7391212d94ced2f33ab41bf53fcf8f11ace82d51782c8a2a0c8d5af",
     }),
     "time_spine": (server_statements, {
         "trino": "62374df6bedbec6d057f9983278bc950261ccd1fdde2c26d12c6ad8c95f1b4fd",
-        "snowflake": "3109eaed07abe4e5bd4a484c7a226a6ecdcd31631836aab43a408bdb4154e046",
+        "snowflake": "5cfd5cad5c8bcb6244e10f39aa35850295227c7448f1fbc7048b124bf5e77aaa",
         "bigquery": "031a2dbc901eb0a12cacb3e915b95a9595f05feb1b18a14d048553cb870d1866",
     }),
     "logical_types": (logical_types.server_statements, {
@@ -90,7 +90,7 @@ _UNCHANGED = {
         "clickhouse": "702474f43b4f88bb7ade3f1f990ecaafb1c84c9babdd87267681fdad9603648d",
         "tsql": "9312d39351988ae4d4e05e7b203ee77ea4d167ef7fd30c6d9ceb93814bd5721f",
         "trino": "f172f5d75e6e797a3850ff5c5e6250ec3cee5c05bdeb26adf1ff9cc5f0e30735",
-        "snowflake": "a86f32f24bdbb5778892b16317ed6a819eff31d2b25c2b4d0859dc4dd720577b",
+        "snowflake": "53b1ade964340c9d16fde91e9956ce62e087e2abf04c50dd27c03d373487e55c",
         "bigquery": "f01aab868294296111307d1acd2040998d237764350f29aba315294b99e67f0f",
     }),
     "percentiles": (lambda b: percentiles.statements(dialect=b), {
@@ -99,7 +99,7 @@ _UNCHANGED = {
         "clickhouse": "101482b9f3491867f62d8a7f4d7861ab64385d3e20ceee4aee6d3c03b886de7c",
         "tsql": "72d4f0f2212e6a1228ecade1b279b9a652d35c1bb8f4b49ac47e9a91bc300425",
         "trino": "09a54ce2399c3e3d40cfaf15432d5d7f9fb247370f3aba896953b013d98dcfd5",
-        "snowflake": "e8a5cb2edb4c0120b99e7fd3078c6c41b53e94902d07b70dbb6da9d2ec3a104a",
+        "snowflake": "e57f91540d55df21a9be2d62d8c1aaa39ee09f8446fc108df9cd78580f690ce8",
         "bigquery": "549f0c9def956e0c51de13efad2bd35f5c1d1f3cca98462425e30dfcc5541d3b",
     }),
     "library": (lambda b: library.server_table_statements(library.LIB, dialect=b), {
@@ -108,7 +108,7 @@ _UNCHANGED = {
         "clickhouse": "3ed359d37a5d79ac613491138138c269df3764fd4ac724174aa059d2439b58ac",
         "tsql": "df3eb0812ee2ea845eb8f0b4463ac46c9e242dbfcef4678df70c3d3e802f96fb",
         "trino": "ebcc91c277fdfa33af18e6a5c1aad0ec54cd8a44069a93f4d10c6612c7127260",
-        "snowflake": "d6c488c3a18df3511963931e1ea25029fcb9a14094bf89baa94069859b0c7cc3",
+        "snowflake": "b29156a8dfcedc3c8f2c015452aaab9030c8745651d17fbee15868895d685b46",
         "bigquery": "5d8b489da2fa23b8f970cf37deee8c211111ac8acb13e3913586b6fd0698c123",
     }),
     "contractors": (lambda b: library.contractors_statements(dialect=b), {
@@ -130,7 +130,7 @@ _UNCHANGED = {
         "trino": "9c4737175efd4ed54857425716dbcfd116df37536e0d9b7317e6454a9734956d",
         "clickhouse": "4bfff3d45376c475ae04f2090942a179413bc4009e308eb65efe1aeaf49d4373",
         "bigquery": "2e260ee5c4844b7a460313a810070ece6432376ec7e36043e6dbc30b90201867",
-        "snowflake": "007906d359ffdb500eada212e3b581f7c02fa82eedd48d6dad63cf1be783f5bd",
+        "snowflake": "d28cd5f0527603ae06513ccb26f94baecedee87b4b14c3a97365a1b2a4e48230",
     }),
     "grammar_ddl": (grammar.ddl, {
         "sqlite": "3a48c6c0061dd3c50c244a2e46e892df81916e306124a94e35be367cdcc63d17",

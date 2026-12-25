@@ -22,6 +22,8 @@ from slayer.engine.field_dependency import validate_derived_fields
 from slayer.engine.cardinality.relationship_safety import provably_fans
 from slayer.storage.yaml_storage import YAMLStorage
 
+from tests import _conditioned_fixtures as cf
+
 DS = "ds"
 
 
@@ -548,3 +550,44 @@ async def test_peer_save_does_not_reclassify_stored_column(tmp_path) -> None:
 
 def test_validate_derived_columns_entry_point_exists() -> None:
     assert callable(validate_derived_fields)
+
+
+# --------------------------------------------------------------------------- #
+# A derived field across a conditioned hop is judged by the hop's proof (spec: models/relationship-conditions › A
+# conditioned hop's cardinality is proven, declared or unproven)
+# --------------------------------------------------------------------------- #
+def _with_field(dataset: SlayerDataset, name: str, expression: str) -> SlayerDataset:
+    field = DatasetField(name=name, expression=expression, datatype=DataType.STRING)
+    return dataset.model_copy(update={"fields": [*dataset.fields, field]})
+
+
+async def _save_recording(storage: YAMLStorage, dataset: SlayerDataset) -> list:
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        await storage.save_dataset(dataset)
+    return rec
+
+
+async def test_a_field_across_an_interval_hop_is_accepted_silently(tmp_path) -> None:
+    storage = _storage(tmp_path)
+    await storage.save_dataset(cf.tier_history_dataset(relationships=[]))
+    orders = _with_field(cf.orders_dataset(relationships=[cf.tier_at_sale()]), "tier_at_order", "tier_at_sale.tier")
+    rec = await _save_recording(storage, orders)
+    assert _fanning_warnings(rec, field="tier_at_order") == []
+
+
+async def test_a_field_across_a_band_hop_is_accepted_silently(tmp_path) -> None:
+    storage = _storage(tmp_path)
+    await storage.save_dataset(cf.salgrade_dataset())
+    emp = _with_field(cf.emp_dataset(), "grade_no", "grade.grade")
+    rec = await _save_recording(storage, emp)
+    assert _fanning_warnings(rec, field="grade_no") == []
+
+
+async def test_a_field_across_an_unproven_condition_warns_and_saves(tmp_path) -> None:
+    storage = _storage(tmp_path)
+    await storage.save_dataset(cf.returns_dataset())
+    orders = _with_field(cf.orders_dataset(relationships=[cf.later_returns()]), "later_reason", "later_returns.reason")
+    rec = await _save_recording(storage, orders)
+    assert _hop_warnings(rec, field="later_reason", hop="returns"), [str(w.message) for w in rec]
+    assert await storage.get_dataset("orders", data_source=cf.DS) is not None

@@ -304,6 +304,8 @@ def _split_aggregate(node: Expr) -> NodeColumns | None:
 
 
 class RedshiftDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "DATE '5874897-12-31'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "redshift"
     database_name: ClassVar[str] = "Redshift"
