@@ -78,6 +78,8 @@ from slayer.live_schema.ingestion import (
     key_read_failure_line,
     key_read_failures_header,
     list_ingestable_objects,
+    skipped_foreign_key_line,
+    skipped_foreign_keys_header,
 )
 from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionError, DatasetAddition, ToDeleteEntry
 from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
@@ -741,6 +743,12 @@ def _render_key_read_failures_section(lost: list[Any]) -> list[str]:
     return ["", key_read_failures_header(len(lost)), *(f"- {key_read_failure_line(entry)}" for entry in lost)]
 
 
+def _render_skipped_foreign_keys_section(skipped: list[Any]) -> list[str]:
+    if not skipped:
+        return []
+    return ["", skipped_foreign_keys_header(len(skipped)), *(f"- {skipped_foreign_key_line(e)}" for e in skipped)]
+
+
 def _render_hidden_internals_section(
     hidden: list[Any], *, data_source: str | None = None
 ) -> list[str]:
@@ -790,6 +798,7 @@ async def _render_ingest_result(
     hidden_internals = list(getattr(result, "hidden_internals", None) or [])
     broken = list(getattr(result, "broken_dependents", None) or [])
     lost = list(getattr(result, "key_read_failures", None) or [])
+    skipped_fks = list(getattr(result, "skipped_foreign_keys", None) or [])
     datasource_described = bool(getattr(result, "datasource_described", False))
     if (
         not broken
@@ -827,6 +836,7 @@ async def _render_ingest_result(
     lines.extend(_render_skipped_section(skipped))
     lines.extend(_render_skipped_schemas_section(skipped_schemas))
     lines.extend(_render_key_read_failures_section(lost))
+    lines.extend(_render_skipped_foreign_keys_section(skipped_fks))
     lines.extend(
         _render_hidden_internals_section(hidden_internals, data_source=ds.name)
     )

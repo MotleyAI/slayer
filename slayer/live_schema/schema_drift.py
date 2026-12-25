@@ -428,6 +428,8 @@ class IdempotentIngestResult(BaseModel):
     broken_dependents: list[BrokenDependentWarning] = Field(default_factory=list)
     # Key reads that failed: those keys are missing until a re-ingest reads them.
     key_read_failures: list[TableKeyReadFailure] = Field(default_factory=list)
+    # Declared FKs that became no relationship; entries are SkippedForeignKey.
+    skipped_foreign_keys: list[Any] = Field(default_factory=list)
 
 
 class AppliedEntry(BaseModel):

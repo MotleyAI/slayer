@@ -1,0 +1,82 @@
+"""Ingest cases a newcomer run hit on Postgres: FKs across ingested schemas, self FKs and partitioned tables
+(spec: models/ingestion), on a throwaway ``pytest-postgresql`` server."""
+
+from __future__ import annotations
+
+import io
+from collections.abc import AsyncGenerator, Generator, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any
+
+import pytest
+
+from slayer.core.models import DatasourceConfig
+from slayer.database.client import SlayerSQLClient
+from slayer.live_schema import ingestion
+from slayer.live_schema.ingestion import IngestionScanReport, _print_ingest_drift_and_errors
+from tests._pg_helpers import pg_database
+
+pytest.importorskip("pytest_postgresql")
+
+from pytest_postgresql import factories  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
+
+pg_proc = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_directories=")
+
+_TWO_SCHEMAS = [
+    "CREATE SCHEMA sales", "CREATE SCHEMA crm",
+    "CREATE TABLE crm.customers (id INTEGER PRIMARY KEY, country TEXT)",
+    "CREATE TABLE sales.orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES crm.customers(id), amount INT)",
+    "CREATE TABLE sales.employees (id INTEGER PRIMARY KEY, manager_id INTEGER REFERENCES sales.employees(id))",
+]
+
+
+@contextmanager
+def _pg(proc: Any, *, statements: Sequence[str]) -> Generator[DatasourceConfig]:
+    with pg_database(proc, statements=statements, name="ds") as ds:
+        yield ds
+
+
+@asynccontextmanager
+async def _client(ds: DatasourceConfig) -> AsyncGenerator[SlayerSQLClient]:
+    client = SlayerSQLClient(datasource=ds)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+        client.close()
+
+
+async def _report(ds: DatasourceConfig, **scope: Any) -> IngestionScanReport:
+    async with _client(ds) as client:
+        return await ingestion.ingest_datasource_report_async(ds, client=client, **scope)
+
+
+def _relationships(report: IngestionScanReport, name: str) -> list[tuple[str, list[str], list[str]]]:
+    dataset = next(d for d in report.datasets if d.name == name)
+    return [(r.to, r.from_columns, r.to_columns) for r in dataset.relationships]
+
+
+class TestCrossSchemaForeignKeys:
+    async def test_an_fk_between_two_ingested_schemas_is_kept(self, pg_proc) -> None:
+        with _pg(pg_proc, statements=_TWO_SCHEMAS) as ds:
+            report = await _report(ds, schemas=["sales", "crm"])
+        assert _relationships(report, "orders") == [("customers", ["customer_id"], ["id"])]
+        assert not [s for s in report.skipped_foreign_keys if s.referred == "crm.customers"]
+
+    async def test_an_fk_to_a_schema_left_out_is_reported(self, pg_proc) -> None:
+        with _pg(pg_proc, statements=_TWO_SCHEMAS) as ds:
+            report = await _report(ds, schemas=["sales"])
+        assert _relationships(report, "orders") == []
+        skipped = {(s.table, s.referred): s.reason for s in report.skipped_foreign_keys}
+        assert "--schema" in skipped[("sales.orders", "crm.customers")]
+        out = io.StringIO()
+        _print_ingest_drift_and_errors(report, file=out)
+        assert "Foreign keys not modelled" in out.getvalue()
+        assert "sales.orders(customer_id) → crm.customers" in out.getvalue()
+
+    async def test_a_self_fk_is_reported(self, pg_proc) -> None:
+        with _pg(pg_proc, statements=_TWO_SCHEMAS) as ds:
+            report = await _report(ds, schemas=["sales", "crm"])
+        assert _relationships(report, "employees") == []
+        reasons = [s.reason for s in report.skipped_foreign_keys if s.table == "sales.employees"]
+        assert len(reasons) == 1 and "self-referential" in reasons[0]

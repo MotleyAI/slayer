@@ -173,6 +173,17 @@ When two foreign keys join the same pair of tables, each relationship gets a nam
 Each name gets its own join. Without the name, `loyalty_accounts.customers.name` is an error, because two
 relationships lead there.
 
+<a id="foreign-keys-not-modelled"></a>
+
+### Foreign keys that become no relationship
+
+A foreign key between two schemas becomes a relationship when one run ingests both: `--schema sales,crm`. Ingestion
+lists every foreign key it could not use under `Foreign keys not modelled`, with the reason:
+
+- The other schema is not in this run. Add it to `--schema`, or pass `--all-schemas`.
+- The key points at its own table, such as `employees.manager_id` → `employees.id`. A dataset cannot join to itself.
+  Add a second dataset over the same table, such as `managers`, and a relationship from `employees.manager_id` to it.
+
 <a id="schema-scope"></a>
 
 ## Schemas
