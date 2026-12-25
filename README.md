@@ -80,6 +80,9 @@ slayer datasources create 'postgresql://user:${DB_PASSWORD}@hostname/db_name' --
 
 The password will be read by SLayer at init time, not saved to disk nor exposed to Claude.
 
+Ingestion reads the default schema (`public` on Postgres). If your tables are elsewhere, add `--schema sales,crm` or
+`--all-schemas`. Ingest related schemas in one run, so the foreign keys between them become relationships.
+
 Then add SLayer to Claude Code:
 
 ```bash
