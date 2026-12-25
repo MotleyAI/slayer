@@ -350,11 +350,11 @@ def outside_aggregates(key: ValueKey) -> Iterator[ValueKey]:
 
 def _aggregate_at_home(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    frame: Optional[Frame] = None, fanning: bool = False,
+    frame: Optional[Frame] = None, fanning: bool = False, settled: Iterable[ValueKey] = (),
 ) -> Optional[AggregateKey]:
     """An aggregate the population reads, as ``home`` reads it: its interior from its own frame (no anchor hop when
-    that frame is the home), its grain as the home reads any reference, through ``frame``; ``None`` when the home
-    reaches a grain key by no relationship path."""
+    that frame is the home), its grain as the home reads any reference, through ``frame``, ``settled`` values kept
+    as they are; ``None`` when the home reaches a grain key by no relationship path."""
     leaf_paths = source_leaf_paths(agg.source)
     framed = any(is_framed_path(p) for p in leaf_paths)
     own_frame = anchor_token(home.name)
@@ -368,7 +368,8 @@ def _aggregate_at_home(
         return interior
     grain: List[ValueKey] = []
     for p in agg.partition_keys:
-        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning)
+        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning,
+                         settled=settled)
         if read is None:
             return None
         grain.append(read)
@@ -377,12 +378,12 @@ def _aggregate_at_home(
 
 def home_read(
     key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    frame: Optional[Frame] = None, fanning: bool = False,
+    frame: Optional[Frame] = None, fanning: bool = False, settled: Iterable[ValueKey] = (),
 ) -> Optional[_KeyT]:
     """``key``, as the population ``host`` reads it, read from ``home``: each reference routed from the home by its
-    anchored spelling (queries/references), an aggregate read from its own frame; ``None`` when the home reaches a
-    reference by no relationship path."""
-    mapping: Dict[ValueKey, ValueKey] = {}
+    anchored spelling (queries/references), an aggregate read from its own frame, a value already read there
+    (``settled``) kept; ``None`` when the home reaches a reference by no relationship path."""
+    mapping: Dict[ValueKey, ValueKey] = {k: k for k in settled}
     for r in outside_aggregates(key):
         if r in mapping:
             continue
@@ -513,19 +514,21 @@ def _first_order_at_home(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> Optional[AggregateKey]:
     """A first-order aggregate read by the home: its interior in its own frame, its grain through the home."""
-    nested = _nested_lowered(agg, home=home, host=host, datasets_by_name=datasets_by_name)
-    if nested is None:
+    lowered = _nested_lowered(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+    if lowered is None:
         return None
+    nested, settled = lowered
     try:
-        return _aggregate_at_home(nested, home=home, host=host, datasets_by_name=datasets_by_name)
+        return _aggregate_at_home(nested, home=home, host=host, datasets_by_name=datasets_by_name, settled=settled)
     except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
         return _framed_at_host(nested, home=home, host=host)
 
 
 def _nested_lowered(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-) -> Optional[AggregateKey]:
-    """``agg`` with each aggregate in its interior read by ``home`` first: their grain is the host's coordinates."""
+) -> Optional[Tuple[AggregateKey, Tuple[ValueKey, ...]]]:
+    """``agg`` with each aggregate in its interior read by ``home`` first (their grain is the host's coordinates), and
+    those reads."""
     mapping: Dict[ValueKey, ValueKey] = {}
     for child in agg.children():
         for n in outside_aggregates(child):
@@ -534,7 +537,7 @@ def _nested_lowered(
                 if read is None:
                     return None
                 mapping[n] = read
-    return substitute_value_keys(agg, mapping) if mapping else agg
+    return (substitute_value_keys(agg, mapping) if mapping else agg), tuple(mapping.values())
 
 
 def _framed_at_host(agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset) -> Optional[AggregateKey]:

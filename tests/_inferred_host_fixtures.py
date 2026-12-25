@@ -1,7 +1,7 @@
 """What planning did for one query: its binds, its planning attempts, its row plans and its planned stages.
 
-``observing`` patches the planner's entry points (a module wraps it in its ``planning`` fixture); the routing seed (``tests/test_dev2212_home_routing.py``) and the
-parallel variant (``orders`` joined to ``customers`` as ``customer`` and as ``buyer``) are built here.
+``observing`` patches the planner's entry points (a module wraps it in its ``planning`` fixture); the routing seed (``tests/test_dev2212_home_routing.py``), the
+parallel variant (``orders`` joined to ``customers`` as ``customer`` and as ``buyer``) and the payer seed are built here.
 """
 
 from __future__ import annotations
@@ -16,14 +16,14 @@ import pytest
 import slayer.engine.elaborate as elaborate
 import slayer.engine.plan as plan
 import slayer.engine.query_engine as query_engine
-from slayer.core.enums import RelationshipCardinality
-from slayer.core.models import DatasetRelationship, SlayerDataset
+from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine.compile import row_supply
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.planned import PlannedQuery
 
-from tests._dev1737_fixtures import seed_backend
-from tests._dev2212_fixtures import orders_dataset, seed_datasets, seed_engine
+from tests._dev1737_fixtures import TableSpec, seed_backend
+from tests._dev2212_fixtures import DS, orders_dataset, seed_datasets, seed_engine
 from tests._engine_helpers import seeded_exec_engine
 import tests.test_dev2212_home_routing as home_routing
 
@@ -100,6 +100,33 @@ async def parallel_engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
 async def routing_engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
     async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, home_routing.TABLES),
                                   datasets=home_routing.DATASETS) as (eng, _):
+        yield eng
+
+
+#: ``orders → customers`` many-to-one; order 12 has no customer, order 13 fans customer 1 out.
+PAYER_TABLES = [
+    TableSpec(name="customers", columns=[("customer_id", "INT")], rows=[(1,), (2,), (3,)]),
+    TableSpec(name="orders", columns=[("order_id", "INT"), ("customer_id", "INT"), ("payer_id", "INT"),
+                                      ("amount", "DOUBLE")],
+              rows=[(10, 1, 1, 50.0), (11, 2, 2, 170.0), (12, None, 3, 5.0), (13, 1, 4, 7.0)]),
+]
+PAYER_DATASETS = [
+    SlayerDataset(name="customers", source="customers", data_source=DS, primary_key=["customer_id"],
+                  fields=[DatasetField(name="customer_id", datatype=DataType.INTEGER)]),
+    SlayerDataset(name="orders", source="orders", data_source=DS, primary_key=["order_id"],
+                  fields=[*(DatasetField(name=c, datatype=DataType.INTEGER)
+                            for c in ("order_id", "customer_id", "payer_id")),
+                          DatasetField(name="amount", datatype=DataType.FLOAT)],
+                  relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"],
+                                                     to_columns=["customer_id"],
+                                                     cardinality=RelationshipCardinality.MANY_TO_ONE)]),
+]
+
+
+@contextlib.asynccontextmanager
+async def payer_engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, PAYER_TABLES),
+                                  datasets=PAYER_DATASETS) as (eng, _):
         yield eng
 
 

@@ -13,16 +13,17 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import UnresolvableDimensionRelationshipError
+from slayer.core.errors import CircularRelationshipPathError, UnresolvableDimensionRelationshipError
 from slayer.core.query import SlayerQuery
 
 from tests._dev2212_fixtures import BACKENDS, kinds, rows, run, seed_engine, table
-from tests._inferred_host_fixtures import Planning, observing, parallel_engine, routing_engine
+from tests._inferred_host_fixtures import Planning, observing, parallel_engine, payer_engine, routing_engine
 from tests._linkage_seed import OID, OS, SID, linkage_engine
 
 R, REV, RET = "customers.region", "orders.total_revenue", "returns.total_returns"
 COUNT_CUSTOMER = {"metric": "count(orders.customer.*)", "alias": "n"}
 COUNT_REGIONS = {"metric": "count(regions.*)", "alias": "n"}
+COUNT_CUSTOMERS = {"metric": "count(customers.*)", "alias": "c"}
 #: Reached from ``regions`` along ``customers`` and along ``managers ← orders``; from ``orders`` along one path.
 VIA_CUSTOMERS = "customers.regions.name"
 #: A sibling stage over the unrelated ``tickets``, and the identity it is hosted under.
@@ -225,3 +226,40 @@ class TestADeferredRoutingError:
                              metrics=[REV])
         assert table(resp, "regions.region_id", "u", REV) == rows(("r1", "NORTH", 150), ("r2", "SOUTH", 300))
         assert resp.population == "customers"
+
+
+#: Anchored at ``customers``; from ``orders`` the host's route and the written route meet at a revisit.
+PAYER = "customers.orders.payer_id"
+JUNCTION_XFAIL = pytest.mark.xfail(
+    strict=True, raises=CircularRelationshipPathError,
+    reason="DEV-2808: a cycle formed where the host's route meets the written route is no revisit")
+SUM_AMOUNT = {"metric": "sum(orders.amount)", "alias": "s"}
+#: position → the query, hosted at ``orders`` and homed there.
+JUNCTIONS: dict[str, dict[str, Any]] = {
+    "filter": {"metrics": [SUM_AMOUNT], "filters": [f"{PAYER} = 1"]},
+    "filter_beside_a_grain": {"dimensions": ["orders.order_id"], "metrics": [{"metric": "count(orders.*)",
+                                                                               "alias": "n"}],
+                              "filters": [f"{PAYER} = 1"]},
+    "partition_key": {"dimensions": ["orders.order_id"],
+                      "metrics": [{"metric": f"sum(orders.amount, partition_by=[{PAYER}])", "alias": "p"}]},
+    "filter_spelled_as_a_metric_source": {"dimensions": ["orders.payer_id"],
+                                          "metrics": [{"metric": "sum(customers.orders.amount)", "alias": "s"}],
+                                          "filters": ["customers.orders.amount > 10"]},
+}
+
+
+class TestAJunctionCycle:
+    @JUNCTION_XFAIL
+    @pytest.mark.parametrize("position", list(JUNCTIONS))
+    async def test_a_written_route_meeting_the_hosts_route_runs(self, backend: str, position: str) -> None:
+        async with payer_engine(backend) as eng:
+            resp = await run(eng, **JUNCTIONS[position])
+        assert resp.data
+
+    @JUNCTION_XFAIL
+    async def test_a_dimensionless_filter_reads_the_same_under_every_metric_list(self, backend: str) -> None:
+        # With count(customers.*) first the host is customers, where the filter binds.
+        async with payer_engine(backend) as eng:
+            alone = await run(eng, **JUNCTIONS["filter"])
+            beside = await run(eng, metrics=[COUNT_CUSTOMERS, SUM_AMOUNT], filters=[f"{PAYER} = 1"])
+        assert table(alone, "s") == table(beside, "s")
