@@ -344,6 +344,10 @@ def _canonical_clock(text: Expression) -> Expression:
 
 class SparkFamilyDialect(SqlDialect):
     """Grammar and portable library shared by Spark and Databricks, valid on Spark 3.5 and Spark 4 alike."""
+    greatest_date_sql: ClassVar[str] = "DATE '+5881580-07-11'"
+    # Typed explicitly: a bare ``TIMESTAMP`` literal reads in the session zone and overflows west of UTC.
+    greatest_timestamp_sql: ClassVar[str] = "CAST('+294247-01-10 04:00:54.775807' AS TIMESTAMP_NTZ)"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "CAST('+294247-01-10 04:00:54.775807Z' AS TIMESTAMP)"
     enforces_unique_keys: ClassVar[bool] = False
     library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY
     native_functions: ClassVar[frozenset[NativeFn]] = frozenset({

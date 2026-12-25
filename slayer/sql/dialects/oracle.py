@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 from sqlglot.expressions.datatypes import DType
 
 from slayer.core.format import encode_json
@@ -26,6 +26,7 @@ from slayer.core.granularity import bucket_type
 from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
+from slayer.sql.dialects.clock_calls import ClockCall
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, number_condition, predicate_number
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.introduced_names import rename_introduced
@@ -573,6 +574,14 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 
 
 class OracleDialect(SqlDialect):
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
+
+    def greatest_value(self, datatype: DataType) -> Expr:
+        """A timestamp keeps its nine fractional digits (a round trip of the literal reads six)."""
+        if datatype is DataType.DATE:
+            return super().greatest_value(datatype)
+        return anon("TO_TIMESTAMP", exp.Literal.string("9999-12-31 23:59:59.999999999"),
+                    exp.Literal.string("YYYY-MM-DD HH24:MI:SS.FF9"))
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "oracle"
     database_name: ClassVar[str] = "Oracle"
@@ -1087,6 +1096,20 @@ class OracleDialect(SqlDialect):
 
     def build_current_date(self) -> Expression:
         return _trunc(exp.CurrentDate(), "DD")
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """``CURRENT_DATE`` and ``SYSDATE`` read the session's and the server's clock as a ``DATE`` with its time."""
+        if isinstance(node, exp.CurrentDate) or (isinstance(node, exp.CurrentTimestamp) and node.args.get("sysdate")):
+            converted = isinstance(node.parent, (exp.AtTimeZone, exp.ConvertTimezone))
+            return ClockCall(name="now", local=not converted, reading="date_time")
+        return super().database_clock(node)
+
+    def clock_reading(self, call: ClockCall) -> Expression:
+        """A ``DATE`` reading as ``TO_DATE`` with its time, so ``DATE`` arithmetic stays a number of days."""
+        if call.reading != "date_time" or self.zone_now is None:
+            return super().clock_reading(call)
+        text = exp.Literal.string(self.zone_now.replace(microsecond=0).isoformat(sep=" "))
+        return exp.StrToDate(this=text, format=exp.Literal.string("%Y-%m-%d %H:%M:%S"))
 
     def build_current_timestamp(self) -> Expression:
         return exp.Localtimestamp()

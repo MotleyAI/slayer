@@ -69,21 +69,22 @@ class DbtConfig(BaseModel):
     meta: dict[str, Any] | None = None
 
 
+class DbtValidityParams(BaseModel):
+    """A dimension's part in an SCD validity window: its start or its end."""
+    is_start: bool | None = None
+    is_end: bool | None = None
+
+
 class DbtTimeTypeParams(BaseModel):
     time_granularity: str | None = None
     is_partition: bool | None = None
+    validity_params: DbtValidityParams | None = None
 
 
 class DbtNonAdditiveDimension(BaseModel):
     name: str
     window_choice: str = "min"
     window_groupings: list[str] = Field(default_factory=list)
-
-
-class DbtValidityParams(BaseModel):
-    """SCD validity-window params on a dimension (recognized, not represented)."""
-    is_start: bool | None = None
-    is_end: bool | None = None
 
 
 class DbtEntity(BaseModel):
@@ -104,7 +105,7 @@ class DbtDimension(BaseModel):
     label: str | None = None
     type_params: DbtTimeTypeParams | None = None
     is_partition: bool | None = None  # recognized for report/meta
-    validity_params: DbtValidityParams | None = None  # recognized for report/meta
+    validity_params: DbtValidityParams | None = None  # also read under type_params
     config: DbtConfig | None = None
 
 

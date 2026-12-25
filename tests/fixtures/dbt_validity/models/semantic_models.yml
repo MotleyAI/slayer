@@ -1,0 +1,48 @@
+# MetricFlow v1 SCD2 shape: a versioned tier history (validity window on a natural entity) and orders referring to it.
+semantic_models:
+  - name: tier_history
+    model: ref('tier_history')
+    entities:
+      - name: customer
+        type: natural
+        expr: customer_id
+    dimensions:
+      - name: tier
+        type: categorical
+      - name: valid_from
+        type: time
+        type_params:
+          time_granularity: day
+          validity_params:
+            is_start: true
+      - name: valid_to
+        type: time
+        type_params:
+          time_granularity: day
+          validity_params:
+            is_end: true
+
+  - name: orders
+    model: ref('orders')
+    defaults:
+      agg_time_dimension: order_date
+    entities:
+      - name: order
+        type: primary
+        expr: id
+      - name: customer
+        type: foreign
+        expr: customer_id
+    dimensions:
+      - name: order_date
+        type: time
+        type_params:
+          time_granularity: day
+      - name: shipped_date
+        type: time
+        type_params:
+          time_granularity: day
+    measures:
+      - name: revenue
+        agg: sum
+        expr: amount

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from itertools import count
+from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
@@ -217,9 +218,12 @@ class SqlTemplate(BaseModel):
         """Every placeholder, quoted ones included, in the order each first appears."""
         return self._order
 
-    def render(self, bindings: Mapping[str, Expression]) -> Expression:
-        """A fresh AST with each placeholder replaced by a copy of its binding; a string literal splices its bindings' literal values."""
-        root = self._root.copy()
+    def render(
+        self, bindings: Mapping[str, Expression], *, own: Optional[Callable[[Expression], Expression]] = None,
+    ) -> Expression:
+        """A fresh AST with each placeholder replaced by a copy of its binding; a string literal splices its bindings'
+        literal values. ``own`` rewrites the template's own tree first."""
+        root = self._root.copy() if own is None else own(self._root.copy())
         if self._literals:
             root = self._render_literals(root=root, bindings=bindings)
         sites = [

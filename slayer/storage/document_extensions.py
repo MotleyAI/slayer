@@ -129,7 +129,7 @@ def _keys(core: Mapping[str, Any], payload: ext.DatasetPayload) -> dict[str, Any
     """The dataset's keys: core's and the payload's (keys over SLayer-only fields); a version 1–3 payload's flagged
     members join core's primary key in field order."""
     primary = list(core.get("primary_key") or [])
-    if payload.written_version < ext.PAYLOAD_VERSION and payload.primary_key:
+    if payload.written_version < ext.KEYED_VERSION and payload.primary_key:
         members = {*primary, *payload.primary_key}
         order = [f.name for f in core.get("fields") or []] + [f.name for f in payload.fields]
         primary = [n for n in dict.fromkeys(order) if n in members]
@@ -157,6 +157,8 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
     values.update(_keys(core, payload))
     if payload.document_index is not None:
         values["document_index"] = payload.document_index
+    if payload.range_keys:
+        values["range_keys"] = list(payload.range_keys)
     time_dimension = payload.default_time_dimension
     if time_dimension is None or match_name(name=time_dimension, declared=[f.name for f in values["fields"]],
                                             quoted=False) is not None:
@@ -331,7 +333,7 @@ def restored_relationship(rel: OssieRelationship, *, datasets: Collection[str],
     entry = read_entry(rel.nonportable_extensions, kind="relationship", entity=rel.name,
                        ossie=ext.relationship_digest(**keys, cardinality=rel.cardinality),
                        label=f"relationship {rel.name!r}", notes=notes)
-    released = entry is not None and entry.payload.written_version < ext.PAYLOAD_VERSION
+    released = entry is not None and entry.payload.written_version < ext.KEYED_VERSION
     if entry is not None:
         entry = Entry(entry.payload, matched=ext.relationship_matches(
             entry.payload, relationship=rel.model_dump(by_alias=True, exclude_none=True)))
