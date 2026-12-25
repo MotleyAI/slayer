@@ -26,7 +26,7 @@ from slayer import usage_reporting
 from slayer import otel
 from slayer.async_utils import run_sync
 from slayer.api.query_runner import run_statement
-from slayer.core.enums import Conformance, ResultBinding
+from slayer.core.enums import Conformance, McpFlavor, McpToolset, ResultBinding, strict_choice
 from slayer.core.deprecation import (
     DeprecatedInputFutureWarning,
     deprecated_input,
@@ -74,6 +74,7 @@ from slayer.engine.profiling import (
     refresh_table_backed_dataset_sampled,
 )
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.slayer_sql import dataset_input, statement_queries
 from slayer.live_schema.schema_drift import (
     REPORT_ONLY_FINDINGS,
     DriftReportEntry,
@@ -135,14 +136,57 @@ _READ_ONLY_STORAGE_HELP = (
 )
 
 
+_FLAVOR_ENV = "SLAYER_MCP_FLAVOR"
+_TOOLSET_ENV = "SLAYER_MCP_TOOLSET"
+_FLAVOR_HELP = (
+    "The query language the MCP query tool advertises: json (default) or sql; the other is still accepted "
+    f"(env: {_FLAVOR_ENV})."
+)
+_TOOLSET_HELP = (
+    "The MCP tools served: all (default) or query, the tools for answering questions "
+    f"(env: {_TOOLSET_ENV})."
+)
+
+
 def _env_flag(name: str) -> bool:
     """Whether env var ``name`` is ``1`` / ``true`` / ``yes`` (case- and whitespace-insensitive)."""
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
 
 
+def _flavor(value: str) -> McpFlavor:
+    return strict_choice(McpFlavor, value.strip().lower(), name="flavor")
+
+
+def _toolset(value: str) -> McpToolset:
+    return strict_choice(McpToolset, value.strip().lower(), name="toolset")
+
+
+def _choice_arg(parse: Callable[[str], Any]) -> Callable[[str], Any]:
+    """``parse`` as an argparse ``type``: a refusal is a usage error carrying its message."""
+    def typed(value: str) -> Any:
+        try:
+            return parse(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from None
+
+    return typed
+
+
+def _env_choice(parse: Callable[[str], Any], name: str, default: Any) -> Any:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return parse(raw)
+    except ValueError as exc:
+        _fail(f"{name}: {exc}")
+
+
 class ToolConfig(TypedDict):
     always_load_query: bool
     read_only_storage: bool
+    flavor: McpFlavor
+    toolset: McpToolset
 
 
 class _ServerFlags(ToolConfig):
@@ -153,6 +197,10 @@ def add_tool_config_args(parser: argparse.ArgumentParser) -> None:
     """Register the flags that change the MCP tool surface."""
     parser.add_argument("--always-load-query", action="store_true", help=_ALWAYS_LOAD_QUERY_HELP)
     parser.add_argument("--read-only-storage", action="store_true", help=_READ_ONLY_STORAGE_HELP)
+    parser.add_argument("--flavor", type=_choice_arg(_flavor), default=None, metavar="{json,sql}",
+                        help=_FLAVOR_HELP)
+    parser.add_argument("--toolset", type=_choice_arg(_toolset), default=None, metavar="{all,query}",
+                        help=_TOOLSET_HELP)
 
 
 def tool_config(args: argparse.Namespace) -> ToolConfig:
@@ -160,6 +208,8 @@ def tool_config(args: argparse.Namespace) -> ToolConfig:
     return {
         "always_load_query": getattr(args, "always_load_query", False) or _env_flag("SLAYER_MCP_ALWAYS_LOAD_QUERY"),
         "read_only_storage": getattr(args, "read_only_storage", False) or _env_flag("SLAYER_READ_ONLY_STORAGE"),
+        "flavor": getattr(args, "flavor", None) or _env_choice(_flavor, _FLAVOR_ENV, McpFlavor.JSON),
+        "toolset": getattr(args, "toolset", None) or _env_choice(_toolset, _TOOLSET_ENV, McpToolset.ALL),
     }
 
 
@@ -1446,8 +1496,8 @@ examples:
     memory_save_parser.add_argument(
         "--query",
         default=None,
-        help="An example query, as JSON or @file.json. It is saved with the note, and its names link the note. "
-             "Give this or --entities.",
+        help="An example query, as JSON, a SLayer SQL statement, or @file. It is saved with the note, and its names "
+             "link the note. Give this or --entities.",
     )
     memory_save_parser.add_argument(
         "--id",
@@ -1475,6 +1525,9 @@ examples:
     memory_forget_parser.add_argument(
         "id", type=str, help="Memory id (non-empty string)",
     )
+    for sub in (memory_save_parser, memory_forget_parser):
+        # Also after the subcommand; unset there, it leaves the group's value.
+        sub.add_argument("--storage", default=argparse.SUPPRESS, help=_STORAGE_HELP)
 
     # ── storage ──────────────────────────────────────────────────────
     storage_parser = subparsers.add_parser(
@@ -1630,7 +1683,7 @@ examples:
     search_parser.add_argument(
         "--query",
         default=None,
-        help="A draft query, as JSON or @file.json. Search uses the names in it.",
+        help="A draft query, as JSON, a SLayer SQL statement, or @file. Search uses the names in it.",
     )
     search_parser.add_argument(
         "--question",
@@ -1935,7 +1988,8 @@ def _run_search(args) -> None:
 
 def _run_search_query(args, storage) -> None:
     """Call the SearchService and emit JSON or pretty text; ``--cypher-filter`` is reported once, as a flag."""
-    service = SearchService(storage=without_help_rows(storage))
+    service = SearchService(storage=without_help_rows(storage),
+                            statement_queries=statement_queries(SlayerQueryEngine(storage=storage)))
     query_input = _load_query_arg(args.query) if args.query else None
     search = service.search(
         entities=args.entities,
@@ -3206,10 +3260,11 @@ def _datasets_show(storage: StorageBackend, args) -> None:
 def _datasets_create(storage, args) -> None:
     with open(args.file) as f:
         data = yaml.safe_load(f)
-    dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
     # Route through engine.save_model so query-backed datasets get cache
     # populated (and user-supplied cache fields are rejected).
     engine = SlayerQueryEngine(storage=storage)
+    data = engine.run_sync(dataset_input(engine, data))
+    dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
     engine.run_sync(engine.save_dataset(dataset))
     print(f"Created dataset '{dataset.name}'.")
 
@@ -3686,12 +3741,8 @@ def _run_datasources_create_demo(args, storage):  # NOSONAR S3776 — linear dem
 
 
 def _load_query_arg(value):
-    """Resolve a CLI ``--query`` / ``--about-query`` argument.
-
-    Accepts inline JSON or ``@/path/to/file.json``. Returns the parsed
-    dict so the caller can hand it to the service layer (which validates
-    it as a ``SlayerQuery``).
-    """
+    """A CLI ``--query`` argument, inline or ``@/path/to/file``: JSON (text starting with ``{`` or ``[``) as its
+    parsed value, else the text itself, a SLayer SQL statement the service layer converts."""
     if value.startswith("@"):
         path = value[1:]
         if not os.path.exists(path):
@@ -3700,6 +3751,8 @@ def _load_query_arg(value):
             text = f.read()
     else:
         text = value
+    if not text.lstrip().startswith(("{", "[")):
+        return text
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:
@@ -3751,7 +3804,8 @@ def _run_memory(args):
     if handler is None:
         _fail("usage: slayer memory {save,forget}")
     storage = _resolve_storage(args)
-    handler(args, MemoryService(storage=without_help_rows(storage)))
+    handler(args, MemoryService(storage=without_help_rows(storage),
+                                statement_queries=statement_queries(SlayerQueryEngine(storage=storage))))
 
 
 if __name__ == "__main__":

@@ -44,3 +44,34 @@ def _without_null(node: dict[str, Any]) -> dict[str, Any]:
     if len(branches) == 1 and isinstance(branches[0], dict) and not set(branches[0]) & set(rest):
         return {**branches[0], **rest}
     return {"anyOf": branches, **rest}
+
+
+def advertised_schema(schema: dict[str, Any], *, properties: frozenset[str]) -> dict[str, Any]:
+    """``schema`` listing only ``properties``, without the ``$defs`` no kept property reaches."""
+    out = {**schema, "properties": {k: v for k, v in schema.get("properties", {}).items() if k in properties}}
+    if "required" in out:
+        out["required"] = [r for r in out["required"] if r in properties]
+    defs = out.pop("$defs", None)
+    if not defs:
+        return out
+    reached: set[str] = set()
+    pending = _refs(out)
+    while pending:
+        name = pending.pop()
+        if name in reached or name not in defs:
+            continue
+        reached.add(name)
+        pending |= _refs(defs[name])
+    if reached:
+        out["$defs"] = {k: v for k, v in defs.items() if k in reached}
+    return out
+
+
+def _refs(node: Any) -> set[str]:
+    """The ``#/$defs/<name>`` names ``node`` references."""
+    if isinstance(node, list):
+        return {r for item in node for r in _refs(item)}
+    if not isinstance(node, dict):
+        return set()
+    found = {node["$ref"].removeprefix("#/$defs/")} if isinstance(node.get("$ref"), str) else set()
+    return found | {r for key, value in node.items() if key not in _DATA for r in _refs(value)}

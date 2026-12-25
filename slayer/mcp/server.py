@@ -30,7 +30,7 @@ from slayer import __version__, usage_reporting
 from slayer import otel
 from slayer.usage_reporting.payload import USAGE_KEYS
 from slayer.api.query_runner import cap_leaf, cap_rows, run_statement
-from slayer.core.enums import Conformance
+from slayer.core.enums import Conformance, McpFlavor, McpToolset, strict_choice
 from slayer.demo.jaffle_shop import DemoSetupError
 from slayer.core.errors import (
     SpellingConflictError,
@@ -83,9 +83,10 @@ from slayer.live_schema.schema_drift import IdempotentIngestResult, IngestionErr
 from slayer.live_schema.schema_scope import split_spelling_list, validate_scope_args
 from slayer.search.service import handle_edit_refresh
 from slayer.engine.query_engine import ClientFactory, SaveWarningProvider, SlayerQueryEngine, SlayerResponse
+from slayer.engine.slayer_sql import statement_queries
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.database.client import SqlClient, SqlClientError
-from slayer.help import HelpCatalog, default_catalog
+from slayer.help import HelpCatalog, surface_catalog
 from slayer.memories.help_rows import without_help_rows
 from slayer.ontology.documents import content_text, document_name
 from slayer.inspect.dataset_render import (  # noqa: F401 — re-exported for backward-compat (tests + other modules import these names from slayer.mcp.server)
@@ -106,8 +107,10 @@ from slayer.inspect.collection_render import (
     render_datasource_summary,
     with_relationships_as_read,
 )
+from slayer.inspect.learnings import printed_hits
 from slayer.inspect.service import VALID_ENTITY_TYPES, VALID_FORMATS, InspectService
-from slayer.mcp.schema_compaction import compact_schema
+from slayer.mcp.schema_compaction import advertised_schema, compact_schema
+from slayer.mcp.texts import ADVERTISED_QUERY_ARGUMENTS, SHAPE_TOPIC, served, server_description, server_instructions
 from slayer.memories.service import MemoryService
 from slayer.search.service import SEARCH_KINDS, SearchService
 from slayer.storage.base import StorageBackend
@@ -152,14 +155,12 @@ _MCP_REMEDY = (
     "(or upgrade SLayer: pip install -U motley-slayer)."
 )
 
-# Claude Code's default cap on each tool description and on the server instructions.
+# Claude Code's default cap on each tool description.
 MAX_TOOL_DESCRIPTION_CHARS = 2048
+#: The server instructions stay under this many characters.
+MAX_INSTRUCTIONS_CHARS = 1000
 
 SERVER_TITLE = "SLayer semantic layer"
-SERVER_DESCRIPTION = (
-    "Query databases by describing the data you want (metrics, dimensions, filters); SLayer writes and runs the SQL, "
-    "joins included. Also connects datasources, builds and edits datasets, and keeps agent memories."
-)
 SERVER_WEBSITE = "https://docs.motley.ai/slayer/"
 _ICONS_DIR = Path(__file__).parent / "icons"
 #: Icon file -> theme, light first: a client ignoring ``theme`` most likely renders on light.
@@ -168,19 +169,6 @@ _ICON_THEMES: tuple[tuple[str, Literal["light", "dark"]], ...] = (
 )
 _ICON_SIZES = ["180x160"]
 _HINT_FIELDS = ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint")
-
-SERVER_DESCRIPTION_READ_ONLY = (
-    "Query databases by describing the data you want (metrics, dimensions, filters); SLayer writes and runs the SQL, "
-    "joins included. Read-only: it explores and queries the stored datasets, and changes nothing."
-)
-_INSTRUCTIONS_BODY = """SLayer is a semantic layer for querying databases: describe the data you want (metrics, dimensions, filters) and SLayer writes the SQL, joins included.
-ONE QUESTION = ONE QUERY. Build the whole answer in a single `query` call. Do NOT split it into several queries, do NOT combine or recompute query results yourself (by hand or in Python), and do NOT add stages for what one stage can do. One SLayer query computes all of these together: totals at any coarser grain and shares of them, ranks and top N per group, period-over-period changes, running totals, trailing windows, aggregates of aggregates, and aggregates over several joined datasets. Each aggregate runs over its own dataset's rows, so one query NEVER fans out or double counts. Explore the data first if you need to; then write the one query.
-The query syntax is in the descriptions of the query tool's input fields. Overview: inspect(reference='help:intro', entity_type='help'). Full reference: inspect(reference=['help:aggregations', 'help:transforms', 'help:time', 'help:relationships', 'help:queries'], entity_type='help').
-Typical workflow: search(question='...') → inspect the dataset → query."""
-SERVER_INSTRUCTIONS = _INSTRUCTIONS_BODY + """
-To connect a new database: create_datasource → describe_datasource (verify + list tables) → ingest_datasource → datasets_summary."""
-SERVER_INSTRUCTIONS_READ_ONLY = _INSTRUCTIONS_BODY + """
-This server is read-only: datasources, datasets and memories cannot be changed through it."""
 
 _ALWAYS_LOAD_META = {"anthropic/alwaysLoad": True}
 _DESCRIBE_READ_ONLY = (
@@ -296,32 +284,38 @@ def _server_icons(icon_cls: "type[Icon]") -> "list[Icon]":
 
 def _tool_registrar(
     server: "MCPServer", *, tool_error: "type[ToolError]", mcp_error: "type[MCPError]", read_only: bool = False,
+    toolset: McpToolset = McpToolset.ALL,
 ) -> "Callable[..., Callable[[Callable[..., Any]], Callable[..., Any]]]":
     """``server.tool`` requiring a title and all four hints, with the budgeted docstring (or ``description``) as the
-    description, a compacted input schema, no output schema and every failure's text kept; ``read_only`` registers
-    only the tools whose ``readOnlyHint`` is true."""
+    description, a compacted input schema listing ``advertised`` parameters (default all), no output schema and every
+    failure's text kept; it registers only the tools ``toolset`` and ``read_only`` serve."""
 
     def tool(
-        *, title: str, hints: "ToolAnnotations", description: str | None = None, **kwargs: Any,
+        *, title: str, hints: "ToolAnnotations", description: str | None = None,
+        advertised: frozenset[str] | None = None, **kwargs: Any,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         if not title:
             raise ValueError("A tool needs a non-empty title.")
         unset = [name for name in _HINT_FIELDS if getattr(hints, name) is None]
         if unset:
             raise ValueError(f"A tool's hints must set all four; unset: {', '.join(unset)}.")
-        if read_only and not hints.read_only_hint:
-            return lambda fn: fn
 
         def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+            name = kwargs.get("name") or fn.__name__
+            if not served(name, toolset=toolset, read_only_hint=bool(hints.read_only_hint), read_only=read_only):
+                return fn
             text = _agent_description(fn, text=description)
             registered = server.tool(
                 description=text, title=title, annotations=hints, structured_output=False, **kwargs,
             )(_keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error))
-            name = kwargs.get("name") or fn.__name__
             sdk_tool = server._tool_manager.get_tool(name)  # pyright: ignore[reportPrivateUsage] -- the one place the SDK keeps the listed schema
             if sdk_tool is None:
                 raise RuntimeError(f"The MCP SDK did not register the tool {name!r}.")
-            sdk_tool.parameters = compact_schema(sdk_tool.parameters)
+            schema = compact_schema(sdk_tool.parameters)
+            accepted = getattr(server, "accepted_arguments", None)
+            if accepted is not None:
+                accepted[name] = frozenset(schema.get("properties", {}))
+            sdk_tool.parameters = schema if advertised is None else advertised_schema(schema, properties=advertised)
             return registered
 
         return register
@@ -549,6 +543,8 @@ def _counted(
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, lifespan=preparation.lifespan, **kwargs)
             self._usage_reporting_sessions: weakref.WeakSet = weakref.WeakSet()
+            #: Tool name -> every argument it takes, listed or not.
+            self.accepted_arguments: dict[str, frozenset[str]] = {}
 
         @otel.request(surface="mcp", extract=_tool_operation)
         async def call_tool(
@@ -581,7 +577,7 @@ def _counted(
             tool = self._tool_manager.get_tool(name)
             if tool is None:
                 return
-            declared = tool.parameters.get("properties", {})
+            declared = self.accepted_arguments.get(name) or tool.parameters.get("properties", {})
             unknown = [a for a in arguments if a not in declared]
             if unknown:
                 raise tool_error(f"Tool {name!r} does not take the argument {unknown[0]!r}; it takes: "
@@ -849,18 +845,22 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     _seed_help: bool = True,
     read_only_storage: bool = False,
     help_catalog: HelpCatalog | None = None,
+    flavor: McpFlavor | str = McpFlavor.JSON,
+    toolset: McpToolset | str = McpToolset.ALL,
 ):
-    """``read_only_storage`` lists only the read-only tools and names no other in what it tells agents.
-    ``help_catalog`` (default: the process default) serves the help topics; ``_seed_help`` is ignored."""
+    """``flavor`` is the query language the texts and the ``query`` schema advertise; ``toolset`` the tools listed;
+    ``read_only_storage`` lists only the read-only tools. No text names an unlisted tool. ``help_catalog`` (default:
+    the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored."""
     del _seed_help
+    flavor = strict_choice(McpFlavor, flavor, name="flavor")
+    toolset = strict_choice(McpToolset, toolset, name="toolset")
     if read_only_storage and (ingest_on_startup or demo_setup is not None):
         raise ValueError("read_only_storage cannot be combined with a startup demo or ingest, which write to the store.")
-    instructions = SERVER_INSTRUCTIONS_READ_ONLY if read_only_storage else SERVER_INSTRUCTIONS
-    _check_budget(what="MCP server instructions", text=instructions)
+    help_catalog = surface_catalog(help_catalog, flavor=flavor)
     if read_only_storage:
         check_opened_read_only(storage)
     if isinstance(storage, StorageBackend):
-        storage = without_help_rows(storage, catalog=help_catalog or default_catalog())
+        storage = without_help_rows(storage, catalog=help_catalog)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     engine.save_warning_providers.extend(save_warning_providers)
@@ -883,18 +883,18 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     preparation = StartupPreparation(demo_setup=demo_setup, ingest=startup_ingest if ingest_on_startup else None)
     # Every tool reads datasets, and the live database, through the server's engine.
     storage = engine.storage
+    statements = statement_queries(engine)
     server_cls, tool_error, mcp_error, icon_cls, annotations_cls = _import_mcp_sdk()
 
     mcp = _counted(server_cls, tool_error=tool_error, preparation=preparation)(
-        "SLayer", title=SERVER_TITLE, description=SERVER_DESCRIPTION_READ_ONLY if read_only_storage
-        else SERVER_DESCRIPTION, instructions=instructions,
-        website_url=SERVER_WEBSITE, icons=_server_icons(icon_cls), version=__version__,
+        "SLayer", title=SERVER_TITLE, website_url=SERVER_WEBSITE, icons=_server_icons(icon_cls), version=__version__,
     )
     # Expose the closure engine so callers can dispose per-task pools via
     # mcp._slayer_engine.aclose() (idempotent; leaves the engine reusable).
     # The read-only introspection tools share this same engine.
     mcp._slayer_engine = engine
-    tool = _tool_registrar(mcp, tool_error=tool_error, mcp_error=mcp_error, read_only=read_only_storage)
+    tool = _tool_registrar(mcp, tool_error=tool_error, mcp_error=mcp_error, read_only=read_only_storage,
+                           toolset=toolset)
 
     def hints(*, read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> "ToolAnnotations":
         return annotations_cls(read_only_hint=read_only, destructive_hint=destructive,
@@ -906,7 +906,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     writes_db = hints(read_only=False, destructive=True, idempotent=True, open_world=True)
     writes_store = hints(read_only=False, destructive=True, idempotent=True, open_world=False)
 
-    @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None)
+    @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None,
+          advertised=ADVERTISED_QUERY_ARGUMENTS[flavor])
     async def query(
         query: Annotated[QueryArgument | SkipJsonSchema[None], Field(
             description="A query object, a list of query objects (stages), or a saved query-backed dataset's name.",
@@ -1138,7 +1139,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         Batch: a list of same-kind references returns one block per id in input order (a JSON array in json); a bad id does not sink the batch.
         Help: reference "help:intro" (entity_type "help") for the overview; batch several help topics in one call.
         """
-        return await InspectService(storage=storage, engine=engine, help_catalog=help_catalog).inspect(
+        return await InspectService(storage=storage, engine=engine, help_catalog=help_catalog, flavor=flavor).inspect(
             reference=reference,
             entity_type=entity_type,
             compact=compact,
@@ -1232,6 +1233,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 )
             try:
                 refuse_document_index_data({"nonportable_extensions": nonportable_extensions}, dataset=name)
+                if isinstance(query, str):
+                    query = await statements(query)
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
                     parsed_query = [query_list_entry(q) for q in query]
@@ -1391,7 +1394,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="A date/time field: the default time axis for transforms.",
         )] = None,
         source: Annotated[str | None, Field(description=_SOURCE_DOC + " Clears source_queries.")] = None,
-        source_queries: Annotated[list[dict[str, Any]] | None, Field(
+        source_queries: Annotated[list[dict[str, Any]] | str | None, Field(
             description=(
                 "Replace the backing query with these stages (all but the last carry a name); makes the "
                 "dataset query-backed, clears source, and refreshes the cached fields."
@@ -1546,6 +1549,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "Specify at most one of 'source' or 'source_queries' "
                 "when editing a dataset — the source modes are mutually exclusive."
             )
+        if isinstance(source_queries, str):
+            source_queries = await statements(source_queries)
 
         if query_variables is not _UNSET:
             dataset.query_variables = query_variables or {}
@@ -2444,7 +2449,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Unified Memory surface
 
-    memory_service = MemoryService(storage=storage, help_catalog=help_catalog)
+    memory_service = MemoryService(storage=storage, help_catalog=help_catalog, statement_queries=statements)
 
     def _format_resolution_error(exc: Exception) -> str:
         """Convert a typed resolution / not-found / ambiguous error into
@@ -2512,7 +2517,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Semantic search. Pass the engine so the search service's post-fusion
     # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog)
+    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog,
+                                   statement_queries=statements)
 
     @tool(title="Search memories and entities", hints=reads_db)
     async def search(
@@ -2557,9 +2563,24 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             )
         except (SlayerError, ValueError) as exc:
             return _format_resolution_error(exc)
-        return response.model_dump_json(indent=2)
+        if flavor is McpFlavor.JSON:
+            return response.model_dump_json(indent=2)
+        return json.dumps(printed_hits(response.model_dump(mode="json"), flavor=flavor), indent=2, ensure_ascii=False)
 
+    _describe_server(mcp, flavor=flavor, read_only=read_only_storage)
     return mcp
+
+
+def _describe_server(mcp: "MCPServer", *, flavor: McpFlavor, read_only: bool) -> None:
+    """Set the server's instructions and description from the tools it lists; over-long instructions fail."""
+    tools = frozenset(t.name for t in mcp._tool_manager.list_tools())  # pyright: ignore[reportPrivateUsage] -- the registered tools
+    instructions = server_instructions(flavor=flavor, tools=tools, read_only=read_only)
+    if len(instructions) >= MAX_INSTRUCTIONS_CHARS:
+        raise ValueError(f"The MCP server instructions are {len(instructions)} chars; they must stay under "
+                         f"{MAX_INSTRUCTIONS_CHARS}.")
+    lowlevel = mcp._lowlevel_server  # pyright: ignore[reportPrivateUsage] -- where the SDK keeps what initialize reports
+    lowlevel.instructions = instructions
+    lowlevel.description = server_description(tools=tools, read_only=read_only)
 
 
 def _warning_lines(notes: list[SlayerWarning]) -> str:

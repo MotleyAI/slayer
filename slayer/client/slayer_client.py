@@ -40,6 +40,7 @@ from slayer.engine.query_engine import (
     resolve_run_input,
 )
 from slayer.engine.response_meta import ResultColumn
+from slayer.engine.slayer_sql import dataset_input, statement_queries
 from slayer.inspect.service import InspectService
 from slayer.memories.models import (
     ForgetMemoryResponse,
@@ -100,6 +101,9 @@ def _raise_for_status(resp: Any) -> None:
             raise OssieQueryError.from_detail(detail)
         if isinstance(body, dict) and isinstance(body.get("error"), str):
             raise decode_error(body)
+        if isinstance(detail, str) and httpx is not None:
+            raise httpx.HTTPStatusError(f"400 Bad Request for {resp.request.url}: {detail}", request=resp.request,
+                                        response=resp)
     resp.raise_for_status()
 
 
@@ -490,7 +494,8 @@ class SlayerClient:
 
     async def create_dataset(self, dataset: dict[str, Any]) -> dict[str, Any]:
         if self._engine is not None:
-            validated = refuse_document_index_input(SlayerDataset.model_validate(dataset))
+            data = await dataset_input(self._engine, dataset)
+            validated = refuse_document_index_input(SlayerDataset.model_validate(data))
             notes: list[SlayerWarning] = []
             await self._engine.save_dataset(validated, warnings_out=notes)
             return {"status": "created", "name": validated.name, "warnings": [n.model_dump(mode="json") for n in notes]}
@@ -754,7 +759,9 @@ class SlayerClient:
                 "Memory operations need a storage backend; remote-mode "
                 "callers go through the HTTP code path."
             )
-        return MemoryService(storage=self._storage)
+        engine = self._engine
+        return MemoryService(storage=self._storage,
+                             statement_queries=None if engine is None else statement_queries(engine))
 
     @staticmethod
     def _coerce_linked_entities(value):
@@ -767,11 +774,11 @@ class SlayerClient:
         self,
         *,
         learning: str,
-        linked_entities: list[str] | SlayerQuery | dict[str, Any] | None = None,
+        linked_entities: list[str] | SlayerQuery | dict[str, Any] | str | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg matching MCP / REST
         description: str | None = None,
     ) -> SaveMemoryResponse:
-        """Save a memory (learning + linked entities, or an inline SlayerQuery
+        """Save a memory (learning + linked entities, or an inline SlayerQuery or SLayer SQL statement
         to extract them from; omitted when the learning links an entity). ``id`` pins the canonical id;
         ``description`` is a ≤500-char preview surfaced by search/inspect."""
         if self._storage is not None:
@@ -814,7 +821,7 @@ class SlayerClient:
         self,
         *,
         entities: list[str] | None = None,
-        query: SlayerQuery | dict[str, Any] | None = None,
+        query: SlayerQuery | dict[str, Any] | str | None = None,
         question: str | None = None,
         datasource: str | None = None,
         max_results: int = 10,
@@ -835,7 +842,10 @@ class SlayerClient:
                 if isinstance(query, SlayerQuery) else query
             )
         if self._storage is not None:
-            return await SearchService(storage=self._storage).search(
+            engine = self._engine
+            return await SearchService(
+                storage=self._storage, statement_queries=None if engine is None else statement_queries(engine),
+            ).search(
                 entities=entities,
                 query=coerced_query,
                 question=question,

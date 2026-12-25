@@ -6,12 +6,12 @@ import logging
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
-from typing import Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import yaml
 from sqlalchemy.exc import SQLAlchemyError
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -20,7 +20,7 @@ from mcp.server.lowlevel.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import (
-    BaseModel, ConfigDict, Field, model_validator,
+    BaseModel, ConfigDict, Field, ValidationError, model_validator,
 )
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
@@ -30,7 +30,7 @@ from slayer import usage_reporting
 from slayer import otel
 from slayer.mcp.server import check_opened_read_only, create_mcp_server
 from slayer.core.deprecation import warn_deprecated
-from slayer.core.enums import Conformance, ResultBinding
+from slayer.core.enums import Conformance, McpFlavor, McpToolset, ResultBinding, strict_choice
 from slayer.core.errors import (
     AmbiguousDatasetError,
     MemoryNotFoundError,
@@ -51,6 +51,7 @@ from slayer.core.vocabulary import deprecated_spelling
 from slayer.core.warnings import SlayerWarning
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
+from slayer.engine.slayer_sql import dataset_input, statement_queries
 from slayer.engine.response_meta import ResultColumn
 from slayer.database.client import SqlClientError
 from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
@@ -68,7 +69,7 @@ from slayer.api.query_runner import (
 )
 from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
-from slayer.help import HelpCatalog, default_catalog
+from slayer.help import HelpCatalog, surface_catalog
 from slayer.memories.help_rows import without_help_rows
 from slayer.memories.service import MemoryService
 from slayer.ontology.documents import content_text, document_name
@@ -222,6 +223,12 @@ class DatasourcePriorityRequest(BaseModel):
     silently coercing them downstream.
     """
     priority: list[str] = []
+
+
+#: A dataset's JSON, whose ``source_queries`` may be a SLayer SQL statement.
+_DatasetBody = Annotated[dict[str, Any], Body(description=(
+    "A dataset as GET /datasets/{name} returns it; source_queries may be a SLayer SQL statement, stored as its "
+    "stages."))]
 
 
 class SaveMemoryRequest(BaseModel):
@@ -497,16 +504,22 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     graphiql: bool = False,
     read_only_storage: bool = False,
     help_catalog: HelpCatalog | None = None,
+    flavor: McpFlavor | str = McpFlavor.JSON,
+    toolset: McpToolset | str = McpToolset.ALL,
 ) -> FastAPI:
     """The REST app with the MCP server at ``/mcp`` over Streamable HTTP, and over SSE at ``/mcp/sse`` (deprecated);
-    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route; ``help_catalog``
-    (default: the process default) serves the help topics."""
+    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route; ``flavor`` and
+    ``toolset`` shape the MCP server; ``help_catalog`` (default: the built-in one of ``flavor``) serves the help
+    topics on both."""
+    flavor = strict_choice(McpFlavor, flavor, name="flavor")
+    toolset = strict_choice(McpToolset, toolset, name="toolset")
+    help_catalog = surface_catalog(help_catalog, flavor=flavor)
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
     if read_only_storage:
         check_opened_read_only(storage)
     if isinstance(storage, StorageBackend):
-        storage = without_help_rows(storage, catalog=help_catalog or default_catalog())
+        storage = without_help_rows(storage, catalog=help_catalog)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     graphql_settings = GraphQLSettings.from_env()
@@ -559,7 +572,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     mcp = create_mcp_server(
         storage=storage, always_load_query=always_load_query, client_factory=client_factory,
         save_warning_providers=list(engine.save_warning_providers), read_only_storage=read_only_storage,
-        help_catalog=help_catalog,
+        help_catalog=help_catalog, flavor=flavor, toolset=toolset,
     )
     security = _transport_security(host)
     streamable = _StreamableHttp(mcp._lowlevel_server, security=security)
@@ -802,13 +815,25 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         data["metrics"] = [m.model_dump(exclude_none=True) for m in dataset.listed_metrics]
         return data
 
+    async def _dataset_from(body: dict[str, Any]) -> SlayerDataset:
+        """A dataset body validated, a statement as ``source_queries`` read as its stages; a refusal is a 400."""
+        try:
+            data = await dataset_input(engine, body)
+        except SlayerError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        try:
+            return SlayerDataset.model_validate(data)
+        except ValidationError as e:
+            raise RequestValidationError(e.errors(include_url=False), body=body) from e
+
     @route(
         "POST", "/datasets", writes=True,
         responses={400: {"description": "Dataset failed validation (e.g. user-supplied cache fields on a query-backed dataset, save-time SQL generation failure)."}},
     )
-    async def create_dataset(dataset: SlayerDataset) -> dict[str, Any]:
+    async def create_dataset(body: _DatasetBody) -> dict[str, Any]:
         # Route through engine.save_dataset so query-backed datasets get cache
         # populated (and user-supplied cache fields are rejected).
+        dataset = await _dataset_from(body)
         notes: list[SlayerWarning] = []
         try:
             await engine.save_dataset(refuse_document_index_input(dataset), warnings_out=notes)
@@ -820,7 +845,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         "PUT", "/datasets/{name}", writes=True,
         responses={400: {"description": "Body name does not match path name, or dataset failed validation."}},
     )
-    async def update_dataset(name: str, dataset: SlayerDataset) -> dict[str, Any]:
+    async def update_dataset(name: str, body: _DatasetBody) -> dict[str, Any]:
+        dataset = await _dataset_from(body)
         if dataset.name != name:
             raise HTTPException(
                 status_code=400,
@@ -927,7 +953,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # Pass the engine so the search service's post-fusion
     # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog)
+    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog,
+                                   statement_queries=statement_queries(engine))
 
     @route("GET", "/ontologies", writes=False)
     async def list_ontologies() -> list[dict[str, str]]:
@@ -1220,7 +1247,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # ---------- Memory endpoints ------------------------------
 
-    memory_service = MemoryService(storage=storage, help_catalog=help_catalog)
+    memory_service = MemoryService(storage=storage, help_catalog=help_catalog,
+                                   statement_queries=statement_queries(engine))
 
     @route(
         "POST", "/memories", writes=True,

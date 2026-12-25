@@ -1937,6 +1937,14 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         ))
 
 
+class UnstorableStatementError(SlayerSqlError):
+    """A statement that runs but cannot be stored where it was given."""
+
+    def __init__(self, *, reason: str) -> None:
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
 class JoinedRelationError(SlayerError):
     """A joined population refused before any database is read; ``name`` is the join or alias it names."""
 

@@ -3,7 +3,7 @@
 import datetime
 import re
 from enum import Enum, EnumType
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, TypeVar
 
 
 class StrEnum(str, Enum):
@@ -210,6 +210,32 @@ class ResultBinding(StrEnum):
 
     JSON = "json"
     SQL = "sql"
+
+
+class McpFlavor(StrEnum):
+    """The query language an MCP server advertises."""
+
+    JSON = "json"
+    SQL = "sql"
+
+
+class McpToolset(StrEnum):
+    """The tools an MCP server lists."""
+
+    ALL = "all"
+    QUERY = "query"
+
+
+_Choice = TypeVar("_Choice", bound=StrEnum)
+
+
+def strict_choice(enum_cls: type[_Choice], value: object, *, name: str) -> _Choice:
+    """``value`` as a member of ``enum_cls``; anything else is refused listing the members."""
+    try:
+        return enum_cls(value)
+    except ValueError:
+        raise ValueError(f"unknown {name} {value!r}; use one of: "
+                         f"{', '.join(m.value for m in enum_cls)}") from None
 
 
 class TimeGranularity(StrEnum):

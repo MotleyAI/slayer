@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from slayer.core.errors import AmbiguousDatasetError, MemoryLinkError
 from slayer.core.markdown import MarkdownLink, markdown_links, section_anchors, split_anchor
 from slayer.core.syntax import entity_segments
-from slayer.help import HELP_PREFIX, HelpCatalog, default_catalog
+from slayer.core.vocabulary import deprecated_spelling
+from slayer.help import HELP_PREFIX, HelpCatalog, current_anchor, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX, RewrittenLink
 from slayer.memories.resolver import resolve_entity
 from slayer.storage.base import StorageBackend
@@ -79,6 +80,11 @@ async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings
         return None
     canonical, found = await _resolved(target, link=link.destination, storage=ctx.storage, catalog=ctx.catalog)
     warnings.extend(w for w in found if w not in warnings)
+    if anchor is not None and canonical.startswith(HELP_PREFIX) and current_anchor(canonical, anchor) != anchor:
+        current = current_anchor(canonical, anchor)
+        note = deprecated_spelling(f"{canonical}#{anchor}", f"{canonical}#{current}").human_message()
+        warnings.extend([note] if note not in warnings else [])
+        anchor = current
     if anchor is not None:
         anchors = await _target_anchors(canonical, memory_id=ctx.memory_id, own=ctx.own, link=link.destination,
                                         storage=ctx.storage, catalog=ctx.catalog)
