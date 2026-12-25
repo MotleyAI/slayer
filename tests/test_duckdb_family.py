@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -25,6 +27,23 @@ def family(tmp_path_factory: pytest.TempPathFactory) -> FileFamily:
 
 
 globals().update(family_tests(__name__))
+
+
+# --------------------------------------------------------------------------- #
+# A class's seed set up twice on one worker (xdist worksteal splits a class)
+# --------------------------------------------------------------------------- #
+#: Each class's tests split around another class's, so each class-scoped seed runs twice under one ``family``.
+_SPLIT_CLASSES = [f"{__file__}::{t}" for t in (
+    "TestQuery::test_count_all", "TestDerivedSharedGrain::test_target_local_derived_grain",
+    "TestLogicalType::test_bucket_matrix", "TestQuery::test_regex_literal_extension_column",
+    "TestDerivedSharedGrain::test_crossing_derived_grain", "TestLogicalType::test_mixed_date_timestamp",
+)]
+
+
+def test_a_class_seed_set_up_twice_seeds_a_fresh_namespace() -> None:
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider",
+                           "-p", "no:xdist", *_SPLIT_CLASSES], capture_output=True, text=True, timeout=110)
+    assert done.returncode == 0, done.stdout[-3000:]
 
 
 # --------------------------------------------------------------------------- #

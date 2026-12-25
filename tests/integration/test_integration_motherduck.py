@@ -23,7 +23,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, SqlClientError, StatementTimedOut
-from tests._duckdb_family import MotherDuckFamily, host, motherduck_family
+from tests._duckdb_family import MotherDuckFamily, fresh_namespace, host, motherduck_family
 from tests._duckdb_family_checks import family_tests
 from tests.integration._one_request import MARKERS, PATHS, run_three
 from tests.integration._tier2_smoke import assert_fails_cleanly
@@ -57,9 +57,10 @@ globals().update(family_tests(__name__))
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def shop(family: MotherDuckFamily) -> DatasourceConfig:
-    family.run("md_only", ["CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR)",
+    namespace = fresh_namespace("md_only")
+    family.run(namespace, ["CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR)",
                            "INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (3, 'c')"])
-    return family.datasource("md_only", name="md_live")
+    return family.datasource(namespace, name="md_live")
 
 
 def test_a_create_table_is_refused_and_creates_nothing(shop: DatasourceConfig) -> None:
