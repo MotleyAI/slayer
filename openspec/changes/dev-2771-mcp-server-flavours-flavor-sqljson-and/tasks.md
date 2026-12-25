@@ -1,6 +1,6 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Remove every test that asserts surface wording by equality, starts-with, ends-with, or the presence or
+- [x] 1.1 Remove every test that asserts surface wording by equality, starts-with, ends-with, or the presence or
   absence of a prose phrase; a mixed test keeps its structural half. The user approved this list with the spec:
   the wording tests of `tests/test_mcp_surface_budget.py` (17, plus the keyword half of
   `test_instructions_within_budget…`), `test_dev2243_mcp_surface.py` (3), `test_dev2474_mcp.py` (1),
@@ -16,38 +16,38 @@
   plain test data. A wording test found outside this list needs the user's approval, naming the file and the
   change. Verify: `grep` finds no test comparing a description, the instructions or a help body with a prose
   literal, and the tool-title test still pins the table.
-- [ ] 1.2 Switch tests: flavour and toolset by flag, by environment variable and by factory argument; the flag
+- [x] 1.2 Switch tests: flavour and toolset by flag, by environment variable and by factory argument; the flag
   wins; an unknown value is refused before the store is opened; `pg-serve` and `flight-serve` refuse the flags;
   `--help` lists the values and variables. Verify: they fail before implementation.
-- [ ] 1.3 Toolset tests: the seven tools, the five under read-only storage, an unlisted tool fails as unknown,
+- [x] 1.3 Toolset tests: the seven tools, the five under read-only storage, an unlisted tool fails as unknown,
   titles and hints equal the annotation table's rows. Verify: they fail before implementation.
-- [ ] 1.4 Schema tests per flavour: the exact advertised argument set; the SQL flavour lists none of the query
+- [x] 1.4 Schema tests per flavour: the exact advertised argument set; the SQL flavour lists none of the query
   object's definitions; every argument of the full set is accepted in both flavours with equal results; a
   per-field argument is refused in both. Verify: they fail before implementation.
-- [ ] 1.5 Text structure tests, parametrised over flavour × toolset × read-only: instructions shorter than 1,000
+- [x] 1.5 Text structure tests, parametrised over flavour × toolset × read-only: instructions shorter than 1,000
   characters with a resolving help call and `search`, `inspect`, `query` in order; descriptions at most 2,048;
   every top-level parameter described; no text names an unserved tool; every `help:` pointer resolves and the
   shape-topic pointer is the flavour's own; the advanced shapes' descriptions are one line with a resolving
   pointer; the token-owner table per flavour (tokens are language tokens, never prose); the listed function names
   equal the engine's sets and none is unknown; no example groups by an `_id` column. Verify: they fail before
   implementation.
-- [ ] 1.6 Example tests: a collector extracts every example call from the instructions, descriptions, input schemas
+- [x] 1.6 Example tests: a collector extracts every example call from the instructions, descriptions, input schemas
   and help bodies of each flavour and runs it on a seeded engine (sqlite and duckdb, unit tests); each uses the
   flavour's language and emits no `deprecated_input` warning; both versions of every shared-topic pair return equal
   rows. Verify: they fail before implementation.
-- [ ] 1.7 Budget test: one total per flavour with `--toolset all`, each at most 62,000 for now, computed with the
+- [x] 1.7 Budget test: one total per flavour with `--toolset all`, each at most 62,000 for now, computed with the
   report's own function; the report prints its configuration and follows `--flavor` and `--toolset`. Verify: the
   flavour and report tests fail before implementation.
-- [ ] 1.8 Help tests: nine topics in order in both flavours with the two shape topics identical across flavours;
+- [x] 1.8 Help tests: nine topics in order in both flavours with the two shape topics identical across flavours;
   a catalog's flavour, kept by `compose`; the two factories refuse a catalog of another flavour; a server without
   a catalog serves its flavour's; `help:queries` and `help:sql` in `inspect`, in search `entities`, in a saved
   memory's link and as an override key, each with its deprecation warning; a retired anchor resolves; every entry
   of both rename tables has a live destination; shared topics hold one language per catalog and equal text outside
   the examples. Verify: they fail before implementation.
-- [ ] 1.9 Statement-input tests, on MCP (both flavours), REST, the CLI and the Python client (local and remote):
+- [x] 1.9 Statement-input tests, on MCP (both flavours), REST, the CLI and the Python client (local and remote):
   a memory saved with a statement, a search by a statement, a dataset created and edited with a statement; a
   statement that does not parse; the three refusals with nothing stored. Verify: they fail before implementation.
-- [ ] 1.10 Printing tests: a memory's example query and a query-backed dataset on a SQL-flavour server, in markdown
+- [x] 1.10 Printing tests: a memory's example query and a query-backed dataset on a SQL-flavour server, in markdown
   and in `format="json"`, each printed statement returning the stored query's rows; a two-stage query as one
   statement; a native set query falling back to JSON; the JSON flavour and REST unchanged. Verify: they fail before
   implementation.

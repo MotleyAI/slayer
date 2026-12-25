@@ -51,7 +51,7 @@ from tests._engine_helpers import seeded_exec_engine
 
 
 # --------------------------------------------------------------------------- #
-# Documented example texts — each must appear verbatim in its owning description
+# Query inputs of the idiom tests
 # --------------------------------------------------------------------------- #
 SHARE_OF_GROUP = "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name)"
 SHARE_OF_TOTAL = "sum(orders.amount) / sum(orders.amount, partition_by=[])"
@@ -68,7 +68,6 @@ CUMSUM = "cumsum(sum(orders.amount))"
 CROSS_DATASET = "sum(customers.credit)"
 RANK_FILTER = "rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1"
 ANTI_JOIN = "orders.id is null"
-ORDER_UNDISPLAYED = '{"field": "sum(orders.amount)", "direction": "desc"}'
 POPULATION_COUNT = "count(customers.orders.id)"
 CONDITIONAL = "sum(iif(customers.orders.order_date >= '2025-01-01', 1, 0))"
 STAGE_FIELD = "customers__regions__name"
@@ -78,46 +77,7 @@ SECOND_CHILD = "sum(returns.amount)"
 AGG_FILTER = "count(orders.*) FILTER (WHERE orders.status = 'paid')"
 IN_LIST_VARIABLE = "items.status in ({statuses})"
 CROSS_DATASET_RATIO = "sum(orders.amount) / count(customers.*)"
-#: Guidance marker for an aggregate over a dataset no relationship path reaches; owned by ``metrics``.
-UNRELATED_DATASET = "no relationship path reaches"
 UNRELATED_RATIO = "count(events.id) / count(customers.*)"
-
-# Guidance markers
-STAGE_NOT_NEEDED = "A STAGE IS NOT NEEDED"
-STAGE_NEEDED = "a cross-row value must still see"
-READABLE_LABEL = "never by an id alone"
-ONE_QUERY = "ONE QUESTION = ONE QUERY"
-FAN_OUT = "NEVER fans out or double counts"
-PER_QUERY_EXPRESSION = "in the position that uses it"
-
-#: Example text or schema-owned marker → (owning $defs class, field) in the query tool's input schema.
-EXAMPLE_OWNERS: dict[str, tuple[str, str]] = {
-    SHARE_OF_GROUP: ("SlayerQuery", "metrics"),
-    SHARE_OF_TOTAL: ("SlayerQuery", "metrics"),
-    TRAILING_WINDOW: ("SlayerQuery", "metrics"),
-    NESTED: ("SlayerQuery", "metrics"),
-    SPEND_BAND: ("SlayerQuery", "dimensions"),
-    CHANGE: ("SlayerQuery", "metrics"),
-    CHANGE_PCT: ("SlayerQuery", "metrics"),
-    TIME_SHIFT: ("SlayerQuery", "metrics"),
-    CUMSUM: ("SlayerQuery", "metrics"),
-    CROSS_DATASET: ("SlayerQuery", "metrics"),
-    RANK_FILTER: ("SlayerQuery", "filters"),
-    ANTI_JOIN: ("SlayerQuery", "filters"),
-    ORDER_UNDISPLAYED: ("SlayerQuery", "order"),
-    POPULATION_COUNT: ("SlayerQuery", "population"),
-    CONDITIONAL: ("SlayerQuery", "population"),
-    STAGE_FIELD: ("SlayerQuery", "name"),
-    SPINE_TIME_DIMENSION: ("SlayerQuery", "time_dimensions"),
-    SECOND_CHILD: ("SlayerQuery", "metrics"),
-    CROSS_DATASET_RATIO: ("SlayerQuery", "metrics"),
-    STAGE_NOT_NEEDED: ("SlayerQuery", "name"),
-    STAGE_NEEDED: ("SlayerQuery", "name"),
-    READABLE_LABEL: ("SlayerQuery", "dimensions"),
-    AGG_FILTER: ("SlayerQuery", "metrics"),
-    IN_LIST_VARIABLE: ("SlayerQuery", "variables"),
-    PER_QUERY_EXPRESSION: ("SlayerQuery", "population"),
-}
 
 
 # --------------------------------------------------------------------------- #

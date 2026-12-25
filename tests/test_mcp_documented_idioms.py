@@ -161,11 +161,6 @@ async def test_inferred_rows_are_the_metric_homes_cells(engine: SlayerQueryEngin
     assert {k: fx.value(r, ".n_customers") for k, r in rows.items()} == {"North": 2, "South": 2, "East": 1}
 
 
-def test_population_guidance_drops_factless_rows_only_at_a_fact_root() -> None:
-    text = SlayerQuery.model_fields["population"].description or ""
-    assert text.index("drop out") < text.index("omit to infer")
-
-
 async def test_order_by_an_undisplayed_aggregate_with_limit(engine: SlayerQueryEngine) -> None:
     resp = await _run(engine, {
         "population": "orders", "dimensions": ["customers.name"], "metrics": ["count(orders.*)"],

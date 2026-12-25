@@ -3,22 +3,18 @@
 Spec: openspec/specs/queries/time-dimensions (string entries at the API surfaces; advertised form).
 """
 import json
-import re
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import QueryRequest, create_app
-from slayer.core.enums import TimeGranularity
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
 from tests import _dev1883_fixtures as fx
 from slayer.storage.base import StorageBackend
-
-GRANULARITIES = [g.value for g in TimeGranularity]
 
 
 @pytest.fixture
@@ -75,23 +71,6 @@ class TestMcpSurface:
         assert {
             r["orders.created_at"]: r["orders.amount_sum"] for r in _rows(out)
         } == fx.MONTH_SUMS
-
-    async def test_tool_docs_name_all_granularities_and_functional_form(
-        self, mcp_server,
-    ) -> None:
-        tools = {t.name: t for t in await mcp_server.list_tools()}
-        props = tools["query"].input_schema["$defs"]["SlayerQuery"]["properties"]
-        dims = props["dimensions"].get("description") or ""
-        for gran in GRANULARITIES:
-            # Whole-token: ``week`` must not be satisfied by ``week_sunday`` alone.
-            assert re.search(rf"\b{re.escape(gran)}\b", dims), (
-                f"dimensions docs must name granularity {gran!r}"
-            )
-        for arg in ("dimensions", "time_dimensions"):
-            assert "date_trunc('month', orders.created_at)" in (props[arg].get("description") or ""), (
-                f"{arg} docs must show the date_trunc form"
-            )
-
 
 class TestSchemaAdvertisesString:
     def test_time_dimensions_input_schema_allows_string(self) -> None:

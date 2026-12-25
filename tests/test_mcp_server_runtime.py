@@ -20,17 +20,13 @@ from mcp.types import INVALID_PARAMS, CallToolResult, TextContent
 from slayer.api.server import create_app
 from slayer.core.errors import QueryExtensionError
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.mcp.server import SERVER_INSTRUCTIONS, create_mcp_server
+from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._mcp_http_helpers import INITIALIZE, POST_HEADERS
 
 MESSAGE = "zqxj failure text"
 _QUERY = {"population": "orders", "metrics": ["count(orders.*)"]}
 _TITLE = "SLayer semantic layer"
-_DESCRIPTION = (
-    "Query databases by describing the data you want (metrics, dimensions, filters); SLayer writes and runs the SQL, "
-    "joins included. Also connects datasources, builds and edits datasets, and keeps agent memories."
-)
 _WEBSITE = "https://docs.motley.ai/slayer/"
 _DOCS_LOGO = Path(__file__).parents[1] / "docs" / "SLayer.png"
 _DATA_URI_PREFIX = "data:image/png;base64,"
@@ -104,13 +100,14 @@ class TestServerIdentity:
             info, instructions = client.server_info, client.instructions
         assert info is not None
         assert (info.name, info.version) == ("SLayer", version("motley-slayer"))
-        assert instructions == SERVER_INSTRUCTIONS
+        assert instructions
 
     async def test_initialize_reports_title_description_and_website(self, tmp_path: Path) -> None:
         async with _client(tmp_path) as client:
             info = client.server_info
         assert info is not None
-        assert (info.title, info.description, info.website_url) == (_TITLE, _DESCRIPTION, _WEBSITE)
+        assert (info.title, info.website_url) == (_TITLE, _WEBSITE)
+        assert info.description
 
     async def test_initialize_reports_themed_png_icons(self, tmp_path: Path) -> None:
         async with _client(tmp_path) as client:

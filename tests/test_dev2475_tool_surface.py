@@ -28,8 +28,5 @@ def test_the_descriptions_fit_and_name_the_ontology_use(tools: dict[str, Any]) -
     entities = tools["search"].input_schema["properties"]["entities"]["description"]
     assert "concept:<Concept>" in entities
     assert "concept:<Ontology>.<Concept>" in entities
-    validate = tools["validate_datasets"].description or ""
-    assert "ontology" in validate.lower()
-    assert all(check in validate for check in ("identifier", "multiplicity", "constraint", "required", "not checked"))
     for name in ("search", "validate_datasets"):
         assert len(tools[name].description or "") <= server_mod.MAX_TOOL_DESCRIPTION_CHARS
