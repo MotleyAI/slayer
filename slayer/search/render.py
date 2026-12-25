@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from typing_extensions import deprecated
 
 from slayer.core.field_expression import Expression, ExpressionObject, portable_text
+from slayer.core.range_keys import range_key_text
 from slayer.core.enums import TIME_ROLE_DATATYPES
 from slayer.core.models import (
     Aggregation,
@@ -208,20 +209,28 @@ def render_dataset_text(*, dataset: SlayerDataset, concepts: Annotations | None 
                 [(a.name, "aggregation") for a in dataset.aggregations]
             )
         )
-    if dataset.relationships:
-        # Named-child mentions (target dataset name + kind).
-        lines.append(
-            "Relationships: " + _named_children_csv(
-                [(j.to, "dataset") for j in dataset.relationships]
-            )
-        )
-        # Non-named-child: the relationship keys in full.
-        for j in dataset.relationships:
-            pairs = "; ".join(f"{src}={tgt}" for src, tgt in j.column_pairs)
-            lines.append(f"Relationship keys to {j.to}: {pairs}")
-            lines.extend(f"Relationship {j.name or j.to} {line}" for line in ai_context_lines(j.ai_context))
+    lines.extend(_relationship_lines(dataset))
+    if dataset.range_keys:
+        lines.append("Range keys: " + "; ".join(range_key_text(k) for k in dataset.range_keys))
     lines.extend(dataset_concept_lines(concepts, dataset=dataset))
     return "\n".join(lines)
+
+
+def _relationship_lines(dataset: SlayerDataset) -> list[str]:
+    """The relationships' targets, conditions, keys in full and agent context."""
+    if not dataset.relationships:
+        return []
+    # Named-child mentions (target dataset name + kind).
+    lines = ["Relationships: " + _named_children_csv([(j.to, "dataset") for j in dataset.relationships])]
+    conditions = [f"{j.name or j.to}: {text}" for j in dataset.relationships
+                  if j.condition is not None and (text := expression_text(j.condition))]
+    if conditions:
+        lines.append("Relationship conditions: " + "; ".join(conditions))
+    for j in dataset.relationships:
+        pairs = "; ".join(f"{src}={tgt}" for src, tgt in j.column_pairs)
+        lines.append(f"Relationship keys to {j.to}: {pairs}")
+        lines.extend(f"Relationship {j.name or j.to} {line}" for line in ai_context_lines(j.ai_context))
+    return lines
 
 
 # ---------------------------------------------------------------------------

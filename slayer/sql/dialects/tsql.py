@@ -358,6 +358,8 @@ def _nth_value(key: WindowKey) -> ValueKey:
 
 
 class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
+    greatest_date_sql: ClassVar[str] = "CAST('9999-12-31' AS DATE)"
+    greatest_timestamp_sql: ClassVar[str] = "CAST('9999-12-31 23:59:59.9999999' AS DATETIME2)"
     enforces_unique_keys: ClassVar[bool] = True
     round_keeps_scale: ClassVar[bool] = True
     sqlglot_name: str = "tsql"
