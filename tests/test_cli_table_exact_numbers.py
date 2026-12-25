@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from slayer.storage.sqlite_conn import open_connection
 from tests._cli_inprocess import run_cli_in_process
 
 
 @pytest.fixture
 def store(tmp_path: Path) -> dict[str, str]:
     db = tmp_path / "shop.db"
-    with closing(sqlite3.connect(db)) as conn:
+    with open_connection(db) as conn:
         conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, amount REAL)")
         conn.executemany("INSERT INTO orders VALUES (?, ?)", [(1, 250000.25), (2, 500.5)])
         conn.commit()

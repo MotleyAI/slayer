@@ -15,15 +15,6 @@ reference SHALL list the datasets. An explicit `--type` SHALL behave as before.
 - **WHEN** `slayer inspect nothing_here` runs
 - **THEN** it exits 1 with an error that says to pass `--type`
 
-### Requirement: slayer query tables show exact numbers
-`slayer query`'s table output SHALL show every value as its exact text, the text JSON output carries for it, by
-default. `--abbreviate-numbers` SHALL show each number in its column's display format instead (`52K`, `$1.2M`).
-JSON output SHALL be unchanged.
-
-#### Scenario: A sum past ten thousand
-- **WHEN** `slayer query` sums `250000.25` and `500.5` with the default table format
-- **THEN** the cell reads `250500.75`, and with `--abbreviate-numbers` it reads `251K`
-
 ### Requirement: slayer serve binds this machine only by default
 `slayer serve` SHALL bind `127.0.0.1` when `--host` is not given. Bound to any address other than `127.0.0.1`,
 `localhost` or `::1`, it SHALL print one warning line on stderr that names the address and port and says the server
@@ -36,3 +27,16 @@ has no sign-in, and SHALL then serve as before.
 #### Scenario: A wider bind warns
 - **WHEN** `slayer serve --host 0.0.0.0` runs
 - **THEN** it listens on `0.0.0.0` and prints `warning: slayer serve is listening on 0.0.0.0:5143 with no sign-in…`
+
+## MODIFIED Requirements
+
+### Requirement: Query table output applies number formats
+`slayer query` table output SHALL show every value as its exact text, the text the shared value codec gives it, by
+default. With `--abbreviate-numbers` it SHALL render each numeric cell through its column's or measure's number
+format when the result carries one — the same rendering as the MCP markdown output — and SHALL print other cells as
+their plain value. `--format json` output SHALL carry the raw values.
+
+#### Scenario: Currency measure in table and JSON output
+- **WHEN** a query returns a measure whose format is currency with precision 2 and value `193647.33`
+- **THEN** the default table cell shows `193647.33`, the table cell with `--abbreviate-numbers` shows `$193.65K`,
+  and the JSON output carries the unformatted value

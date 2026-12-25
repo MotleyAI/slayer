@@ -343,7 +343,7 @@ async def test_equal_names_keep_their_formats_in_the_mcp_table(tmp_path: Path) -
 def test_equal_names_keep_their_formats_in_the_cli_table(tmp_path: Path) -> None:
     asyncio.run(formatted_store(tmp_path))
     result = run_cli_in_process(["query", json.dumps(TWO_AMOUNTS), "--storage", str(tmp_path / "store"),
-                                 "--conformance", STRICT, "--result-binding", SQL_BINDING])
+                                 "--conformance", STRICT, "--result-binding", SQL_BINDING, "--abbreviate-numbers"])
     assert result.returncode == 0, result.stderr
     header, *rows = table_lines(result.stdout, separator=" | ")
     assert header == ["region", "amount", "amount"]
