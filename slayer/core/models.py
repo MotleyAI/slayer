@@ -2604,6 +2604,11 @@ def reserved_granularity_names() -> dict[str, str]:
     return out
 
 
+def env_resolved(value: str) -> str:
+    """``value`` with each ``${VAR}`` set in the environment replaced by its value; unset ones stay as written."""
+    return _resolve_env_string(value)
+
+
 def _resolve_env_string(value: str) -> str:
     def replacer(match: re.Match[str]) -> str:
         var_name = match.group(1)
