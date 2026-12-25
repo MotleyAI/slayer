@@ -70,10 +70,11 @@ class AggregationEligibility(BaseModel):
             custom=frozenset(custom_aggregations(dataset)),
         )
 
-    def refusal(self, *, field: str, agg: str, range_read: bool = False) -> str | None:
-        """Why the gates refuse ``agg`` on ``field``, else ``None``; ``range_read`` lets ``min`` / ``max`` past an
-        allowed list."""
+    def refusal(self, *, field: str, agg: str, range_read: bool = False, shown: str | None = None) -> str | None:
+        """Why the gates refuse ``agg`` on ``field`` (named ``shown``, default ``field``), else ``None``;
+        ``range_read`` lets ``min`` / ``max`` past an allowed list."""
         gate = self.fields[field]
+        field = shown or field
         if gate.identifier:
             if agg in PRIMARY_KEY_AGGREGATIONS:
                 return None

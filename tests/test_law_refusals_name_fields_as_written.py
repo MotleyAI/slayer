@@ -134,8 +134,9 @@ def hosts(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Hosts]:
 async def _refused(engine: SlayerQueryEngine, query: Any) -> SlayerError:
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
+        pending = run(engine, query) if isinstance(query, str) else engine.execute(query)
         with pytest.raises(SlayerError) as raised:
-            await (run(engine, query) if isinstance(query, str) else engine.execute(query))
+            await pending
     return raised.value
 
 

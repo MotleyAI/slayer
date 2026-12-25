@@ -64,8 +64,9 @@ async def _refusal(engine: SlayerQueryEngine, query: Any) -> str:
     """``query``'s refusal text: a native query object (or stage list), or a statement's text."""
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
+        pending = run(engine, query) if isinstance(query, str) else engine.execute(query)
         with pytest.raises(SlayerError) as raised:
-            await (run(engine, query) if isinstance(query, str) else engine.execute(query))
+            await pending
     return str(raised.value)
 
 
@@ -209,8 +210,9 @@ QUALIFIER = re.compile(r"'([^'.\s]+)\.")
 
 @MODULE_LOOP
 async def test_a_flattened_name_written_by_the_query_names_no_dataset_it_did_not(scott: SlayerQueryEngine) -> None:
+    query = _q("count(*)", dims=("e__job",))
     with pytest.raises(SlayerError) as raised:
-        await scott.execute(_q("count(*)", dims=("e__job",)))
+        await scott.execute(query)
     assert type(raised.value).__name__ == "UnknownMetricError"
     text = str(raised.value)
     assert "__slayer_joined" not in text, text
@@ -231,6 +233,13 @@ LISTS = {
     "a joined population": (
         _q("sum(e.sal, partition_by=e.job)", dims=("d.dname", {"field": "e.ename", "alias": "who"}, "e.dept.loc"),
            time_dimensions=[YEAR_HIRED]), "d.dname, who, e.emp_to_dept.loc, e.hiredate"),
+    "one field at two granularities": (
+        {"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["sum(emp.sal, partition_by=emp.job)"],
+         "time_dimensions": [PLAIN_TIME, {"field": "emp.hiredate", "granularity": "month"}]},
+        "deptno, hiredate.year, hiredate.month"),
+    "one joined field at two granularities": (
+        _q("sum(e.sal, partition_by=e.job)", time_dimensions=[YEAR_HIRED, {"field": "e.hiredate", "granularity": "month"}]),
+        "d.dname, e.hiredate.year, e.hiredate.month"),
 }
 
 
@@ -279,5 +288,6 @@ def response_shape(response: SlayerResponse) -> dict[str, Any]:
 async def test_an_accepted_joined_query_is_unchanged(scott: SlayerQueryEngine, backend: str) -> None:
     response = await scott.execute(ACCEPTED)
     assert response.columns == ["d.dname", "e.emp_to_dept.loc", "e.hiredate", "x"]
-    assert response.data and all(list(row) == response.columns for row in response.data)
+    assert response.data
+    assert all(list(row) == response.columns for row in response.data)
     assert response_shape(response) == json.loads(GOLDEN.read_text(encoding="utf-8"))[backend]
