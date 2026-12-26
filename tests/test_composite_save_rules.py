@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from slayer.core.errors import DatasetFilterCycleError
 from slayer.core.models import SlayerDataset
 from slayer.core.warnings import NarrowedAccessWarning, SlayerWarning
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -396,3 +397,37 @@ async def test_a_key_part_bound_to_a_list_is_refused(backend: Backend, tmp_path:
     async with shop_engine(backend, tmp_path, composites=[]) as engine:
         refused = await _refused(engine, customer)
     _names(" ".join(_reasons(refused)), "profiles", "id")
+
+
+# --------------------------------------------------------------------------- #
+# A filter cycle through a composite's members
+# --------------------------------------------------------------------------- #
+def _delivery_filtered_by_customer() -> SlayerDataset:
+    return SlayerDataset.model_validate({**plain_definitions()["delivery"], "filters": ["customer.plan = 'pro'"],
+                                         "relationships": [{"to": "customer", "from_columns": ["customer_id"],
+                                                            "to_columns": ["id"], "cardinality": "many_to_one"}]})
+
+
+def _customer_without_delivery() -> dict[str, Any]:
+    out = edited(customer_def())
+    out["composite"]["members"] = [m for m in out["composite"]["members"] if m["dataset"] != "delivery"]
+    out["fields"] = [f for f in out["fields"] if not f["expression"].startswith("delivery.")]
+    return out
+
+
+@pytest.mark.parametrize("door", ["engine", "storage"])
+@pytest.mark.parametrize("closer", ["member_filter", "composite"])
+async def test_a_filter_cycle_through_a_composite_is_refused(backend: Backend, tmp_path: Path, door: str,
+                                                             closer: str) -> None:
+    first = customer_def() if closer == "member_filter" else _customer_without_delivery()
+    async with shop_engine(backend, tmp_path, composites=[first]) as engine:
+        if closer == "composite":
+            await engine.save_dataset(_delivery_filtered_by_customer())
+        closing = _delivery_filtered_by_customer() if closer == "member_filter" else composite(customer_def())
+        before = await engine.storage.get_dataset(closing.name, data_source=SHOP_DS)
+        save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
+        with pytest.raises(DatasetFilterCycleError) as raised:
+            await save(closing)
+        assert await engine.storage.get_dataset(closing.name, data_source=SHOP_DS) == before
+    other = "customer" if closing.name == "delivery" else "delivery"
+    assert raised.value.cycle == [closing.name, other, closing.name]

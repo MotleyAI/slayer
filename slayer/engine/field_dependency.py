@@ -725,7 +725,7 @@ def _row_read_chains(
             return {}
         reads = {dep: (columns, True) for dep, columns in
                  _dataset_reads(current, windowed=windowed, reachable=reachable, dialect=dialect).items()}
-        if stages and current.source_queries:
+        if stages and (current.source_queries or current.composite is not None):
             for dep in sorted(_stage_leg(current, reachable=reachable, cache=stage_reads)):
                 reads.setdefault(dep, (set(), False))
         return reads
