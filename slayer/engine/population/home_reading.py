@@ -409,30 +409,53 @@ def lowered_read(
     6): ``home_read``, by the frame of the cells homed at ``path`` as the row supply reads them; a re-aggregation's
     operand and a filled member's values read there too."""
     frame = _frame_of(path, home=home, host=host, datasets_by_name=datasets_by_name)
+
+    def read(r: AggregateKey | FieldKey | FieldSqlKey | StarKey) -> Optional[ValueKey]:
+        return _lowered_reference(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame)
+
     mapping: Dict[ValueKey, ValueKey] = {}
+    star_anchors: Dict[WindowKey, KeyPath] = {}
     for r in outside_aggregates(key):
-        if r in mapping or not isinstance(r, (AggregateKey, FieldKey, FieldSqlKey)):
+        if isinstance(r, WindowKey) and r.row_level and r.anchor is not None and _reads_a_star(r):
+            # A star's key does not keep the spelling its window is anchored by: the bound anchor is read instead.
+            anchor = read(StarKey(path=r.anchor))
+            if not isinstance(anchor, StarKey):
+                return None
+            star_anchors[r] = anchor.path
+        if r in mapping or not isinstance(r, (AggregateKey, FieldKey, FieldSqlKey, StarKey)):
             continue
-        read = _lowered_reference(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame)
-        if read is None:
+        found = read(r)
+        if found is None:
             return None
-        mapping[r] = read
+        mapping[r] = found
     read_key = substitute_value_keys(key, mapping) if mapping else key
+    by_read = {substitute_value_keys(w, mapping): anchor for w, anchor in star_anchors.items()}
     windows: Dict[ValueKey, ValueKey] = {}
     for w in outside_aggregates(read_key):
-        if isinstance(w, WindowKey) and w.row_level and w not in windows and (anchor := _window_anchor(w)) != w.anchor:
+        if not isinstance(w, WindowKey) or not w.row_level or w in windows:
+            continue
+        anchor = by_read[w] if w in by_read else _window_anchor(w)
+        if anchor != w.anchor:
             windows[w] = w.model_copy(update={"anchor": anchor})
     return substitute_value_keys(read_key, windows) if windows else read_key
 
 
+def _reads_a_star(window: WindowKey) -> bool:
+    return any(isinstance(leaf, StarKey) for leaf in walk_value_keys(window))
+
+
 def _lowered_reference(
-    r: AggregateKey | FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset,
+    r: AggregateKey | FieldKey | FieldSqlKey | StarKey, *, home: SlayerDataset, host: SlayerDataset,
     datasets_by_name: Dict[str, SlayerDataset], frame: Optional[Frame],
 ) -> Optional[ValueKey]:
     """An aggregate or a reference of ``lowered_read``, read by ``home``: a reference by the cells' ``frame``, else from
-    its anchor's frame."""
+    its anchor's frame; a row-level star as a reference at its path."""
     if isinstance(r, AggregateKey):
         return _lowered_aggregate(r, home=home, host=host, datasets_by_name=datasets_by_name)
+    if isinstance(r, StarKey):
+        found = _lowered_reference(FieldKey(path=r.path, leaf="*"), home=home, host=host,
+                                   datasets_by_name=datasets_by_name, frame=frame)
+        return None if not isinstance(found, (FieldKey, FieldSqlKey)) else StarKey(path=found.path)
     return _read_leaf(r if frame is not None else _frame_anchored(r), home=home, host=host,
                       datasets_by_name=datasets_by_name, frame=frame)
 
