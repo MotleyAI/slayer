@@ -1409,17 +1409,13 @@ def _anchored_saved_metric(
     if walked is None:
         return None
     terminal = walked[0]
-    # a path from another dataset back to the host names the host's own metric
-    back_at_host = terminal.name == host.name
-    if back_at_host and anchor.name == host.name:
+    if terminal.name == host.name and anchor.name == host.name:
         return None
     metric = peek_dataset_member(dataset=terminal, name=parts[-1], quoted=quoted[-1])
     if not isinstance(metric, DatasetMetric):
         return None
 
     def host_path() -> KeyPath:
-        if back_at_host:
-            return ()
         route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
         return _walk_relationship_chain(
             via=route, hop_path=rest[:-1], host=host, bundle=bundle, parts=parts, leaf=rest[-1], quoted=flags,

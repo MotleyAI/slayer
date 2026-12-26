@@ -66,6 +66,7 @@ def metric_datasets() -> list[SlayerDataset]:
     return [_payer_customers(), _payer_orders("orders", metrics=[
         DatasetMetric(name="revenue", expression="sum(amount)"),
         DatasetMetric(name="looped", expression="sum(customers.orders.amount)"),
+        DatasetMetric(name="payer_copy", expression="payer_id"),
     ])]
 
 
@@ -275,6 +276,16 @@ class TestAWrittenRouteIsTakenAsWritten:
         assert routed == own
         with pytest.raises(CircularRelationshipPathError):
             await run(metric_payer, population="orders", dimensions=["orders.order_id"], metrics=["orders.looped"])
+
+    @pytest.mark.parametrize("route", ["customers.orders", "customers.orders.customers.orders"])
+    async def test_row_valued_saved_metric_over_the_route_reads_as_its_field(self, metric_payer, route) -> None:
+        def query(leaf: str) -> dict[str, Any]:
+            return {"population": "orders", "dimensions": ["orders.order_id", f"{route}.{leaf}"],
+                    "filters": [f"{route}.{leaf} = 4"]}
+
+        saved = rows(await run(metric_payer, **query("payer_copy")))
+        assert saved == rows(await run(metric_payer, **query("payer_id")))
+        assert saved == _sorted([(10, 4), (13, 4)])
 
     async def test_definition_that_revisits_is_refused_at_save(self, tmp_path) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))

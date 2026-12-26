@@ -29,7 +29,7 @@ dataset over the `orders` table with the same fields and relationship.
 
 #### Scenario: A twin dataset gives the same rows
 - **WHEN** the same query names `population: "twin"`
-- **THEN** it returns the same four rows
+- **THEN** the rows are `(1, 50)`, `(2, 170)`, `(4, 7)` and `(NULL, NULL)`, the rows `population: "orders"` gives
 
 #### Scenario: A dimension over the route reads sibling rows
 - **WHEN** the payer seed is queried with `population: "orders"` and the dimensions `orders.order_id` and `customers.orders.payer_id`

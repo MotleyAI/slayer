@@ -154,7 +154,8 @@ async def test_names_load_with_no_warning(engine: SlayerQueryEngine) -> None:
 async def test_a_dotted_name_and_a_path_stay_apart(backend: str) -> None:
     """Spec scenario: A dotted name and a path stay apart."""
     async with names_engine(backend, documents=(DOTTED,)) as eng:
-        response = await eng.execute({"dimensions": [{"field": "orders.order_id", "alias": "id"},
+        response = await eng.execute({"population": "orders",
+                                      "dimensions": [{"field": "orders.order_id", "alias": "id"},
                                                      {"field": 'orders."amount.usd"', "alias": "field"},
                                                      {"field": "orders.amount.usd", "alias": "path"}]})
     assert sorted((r["id"], _plain(r["field"]), _plain(r["path"])) for r in response.data) == [

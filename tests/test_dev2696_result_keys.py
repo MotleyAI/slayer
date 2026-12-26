@@ -98,7 +98,8 @@ async def test_names_differing_in_a_space_and_an_underscore_are_two_columns(engi
 async def test_a_dotted_name_keys_unambiguously(backend: str) -> None:
     """Spec scenario: A dotted name keys unambiguously."""
     async with names_engine(backend, documents=(DOTTED,)) as eng:
-        columns = await _columns(eng, {"dimensions": ['orders."amount.usd"', "orders.amount.usd"]})
+        columns = await _columns(eng, {"population": "orders",
+                                       "dimensions": ['orders."amount.usd"', "orders.amount.usd"]})
     assert columns == ['orders."amount.usd"', "orders.amount.usd"]
 
 
