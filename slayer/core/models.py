@@ -1332,18 +1332,18 @@ class JoinedColumns(BaseModel):
 
 
 class RepeatedRows(BaseModel):
-    """Rows of ``alias`` a joined relation may repeat: the join adding ``joined`` (``join`` as written) may match one
-    of its rows more than once; ``read`` is how a column reading them is written over the joined relation."""
+    """Rows of ``alias`` a joined relation may repeat: the join adding ``joined`` (its ``condition`` as written) may
+    match one of its rows more than once; ``read`` is how a column reading them is written over the joined relation."""
 
     model_config = ConfigDict(frozen=True)
 
     alias: str
     joined: str
-    join: str
+    condition: str
     read: str = ""
 
 
-class JoinRepetition(BaseModel):
+class RowRepetition(BaseModel):
     """Which aliases' rows a joined relation's joins may repeat (semantics Axiom 16): each rule ``(alias, by)`` says the
     aliases ``by`` match at most one row of ``alias``; ``joins`` is each alias's join as written."""
 
@@ -1375,7 +1375,7 @@ class JoinRepetition(BaseModel):
         alias = next((a for a in self.aliases if a in read and len(self._reached(frozenset({a}))) < len(self.aliases)),
                      next(a for a in self.aliases if a in read))
         joined = other if other in self.joins else alias
-        return RepeatedRows(alias=alias, joined=joined, join=self.joins.get(joined, ""))
+        return RepeatedRows(alias=alias, joined=joined, condition=self.joins.get(joined, ""))
 
 
 def empty_value(*, agg: str, definition: Aggregation | None, element_type: DataType | None = None) -> EmptyValue:
@@ -1979,7 +1979,7 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: a joined population's joint rows, each alias set's dataset by its aliases.
     _joint_rows: dict[frozenset[str], str] = PrivateAttr(default_factory=dict)
     # Runtime-only: which aliases' rows a joined population's joins may repeat.
-    _repetition: JoinRepetition | None = PrivateAttr(default=None)
+    _repetition: RowRepetition | None = PrivateAttr(default=None)
     # Runtime-only: each column of a stage that reads rows a join may have repeated.
     _repeated_rows: dict[str, RepeatedRows] = PrivateAttr(default_factory=dict)
     # Runtime-only: a raw-row stage's carried aliases (each its edge), their rows, and each one's identity column and
@@ -2406,11 +2406,11 @@ class SlayerDataset(DatasetPart):
         return out
 
     @property
-    def repetition(self) -> JoinRepetition | None:
+    def repetition(self) -> RowRepetition | None:
         """A joined population's repetition rules; ``None`` for any other dataset."""
         return self._repetition
 
-    def with_repetition(self, repetition: JoinRepetition) -> "SlayerDataset":
+    def with_repetition(self, repetition: RowRepetition) -> "SlayerDataset":
         out = self.model_copy()
         out._repetition = repetition
         return out

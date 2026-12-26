@@ -38,7 +38,7 @@ from slayer.engine.extensions import apply_query_extensions, query_reference_par
 from slayer.engine.field_dependency import row_read_closure
 from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.joined import (
-    carried_aliases, carried_fields, carried_stages, free_name, host_column, joint_alias_sets, joined_population,
+    carried_aliases, carried_fields, carried_stages, free_name, host_field, joint_alias_sets, joined_population,
 )
 from slayer.engine.normalization import normalize_query
 from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, union_repeated
@@ -322,7 +322,7 @@ class _StagePlanner:
         if source is None or not source.repeated:
             return
         spelling = source.display.name if source.display is not None else source.relation_name
-        warnings = refuse_or_warn(repeated_reads(query, population=spelling, columns=source.repeated),
+        warnings = refuse_or_warn(repeated_reads(query, population=spelling, fields=source.repeated),
                                   mode=query.to_many_handling)
         if warnings:
             self.state.planned[index] = planned.model_copy(update={"repeated_rows": warnings})
@@ -339,7 +339,7 @@ class _StagePlanner:
             return
         # A host field only a pass-through column holds; any other output name is merely taken.
         public = {held: f.name for f in reversed(schema.fields) if f.pass_through is not None
-                  and (held := host_column(bundle.population, f.pass_through)) is not None}
+                  and (held := host_field(bundle.population, f.pass_through)) is not None}
         taken = {f.name for f in schema.fields}
         carried = carried_fields(bundle.population, public=public, taken=taken, bundle=bundle)
         if not carried.dimensions and not carried.metrics:
@@ -431,7 +431,7 @@ class _StagePlanner:
         self.state.displays[relation] = display
         # ``union all`` keeps each branch's repeated rows; every other set operation keeps distinct rows.
         repeated = union_repeated([(s.repeated, [f.name for f in c]) for s, c in zip(schemas, public)],
-                                  columns=[f.name for f in fields]) if query.operation == "union" and query.all else {}
+                                  fields=[f.name for f in fields]) if query.operation == "union" and query.all else {}
         self.state.schemas[relation] = StageSchema(relation_name=relation, fields=fields, grain=None, display=display,
                                                    repeated=repeated)
         wrapper = SlayerQuery(

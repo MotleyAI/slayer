@@ -1243,7 +1243,7 @@ def _joined_metric_owner(
     return owners[0] if owners else None
 
 
-def _reads_columns(scope: DatasetScope) -> bool:
+def _reads_own_fields(scope: DatasetScope) -> bool:
     """``alias.field`` reads the scope's own column: in a join's ``on``, and over an alias set's joint rows."""
     return scope.operands or (scope.population is not None and bool(scope.population.joint_members))
 
@@ -1728,7 +1728,7 @@ def _resolve_anchored(
     metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
-    own = _joined_field(parts, host=host, quoted=quoted) if _reads_columns(scope) else None
+    own = _joined_field(parts, host=host, quoted=quoted) if _reads_own_fields(scope) else None
     if own is not None:
         return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
@@ -2224,7 +2224,7 @@ def _source_anchors(
             continue
         if not isinstance(node, DottedRef):
             return None
-        if _reads_columns(scope) and scope.population is not None and _joined_field(
+        if _reads_own_fields(scope) and scope.population is not None and _joined_field(
                 node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
             found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
             continue

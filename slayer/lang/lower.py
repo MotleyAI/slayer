@@ -98,6 +98,8 @@ class Conversion(BaseModel):
     parts: List[WrittenPart] = []
     #: Lowered under the ``ossie`` conformance.
     strict: bool = False
+    #: Each column of a raw-row subquery the lowering added, by its name: the reference it holds, as written.
+    respelled: Dict[str, str] = {}
 
     def written(self, part: QueryPart) -> Optional[str]:
         """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
@@ -154,9 +156,11 @@ class _Item(BaseModel):
     index: int = -1
     #: Written in the statement: its entry is placed at it.
     shown: bool = True
-    #: Its duplicate-sensitive aggregates outside ``AGG(…)``, as written; ``staged`` over its join's raw rows.
+    #: Its duplicate-sensitive aggregates outside ``AGG(…)``, as written; ``staged`` over its join's raw rows, and
+    #: ``shown`` as written there when its alias only keeps its output name.
     aggregates: List[str] = []
     staged: bool = False
+    shown_as: Optional[str] = None
 
 
 class _Cte(BaseModel):
@@ -443,8 +447,11 @@ class Lowering:
         self._datasets: Dict[Tuple[str, str], CatalogDataset] = {}
         self._keys = 0
         self._relationships = 0
-        #: Each select item expression of a ``SELECT`` read over its join's raw rows: its naked aggregates as written.
+        #: Each select item expression of a ``SELECT`` read over its join's raw rows: its naked aggregates as written;
+        #: those given an alias for their output name; each raw-row column's reference as written.
         self._staged_aggregates: Dict[int, List[str]] = {}
+        self._staged_named: Set[int] = set()
+        self.respelled: Dict[str, str] = {}
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
         #: pinned to; minted against the statement's names.
         self.unit = mint("unit", taken=())
@@ -498,6 +505,9 @@ class Lowering:
             return query
         for i, item in enumerate(staged.query.body.items):
             self._staged_aggregates[id(item.expr)] = staged.aggregates[i]
+            if i in staged.named:
+                self._staged_named.add(id(item.expr))
+        self.respelled.update(staged.columns)
         return staged.query
 
     def _rows_name(self, taken: Set[str]) -> str:
@@ -513,6 +523,10 @@ class Lowering:
 
     def is_staged(self, expr: SqlExpr) -> bool:
         return id(expr) in self._staged_aggregates
+
+    def shown_as(self, expr: SqlExpr) -> Optional[str]:
+        """How a staged item whose alias only keeps its output name is shown: as written."""
+        return expr.text if id(expr) in self._staged_named else None
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
@@ -568,7 +582,7 @@ class Lowering:
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
                           native_named=sorted(self.native_named), native_final=self.native_final,
-                          parts=self.written, strict=self.strict)
+                          parts=self.written, strict=self.strict, respelled=self.respelled)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -1306,7 +1320,8 @@ class _SelectLowering:
         of_measure = isinstance(tree, (Ref, DottedRef)) and use.aggregate and not use.fields
         return _Item(name=name, text=expr.text, alias=alias, output=output, tree=bound, kind=kind, fields=use.fields,
                      window=use.window, partitioned=use.partitioned, options=item.options, of_measure=of_measure,
-                     aggregates=self.owner.aggregates_of(expr), staged=self.owner.is_staged(expr))
+                     aggregates=self.owner.aggregates_of(expr), staged=self.owner.is_staged(expr),
+                     shown_as=self.owner.shown_as(expr))
 
     @staticmethod
     def default_name(expr: SqlExpr) -> str:
@@ -1737,7 +1752,7 @@ class _SelectLowering:
         if same is None and not self.keyed_entries:
             self.settle_alias(native, item, entry=entry, listed=listed, identity=identity)
         if item.shown:
-            native.written.append(WrittenPart(kind=listed, index=len(entries), text=item.alias or item.text,
+            native.written.append(WrittenPart(kind=listed, index=len(entries), text=item.shown_as or item.alias or item.text,
                                               native=entry.get("alias"), aggregates=item.aggregates,
                                               staged=item.staged))
         # A repeated entry: the native query reads it as one column of the response.
@@ -1955,8 +1970,8 @@ class _SelectLowering:
             for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed):
                 native.dimensions.append({"field": text_of(inner), "alias": alias})
             return await self.finish(native)
-        # Over a join, its rows are a stage: composed into its reader, an aggregate there would count once.
-        if limited or windowed or self.source.joined:
+        # Over a written join, its rows are a stage: composed into its reader, an aggregate there would count once.
+        if limited or windowed or (self.source.joined and not self.keyed and not self.joined):
             return None, await self.raw_stage(filters=filters)
         return None, self.composed(filters=filters)
 

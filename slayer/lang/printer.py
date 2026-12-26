@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from pydantic import BaseModel
+
 from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.models import DatasetRelationship
 from slayer.core.query import SetQuery, SlayerQuery, query_list_entry
 from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
     GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
-    SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings, parse_expr,
-    render_statement, walk_parsed,
+    SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings,
+    canonical_metric_text, parse_expr, render_statement, walk_parsed,
 )
 from slayer.lang.lower import looks_aggregate
 
@@ -102,6 +104,8 @@ class _Printed:
 
     def __init__(self, dump: Dict[str, Any]) -> None:
         self.dump = dump
+        #: The query prints under ``native_names``.
+        self.native = False
         self.dimensions = [_entry(d, "field") for d in dump.get("dimensions") or []]
         self.time_dimensions = list(dump.get("time_dimensions") or [])
         self.metrics = [_entry(m, "metric") for m in dump.get("metrics") or []]
@@ -123,10 +127,22 @@ class _Printed:
             return True
         for text in self.texts():
             tree = _parsed(text)
-            if tree is None or binds_in_strings(text) or any(isinstance(n, (Ref, Placeholder)) or _nested_aggregate(n)
-                                                             for n in walk_parsed(tree)):
+            if tree is None or binds_in_strings(text):
+                return True
+            windows = {id(n.function) for n in walk_parsed(tree) if isinstance(n, WindowCall)}
+            if any(isinstance(n, (Ref, Placeholder)) or _nested_aggregate(n, windows) for n in walk_parsed(tree)):
                 return True
         return False
+
+    @property
+    def joined(self) -> bool:
+        """Over a joined population: each aggregation prints as ``AGG`` of it (lang/printer)."""
+        return isinstance(self.dump.get("population"), dict)
+
+    def counted(self, text: str) -> str:
+        """``text`` as the statement spells it: read natively, an aggregation over a joined population already counts
+        once."""
+        return _counted_once(text) if self.joined and not self.native else text
 
     def items(self) -> List[SelectItem]:
         items = [self.item(d["field"], d, [("label", d.get("label")),
@@ -135,7 +151,8 @@ class _Printed:
         items += [self.item(f"date_trunc('{t['granularity']}', {t['field']})", t,
                             [("label", t.get("label")), ("date_range", t.get("date_range"))])
                   for t in self.time_dimensions]
-        items += [self.item(_metric_text(m["metric"]), m, [(key, m.get(field)) for field, key in _METRIC_KEYS])
+        items += [self.item(self.counted(_metric_text(m["metric"])), m,
+                            [(key, m.get(field)) for field, key in _METRIC_KEYS])
                   for m in self.metrics]
         return items
 
@@ -155,7 +172,8 @@ class _Printed:
         for text in self.filters:
             tree = _parsed(text)
             wrapped = _is_bool(tree, "and") or (_is_bool(tree, "or") and len(self.filters) > 1)
-            clauses[_clause(tree, windowed=windowed)].append(f"({text})" if wrapped else text)
+            printed = self.counted(text)
+            clauses[_clause(tree, windowed=windowed)].append(f"({printed})" if wrapped else printed)
         where, having, qualify = (_expr(" AND ".join(c)) if c else None for c in clauses.values())
         return where, having, qualify
 
@@ -171,7 +189,7 @@ class _Printed:
         return GroupBy() if unread else None
 
     def order_by(self) -> Tuple[SqlOrderItem, ...]:
-        return tuple(SqlOrderItem(expr=_expr(o["field"]), descending=o.get("direction") == "desc",
+        return tuple(SqlOrderItem(expr=_expr(self.counted(o["field"])), descending=o.get("direction") == "desc",
                                   nulls=o.get("nulls") or "default") for o in self.order)
 
     def settings(self, *, top: bool, native_names: bool) -> Optional[SqlOptions]:
@@ -235,9 +253,46 @@ def _operand(name: str, alias: Optional[str]) -> TableName:
     return TableName(parts=(SqlName(name=name),), alias=SqlName(name=alias) if alias and alias != name else None)
 
 
-def _nested_aggregate(node: Any) -> bool:
-    """An aggregate whose argument holds an aggregate."""
-    return isinstance(node, AggCall) and any(_aggregating(n) for n in list(walk_parsed(node))[1:])
+def _nested_aggregate(node: Any, windows: Set[int]) -> bool:
+    """An aggregate whose argument holds an aggregate; a window's function, which SQL reads alike, is none."""
+    return isinstance(node, AggCall) and id(node) not in windows and any(
+        _aggregating(n) for n in list(walk_parsed(node))[1:])
+
+
+#: Stands for the ``i``-th aggregation call while the rest of an expression prints.
+_MARK = "zzslayeragg{}zz"
+
+
+def _counted_once(text: str) -> str:
+    """``text`` with each outermost aggregation call as ``AGG(<call>)``, a window over one staying outside it: its
+    count-once spelling over a joined population."""
+    tree = _parsed(text)
+    if tree is None or isinstance(tree, (Ref, DottedRef)):
+        return text
+    calls: List[AggCall] = []
+    marked = _marked(tree, calls)
+    if not calls:
+        return text
+    out = canonical_metric_text(marked)
+    for i, call in enumerate(calls):
+        out = out.replace(_MARK.format(i), f"AGG({canonical_metric_text(call)})")
+    return out
+
+
+def _marked(node: Any, calls: List[AggCall]) -> Any:
+    if isinstance(node, AggCall) and node.agg.upper() not in ("METRIC", "GROUPING"):
+        calls.append(node)
+        return Ref(name=_MARK.format(len(calls) - 1))
+    if isinstance(node, WindowCall) and isinstance(node.function, AggCall):
+        function = node.function.model_copy(update={f: _marked(getattr(node.function, f), calls)
+                                                    for f in ("source", "args", "kwargs", "filter")})
+        return node.model_copy(update={"function": function, "partition": _marked(node.partition, calls),
+                                       "order": _marked(node.order, calls)})
+    if isinstance(node, tuple):
+        return tuple(_marked(n, calls) for n in node)
+    if isinstance(node, BaseModel):
+        return node.model_copy(update={f: _marked(getattr(node, f), calls) for f in type(node).model_fields})
+    return node
 
 
 def _metric_text(text: str) -> str:
@@ -251,6 +306,7 @@ def _metric_text(text: str) -> str:
 def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
     printed = _Printed(dump)
     native_names = staged or printed.native_names()
+    printed.native = native_names
     where, having, qualify = printed.clauses()
     population = dump.get("population")
     select = SqlSelect(

@@ -14,7 +14,7 @@ from slayer.core.keys import (
     AggregateKey, ArithmeticKey, FieldKey, TransformKey, ValueKey, split_top_level_and, walk_value_keys,
 )
 from slayer.core.models import (
-    DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, JoinRepetition, RelationshipOrigin, SlayerDataset,
+    DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RowRepetition, RelationshipOrigin, SlayerDataset,
 )
 from slayer.core.minting import mint
 from slayer.core.names import match_name, quoted_name
@@ -334,7 +334,7 @@ def _key(name: str, *, side: _Side, operands: Dict[str, SlayerDataset], which: s
     return f'"{alias}"."{field}"'
 
 
-def _written_join(step: RelationJoin) -> str:
+def _written_step(step: RelationJoin) -> str:
     """A join as its query writes it: its ``ON``, ``USING``, ``NATURAL``, ``UNNEST`` or ``CROSS JOIN``."""
     if step.unnest is not None:
         return f"UNNEST({step.unnest})" + (f" ON {step.on}" if step.on else "")
@@ -345,18 +345,18 @@ def _written_join(step: RelationJoin) -> str:
     return "NATURAL" if step.natural else "CROSS JOIN"
 
 
-def _written_joins(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, str]:
+def _written_steps(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, str]:
     """Each alias's join as written, a nested relation's own aliases by their own joins."""
     for step in relation.joins:
         if step.relation is not None:
-            _written_joins(step.relation, out)
+            _written_steps(step.relation, out)
         for alias in step.aliases():
-            out.setdefault(alias, _written_join(step))
+            out.setdefault(alias, _written_step(step))
     return out
 
 
 def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping[str, SlayerDataset],
-                columns: Mapping[str, JoinedColumns]) -> JoinRepetition:
+                columns: Mapping[str, JoinedColumns]) -> RowRepetition:
     """Which aliases' rows the joins of ``tree`` may repeat: an alias is matched at most once by the aliases whose
     values its join condition equates with every field of one of its keys (semantics Axiom 1)."""
     owner = {c: (a, f) for a, held in columns.items() for f, c in held.fields.items()}
@@ -375,7 +375,7 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
         for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]:
             if key and all(f in fields for f in key):
                 rules.append((alias, frozenset(a for f in key for a in fields[f])))
-    return JoinRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_joins(relation, {}))
+    return RowRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_steps(relation, {}))
 
 
 def _steps(tree: JoinedTree) -> List[JoinedStep]:
@@ -742,7 +742,7 @@ def carried_fields(host: SlayerDataset, *, public: Mapping[str, str], taken: Set
     return Carried(dimensions=list(dims.values()), metrics=[_renamed(m, renames) for m in metrics], aliases=aliases)
 
 
-def host_column(host: SlayerDataset, through: PassThrough) -> Optional[str]:
+def host_field(host: SlayerDataset, through: PassThrough) -> Optional[str]:
     """The column of ``host`` a pass-through stage output reads: its field, or a joined alias's field's own column."""
     if not through.path:
         return through.field

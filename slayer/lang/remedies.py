@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import re
 from typing import Optional
 
 from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
@@ -117,10 +118,28 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     entry = getattr(error, "entry", None)
     place = conversion.written(entry) if entry is not None else None
     stage = entry.stage if entry is not None else None
-    remedies = [r.spelled(lambda ref: _written(ref, conversion=conversion, stage=stage))
+    remedies = [r.spelled(lambda ref: _respelled(_written(ref, conversion=conversion, stage=stage), conversion))
                 for r in getattr(error, "remedies", [])]
     fix = remedies_text(remedies, remedy_sql) if remedies else error.suggestion
-    return error.restated(location=place, suggestion=fix)
+    return error.restated(location=place, suggestion=fix, summary=_respelled(error.summary, conversion))
+
+
+def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
+    """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written."""
+    if not conversion.respelled:
+        return error
+    error.args = tuple(_respelled(a, conversion) if isinstance(a, str) else a for a in error.args)
+    for key, value in vars(error).items():
+        if isinstance(value, str):
+            setattr(error, key, _respelled(value, conversion))
+    return error
+
+
+def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:
+    """``text`` naming each raw-row column the lowering added by the reference it holds, as written."""
+    if not text or not conversion.respelled:
+        return text
+    return re.sub(r"\b_r\d+\b", lambda m: conversion.respelled.get(m.group(0), m.group(0)), text)
 
 
 def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None) -> str:

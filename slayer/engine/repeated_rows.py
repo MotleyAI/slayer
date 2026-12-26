@@ -38,7 +38,7 @@ def _alias_read(key: ValueKey, *, root: SlayerDataset) -> Optional[str]:
 
 
 def stage_repeated(fields: Mapping[str, ValueKey], *, root: Optional[SlayerDataset]) -> Dict[str, RepeatedRows]:
-    """The columns of a raw-row stage over ``root`` (each column's key in ``fields``) that read rows a join may have
+    """The fields of a raw-row stage over ``root`` (each one's key in ``fields``) that read rows a join may have
     repeated."""
     if root is None:
         return {}
@@ -46,14 +46,14 @@ def stage_repeated(fields: Mapping[str, ValueKey], *, root: Optional[SlayerDatas
 
 
 def union_repeated(branches: Sequence[Tuple[Mapping[str, RepeatedRows], Sequence[str]]], *,
-                   columns: Sequence[str]) -> Dict[str, RepeatedRows]:
-    """The columns of a ``union all`` whose column at the same position in a branch (``(its columns remembering
-    repeated rows, its column names)``) remembers repeated rows."""
+                   fields: Sequence[str]) -> Dict[str, RepeatedRows]:
+    """The fields of a ``union all`` whose field at the same position in a branch (``(its fields remembering repeated
+    rows, its field names)``) remembers repeated rows."""
     out: Dict[str, RepeatedRows] = {}
     for own, names in branches:
-        for column, name in zip(columns, names):
+        for field, name in zip(fields, names):
             if name in own:
-                out.setdefault(column, own[name])
+                out.setdefault(field, own[name])
     return out
 
 
@@ -70,11 +70,12 @@ class RepeatedRead(BaseModel):
 
     def text(self) -> str:
         return repeated_rows_text(aggregation=self.aggregation, location=self.part.native(), alias=self.rows.alias,
-                                  joined=self.rows.joined, join=self.rows.join, fix=self.fix)
+                                  joined=self.rows.joined, condition=self.rows.condition, fix=self.fix)
 
     def warning(self) -> RepeatedRowsWarning:
         return RepeatedRowsWarning(aggregation=self.aggregation, location=self.part.native(), alias=self.rows.alias,
-                                   joined=self.rows.joined, join=self.rows.join, fix=self.fix, entry=self.part)
+                                   joined=self.rows.joined, condition=self.rows.condition, fix=self.fix,
+                                   entry=self.part)
 
     def refusal(self) -> RepeatedRowsError:
         error = RepeatedRowsError(summary=self.text(), part=self.part, suggestion=self.fix)
@@ -82,10 +83,10 @@ class RepeatedRead(BaseModel):
         return error
 
 
-def repeated_reads(query: SlayerQuery, *, population: str, columns: Mapping[str, RepeatedRows]) -> List[RepeatedRead]:
-    """Each duplicate-sensitive aggregation of ``query`` reading a column of its population (spelled ``population``)
-    that remembers rows a join may have repeated (``columns``)."""
-    if not columns:
+def repeated_reads(query: SlayerQuery, *, population: str, fields: Mapping[str, RepeatedRows]) -> List[RepeatedRead]:
+    """Each duplicate-sensitive aggregation of ``query`` reading a field of its population (spelled ``population``)
+    that remembers rows a join may have repeated (``fields``)."""
+    if not fields:
         return []
     out: List[RepeatedRead] = []
     for part, text in _parts(query):
@@ -96,17 +97,17 @@ def repeated_reads(query: SlayerQuery, *, population: str, columns: Mapping[str,
         for node in walk_parsed(parsed):
             if not isinstance(node, AggCall) or node.distinct or not duplicate_sensitive(node.agg):
                 continue
-            found = next((c for r in _source_refs(node) if (c := _column(r, population=population, columns=columns))),
+            found = next((f for r in _source_refs(node) if (f := _stage_field(r, population=population, fields=fields))),
                          None)
             if found is None:
                 continue
             written = canonical_metric_text(node)
             if any(r.aggregation == written for r in out):
                 continue  # one warning per aggregation, at its first place
-            over = canonical_metric_text(_over_the_join(node, population=population, columns=columns))
+            over = canonical_metric_text(_over_the_relation(node, population=population, fields=fields))
             fix = (f"Write {over} in a query whose population is the joined relation: there it counts each row of the "
                    f"aliases it reads once.")
-            out.append(RepeatedRead(part=part, aggregation=written, rows=columns[found], fix=fix))
+            out.append(RepeatedRead(part=part, aggregation=written, rows=fields[found], fix=fix))
     return out
 
 
@@ -133,17 +134,17 @@ def _source_refs(node: AggCall) -> List[DottedRef]:
     return [n for n in walk_parsed(node.source) if isinstance(n, DottedRef) and id(n) not in nested]
 
 
-def _column(ref: DottedRef, *, population: str, columns: Mapping[str, RepeatedRows]) -> Optional[str]:
+def _stage_field(ref: DottedRef, *, population: str, fields: Mapping[str, RepeatedRows]) -> Optional[str]:
     if len(ref.parts) != 2 or match_name(name=ref.parts[0], declared=[population], quoted=ref.quoted_at(0)) is None:
         return None
-    return match_name(name=ref.parts[1], declared=list(columns), quoted=ref.quoted_at(1))
+    return match_name(name=ref.parts[1], declared=list(fields), quoted=ref.quoted_at(1))
 
 
-def _over_the_join(node: AggCall, *, population: str, columns: Mapping[str, RepeatedRows]) -> AggCall:
-    """``node`` with each column of ``population`` read as the joined relation writes it."""
+def _over_the_relation(node: AggCall, *, population: str, fields: Mapping[str, RepeatedRows]) -> AggCall:
+    """``node`` with each field of ``population`` read as the joined relation writes it."""
     def respell(ref):
-        column = _column(ref, population=population, columns=columns) if isinstance(ref, DottedRef) else None
-        return ref if column is None or not columns[column].read else parse_expr(columns[column].read)
+        found = _stage_field(ref, population=population, fields=fields) if isinstance(ref, DottedRef) else None
+        return ref if found is None or not fields[found].read else parse_expr(fields[found].read)
     return node.model_copy(update={"source": map_refs(node.source, respell)})
 
 

@@ -118,7 +118,7 @@ class Materialization(BaseModel):
     dedup_key: Tuple[str, str, str]
 
 
-def _own_column(ref: FieldKey, *, root: SlayerDataset) -> FieldKey:
+def _relation_field(ref: FieldKey, *, root: SlayerDataset) -> FieldKey:
     """An alias's field over a joined relation's to-one hop to the alias's rows, read as the relation's own column, which
     it equals by construction (semantics Law 6)."""
     if len(ref.path) != 1 or not isinstance(ref.path[0], str) or ref.path[0] not in root.joined_aliases:
@@ -331,7 +331,7 @@ class ScopeFrame(BaseModel):
                 raise ValueError(f"attached value {ref.attach!r} has no attached producer field in this scope")
             return attached.copy()
         if isinstance(ref, FieldKey):
-            ref = _own_column(ref, root=self.root_dataset)
+            ref = _relation_field(ref, root=self.root_dataset)
             declared = self._plain_field(ref)
             if declared is None:
                 raise UnknownReferenceError(

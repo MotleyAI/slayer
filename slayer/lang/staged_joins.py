@@ -59,11 +59,13 @@ def _walk(node: Any) -> List[Any]:
 
 
 class Staged(BaseModel):
-    """A ``SELECT`` read over its join's raw rows: the rewritten query, and each of its select items' naked
-    aggregates as written."""
+    """A ``SELECT`` read over its join's raw rows: the rewritten query, each of its select items' naked aggregates as
+    written, the items its output name was given an alias for, and each subquery column's reference as written."""
 
     query: Any
     aggregates: Dict[int, List[str]]
+    named: Set[int] = set()
+    columns: Dict[str, str] = {}
 
 
 def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
@@ -72,7 +74,8 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
     each measure and ``AGG(<aggregate>)`` its measure column there; ``None`` when it holds none (``mint`` names the
     subquery)."""
     select = query.body
-    if not isinstance(select, SqlSelect) or not isinstance(select.source, JoinedTable) or not _stageable(query):
+    if not isinstance(select, SqlSelect) or not isinstance(select.source, JoinedTable) or _native_names(query) \
+            or not _stageable(query):
         return None
     if not any(naked_aggregates(t) for t in _trees(query)):
         return None
@@ -80,12 +83,14 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
     rewriter = _Rewriter(relation=name, aliases={i.alias.name.casefold() for i in select.items if i.alias})
     items = []
     aggregates: Dict[int, List[str]] = {}
+    named: Set[int] = set()
     for item in select.items:
         assert item.expr is not None
         written = naked_aggregates(item.expr.tree)
         alias = item.alias
         if alias is None and isinstance(item.expr.tree, (Ref, DottedRef)):
             alias = SqlName(name=_default_name(item.expr))  # the output name its column reference gave it
+            named.add(len(items))
         expr = rewriter.expr(item.expr, outer=False).model_copy(update={"text": item.expr.text,
                                                                         "unbound": item.expr.unbound})
         rewritten = item.model_copy(update={"expr": expr, "alias": alias})
@@ -102,7 +107,13 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
         "group_by": group_by, "having": having, "qualify": qualify,
     })
     return Staged(query=query.model_copy(update={"body": outer, "order_by": order, "extensions": ()}),
-                  aggregates=aggregates)
+                  aggregates=aggregates, named=named, columns={c: w for w, c in rewriter.columns.items()})
+
+
+def _native_names(query: SqlQuery) -> bool:
+    """Read under ``native_names``: its texts are native, where an aggregation over a join counts once."""
+    entries = query.settings.entries if query.settings is not None else ()
+    return any(e.key.name.casefold() == "native_names" and e.value is True for e in entries)
 
 
 def _stageable(query: SqlQuery) -> bool:
