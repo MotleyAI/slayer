@@ -1161,11 +1161,11 @@ def _ambiguous_linkage(items: list[str], *, paths: list[str]) -> PopulationInfer
     )
 
 
-def provisional_host(
+def inferred_host(
     query: SlayerQuery, *, anchor: DimensionAnchor, siblings: Mapping[str, str] | None = None,
 ) -> Optional[str]:
-    """The dataset an inferred stage is typed under before its rows pick its host: its dimension anchor's first
-    dataset, else the first stored dataset a metric, then a filter, names, else the first sibling stage they name,
+    """The dataset an inferred stage is bound under, read from its dimensions and named datasets: its dimension
+    anchor's first dataset, else the first stored dataset a metric, then a filter, names, else the first sibling stage they name,
     as its identity (``siblings``: name → identity)."""
     if anchor.datasets:
         return anchor.datasets[0]

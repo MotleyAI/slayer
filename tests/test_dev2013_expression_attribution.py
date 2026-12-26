@@ -536,7 +536,7 @@ class TestDerivedColumnSpelling:
         resp = await variant_engine.execute(
             _acr(dimensions=["sales.region", "sales.prod_flag"], to_many_handling="broadcast"))
         (w,) = broadcast_warnings(resp)
-        assert [d.dimension for d in w.dimensions] == ["prod_flag"]
+        assert [d.dimension for d in w.dimensions] == ["sales.prod_flag"]
 
     async def test_undetermined_derived_parameter_refuses(self, variant_engine):
         query = sales_q(

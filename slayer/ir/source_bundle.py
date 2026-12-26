@@ -109,14 +109,14 @@ def linkage_sources(datasets: Iterable[str], linkages: Sequence[LinkageAnchor]) 
 
 class StageAnchor(BaseModel):
     """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
-    is first typed under. A linkage factor is listed by its reader."""
+    is bound under. A linkage factor is listed by its reader."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     datasets: Tuple[str, ...] = ()
     linkages: Tuple[LinkageAnchor, ...] = ()
     error: Optional[Exception] = None
-    provisional: Optional[str] = None
+    host: Optional[str] = None
 
     def required(self) -> Tuple[str, ...]:
         if self.error is not None:

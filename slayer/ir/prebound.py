@@ -22,10 +22,11 @@ instead of quietly.
 
 from __future__ import annotations
 
-from typing import List, Literal, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_walker import resolved_terminal
 from slayer.core.keys import KeyPath, TimeTruncKey, ValueKey
 from slayer.core.models import SlayerDataset
@@ -123,6 +124,9 @@ class PreboundQuery(BaseModel):
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
     # A stage rewritten from a concept query: its population as written, which its column names drop.
     written_population: Optional[str] = None
+    # Each reference the host reaches by more than one path, read from its anchor's frame → its routing error, raised
+    # where the host's own rows read it.
+    unrouted: Dict[ValueKey, UnresolvableDimensionRelationshipError] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _filter_texts_are_parallel(self) -> "PreboundQuery":
