@@ -38,7 +38,7 @@ from slayer.engine.extensions import apply_query_extensions, query_reference_par
 from slayer.engine.field_dependency import row_read_closure
 from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.joined import (
-    carried_aliases, carried_fields, carried_stages, free_name, joined_population,
+    carried_aliases, carried_fields, carried_stages, free_name, host_column, joint_alias_sets, joined_population,
 )
 from slayer.engine.normalization import normalize_query
 from slayer.engine.cardinality.unrelated import stamp_unrelated
@@ -314,8 +314,8 @@ class _StagePlanner:
         if schema is None or bundle is None or bundle.population is None or planned.grain is not None:
             return
         # A host field only a pass-through column holds; any other output name is merely taken.
-        public = {f.pass_through.field: f.name for f in reversed(schema.fields)
-                  if f.pass_through is not None and not f.pass_through.path}
+        public = {held: f.name for f in reversed(schema.fields) if f.pass_through is not None
+                  and (held := host_column(bundle.population, f.pass_through)) is not None}
         taken = {f.name for f in schema.fields}
         carried = carried_fields(bundle.population, public=public, taken=taken, bundle=bundle)
         if not carried.dimensions and not carried.metrics:
@@ -354,7 +354,8 @@ class _StagePlanner:
                 self.ensure(name, chain=chain, explicit=True)
         extended = apply_query_extensions(query=query, bundle=self.bundle)
         index = sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
-        taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays}
+        taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays,
+                 *relation.aliases()}
         name = mint(f"joined_{index}", taken=taken)
         taken.add(name)
 
@@ -374,7 +375,7 @@ class _StagePlanner:
             relation=relation, name=name, alias_names=alias_name,
             lookup=lookup,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
-            variables=query.bound_variables,
+            variables=query.bound_variables, joints=joint_alias_sets(query),
         )
         self.state.planned.extend(joined.planned)
         known = {m.name for m in self.bundle.referenced_datasets}

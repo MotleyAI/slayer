@@ -1929,6 +1929,8 @@ class SlayerDataset(DatasetPart):
     _restricts_rows: bool = PrivateAttr(default=False)
     # Runtime-only: a joined population's aliases (each its edge to that alias's rows) and their columns.
     _joined_columns: dict[str, JoinedColumns] = PrivateAttr(default_factory=dict)
+    # Runtime-only: a joined population's joint rows, each alias set's dataset by its aliases.
+    _joint_rows: dict[frozenset[str], str] = PrivateAttr(default_factory=dict)
     # Runtime-only: a raw-row stage's carried aliases (each its edge), their rows, and each one's identity column and
     # ``(column, field)`` pairs.
     _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
@@ -2350,6 +2352,21 @@ class SlayerDataset(DatasetPart):
     def with_joined_columns(self, columns: dict[str, JoinedColumns]) -> "SlayerDataset":
         out = self.model_copy()
         out._joined_columns = dict(columns)
+        return out
+
+    @property
+    def joint_members(self) -> tuple[str, ...]:
+        """The aliases whose joint rows this dataset is, holding their fields as its own; empty for any other."""
+        return self.joined_aliases if self._alias_key is not None else ()
+
+    @property
+    def joint_rows(self) -> dict[frozenset[str], str]:
+        """A joined population's joint rows: the dataset of each set of two or more aliases, by those aliases."""
+        return self._joint_rows
+
+    def with_joint_rows(self, joints: dict[frozenset[str], str]) -> "SlayerDataset":
+        out = self.model_copy()
+        out._joint_rows = dict(joints)
         return out
 
     @property

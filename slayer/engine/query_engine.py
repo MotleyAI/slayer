@@ -90,6 +90,7 @@ from slayer.core.models import (
     builtin_case_warnings,
 )
 from slayer.core.query import (
+    JoinedRelation,
     OrderItem,
     QueryMetric,
     QueryRefinement,
@@ -619,6 +620,8 @@ def _stored_stage_rows(
     anchored stage (whose rows are its population's). ``siblings``: its sibling stages' names → identities."""
     pin = stage.population_name
     spine = is_spine_query(stage)
+    if isinstance(stage.population, JoinedRelation):
+        return None
     if pin is None:
         if spine or stage.dimensions or stage.time_dimensions:
             return None

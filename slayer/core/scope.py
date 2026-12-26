@@ -241,6 +241,8 @@ class DatasetScope(BaseModel):
     anchored: bool = False
     #: Inside an aggregation read from its own frame: the query's scope, where grain references bind.
     grain: Optional["DatasetScope"] = None
+    #: A join's ``on``: ``alias.field`` reads the joined relation's own column, not the alias's rows.
+    operands: bool = False
 
     @property
     def grain_scope(self) -> "DatasetScope":

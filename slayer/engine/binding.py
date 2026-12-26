@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
+from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Sequence, Tuple, TypeGuard, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -1243,10 +1243,14 @@ def _joined_metric_owner(
     return owners[0] if owners else None
 
 
+def _reads_columns(scope: DatasetScope) -> bool:
+    """``alias.field`` reads the scope's own column: in a join's ``on``, and over an alias set's joint rows."""
+    return scope.operands or (scope.population is not None and bool(scope.population.joint_members))
+
+
 def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
                   quoted: Tuple[bool, ...]) -> Optional[FieldKey | FieldSqlKey]:
-    """``alias.field`` of a joined population, its row identity included: the joined relation's own column (semantics
-    Axiom 16), never read back through the alias's rows."""
+    """``alias.field`` of a joined relation or joint rows, its row identity included: their own column."""
     if not host.joined_aliases or len(parts) != 2:
         return None
     alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
@@ -1724,7 +1728,7 @@ def _resolve_anchored(
     metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
-    own = _joined_field(parts, host=host, quoted=quoted)
+    own = _joined_field(parts, host=host, quoted=quoted) if _reads_columns(scope) else None
     if own is not None:
         return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
@@ -2220,7 +2224,7 @@ def _source_anchors(
             continue
         if not isinstance(node, DottedRef):
             return None
-        if scope.population is not None and _joined_field(
+        if _reads_columns(scope) and scope.population is not None and _joined_field(
                 node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
             found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
             continue
@@ -2252,6 +2256,20 @@ def _frame_spelling(
     return canonical_metric_text(map_refs(parsed.source, respell))
 
 
+def _joint_rows(anchors: Sequence[SlayerDataset], *, host: SlayerDataset,
+                bundle: ResolvedSourceBundle) -> Optional[SlayerDataset]:
+    """The joint rows of the aliases of joined population ``host`` whose rows ``anchors`` are (semantics Axiom 16):
+    their distinct combinations its rows reach; ``None`` unless ``anchors`` are two or more of its aliases."""
+    if not host.joint_rows:
+        return None
+    rows = {j.to: j.name for j in host.relationships if j.name in host.joined_aliases}
+    members = {rows.get(a.name) for a in anchors}
+    if None in members or len(members) < 2:
+        return None
+    name = host.joint_rows.get(frozenset(m for m in members if m is not None))
+    return None if name is None else bundle.datasets_by_name.get(name)
+
+
 def _aggregation_frame(
     parsed: AggCall, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
 ) -> Optional[SlayerDataset]:
@@ -2261,6 +2279,9 @@ def _aggregation_frame(
     anchors = _source_anchors(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if anchors is None:
         return None
+    joint = _joint_rows(anchors, host=scope.population, bundle=bundle)
+    if joint is not None:
+        return joint
     return source_frame(
         anchors, datasets_by_name={**bundle.datasets_by_name, scope.population.name: scope.population},
         spell=lambda d: _frame_spelling(parsed, frame=d, bundle=bundle),

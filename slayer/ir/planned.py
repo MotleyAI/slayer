@@ -649,10 +649,13 @@ class PlannedJoinedRelation(BaseModel):
 
     kind: Literal["joined"] = "joined"
     tree: JoinedTree
+    #: ``(column, identity columns)``: each joint-rows identity, one number per combination of those identities.
+    joints: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
 
 
 class PlannedAliasRelation(BaseModel):
-    """The distinct rows of one alias of joined relation ``source``: its fields, keyed by its identity."""
+    """The distinct rows of one alias of joined relation ``source``, or of several (their joint rows): its fields,
+    keyed by its identity."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -664,6 +667,8 @@ class PlannedAliasRelation(BaseModel):
     identity: str
     #: The rows' identity field.
     key: str
+    #: The identities of which one at least is present in a row (empty: ``identity``).
+    present: Tuple[str, ...] = ()
 
 
 class SetRelationInput(BaseModel):

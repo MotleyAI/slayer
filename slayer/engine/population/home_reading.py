@@ -107,11 +107,25 @@ def _read_leaf(
         return None
     if anchor.name == home.name:
         return r.model_copy(update={"path": spelling[1:], "anchor": None})
+    member = _member_column(r, home=home, host=host, anchor=anchor, spelling=spelling)
+    if member is not None:
+        return member
     if is_spine(anchor):
         route = _spine_route(home, datasets_by_name=datasets_by_name, leaf=field_leaf(r), fanning=fanning)
         return None if route is None else r.model_copy(update={"path": (*route, *spelling[1:]), "anchor": None})
     return _read_through_frame(r, home=home, host=host, anchor=anchor, spelling=spelling, frame=frame,
                                datasets_by_name=datasets_by_name)
+
+
+def _member_column(
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset, spelling: KeyPath,
+) -> Optional[ValueKey]:
+    """A field of one of the aliases whose joint rows ``home`` is, as the joint rows hold it (semantics Axiom 16)."""
+    if not home.joint_members or spelling[1:] or not isinstance(r, FieldKey):
+        return None
+    alias = next((j.name for j in host.relationships if j.to == anchor.name and j.name in home.joint_members), None)
+    column = None if alias is None else home.joined_columns[alias].fields.get(r.leaf)
+    return None if column is None else r.model_copy(update={"path": (), "leaf": column, "anchor": None})
 
 
 def _read_through_frame(
