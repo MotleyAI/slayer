@@ -82,6 +82,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS
 from tests._dev2457_matrix import CASES as WINDOW_CASES
 from tests._dev2457_matrix import WindowCase
@@ -1365,3 +1371,23 @@ def test_conditioned_tiers(rs_conditioned: SlayerQueryEngine) -> None:
 def test_conditioned_boundary_instant(rs_conditioned: SlayerQueryEngine) -> None:
     """Spec: sql/conditioned-joins › The boundary instant."""
     run_sync(check_boundary(rs_conditioned))
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def rs_to_many(rs_schema: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[SlayerQueryEngine]:
+    with _own_schema(rs_schema, "tm", to_many_statements("redshift")) as schema:
+        engine = _matrix_engine(schema, to_many_datasets(data_source=DS), str(tmp_path_factory.mktemp("rs_to_many")))
+        try:
+            yield engine
+        finally:
+            engine.close()
+            engine_factory.invalidate_engine(_datasource(schema))
+
+
+@pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+def test_a_restriction_across_a_to_many_relationship(rs_to_many: SlayerQueryEngine, name: str) -> None:
+    run_sync(run_scenario(rs_to_many, name))

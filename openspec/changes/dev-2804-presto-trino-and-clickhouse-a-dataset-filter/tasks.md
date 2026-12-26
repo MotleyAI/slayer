@@ -5,29 +5,30 @@ modified requirements in `database/client-contract`, `queries/cross-model-aggreg
 `queries/semantics`. Tests that execute on SQLite / DuckDB are unit tests, not `integration`. The form is forced in
 unit tests by setting the dialect fact on a dialect copy (design › The dialect fact). No test asserts wording.
 
-- [ ] 1.1 `tests/_to_many_restrictions.py` (new, shared): the `customers`/`orders` and `accounts`/`entries` tables,
+- [x] 1.1 `tests/_to_many_restrictions.py` (new, shared): the `customers`/`orders` and `accounts`/`entries` tables,
   datasets `buying_customers` (`orders.amount > 0`) and `idle_customers` (`orders.id is null`), and the scenarios
   "A dataset filter across a to-many hop", "A dataset filter that holds on a row with no related row", "A filter
   that holds on a null-extended related row", "NULL keys, equal keys and repeated rows", each with its exact
   expected rows. Verify: imported by 1.2 and 1.9 and nothing else defines these rows.
-- [ ] 1.2 `tests/test_to_many_restriction_forms.py` (new): the four shared scenarios on SQLite and DuckDB under
+- [x] 1.2 `tests/test_to_many_restriction_forms.py` (new): the four shared scenarios on SQLite and DuckDB under
   every form the engine runs (SQLite: all four values; DuckDB: all but join `ON`). Verify: the keyed-join cases fail
   today (no such form); the others pass.
-- [ ] 1.3 Same file, "Every form returns the same rows": one case per kind the scenario lists — reuse the existing
+- [x] 1.3 Same file, "Every form returns the same rows": one case per kind the scenario lists — reuse the existing
   fixtures of `tests/test_mariadb_semi_join_spine.py` (its `Shape`s), `tests/test_dev2537_semi_join_attachments.py`,
   `tests/test_dev2137_list_children.py`, `tests/test_dev1841_association_exec.py`, `tests/_dev2210_fixtures.py` —
   and one per body a semi-join restricts (the seven `_semi_join_exists_conditions` sites in
   `slayer/sql/generator.py`: find a query reaching each and name it in the test id). Verify: keyed-join cases fail
   today.
-- [ ] 1.4 `tests/dialects/test_to_many_restriction_emission.py` (new): for Trino, Presto, Spark, Snowflake and
+  Calibration: no query in the suite reaches the gated one-row base (generator.py, the `host_gated` placeholder) with a semi-join; it has no parity case.
+- [x] 1.4 `tests/dialects/test_to_many_restriction_emission.py` (new): for Trino, Presto, Spark, Snowflake and
   Redshift, the null-extended filter and an attached-value filter hold no outer reference outside a subquery's
   `WHERE`, and `orders.status = 'ok'` is still a correlated `EXISTS`; a dialect declaring nothing gets the
   `WHERE`-only statement; Oracle's statement holds no outer reference inside a derived table. Verify: fails today
   on each (the spine).
-- [ ] 1.5 Same file: no ClickHouse statement — the dataset filters, the query filters, `orders.status = 'ok'`, a
+- [x] 1.5 Same file: no ClickHouse statement — the dataset filters, the query filters, `orders.status = 'ok'`, a
   query under a join-based session policy, a pushdown inside an expanded query-backed stage — holds a correlated
   subquery or the `allow_experimental_correlated_subqueries` setting. Verify: fails today.
-- [ ] 1.6 Same file, "Statements that ran before are unchanged": capture today's statements for Postgres, MySQL,
+- [x] 1.6 Same file, "Statements that ran before are unchanged": capture today's statements for Postgres, MySQL,
   SQL Server, SQLite, DuckDB and BigQuery for each shape (spine, flat, attached value, list hop, multi-hop, two
   first-level hops, dataset-filter association) into a golden under `tests/fixtures/` generated from this branch's
   base commit, and assert equality. Verify: passes today and must still pass after section 2.
@@ -35,7 +36,7 @@ unit tests by setting the dialect fact on a dialect copy (design › The dialect
   profile, a 24.8 version and `readonly = 1` each leave the query running, in `dry_run`, EXPLAIN and execution
   paths, with no profile read made for it (`tests/_ch_fake_http.py` records the requests). Verify: fails today
   (refused).
-- [ ] 1.8 Align the existing tests that pin what changes — an approval request to the user per file, naming what
+- [x] 1.8 Align the existing tests that pin what changes — an approval request to the user per file, naming what
   changes in it; never a choice. Known: `tests/test_dev1840_clickhouse_gate.py` (the gate: removed or rewritten to
   1.7), `tests/test_clickhouse_server_profile.py`, `tests/dialects/test_server_profile_hooks.py`,
   `tests/test_law_ast_dialect_hooks.py` (the three removed hooks), `tests/test_mariadb_semi_join_spine.py` (keyed on
@@ -46,18 +47,18 @@ unit tests by setting the dialect fact on a dialect copy (design › The dialect
   `tests/dialects/test_dev2210_filtered_dataset_emission.py` and `tests/test_dev1914_association_dialects.py`
   (`EXISTS` asserted on every Tier-1 dialect). Verify: `la-affected-tests --base main` scope lists no test pinning a
   removed flag, hook or refusal.
-- [ ] 1.9 Live: the four shared scenarios of 1.1 in every Tier-1 server suite — `test_integration_postgres.py`,
+- [x] 1.9 Live: the four shared scenarios of 1.1 in every Tier-1 server suite — `test_integration_postgres.py`,
   `test_integration_mysql.py`, `test_integration_mariadb.py`, `test_integration_sqlserver.py`,
   `test_integration_oracle.py` (18, 21, 23), `test_integration_clickhouse.py`, `_presto_family_suite.py` (Trino and
   Presto), `test_integration_spark.py` (3.5.10 and 4.3.0), `test_integration_bigquery.py`,
   `test_integration_snowflake.py`, `test_integration_redshift.py`, `test_integration_motherduck.py`. Verify locally
   on the testcontainers engines: they fail today on Trino, Presto, ClickHouse, Spark 3.5.10, MariaDB (dataset
   filter) and Oracle (wrong rows), and pass on Postgres, MySQL, SQL Server.
-- [ ] 1.10 Live ClickHouse (`test_integration_clickhouse.py`): the dataset filter and the null-extended filter on
+- [x] 1.10 Live ClickHouse (`test_integration_clickhouse.py`): the dataset filter and the null-extended filter on
   24.8 and for a `readonly = 1` user; on `Distributed` tables under `distributed_product_mode = 'deny'` (the
   existing sharded fixtures); a list unnest beside a restriction on 25.4; a pushdown inside an expanded
   query-backed stage. Verify: fail today. If the `GLOBAL` join does not run under `deny`, STOP and ask the user.
-- [ ] 1.11 If DEV-2723 has merged into this branch's base: drop all four entries (`presto`, `trino`, `clickhouse`,
+- [x] 1.11 If DEV-2723 has merged into this branch's base: drop all four entries (`presto`, `trino`, `clickhouse`,
   `spark-3.5.10`) of `_NO_CORRELATED_MEMBER_ROWS` in `tests/integration/test_integration_composites.py`. Verify:
   `git grep _NO_CORRELATED_MEMBER_ROWS` is empty, or the file is absent and this task is checked as not applicable.
 

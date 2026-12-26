@@ -31,6 +31,7 @@ from tests.integration import _presto_container  # ALLOW(import-not-top): import
 from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): imports the drivers gated above  # noqa: F401 — collected fixtures
     CATALOG,
     ConditionedRelationshipsChecks,
+    ToManyRestrictionsChecks,
     DOTTED_CATALOG_PROPERTIES,
     DS,
     CrossModelAndMultistageChecks,
@@ -64,6 +65,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     base_storage,
     comments_ds,
     conditioned_storage,
+    to_many_storage,
     cross_dataset_env,
     dates,
     dates_storage,
@@ -333,3 +335,7 @@ async def test_a_table_in_another_catalog_keeps_its_types(smoke: Server) -> None
     assert columns["status"].narrowed_type is DataType.STRING
     assert columns["amount"].narrowed_type is DataType.DECIMAL
     assert (columns["tags"].type, columns["tags"].element_type) == (DataType.ARRAY, DataType.INTEGER)
+
+
+class TestPrestoToManyRestrictions(ToManyRestrictionsChecks):
+    pass

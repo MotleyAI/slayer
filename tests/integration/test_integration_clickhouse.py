@@ -38,7 +38,7 @@ from sqlalchemy.exc import DBAPIError
 
 from slayer.async_utils import run_sync
 from slayer.core.enums import DataType, TimeGranularity
-from slayer.core.errors import SlayerError
+from slayer.core.errors import ServerVersionError, SlayerError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import (
     DatasetField,
@@ -108,6 +108,14 @@ from tests.integration._conditioned_suite import (
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
+)
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    TABLE_PREFIX as TO_MANY_PREFIX,
+    TABLES as TO_MANY_TABLES,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
 )
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
@@ -1826,48 +1834,60 @@ async def _ids(engine: SlayerQueryEngine, dataset: str) -> list[int]:
     return sorted(int(row[f"{dataset}.id"]) for row in resp.data)
 
 
-async def _assert_semi_join_runs_with_setting(engine: SlayerQueryEngine) -> None:
+async def _assert_semi_join_runs(engine: SlayerQueryEngine) -> None:
     dry = await engine.execute(_SEMI_JOIN_QUERY, dry_run=True)
     assert dry.sql is not None
-    assert f"{_CORRELATED_SETTING} = 1" in dry.sql
+    assert _CORRELATED_SETTING not in dry.sql
     assert (await engine.execute(_SEMI_JOIN_QUERY)).data == _SEMI_JOIN_ROWS
+
+
+@contextlib.contextmanager
+def _two_shards(container, prefix: str) -> Generator[tuple[str, tuple[str, str]]]:
+    """A two-shard cluster on one server, a database per shard: ``(cluster, shards)``."""
+    uid = uuid.uuid4().hex[:8]
+    cluster, shards = f"{prefix}_{uid}", (f"{prefix}_{uid}_s1", f"{prefix}_{uid}_s2")
+    replicas = "".join(
+        f"<shard><replica><host>127.0.0.{i}</host><port>9000</port><user>{container.username}</user>"
+        f"<password>{container.password}</password><default_database>{db}</default_database></replica></shard>"
+        for i, db in enumerate(shards, start=1)
+    )
+    config = f"/etc/clickhouse-server/config.d/{cluster}.xml"
+    xml = f"<clickhouse><remote_servers><{cluster}>{replicas}</{cluster}></remote_servers></clickhouse>"
+    assert container.exec(["sh", "-c", f"cat > {config} <<'EOF'\n{xml}\nEOF"]).exit_code == 0
+    with disposable_engine(_admin_url(container)) as engine:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("SYSTEM RELOAD CONFIG")
+            for shard in shards:
+                conn.exec_driver_sql(f"CREATE DATABASE {shard}")
+    try:
+        yield cluster, shards
+    finally:
+        with disposable_engine(_admin_url(container)) as engine:
+            with engine.begin() as conn:
+                for shard in shards:
+                    conn.exec_driver_sql(f"DROP DATABASE IF EXISTS {shard}")
+        container.exec(["rm", "-f", config])
 
 
 @pytest.fixture(scope="module")
 def rls_sharded_db(clickhouse_container):
     """Distributed tables over a two-shard cluster (one server, a database per shard)."""
-    uid = uuid.uuid4().hex[:8]
-    cluster, shards = f"rls_{uid}", tuple(f"rls_{uid}_s{i}" for i in (1, 2))
-    replicas = "".join(
-        f"<shard><replica><host>127.0.0.{i}</host><port>9000</port><user>{clickhouse_container.username}</user>"
-        f"<password>{clickhouse_container.password}</password><default_database>{db}</default_database></replica></shard>"
-        for i, db in enumerate(shards, start=1)
-    )
-    config = f"/etc/clickhouse-server/config.d/{cluster}.xml"
-    xml = f"<clickhouse><remote_servers><{cluster}>{replicas}</{cluster}></remote_servers></clickhouse>"
-    assert clickhouse_container.exec(["sh", "-c", f"cat > {config} <<'EOF'\n{xml}\nEOF"]).exit_code == 0
-    db_name = _create_module_db(clickhouse_container)
-    with disposable_engine(_admin_url(clickhouse_container)) as engine:
-        with engine.begin() as conn:
-            conn.exec_driver_sql("SYSTEM RELOAD CONFIG")
-            for i, shard in enumerate(shards):
-                conn.exec_driver_sql(f"CREATE DATABASE {shard}")
-                for create in _RLS_DDL[:3]:
-                    conn.exec_driver_sql(create.replace("CREATE TABLE ", f"CREATE TABLE {shard}.", 1))
-                for table, rows in _SHARD_ROWS.items():
-                    conn.exec_driver_sql(f"INSERT INTO {shard}.{table} VALUES {rows[i]}")
-            for table in _SHARD_ROWS:
-                conn.exec_driver_sql(
-                    f"CREATE TABLE {db_name}.{table}_dist AS {shards[0]}.{table} "
-                    f"ENGINE = Distributed('{cluster}', '', '{table}')"
-                )
-    yield db_name, shards
-    _drop_module_db(clickhouse_container, db_name)
-    with disposable_engine(_admin_url(clickhouse_container)) as engine:
-        with engine.begin() as conn:
-            for shard in shards:
-                conn.exec_driver_sql(f"DROP DATABASE IF EXISTS {shard}")
-    clickhouse_container.exec(["rm", "-f", config])
+    with _two_shards(clickhouse_container, "rls") as (cluster, shards):
+        db_name = _create_module_db(clickhouse_container)
+        with disposable_engine(_admin_url(clickhouse_container)) as engine:
+            with engine.begin() as conn:
+                for i, shard in enumerate(shards):
+                    for create in _RLS_DDL[:3]:
+                        conn.exec_driver_sql(create.replace("CREATE TABLE ", f"CREATE TABLE {shard}.", 1))
+                    for table, rows in _SHARD_ROWS.items():
+                        conn.exec_driver_sql(f"INSERT INTO {shard}.{table} VALUES {rows[i]}")
+                for table in _SHARD_ROWS:
+                    conn.exec_driver_sql(
+                        f"CREATE TABLE {db_name}.{table}_dist AS {shards[0]}.{table} "
+                        f"ENGINE = Distributed('{cluster}', '', '{table}')"
+                    )
+        yield db_name, shards
+        _drop_module_db(clickhouse_container, db_name)
 
 
 @pytest.fixture(scope="module")
@@ -1952,22 +1972,14 @@ class TestVersionedReadonly:
             assert await _ids(engine, "line_items") == [100, 104]
 
     async def test_readonly_semi_join(self, versioned_clickhouse) -> None:
-        version, container, db_name = versioned_clickhouse
+        _, container, db_name = versioned_clickhouse
         with _user_datasource(container, db_name, settings="readonly = 1") as ds:
-            engine = _rls_engine(ds)
-            if version == "25.4":
-                with pytest.raises(SlayerError) as ei:
-                    await engine.execute(_SEMI_JOIN_QUERY)
-                assert _CORRELATED_SETTING in str(ei.value)
-                assert "channel" in str(ei.value)
-                assert _user_queries_touching(container, user=ds.username or "", table="sj_orders") == 0
-            else:
-                await _assert_semi_join_runs_with_setting(engine)
+            await _assert_semi_join_runs(_rls_engine(ds))
 
     async def test_readonly_2_semi_join_runs(self, versioned_clickhouse) -> None:
         _, container, db_name = versioned_clickhouse
         with _user_datasource(container, db_name, settings="readonly = 2") as ds:
-            await _assert_semi_join_runs_with_setting(_rls_engine(ds))
+            await _assert_semi_join_runs(_rls_engine(ds))
 
     async def test_semi_join_and_profile_reach_the_factory_client(self, versioned_clickhouse) -> None:
         """Scenario: Engine-internal statements reach the factory client (ClickHouse server profile)."""
@@ -1982,18 +1994,20 @@ class TestVersionedReadonly:
             engine = _rls_engine(ds, client_factory=factory)
             try:
                 assert (await engine.execute(_SEMI_JOIN_QUERY)).data == _SEMI_JOIN_ROWS
+                with contextlib.suppress(ServerVersionError):  # before 25.6, refused after the profile read
+                    await engine.execute(SlayerQuery.model_validate({
+                        "population": "sj_customers", "dimensions": [{"field": "current_time()", "alias": "t"}]}))
             finally:
                 await engine.aclose()
                 engine.close()
         assert len(built) == 1
         assert built[0].profile_requests >= 1
-        assert any("EXISTS" in sql.upper() for sql in built[0].statements), built[0].statements
 
     async def test_setting_enabled_in_profile_runs(self, versioned_clickhouse) -> None:
         _, container, db_name = versioned_clickhouse
         settings = f"readonly = 1, {_CORRELATED_SETTING} = 1"
         with _user_datasource(container, db_name, settings=settings) as ds:
-            await _assert_semi_join_runs_with_setting(_rls_engine(ds))
+            await _assert_semi_join_runs(_rls_engine(ds))
 
 
 # ---------------------------------------------------------------------------
@@ -2245,15 +2259,10 @@ def _versioned_clickhouse_lists(versioned_clickhouse, tmp_path_factory):
 @pytest.mark.integration
 class TestClickHouseLists:
     async def test_lists(self, _clickhouse_lists) -> None:
-        # Below 25.4 a filter across a to-many hop is refused, a list reached through a to-one relationship included.
-        await check_lists(SlayerQueryEngine(storage=_clickhouse_lists[0]), dialect="clickhouse",
-                          refused={"through-to-one": "25.4", "elements-filtered-across-another-to-many": "25.4"})
+        await check_lists(SlayerQueryEngine(storage=_clickhouse_lists[0]), dialect="clickhouse")
 
     async def test_lists_on_a_correlating_server(self, _versioned_clickhouse_lists, versioned_clickhouse) -> None:
-        # Before 25.8 a correlated EXISTS beside a list's ARRAY JOIN is refused.
-        refused = {"elements-filtered-across-another-to-many": "25.8"} if versioned_clickhouse[0] == "25.4" else None
-        await check_lists(SlayerQueryEngine(storage=_versioned_clickhouse_lists[0]), dialect="clickhouse",
-                          refused=refused)
+        await check_lists(SlayerQueryEngine(storage=_versioned_clickhouse_lists[0]), dialect="clickhouse")
 
     async def test_mixed_numeric_lists(self, _clickhouse_lists) -> None:
         await check_mixed_numbers(SlayerQueryEngine(storage=_clickhouse_lists[0]))
@@ -3069,3 +3078,88 @@ class TestClickHouseOffsetsPastTheEdge:
         got = sorted((r["changes.customer_id"], str(r["changes.changed_at"]), list(r["changes.next_tags"]),
                       list(r["changes.prev_tags"])) for r in resp.data)
         assert got == [(7, "2023-01-01", ["b"], []), (7, "2025-01-01", [], ["a"]), (8, "2024-06-01", [], [])]
+
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database, › ClickHouse needs no server version, setting or privilege, › A filter pushed
+# inside an expanded query-backed stage on ClickHouse, › ClickHouse Distributed tables)
+# ---------------------------------------------------------------------------
+
+#: The dataset filter and the null-extended query filter.
+_TO_MANY_GATED = ("dataset-filter", "null-extended")
+#: Each table's rows by shard: every order on the other shard from its customer.
+_TO_MANY_SHARD_ROWS = {
+    "customers": ([(1, "gold"), (3, "silver")], [(2, "silver"), (4, "silver")]),
+    "orders": ([(10, 2, "ok", 5.0), (11, 2, "bad", 0.0)], [(12, 3, "bad", 7.0)]),
+    "accounts": ([(None, "gold"), (5, "gold"), (6, "silver")], [(None, "silver"), (5, "silver"), (6, "silver")]),
+    "entries": ([], [(5, "bad")]),
+}
+
+
+def _to_many_seed(container, db_name: str, statements: list[str]) -> None:
+    with disposable_engine(_ds_url_for_db(container, db_name)) as engine:
+        with engine.begin() as conn:
+            for stmt in statements:
+                conn.execute(sa.text(stmt))
+
+
+def _to_many_engine(datasource: DatasourceConfig) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=tempfile.mkdtemp(prefix="ch_to_many_"))
+    run_sync(storage.save_datasource(datasource))
+    for model in to_many_datasets(data_source=datasource.name):
+        run_sync(storage.save_dataset(model))
+    return SlayerQueryEngine(storage=storage)
+
+
+@pytest.fixture(scope="module", params=["24.8", "25.8"])
+def to_many_clickhouse(request):
+    """A ClickHouse server of the given version with the to-many restriction tables seeded."""
+    container = ClickHouseContainer(f"clickhouse/clickhouse-server:{request.param}").with_env(
+        "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1"
+    )
+    with container as c:
+        db_name = _create_module_db(c)
+        _to_many_seed(c, db_name, to_many_statements("clickhouse"))
+        yield c, db_name
+        _drop_module_db(c, db_name)
+
+
+@pytest.fixture(scope="module")
+def to_many_sharded_db(clickhouse_container):
+    """The to-many restriction tables as ``Distributed`` tables over two shards."""
+    with _two_shards(clickhouse_container, "tm") as (cluster, shards):
+        for i, shard in enumerate(shards):
+            for table in TO_MANY_TABLES:
+                rows = _TO_MANY_SHARD_ROWS[table.name][i]
+                create, insert = to_many_statements("clickhouse", prefix=f"{shard}.", tables=[
+                    table.model_copy(update={"rows": rows or table.rows})])
+                _to_many_seed(clickhouse_container, "default", [create, insert] if rows else [create])
+        db_name = _create_module_db(clickhouse_container)
+        _to_many_seed(clickhouse_container, db_name, [
+            f"CREATE TABLE {db_name}.{TO_MANY_PREFIX}{t.name} AS {shards[0]}.{TO_MANY_PREFIX}{t.name} "
+            f"ENGINE = Distributed('{cluster}', '', '{TO_MANY_PREFIX}{t.name}')" for t in TO_MANY_TABLES])
+        yield db_name, shards
+        _drop_module_db(clickhouse_container, db_name)
+
+
+@pytest.mark.integration
+class TestClickHouseToManyRestrictions:
+    @pytest.mark.parametrize("name", [*sorted(TO_MANY_SCENARIOS), "stage"])
+    async def test_a_restriction_across_a_to_many_relationship(self, to_many_clickhouse, name: str) -> None:
+        container, db_name = to_many_clickhouse
+        await run_scenario(_to_many_engine(_ds_config(container, db_name)), name)
+
+    @pytest.mark.parametrize("name", _TO_MANY_GATED)
+    async def test_a_readonly_user_runs_it(self, to_many_clickhouse, name: str) -> None:
+        container, db_name = to_many_clickhouse
+        with _user_datasource(container, db_name, settings="readonly = 1") as ds:
+            resp = await run_scenario(_to_many_engine(ds), name)
+        assert resp.sql is not None and _CORRELATED_SETTING not in resp.sql
+
+    @pytest.mark.parametrize("name", _TO_MANY_GATED)
+    async def test_distributed_tables_under_deny(self, clickhouse_container, to_many_sharded_db, name: str) -> None:
+        db_name, shards = to_many_sharded_db
+        settings = "distributed_product_mode = 'deny'"
+        with _user_datasource(clickhouse_container, db_name, settings=settings, extra_dbs=shards) as ds:
+            await run_scenario(_to_many_engine(ds), name)

@@ -637,7 +637,6 @@ carve_outs:
   - {name: measure_catalog_columns, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_catalog_statement, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_relation, file: slayer/sql/dialects/bigquery.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
-  - {name: _exists_beside_array_join, file: slayer/sql/dialects/clickhouse.py, reason: "SQL JOIN as an operation"}
   - {name: _system_columns, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: joined_operand_column, file: slayer/sql/dialects/clickhouse.py, reason: "SQL column in a SQL AST, statement or wire surface"}
