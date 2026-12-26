@@ -461,6 +461,9 @@ it literal.
   Mondays crossed, and `week_sunday` the Sundays.
 - <a id="null-inside-an-in-list"></a>**`NULL` is not allowed in an `in` list.** Test it on its own:
   `orders.status not in ('refunded', 'cancelled') and orders.status is not null`.
+- <a id="a-name-that-comes-back"></a>**A name is followed as written, even when it comes back to a dataset.** Read
+  from `orders`, `customers.orders.status` is the status of every order of the same customer. The response then
+  carries a `returning_reference` warning naming `orders.status`, the order's own status.
 
 ## See also
 

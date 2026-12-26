@@ -1767,10 +1767,12 @@ class TestRootQualifier:
             got, expected = _unaliased(got), _unaliased(expected)
         assert got == expected
 
-    async def test_an_inner_hop_named_like_the_root_is_still_refused(self) -> None:
-        query = {"metrics": ["count(orders.*)"], "filter": ["customers.orders.status = 'paid'"]}
-        with pytest.raises(Exception, match="customers"):
-            await _prefix_sql({"population": "orders", **query})
+    async def test_an_inner_hop_named_like_the_root_is_taken_as_written(self) -> None:
+        routed = await _prefix_sql({"population": "orders", "metrics": ["count(orders.*)"],
+                                    "filter": ["customers.orders.status = 'paid'"]})
+        own = await _prefix_sql({"population": "orders", "metrics": ["count(orders.*)"],
+                                 "filter": ["orders.status = 'paid'"]})
+        assert routed != own
 
     async def test_an_aggregation_reads_an_inner_hop_named_like_the_root_from_its_own_frame(self) -> None:
         assert await _prefix_sql({"population": "orders", "metrics": ["count(customers.orders.id)"]})

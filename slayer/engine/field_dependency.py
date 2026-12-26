@@ -254,8 +254,8 @@ def _filter_ref_target(
     if not path:
         return host
     try:
-        walked = walk_terminal(root=host, path=path, datasets_by_name=reachable)
-        miss = walk_miss(root=host, path=path, datasets_by_name=reachable) if walked is None else None
+        walked = walk_terminal(judge_revisits=True, root=host, path=path, datasets_by_name=reachable)
+        miss = walk_miss(judge_revisits=True, root=host, path=path, datasets_by_name=reachable) if walked is None else None
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     if walked is not None:
@@ -358,7 +358,7 @@ def _classify_hop_path(
     revisit propagates its ``CircularRelationshipPathError`` (caught one level up)."""
     if not path:
         return None
-    chain = walk(root=host, path=path, datasets_by_name=reachable)
+    chain = walk(judge_revisits=True, root=host, path=path, datasets_by_name=reachable)
     if chain is None:
         return None
     unproven: str | None = None
@@ -486,7 +486,7 @@ def check_definition_ambiguity(
         for quals, leaf in _refs(fragment, host=dataset, dialect=dialect):
             reference = ".".join((*quals, leaf))
             try:
-                walk(root=dataset, path=_hop_path(quals=quals, host=dataset), datasets_by_name=datasets)
+                walk(judge_revisits=True, root=dataset, path=_hop_path(quals=quals, host=dataset), datasets_by_name=datasets)
             except CircularRelationshipPathError:
                 continue
             except AmbiguousRelationshipPathError as exc:
@@ -506,14 +506,14 @@ def _ref_break(
 ) -> str | None:
     """How a reference path that resolved under ``before`` breaks under ``after``, else ``None``."""
     try:
-        if walk_terminal(root=before[host.name], path=path, datasets_by_name=before) is None:
+        if walk_terminal(judge_revisits=True, root=before[host.name], path=path, datasets_by_name=before) is None:
             return None
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     try:
-        if walk_terminal(root=after[host.name], path=path, datasets_by_name=after) is not None:
+        if walk_terminal(judge_revisits=True, root=after[host.name], path=path, datasets_by_name=after) is not None:
             return None
-        miss = walk_miss(root=after[host.name], path=path, datasets_by_name=after)
+        miss = walk_miss(judge_revisits=True, root=after[host.name], path=path, datasets_by_name=after)
     except AmbiguousRelationshipPathError as exc:
         return (f"crosses {exc.source_dataset!r}↔{exc.target_dataset!r}, which two or more edges now connect; "
                 f"spell that hop by an edge name")
@@ -606,7 +606,7 @@ def _resolve_owner(
     """The dataset owning a reference and the chain reaching it, else ``None`` when unresolvable."""
     path = _hop_path(quals=quals, host=host)
     try:
-        chain = walk(root=host, path=path, datasets_by_name=reachable) if path else []
+        chain = walk(judge_revisits=True, root=host, path=path, datasets_by_name=reachable) if path else []
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     if chain is None:
@@ -786,7 +786,7 @@ def _aggregation_owner(
         return host
     quoted = source.quoted_parts[:-1][len(quals) - len(path):] if source.quoted_parts else ()
     try:
-        found = walk_terminal(root=host, path=path, datasets_by_name=datasets, quoted=quoted)
+        found = walk_terminal(judge_revisits=True, root=host, path=path, datasets_by_name=datasets, quoted=quoted)
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     return None if found is None else found[0]
@@ -982,7 +982,7 @@ def _check_agg_argument(
     """Refuse ``AGG(node)`` reading a field or a model-scoped metric; a path that misses passes."""
     parts = (node.name,) if isinstance(node, Ref) else node.parts
     quoted = (node.quoted,) if isinstance(node, Ref) else tuple(node.quoted_at(i) for i in range(len(parts)))
-    found = walk_terminal(root=dataset, path=parts[:-1], datasets_by_name=datasets, quoted=quoted[:-1]) if (
+    found = walk_terminal(judge_revisits=True, root=dataset, path=parts[:-1], datasets_by_name=datasets, quoted=quoted[:-1]) if (
         parts[:-1]) else (dataset, ())
     if found is None:
         return

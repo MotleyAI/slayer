@@ -24,7 +24,6 @@ from slayer.core.errors import (
     SlayerError,
     UnresolvableDimensionRelationshipError,
     AmbiguousReferenceError,
-    CircularRelationshipPathError,
     GranularityCallError,
     UnknownReferenceError,
 )
@@ -1304,10 +1303,11 @@ def _walk_dotted(
     *, source_dataset: SlayerDataset, hops: Sequence[PathToken], bundle: ResolvedSourceBundle, via: KeyPath = (),
 ) -> Optional[Tuple[SlayerDataset, KeyPath]]:
     """``(terminal_dataset, canonical hops)`` of ``hops`` from ``source_dataset`` after its canonical route ``via``
-    (None on a missing/circular/ambiguous hop)."""
+    (None on a missing or ambiguous hop); a query path, taken as written."""
     try:
-        return walk_terminal(root=source_dataset, path=hops, via=via, datasets_by_name=bundle.datasets_by_name)
-    except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
+        return walk_terminal(root=source_dataset, path=hops, via=via, datasets_by_name=bundle.datasets_by_name,
+                             judge_revisits=False)
+    except AmbiguousRelationshipPathError:
         return None
 
 

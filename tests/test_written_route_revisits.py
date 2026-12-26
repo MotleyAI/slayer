@@ -235,8 +235,9 @@ class TestAWrittenRouteIsTakenAsWritten:
             return {"population": population, "dimensions": [f"{population}.order_id"],
                     "metrics": [{"metric": "sum(amount, partition_by=[customers.orders.payer_id])", "alias": "p"}]}
 
+        twin = query("twin")
         with pytest.raises(SlayerError) as on_twin:
-            await run(payer, **query("twin"))
+            await run(payer, **twin)
         with pytest.raises(SlayerError) as inferred:
             await run(payer, dimensions=["orders.order_id"],
                       metrics=[{"metric": "sum(orders.amount, partition_by=[customers.orders.payer_id])",

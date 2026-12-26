@@ -109,7 +109,7 @@ def _prefix_onto_placeholder(
     hops = drop_root_hop(hops, host.spelling, head_quoted=False)
     for end in range(len(hops) - 1, 0, -1):
         try:
-            prefix = walk(root=host, path=hops[:end], datasets_by_name=peers)
+            prefix = walk(judge_revisits=True, root=host, path=hops[:end], datasets_by_name=peers)
         except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
             return []
         if prefix is not None:

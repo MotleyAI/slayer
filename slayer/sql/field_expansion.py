@@ -136,7 +136,7 @@ def resolve_ref_target(
         return source_dataset
     flags = tuple(quoted)[len(qualifiers) - len(quals):]
     try:
-        walked = walk_terminal(root=source_dataset, path=quals, datasets_by_name=datasets_by_name, quoted=flags)
+        walked = walk_terminal(judge_revisits=True, root=source_dataset, path=quals, datasets_by_name=datasets_by_name, quoted=flags)
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     return walked[0] if walked is not None else None
@@ -165,7 +165,7 @@ def _resolve_qualifiers(
         )
     # Re-raise a revisit with the full pre-strip reference and the field being expanded.
     try:
-        walked = walk_terminal(root=source_dataset, path=path, datasets_by_name=datasets_by_name)
+        walked = walk_terminal(judge_revisits=True, root=source_dataset, path=path, datasets_by_name=datasets_by_name)
         if walked is not None:
             return walked[1]
         if len(path) == 1:
@@ -200,7 +200,7 @@ def raise_if_legacy_split_alias(
         return
     naive = tuple(qualifier.split("__"))
     try:
-        walkable = walk_terminal(root=source_dataset, path=naive, datasets_by_name=datasets_by_name) is not None
+        walkable = walk_terminal(judge_revisits=True, root=source_dataset, path=naive, datasets_by_name=datasets_by_name) is not None
     except AmbiguousRelationshipPathError:
         walkable = True  # ambiguously walkable is still the legacy spelling
     if walkable:
@@ -221,7 +221,7 @@ def _raise_if_broken_relationship_walk(
     datasets = {**datasets_by_name, source_dataset.name: datasets_by_name.get(source_dataset.name, source_dataset)}
     if resolve_hop(current=source_dataset, token=path[0], datasets_by_name=datasets) is None:
         return
-    miss = walk_miss(root=source_dataset, path=path, datasets_by_name=datasets)
+    miss = walk_miss(judge_revisits=True, root=source_dataset, path=path, datasets_by_name=datasets)
     if miss is None:
         return
     raise UnresolvableDimensionRelationshipError(
@@ -249,7 +249,7 @@ def _lenient_path(
     if not quals:
         return ()
     try:
-        walked = walk_terminal(root=source_dataset, path=quals, datasets_by_name=datasets_by_name)
+        walked = walk_terminal(judge_revisits=True, root=source_dataset, path=quals, datasets_by_name=datasets_by_name)
         if walked is not None:
             return walked[1]
         if len(quals) == 1 and "__" in quals[0]:
@@ -343,7 +343,7 @@ def _locate_site_target(
     """``(target_dataset, canonical_alias)`` of a resolved site path, recording crossed relationships."""
     if not path:
         return dataset, alias_path
-    walked = walk_terminal(root=dataset, path=path, datasets_by_name=datasets_by_name)
+    walked = walk_terminal(judge_revisits=True, root=dataset, path=path, datasets_by_name=datasets_by_name)
     if walked is None:
         return None
     if crossed_paths is not None:

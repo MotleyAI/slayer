@@ -330,7 +330,7 @@ def anchored_spelling(
             route = (anchor_token(anchor.name),)
         walked = walk_terminal(root=anchor, path=list(parts[1:-1]),
                                datasets_by_name={**datasets_by_name, reader.name: reader},
-                               quoted=list(quoted[1:-1]))
+                               quoted=list(quoted[1:-1]), judge_revisits=False)
     except SlayerError:
         return None
     if walked is None:
@@ -457,7 +457,7 @@ def _reaches_dataset(key: DottedRef, *, datasets_by_name: Mapping[str, SlayerDat
         return False
     try:
         return walk_terminal(root=head, path=list(key.parts[1:]), datasets_by_name=dict(datasets_by_name),
-                             quoted=quoted[1:]) is not None
+                             quoted=quoted[1:], judge_revisits=False) is not None
     except SlayerError:
         return False
 

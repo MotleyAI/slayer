@@ -918,7 +918,7 @@ class OssieRenderer:
 
     def _unique_route(self, home: SlayerDataset, path: KeyPath) -> bool:
         try:
-            chain = walk(root=home, path=path, datasets_by_name=self.graph)
+            chain = walk(judge_revisits=True, root=home, path=path, datasets_by_name=self.graph)
         except SlayerError:
             return False
         if chain is None:
