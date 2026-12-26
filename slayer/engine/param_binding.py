@@ -354,7 +354,7 @@ def _field_key(
         )
     if col.needs_expansion:
         return FieldSqlKey(path=path, dataset=terminal.name, field_name=col.name)
-    return FieldKey(path=path, leaf=col.name)
+    return FieldKey(path=path, leaf=col.name, written=col.written)
 
 
 def resolve_default_path(

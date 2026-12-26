@@ -17,7 +17,9 @@ from typing import (
 from pydantic import BaseModel, Field
 
 from slayer.core.minting import mint
-from slayer.core.errors import QueryBackedCycleError, UnresolvableDimensionRelationshipError, staged_refusals
+from slayer.core.errors import (
+    QueryBackedCycleError, UnresolvableDimensionRelationshipError, UnsafeRelationshipInputError, staged_refusals,
+)
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
@@ -222,6 +224,12 @@ class _Rows(BaseModel):
 
     supply: Optional[RowSupply] = None
     anchor: Optional[StageAnchor] = None
+
+
+def _stage_supply(rows: _Rows, *, plan: row_supply.RowPlan) -> RowSupply:
+    """``rows``' supply flags as ``plan`` sets them."""
+    return (rows.supply or RowSupply()).model_copy(update={
+        "supplied": plan.supplied, "product": plan.product, "anchor": plan.anchor})
 
 
 class _StagePlanner:
@@ -508,22 +516,27 @@ class _StagePlanner:
         lowered = None if plan.supplied or plan.base == host.name else self._lowered(
             query, prebound=prebound, base=plan.base, host=hosted, single=single,
             frame=row_supply.stage_cells_frame(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor))
-        if lowered is None and not plan.supplied and plan.base != host.name:
+        if lowered is not None:
+            supply = _stage_supply(rows, plan=plan)
+            base_query, base_bundle, read = lowered
+            emitted = base_bundle.model_copy(update={"row_supply": supply, "stage_anchor": rows.anchor})
+            try:
+                planned = self._planned(base_query, bundle=self._with_placeholders(emitted), single=single,
+                                        prebound=read)
+            except UnsafeRelationshipInputError:
+                pass  # a reading the base reaches only across a fan-out
+            else:
+                return (bundle.model_copy(update={"row_supply": supply}),
+                        planned.model_copy(update={"emitted_bundle": emitted}))
+        if not plan.supplied and plan.base != host.name:
             # A base that cannot read every reference: the general row supply (semantics Law 6).
             plan = row_supply.stage_row_plan(windowed, homes=homes, host=host, bundle=hosted, anchor=rows.anchor,
                                              lower=False)
-        if lowered is None and prebound.unrouted and row_supply.stage_reads_host_rows(
+        if prebound.unrouted and row_supply.stage_reads_host_rows(
                 windowed, plan=plan, homes=homes, host=host, bundle=hosted, anchor=rows.anchor):
             error: UnresolvableDimensionRelationshipError = next(iter(prebound.unrouted.values()))
             raise error
-        supply = (rows.supply or RowSupply()).model_copy(update={
-            "supplied": plan.supplied, "product": plan.product, "anchor": plan.anchor})
-        bundle = bundle.model_copy(update={"row_supply": supply})
-        if lowered is not None:
-            base_query, base_bundle, read = lowered
-            emitted = base_bundle.model_copy(update={"row_supply": supply, "stage_anchor": rows.anchor})
-            planned = self._planned(base_query, bundle=self._with_placeholders(emitted), single=single, prebound=read)
-            return bundle, planned.model_copy(update={"emitted_bundle": emitted})
+        bundle = bundle.model_copy(update={"row_supply": _stage_supply(rows, plan=plan)})
         return bundle, self._planned(query, bundle=self._with_placeholders(bundle), single=single, prebound=prebound)
 
     def _lowered(
