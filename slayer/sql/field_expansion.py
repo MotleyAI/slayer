@@ -25,11 +25,14 @@ from slayer.core.errors import (
 )
 from slayer.core.relationship_search import unreachable_target
 from slayer.core.relationship_walker import (
+    OrientedRelationship,
     canonical_path,
     follow,
     resolve_hop,
+    walk,
     walk_miss,
     walk_terminal,
+    with_list_children,
 )
 from slayer.core.models import DatasetField, SlayerDataset, is_source_qualifier
 from slayer.core.scope import resolve_generated_field
@@ -46,6 +49,8 @@ from slayer.sql.root_scope import reference_sites
 __all__ = [
     "reads_source_column",
     "collect_root_scope_joined_paths",
+    "definition_owner",
+    "definition_owner_or_none",
     "ExpansionSinks",
     "expand_derived_refs_ast",
     "expand_field_definition_ast",
@@ -142,19 +147,29 @@ def resolve_ref_target(
     return walked[0] if walked is not None else None
 
 
-def _resolve_qualifiers(
+#: A stored definition's qualifier resolved: the dataset it reads and the chain reaching it.
+DefinitionOwner = Tuple[SlayerDataset, List[OrientedRelationship]]
+
+#: The refusals of :func:`definition_owner`; :func:`definition_owner_or_none` reads each as unresolved.
+_RESOLUTION_ERRORS = (
+    AmbiguousRelationshipPathError, CircularRelationshipPathError, LegacyDunderAliasError,
+    UnreachableDefinitionError, UnresolvableDimensionRelationshipError,
+)
+
+
+def definition_owner(
     *,
     qualifiers: Tuple[str, ...],
     leaf: str,
     source_dataset: SlayerDataset,
     datasets_by_name: DatasetsByName,
     field: Optional[str] = None,
-) -> Optional[KeyPath]:
-    """Canonical path of a Mode-A qualifier chain read from its declaring dataset: ``()`` for that dataset, ``None``
-    for an opaque qualifier. Fails closed on a split-alias, broken, ambiguous or revisiting hop."""
+) -> Optional[DefinitionOwner]:
+    """What a Mode-A qualifier chain read from its declaring dataset resolves to, ``None`` for an opaque qualifier.
+    Fails closed on a split-alias, broken, unloaded, ambiguous or revisiting hop."""
     path = drop_root_hop(qualifiers, source_dataset.spelling, head_quoted=True)
     if not path:
-        return ()
+        return source_dataset, []
     # A definition is judged from its dataset as stored: it never sees a query frame's product hops.
     source_dataset = source_dataset.with_unrelated(frozenset()) if source_dataset.unrelated_datasets else source_dataset
     dataset = unreachable_target(root=source_dataset, token=path[0], datasets_by_name=datasets_by_name)
@@ -163,22 +178,23 @@ def _resolve_qualifiers(
             dataset=source_dataset.name, reference=".".join((*qualifiers, leaf)), unreached=dataset,
             definition=f"field {field!r}" if field else None,
         )
+    datasets = with_list_children({**datasets_by_name, source_dataset.name: datasets_by_name.get(
+        source_dataset.name, source_dataset)})
     # Re-raise a revisit with the full pre-strip reference and the field being expanded.
     try:
-        walked = walk_terminal(judge_revisits=True, root=source_dataset, path=path, datasets_by_name=datasets_by_name)
-        if walked is not None:
-            return walked[1]
+        chain = walk(judge_revisits=True, root=source_dataset, path=path, datasets_by_name=datasets)
+        if chain is not None:
+            return (datasets[chain[-1].to] if chain else source_dataset), chain
         if len(path) == 1:
             raise_if_legacy_split_alias(
                 qualifier=path[0], leaf=leaf,
                 source_dataset=source_dataset, datasets_by_name=datasets_by_name,
             )
-            return None  # opaque single qualifier
         _raise_if_broken_relationship_walk(
             path=path, leaf=leaf,
-            source_dataset=source_dataset, datasets_by_name=datasets_by_name,
+            source_dataset=source_dataset, datasets_by_name=datasets,
         )
-        return None
+        return None  # opaque
     except CircularRelationshipPathError as exc:
         raise CircularRelationshipPathError(
             reference=".".join((*qualifiers, leaf)),
@@ -186,6 +202,31 @@ def _resolve_qualifiers(
             revisited=exc.revisited, hop=exc.hop, via=exc.via,
             field=field,
         ) from exc
+
+
+def _resolve_qualifiers(
+    *,
+    qualifiers: Tuple[str, ...],
+    leaf: str,
+    source_dataset: SlayerDataset,
+    datasets_by_name: DatasetsByName,
+    field: Optional[str] = None,
+) -> Optional[KeyPath]:
+    """Canonical path of :func:`definition_owner`: ``()`` for the declaring dataset, ``None`` for an opaque qualifier."""
+    resolved = definition_owner(qualifiers=qualifiers, leaf=leaf, source_dataset=source_dataset,
+                                datasets_by_name=datasets_by_name, field=field)
+    return None if resolved is None else canonical_path(resolved[1])
+
+
+def definition_owner_or_none(
+    *, qualifiers: Tuple[str, ...], source_dataset: SlayerDataset, datasets_by_name: DatasetsByName,
+) -> Optional[DefinitionOwner]:
+    """:func:`definition_owner`, ``None`` where it is opaque or refuses."""
+    try:
+        return definition_owner(qualifiers=qualifiers, leaf="", source_dataset=source_dataset,
+                                datasets_by_name=datasets_by_name)
+    except _RESOLUTION_ERRORS:
+        return None
 
 
 def raise_if_legacy_split_alias(
@@ -217,7 +258,7 @@ def _raise_if_broken_relationship_walk(
     source_dataset: SlayerDataset,
     datasets_by_name: DatasetsByName,
 ) -> None:
-    """Raise when a chain's first hop is a relationship but a later one fails; any other chain is opaque."""
+    """Raise when a chain's first hop is a relationship but the walk misses; any other chain is opaque."""
     datasets = {**datasets_by_name, source_dataset.name: datasets_by_name.get(source_dataset.name, source_dataset)}
     if resolve_hop(current=source_dataset, token=path[0], datasets_by_name=datasets) is None:
         return

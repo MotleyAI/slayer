@@ -20,6 +20,7 @@ from slayer.core.enums import DataType
 from slayer.core.errors import SchemaDriftError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
+from slayer.core.query import QueryMetric
 from slayer.live_schema import ingestion
 from slayer.live_schema.ingestion import IngestableObject
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -306,7 +307,7 @@ class TestReadSetScope:
         assert stored is not None
         # Swap s1's metric for one that fails at execution (not drift).
         stages = [
-            s.model_copy(update={"metrics": [{"metric": "sum(orders.bad)", "alias": "total"}]})
+            s.model_copy(update={"metrics": [QueryMetric(metric="sum(orders.bad)", alias="total")]})
             if s.name == "s1" else s
             for s in stored.source_queries or []
         ]
