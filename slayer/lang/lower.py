@@ -36,6 +36,7 @@ from slayer.lang.native import Native, WrittenPart
 from slayer.lang.options import ITEM_KEYS, read_extensions, read_options, read_settings
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
+from slayer.lang.staged_joins import naked_aggregates, staged_join
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
@@ -95,13 +96,30 @@ class Conversion(BaseModel):
     native_final: bool = False
     #: The statement part behind each native entry, filter and order entry.
     parts: List[WrittenPart] = []
+    #: Lowered under the ``ossie`` conformance.
+    strict: bool = False
 
     def written(self, part: QueryPart) -> Optional[str]:
         """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
         ``None`` when no one part is."""
-        found = {w.text for w in self.parts if w.stage == part.stage and w.kind == str(part.kind) and (
+        found = self.written_part(part)
+        return found.text if found is not None else None
+
+    def written_part(self, part: QueryPart) -> Optional[WrittenPart]:
+        """The one statement part behind native ``part``, if one is."""
+        found = {w.text: w for w in self.parts if w.stage == part.stage and w.kind == str(part.kind) and (
             w.index == part.index if part.index is not None else part.name is not None and w.native == part.name)}
-        return found.pop() if len(found) == 1 else None
+        return next(iter(found.values())) if len(found) == 1 else None
+
+    def native_entry(self, part: QueryPart) -> Optional[Dict[str, Any]]:
+        """The native entry ``part`` places, if any."""
+        query = next((q for q in self.queries if q.get("name") == part.stage), None) if part.stage is not None \
+            else (self.queries[-1] if self.queries else None)
+        entries = (query or {}).get(str(part.kind))
+        if not isinstance(entries, list) or part.index is None or part.index >= len(entries):
+            return None
+        entry = entries[part.index]
+        return entry if isinstance(entry, dict) else {"metric": entry}
 
     def statement_values(self, entry: Dict[str, Any]) -> bool:
         """Whether native query ``entry`` reads its ``{name}`` placeholders as statement values."""
@@ -136,6 +154,9 @@ class _Item(BaseModel):
     index: int = -1
     #: Written in the statement: its entry is placed at it.
     shown: bool = True
+    #: Its duplicate-sensitive aggregates outside ``AGG(…)``, as written; ``staged`` over its join's raw rows.
+    aggregates: List[str] = []
+    staged: bool = False
 
 
 class _Cte(BaseModel):
@@ -422,6 +443,8 @@ class Lowering:
         self._datasets: Dict[Tuple[str, str], CatalogDataset] = {}
         self._keys = 0
         self._relationships = 0
+        #: Each select item expression of a ``SELECT`` read over its join's raw rows: its naked aggregates as written.
+        self._staged_aggregates: Dict[int, List[str]] = {}
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
         #: pinned to; minted against the statement's names.
         self.unit = mint("unit", taken=())
@@ -466,6 +489,30 @@ class Lowering:
         its enclosing query."""
         self._relationships += 1
         return f"_sql_{self._relationships}"
+
+    # ---- a naked aggregate over a written join -------------------------------
+    def staged(self, query: SqlQuery) -> SqlQuery:
+        """``query`` read over its join's raw rows when it holds a naked duplicate-sensitive aggregate over it."""
+        staged = staged_join(query, mint=self._rows_name)
+        if staged is None:
+            return query
+        for i, item in enumerate(staged.query.body.items):
+            self._staged_aggregates[id(item.expr)] = staged.aggregates[i]
+        return staged.query
+
+    def _rows_name(self, taken: Set[str]) -> str:
+        name, n = "_rows", 0
+        while name.casefold() in taken:
+            n += 1
+            name = f"_rows{n}"
+        return name
+
+    def aggregates_of(self, expr: SqlExpr) -> List[str]:
+        """``expr``'s duplicate-sensitive aggregates outside ``AGG(…)``, as written."""
+        return self._staged_aggregates.get(id(expr)) or naked_aggregates(expr.tree)
+
+    def is_staged(self, expr: SqlExpr) -> bool:
+        return id(expr) in self._staged_aggregates
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
@@ -521,7 +568,7 @@ class Lowering:
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
                           native_named=sorted(self.native_named), native_final=self.native_final,
-                          parts=self.written)
+                          parts=self.written, strict=self.strict)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -875,6 +922,8 @@ class _SelectLowering:
                  group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = (),
                  keyed: Sequence[Tuple[Any, OuterRef]] = (), decorrelated: FrozenSet[str] = frozenset(),
                  joined: bool = False, stage: Optional[str] = None) -> None:
+        if outer is None and not keyed and not decorrelated and not joined and group_by is None:
+            query = owner.staged(query)
         self._args = _SelectArgs(owner=owner, query=query, scope=scope, top=top, outer=outer, outermost=outermost,
                                  empty=empty, group_by=group_by, absent=absent, keyed=keyed, stage=stage)
         #: The subqueries lowered over the distinct tuples of this query's columns they read (``SubqueryLowering``).
@@ -953,7 +1002,8 @@ class _SelectLowering:
     def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                       subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
-                      metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal)
+                      metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal,
+                      strict=self.owner.strict)
 
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
@@ -1255,7 +1305,8 @@ class _SelectLowering:
             output = name
         of_measure = isinstance(tree, (Ref, DottedRef)) and use.aggregate and not use.fields
         return _Item(name=name, text=expr.text, alias=alias, output=output, tree=bound, kind=kind, fields=use.fields,
-                     window=use.window, partitioned=use.partitioned, options=item.options, of_measure=of_measure)
+                     window=use.window, partitioned=use.partitioned, options=item.options, of_measure=of_measure,
+                     aggregates=self.owner.aggregates_of(expr), staged=self.owner.is_staged(expr))
 
     @staticmethod
     def default_name(expr: SqlExpr) -> str:
@@ -1687,7 +1738,8 @@ class _SelectLowering:
             self.settle_alias(native, item, entry=entry, listed=listed, identity=identity)
         if item.shown:
             native.written.append(WrittenPart(kind=listed, index=len(entries), text=item.alias or item.text,
-                                              native=entry.get("alias")))
+                                              native=entry.get("alias"), aggregates=item.aggregates,
+                                              staged=item.staged))
         # A repeated entry: the native query reads it as one column of the response.
         item.entry, item.index = listed, same if same is not None else len(entries)
         entries.append(entry)
@@ -1903,7 +1955,8 @@ class _SelectLowering:
             for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed):
                 native.dimensions.append({"field": text_of(inner), "alias": alias})
             return await self.finish(native)
-        if limited or windowed:
+        # Over a join, its rows are a stage: composed into its reader, an aggregate there would count once.
+        if limited or windowed or self.source.joined:
             return None, await self.raw_stage(filters=filters)
         return None, self.composed(filters=filters)
 
@@ -2152,7 +2205,7 @@ class _SelectLowering:
         aggregate = looks_aggregate(item.expr.tree, model_metrics=model_metrics)
         return _Item(name=alias or self.default_name(item.expr), text=item.expr.text, alias=alias,
                      tree=item.expr.tree, kind="aggregate" if aggregate else "value", options=item.options,
-                     written=True)
+                     written=True, aggregates=self.owner.aggregates_of(item.expr), staged=self.owner.is_staged(item.expr))
 
     def native_key(self, expr: SqlExpr) -> _Item:
         """The select item ``GROUP BY`` key ``expr`` names: by ordinal, alias or text."""
@@ -2559,12 +2612,21 @@ class _Joining:
             c.measure is not None or (isinstance(c.value, DottedRef) and c.value.parts[:-1] == (inner.population,))
             for c in inner.columns) else None
         keys: Dict[int, str] = {}
+        held: Dict[str, str] = {}
         if stage is None:
             native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
             for c in inner.columns:
                 if c.measure is None:
                     keys[id(c)] = self.owner.key()
                     native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
+                    field = _field_of(c.value, population=inner.population)
+                    if field is not None:
+                        held.setdefault(field, keys[id(c)])  # the first projection of a field holds it
+            for field in _measure_reads(inner):
+                if field not in held:
+                    held[field] = self.owner.key()
+                    native.dimensions.append({"field": text_of(DottedRef(parts=(inner.population, field))),
+                                              "alias": held[field]})
             stage = self.owner.stage(native)
         else:
             keys = {id(c): c.value.parts[-1] for c in inner.columns if c.measure is None}
@@ -2572,13 +2634,34 @@ class _Joining:
         columns = [
             Column(name=c.name, value=DottedRef(parts=(native_alias, keys[id(c)])), qualifiers=qualifiers,
                    hidden=tuple(names), alias=native_alias) if c.measure is None
-            else Column(name=c.name, measure=carried(carried(c.measure, population=inner.population, onto=stage),
+            else Column(name=c.name, measure=carried(carried(c.measure, population=inner.population, onto=stage,
+                                                             held=held),
                                                      population=stage, onto=native_alias),
                         qualifiers=qualifiers, hidden=tuple(names), alias=native_alias)
             for c in inner.columns
         ]
         self.columns.extend(columns)
         return _Operand(name=stage, alias=native_alias, columns=columns)
+
+
+def _field_of(value: Any, *, population: Any) -> Optional[str]:
+    """The field of ``population`` a column ``value`` reads as itself, if any."""
+    if isinstance(value, DottedRef) and len(value.parts) == 2 and value.parts[0] == population and not value.evaluated:
+        return value.parts[1]
+    return None
+
+
+def _measure_reads(inner: Source) -> List[str]:
+    """The fields of ``inner``'s population its measures' definitions read, in order."""
+    out: List[str] = []
+    for c in inner.columns:
+        if c.measure is None or c.measure.definition is None:
+            continue
+        for node in walk_parsed(c.measure.definition):
+            field = _field_of(node, population=inner.population)
+            if field is not None and field not in out:
+                out.append(field)
+    return out
 
 
 def _shared(left: List[Column], right: List[Column]) -> List[SqlName]:

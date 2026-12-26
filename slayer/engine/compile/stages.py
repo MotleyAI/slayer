@@ -39,7 +39,9 @@ from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.core.minting import mint
-from slayer.core.models import DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value
+from slayer.core.models import (
+    Aggregation, DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value,
+)
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name, shown_field
 from slayer.engine.reference_closure import (
     aggregate_input_closure,
@@ -7058,7 +7060,22 @@ def _emit_stage_schema(
         restricted=restricted,
         flatten_collision=collision,
         repeated=stage_repeated(value_by_flat, root=root) if grain is None else {},
+        aggregations=_population_aggregations(root, datasets_by_name=datasets_by_name) if grain is None else (),
     )
+
+
+def _population_aggregations(root: Optional[SlayerDataset], *,
+                             datasets_by_name: Mapping[str, SlayerDataset]) -> Tuple[Aggregation, ...]:
+    """The custom aggregations a raw-row stage over ``root`` reads its rows with: ``root``'s, a joined population's
+    aliases'."""
+    if root is None:
+        return ()
+    found: Dict[str, Aggregation] = {}
+    rows = [datasets_by_name.get(j.to) for j in root.relationships if j.name in root.joined_aliases]
+    for dataset in [root, *(r for r in rows if r is not None)]:
+        for a in dataset.aggregations:
+            found.setdefault(a.name.casefold(), a)
+    return tuple(found.values())
 
 
 def _stage_restricts(

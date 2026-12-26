@@ -675,7 +675,7 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
         pairs=frozenset(zip(j.from_columns, j.to_columns)), forward=True)) for j in operand.relationships]
     out = dataset.model_copy(update={
         "name": name, "source": name, "fields": fields, "primary_key": [fields[0].name], "metrics": list(operand.metrics),
-        "relationships": edges,
+        "aggregations": list(operand.aggregations), "relationships": edges,
         "default_time_dimension": operand.default_time_dimension,
     })
     return out.with_spelling(alias).with_alias_key(fields[0].name)

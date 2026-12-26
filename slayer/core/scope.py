@@ -27,7 +27,7 @@ from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
 from slayer.core.ossie_content import Dimension
 from slayer.core.models import (
-    DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, RepeatedRows, SlayerDataset,
+    Aggregation, DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, RepeatedRows, SlayerDataset,
 )
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
@@ -179,6 +179,8 @@ class StageSchema(BaseModel):
     presence: Optional[str] = None
     #: A raw-row stage's columns reading rows a join may have repeated (queries/joined-relations); planned, never stored.
     repeated: Dict[str, RepeatedRows] = Field(default_factory=dict)
+    #: A raw-row stage's population's custom aggregations (a joined one's aliases'), read over its rows.
+    aggregations: Tuple[Aggregation, ...] = ()
 
     @property
     def display_name(self) -> str:

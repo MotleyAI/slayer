@@ -6,7 +6,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.enums import normalize_aggregation_name
+from slayer.core.enums import duplicate_sensitive
 from slayer.core.errors import PartKind, QueryPart, RepeatedRowsError, SlayerError
 from slayer.core.keys import FieldKey, FieldSqlKey, ValueKey, walk_value_keys
 from slayer.core.models import RepeatedRows, SlayerDataset
@@ -15,13 +15,6 @@ from slayer.core.query import SlayerQuery
 from slayer.core.refs import key_display
 from slayer.core.syntax import AggCall, DottedRef, TransformCall, canonical_metric_text, map_refs, parse_expr, walk_parsed
 from slayer.core.warnings import RepeatedRowsWarning, repeated_rows_text
-
-#: The aggregations a repeated row cannot change (every other one, a custom one included, is duplicate-sensitive).
-DUPLICATE_INSENSITIVE = frozenset({
-    "min", "max", "count_distinct", "count_distinct_approx", "sum_distinct", "avg_distinct", "first", "last",
-    "collect",
-})
-
 
 def read_repeated(key: ValueKey, *, root: SlayerDataset) -> Optional[RepeatedRows]:
     """The rows a join may have repeated that row-level ``key`` reads from ``root`` — a joined relation's aliases', or
@@ -84,7 +77,9 @@ class RepeatedRead(BaseModel):
                                    joined=self.rows.joined, join=self.rows.join, fix=self.fix, entry=self.part)
 
     def refusal(self) -> RepeatedRowsError:
-        return RepeatedRowsError(summary=self.text(), part=self.part, suggestion=self.fix)
+        error = RepeatedRowsError(summary=self.text(), part=self.part, suggestion=self.fix)
+        error.repeated = self.warning()  # another language restates it
+        return error
 
 
 def repeated_reads(query: SlayerQuery, *, population: str, columns: Mapping[str, RepeatedRows]) -> List[RepeatedRead]:
@@ -99,17 +94,19 @@ def repeated_reads(query: SlayerQuery, *, population: str, columns: Mapping[str,
         except (SlayerError, ValueError):
             continue  # its own bind reports it
         for node in walk_parsed(parsed):
-            if not isinstance(node, AggCall) or node.distinct or \
-                    normalize_aggregation_name(node.agg) in DUPLICATE_INSENSITIVE:
+            if not isinstance(node, AggCall) or node.distinct or not duplicate_sensitive(node.agg):
                 continue
             found = next((c for r in _source_refs(node) if (c := _column(r, population=population, columns=columns))),
                          None)
             if found is None:
                 continue
+            written = canonical_metric_text(node)
+            if any(r.aggregation == written for r in out):
+                continue  # one warning per aggregation, at its first place
             over = canonical_metric_text(_over_the_join(node, population=population, columns=columns))
             fix = (f"Write {over} in a query whose population is the joined relation: there it counts each row of the "
                    f"aliases it reads once.")
-            out.append(RepeatedRead(part=part, aggregation=canonical_metric_text(node), rows=columns[found], fix=fix))
+            out.append(RepeatedRead(part=part, aggregation=written, rows=columns[found], fix=fix))
     return out
 
 

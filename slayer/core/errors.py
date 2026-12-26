@@ -890,7 +890,9 @@ class AssociationError(_NonCellKeyRefusal):
 
 class RepeatedRowsError(QueryTypeError):
     """A duplicate-sensitive aggregation over rows a join may have repeated, which ``to_many_handling: "error"``
-    forbids."""
+    forbids; ``repeated`` is the warning it stands in for."""
+
+    repeated: Any = None
 
 
 class ParameterGrainError(QueryTypeError):

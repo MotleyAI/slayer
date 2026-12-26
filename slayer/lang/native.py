@@ -16,6 +16,10 @@ class WrittenPart(BaseModel):
     index: int
     text: str
     native: Optional[str] = None
+    #: Its duplicate-sensitive aggregates outside ``AGG(…)``, as written; ``staged`` when its ``SELECT`` was read over
+    #: its join's raw rows.
+    aggregates: List[str] = []
+    staged: bool = False
 
 
 class Native(BaseModel):

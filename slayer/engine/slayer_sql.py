@@ -14,7 +14,7 @@ from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlV
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
-from slayer.core.warnings import ResponseTruncationWarning
+from slayer.core.warnings import RepeatedRowsWarning, ResponseTruncationWarning
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
@@ -26,7 +26,7 @@ from slayer.engine.population.stage_reading import final_stage_names, stage_name
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, with_defaults,
+    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, repeated_rows_in_sql, with_defaults,
 )
 
 if TYPE_CHECKING:
@@ -418,8 +418,9 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
         queries = _engine_queries(conversion, limited)
         response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
                                         data_source=source)
-    if conversion.warnings:
-        response = response.model_copy(update={"warnings": [*response.warnings, *conversion.warnings]})
+    restated = [repeated_rows_in_sql(w, conversion) if isinstance(w, RepeatedRowsWarning) else w
+                for w in response.warnings]
+    response = response.model_copy(update={"warnings": [*restated, *conversion.warnings]})
     if explain:
         return _cut(response, cap, dry_run=dry_run)
     return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, dry_run=dry_run)

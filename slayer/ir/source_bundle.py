@@ -437,7 +437,9 @@ def dataset_from_stage_schema(
         # population's.
         "metrics": [*(saved.metrics if saved is not None else []),
                     *(m for m in schema.carried_metrics if m.name not in names)],
-        "aggregations": list(saved.aggregations) if saved is not None else [],
+        "aggregations": [*(saved.aggregations if saved is not None else []),
+                         *(a for a in schema.aggregations if saved is None or all(
+                             s.name.casefold() != a.name.casefold() for s in saved.aggregations))],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
         schema.restricted).with_constructed_keys([grain]).with_carried(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),

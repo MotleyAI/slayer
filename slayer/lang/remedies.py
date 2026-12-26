@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, RemedyReference, remedies_text
+from typing import Optional
+
+from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
+from slayer.core.syntax import parse_expr
+from slayer.core.warnings import RepeatedRowsWarning
 from slayer.lang.lower import Conversion
+from slayer.lang.native import WrittenPart
+from slayer.lang.staged_joins import naked_aggregates
 
 _BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
 _SPLIT = "split the condition into AND-ed conditions that each resolve in one typing"
@@ -69,9 +75,45 @@ def remedy_sql(remedy: Remedy) -> str:
     return _SQL_REMEDIES[remedy.kind](remedy)
 
 
+def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -> RepeatedRowsWarning:
+    """``warning``, on a native query of ``conversion``, naming the aggregate as the statement writes it, its select
+    item, and the statement's fix (lang/measures)."""
+    entry = warning.entry
+    part = conversion.written_part(entry) if entry is not None else None
+    if entry is None or part is None:
+        return warning
+    aggregation = _written_aggregate(warning.aggregation, part=part, entry=conversion.native_entry(entry))
+    if conversion.strict:
+        fix = (f"Define it as METRIC({aggregation}) AS <name> in a subquery on the relation it reads, and read it "
+               f"with AGG(<name>): it then counts each row of that relation once.")
+    elif part.staged:
+        fix = f"Write AGG({aggregation}) to count each row of the relations it reads once."
+    else:
+        fix = (f"Move it into the subquery or CTE that joins, as AGG({aggregation}), to count each row of the "
+               f"relations it reads once.")
+    return warning.model_copy(update={"aggregation": aggregation, "location": f"select item {part.text!r}", "fix": fix})
+
+
+def _written_aggregate(native: str, *, part: WrittenPart, entry: Optional[dict]) -> str:
+    """The statement's spelling of ``native``, a duplicate-sensitive aggregate of native ``entry`` behind ``part``."""
+    if not part.aggregates:
+        return native
+    if len(part.aggregates) == 1 or entry is None:
+        return part.aggregates[0]
+    try:
+        found = naked_aggregates(parse_expr(entry.get("metric") or entry.get("field") or ""))
+    except (SlayerError, ValueError):
+        return native
+    at = found.index(native) if native in found else len(part.aggregates)
+    return part.aggregates[at] if at < len(part.aggregates) else native
+
+
 def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     """``error``, refusing a native query of ``conversion``, placed at the statement part behind it (none when no one
     part is) and fixed in SQL terms."""
+    if isinstance(error, RepeatedRowsError) and isinstance(error.repeated, RepeatedRowsWarning):
+        restated = repeated_rows_in_sql(error.repeated, conversion)
+        return RepeatedRowsError(summary=restated.human_message(), part=error.part, suggestion=restated.fix)
     entry = getattr(error, "entry", None)
     place = conversion.written(entry) if entry is not None else None
     stage = entry.stage if entry is not None else None
