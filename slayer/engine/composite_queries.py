@@ -7,13 +7,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from slayer.core.composite import Resolution, is_composite, is_copy, resolve
-from slayer.core.errors import CompositeBoundaryError, UnresolvedCompositeError
+from slayer.core.errors import AmbiguousDatasetError, CompositeBoundaryError, UnresolvedCompositeError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import JoinedRelation, SetQuery, SlayerQuery
 from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references, variable_names
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.written import Written, WrittenSpellings
-from slayer.engine.composite_reading import own_field_expressions, reduced, under, written_casts
+from slayer.engine.composite_reading import own_field_expressions, reduced, under, written_casts, written_list_casts
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -43,11 +43,22 @@ class _Store:
         """Only a composite loads its datasource's datasets: it resolves against them."""
         key = (data_source or "", name)
         if key not in self.found:
-            found = await self.storage.get_dataset(name, data_source=data_source)
+            try:
+                found = await self.storage.get_dataset(name, data_source=data_source)
+            except AmbiguousDatasetError as error:
+                found = await self.ambiguous(name, error=error)
             if found is not None and is_composite(found):
                 found = (await self.datasets(found.data_source)).get(found.name, found)
             self.found[key] = found
         return self.found[key]
+
+    async def ambiguous(self, name: str, *, error: AmbiguousDatasetError) -> SlayerDataset | None:
+        """A name several datasources hold is the engine's to scope, unless one is a composite: the respelling cannot
+        choose among them."""
+        for data_source in error.candidates:
+            if is_composite(await self.storage.get_dataset(name, data_source=data_source)):
+                raise error
+        return None
 
     async def resolution(self, dataset: SlayerDataset) -> Resolution:
         """The stored composite of ``dataset``'s name resolved: a member's flattened copy resolves as its original."""
@@ -61,10 +72,13 @@ class _Store:
 class _Respeller:
     """One entry's references through composites: checked, then respelled onto their readings."""
 
-    def __init__(self, store: _Store, *, data_source: str | None, siblings: set[str]) -> None:
+    def __init__(self, store: _Store, *, data_source: str | None, siblings: set[str],
+                 trusted: tuple[str, ...] = ()) -> None:
         self.store = store
         self.data_source = data_source
         self.siblings = siblings
+        #: The path an own field's expansion was made under: its members are the composite's own to read.
+        self.trusted = trusted
         self.population: str | None = None
         self.aliases: dict[str, str] = {}
         self.changed = False
@@ -168,13 +182,16 @@ class _Respeller:
         assert member is not None
         if len(rest) == 1:
             return None
-        if member.dataset is not None and is_composite(member.dataset):
-            return await self.composite(member.dataset, parts=parts, at=at + 1)
         leaf = rest[1]
+        inner = member.dataset if member.dataset is not None and is_composite(member.dataset) else None
+        if parts[:at + 1] == self.trusted[:at + 1] and len(self.trusted) > at:
+            return await self.composite(inner, parts=parts, at=at + 1) if inner is not None else None
         if leaf != "*" and leaf not in member.fields + member.metrics:
             raise self.boundary(dataset.name, f"{place}.{segment}", leaf, [*member.fields, *member.metrics])
         if len(rest) > 2:
             raise self.boundary(dataset.name, f"{place}.{segment}.{leaf}", rest[2], [])
+        if inner is not None:
+            return await self.composite(inner, parts=parts, at=at + 1)
         return None
 
     async def through_shared(self, dataset: SlayerDataset, *, target_name: str, parts: tuple[str, ...],
@@ -200,7 +217,7 @@ class _Respeller:
         text = under(expression, *prefix)
         self.default({n: dataset.query_variables[n] for n in variable_names(text) if n in dataset.query_variables})
         self.columns[(prefix[0], (*prefix[1:],), segment)] = (prefix[0], (*prefix[1:],), segment)
-        inner = _Respeller(self.store, data_source=dataset.data_source, siblings=self.siblings)
+        inner = _Respeller(self.store, data_source=dataset.data_source, siblings=self.siblings, trusted=prefix)
         text = await inner.text(text)
         self.default(inner.defaults)
         parsed = parse_expr(text)
@@ -304,7 +321,8 @@ class CompositeReadView:
         loaded, _ = await self._inner.load_datasets(data_source=data_source)
         peers = {d.name: d for d in loaded}
         datasource = await self._inner.get_datasource(data_source)
-        casts = written_casts(dialect_for_ds_type(datasource.type if datasource is not None else None))
+        dialect = dialect_for_ds_type(datasource.type if datasource is not None else None)
+        casts, lists = written_casts(dialect), written_list_casts(dialect)
         out: dict[str, SlayerDataset] = {}
         for dataset in loaded:
             if not is_composite(dataset):
@@ -312,8 +330,9 @@ class CompositeReadView:
             resolution = resolve(dataset, peers=peers)
             if resolution.problems:
                 continue
-            for reading in reduced(resolution, peers=peers, casts=casts):
-                out[reading.name] = reading
+            for reading in reduced(resolution, peers=peers, casts=casts, lists=lists):
+                if out.setdefault(reading.name, reading) != reading:
+                    raise ValueError(f"two composites read through one private dataset '{reading.name}'")
         return out
 
     async def get_dataset(self, name: str, data_source: str | None = None) -> SlayerDataset | None:

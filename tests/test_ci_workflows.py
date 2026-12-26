@@ -739,6 +739,13 @@ def test_oracle_runs_the_composites_on_each_images_release() -> None:
         assert render(str(step["env"][ORACLE_RELEASE_ENV]), contexts) == str(images[combo["image"]])
 
 
+def test_the_clickhouse_composites_pull_the_gates_image_first() -> None:
+    [image] = re.findall(r'ClickHouseContainer\("([^"]+)"', (ROOT / "tests/integration/_ossie_gate_servers.py").read_text())
+    steps = load("integration-clickhouse.yml")["jobs"]["pytest"]["steps"]
+    [suite] = [i for i, s in enumerate(steps) if COMPOSITE_SUITE in s.get("run", "")]
+    assert f"docker pull {image}" in steps[suite - 1].get("run", "")
+
+
 def test_oracle_fails_on_environment_skips() -> None:
     _, job = oracle_job()
     assert job["env"]["SLAYER_REQUIRE_LIVE_ENV"] == "1"

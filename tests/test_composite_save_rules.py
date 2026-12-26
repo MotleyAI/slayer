@@ -11,10 +11,12 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from slayer.core.models import SlayerDataset
+from slayer.core.warnings import NarrowedAccessWarning, SlayerWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
-    INVALID_ERROR, SHOP_DS, Backend, composite, customer_def, edited, member, order_desk_def, sales_def, shop_engine,
-    shop_fixtures,
+    INVALID_ERROR, SHOP_DS, Backend, composite, customer_def, edited, member, order_desk_def, plain_datasets,
+    plain_definitions, sales_def, shop_engine, shop_fixtures, shop_provider,
 )
 from tests._dev2501_fixtures import raise_inside
 from tests._slayer_sql_fixtures import MODULE_LOOP
@@ -305,3 +307,92 @@ async def test_a_member_named_like_an_edge_of_its_dataset_is_refused(backend: Ba
     async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
         refused = await _refused(engine, _people({"dataset": dataset, "alias": alias, "on": {"id": binding}}))
     _names(" ".join(_reasons(refused)), alias, dataset)
+
+
+# --------------------------------------------------------------------------- #
+# The engine's composite save
+# --------------------------------------------------------------------------- #
+async def test_a_composite_saves_beside_a_namesake_in_another_datasource(backend: Backend, tmp_path: Path) -> None:
+    provider = shop_provider(backend, tmp_path)
+    async with shop_engine(backend, tmp_path, composites=[], provider=provider) as engine:
+        await engine.storage.save_datasource(provider.datasource("other"))
+        for dataset in plain_datasets(data_source="other"):
+            await engine.storage.save_dataset(dataset, _validate=False)
+        await engine.save_dataset(composite(customer_def(data_source="other")))
+        saved = await engine.save_dataset(composite(customer_def()))
+        stored = await engine.storage.get_dataset("customer", data_source=SHOP_DS)
+    assert saved.data_source == SHOP_DS
+    assert stored is not None
+    assert stored.composite is not None
+
+
+class _Failing:
+    """An ``execute`` that raises, after storing ``meanwhile`` (when given) as a concurrent save would."""
+
+    def __init__(self, engine: SlayerQueryEngine, *, meanwhile: SlayerDataset | None) -> None:
+        self.engine = engine
+        self.meanwhile = meanwhile
+
+    async def __call__(self, *_args: Any, **_kwargs: Any) -> Any:
+        if self.meanwhile is not None:
+            await self.engine.storage.save_dataset(self.meanwhile)
+        raise RuntimeError("dry run failed")
+
+
+@pytest.mark.parametrize("meanwhile", [False, True], ids=["alone", "meanwhile"])
+async def test_a_failed_composite_save_keeps_a_save_that_landed_meanwhile(backend: Backend, tmp_path: Path,
+                                                                         monkeypatch: pytest.MonkeyPatch,
+                                                                         meanwhile: bool) -> None:
+    landed = composite(edited(customer_def(), description="landed meanwhile"))
+    async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
+        prior = await engine.storage.get_dataset("customer", data_source=SHOP_DS)
+        monkeypatch.setattr(engine, "execute", _Failing(engine, meanwhile=landed if meanwhile else None))
+        failed = composite(edited(customer_def(), description="the failed save"))
+        with pytest.raises(RuntimeError, match="dry run failed"):
+            await engine.save_dataset(failed)
+        stored = await engine.storage.get_dataset("customer", data_source=SHOP_DS)
+    assert stored is not None
+    assert stored.description == ("landed meanwhile" if meanwhile else None)
+    if not meanwhile:
+        assert stored == prior
+
+
+async def test_a_composite_save_reports_narrowed_access_and_runs_providers(backend: Backend, tmp_path: Path,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def provider(*, before: Any, after: Any, saved: SlayerDataset, data_source_types: Any) -> list[SlayerWarning]:
+        calls.append(saved.name)
+        return []
+
+    profiles = {**plain_definitions()["profiles"], "access_tags": ["secret"]}
+    async with shop_engine(backend, tmp_path, composites=[], datasets=plain_datasets(profiles=profiles)) as engine:
+        engine.save_warning_providers.append(provider)
+        with monkeypatch.context() as patched:
+            patched.setattr(engine, "execute", _Failing(engine, meanwhile=None))
+            refused = composite(customer_def())
+            with pytest.raises(RuntimeError):
+                await engine.save_dataset(refused, warnings_out=[])
+        assert calls == []
+        out: list[SlayerWarning] = []
+        await engine.save_dataset(composite(customer_def()), warnings_out=out)
+    narrowed = [w for w in out if isinstance(w, NarrowedAccessWarning)]
+    assert [(w.data_source, w.dataset, w.narrowed_by) for w in narrowed] == [(SHOP_DS, "customer", ["shop.profiles"])]
+    assert calls == ["customer"]
+
+
+async def test_an_empty_time_binding_is_refused(backend: Backend, tmp_path: Path) -> None:
+    sales = edited(sales_def())
+    member(sales, "orders")["on"]["date"] = []
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        refused = await _refused(engine, sales)
+    _names(" ".join(_reasons(refused)), "orders", "date")
+
+
+@pytest.mark.parametrize("binding", [[], ["id"]])
+async def test_a_key_part_bound_to_a_list_is_refused(backend: Backend, tmp_path: Path, binding: list[str]) -> None:
+    customer = edited(customer_def())
+    member(customer, "profiles")["on"]["id"] = binding
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        refused = await _refused(engine, customer)
+    _names(" ".join(_reasons(refused)), "profiles", "id")

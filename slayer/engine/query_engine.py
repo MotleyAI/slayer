@@ -4510,7 +4510,7 @@ class SlayerQueryEngine:
         self, dataset: SlayerDataset, *, warnings_out: Optional[List[SlayerWarning]],
     ) -> SlayerDataset:
         if dataset.composite is not None:
-            return await self._save_composite(dataset)
+            return await self._save_composite(dataset, warnings_out=warnings_out)
         notices: List[DateOnlyMidnightWarning] = []
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
@@ -4548,6 +4548,14 @@ class SlayerQueryEngine:
         # Clean up the stale entry if the dataset moved datasource.
         if moved_from is not None:
             await self.storage.delete_dataset(dataset.name, data_source=moved_from)
+        await self._report_save(dataset, prior=prior, notices=notices, warnings_out=warnings_out)
+        return dataset
+
+    async def _report_save(
+        self, dataset: SlayerDataset, *, prior: Optional[SlayerDataset], notices: List[DateOnlyMidnightWarning],
+        warnings_out: Optional[List[SlayerWarning]],
+    ) -> None:
+        """The warnings of stored ``dataset``, which replaced ``prior``."""
         loaded, _ = await self.storage.load_datasets()
         payloads = _narrowed_access(dataset=dataset, prior=prior, loaded=loaded)
         unique = list({n.message: n for n in notices}.values())
@@ -4560,24 +4568,29 @@ class SlayerQueryEngine:
             names=[*builtin_case_warnings(dataset), *restated_key_warnings(dataset), *provided],
             warnings_out=warnings_out,
         )
-        return dataset
 
-    async def _save_composite(self, dataset: SlayerDataset) -> SlayerDataset:
+    async def _save_composite(
+        self, dataset: SlayerDataset, *, warnings_out: Optional[List[SlayerWarning]],
+    ) -> SlayerDataset:
         """A composite saved as storage validates it, then planned: one read of its rows and fields; a composite that
-        does not plan is put back as it was."""
+        does not plan is put back as it was, unless another save replaced it meanwhile."""
         prior = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
         await self.storage.save_dataset(dataset)
+        trial = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
         try:
             fields = [f.name for f in (await self._composite_resolution(dataset.name,
                                                                         data_source=dataset.data_source)).fields]
             await self.execute({"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
-                                "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True)
+                                "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True,
+                               data_source=dataset.data_source)
         except Exception:
-            if prior is None:
-                await self.storage.delete_dataset(dataset.name, data_source=dataset.data_source)
-            else:
-                await self.storage.save_dataset(prior, _validate=False)
+            if await self.storage.get_dataset(dataset.name, data_source=dataset.data_source) == trial:
+                if prior is None:
+                    await self.storage.delete_dataset(dataset.name, data_source=dataset.data_source)
+                else:
+                    await self.storage.save_dataset(prior, _validate=False)
             raise
+        await self._report_save(dataset, prior=prior, notices=[], warnings_out=warnings_out)
         return dataset
 
     async def _composite_resolution(self, name: str, *, data_source: str) -> Resolution:

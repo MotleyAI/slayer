@@ -858,6 +858,20 @@ def test_two_join_paths_to_one_cube_are_two_members() -> None:
     assert regions == {"customers", "suppliers"}
 
 
+def test_an_explicit_alias_taken_by_another_path_gets_its_own_member() -> None:
+    suppliers = {"name": "suppliers", "sql_table": "suppliers", "dimensions": [ID],
+                 "joins": [_join("regions", "{CUBE}.region_id = {regions}.id")]}
+    orders = {**ORDERS_CUBE, "joins": [TO_CUSTOMERS, _join("suppliers", "{CUBE}.supplier_id = {suppliers}.id")]}
+    view = {"name": "ov", "cubes": [
+        {"join_path": "orders", "includes": ["count"]},
+        {"join_path": "orders.customers.regions", "includes": [{"name": "name", "alias": "customer_region"}]},
+        {"join_path": "orders.suppliers.regions", "alias": "regions",
+         "includes": [{"name": "name", "alias": "supplier_region"}]}]}
+    models, _ = convert(project([orders, CUSTOMERS_CUBE, REGIONS_CUBE, suppliers], view))
+    regions = {m.get("from") for m in members_of(composite_of(models["ov"])).values() if m["dataset"] == "regions"}
+    assert regions == {"customers", "suppliers"}
+
+
 def test_an_inverse_to_many_join_keeps_a_facts_measures() -> None:
     customers = {**FACT_CUSTOMERS, "joins": [
         {"name": "orders", "relationship": "one_to_many", "sql": "{CUBE}.id = {orders}.customer_id"}]}
@@ -872,6 +886,40 @@ def test_a_view_measure_reads_one_declared_after_it() -> None:
     models, report = convert(project(SHOP_CUBES, view))
     assert {"half", "double_total"} <= own_names(models["ov"], "metrics")
     assert not view_issues(report, view="ov", kind=CubeIssueCategory.COMPLEX_SQL)
+
+
+def test_a_view_dimension_reads_one_declared_after_it() -> None:
+    view = {"name": "ov", "cubes": [{"join_path": "orders", "includes": ["status", "count"]}],
+            "dimensions": [{"name": "loud_copy", "type": "string", "sql": "{CUBE.loud_status}"},
+                           {"name": "loud_status", "type": "string", "sql": "UPPER({CUBE.status})"}]}
+    models, report = convert(project(SHOP_CUBES, view))
+    assert {"loud_copy", "loud_status"} <= own_names(models["ov"], "fields")
+    assert not view_issues(report, view="ov", kind=CubeIssueCategory.COMPLEX_SQL)
+
+
+@pytest.mark.parametrize("extended", [False, True], ids=["repeated", "extended"])
+def test_a_repeated_shared_view_member_keeps_its_bindings(extended: bool) -> None:
+    repeat = {"join_path": "income", "includes": ["branch"]}
+    if extended:
+        views = [_ledger_view(), {"name": "ledger2", "extends": "ledger", "cubes": [repeat]}]
+    else:
+        views = [{**_ledger_view(), "name": "ledger2"}]
+        views[0]["cubes"].append(repeat)
+    models, _ = convert(project(LEDGER_CUBES, *views))
+    income = members_of(composite_of(models["ledger2"]))["income"]
+    assert income["on"] == {"date": "received_at", "branch": "branch"}
+    assert "total" in income["metrics"]
+    assert "branch" in income["fields"]
+
+
+def test_a_repeated_shared_view_member_bound_two_ways_drops_the_view() -> None:
+    view = _ledger_view()
+    view["cubes"].append({"join_path": "income", "includes": ["branch"],
+                          "dimension_remap": {"branch": "income.id"}})
+    models, report = convert(project(LEDGER_CUBES, view))
+    assert "ledger" not in models
+    [found] = view_issues(report, view="ledger", kind=CubeIssueCategory.DISCONNECTED_VIEW)
+    assert all(f"'{part}'" in found.message for part in ("income", "branch", "id")), report.issues
 
 
 def test_a_view_dimension_reads_a_shared_dimension() -> None:

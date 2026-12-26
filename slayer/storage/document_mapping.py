@@ -949,7 +949,8 @@ def _with_composite(doc: dict[str, Any], *, old: SlayerDataset | None, new: Slay
         entity=new.name, source=structure, hidden=new.hidden, access_tags=list(new.access_tags),
         default_time_dimension=new.default_time_dimension, meta=new.meta, aggregations=list(new.aggregations),
         fields=list(new.fields), metrics=list(new.metrics), relationships=list(new.relationships),
-        primary_key=list(new.primary_key), unique_keys=[list(k) for k in new.unique_keys])
+        primary_key=list(new.primary_key), unique_keys=[list(k) for k in new.unique_keys],
+        document_index=new.document_index)
     if not core and at is not None:
         entry = datasets[at]
         sql = entry.get("source", sql)

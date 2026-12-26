@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -21,6 +21,7 @@ _AGGREGATIONS = {"sum": "sum", "avg": "avg", "min": "min", "max": "max", "count_
 _EXPRESSION_TYPES = ("number", "string", "time", "boolean")
 _TO_MANY = (RelationshipCardinality.ONE_TO_MANY, RelationshipCardinality.MANY_TO_MANY)
 FormatMapper = Callable[..., NumberFormat | None]
+_Defined = TypeVar("_Defined", CubeMeasure, CubeViewDimension)
 
 
 class _Dropped(Exception):
@@ -91,6 +92,8 @@ class ViewConversion:
         self.map_format = map_format
         self.members: dict[str, _Member] = {}
         self.by_path: dict[tuple[str, ...], str] = {}
+        #: The join path each member a path made was made for.
+        self.paths: dict[str, tuple[str, ...]] = {}
         self.shared: list[dict[str, Any]] = []
         self.names = _Names()
         self.fields: list[dict[str, Any]] = []
@@ -175,9 +178,13 @@ class ViewConversion:
             relationship = self.relationship(dataset, hop)
             to_many = to_many or relationship.cardinality in _TO_MANY
             last = depth == len(hops) - 1
-            alias = entry_alias if last and entry_alias else self.by_path.get(path) or self.fresh_alias(
-                relationship.name or relationship.to, parent=parent)
+            if last and entry_alias:
+                taken = entry_alias in self.members and self.paths.get(entry_alias) != path
+                alias = self.fresh_alias(entry_alias, parent=parent, keep=True) if taken else entry_alias
+            else:
+                alias = self.by_path.get(path) or self.fresh_alias(relationship.name or relationship.to, parent=parent)
             if alias not in self.members:
+                self.paths[alias] = path
                 self.members[alias] = _Member(
                     alias=alias, dataset=relationship.to, parent=parent if parent != root else None,
                     on=dict(relationship.column_pairs), to_many=to_many, cardinality=(
@@ -187,9 +194,12 @@ class ViewConversion:
             parent, dataset = alias, self.datasets[relationship.to]
         return parent
 
-    def fresh_alias(self, name: str, *, parent: str) -> str:
-        """``name`` for a member a new join path reaches; another path's member keeps its own."""
-        return name if name not in self.members else self.names.take(f"{parent}_{name}", "_")
+    def fresh_alias(self, name: str, *, parent: str, keep: bool = False) -> str:
+        """``name`` for a member a new join path reaches; another path's member keeps its own, and an alias the view
+        gives (``keep``) only gets a suffix."""
+        if name not in self.members:
+            return name
+        return self.names.take(name if keep else f"{parent}_{name}", "_")
 
     def relationship(self, dataset: SlayerDataset, hop: str) -> DatasetRelationship:
         found = next((r for r in dataset.relationships if (r.name or r.to) == hop), None)
@@ -256,7 +266,15 @@ class ViewConversion:
             alias = ref.alias or cube
             on = {d.name: self.remapped(ref, cube=cube, dimension=d)
                   for d in dimensions if d.name in ref.dimension_remap}
-            self.members[alias] = _Member(alias=alias, dataset=cube, on=on)
+            member = self.members.setdefault(alias, _Member(alias=alias, dataset=cube))
+            if member.dataset != cube:
+                raise self.drop(CubeIssueCategory.DISCONNECTED_VIEW,
+                                f"Member '{alias}' reads both '{member.dataset}' and '{cube}'", member=alias)
+            for key, value in on.items():
+                if member.on.setdefault(key, value) != value:
+                    raise self.drop(CubeIssueCategory.DISCONNECTED_VIEW,
+                                    f"Member '{alias}' binds '{key}' to both '{member.on[key]}' and '{value}'",
+                                    member=alias)
             self.names.used.add(alias)
             self.include(ref, alias=alias, cube=cube)
         return {"shared": self.shared, "members": [m.entry() for m in self.members.values()]}
@@ -434,10 +452,21 @@ class ViewConversion:
             return None
         return text
 
+    def in_dependency_order(self, defined: list[_Defined]) -> list[_Defined]:
+        """Each definition after the ones of ``defined`` it reads; the rest, a cycle among them, as declared."""
+        pending = list(defined)
+        ordered: list[_Defined] = []
+        while pending:
+            waiting = {d.name for d in pending}
+            ready = [d for d in pending if not self.names_read(d.sql or "") & waiting]
+            if not ready:
+                break
+            ordered += ready
+            pending = [d for d in pending if d not in ready]
+        return ordered + pending
+
     def own_dimensions(self) -> None:
-        for dimension in self.view.dimensions:
-            if dimension.shared:
-                continue
+        for dimension in self.in_dependency_order([d for d in self.view.dimensions if not d.shared]):
             text = self.expression(dimension.sql or dimension.name, member=dimension.name)
             if text is None:
                 continue
@@ -449,17 +478,7 @@ class ViewConversion:
             self.view_names.setdefault((self.view.name, dimension.name), name)
 
     def own_measures(self) -> None:
-        """Each measure after the view's measures it reads; the rest, a cycle among them, as declared."""
-        pending = list(self.view.measures)
-        ordered: list[CubeMeasure] = []
-        while pending:
-            waiting = {m.name for m in pending}
-            ready = [m for m in pending if not self.names_read(m.sql or "") & waiting]
-            if not ready:
-                break
-            ordered += ready
-            pending = [m for m in pending if m not in ready]
-        for measure in ordered + pending:
+        for measure in self.in_dependency_order(list(self.view.measures)):
             text = self.measure_expression(measure)
             if text is None:
                 continue

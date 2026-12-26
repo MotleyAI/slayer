@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import (
-    COPY_PREFIX, Resolution, ResolvedMember, copy_name, expression_text, resolve, target_key,
+    Resolution, ResolvedMember, copy_name, expression_text, resolve, target_key,
 )
 from slayer.core.enums import CAST_TYPES, DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
@@ -38,7 +38,24 @@ def written_casts(dialect: SqlDialect) -> dict[DataType, str]:
     return out
 
 
-def _null(datatype: DataType | None, *, casts: Mapping[DataType, str]) -> str:
+def written_list_casts(dialect: SqlDialect) -> frozenset[DataType]:
+    """Each element type whose list ``dialect`` can cast a NULL to."""
+    out: set[DataType] = set()
+    for datatype, text in CAST_TYPES.items():
+        try:
+            build_cast_type(f"{text}[]", dialect=dialect)
+        except ValueError:
+            continue
+        out.add(datatype)
+    return frozenset(out)
+
+
+def _null(datatype: DataType | None, *, casts: Mapping[DataType, str], lists: frozenset[DataType] = frozenset(),
+          element: DataType | None = None) -> str:
+    """A NULL of ``datatype`` (a list of ``element``); a bare NULL where the dialect casts to no such list."""
+    if datatype is DataType.ARRAY:
+        return f"CAST(NULL AS {casts[element]}[])" if element is not None and element in lists and element in casts \
+            else "NULL"
     return f"CAST(NULL AS {casts.get(datatype, 'VARCHAR') if datatype is not None else 'VARCHAR'})"
 
 
@@ -92,11 +109,12 @@ class _Copy(BaseModel):
 
 class _Reduction:
     def __init__(self, resolution: Resolution, *, peers: Mapping[str, SlayerDataset], name: str | None = None,
-                 casts: Mapping[DataType, str] = CAST_TYPES) -> None:
+                 casts: Mapping[DataType, str] = CAST_TYPES, lists: frozenset[DataType] = frozenset(CAST_TYPES)) -> None:
         self.resolution = resolution
         self.peers = peers
-        #: Each type's cast, as the datasource's dialect writes it.
+        #: Each type's cast, and each element type of a list cast, as the datasource's dialect writes them.
         self.casts = casts
+        self.lists = lists
         self.dataset = resolution.dataset
         #: The composite's own name, as its expressions read it.
         self.name = resolution.dataset.name
@@ -115,8 +133,13 @@ class _Reduction:
     def computed(self, text: str, datatype: DataType | None) -> str:
         return _computed(text, datatype, casts=self.casts)
 
-    def null(self, datatype: DataType | None) -> str:
-        return _null(datatype, casts=self.casts)
+    def null(self, datatype: DataType | None, *, element: DataType | None = None) -> str:
+        return _null(datatype, casts=self.casts, lists=self.lists, element=element)
+
+    def element(self, name: str) -> DataType | None:
+        """The element type of the composite's list name ``name``."""
+        field = self.resolution.field(name)
+        return field.element_type if field is not None else None
 
     def typed(self, column: str, datatype: DataType | None) -> DataType | None:
         self.types[column] = datatype
@@ -203,7 +226,7 @@ class _Reduction:
         values = [expression_text(entry.on[p]) or "" for p in self.definition.key]
         if any(member.dataset.get_field(v) is None for v in values):
             return None
-        self.plain[alias] = f"{COPY_PREFIX}plain__{self.out}__{alias}"
+        self.plain[alias] = copy_name(self.out, alias, kind="plain")
         return DatasetRelationship(name=name, to=self.plain[alias], from_columns=list(self.definition.key),
                                    to_columns=values, cardinality=_MANY_TO_ONE if member.to_one else _ONE_TO_MANY)
 
@@ -238,7 +261,8 @@ class _Reduction:
         for relationship in self.definition.shared or []:
             for column, value in zip(widths[relationship.name], self.bound(entry, member, relationship.name)):
                 kind = self.typed(column, self.shared_type(relationship.name))
-                field = self.null(kind) if value is None else self.computed(under(value, head), kind)
+                field = (self.null(kind, element=self.element(relationship.name)) if value is None
+                         else self.computed(under(value, head), kind))
                 dimensions.append({"field": field, "alias": column})
         query: dict[str, Any] = {"population": head, "dimensions": dimensions}
         if self.dataset.filters:
@@ -281,7 +305,7 @@ class _Reduction:
             if not bound or bound[0] is None:
                 return Literal(value=None)
             return parse_expr(under(bound[0], head))
-        return respell_references(predicate, respell=respell)
+        return respell_references(self.expanded(predicate), respell=respell)
 
     def target_key(self, name: str) -> list[str]:
         target = self.peers.get(name)
@@ -381,7 +405,7 @@ class _Reduction:
         assert parent.dataset is not None and member.dataset is not None
         pairs = [(left, str(right)) for left, right in entry.on.items()]
         stored = next((r for r in parent.dataset.relationships
-                       if r.to == member.dataset.name and r.column_pairs == pairs), None)
+                       if r.to == member.dataset.name and r.column_pairs == pairs and r.condition is None), None)
         if stored is not None:
             return stored.name or stored.to
         edge = self.edge_name(member.alias, "stage")
@@ -490,7 +514,7 @@ class _Reduction:
             return [member.dataset]
         stored = self.peers[member.dataset.name]
         return _Reduction(resolve(stored, peers=self.peers), peers=self.peers, name=self.copy(member).name,
-                          casts=self.casts).run()
+                          casts=self.casts, lists=self.lists).run()
 
     def keyed(self, dataset: SlayerDataset, copy: _Copy) -> dict[str, Any]:
         """``copy``'s added key fields on ``dataset``: expression fields of a table, else columns of a stage appended
@@ -537,17 +561,19 @@ class _Reduction:
             "default_time_dimension": self.definition.time.name if self.definition.time is not None else None,
             "relationships": [*self.relationships, *self.dataset.relationships],
             "metrics": [self.own_metric(m) for m in self.resolution.metrics if m.name],
-            "fields": [DatasetField(name="_c", datatype=self.types.get(c)).model_copy(update={"name": c})
-                       for c in self.columns],
+            "aggregations": list(self.dataset.aggregations),
+            "fields": [DatasetField(name="_c", datatype=self.types.get(c), element_type=(
+                self.element(c) or DataType.OPAQUE) if self.types.get(c) is DataType.ARRAY else None).model_copy(
+                    update={"name": c}) for c in self.columns],
         })
         return [reading, *self.copied()]
 
 
-def reduced(resolution: Resolution, *, peers: Mapping[str, SlayerDataset],
-            casts: Mapping[DataType, str] = CAST_TYPES) -> list[SlayerDataset]:
+def reduced(resolution: Resolution, *, peers: Mapping[str, SlayerDataset], casts: Mapping[DataType, str] = CAST_TYPES,
+            lists: frozenset[DataType] = frozenset(CAST_TYPES)) -> list[SlayerDataset]:
     """``resolution``'s composite as a query-backed dataset of its name, then the private member copies it reads;
-    ``casts``: each type's cast its dialect can write."""
-    return _Reduction(resolution, peers=peers, casts=casts).run()
+    ``casts`` and ``lists``: the casts its dialect can write."""
+    return _Reduction(resolution, peers=peers, casts=casts, lists=lists).run()
 
 
 def own_field_expressions(resolution: Resolution) -> dict[str, str]:

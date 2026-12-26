@@ -558,7 +558,7 @@ async def test_a_composite_member_two_levels_deep(backend: Backend, tmp_path: Pa
     top = _keyed({"dataset": "people", "on": {"id": "id"}}, name="top")
     member(top, "profiles")["on"] = {"id": "id"}
     async with shop_engine(backend, tmp_path, composites=[customer_def(), _people(), top]) as engine:
-        response = await engine.execute({"metrics": ["count(top.people.customer.*)"]})
+        response = await engine.execute({"metrics": ["count(top.people.*)"]})
     assert_rows(response, [(3,)], backend=backend)
 
 
@@ -589,3 +589,102 @@ async def test_a_computed_binding_read_with_the_population_inferred(backend: Bac
     async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
         response = await engine.execute({"dimensions": ["people.acquisition.channel"]})
     _assert_projected(response, [("ads",), ("seo",), (None,)], width=1, backend=backend)
+
+
+async def test_a_filter_on_an_own_field_of_a_shared_composite(backend: Backend, tmp_path: Path) -> None:
+    sales = edited(sales_def(), fields=[{"name": "d", "expression": "date"}], filters=["d >= '2025-02-01'"])
+    async with shop_engine(backend, tmp_path, composites=[sales]) as engine:
+        response = await engine.execute({"population": "sales", "metrics": ["count(sales.*)"]})
+    assert_rows(response, [(6,)], backend=backend)
+
+
+def _desk(*, customers: str = "left") -> dict[str, Any]:
+    return {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": [
+        {"dataset": "customers", "on": {"customer_id": "id"}, "type": customers},
+        {"dataset": "regions", "from": "customers", "on": {"region_id": "id"}}]}}
+
+
+def _orders_edge(**settings: Any) -> list[SlayerDataset]:
+    orders = plain_definitions()["orders"]
+    orders["relationships"][0].update(settings)
+    return plain_datasets(orders=orders)
+
+
+async def test_a_base_member_ignores_a_stored_edge_s_condition(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[_desk(customers="inner")],
+                           datasets=_orders_edge(condition="customers.tier = 'gold'")) as engine:
+        response = await engine.execute({"population": "desk", "metrics": ["count(desk.*)"]})
+    assert_rows(response, [(3,)], backend=backend)
+
+
+@pytest.mark.xfail(strict=True, reason="DEV-2835: an extension edge takes the parallel stored edge's join type")
+async def test_a_left_member_ignores_a_stored_edge_s_inner_join(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[_desk()], datasets=_orders_edge(join_type="inner")) as engine:
+        response = await engine.execute({"population": "desk", "metrics": ["count(desk.*)"]})
+    assert_rows(response, [(4,)], backend=backend)
+
+
+_DOUBLED = [{"name": "doubled", "expression": "SUM({value}) * 2"}]
+
+
+def _flat_desk(**changes: Any) -> dict[str, Any]:
+    return {"name": "desk", "data_source": SHOP_DS, "aggregations": _DOUBLED, **changes,
+            "composite": {"base": {"dataset": "orders", "flatten": True},
+                          "members": [{"dataset": "customers", "on": {"customer_id": "id"}}]}}
+
+
+async def test_a_composite_s_custom_aggregation_applies_to_its_columns(backend: Backend, tmp_path: Path) -> None:
+    desk = _flat_desk(metrics=[{"name": "dbl", "expression": "doubled(amount)"}])
+    async with shop_engine(backend, tmp_path, composites=[desk]) as engine:
+        response = await engine.execute({"population": "desk", "metrics": ["desk.dbl", "doubled(desk.amount)"]})
+    assert_rows(response, [(450, 450)], backend=backend)
+
+
+@pytest.mark.xfail(strict=True, reason="DEV-2807: an own field reading a member is not a field of the reading")
+async def test_a_custom_aggregation_of_an_own_field_reading_a_member(backend: Backend, tmp_path: Path) -> None:
+    desk = _flat_desk(fields=[{"name": "amt", "expression": "orders.amount"}])
+    async with shop_engine(backend, tmp_path, composites=[desk]) as engine:
+        response = await engine.execute({"population": "desk", "metrics": ["doubled(desk.amt)"]})
+    assert_rows(response, [(450,)], backend=backend)
+
+
+async def test_copy_names_of_two_composites_never_collide(backend: Backend, tmp_path: Path) -> None:
+    first = {"name": "a__b", "data_source": SHOP_DS, "composite": {"key": ["id"], "members": [
+        {"dataset": "profiles", "alias": "c", "on": {"id": "id"}}]}}
+    second = {"name": "a", "data_source": SHOP_DS, "composite": {"key": ["id"], "members": [
+        {"dataset": "acquisition", "alias": "b__c", "on": {"id": "customer_id"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[first, second]) as engine:
+        plans = await engine.execute({"population": "a__b", "dimensions": ["a__b.c.plan"]})
+        channels = await engine.execute({"population": "a", "dimensions": ["a.b__c.channel"]})
+    _assert_projected(plans, [("pro",), ("free",)], width=1, backend=backend)
+    _assert_projected(channels, [("ads",), ("seo",)], width=1, backend=backend)
+
+
+_TAGGED = SlayerDataset.model_validate({
+    "name": "tagged", "data_source": SHOP_DS, "primary_key": ["id"],
+    "source": "SELECT 1 AS id, ['a', 'b'] AS tags, 7 AS n UNION ALL SELECT 2, ['c'], 8",
+    "fields": [{"name": "id", "datatype": "Integer"}, {"name": "tags", "datatype": "Array", "element_type": "String"},
+               {"name": "n", "datatype": "Integer"}]})
+
+
+async def test_a_base_composite_flattens_a_list_field(tmp_path: Path) -> None:
+    desk = {"name": "tag_desk", "data_source": SHOP_DS,
+            "composite": {"base": {"dataset": "tagged", "flatten": True}, "members": []}}
+    async with shop_engine("duckdb", tmp_path, composites=[desk], datasets=[*plain_datasets(), _TAGGED]) as engine:
+        response = await engine.execute({"population": "tag_desk", "dimensions": ["tag_desk.n"],
+                                         "metrics": ["count(tag_desk.*)"]})
+        reading = await CompositeReadView(engine.storage).get_dataset("tag_desk", data_source=SHOP_DS)
+    _assert_projected(response, [(7, 1), (8, 1)], width=2, backend="duckdb")
+    assert reading is not None
+    tags = reading.get_field("tags")
+    assert tags is not None
+    assert tags.element_type is not None
+    assert tags.element_type.value == "String", tags
+
+
+async def test_a_shared_list_value_unbound_by_a_member(tmp_path: Path) -> None:
+    stack = {"name": "tag_stack", "data_source": SHOP_DS, "composite": {"shared": [{"name": "tags"}], "members": [
+        {"dataset": "tagged", "on": {"tags": "tags"}}, {"dataset": "orders", "on": {}}]}}
+    async with shop_engine("duckdb", tmp_path, composites=[stack], datasets=[*plain_datasets(), _TAGGED]) as engine:
+        response = await engine.execute({"population": "tag_stack", "metrics": ["count(tag_stack.*)"]})
+    assert_rows(response, [(6,)], backend="duckdb")

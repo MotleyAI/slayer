@@ -107,6 +107,22 @@ async def test_a_composite_round_trips_as_a_file(tmp_path: Path, kind: str) -> N
 
 
 @pytest.mark.parametrize("kind", STORAGES)
+async def test_a_composite_keeps_its_document_index(tmp_path: Path, kind: str) -> None:
+    given = composite(edited(customer_def(),
+                             document_index={"content": "plan", "title": "channel", "url": "zone", "id": "plan"}))
+    assert given.document_index is not None
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        await engine.storage.save_dataset(given)
+        reread = await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS)
+        assert reread is not None
+        assert reread.document_index == given.document_index
+        await engine.storage.save_dataset(reread.model_copy(update={"semantic_model": None}))
+    again = await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS)
+    assert again is not None
+    assert again.document_index == given.document_index
+
+
+@pytest.mark.parametrize("kind", STORAGES)
 async def test_a_composites_query_variables_round_trip(tmp_path: Path, kind: str) -> None:
     given = composite(edited(order_desk_def(), filters=["customers.tier = '{tier}'"], query_variables={"tier": "gold"}))
     async with shop_store(kind=kind, base=tmp_path) as engine:

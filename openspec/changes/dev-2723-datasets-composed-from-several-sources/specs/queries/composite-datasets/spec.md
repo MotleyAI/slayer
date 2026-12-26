@@ -253,7 +253,8 @@ cannot change a row and is not read SHALL be absent from the generated SQL.
 
 A stored relationship of any dataset MAY target a composite on its fields, proven to-one by the composite's keys. A
 composite MAY be a member of another composite and the target of a shared relationship; through the outer composite
-a query SHALL reach what the inner one exposes and nothing past it. A composite MAY be an operand of a joined relation.
+a query SHALL reach the fields and metrics the inner one exposes, and, as at any member, no path past it. A composite
+MAY be an operand of a joined relation.
 
 #### Scenario: A relationship onto a key composite
 - **WHEN** `orders` relates to `customer` on `customer_id` and a query with population `orders` selects
@@ -269,6 +270,11 @@ a query SHALL reach what the inner one exposes and nothing past it. A composite 
 - **WHEN** `sales`'s `customer` shared relationship targets `customer` and a query with population `sales` selects
   `sum(sales.orders.amount)` by `sales.customer.channel`
 - **THEN** it returns `(ads, 70)`, `(NULL, 155)`, `(seo, NULL)`
+
+#### Scenario: A path stops at a nested composite
+- **WHEN** `outer`'s member `customer` (the `key` composite) lists `fields: [plan]`, and a query selects
+  `outer.customer.zone`, then `outer.customer.delivery.zone`
+- **THEN** both fail with the typed boundary error naming `outer`, and `outer.customer.plan` returns rows
 
 #### Scenario: A composite as an operand
 - **WHEN** a query's population joins `orders o` `left` to `customer c` on `o.customer_id = c.id` and selects

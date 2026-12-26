@@ -325,7 +325,7 @@ so a [database's own SQL](datasets.md#field-expressions) is refused.
 |-----|------|--------------|
 | `name` | string | Required. A name of the composite, such as `sales.date`. |
 | `to` | string | The dataset it leads to. A member binds its primary key. Without `to`, it is a plain value. |
-| `time` | bool | Makes it the composite's time axis. Each member must bind a date field. At most one. Default `false`. |
+| `time` | bool | Makes it the composite's time axis. A member that binds it binds a date or timestamp field. At most one. Default `false`. |
 | `description` | string | What it means. |
 
 ### How a composite is stored

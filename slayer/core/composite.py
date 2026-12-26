@@ -3,7 +3,7 @@ and every problem a save refuses (``models/composite-datasets``)."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
@@ -22,8 +22,9 @@ COPY_PREFIX = "_slayer_member__"
 _BOUNDARY_KEY = "_slayer_boundary"
 
 
-def copy_name(composite: str, alias: str) -> str:
-    return f"{COPY_PREFIX}{composite}__{alias}"
+def copy_name(composite: str, alias: str, *, kind: str = "") -> str:
+    """Member ``alias``'s private reading of ``composite``; the composite's length keeps every name its own."""
+    return f"{COPY_PREFIX}{kind}{len(composite)}_{composite}__{alias}"
 
 
 def is_copy(name: str) -> bool:
@@ -173,12 +174,14 @@ def aggregates(text: str) -> bool:
 
 
 class _Resolver:
-    def __init__(self, dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack: tuple[str, ...]) -> None:
+    def __init__(self, dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack: tuple[str, ...],
+                 cache: dict[str, Resolution]) -> None:
         assert dataset.composite is not None
         self.dataset = dataset
         self.definition = dataset.composite
         self.peers = peers
         self.stack = (*stack, dataset.name)
+        self.cache = cache
         self.problems: list[str] = []
         self.warnings: list[str] = []
         self.members: list[ResolvedMember] = []
@@ -197,11 +200,18 @@ class _Resolver:
             return None
         return found
 
+    def inner(self, dataset: SlayerDataset) -> Resolution:
+        """Composite ``dataset`` resolved once per resolution, a member's flattened copy as its stored original."""
+        stored = self.peers.get(dataset.name, dataset)
+        if stored.name not in self.cache:
+            self.cache[stored.name] = resolve(stored, peers=self.peers, stack=self.stack, cache=self.cache)
+        return self.cache[stored.name]
+
     def as_member(self, dataset: SlayerDataset | None) -> SlayerDataset | None:
         """``dataset`` as a member is read: a composite as the table of its own names."""
         if dataset is None or dataset.composite is None:
             return dataset
-        inner = resolve(dataset, peers=self.peers, stack=self.stack)
+        inner = self.inner(dataset)
         return dataset.model_copy(update={"fields": inner.fields, "metrics": inner.metrics,
                                           "primary_key": inner.primary_key})
 
@@ -210,7 +220,7 @@ class _Resolver:
         if dataset is None:
             return [], []
         if dataset.composite is not None:
-            inner = resolve(self.peers.get(dataset.name, dataset), peers=self.peers, stack=self.stack)
+            inner = self.inner(dataset)
             self.problems += [f"member '{dataset.name}': {p}" for p in inner.problems if "contain each other" in p]
             return [f.name for f in inner.fields], [m.name for m in inner.metrics]
         return [f.name for f in dataset.fields], [m.name for m in dataset.metrics if m.name]
@@ -222,8 +232,7 @@ class _Resolver:
             return {}
         out = {r.name or r.to: dataset.name for r in dataset.relationships}
         if dataset.composite is not None:
-            stored = self.peers.get(dataset.name, dataset)
-            out |= {m.alias: dataset.name for m in resolve(stored, peers=self.peers, stack=self.stack).members}
+            out |= {m.alias: dataset.name for m in self.inner(dataset).members}
         return out
 
     def add_member(self, entry: CompositeMember | CompositeBase, *, dataset: SlayerDataset | None, alias: str,
@@ -322,11 +331,13 @@ class _Resolver:
         if member is None or member.dataset is None:
             return
         # A composite member's copy is its reading: its key is computed over the columns of its rows.
-        stored = self.peers.get(member.dataset.name, member.dataset)
-        columns = resolve(stored, peers=self.peers, stack=self.stack).columns if stored.composite is not None else None
+        columns = self.inner(member.dataset).columns if member.dataset.composite is not None else None
         for part, binding in entry.on.items():
             if part not in parts:
                 self.problems.append(f"member '{entry.name}' binds '{part}', which is no key part")
+            elif isinstance(binding, list):
+                self.problems.append(f"member '{entry.name}' binds key part '{part}' to a list; bind it to one "
+                                     "field or expression")
             else:
                 self.binding_reads(entry.name, member.dataset, part=part, binding=binding, columns=columns)
 
@@ -392,7 +403,8 @@ class _Resolver:
                            texts: list[Any]) -> None:
         field = dataset.get_field(texts[0]) if len(texts) == 1 else None
         if field is None or not field.axis_candidate:
-            self.problems.append(f"member '{alias}' binds time '{relationship.name}' to '{texts[0]}', "
+            bound = texts[0] if len(texts) == 1 else texts
+            self.problems.append(f"member '{alias}' binds time '{relationship.name}' to '{bound}', "
                                  "which is no time field")
 
     def check_key_binding(self, *, alias: str, dataset: SlayerDataset, relationship: SharedRelationship,
@@ -433,7 +445,8 @@ class _Resolver:
         aliases = [m.alias for m in self.members]
         for entry in self.definition.members:
             self.check_base_member(entry, aliases=aliases)
-        self.check_tree()
+        if self.check_tree():
+            self.chain_cardinality()
 
     def check_base_member(self, entry: CompositeMember, *, aliases: list[str]) -> None:
         member = self.member(entry.name)
@@ -450,8 +463,7 @@ class _Resolver:
             self.check_join_pair(entry.name, parent=parent, parent_alias=parent_alias, member=member, left=left,
                                  right=right)
         if member is not None:
-            self.members[self.members.index(member)] = member.model_copy(update={
-                "parent": parent_alias, "to_one": _chained(member.to_one, parent.to_one if parent else True)})
+            self.members[self.members.index(member)] = member.model_copy(update={"parent": parent_alias})
 
     def check_join_pair(self, alias: str, *, parent: ResolvedMember | None, parent_alias: str,
                         member: ResolvedMember | None, left: str, right: Any) -> None:
@@ -463,16 +475,30 @@ class _Resolver:
         if member is not None and member.dataset is not None and member.dataset.get_field(right) is None:
             self.problems.append(f"member '{alias}' joins on '{right}', which '{alias}' does not have")
 
-    def check_tree(self) -> None:
+    def check_tree(self) -> bool:
+        """Whether the members' joins form a tree; each cycle is a problem."""
         parents = {m.alias: m.parent for m in self.members if not m.base}
+        tree = True
         for alias in parents:
             seen, at = {alias}, parents.get(alias)
             while at is not None and at in parents:
                 if at in seen:
                     self.problems.append(f"members '{alias}' and '{at}' join from each other")
+                    tree = False
                     break
                 seen.add(at)
                 at = parents.get(at)
+        return tree
+
+    def chain_cardinality(self) -> None:
+        """Each joined member to-one only when every join from the base to it is, whatever order they are listed in."""
+        local = {m.alias: m for m in self.members}
+        for i, member in enumerate(self.members):
+            to_one, at = member.to_one, member.parent
+            while at is not None and at in local and not local[at].base:
+                to_one = _chained(to_one, local[at].to_one)
+                at = local[at].parent
+            self.members[i] = member.model_copy(update={"to_one": to_one})
 
     # -- names ---------------------------------------------------------------------------------------------------
     def add_flattened(self) -> None:
@@ -655,15 +681,14 @@ class _Resolver:
         return field.datatype if field is not None else None
 
     def composite_type(self, dataset: SlayerDataset, name: str) -> DataType | None:
-        found = resolve(dataset, peers=self.peers, stack=self.stack).field(name)
+        found = self.inner(dataset).field(name)
         return found.datatype if found is not None else None
 
     def member_type(self, member: ResolvedMember, name: str) -> DataType | None:
         if member.dataset is None:
             return None
         if member.dataset.composite is not None:
-            inner = resolve(member.dataset, peers=self.peers, stack=self.stack)
-            found = inner.field(name)
+            found = self.inner(member.dataset).field(name)
             return found.datatype if found is not None else None
         return self.field_type(member.dataset, name)
 
@@ -752,7 +777,7 @@ class _Resolver:
             return [f.name for f in target.fields]
         if target.name in self.stack:
             return None
-        return resolve(target, peers=self.peers, stack=self.stack).columns
+        return self.inner(target).columns
 
     # -- the whole -----------------------------------------------------------------------------------------------
     def run(self) -> Resolution:
@@ -790,7 +815,7 @@ class _Resolver:
                                   description=_shared_description(self.definition, name.name)))
             elif name.kind == "flat_field":
                 member = self.member(name.member or "")
-                source = _member_field(member, name.target or "", peers=self.peers, stack=self.stack)
+                source = _member_field(member, name.target or "", inner=self.inner)
                 out.append(_typed(source or DatasetField(name="_c"), name=name.name,
                                   datatype=self.types.get(name.name)))
             elif name.kind == "field":
@@ -806,7 +831,7 @@ class _Resolver:
                 out.append(next(m for m in self.dataset.metrics if m.name == name.name))
             elif name.kind == "flat_metric":
                 member = self.member(name.member or "")
-                source = _member_metric(member, name.target or "", peers=self.peers, stack=self.stack)
+                source = _member_metric(member, name.target or "", inner=self.inner)
                 update: dict[str, Any] = {"name": name.name, "expression": f"AGG({name.member}.{name.target})"}
                 out.append(source.model_copy(update=update) if source is not None else DatasetMetric(
                     name=name.name, expression=update["expression"]))
@@ -848,27 +873,29 @@ def _typed(field: DatasetField, *, name: str, datatype: DataType | None, descrip
     return field.model_copy(update=update)
 
 
-def _member_field(member: ResolvedMember | None, name: str, *, peers: Mapping[str, SlayerDataset],
-                  stack: tuple[str, ...]) -> DatasetField | None:
+def _member_field(member: ResolvedMember | None, name: str, *,
+                  inner: Callable[[SlayerDataset], Resolution]) -> DatasetField | None:
     if member is None or member.dataset is None:
         return None
     if member.dataset.composite is not None:
-        return resolve(member.dataset, peers=peers, stack=stack).field(name)
+        return inner(member.dataset).field(name)
     return member.dataset.get_field(name)
 
 
-def _member_metric(member: ResolvedMember | None, name: str, *, peers: Mapping[str, SlayerDataset],
-                   stack: tuple[str, ...]) -> DatasetMetric | None:
+def _member_metric(member: ResolvedMember | None, name: str, *,
+                   inner: Callable[[SlayerDataset], Resolution]) -> DatasetMetric | None:
     if member is None or member.dataset is None:
         return None
     if member.dataset.composite is not None:
-        return next((m for m in resolve(member.dataset, peers=peers, stack=stack).metrics if m.name == name), None)
+        return next((m for m in inner(member.dataset).metrics if m.name == name), None)
     return member.dataset.get_metric(name)
 
 
-def resolve(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack: tuple[str, ...] = ()) -> Resolution:
-    """``dataset``, a composite, resolved against ``peers`` (its datasource's datasets, by name)."""
-    return _Resolver(dataset, peers=peers, stack=stack).run()
+def resolve(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack: tuple[str, ...] = (),
+            cache: dict[str, Resolution] | None = None) -> Resolution:
+    """``dataset``, a composite, resolved against ``peers`` (its datasource's datasets, by name); ``cache`` holds the
+    composite members resolved so far."""
+    return _Resolver(dataset, peers=peers, stack=stack, cache={} if cache is None else cache).run()
 
 
 def target_key(dataset: SlayerDataset) -> list[str]:

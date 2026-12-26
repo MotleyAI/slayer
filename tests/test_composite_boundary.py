@@ -170,3 +170,17 @@ async def test_the_catalog_lists_a_composites_own_fields_only(bare_desk: SlayerQ
 async def test_describe_offers_no_path_past_the_boundary(bare_desk: SlayerQueryEngine) -> None:
     rows = result_rows(await run(bare_desk, "DESCRIBE order_desk"))
     assert not [r for r in rows if any(re.search(r"\bregions\b", str(cell)) for cell in r)], rows
+
+
+@pytest.mark.parametrize("path", ["outer.customer.zone", "outer.customer.delivery.zone"])
+async def test_a_path_stops_at_a_composite_member(backend: Backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  path: str) -> None:
+    outer = {"name": "outer", "data_source": SHOP_DS, "composite": {"base": "orders", "members": [
+        {"dataset": "customer", "on": {"customer_id": "id"}, "fields": ["plan"], "metrics": []}]}}
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), outer]) as engine:
+        exposed = await engine.execute({"population": "outer", "dimensions": ["outer.customer.plan"],
+                                        "metrics": ["count(outer.*)"]})
+        text = await _refused(engine, {"population": "outer", "dimensions": [path], "metrics": ["count(outer.*)"]},
+                              patch=monkeypatch)
+    assert result_rows(exposed), exposed.sql
+    _lists(text, "outer", "plan")

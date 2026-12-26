@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+import slayer.core.composite as composite_core
 from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -493,3 +494,39 @@ async def test_a_key_the_rows_do_not_determine_is_refused_naming_it(backend: Bac
             await engine.storage.save_dataset(dataset)
         assert await engine.storage.get_dataset("sales", data_source=SHOP_DS) is None
     _names(_reasons(raise_inside(raised.value, INVALID_ERROR)), "date")
+
+
+_CHAIN = [{"dataset": "regions", "alias": "reg", "from": "rcust", "on": {"region_id": "id"}},
+          {"dataset": "customers", "alias": "rcust", "from": "rets", "on": {"customer_id": "id"}},
+          {"dataset": "returns", "alias": "rets", "from": "custs", "on": {"id": "customer_id"},
+           "cardinality": "one_to_many"},
+          {"dataset": "customers", "alias": "custs", "on": {"customer_id": "id"}}]
+
+
+@pytest.mark.parametrize("order", ["children_first", "parents_first"])
+def test_to_many_is_inherited_whatever_the_member_order(order: str) -> None:
+    members = _CHAIN if order == "children_first" else list(reversed(_CHAIN))
+    desk = composite({"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": members},
+                      "fields": [{"name": "rname", "expression": "reg.name"}]})
+    peers = {d.name: d for d in plain_datasets()}
+    resolution = composite_core.resolve(desk, peers={**peers, "desk": desk})
+    assert {m.alias: m.to_one for m in resolution.members}["reg"] is False
+    assert any("rname" in p for p in resolution.problems), resolution.problems
+
+
+def test_nested_composites_resolve_each_member_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    peers: dict[str, SlayerDataset] = {d.name: d for d in plain_datasets()}
+    inner = "profiles"
+    for depth in range(1, 5):
+        peers[f"k{depth}"] = composite({"name": f"k{depth}", "data_source": SHOP_DS,
+                                        "composite": {"key": ["id"], "members": [{"dataset": inner, "on": {"id": "id"}}]}})
+        inner = f"k{depth}"
+    runs: list[str] = []
+    run = composite_core._Resolver.run
+
+    def counted(self: Any) -> Any:
+        runs.append(self.dataset.name)
+        return run(self)
+    monkeypatch.setattr(composite_core._Resolver, "run", counted)
+    assert not composite_core.resolve(peers["k4"], peers=peers).problems
+    assert sorted(runs) == ["k1", "k2", "k3", "k4"], runs

@@ -126,7 +126,8 @@ async def shop(provider: ServerProvider,
 
 
 #: Runs rejecting the correlated subquery that restricts a ``base`` composite's joined member to its reached rows.
-_NO_CORRELATED_MEMBER_ROWS = frozenset({"presto", "trino", "clickhouse", "spark-3.5.10"})
+_NO_CORRELATED_MEMBER_ROWS = frozenset({"presto", "trino", "clickhouse", "snowflake", "bigquery", "redshift",
+                                        "spark-3.5.10"})
 
 
 def _correlated_member_rows(request: pytest.FixtureRequest, *, provider: ServerProvider) -> None:
