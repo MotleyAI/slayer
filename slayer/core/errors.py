@@ -450,6 +450,7 @@ class RemedyKind(StrEnum):
     RAW_ROWS_NO_METRICS = "raw_rows_no_metrics"
     RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
     RAW_ROWS_FINER = "raw_rows_finer"
+    RAW_ROWS_DATASET = "raw_rows_dataset"
     SPINE_USE = "spine_use"
     SPINE_BUCKET = "spine_bucket"
     SPINE_FILTER = "spine_filter"
@@ -523,6 +524,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: ("Either remove the metric reference, or set "
                                                  "distinct_dimension_values=True (the default) to keep the "
                                                  "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_DATASET: lambda r: ("Name the fields to list, or set distinct_dimension_values=True (the "
+                                            "default) to group."),
     RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
                                           "covering unique key, or set distinct_dimension_values=True (the default)."),
     RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "

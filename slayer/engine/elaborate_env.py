@@ -2988,8 +2988,8 @@ def check_raw_rows_dataset_dimension(*, entry: Optional[str], dataset: Optional[
         raise DistinctDimensionValuesError(
             summary=f"distinct_dimension_values=False lists rows ungrouped, but the dimension {entry!r} groups by "
             f"the rows of {dataset!r}.",
-            location=f"dimension {entry!r}",
-            suggestion="Name the fields to list, or drop distinct_dimension_values=False to group.",
+            part=QueryPart(kind=PartKind.DIMENSIONS, name=entry),
+            remedies=[Remedy(kind=RemedyKind.RAW_ROWS_DATASET)],
         )
 
 

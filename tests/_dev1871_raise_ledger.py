@@ -410,7 +410,7 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_EE, function="check_raw_rows_dataset_dimension", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False lists rows ungrouped, but the dimension … groups by the rows of …."
          + AT + "dimension …"
-         + SUGGEST + "Name the fields to list, or drop distinct_dimension_values=False to group.",
+         + SUGGEST + "Name the fields to list, or set distinct_dimension_values=True (the default) to group.",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_result_has_a_column", exc="NoResultColumnError",
          message="The result would hold no column: every dimension is a dataset dimension and there is no metric."
