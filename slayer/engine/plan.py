@@ -41,6 +41,8 @@ from slayer.engine.compile import stages as compile_stages
 from slayer.engine.definitions import resolved_dataset
 from slayer.engine.elaborate import bind_inferred_stage, check_inferred_stage, elaborate_query
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
+from slayer.engine.field_dependency import row_read_closure
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, joined_population,
 )
@@ -458,6 +460,7 @@ class _StagePlanner:
                 planned, failure, seen, stamped, hosted = self._attempt(
                     query, stage_dataset=stage_dataset, single=single and not self.state.schemas, rows=rows,
                 )
+            seen = self._row_closed(seen, stamped=stamped)
             if self._splice_demand(seen, chain=chain):
                 continue
             on_chain = sorted(n for n, strict in seen.items() if strict and n in chain)
@@ -552,6 +555,16 @@ class _StagePlanner:
         read = row_supply.read_at_base(prebound, base=emitted, host=host.population,
                                        datasets_by_name=host.datasets_by_name, frame=frame)
         return None if read is None else (hosted, universe, read)
+
+    def _row_closed(self, seen: Dict[str, bool], *, stamped: ResolvedSourceBundle) -> Dict[str, bool]:
+        """``seen`` with every dataset the row definitions of the stage's host and strict reads read, as strict
+        reads, resolved in the stage's universe."""
+        universe = self._with_placeholders(stamped)
+        datasets = universe.datasets_by_name
+        seeds = [d for d in (universe.population, *(datasets.get(n) for n, strict in seen.items() if strict))
+                 if d is not None]
+        reads = row_read_closure(seeds, reachable=datasets, dialect=bundle_dialect(universe))
+        return {**seen, **dict.fromkeys(sorted(reads), True)}
 
     def _with_placeholders(self, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
         return bundle.model_copy(update={"referenced_datasets": [*bundle.referenced_datasets, *self._placeholders()]})

@@ -108,7 +108,9 @@ from slayer.core.relationship_search import blocking_pairs, shortest_routes, unr
 from slayer.core.relationship_walker import relationship_graph_memo
 from slayer.engine.definitions import needs_live_types, resolved_dataset
 from slayer.engine.source_measures import check_measure_reads, read_measure_relations
-from slayer.engine.field_dependency import check_definition_ambiguity, check_definition_reach, check_dataset_filters
+from slayer.engine.field_dependency import (
+    check_definition_ambiguity, check_definition_reach, check_dataset_filters, refuse_filter_cycle,
+)
 from slayer.engine.population.stage_reading import SiblingStage, read_stage
 from slayer.engine.population.inference import (
     DimensionAnchor,
@@ -4664,6 +4666,7 @@ class SlayerQueryEngine:
             return dataset
         _refuse_view_source_measures(dataset)
         dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
+        await self._refuse_stage_filter_cycle(dataset)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
         _refuse_undetermined_keys(dataset, determined=virtual.key_sets)
@@ -4676,6 +4679,14 @@ class SlayerQueryEngine:
             # before expanding the dataset.
             "data_source": virtual.data_source,
         })
+
+    async def _refuse_stage_filter_cycle(self, dataset: SlayerDataset) -> None:
+        """Refuse a filter cycle query-backed ``dataset``'s stages close, which its trial run would meet as a
+        query-backed cycle."""
+        peers = await self._preload_relationship_targets(dataset, failures=DocumentLoadFailures())
+        datasource = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
+        refuse_filter_cycle(dataset=dataset, reachable={n: m for n, m in peers.items() if m is not None},
+                            dialect=dialect_for_ds_type(datasource.type) if datasource is not None else None)
 
     async def _stage_taken(self, stages: Iterable[Any]) -> frozenset[str]:
         """The dataset names a statement's stage identities must differ from: every saved one, when it names a stage."""
