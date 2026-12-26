@@ -2227,8 +2227,9 @@ class SlayerQueryEngine:
         queries = with_sets([*normed_named.values(), query], sets)
         planned_list, bundle = await self._measure_planned(
             queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
-        check_result_has_a_column(has_column=definition or bool(planned_list[-1].projection) or not any(
-            d.dataset_star is not None for d in query.dimensions or []))
+        # Only dataset dimensions (``D.*`` or a bare ``D``) leave a dimensioned query without a column.
+        check_result_has_a_column(
+            has_column=definition or bool(planned_list[-1].projection) or not query.dimensions)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
         with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings, \

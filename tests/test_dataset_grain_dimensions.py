@@ -191,6 +191,10 @@ class TestRefusals:
         assert "no column" in message.lower()
         assert "metric" in message
 
+    async def test_a_bare_dataset_alone_is_refused_as_no_column(self, twins: SlayerQueryEngine) -> None:
+        await refused(twins, {"population": "orders", "dimensions": ["orders.customers"]},
+                      error("NoResultColumnError"))
+
     @pytest.mark.parametrize("position", [
         {"order": [{"field": "orders.customers.*", "direction": "asc"}]},
         {"filters": ["orders.customers.*"]},
