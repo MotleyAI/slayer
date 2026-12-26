@@ -26,7 +26,7 @@ from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, SqlClientError, StatementTimedOut
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._duckdb_family import MotherDuckFamily, host, motherduck_family
+from tests._duckdb_family import MotherDuckFamily, fresh_namespace, host, motherduck_family
 from tests._duckdb_family_checks import family_tests
 from tests.integration._one_request import MARKERS, PATHS, run_three
 from tests.integration._tier2_smoke import assert_fails_cleanly
@@ -67,9 +67,10 @@ globals().update(family_tests(__name__))
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def shop(family: MotherDuckFamily) -> DatasourceConfig:
-    family.run("md_only", ["CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR)",
+    namespace = fresh_namespace("md_only")
+    family.run(namespace, ["CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR)",
                            "INSERT INTO customers VALUES (1, 'a'), (2, 'b'), (3, 'c')"])
-    return family.datasource("md_only", name="md_live")
+    return family.datasource(namespace, name="md_live")
 
 
 def test_a_create_table_is_refused_and_creates_nothing(shop: DatasourceConfig) -> None:
@@ -182,8 +183,9 @@ def test_a_repeated_marked_statement_fails_the_one_request_check() -> None:
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def md_conditioned(family: MotherDuckFamily, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
-    family.run("md_pit", conditioned_statements("motherduck"))
-    ds = family.datasource("md_pit", name="md_pit")
+    namespace = fresh_namespace("md_pit")
+    family.run(namespace, conditioned_statements("motherduck"))
+    ds = family.datasource(namespace, name="md_pit")
     storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("md_conditioned")))
     run_sync(storage.save_datasource(ds))
     for model in conditioned_datasets(data_source=ds.name):

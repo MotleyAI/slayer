@@ -91,7 +91,7 @@ from tests._dev2457_fixtures import server_statements as window_statements, wind
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._dev2677_fixtures import SCENARIOS as ORDER_SCENARIOS, Shape, ordered_rows, retail_engine, run_shape
 from tests._dotted_schema import DOTTED, DottedSchemaChecks, Seed, seed_statements as dotted_statements
-from tests._duckdb_family import FamilyProvider, family_storage, insert
+from tests._duckdb_family import FamilyProvider, family_storage, fresh_namespace, insert
 from tests._exact_decimal_fixtures import big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._ossie_gate_fixtures import Placement, fixture_tables, seed_statements as gate_statements
@@ -124,9 +124,11 @@ DIALECT = "duckdb"
 DS = "fam"
 
 
-def _seeded(family: FamilyProvider, namespace: str, base: Path, statements: Sequence[str],
+def _seeded(family: FamilyProvider, prefix: str, base: Path, statements: Sequence[str],
             datasets: Iterable[SlayerDataset], *, name: str = DS, **overrides: Any) -> YAMLStorage:
-    """``statements`` run in ``namespace``, and a store under ``base`` reading it as ``name``."""
+    """``statements`` run in a fresh namespace named after ``prefix``, and a store under ``base`` reading it as
+    ``name``."""
+    namespace = fresh_namespace(prefix)
     family.run(namespace, statements)
     return family_storage(family, namespace, base, name=name, datasets=datasets, **overrides)
 
@@ -228,9 +230,10 @@ class TimeZoneChecks:
 class LogicalTypeChecks:
     @pytest.fixture(scope="class")
     def _buckets_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
-        family.run("buckets", bucket_statements(DIALECT))
+        namespace = fresh_namespace("buckets")
+        family.run(namespace, bucket_statements(DIALECT))
         return _store(tmp_path_factory.mktemp("buckets"),
-                      (bucket_granularities(family.datasource("buckets", name="lt")), bucket_datasets(data_source="lt")))
+                      (bucket_granularities(family.datasource(namespace, name="lt")), bucket_datasets(data_source="lt")))
 
     async def test_bucket_matrix(self, _buckets_storage: YAMLStorage) -> None:
         await check_bucket_matrix(SlayerQueryEngine(storage=_buckets_storage), backend=DIALECT, data_source="lt")
@@ -341,11 +344,14 @@ class PercentileChecks:
 class LibraryChecks:
     @pytest.fixture(scope="class")
     def _library_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
-        storage = _seeded(family, "library", tmp_path_factory.mktemp("library"), [
+        namespace = fresh_namespace("library")
+        family.run(namespace, [
             *library_statements(LIB, dialect=DIALECT),
             "CREATE TABLE docs (id INTEGER PRIMARY KEY, payload JSON)", insert("docs", DOCS_ROWS),
-        ], [lib_dataset(data_source=DS)])
-        for dataset in run_sync(_ingest(family.datasource("library", name=DS), include_tables=["docs"])):
+        ])
+        storage = family_storage(family, namespace, tmp_path_factory.mktemp("library"), name=DS,
+                                 datasets=[lib_dataset(data_source=DS)])
+        for dataset in run_sync(_ingest(family.datasource(namespace, name=DS), include_tables=["docs"])):
             run_sync(storage.save_dataset(dataset))
         return storage
 
@@ -391,8 +397,9 @@ class SqlModeRetypeChecks:
 
     @pytest.fixture(scope="class")
     def _retype_namespace(self, family: FamilyProvider) -> str:
-        family.run("retype", contractors_statements(dialect=DIALECT))
-        return "retype"
+        namespace = fresh_namespace("retype")
+        family.run(namespace, contractors_statements(dialect=DIALECT))
+        return namespace
 
     @pytest.mark.parametrize(("sql", "column", "element"),
                              sql_shapes(table="contractors", field="scores", untypeable="list_reverse"))
@@ -439,8 +446,9 @@ class WindowFrameChecks:
 class TimeSpineChecks:
     @pytest.fixture(scope="class")
     def _spines_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
-        family.run("spines", spine_statements(DIALECT))
-        base = family.datasource("spines", name="sp")
+        namespace = fresh_namespace("spines")
+        family.run(namespace, spine_statements(DIALECT))
+        base = family.datasource(namespace, name="sp")
         return _store(tmp_path_factory.mktemp("spines"),
                       (spine_granularities(base, name="sp"), spine_datasets(data_source="sp")),
                       (spine_granularities(base, name="sp_ts"), spine_datasets_ts(data_source="sp_ts")))
@@ -469,8 +477,9 @@ class RepeatedOrderChecks:
     @pytest.fixture(scope="class")
     def _retail_ds(self, family: FamilyProvider) -> DatasourceConfig:
         # Not ``retail``: a DuckDB file's catalog is its namespace, and would shadow the fixture's schema ``retail``.
-        family.run("repeatorder", gate_statements(Placement(engine=DIALECT), fixture_tables("retail")))
-        return family.datasource("repeatorder", name=WIDE_TABLE_DS)
+        namespace = fresh_namespace("repeatorder")
+        family.run(namespace, gate_statements(Placement(engine=DIALECT), fixture_tables("retail")))
+        return family.datasource(namespace, name=WIDE_TABLE_DS)
 
     @pytest.mark.parametrize("shape", ORDER_SCENARIOS, ids=lambda s: s.name)
     async def test_a_value_named_twice_in_an_order_answers(self, _retail_ds: DatasourceConfig, tmp_path: Path,
@@ -493,9 +502,10 @@ class DottedSchemaFamilyChecks(DottedSchemaChecks):
 
     @pytest.fixture(scope="class")
     def dotted_ds(self, family: FamilyProvider) -> DatasourceConfig:
-        alone = family.alone("dotted")  # ``--all-schemas`` reads the whole database
-        alone.run("dotted", dotted_statements(schema=_DOTTED_SEED.quoted))
-        return alone.datasource("dotted", name="dotted")
+        namespace = fresh_namespace("dotted")
+        alone = family.alone(namespace)  # ``--all-schemas`` reads the whole database
+        alone.run(namespace, dotted_statements(schema=_DOTTED_SEED.quoted))
+        return alone.datasource(namespace, name="dotted")
 
 
 # --------------------------------------------------------------------------- #
@@ -516,8 +526,9 @@ class ExactDecimalChecks:
 # --------------------------------------------------------------------------- #
 class ReservedAliasChecks:
     def test_every_alias_failure_is_quoted(self, family: FamilyProvider) -> None:
-        family.run("aliases", ["CREATE TABLE kw_probe (a INTEGER)"])
-        ds = family.datasource("aliases", name=DS)
+        namespace = fresh_namespace("aliases")
+        family.run(namespace, ["CREATE TABLE kw_probe (a INTEGER)"])
+        ds = family.datasource(namespace, name=DS)
         try:
             assert unquoted_alias_failures(
                 dialect=DIALECT, words=keyword_universe(), table="kw_probe", column="a",
@@ -529,6 +540,7 @@ class ReservedAliasChecks:
 
 class JsonCellChecks:
     def test_json_column_cells_are_the_servers_json_text(self, family: FamilyProvider) -> None:
-        family.run("jsoncells", [])
-        check_json_cells(family.datasource("jsoncells", name=DS),
+        namespace = fresh_namespace("jsoncells")
+        family.run(namespace, [])
+        check_json_cells(family.datasource(namespace, name=DS),
                          "SELECT '{\"a\":1}'::JSON AS o, 'null'::JSON AS jn, NULL::JSON AS sn")

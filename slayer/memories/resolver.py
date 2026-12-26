@@ -49,7 +49,7 @@ from slayer.core.time_spine import is_spine_query
 from slayer.engine.bundle_builder import datasource_dialect, stored_dataset
 from slayer.engine.field_dependency import definition_reads
 from slayer.engine.extensions import FieldKind, QueryScope, declared_names, query_field_texts, query_scopes
-from slayer.engine.population.inference import infer_rows, infer_spine_population, provisional_host
+from slayer.engine.population.inference import infer_rows, infer_spine_population, inferred_host
 from slayer.core.syntax import (
     entity_segments,
     AggCall,
@@ -662,7 +662,7 @@ async def _inferred_host(query: SlayerQuery, *, storage: StorageBackend) -> tupl
     rows = await infer_rows(query=query, storage=storage, raw_rows=not query.distinct_dimension_values)
     if not query.distinct_dimension_values:
         rows.anchor.required()
-    host = provisional_host(rows.query, anchor=rows.anchor)
+    host = inferred_host(rows.query, anchor=rows.anchor)
     if host is None:
         rows.anchor.required()
         raise EntityResolutionError("The query names no dataset.")

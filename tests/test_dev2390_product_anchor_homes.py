@@ -379,8 +379,8 @@ async def test_a_mixed_side_filter_is_refused(backend: str, condition: str, orde
 # --------------------------------------------------------------------------- #
 # The query scope is derived from its bundle: every planning pass binds one key
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("fn", [plan.plan_query, elaborate.elaborate_query, elaborate.typing_bind],
-                         ids=["plan_query", "elaborate_query", "typing_bind"])
+@pytest.mark.parametrize("fn", [plan.plan_query, elaborate.elaborate_query, elaborate.bind_inferred_stage],
+                         ids=["plan_query", "elaborate_query", "bind_inferred_stage"])
 def test_planning_entry_points_take_no_scope(fn: Any) -> None:
     assert "scope" not in inspect.signature(fn).parameters
 
@@ -399,7 +399,7 @@ async def test_every_planning_pass_binds_the_other_groups_dimension_anchored(
     monkeypatch.setattr(elaborate, "bind_query_inputs", spy)
     async with seed_engine("duckdb") as eng:
         await _execute_dry(eng, dimensions=[R, P], metrics=[metric])
-    assert len(keys) >= 2
+    assert len(keys) == 1
     assert len(set(keys)) == 1, keys
     assert isinstance(keys[0], FieldKey)
     assert keys[0].anchor == ("tickets",)

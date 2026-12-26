@@ -205,6 +205,7 @@ __all__ = [
     "bind_filter",
     "bind_time_dimension",
     "collect_bind_records",
+    "deferring_routes",
     "dataset_key_spellings",
 ]
 
@@ -276,6 +277,31 @@ def collect_bind_records() -> Generator[BindRecords, None, None]:
         yield records
     finally:
         _bind_records.reset(token)
+
+
+_unrouted: ContextVar[Optional[Dict[ValueKey, UnresolvableDimensionRelationshipError]]] = ContextVar(
+    "slayer_unrouted", default=None)
+
+
+@contextmanager
+def _undeferred() -> Generator[None, None, None]:
+    token = _unrouted.set(None)
+    try:
+        yield
+    finally:
+        _unrouted.reset(token)
+
+
+@contextmanager
+def deferring_routes() -> Generator[Dict[ValueKey, UnresolvableDimensionRelationshipError], None, None]:
+    """Bind each reference the host reaches by more than one path from its anchor's frame; yields each such key's
+    routing error."""
+    pending: Dict[ValueKey, UnresolvableDimensionRelationshipError] = {}
+    token = _unrouted.set(pending)
+    try:
+        yield pending
+    finally:
+        _unrouted.reset(token)
 
 
 _RANGE_READ: ContextVar[bool] = ContextVar("slayer_range_read", default=False)
@@ -1324,6 +1350,36 @@ def _anchored_parts(
     return tuple(reached.route), tuple(parts[1:]), tuple(quoted[1:])
 
 
+def _unrouted_reference(
+    parts: Tuple[str, ...], *, anchor: SlayerDataset, error: UnresolvableDimensionRelationshipError,
+    bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx, quoted: Tuple[bool, ...],
+) -> Optional[ValueKey]:
+    """A reference the host reaches by more than one path, read from its anchor's frame, its routing error recorded
+    (``deferring_routes``); ``None`` outside an inferred stage's bind or for anything but a field."""
+    pending = _unrouted.get()
+    if pending is None or anchor.name == TIME_SPINE_DATASET:
+        return None
+    key = _resolve_anchored(parts, scope=DatasetScope(population=anchor, anchored=True),
+                            bundle=bundle.rerooted(anchor), metric_ctx=metric_ctx, quoted=quoted)
+    if not isinstance(key, (FieldKey, FieldSqlKey)) or key.anchor is not None:
+        return None
+    framed = key.model_copy(update={"path": (anchor_token(anchor.name), *key.path), "anchor": (anchor.name, *key.path)})
+    pending.setdefault(framed, error)
+    return framed
+
+
+def _deferred_or_raised(
+    parts: Tuple[str, ...], *, error: UnresolvableDimensionRelationshipError, scope: DatasetScope,
+    bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx, quoted: Tuple[bool, ...],
+) -> ValueKey:
+    """``error``'s reference deferred to its anchor's frame (``_unrouted_reference``), else ``error`` raised."""
+    deferred = _unrouted_reference(parts, anchor=_anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted),
+                                   error=error, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    if deferred is None:
+        raise error
+    return deferred
+
+
 def _with_anchor(key: ValueKey, *, anchor: SlayerDataset, rest: KeyPath, host: SlayerDataset) -> ValueKey:
     """A query reference keyed by its anchor and canonical route when the reading dataset is not its anchor
     (Principle 1)."""
@@ -1740,14 +1796,20 @@ def _resolve_anchored(
             name=".".join(parts), scope_kind="DatasetScope", scope_summary=_NO_ANCHOR_SCOPE_SUMMARY, suggestion=None,
         )
     host = scope.population
-    metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    try:
+        metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    except UnresolvableDimensionRelationshipError as error:
+        return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
     own = _joined_field(parts, host=host, quoted=quoted)
     if own is not None:
         return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
-    route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
+    try:
+        route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
+    except UnresolvableDimensionRelationshipError as error:
+        return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     leaf = rest[-1]
     if not route and len(rest) == 1:
         return _resolve_terminal_leaf(
@@ -2096,14 +2158,20 @@ def _partition_key(
     if wildcard_ref(elem):
         return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     try:
-        return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
+        with _undeferred():
+            return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                          names=names)]
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
-        anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
-            exc, UnresolvableDimensionRelationshipError) else None
+        with _undeferred():
+            anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
+                exc, UnresolvableDimensionRelationshipError) else None
         if anchored is not None:
             return [anchored]
         star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
         if star is None:
+            if isinstance(exc, UnresolvableDimensionRelationshipError) and _unrouted.get() is not None:
+                return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                              names=names)]
             raise
     written = ".".join(star.parts[:-1])
     record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
@@ -2127,7 +2195,8 @@ def _dataset_key_spelling(
     if not isinstance(value, (Ref, DottedRef)):
         return value
     try:
-        _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
+        with _undeferred():
+            _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
         return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
     return value
@@ -2250,7 +2319,8 @@ def _binds_to_aggregate(
 ) -> bool:
     """Whether a reference binds to a value carrying an aggregate or transform (a saved metric whose formula does)."""
     try:
-        key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
+        with _undeferred():
+            key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
     except SlayerError:
         return False  # the aggregation's own bind reports it
     return key is not None and _carries_aggregate(key)

@@ -7,28 +7,33 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Dict, Iterable, Iterator, List, Optional, Tuple, TypeVar
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, cast
 
 from pydantic import BaseModel
 
 from slayer.core.keys import (
     display_token,
     KeyPath,
+    SPINE_TOKEN,
     AggregateKey,
     StarKey,
     TransformKey,
+    VALUE_KEY_TYPES,
     anchor_token,
     FieldKey,
     FieldSqlKey,
     Grain,
     ValueKey,
+    WindowKey,
     field_leaf,
     framed_aggregate,
+    is_attached_source,
     is_framed_path,
     reroot_value_key,
     source_leaf_paths,
     substitute_value_keys,
     token_anchor,
+    walk_value_keys,
 )
 from slayer.core.deprecation import scheduled_notice
 from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
@@ -43,7 +48,7 @@ from slayer.engine.population.anchors import anchor_route, explicit_spellings
 
 __all__ = [
     "Frame", "ReadNotice", "anchored_spelling", "collect_read_notices", "home_frame", "home_reach", "home_read",
-    "outside_aggregates", "product_anchors", "reads_the_spine",
+    "lowered_read", "outside_aggregates", "product_anchors", "reads_the_spine",
 ]
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
@@ -345,11 +350,11 @@ def outside_aggregates(key: ValueKey) -> Iterator[ValueKey]:
 
 def _aggregate_at_home(
     agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    frame: Optional[Frame] = None, fanning: bool = False,
+    frame: Optional[Frame] = None, fanning: bool = False, settled: Iterable[ValueKey] = (),
 ) -> Optional[AggregateKey]:
     """An aggregate the population reads, as ``home`` reads it: its interior from its own frame (no anchor hop when
-    that frame is the home), its grain as the home reads any reference, through ``frame``; ``None`` when the home
-    reaches a grain key by no relationship path."""
+    that frame is the home), its grain as the home reads any reference, through ``frame``, ``settled`` values kept
+    as they are; ``None`` when the home reaches a grain key by no relationship path."""
     leaf_paths = source_leaf_paths(agg.source)
     framed = any(is_framed_path(p) for p in leaf_paths)
     own_frame = anchor_token(home.name)
@@ -363,7 +368,8 @@ def _aggregate_at_home(
         return interior
     grain: List[ValueKey] = []
     for p in agg.partition_keys:
-        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning)
+        read = home_read(p, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame, fanning=fanning,
+                         settled=settled)
         if read is None:
             return None
         grain.append(read)
@@ -372,12 +378,12 @@ def _aggregate_at_home(
 
 def home_read(
     key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    frame: Optional[Frame] = None, fanning: bool = False,
+    frame: Optional[Frame] = None, fanning: bool = False, settled: Iterable[ValueKey] = (),
 ) -> Optional[_KeyT]:
     """``key``, as the population ``host`` reads it, read from ``home``: each reference routed from the home by its
-    anchored spelling (queries/references), an aggregate read from its own frame; ``None`` when the home reaches a
-    reference by no relationship path."""
-    mapping: Dict[ValueKey, ValueKey] = {}
+    anchored spelling (queries/references), an aggregate read from its own frame, a value already read there
+    (``settled``) kept; ``None`` when the home reaches a reference by no relationship path."""
+    mapping: Dict[ValueKey, ValueKey] = {k: k for k in settled}
     for r in outside_aggregates(key):
         if r in mapping:
             continue
@@ -393,6 +399,160 @@ def home_read(
                 return None
             mapping[r] = read
     return substitute_value_keys(key, mapping) if mapping else key
+
+
+def lowered_read(
+    key: _KeyT, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+    path: Optional[KeyPath] = None,
+) -> Optional[_KeyT]:
+    """``key``, as the population ``host`` reads it, read by ``home`` for a statement emitted from it (semantics Law
+    6): ``home_read``, by the frame of the cells homed at ``path`` as the row supply reads them; a re-aggregation's
+    operand and a filled member's values read there too."""
+    frame = _frame_of(path, home=home, host=host, datasets_by_name=datasets_by_name)
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for r in outside_aggregates(key):
+        if r in mapping or not isinstance(r, (AggregateKey, FieldKey, FieldSqlKey)):
+            continue
+        read = _lowered_reference(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame)
+        if read is None:
+            return None
+        mapping[r] = read
+    read_key = substitute_value_keys(key, mapping) if mapping else key
+    windows: Dict[ValueKey, ValueKey] = {}
+    for w in outside_aggregates(read_key):
+        if isinstance(w, WindowKey) and w.row_level and w not in windows and (anchor := _window_anchor(w)) != w.anchor:
+            windows[w] = w.model_copy(update={"anchor": anchor})
+    return substitute_value_keys(read_key, windows) if windows else read_key
+
+
+def _lowered_reference(
+    r: AggregateKey | FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset,
+    datasets_by_name: Dict[str, SlayerDataset], frame: Optional[Frame],
+) -> Optional[ValueKey]:
+    """An aggregate or a reference of ``lowered_read``, read by ``home``: a reference by the cells' ``frame``, else from
+    its anchor's frame."""
+    if isinstance(r, AggregateKey):
+        return _lowered_aggregate(r, home=home, host=host, datasets_by_name=datasets_by_name)
+    return _read_leaf(r if frame is not None else _frame_anchored(r), home=home, host=host,
+                      datasets_by_name=datasets_by_name, frame=frame)
+
+
+def _frame_anchored(r: FieldKey | FieldSqlKey) -> FieldKey | FieldSqlKey:
+    """A grain reference keyed by its anchor alone (read from that anchor's frame) with its anchored spelling."""
+    framed = token_anchor(r.path[0]) if r.anchor is None and r.path else None
+    return r if framed is None else r.model_copy(update={"anchor": (framed, *r.path[1:])})
+
+
+def _window_anchor(window: WindowKey) -> Optional[KeyPath]:
+    """The route to the dataset a row-level window's references meet at: the common prefix of each reference's route
+    to its anchor; ``None`` when it names none."""
+    routes: List[KeyPath] = []
+    for leaf in walk_value_keys(window):
+        path = tuple(getattr(leaf, "path", ()) or ())
+        if path and path[0] in (TIME_SPINE_DATASET, SPINE_TOKEN):
+            continue
+        if isinstance(leaf, (FieldKey, FieldSqlKey)):
+            routes.append(() if leaf.anchor is None else path[:max(0, len(path) - (len(leaf.anchor) - 1))])
+        elif isinstance(leaf, StarKey) and not leaf.path:
+            routes.append(())
+    return _common_prefix(routes) if routes else None
+
+
+def _common_prefix(routes: Sequence[KeyPath]) -> KeyPath:
+    prefix = routes[0]
+    for route in routes[1:]:
+        n = 0
+        while n < min(len(prefix), len(route)) and prefix[n] == route[n]:
+            n += 1
+        prefix = prefix[:n]
+    return prefix
+
+
+def _lowered_aggregate(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """An aggregate read by the home a statement is emitted from: a re-aggregation's operand read there whole."""
+    lower = _reaggregation_at_home if is_attached_source(agg.source) else _first_order_at_home
+    read = lower(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+    if read is None or not agg.fills:
+        return read
+    fills = [f.model_copy(update={
+        "member": lowered_read(f.member, home=home, host=host, datasets_by_name=datasets_by_name),
+        "values": lowered_read(f.values, home=home, host=host, datasets_by_name=datasets_by_name)})
+        for f in agg.fills]
+    if any(f.member is None or f.values is None for f in fills):
+        return None
+    return read.model_copy(update={"fills": tuple(fills)})
+
+
+def _reaggregation_at_home(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """A re-aggregation read whole by the home: its operand, parameters and grain are the host's coordinates."""
+    failed = False
+
+    def at_home(k: _KeyT) -> _KeyT:
+        nonlocal failed
+        read = lowered_read(k, home=home, host=host, datasets_by_name=datasets_by_name)
+        failed = failed or read is None
+        return k if read is None else read
+
+    def param(v: object) -> object:
+        """A parameter as the home reads it; a literal value as written."""
+        return at_home(cast(ValueKey, v)) if isinstance(v, VALUE_KEY_TYPES) else v
+
+    read = agg.model_copy(update={
+        "source": at_home(agg.source), "args": tuple(param(a) for a in agg.args),
+        "kwargs": tuple((k, param(v)) for k, v in agg.kwargs),
+        "filter": None if agg.filter is None else at_home(agg.filter),
+        "order": tuple(at_home(o) for o in agg.order),
+        "partition_keys": None if agg.partition_keys is None else Grain.of(at_home(p) for p in agg.partition_keys)})
+    return None if failed else read
+
+
+def _first_order_at_home(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[AggregateKey]:
+    """A first-order aggregate read by the home: its interior in its own frame, its grain through the home."""
+    lowered = _nested_lowered(agg, home=home, host=host, datasets_by_name=datasets_by_name)
+    if lowered is None:
+        return None
+    nested, settled = lowered
+    try:
+        return _aggregate_at_home(nested, home=home, host=host, datasets_by_name=datasets_by_name, settled=settled)
+    except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
+        return _framed_at_host(nested, home=home, host=host)
+
+
+def _nested_lowered(
+    agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[Tuple[AggregateKey, Tuple[ValueKey, ...]]]:
+    """``agg`` with each aggregate in its interior read by ``home`` first (their grain is the host's coordinates), and
+    those reads."""
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for child in agg.children():
+        for n in outside_aggregates(child):
+            if isinstance(n, AggregateKey) and n not in mapping:
+                read = _lowered_aggregate(n, home=home, host=host, datasets_by_name=datasets_by_name)
+                if read is None:
+                    return None
+                mapping[n] = read
+    return (substitute_value_keys(agg, mapping) if mapping else agg), tuple(mapping.values())
+
+
+def _framed_at_host(agg: AggregateKey, *, home: SlayerDataset, host: SlayerDataset) -> Optional[AggregateKey]:
+    """An aggregate whose grain ``home`` routes ambiguously, read from the host's frame whole, as a bind under the
+    home frames it (semantics Axiom 2.6); ``None`` for a grain key that is not a field."""
+    if host.name == home.name or any(is_framed_path(p) for p in source_leaf_paths(agg.source)):
+        return None
+    token = anchor_token(host.name)
+    grain: List[ValueKey] = []
+    for p in agg.partition_keys or ():
+        if not isinstance(p, (FieldKey, FieldSqlKey)) or p.anchor is not None or is_framed_path(p.path):
+            return None
+        grain.append(_frame_anchored(p.model_copy(update={"path": (token, *p.path)})))
+    framed = framed_aggregate(agg, frame=host.name)
+    return framed if agg.partition_keys is None else framed.model_copy(update={"partition_keys": Grain.of(grain)})
 
 
 def home_reach(

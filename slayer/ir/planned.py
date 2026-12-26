@@ -766,6 +766,8 @@ class PlannedQuery(BaseModel):
     stage_reads: List[str] = Field(default_factory=list)
     # The per-stage dataset universe this stage was planned (and renders) against.
     stage_bundle: Optional[ResolvedSourceBundle] = None
+    # An inferred stage emitted from a base other than its host: the universe at that base (semantics Law 6).
+    emitted_bundle: Optional[ResolvedSourceBundle] = None
     #: The statement's attached values' types, by attach id; every stage carries the same table.
     attached_types: Dict[str, AttachedType] = Field(default_factory=dict)
     # Set on a spliced dataset's stages read under conflicting variables; fatal if emitted.
@@ -890,6 +892,11 @@ class PlannedQuery(BaseModel):
         """No ``_base`` column of a grouped plan widens its grain (recursive)."""
         validate_grain_determination(self)
         return self
+
+    @property
+    def statement_bundle(self) -> Optional[ResolvedSourceBundle]:
+        """The universe this stage's statement renders against."""
+        return self.emitted_bundle if self.emitted_bundle is not None else self.stage_bundle
 
 
 def validate_grain_determination(pq: "PlannedQuery") -> None:
@@ -1067,12 +1074,12 @@ class PlannedRowSupply(BaseModel):
 
 
 class RowPlan(BaseModel):
-    """How an inferred stage's rows are planned from its metrics: its host, whether its rows are a supply of their own,
-    the datasets supplying them, and its product and single-anchor flags."""
+    """How an inferred stage's rows are planned from its metrics: the base its statement is emitted from, whether its
+    rows are a supply of their own, the datasets supplying them, and its product and single-anchor flags."""
 
     model_config = ConfigDict(frozen=True)
 
-    host: str
+    base: str
     supplied: bool
     row_sources: Tuple[str, ...]
     product: bool = False
@@ -1137,7 +1144,7 @@ def _structural_fingerprint(obj) -> Hashable:
 
 
 # Fields that carry datasets / schemas, never Mode-B value keys.
-_NON_KEY_FIELDS = frozenset({"stage_bundle", "render_source_model", "stage_schema"})
+_NON_KEY_FIELDS = frozenset({"stage_bundle", "emitted_bundle", "render_source_model", "stage_schema"})
 
 
 def _plan_children(obj) -> Iterable:

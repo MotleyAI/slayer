@@ -119,7 +119,7 @@ from slayer.engine.population.inference import (
     infer_spine_population,
     item_blockers,
     items_anchor,
-    provisional_host,
+    inferred_host,
     select_anchor,
     spine_datasource,
     spine_pin_anchor,
@@ -620,15 +620,15 @@ def _stored_stage_rows(
     if pin is None:
         if spine or stage.dimensions or stage.time_dimensions:
             return None
-        host = provisional_host(stage, anchor=DimensionAnchor(), siblings=siblings)
-        return (RowSupply(unit=True), StageAnchor(provisional=host)) if host is not None else None
+        host = inferred_host(stage, anchor=DimensionAnchor(), siblings=siblings)
+        return (RowSupply(unit=True), StageAnchor(host=host)) if host is not None else None
     if not stage.population_inferred or (pin not in datasets_by_name and pin != TIME_SPINE_DATASET):
         return None
     if spine:
         return _stored_spine_rows(stage, pin=pin, datasets_by_name=datasets_by_name)
     if not stage.distinct_dimension_values or not stage.metrics:
         return RowSupply(anchor=pin), None
-    return RowSupply(), StageAnchor(datasets=(pin,), provisional=pin)
+    return RowSupply(), StageAnchor(datasets=(pin,), host=pin)
 
 
 def _stored_spine_rows(
@@ -637,11 +637,11 @@ def _stored_spine_rows(
     """A stored inferred spine stage: anchored at its pin, a pin of the spine at its other dimensions' anchor (none:
     the spine's own rows)."""
     if pin != TIME_SPINE_DATASET:
-        return RowSupply(), StageAnchor(datasets=(pin,), provisional=pin)
+        return RowSupply(), StageAnchor(datasets=(pin,), host=pin)
     found = spine_pin_anchor(stage, datasets_by_name=datasets_by_name)
     datasets = found.required()
     return RowSupply(), StageAnchor(datasets=datasets, linkages=found.linkages,
-                                    provisional=datasets[0]) if datasets else None
+                                    host=datasets[0]) if datasets else None
 
 
 #: ``row_sources`` of a stage with no dimensions.
@@ -659,7 +659,7 @@ def _row_sources(inference: "_Inference", *, planned: PlannedQuery, displays: Di
 def _inferred_rows(
     found: "_StageInference", *, free: SlayerQuery, anchor: DimensionAnchor, siblings: Dict[str, str],
 ) -> "_StageInference":
-    """An inferred stage's provisional host, with its rows decided here when its metrics play no part (raw rows, no
+    """An inferred stage's host, with its rows decided here when its metrics play no part (raw rows, no
     metrics), else its anchor for its row plan. ``siblings``: its sibling stages' names → identities."""
     query = found.query
 
@@ -671,26 +671,26 @@ def _inferred_rows(
         (host, *_rest) = anchor.required()
         return hosted(host, supply=RowSupply(anchor=host), row_sources=[host], reported=host)
     if not (free.dimensions or free.time_dimensions):
-        host = provisional_host(free, anchor=anchor, siblings=siblings)
+        host = inferred_host(free, anchor=anchor, siblings=siblings)
         if host is None:
             anchor.required()
             raise NoRowSourceError(metrics=[m.alias or m.metric for m in free.metrics or []])
-        return hosted(host, supply=RowSupply(unit=True), anchor=StageAnchor(provisional=host), reported=None)
+        return hosted(host, supply=RowSupply(unit=True), anchor=StageAnchor(host=host), reported=None)
     if not free.metrics:
         datasets = anchor.required()
         if anchor.linkages:
             # A linkage's cells are a supply of their own, read from its reader.
             return hosted(datasets[0], supply=RowSupply(), anchor=StageAnchor(
-                datasets=datasets, linkages=anchor.linkages, provisional=datasets[0]))
+                datasets=datasets, linkages=anchor.linkages, host=datasets[0]))
         return hosted(datasets[0], supply=RowSupply(product=len(datasets) > 1,
                                                     anchor=datasets[0] if len(datasets) == 1 else None),
                       row_sources=sorted(datasets))
-    host = provisional_host(free, anchor=anchor, siblings=siblings)
+    host = inferred_host(free, anchor=anchor, siblings=siblings)
     if host is None:
         anchor.required()
         raise ValueError("an inferred query with metrics names no dataset")
     return hosted(host, supply=RowSupply(), anchor=StageAnchor(
-        datasets=anchor.datasets, linkages=anchor.linkages, error=anchor.error, provisional=host))
+        datasets=anchor.datasets, linkages=anchor.linkages, error=anchor.error, host=host))
 
 
 def _displayed(anchor: DimensionAnchor, *, names: Mapping[str, str]) -> Optional[str]:
@@ -1187,7 +1187,7 @@ class _Prepared(BaseModel):
 
 def _zones_in_play(rendered: "_Rendered") -> set[str]:
     """Every zone a statement may convert between: its stages' zones and the source zones its datasets declare."""
-    bundles = [rendered.bundle, *(p.stage_bundle for p in rendered.emitted_list if p.stage_bundle is not None)]
+    bundles = [rendered.bundle, *(b for p in rendered.emitted_list if (b := p.statement_bundle) is not None)]
     zones = {b.time_zone for b in bundles} | {rendered.datasource.time_zone}
     zones |= {f.time_zone for b in bundles for d in b.datasets_by_name.values() for f in d.fields}
     return {z for z in zones if z is not None and z != CIVIL}
@@ -2022,7 +2022,7 @@ class SlayerQueryEngine:
         # (and the cache key) see the policy-rewritten SQL; no-op without a policy.
         statement = await self._apply_policy(statement=built.statement, dialect=dialect, datasource=datasource)
         attributes, expected_columns = build_response_metadata(
-            root_planned=root_planned, bundle=root_planned.stage_bundle or rendered.bundle,
+            root_planned=root_planned, bundle=root_planned.statement_bundle or rendered.bundle,
             statement=statement,
         )
         lists = list_columns(root_planned=root_planned)
@@ -2062,7 +2062,7 @@ class SlayerQueryEngine:
         """Offline, the untyped fields the statement reads, which no probe typed."""
         if not self.offline:
             return []
-        bundles = [p.stage_bundle or rendered.bundle for p in rendered.emitted_list]
+        bundles = [p.statement_bundle or rendered.bundle for p in rendered.emitted_list]
         datasets = [d for b in bundles for d in (*b.datasets_by_name.values(), *([b.population] if b.population else []))]
         fields = untyped_reads(rendered.element_reads.fields, datasets=datasets)
         return [UntypedFieldsWarning(fields=fields)] if fields else []
@@ -2417,7 +2417,7 @@ class SlayerQueryEngine:
                                    supply=RowSupply(), row_sources=[UNIT_ROWS], pin=p)
         return _StageInference(
             query=inferred, data_source=data_source_p, reported=choice.display, supply=RowSupply(),
-            anchor=StageAnchor(datasets=tuple(choice.datasets), linkages=choice.linkages, provisional=p),
+            anchor=StageAnchor(datasets=tuple(choice.datasets), linkages=choice.linkages, host=p),
             pin=p if choice.single else None,
         )
 
@@ -2573,18 +2573,7 @@ class SlayerQueryEngine:
                 prepared=prepared, client=client, cache=cache_obj
             )
 
-        result = await self._run_data_query(prepared=prepared, client=client)
-        columns = _projection_ordered(prepared.expected_columns, result.rows)
-        response = SlayerResponse(
-            data=result.rows, columns=columns, sql=prepared.sql,
-            attributes=prepared.attributes, warnings=[*prepared.slack_warnings, *result.warnings],
-            population=prepared.population,
-            population_inferred=prepared.population_inferred,
-            row_sources=prepared.row_sources,
-            time_zone=prepared.time_zone,
-            datasource=prepared.datasource,
-            column_types=prepared.column_types,
-        )
+        response = await self._data_response(prepared=prepared, client=client)
 
         if use_cache:
             assert key is not None
@@ -2661,6 +2650,20 @@ class SlayerQueryEngine:
         result = await client.execute(sql=probe.sql(dialect=dialect.sqlglot_name))
         value = next(iter(result.rows[0].values()), None) if result.rows else None
         return dialect.unresolved_zone_error(ZoneInfo(zone)) if value is None else None
+
+    async def _data_response(self, *, prepared: _Prepared, client: SqlClient) -> SlayerResponse:
+        """The prepared data query's response."""
+        result = await self._run_data_query(prepared=prepared, client=client)
+        return SlayerResponse(
+            data=result.rows, columns=_projection_ordered(prepared.expected_columns, result.rows), sql=prepared.sql,
+            attributes=prepared.attributes, warnings=[*prepared.slack_warnings, *result.warnings],
+            population=prepared.population,
+            population_inferred=prepared.population_inferred,
+            row_sources=prepared.row_sources,
+            time_zone=prepared.time_zone,
+            datasource=prepared.datasource,
+            column_types=prepared.column_types,
+        )
 
     @probes.probe(name="query.run", result=lambda executed: {"query.rows": len(executed.rows)})
     async def _run_data_query(
@@ -2826,18 +2829,7 @@ class SlayerQueryEngine:
         applicable, refresh_key_values = await self._scan_refresh_key_baselines(
             prepared=prepared, client=client, cache=self._cache
         )
-        result = await self._run_data_query(prepared=prepared, client=client)
-        columns = _projection_ordered(prepared.expected_columns, result.rows)
-        response = SlayerResponse(
-            data=result.rows, columns=columns, sql=prepared.sql,
-            attributes=prepared.attributes, warnings=[*prepared.slack_warnings, *result.warnings],
-            population=prepared.population,
-            population_inferred=prepared.population_inferred,
-            row_sources=prepared.row_sources,
-            time_zone=prepared.time_zone,
-            datasource=prepared.datasource,
-            column_types=prepared.column_types,
-        )
+        response = await self._data_response(prepared=prepared, client=client)
         return self._build_cache_entry(
             prepared=prepared,
             response=response,
