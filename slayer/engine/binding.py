@@ -2085,8 +2085,13 @@ def or_bare_dataset(
 
 def _names_itself(err: UnknownReferenceError, parsed: ParsedExpr) -> bool:
     """``err`` is about ``parsed`` itself, not a reference inside a member it names."""
-    leaf = parsed.name if isinstance(parsed, Ref) else parsed.parts[-1] if isinstance(parsed, DottedRef) else None
-    return leaf is not None and name_segments(err.name)[-1] == leaf
+    if isinstance(parsed, Ref):
+        leaf = parsed.name
+    elif isinstance(parsed, DottedRef):
+        leaf = parsed.parts[-1]
+    else:
+        return False
+    return name_segments(err.name)[-1] == leaf
 
 
 def _bare_dataset_keys(

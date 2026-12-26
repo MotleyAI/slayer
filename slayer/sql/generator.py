@@ -8844,7 +8844,7 @@ def _build_planned_stages_ast(
                     root_entries, root_final = generator._split_root_ctes(statement)
             finally:
                 generator._gen_keep_stage_keys = False
-                root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
+            root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
             continue
         rendered = dict(generator._gen_rendered_producers or {})
         try:

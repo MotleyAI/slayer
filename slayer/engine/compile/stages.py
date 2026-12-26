@@ -6972,16 +6972,42 @@ def _leaf_variants(
     return (rest, *(r + tail for r in upstream.get(name, ())))
 
 
+def _slot_time_zone(
+    slot: ValueSlot, *, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
+    originals: Mapping[ValueKey, ValueKey], zone: Optional[str], datasource_zone: Optional[str],
+    stages: frozenset[str], dialect: SqlDialect,
+) -> Optional[str]:
+    """The zone state a stage's timestamp output of ``slot`` carries; ``None`` for any other type."""
+    if slot.type not in (DataType.DATETIME, DataType.DATETIME_TZ):
+        return None
+    return output_time_zone(originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name,
+                            zone=zone, datasource_zone=datasource_zone, stages=stages, dialect=dialect)
+
+
+def _hidden_key_field(
+    slot: ValueSlot, *, name: str, root: Optional[SlayerDataset], originals: Mapping[ValueKey, ValueKey],
+    bundle: ResolvedSourceBundle,
+) -> StageField:
+    """A grain member no column shows, as a hidden pass-through field ``name`` carrying its zone state."""
+    datasets_by_name = bundle.datasets_by_name
+    state = _slot_time_zone(slot, root=root, datasets_by_name=datasets_by_name, originals=originals,
+                            zone=bundle.time_zone, datasource_zone=bundle.datasource_time_zone,
+                            stages=frozenset(bundle.stage_displays), dialect=bundle_dialect(bundle))
+    return StageField(
+        name=name, sql_alias=name, element_type=slot.element_type, hidden=True, time_zone=state,
+        datatype=DataType.DATETIME if state is not None and slot.type is DataType.DATETIME_TZ else slot.type,
+        pass_through=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name),
+    )
+
+
 def _public_field(
     *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
     datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,
 ) -> StageField:
     """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``."""
-    state = output_time_zone(
-        originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=zone,
-        datasource_zone=datasource_zone, stages=stages, dialect=dialect,
-    ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
+    state = _slot_time_zone(slot, root=root, datasets_by_name=datasets_by_name, originals=originals, zone=zone,
+                            datasource_zone=datasource_zone, stages=stages, dialect=dialect)
     return _stage_field(
         slot=slot, column=column, alias=alias, flat=flat, time_zone=state,
         source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
@@ -7040,15 +7066,7 @@ def _emit_stage_schema(
     for sid in projection.unshown_grain if grain is not None else ():
         slot = projection.registry.get(sid)
         name = mint(slot.declared_name, taken=[*(f.name for f in fields)])
-        state = output_time_zone(
-            originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=bundle.time_zone,
-            datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
-        ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
-        fields.append(StageField(
-            name=name, sql_alias=name, element_type=slot.element_type, hidden=True, time_zone=state,
-            datatype=DataType.DATETIME if state is not None and slot.type is DataType.DATETIME_TZ else slot.type,
-            pass_through=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name),
-        ))
+        fields.append(_hidden_key_field(slot, name=name, root=root, originals=originals, bundle=bundle))
         flat_by_sid[sid] = name
         stage_keys.append((sid, name))
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]

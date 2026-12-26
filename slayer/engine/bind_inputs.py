@@ -521,7 +521,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     members_of_host = [] if host is None else [*(f.name for f in host.fields),
                                                 *(m.name for m in host.metrics or [] if m.name)]
     # A dataset dimension's default-order item is its dataset, ordered by its row identity after the shown columns.
-    dataset_items = {t for i in members for t in (_dimension_text(query, i), (query.dimensions or [])[i].field)}
+    dataset_items = {t for i, d in enumerate(query.dimensions or []) if i in members
+                     for t in (_dimension_text(d), d.field)}
     orders = [o for o in query.order or [] if not (o.implied and o.field in dataset_items)]
     for i, o in enumerate(orders):
         # An implied (default) order item was never written: it records no spelling.
@@ -1039,9 +1040,8 @@ def _unshown_grain(
     return [k for k in dict.fromkeys(k for i in sorted(members) for k in members[i]) if k not in taken]
 
 
-def _dimension_text(query: SlayerQuery, i: int) -> str:
-    """Dimension ``i``'s default-order spelling: a dataset dimension's dataset as written."""
-    d = (query.dimensions or [])[i]
+def _dimension_text(d: QueryDimension) -> str:
+    """A dimension's default-order spelling: a dataset dimension's dataset as written."""
     return dataset_order_text(d) or d.field
 
 
