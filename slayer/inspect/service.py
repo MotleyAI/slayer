@@ -53,7 +53,7 @@ from slayer.inspect.dataset_render import (
 from slayer.inspect.learnings import Learnings, dataset_ids, find_learnings, query_markdown, query_payload
 from slayer.inspect.truncation import truncate_description
 from slayer.core.markdown import section_anchors, section_subtree, split_anchor
-from slayer.help import HELP_KIND, HelpCatalog, current_anchor, default_catalog, help_links
+from slayer.help import HELP_KIND, HelpCatalog, current_anchor, default_catalog, help_links, retired_links
 from slayer.memories.links import LinkedEntity, linked_entities
 from slayer.memories.models import Memory
 from slayer.memories.resolver import help_spelling, named_help_topic, resolve_entity
@@ -782,6 +782,7 @@ class InspectService:
         body = truncate_description(text=topic.body, max_chars=descriptions_max_chars) or ""
         linked = [LinkedEntity(id=t.reference, kind=HELP_KIND, description=t.description)
                   for t in help_links(topic, catalog=catalog)]
+        warnings = [*warnings, *(deprecated_spelling(old, new).human_message() for old, new in retired_links(topic))]
         learnings = await self._learnings([topic.reference], compact=False, max_chars=descriptions_max_chars)
         if fmt == "json":
             return _OneResult(topic.reference, False, json.dumps(learnings.into({

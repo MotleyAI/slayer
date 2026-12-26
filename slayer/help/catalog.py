@@ -145,9 +145,8 @@ class HelpCatalog(BaseModel):
                 problem = _link_problem(link.value, kind=link.kind, topic=t, topics=by_id)
                 if problem is not None:
                     raise ValueError(f"help topic '{t.id}' links '{link.destination}': {problem}.")
-                current = _current_link(link.value) if link.kind not in ("external", "anchor") else link.value
-                if current != link.value:
-                    deprecated_spelling(link.value, current)
+            for old, new in retired_links(t):
+                deprecated_spelling(old, new)
         return self
 
     @property
@@ -211,6 +210,18 @@ def _current_link(destination: str) -> str:
     topic = current_topic_id(target)
     current = f"{HELP_PREFIX}{topic}"
     return current if anchor is None else f"{current}#{current_anchor(topic, anchor)}"
+
+
+def retired_links(topic: HelpTopic) -> list[tuple[str, str]]:
+    """``(written, current)`` of each help link of ``topic`` spelled with a retired topic id or anchor."""
+    out: list[tuple[str, str]] = []
+    for link in markdown_links(topic.body):
+        if link.kind in ("external", "anchor") or not link.value.startswith(HELP_PREFIX):
+            continue
+        current = _current_link(link.value)
+        if current != link.value and (link.value, current) not in out:
+            out.append((link.value, current))
+    return out
 
 
 def _link_problem(destination: str, *, kind: str, topic: HelpTopic, topics: Mapping[str, HelpTopic]) -> str | None:

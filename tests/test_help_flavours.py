@@ -240,6 +240,29 @@ class TestRenames:
         finally:
             await getattr(server, "_slayer_engine").aclose()
 
+    async def test_a_retired_anchor_reads_only_its_new_section(self, tmp_path: Path) -> None:
+        server = flavoured_server(YAMLStorage(base_dir=str(tmp_path)))
+        try:
+            payload = json.loads(await call(server, "inspect", reference="help:sql#worth-knowing",
+                                            entity_type="help", format="json"))
+        finally:
+            await getattr(server, "_slayer_engine").aclose()
+        assert "## Grouping, time and windows" in payload["text"]
+        assert "## PER and WITH FILL" not in payload["text"]
+
+    async def test_inspecting_a_host_topic_linking_an_old_name_warns(self, tmp_path: Path) -> None:
+        extra = HelpTopic(id="motley.x", description="Host topic.", body="See [shapes](help:queries).")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            composed = catalog("json").compose(extra=[extra])
+        server = flavoured_server(YAMLStorage(base_dir=str(tmp_path)), help_catalog=composed)
+        try:
+            payload = json.loads(await call(server, "inspect", reference="help:motley.x", entity_type="help",
+                                            format="json"))
+        finally:
+            await getattr(server, "_slayer_engine").aclose()
+        assert any("help:json_queries" in w for w in _deprecations(payload)), payload
+
     def test_a_new_link_to_an_unknown_anchor_is_refused(self) -> None:
         extra = HelpTopic(id="motley.x", description="Host topic.", body="See [x](help:time#nowhere).")
         served = catalog("json")
