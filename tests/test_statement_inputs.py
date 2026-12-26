@@ -135,7 +135,8 @@ async def test_a_memory_saved_with_a_statement(base: Path, monkeypatch: pytest.M
     assert by_object.ok, by_object.text
     assert by_statement.ok, by_statement.text
     want, got = await _stored(base, "kb.object"), await _stored(base, "kb.statement")
-    assert got is not None and got.query is not None
+    assert got is not None
+    assert got.query is not None
     assert got.query.model_dump(mode="json") == want.query.model_dump(mode="json")
     assert sorted(got.entities) == sorted(want.entities)
     hits = (await SearchService(storage=open_store(base)).search(question=LEARNING, kinds=["memory"])).results
@@ -187,7 +188,8 @@ async def test_a_dataset_created_and_edited_from_a_statement(base: Path, flavour
         created = await call(server, "create_dataset", name="job_top", query=TWO)
         assert not created.startswith("Error"), created
         dataset = await storage.get_dataset("job_top")
-        assert dataset is not None and dataset.source_queries is not None
+        assert dataset is not None
+        assert dataset.source_queries is not None
         assert len(dataset.source_queries) == 2
         read = {"population": "job_top", "dimensions": ["job_top.top"]}
         assert [list(r.values()) for r in await rows(server, query=read)] == [
@@ -257,7 +259,8 @@ async def test_a_dataset_created_from_a_statement_on_every_surface(base: Path, m
     outcome = await create_on(door, base, monkeypatch, body={"name": "job_top", "source_queries": TWO})
     assert outcome.ok, outcome.text
     dataset = await open_store(base).get_dataset("job_top")
-    assert dataset is not None and dataset.source_queries is not None
+    assert dataset is not None
+    assert dataset.source_queries is not None
     assert len(dataset.source_queries) == 2
     assert await _read_rows(base, query=READ_TOP) == await _read_rows(base, sql=TWO)
 

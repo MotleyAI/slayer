@@ -7,7 +7,6 @@ metrics and AGG.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import tempfile
 from functools import cache
@@ -30,8 +29,8 @@ NEW_TOOLS = {
     "delete_semantic_model": {"name", "data_source"},
 }
 _HELP_REF = re.compile(r"help:(\w+(?:\.\w+)*)")
-#: The documented bare-metric example's query, as the help topic writes it.
-_EXAMPLE = re.compile(r'\{[^{}]*"metrics"\s*:\s*\[[^\]]*"revenue_per_customer"[^\]]*\][^{}]*\}')
+#: The documented model-scoped metric, written bare.
+_BARE_NAME = re.compile(r"`revenue_per_customer`")
 
 
 @cache
@@ -93,9 +92,8 @@ class TestQueryGuidance:
     async def test_a_documented_bare_metric_query_works_as_documented(self, tmp_path: Path) -> None:
         """Spec: mcp/tool-surface › A documented bare-metric query works as documented (the ``sales`` store)."""
         topic = _model_scoped_topic()
-        match = _EXAMPLE.search(topic.learning)
-        assert match is not None, topic.learning
-        query = json.loads(match.group(0))
+        assert _BARE_NAME.search(topic.learning), topic.learning
+        query = {"metrics": ["revenue_per_customer"]}
         async with document_engine(base=tmp_path) as engine:
             resp = await engine.execute(query)
         (row,) = resp.data

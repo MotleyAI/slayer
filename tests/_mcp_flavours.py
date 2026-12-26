@@ -7,6 +7,7 @@ import json
 import re
 import tempfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from itertools import product
 from pathlib import Path
@@ -84,7 +85,9 @@ async def _listed(flavor: str, toolset: str, read_only: bool) -> Surface:
         try:
             async with Client(server, mode="legacy") as client:
                 tools = (await client.list_tools()).tools
-                return Surface(instructions=client.instructions or "", description=client.server_info.description or "",
+                info = client.server_info
+                return Surface(instructions=client.instructions or "",
+                               description=(info.description if info is not None else None) or "",
                                tools={t.name: t for t in tools})
         finally:
             await getattr(server, "_slayer_engine").aclose()
@@ -92,8 +95,13 @@ async def _listed(flavor: str, toolset: str, read_only: bool) -> Surface:
 
 @cache
 def surface(flavor: str = "json", toolset: str = "all", read_only: bool = False) -> Surface:
-    """The listed surface of a server over an empty store."""
-    return asyncio.run(_listed(flavor, toolset, read_only))
+    """The listed surface of a server over an empty store; from inside a running loop, built on a worker thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_listed(flavor, toolset, read_only))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, _listed(flavor, toolset, read_only)).result()
 
 
 def schema_descriptions(node: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:

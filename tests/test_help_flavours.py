@@ -100,8 +100,9 @@ class TestCatalogFlavour:
     def test_a_factory_refuses_a_catalog_of_another_flavour(self, tmp_path: Path, factory: str) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))
         build = create_mcp_server if factory == "mcp" else create_app
+        json_catalog = catalog("json")
         with pytest.raises(ValueError) as raised:  # noqa: PT011 — the message is asserted
-            build(storage=storage, flavor="sql", help_catalog=catalog("json"))
+            build(storage=storage, flavor="sql", help_catalog=json_catalog)
         assert "sql" in str(raised.value)
         assert "json" in str(raised.value)
 
@@ -222,8 +223,9 @@ class TestRenames:
 
     def test_a_new_link_to_an_unknown_anchor_is_refused(self) -> None:
         extra = HelpTopic(id="motley.x", description="Host topic.", body="See [x](help:time#nowhere).")
+        served = catalog("json")
         with pytest.raises(ValueError, match="nowhere"):
-            catalog("json").compose(extra=[extra])
+            served.compose(extra=[extra])
 
     async def test_a_stored_link_to_an_unknown_anchor_reads_as_the_listing(self, tmp_path: Path) -> None:
         server = flavoured_server(YAMLStorage(base_dir=str(tmp_path)))

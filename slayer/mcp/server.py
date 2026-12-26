@@ -110,7 +110,11 @@ from slayer.inspect.collection_render import (
 from slayer.inspect.learnings import printed_hits
 from slayer.inspect.service import VALID_ENTITY_TYPES, VALID_FORMATS, InspectService
 from slayer.mcp.schema_compaction import advertised_schema, compact_schema
-from slayer.mcp.texts import ADVERTISED_QUERY_ARGUMENTS, SHAPE_TOPIC, served, server_description, server_instructions
+from slayer.mcp.texts import (
+    ADVERTISED_QUERY_ARGUMENTS, DATASET_QUERY_ARGUMENT, LINKED_ENTITIES_ARGUMENT, QUERY_ARGUMENT, QUERY_DESCRIPTION,
+    RECOMMEND_DESCRIPTION, REFINE_ARGUMENT, SAVE_MEMORY_DESCRIPTION, SEARCH_QUERY_ARGUMENT, SOURCE_QUERIES_ARGUMENT,
+    SQL_ARGUMENT, served, server_description, server_instructions,
+)
 from slayer.memories.service import MemoryService
 from slayer.search.service import SEARCH_KINDS, SearchService
 from slayer.storage.base import StorageBackend
@@ -907,54 +911,33 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     writes_store = hints(read_only=False, destructive=True, idempotent=True, open_world=False)
 
     @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None,
-          advertised=ADVERTISED_QUERY_ARGUMENTS[flavor])
+          advertised=ADVERTISED_QUERY_ARGUMENTS[flavor], description=QUERY_DESCRIPTION[flavor])
     async def query(
-        query: Annotated[QueryArgument | SkipJsonSchema[None], Field(
-            description="A query object, a list of query objects (stages), or a saved query-backed dataset's name.",
-        )] = None,
-        sql: Annotated[str | None, Field(description="A SLayer SQL statement instead of `query`: help:sql.")] = None,
+        query: Annotated[QueryArgument | SkipJsonSchema[None], Field(description=QUERY_ARGUMENT[flavor])] = None,
+        sql: Annotated[str | None, Field(description=SQL_ARGUMENT[flavor])] = None,
         variables: Annotated[dict[str, Any] | None, Field(
-            description=(
-                "Values for {placeholder}s in conditions, expressions, date_range bounds and dataset SQL; "
-                "override a stage's own variables, an outer query's variables and the saved dataset's defaults."
-            ),
+            description="Values for {name} placeholders; they override a stage's own and a saved dataset's defaults.",
         )] = None,
         parameters: Annotated[list[Any] | None, Field(
-            description='`sql` only: its $1, $2, … values: JSON scalars or {"type", "value"}.',
+            description='Values of a statement\'s $1, $2, … (or ?), in order: JSON scalars or {"type", "value"}.',
         )] = None,
         data_source: Annotated[str | None, Field(description="The datasource names resolve in.")] = None,
-        refine: Annotated[QueryRefinement | None, Field(
-            description="Saved-dataset-name form only: clauses merged into the saved query's final stage.",
-        )] = None,
+        refine: Annotated[QueryRefinement | None, Field(description=REFINE_ARGUMENT)] = None,
         show_sql: Annotated[bool, Field(description="Include the generated SQL in the response.")] = False,
         dry_run: Annotated[bool, Field(description="Return the generated SQL without executing it.")] = False,
         explain: Annotated[bool, Field(description="Run the database's EXPLAIN and return the query plan.")] = False,
         format: Annotated[str, Field(
             description='"markdown" (default), "json" or "csv".', json_schema_extra={"enum": list(_QUERY_FORMATS)},
         )] = "markdown",
-        conformance:Annotated[str, Field(
-            description='"slayer" (default) or "ossie": only Ossie queries (Layer 3 `query`, Layer 2 `sql`), with '
-                        "Ossie's error codes and result names.",
+        conformance: Annotated[str, Field(
+            description='"slayer" (default) or "ossie": help:sql_queries#conformance.',
             json_schema_extra={"enum": [c.value for c in Conformance]},
         )] = Conformance.SLAYER.value,
         result_binding: Annotated[Literal["json", "sql"] | None, Field(
-            description='`query` under "ossie" only: "json" (default) names each column by its alias, else its whole '
-                        'reference; "sql" by its alias, else the final identifier, names possibly repeating.',
+            description='"json" or "sql", for a query object under "ossie": help:sql_queries#conformance.',
         )] = None,
     ) -> str:
-        """ONE QUESTION = ONE QUERY. Build the whole answer in a single `query` call. Describe the result you want (metrics, dimensions, filters, order) and SLayer writes the SQL, including the joins. A single query can:
-        - put several grains on one row: a group's share of its total or of the grand total, the region total next to each city;
-        - rank, keep the top N per group, and sort by values it does not display;
-        - compute period-over-period changes and trailing windows (90 days, 3 months), which look back before date_range by themselves, and running totals;
-        - aggregate fields of joined datasets over their own rows, without double counting;
-        - nest aggregates (the average of per-city totals) and chain stages.
-
-        The syntax is in the descriptions of the query object's fields: metrics, filters, order, time_dimensions[].date_range, population and dimensions. Full reference: inspect(reference=["help:aggregations", "help:transforms", "help:time", "help:relationships", "help:queries"], entity_type="help").
-
-        `query` is a query object, a list of them (stages: all but the last carry a name; later stages use earlier ones as population), or a saved query-backed dataset's name (optionally with `refine`). Or pass a SLayer SQL statement as `sql` instead: help:sql.
-
-        First inspect the dataset and search for saved learnings. Then run the final query and check the row count, each aggregate's scope, NULLs and the sort. Without a `limit`, responses stop at 20 rows.
-        """
+        """The query tool; its description is ``QUERY_DESCRIPTION``."""
         if dry_run:
             usage_reporting.mark_dry_run()
         fmt = format.lower().strip()
@@ -1051,7 +1034,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     @tool(title="Summarize datasets", hints=reads_store)
     async def datasets_summary(
-        datasource_name: Annotated[str, Field(description="Datasource name (from list_datasources).")],
+        datasource_name: Annotated[str, Field(description="The datasource whose datasets are summarized.")],
         format: _TextFormat = "markdown",
         compact: Annotated[bool, Field(
             description="Default true: per dataset its name, description, field count, metric names and relationship targets. False adds the full field and metric tables.",
@@ -1131,13 +1114,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="Truncate every description, and a memory's body, to this many characters.",
         )] = None,
     ) -> str:
-        """Inspect one entity by reference and kind, a batch when `reference` is a list, or a whole collection when `reference` is omitted. A point lookup: use `search` to find entities by meaning, with related memories.
+        """Inspect one entity by reference and kind, a list of same-kind references (one block each, in order; a bad one fails alone), or a whole collection when `reference` is omitted: every dataset, datasource or help topic. A point lookup: `search` finds entities by meaning.
 
-        Before using a field as a filter, projection, group-by or relationship key, inspect it with compact=false and read its Description (the author's intent) and Sample values (stored literal forms; a top-N sample). Build text conditions from these, never from a guessed spelling, and never pick a field by its name alone.
+        Before filtering, grouping or joining on a field, inspect it with compact=false and build literals from its Description and Sample values, never from a guessed spelling.
 
-        Collection: omit `reference` with entity_type "dataset" (every dataset, grouped by datasource), "datasource" or "help" (every help topic).
-        Batch: a list of same-kind references returns one block per id in input order (a JSON array in json); a bad id does not sink the batch.
-        Help: reference "help:intro" (entity_type "help") for the overview; batch several help topics in one call.
+        Help: inspect(reference="help:intro", entity_type="help").
         """
         return await InspectService(storage=storage, engine=engine, help_catalog=help_catalog, flavor=flavor).inspect(
             reference=reference,
@@ -1192,10 +1173,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             ),
         )] = None,
         query: Annotated[Any | None, Field(
-            description=(
-                "A query object or list of stages; makes the dataset query-backed. Excludes source, "
-                "fields, metrics and aggregations."
-            ),
+            description=DATASET_QUERY_ARGUMENT[flavor],
         )] = None,
         variables: Annotated[dict[str, Any] | None, Field(
             description="Default values for {var} placeholders in the backing query.",
@@ -1208,13 +1186,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                         "it standalone.",
         )] = None,
     ) -> str:
-        """Create a semantic dataset from a database table or a SQL query (source), or a SLayer query (query: the dataset becomes query-backed and its fields come from the result).
+        """Create a dataset from a table or a SQL query (`source`), or from a SLayer query (`query`: it becomes query-backed, its fields read from the result).
 
-        Host a field or metric on the dataset whose row grain is 1:1 with what it describes, not merely one where its inputs live. Choose relationship keys by field Description (author intent); on ties take the shortest declared relationship path (long chains through lookup or log tables fan out rows). Define entities in dependency order and reference already-defined ones by name; in row-level SQL parenthesise weighted sums in comparisons ((a*w1 + b*w2) > t).
+        Example: create_dataset(name="big_orders", source="orders", data_source="test", primary_key=["id"], fields=[{"name": "id", "datatype": "Integer"}, {"name": "amount", "datatype": "Integer"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(big_orders.*)"}])
 
-        Example: create_dataset(name="orders", source="public.orders", data_source="mydb", primary_key=["id"], fields=[{"name": "id", "datatype": "Integer"}, {"name": "amount", "datatype": "Float"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(*)"}])
-
-        A custom aggregation named sum_sq is called like a built-in: sum_sq(field). Authoring guide: inspect(reference="help:datasets", entity_type="help").
+        Authoring guide: inspect(reference="help:datasets", entity_type="help").
         """
         notes: list[SlayerWarning] = []
         given_source = old_source()
@@ -1395,10 +1371,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         source: Annotated[str | None, Field(description=_SOURCE_DOC + " Clears source_queries.")] = None,
         source_queries: Annotated[list[dict[str, Any]] | str | None, Field(
-            description=(
-                "Replace the backing query with these stages (all but the last carry a name); makes the "
-                "dataset query-backed, clears source, and refreshes the cached fields."
-            ),
+            description=SOURCE_QUERIES_ARGUMENT[flavor],
         )] = None,
         primary_key: Annotated[list[str] | None, Field(description=_PRIMARY_KEY_DOC)] = None,
         unique_keys: Annotated[list[list[str]] | None, Field(description=_UNIQUE_KEYS_DOC)] = None,
@@ -1472,9 +1445,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Edit an existing dataset in one call: metadata, upserts of fields / metrics / aggregations / relationships (by name; only the given keys change), dataset filters, and removals (applied first). A dataset of a semantic model is edited in place in its document.
 
-        Host a field or metric on the dataset whose row grain is 1:1 with what it describes, not merely one where its inputs live. Choose relationship keys by field Description (author intent); on ties take the shortest declared relationship path (long chains through lookup or log tables fan out rows). Define entities in dependency order and reference already-defined ones by name; in row-level SQL parenthesise weighted sums in comparisons ((a*w1 + b*w2) > t).
+        Example: edit_dataset(dataset_name="orders", fields=[{"name": "status", "datatype": "String"}], metrics=[{"name": "aov", "expression": "sum(amount) / count(orders.*)"}])
 
-        Example: edit_dataset(dataset_name="orders", fields=[{"name": "status", "datatype": "String"}], metrics=[{"name": "aov", "expression": "sum(revenue) / count(*)"}], remove={"metrics": ["old_metric"]})
+        Authoring guide: inspect(reference="help:datasets", entity_type="help").
         """
         try:
             dataset = await storage.get_dataset(dataset_name, data_source=data_source)
@@ -2324,7 +2297,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             raise _db_tool_failure(exc) from exc
         return json.dumps([e.model_dump(mode="json") for e in entries], indent=2)
 
-    @tool(title="Recommend population", hints=reads_store)
+    @tool(title="Recommend population", hints=reads_store, description=RECOMMEND_DESCRIPTION[flavor])
     async def recommend_population(
         items: Annotated[list[str], Field(
             description="Entity references: orders.revenue, customers.name, sum(orders.revenue), a saved metric's bare name, ...",
@@ -2340,12 +2313,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         format: _TextFormat = "markdown",  # noqa: A002
     ) -> str:
-        """Recommend the population (a query's root dataset) for a set of dataset.field / metric items, with each item's reference path from that root, ready to drop into the query (a joined field comes back as customers.regions.name, a root-owned one as status; aggregations are kept).
-
-        The root is a field item's own dataset that alone reaches every other field item's dataset along declared many-to-one relationships, else the closest dataset determining the field items: the one every other dataset that determines them reaches them through. When several determine them and none is closest, population is null and a warning names them. With at least one field item, an aggregated item on a dataset with no relationship path to the root does not block it: its path is flagged unrelated (aggregated over that dataset's own rows). When none reaches everything, population is null and coverage lists the best partial roots for a multi-stage query.
-
-        Call it once the item list is final; explore with search / inspect first.
-        """
+        """Recommend a population; its description is ``RECOMMEND_DESCRIPTION``."""
         fmt = format.lower().strip()
         if fmt not in VALID_FORMATS:
             return (
@@ -2460,18 +2428,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         prefix = f"{type(exc).__name__}: "
         return f"Error: {exc}" if str(exc).startswith(prefix) else f"Error: {prefix}{exc}"
 
-    @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False))
+    @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False),
+          description=SAVE_MEMORY_DESCRIPTION[flavor])
     async def save_memory(
         learning: Annotated[str, Field(description=(
             "The note text; required, non-empty. Markdown links such as [amount](orders.amount), "
             "[setup](memory:notes#setup) or [time](help:time) link entities and are stored canonical."))],
-        linked_entities: Annotated[Any, Field(
-            description=(
-                "A list of entity references (resolved to <datasource>.<dataset>[.<leaf>]; memory:<id> "
-                "links another memory), or a query object whose entities are extracted and which is "
-                "stored as an example query. May be omitted when the learning links an entity."
-            ),
-        )] = None,
+        linked_entities: Annotated[Any, Field(description=LINKED_ENTITIES_ARGUMENT[flavor])] = None,
         id: Annotated[str | None, Field(  # noqa: A002 — MCP arg name
             description=(
                 'Stable memory id such as "kb.policy.42" (no : / ? # or whitespace); an existing id '
@@ -2482,14 +2445,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="One-line preview (at most 500 chars) shown by search and compact inspect.",
         )] = None,
     ) -> str:
-        """Save an agent memory: a free-form note plus the SLayer entities it concerns.
-
-        With a list of entity references the memory appears among search's memories; with a query object it appears among search's example queries. Returns the memory_id, the canonical entities stored and any warnings. Deleting a dataset, datasource or metric strips references to it from every memory; the note itself is kept.
-
-        Examples:
-        save_memory(learning="orders.is_returned in {0,1,NULL}; treat NULL as not returned", linked_entities=["orders.is_returned"])
-        save_memory(learning="Paid revenue by status", linked_entities={"population": "orders", "metrics": ["sum(orders.amount)"], "filters": "orders.status = 'paid'"}, id="kb.paid-revenue")
-        """
+        """Save a memory; its description is ``SAVE_MEMORY_DESCRIPTION``."""
         try:
             response = await memory_service.save_memory(
                 learning=learning,
@@ -2527,9 +2483,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                          "concept:<Ontology>.<Concept> selects every field and dataset mapped to that ontology concept "
                          "or a subtype."),
         )] = None,
-        query: Annotated[Any, Field(
-            description="A query object whose entities are extracted and searched like entities.",
-        )] = None,
+        query: Annotated[Any, Field(description=SEARCH_QUERY_ARGUMENT[flavor])] = None,
         question: Annotated[str | None, Field(
             description="Free text, matched by full text (and by embeddings when configured) over memories and entities.",
         )] = None,

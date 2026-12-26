@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from tests._slayer_sql_surfaces import open_store, scott_store
 STATEMENT = "SELECT emp.job, SUM(emp.sal) AS total FROM emp WHERE emp.deptno = 10 GROUP BY 1 ORDER BY 1"
 QUERY_OBJECT = {"population": "emp", "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}],
                 "dimensions": ["emp.job"], "filters": ["emp.deptno = 10"], "order": [{"field": "emp.job"}]}
+_RUN_TIME = re.compile(r"\d+\.\d+s")
 SET_QUERY = [
     {"name": "ten", "population": "emp", "dimensions": ["emp.job"], "filters": ["emp.deptno = 10"]},
     {"name": "twenty", "population": "emp", "dimensions": ["emp.job"], "filters": ["emp.deptno = 20"]},
@@ -40,11 +42,11 @@ def _server(base: Path, flavour: str) -> Any:
 
 
 def _decoded(text: str) -> Any:
-    """A reply's rows when it is JSON, else its text."""
+    """A reply's rows when it is JSON, else its text with a plan's timings masked."""
     try:
         payload = json.loads(text)
     except ValueError:
-        return text
+        return _RUN_TIME.sub("<time>", text)
     return payload if isinstance(payload, list) else payload.get("data", payload)
 
 
@@ -124,8 +126,9 @@ async def test_an_unadvertised_conformance_still_selects_the_strict_binding(scot
 
 @pytest.mark.parametrize("flavour", FLAVOURS)
 async def test_a_per_field_argument_is_refused(scott_base: Path, flavour: str) -> None:
+    server = _server(scott_base, flavour)
     with pytest.raises(ToolError) as raised:
-        await _server(scott_base, flavour).call_tool(name="query", arguments={"metrics": ["emp.sum_sal"]})
+        await server.call_tool(name="query", arguments={"metrics": ["emp.sum_sal"]})
     assert "metrics" in str(raised.value)
 
 

@@ -494,7 +494,7 @@ slayer search "paid revenue" --entity mydb.orders.amount_paid
 | --- | --- |
 | <span style="white-space: nowrap">`[<question>]`</span> | The question to search for, in your own words (same as `--question`). |
 | <span style="white-space: nowrap">`--entity <value>`</span> | A full name to search with, e.g. mydb.orders.amount (repeatable). |
-| <span style="white-space: nowrap">`--query <value>`</span> | A draft query, as JSON or @file.json. Search uses the names in it. |
+| <span style="white-space: nowrap">`--query <value>`</span> | A draft query, as JSON, a SLayer SQL statement, or @file. Search uses the names in it. |
 | <span style="white-space: nowrap">`--question <value>`</span> | The question to search for, in your own words (same as the positional question). |
 | <span style="white-space: nowrap">`--datasource <value>`</span> | Keep only hits from this datasource. A memory is kept when any name it is linked to is in this datasource. |
 | <span style="white-space: nowrap">`--max-results <int>`</span> | Maximum total number of hits to return. Default: `10`. |
@@ -557,7 +557,7 @@ slayer memory save --learning <value>
 | --- | --- |
 | <span style="white-space: nowrap">`--learning <value>`</span> | **Required.** The note, in plain text or Markdown. |
 | <span style="white-space: nowrap">`--entities <value>`</span> | Comma-separated names the note is about (e.g. mydb.orders.amount). Optional when the note links a name with a Markdown link. |
-| <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON or @file.json. It is saved with the note, and its names link the note. Give this or `--entities`. |
+| <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON, a SLayer SQL statement, or @file. It is saved with the note, and its names link the note. Give this or `--entities`. |
 | <span style="white-space: nowrap">`--id <value>`</span> | A name for the memory, e.g. 'kb.policy.42'. Any non-empty text without ':', '/', '?', '#' or spaces. Without it, the memory gets the next number. Saving with an existing id replaces that memory. |
 | <span style="white-space: nowrap">`--description <value>`</span> | A short preview of at most 500 characters. `slayer search` and `slayer inspect` show it instead of the whole note. Without it, they show the first paragraph of `--learning`. |
 
@@ -584,6 +584,8 @@ slayer serve --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
 | <span style="white-space: nowrap">`--graphiql`</span> | Also serve the GraphiQL page at GET /graphql. |
 
 ### `slayer mcp`
@@ -607,6 +609,8 @@ slayer mcp --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
 
 ### `slayer pg-serve`
 

@@ -6,7 +6,8 @@ from typing import Any
 
 _NULL = {"type": "null"}
 #: Keywords whose value maps names to schemas.
-_SCHEMA_MAPS = frozenset({"properties", "$defs", "patternProperties"})
+_DEFS = "$defs"
+_SCHEMA_MAPS = frozenset({"properties", _DEFS, "patternProperties"})
 #: Keywords whose value is data, never a schema.
 _DATA = frozenset({"default", "enum", "const", "examples", "required", "discriminator"})
 
@@ -51,7 +52,7 @@ def advertised_schema(schema: dict[str, Any], *, properties: frozenset[str]) -> 
     out = {**schema, "properties": {k: v for k, v in schema.get("properties", {}).items() if k in properties}}
     if "required" in out:
         out["required"] = [r for r in out["required"] if r in properties]
-    defs = out.pop("$defs", None)
+    defs = out.pop(_DEFS, None)
     if not defs:
         return out
     reached: set[str] = set()
@@ -63,7 +64,7 @@ def advertised_schema(schema: dict[str, Any], *, properties: frozenset[str]) -> 
         reached.add(name)
         pending |= _refs(defs[name])
     if reached:
-        out["$defs"] = {k: v for k, v in defs.items() if k in reached}
+        out[_DEFS] = {k: v for k, v in defs.items() if k in reached}
     return out
 
 
@@ -73,5 +74,5 @@ def _refs(node: Any) -> set[str]:
         return {r for item in node for r in _refs(item)}
     if not isinstance(node, dict):
         return set()
-    found = {node["$ref"].removeprefix("#/$defs/")} if isinstance(node.get("$ref"), str) else set()
+    found = {node["$ref"].removeprefix(f"#/{_DEFS}/")} if isinstance(node.get("$ref"), str) else set()
     return found | {r for key, value in node.items() if key not in _DATA for r in _refs(value)}

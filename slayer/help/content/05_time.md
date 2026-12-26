@@ -18,18 +18,28 @@ inside P.
 
 ## date_range
 
-A time dimension's `date_range` is one period (`"last month"`) or `[lower, upper]`
-with either bound null (one-sided). It decides which buckets come back, not which rows
-a computation may read: `change`, `change_pct`, `time_shift` and `window=` aggregates
-read rows before the range (a forward `time_shift`, after it), so the first returned bucket
-already has its comparison.
-Never widen the range to feed them.
+A time dimension's `date_range` (in a statement, a `WHERE` on the date) is one period (`"last month"`) or
+`[lower, upper]` with either bound null (one-sided). It decides which buckets come back, not which rows a
+computation may read: `change`, `change_pct`, `time_shift` and `window=` aggregates read rows before the range
+(a forward `time_shift`, after it), so the first returned bucket already has its comparison. Never widen the
+range to feed them. Each month of 2025 with its change from the month before:
+
+```json flavor:json
+{"population": "orders",
+ "time_dimensions": [{"field": "orders.order_date", "granularity": "month", "date_range": "2025"}],
+ "metrics": [{"metric": "change(sum(orders.amount))", "alias": "change"}]}
+```
+
+```sql flavor:sql
+SELECT date_trunc('month', orders.order_date) AS month, change(SUM(orders.amount)) AS change
+FROM orders WHERE orders.order_date >= DATE '2025-01-01' GROUP BY 1
+```
 
 `cumsum` accumulates from the first returned bucket; a shifted running total reads the
 moved range's, so under a year-to-date range `time_shift(cumsum(x), -1, 'year')` is the prior year's YTD. A running total since the first
 row, in two stages:
 
-```json
+```json flavor:json
 [
   {"name": "running", "population": "orders",
    "time_dimensions": [{"field": "orders.order_date", "granularity": "month"}],
@@ -39,8 +49,15 @@ row, in two stages:
 ]
 ```
 
-`whole_periods_only: true` snaps date conditions to whole buckets and drops the current
-incomplete bucket.
+```sql flavor:sql
+WITH running AS (
+  SELECT date_trunc('month', orders.order_date) AS order_date, cumsum(SUM(orders.amount)) AS running_total
+  FROM orders GROUP BY 1
+)
+SELECT running.order_date, running.running_total FROM running WHERE running.order_date >= DATE '2025-01-01'
+```
+
+`whole_periods_only` snaps date conditions to whole buckets and drops the current incomplete bucket.
 
 ## Time buckets
 
@@ -60,7 +77,7 @@ It takes no granularity, `date_range` or arithmetic.
 
 ## Time zones
 
-`"time_zone": "America/New_York"` on a query buckets, filters and returns timestamps as that zone's
+A query's `time_zone` (`'America/New_York'`) buckets, filters and returns timestamps as that zone's
 wall clock, and "today" / `now()` follow it. A `DateTime` field converts from its own `time_zone`, else its
 datasource's; `time_zone: civil` never converts; a field with neither is read as stored and warns
 `time_zone_undeclared`.

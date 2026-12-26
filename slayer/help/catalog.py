@@ -11,10 +11,10 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from slayer.core.deprecation import deprecated_input
 from slayer.core.enums import McpFlavor, strict_choice
 from slayer.core.errors import SlayerError
 from slayer.core.markdown import link_targets, markdown_links, section_anchors, split_anchor
+from slayer.core.vocabulary import deprecated_spelling
 
 HELP_PREFIX = "help:"
 HELP_KIND = "help"
@@ -25,16 +25,11 @@ RENAMED_TOPICS: dict[str, str] = {"models": "datasets", "joins": "relationships"
 RETIRED_TOPIC_IDS: Mapping[str, str] = MappingProxyType({"queries": "json_queries", "sql": "sql_queries"})
 #: ``(topic, retired anchor)`` -> the anchor of the section now holding its content.
 RETIRED_ANCHORS: Mapping[tuple[str, str], str] = MappingProxyType({
-    ("intro", "judgment-calls-the-tool-docs-cant-make-for-you"): "judgment-calls",
-    ("intro", "slayer--conceptual-help"): "slayer",
     ("json_queries", "queries"): "json-queries",
-    ("json_queries", "concept-queries"): "json-queries",
-    ("json_queries", "functions"): "json-queries",
     ("sql_queries", "slayer-sql"): "slayer-sql-statements",
     ("sql_queries", "when-to-use-it"): "slayer-sql-statements",
-    ("sql_queries", "worth-knowing"): "rows",
+    ("sql_queries", "worth-knowing"): "grouping-time-and-windows",
 })
-_REMOVAL = "3.0"
 #: Host-substitutable ``{{name}}`` tokens; not ``str.format``, as the bodies hold single-brace JSON.
 DEFAULT_CONTEXT: dict[str, str] = {"product": "SLayer"}
 
@@ -59,7 +54,7 @@ _DESCRIPTIONS: dict[str, str] = {
                      "aggregates, broadcast vs associate, anti-joins.",
     "json_queries": "Read when writing a query object: its fields, stages and their column names, set queries, "
                     "refinement, extensions, raw rows, variables, debugging.",
-    "sql_queries": "Read when writing a SLayer SQL statement: FROM and paths, measures, CTEs, EXTEND, {name} "
+    "sql_queries": "Read when writing a SLayer SQL statement: FROM and paths, metrics, CTEs, EXTEND, {name} "
                    "variables and $N / ? parameters, conformance, DESCRIBE, the row cap.",
 }
 
@@ -199,7 +194,7 @@ def _current_overrides(override: Mapping[str, HelpTopic]) -> dict[str, HelpTopic
         if new is None:
             out[key] = t
             continue
-        deprecated_input(f"{HELP_PREFIX}{key}", f"{HELP_PREFIX}{new}", removal=_REMOVAL)
+        deprecated_spelling(f"{HELP_PREFIX}{key}", f"{HELP_PREFIX}{new}")
         out[new] = t.model_copy(update={"id": new}) if t.id == key else t
     return out
 

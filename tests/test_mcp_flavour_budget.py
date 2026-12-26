@@ -13,8 +13,8 @@ from scripts.mcp_surface_report import build_parser, main, report, served_tools,
 from slayer import cli
 from tests._mcp_flavours import FLAVOURS, QUERY_TOOLSET, clean_switch_env, surface
 
-#: The pinned total per flavour, at most 62,000 characters each.
-TOTAL_SURFACE_BUDGET = {"json": 62_000, "sql": 62_000}
+#: The pinned total per flavour: its measured size plus about 1%, at most 62,000 characters each.
+TOTAL_SURFACE_BUDGET = {"json": 51_840, "sql": 36_900}
 SURFACE_OPTIONS = {"--always-load-query", "--read-only-storage", "--flavor", "--toolset"}
 _HELP = {"-h", "--help"}
 

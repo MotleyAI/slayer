@@ -41,7 +41,16 @@ aggregate-valued term too, putting `c` on every aggregation inside it that reads
 `orders.revenue FILTER (WHERE year(orders.order_date) = 1997)`, `AGG(orders.revenue) FILTER (…)`,
 `(sum(orders.amount) / count(orders.*)) FILTER (…)`, `cumsum(orders.revenue) FILTER (…)`. An
 aggregation over an aggregate takes none itself (`rank(sum(x)) FILTER (WHERE c)` ranks the
-filtered sums); filter ranks with a query filter.
+filtered sums); filter ranks with a query filter. The paid orders of each region:
+
+```json flavor:json
+{"population": "orders", "dimensions": ["customers.regions.name"],
+ "metrics": [{"metric": "count(orders.*) FILTER (WHERE orders.status = 'paid')", "alias": "paid"}]}
+```
+
+```sql flavor:sql
+SELECT customers.regions.name, COUNT(*) FILTER (WHERE orders.status = 'paid') AS paid FROM orders GROUP BY 1
+```
 
 ## Empty input
 
@@ -78,18 +87,18 @@ averages customer totals per row; `except(orders.ordered_at)` drops each of its 
 
 `window='90d'` aggregates source rows in a trailing interval ending at each output
 bucket's end. Units: `y`, `m` (months), `w`, `d`, `h`, `min`, `s`, combinable
-(`'1y2m'`); only this compact form is accepted. The query needs exactly one time
+(`'1y2m'`); only this compact form is accepted: `'3m'` for three months. The query needs exactly one time
 dimension (or `main_time_dimension`). The window reads rows before the query's date
 range. A window adds no dialect support: `median` and `percentile` stay unavailable on
 MySQL and SQL Server.
 
 ## Nesting
 
-`avg(sum(orders.amount, partition_by=[stores.region, stores.city]), partition_by=[stores.region])`
-averages the per-city totals in each region: the outer aggregation runs over one row per
+`avg(sum(orders.amount, partition_by=[customers.regions.name, customers.name]), partition_by=[customers.regions.name])`
+averages the per-customer totals in each region: the outer aggregation runs over one row per
 inner group, never over the base rows. The top-level `partition_by` must be a subset of
 the query's dimensions; inner ones need not be. An outer aggregation's parameters must be
-fixed by the inner grain, e.g. `weight=count(orders.id, partition_by=[stores.region, stores.city])`.
+fixed by the inner grain, e.g. `weight=count(orders.id, partition_by=[customers.regions.name, customers.name])`.
 
 An inner key may be a finer time bucket (`plus(date_trunc('day', orders.ordered_at))`). A finer
 bucket of the time spine ([help:time](help:time); the spine needs a lower bound) or a

@@ -90,7 +90,8 @@ class TestEveryCombination:
         instructions = surface(flavour, toolset, read_only).instructions
         assert 0 < len(instructions) < INSTRUCTIONS_LIMIT
         calls = help_calls(instructions)
-        assert calls and all(calls), instructions
+        assert calls, instructions
+        assert all(calls), instructions
         for refs in calls:
             for ref in refs:
                 assert catalog(flavour).get(ref) is not None, ref
@@ -135,8 +136,9 @@ class TestEveryCombination:
 def test_over_long_instructions_fail_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert server_mod.MAX_INSTRUCTIONS_CHARS == INSTRUCTIONS_LIMIT
     monkeypatch.setattr(server_mod, "MAX_INSTRUCTIONS_CHARS", 10)
+    storage = YAMLStorage(base_dir=str(tmp_path))
     with pytest.raises(ValueError) as raised:  # noqa: PT011 — the message is asserted
-        server_mod.create_mcp_server(storage=YAMLStorage(base_dir=str(tmp_path)))
+        server_mod.create_mcp_server(storage=storage)
     assert "instructions" in str(raised.value)
     assert re.search(r"\b\d{2,}\b", str(raised.value)), str(raised.value)
 

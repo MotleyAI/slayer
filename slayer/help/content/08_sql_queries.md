@@ -1,50 +1,121 @@
-# SLayer SQL
+# SLayer SQL statements
 
-## When to use it
+The `query` tool takes a SLayer SQL statement as `sql`, instead of `query`: pass exactly one of the two. A
+statement is SQL over the datasets as tables; {{product}} reads it as a query and runs it, joins included.
 
-The `query` tool also takes a SLayer SQL statement as `sql`, instead of `query`: pass exactly one of the two. A
-statement is plain SQL over the datasets: `SELECT … FROM <model>.<dataset> WHERE … GROUP BY … ORDER BY … LIMIT …`.
-Prefer it when the question reads naturally as SQL — set operations (`UNION`, `INTERSECT`, `EXCEPT`), subqueries,
-CTEs, `ROLLUP` / `CUBE` / `GROUPING SETS`, `CASE`, joins written out — or when you already hold SQL to adapt. Prefer a
-query object for everything the query object's fields describe: it is checked field by field and needs no SQL.
-
-```
-query(sql="SELECT deptno, AGG(sum_sal) AS payroll FROM scott_model.emp GROUP BY deptno ORDER BY deptno")
+```sql
+SELECT customers.regions.name AS region, SUM(orders.amount) AS amount, COUNT(*) AS orders
+FROM orders GROUP BY 1 ORDER BY 2 DESC
 ```
 
-`FROM` takes `<datasource>.<dataset>`, the id `search` and `inspect` show (`FROM query.emp`), `<model>.<dataset>`
-(`FROM scott_model.emp`) or the bare dataset name. Evaluate a saved metric with `AGG(<metric>)` at the statement's
-grain. `DESCRIBE <model>.<dataset>` returns one row per field, metric and relationship, with the columns
-`column_name`, `data_type` and `comment`.
+## FROM and paths
+
+`FROM` takes the bare dataset name, `<model>.<dataset>`, or `<datasource>.<dataset>`, the id `search` and
+`inspect` show. A path reads a related dataset's field with no join: `customers.regions.name` in a statement
+`FROM orders`. Each aggregate over a path runs over its own dataset's rows, so it never double counts; a `SUM`
+over a `JOIN` you write counts the joined rows, as SQL does. Joins (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`,
+with `ON`, `USING` or `NATURAL`), subqueries, `EXISTS` and `IN` work as in SQL.
+
+## Metrics
+
+A saved metric is a metric column: `AGG(orders.revenue)`, or the bare name. `AGG` takes a saved metric only:
+write `AGG(a) / AGG(b)`, never `AGG(a + b)`. Ad-hoc aggregates work as in SQL: `SUM(orders.amount)`, `COUNT(*)`,
+`COUNT(DISTINCT orders.customer_id)`. An aggregate over aggregates (`AVG(SUM(x))`) takes the inner value per
+group, then the outer over those. `FILTER (WHERE c)` after an aggregate or a metric keeps the rows passing `c`.
+A keyword argument works as in a query object: `SUM(orders.amount, window='90d')`.
+
+## Grouping, time and windows
+
+A select item missing from `GROUP BY` is a grouping key; `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`
+work. Bucket time with `date_trunc('month', orders.order_date)`; `year(x)` and `month(x)` are numbers, not a time
+axis. `cumsum`, `change`, `change_pct`, `time_shift` and `lag` / `lead` take an aggregate and follow the one
+`date_trunc` key. A look-back (`change`, `time_shift`, a trailing window) still reads rows `WHERE` excludes:
+`change(SUM(orders.amount))` with `WHERE orders.order_date >= DATE '2025-01-01'` compares January 2025 with
+December 2024.
+
+A window over aggregates sees the groups: `SUM(SUM(orders.amount)) OVER ()` is the grand total and
+`OVER (PARTITION BY EXCLUDING k)` partitions by the statement's groups less `k`. `QUALIFY` filters on window
+values after `HAVING`:
+
+```sql
+SELECT customers.name, SUM(orders.amount) AS amount FROM orders GROUP BY 1
+QUALIFY RANK() OVER (ORDER BY SUM(orders.amount) DESC) <= 2
+```
+
+## PER and WITH FILL
+
+`AVG(SUM(orders.amount) PER (customers.name))` takes the sum per customer inside each group, then averages those
+sums; a nested `PER` adds its keys to the outer one. A `PER` key `WITH FILL` counts values that have no rows, so
+they read as 0 or NULL: `customers.name WITH FILL` fills from the field's values,
+`date_trunc('month', time_spine.timestamp) WITH FILL` from the time spine within the statement's bounds on it. A
+fill never adds a result row.
+
+```sql
+SELECT customers.regions.name, AVG(SUM(orders.amount) PER (customers.name)) AS avg_customer_total
+FROM orders GROUP BY 1
+```
+
+## CTEs, METRIC and EXTEND
+
+CTEs and subqueries are stages; the outer statement reads their columns by name. `METRIC(<aggregate>) AS name`
+makes a metric in a CTE that the outer statement computes per its own groups. `WITH EXTEND <dataset> (METRIC
+name AS <aggregate>, RELATIONSHIP name TO <dataset> ON (a) = (b))` adds metrics and relationships to a dataset for
+one statement, like a query object's `extensions`. `UNION`, `INTERSECT` and `EXCEPT` combine statements.
+
+```sql
+WITH per_customer AS (SELECT customers.name AS name, SUM(orders.amount) AS total FROM orders GROUP BY 1)
+SELECT AVG(per_customer.total) AS avg_total FROM per_customer
+```
+
+## UNNEST
+
+`UNNEST(<path>) AS alias` joins the rows a path reaches from a table to its left: a list field's elements, one row
+each, or a relationship's rows (`UNNEST(c.orders) AS o`), with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON`.
+
+## Settings
+
+`WITH (k = v, …)` after `ORDER BY` and `LIMIT` sets a query setting: `time_zone`, `main_time_dimension`,
+`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `variables` (`variables = (floor = 50)`),
+`ontology` and `native_names`. After a select item's alias it sets item metadata: `label`, and on a
+`date_trunc(…)` item `date_range`. Values are `'text'`, numbers, `TRUE`, `FALSE`, `NULL`, lists `[…]` and maps
+`(k = v, …)`. `LIMIT` and `OFFSET` are clauses, never settings.
 
 ## Values
 
-- `{name}` placeholders take `variables`, written unquoted: `WHERE job = {j}` with `variables={"j": "CLERK"}`. A
-  placeholder binds a literal of its value's type, as `$1` does: a JSON string is text (`"007"` included; pass a number
-  for a number), a number or boolean itself, a list only as the whole right-hand side of `IN`. `'{j}'` is the text
-  `{j}`, never a variable.
-- `$1`, `$2`, … (or `?`, numbered in order) take `parameters`, a list in placeholder order:
-  `WHERE deptno = $1 AND sal > $2` with `parameters=[10, 1500]`. A value is bound as a literal, never spliced as text.
-- A parameter is a JSON string, number, boolean or `null`, or a typed value
-  `{"type": "date", "value": "1981-06-01"}`; the types are `date`, `time`, `timestamp` (no zone), `timestamptz`
-  (with its offset, `"1981-06-01T10:00:00+02:00"`) and `decimal` (its exact text). A JSON string is always text,
-  never read as a date or a number.
+- `{name}` placeholders take `variables`, written unquoted: `WHERE orders.status = {s}` with
+  `variables={"s": "paid"}`. A placeholder binds a literal of its value's type, as `$1` does: a JSON string is
+  text (`"007"` included), a number or boolean itself, a list only as the whole right-hand side of `IN`. `'{s}'`
+  is the text `{s}`, never a variable.
+- `$1`, `$2`, … (or `?`, numbered in order; one spelling per statement) take `parameters`, a list in placeholder
+  order: `WHERE orders.amount > $1` with `parameters=[50]`. A value is bound as a literal, never spliced as text.
+  A statement saved as a memory or a dataset cannot hold one.
+- A parameter is a JSON string, number, boolean or `null`, or a typed value `{"type": "date", "value":
+  "2025-06-01"}`; the types are `date`, `time`, `timestamp` (no zone), `timestamptz` (with its offset) and
+  `decimal` (its exact text). A JSON string is always text, never read as a date or a number.
 
 ## Conformance
 
-- `conformance="slayer"` (the default) reads SLayer's whole superset: bare metrics, `{name}` placeholders, native
-  expressions, `WITH (…)` settings and extensions.
-- `conformance="ossie"` reads Ossie Layer 2 only: a metric only under `AGG(…)`, every expression Ossie's, and no
-  `{name}` placeholders — pass values as `parameters`.
+- `conformance="slayer"` (the default) reads {{product}}'s whole superset: bare metrics, paths, `{name}`
+  placeholders, query functions, `WITH (…)` settings and the extensions above.
+- `conformance="ossie"` reads Ossie Layer 2 only: a metric only under `AGG(…)`, every expression Ossie's, no
+  `{name}` placeholders (pass values as `parameters`), with Ossie's error codes. On a query object it selects
+  the strict Ossie Layer 3 binding, and `result_binding` names its columns: `json` (the default) by alias, else
+  the whole reference; `sql` by alias, else the final identifier, names possibly repeating.
 
-## Worth knowing
+## DESCRIBE
 
-A look-back window (`change`, `time_shift`, a trailing window) still reads rows `WHERE` excludes: `change(m)` over
-`WHERE hiredate >= DATE '1981-01-01'` compares 1981 with 1980. A refusal names the statement's part and its fix in
-SQL.
+`DESCRIBE orders` returns one row per field, then per metric, then per relationship, with the columns
+`column_name`, `data_type` and `comment`. It reads no database.
+
+## Postgres and BI spellings
+
+BigQuery's `TIMESTAMP_TRUNC` reads as `date_trunc`, `x + n * INTERVAL '1 DAY'` as `date_add`,
+`EXTRACT(DOW FROM x)` as the weekday with Sunday 0, `TO_DATE('2025-01-15', 'YYYY-MM-DD')` as the literal date.
+Without a `NULLS` option NULL sorts as the largest value; `NULLS DEFAULT` sorts it last in both directions.
 
 ## Rows
 
-Without its own `LIMIT` or `FETCH`, a statement returns at most 20 rows; add a `LIMIT` to the statement for more.
-`dry_run`, `explain`, `show_sql` and `format` shape the reply as for a query object; `data_source` narrows the names
-the statement reads to one datasource.
+Without its own `LIMIT` or `FETCH`, a statement returns at most 20 rows, with a notice; add a `LIMIT` for more.
+`dry_run`, `explain`, `show_sql` and `format` shape the reply as for a query object; result columns come back
+in select-list order.
+`data_source` narrows the names the statement reads to the one datasource it names.

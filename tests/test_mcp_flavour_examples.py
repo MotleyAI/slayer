@@ -85,7 +85,8 @@ def _example_calls(where: str, text: str, tools: set[str]) -> Iterator[ExampleCa
             continue
         try:
             node = ast.parse(snippet, mode="eval").body
-            assert isinstance(node, ast.Call) and not node.args
+            assert isinstance(node, ast.Call)
+            assert not node.args
             arguments = {kw.arg: _literal(kw.value) for kw in node.keywords if kw.arg is not None}
         except (SyntaxError, ValueError, AssertionError):
             continue
@@ -144,11 +145,13 @@ def test_examples_are_collected(flavour: str) -> None:
 def test_the_sql_flavour_examples_carry_statements() -> None:
     for example in collected("sql"):
         if example.tool == "query":
-            assert "sql" in example.arguments and "query" not in example.arguments, example
+            assert "sql" in example.arguments, example
+            assert "query" not in example.arguments, example
         for carried in _carried(example):
             if isinstance(carried, list) and all(isinstance(e, str) for e in carried):
                 continue  # a list of entity references
-            assert isinstance(carried, str) and _STATEMENT.match(carried), example
+            assert isinstance(carried, str), example
+            assert _STATEMENT.match(carried), example
 
 
 def test_the_json_flavour_examples_carry_query_objects() -> None:

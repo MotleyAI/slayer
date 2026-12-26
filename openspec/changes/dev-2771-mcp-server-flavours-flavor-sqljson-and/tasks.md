@@ -51,73 +51,88 @@
   and in `format="json"`, each printed statement returning the stored query's rows; a two-stage query as one
   statement; a native set query falling back to JSON; the JSON flavour and REST unchanged. Verify: they fail before
   implementation.
-- [ ] 1.11 Caveat tests: for each caveat the rewrite removes that guards against a mistake, a test that the mistake
+- [x] 1.11 Caveat tests: for each caveat the rewrite removes that guards against a mistake, a test that the mistake
   is answered by an error or warning naming the fix, in a query object and in a statement. Start with the window
   duration in words and the rank without a direction; add one per caveat as task 4.1 lists them. Verify: each new
   test fails where today's message does not name the fix.
 
 ## 2. Switches and registration
 
-- [ ] 2.1 Add the flavour and toolset enumerations to `slayer/core/enums.py` and the strict parser, the two flags
+- [x] 2.1 Add the flavour and toolset enumerations to `slayer/core/enums.py` and the strict parser, the two flags
   and the two variables to the shared flag registration in `slayer/cli.py`; extend `ToolConfig`. Verify: task 1.2's
   tests pass.
-- [ ] 2.2 Add `flavor` and `toolset` to `create_mcp_server` and `create_app`; filter tools by toolset in the
+- [x] 2.2 Add `flavor` and `toolset` to `create_mcp_server` and `create_app`; filter tools by toolset in the
   registrar. Verify: task 1.3's tests pass.
-- [ ] 2.3 Remove the unadvertised arguments from the listed `query` schema per flavour while the handler keeps
+- [x] 2.3 Remove the unadvertised arguments from the listed `query` schema per flavour while the handler keeps
   accepting them. Verify: task 1.4's tests pass.
-- [ ] 2.4 Build the server instructions and the server description from the served tool set, with the
+- [x] 2.4 Build the server instructions and the server description from the served tool set, with the
   1,000-character check at build. Verify: the instruction tests of task 1.5 pass for every combination.
 
 ## 3. Help
 
-- [ ] 3.1 Give `HelpCatalog` a flavour, `builtin_catalog` a `flavor` argument, and the loader the flavour-tagged
+- [x] 3.1 Give `HelpCatalog` a flavour, `builtin_catalog` a `flavor` argument, and the loader the flavour-tagged
   example blocks. Verify: the catalog tests of task 1.8 pass.
-- [ ] 3.2 Rename the two shape topics; add the retired-topic and retired-anchor tables, resolved in the catalog's
+- [x] 3.2 Rename the two shape topics; add the retired-topic and retired-anchor tables, resolved in the catalog's
   lookup and in `compose`'s override keys, with the deprecation warning on every reader. Verify: the rename tests
   of task 1.8 pass.
-- [ ] 3.3 Refuse a catalog of another flavour in the two factories; `slayer serve` serves its flavour's catalog on
+- [x] 3.3 Refuse a catalog of another flavour in the two factories; `slayer serve` serves its flavour's catalog on
   REST too. Verify: the factory tests of task 1.8 pass.
 
 ## 4. The rewrite
 
-- [ ] 4.1 Inventory every caveat in the current instructions, descriptions and field texts. For each, record here
+- [x] 4.1 Inventory every caveat in the current instructions, descriptions and field texts. For each, record here
   whether an error or warning already names the fix, whether its message is fixed in this change, or whether it
   moves to help. Verify: the list is recorded under this task and task 1.11 has one test per fixed message.
-- [ ] 4.2 Write the server instructions and the `query` description and fields for the JSON flavour, with the
+  Inventory:
+  - `window=` "never '3 months'": `WindowDurationError` named only `'1y2m3w5d6h7min8s'`; its suggestion now names
+    `'90d'` and `'3m'` (fixed here; tested in `tests/test_removed_caveat_errors.py`).
+  - `rank` / `dense_rank` "direction required": the error already names `direction='asc'` and `direction='desc'`
+    (tested there).
+  - Transforms "need a time dimension": `TimeAxisError` already names the fix (add a time dimension or set
+    `main_time_dimension`).
+  - "An aggregate inside a computed dimension needs partition_by=": `ComputedDimensionError` already names it.
+  - `distinct_dimension_values: false` "needs empty metrics": `DistinctDimensionValuesError` already names it.
+  - "A placeholder in a name position is an error": the variables error already names the quoted fix.
+  - No failure behind them, moved to help (decision 13): when a stage is needed (`help:json_queries#stages`); always
+    alias a conditional aggregate (`#names`); group by readable labels and return only the columns asked for
+    (`help:intro`); a limit never cuts a list asked for in full (`help:intro`, `help:workflow`); `month(x)` is a
+    number (`help:time`); never widen `date_range` for look-backs (`help:time`); inspect a field before filtering
+    on it (`help:workflow`); dataset authoring rules of `create_dataset` / `edit_dataset` (`help:datasets`).
+- [x] 4.2 Write the server instructions and the `query` description and fields for the JSON flavour, with the
   function names on `metrics` and the advanced shapes at one line each. Verify: tasks 1.5 and 1.6 pass for the JSON
   flavour.
-- [ ] 4.3 Write the `query` description and fields for the SQL flavour, starting from the drafted cheat sheet in
+- [x] 4.3 Write the `query` description and fields for the SQL flavour, starting from the drafted cheat sheet in
   the issue comment, with the function names on `sql`. Verify: tasks 1.5 and 1.6 pass for the SQL flavour.
-- [ ] 4.4 Rewrite the other 27 tool descriptions and their parameter texts, flavouring `recommend_population`,
+- [x] 4.4 Rewrite the other 27 tool descriptions and their parameter texts, flavouring `recommend_population`,
   `save_memory`, `search`, `create_dataset` and `edit_dataset`. Verify: tasks 1.5 and 1.6 pass for every
   combination.
-- [ ] 4.5 Rewrite the seven shared help topics with paired examples, `json_queries`, and `sql_queries` as a full
+- [x] 4.5 Rewrite the seven shared help topics with paired examples, `json_queries`, and `sql_queries` as a full
   shape reference (it takes `METRIC(...)` in CTEs, `EXTEND`, `UNNEST`, item-level `WITH (date_range=…)`, typed
   parameters, conformance, `native_names` / `ontology`, NULL ordering, BI spellings); fill the retired-anchor table
   as sections move. Verify: tasks 1.6 and 1.8 pass, and the help-search ranking tests still pass.
-- [ ] 4.6 Fix the error and warning messages task 4.1 lists. Verify: task 1.11's tests pass.
-- [ ] 4.7 Set each flavour's budget in the budget test to its measured size plus about 1%. Verify: the surface
+- [x] 4.6 Fix the error and warning messages task 4.1 lists. Verify: task 1.11's tests pass.
+- [x] 4.7 Set each flavour's budget in the budget test to its measured size plus about 1%. Verify: the surface
   report's totals are within 1% below the two constants.
 
 ## 5. Statements in and SQL out
 
-- [ ] 5.1 Give the engine one convert entry and one print entry for other packages; pass the converter to
+- [x] 5.1 Give the engine one convert entry and one print entry for other packages; pass the converter to
   `MemoryService` and `SearchService` from MCP, REST, the CLI and the local Python client. Verify:
   `poetry run la-arch-check` passes with no new arrow.
-- [ ] 5.2 Accept a statement on the three arguments and their REST schemas, CLI options and client signatures, with
+- [x] 5.2 Accept a statement on the three arguments and their REST schemas, CLI options and client signatures, with
   the refusals decided on the converted result. Verify: task 1.9's tests pass.
-- [ ] 5.3 Print stored queries through one renderer for `inspect` and `search` on a SQL-flavour MCP server, with
+- [x] 5.3 Print stored queries through one renderer for `inspect` and `search` on a SQL-flavour MCP server, with
   the JSON fallback. Verify: task 1.10's tests pass.
 
 ## 6. Docs, architecture and gates
 
-- [ ] 6.1 Update `docs/reference/mcp.md` (flags, both flavours' `query` tool, the toolset, the nine topics),
+- [x] 6.1 Update `docs/reference/mcp.md` (flags, both flavours' `query` tool, the toolset, the nine topics),
   `docs/upgrading/help-and-search.md` (the host recipe with `flavor`, the renamed ids), `docs/concepts/search.md`
   (the quoted help descriptions), `docs/interfaces/slayer-sql.md` (statements where queries are saved), and
   regenerate the CLI, MCP and Python references. Verify: the docs tests pass and `grep` finds no `help:queries` or
   `help:sql` outside the upgrade notes.
-- [ ] 6.2 Add `python.memories` and `python.search` to the `touches` of `lang` in `architecture/index.yaml`.
+- [x] 6.2 Add `python.memories` and `python.search` to the `touches` of `lang` in `architecture/index.yaml`.
   Verify: `poetry run la-arch-check` passes.
-- [ ] 6.3 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`,
+- [x] 6.3 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`,
   `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`. Verify: all pass, with no new
   type-check error against the baseline.

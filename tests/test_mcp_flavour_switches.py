@@ -217,8 +217,9 @@ class TestFactories:
     @pytest.mark.parametrize("factory", [create_mcp_server, create_app], ids=["mcp", "rest"])
     def test_an_unknown_value_is_refused(self, tmp_path: Path, factory: Any, argument: str,
                                          values: tuple[str, str]) -> None:
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(ValueError) as raised:  # noqa: PT011 — the message is asserted
-            factory(storage=YAMLStorage(base_dir=str(tmp_path)), **{argument: "yaml"})
+            factory(storage=storage, **{argument: "yaml"})
         assert "yaml" in str(raised.value)
         for value in values:
             assert value in str(raised.value), value

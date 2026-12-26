@@ -1,17 +1,18 @@
 """FastAPI server for SLayer."""
 
 import contextlib
+import json
 import functools
 import logging
 import sys
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
-from typing import Annotated, Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 import yaml
 from sqlalchemy.exc import SQLAlchemyError
 
-from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -20,7 +21,7 @@ from mcp.server.lowlevel.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import (
-    BaseModel, ConfigDict, Field, ValidationError, model_validator,
+    BaseModel, ConfigDict, Field, model_validator,
 )
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
@@ -225,10 +226,32 @@ class DatasourcePriorityRequest(BaseModel):
     priority: list[str] = []
 
 
-#: A dataset's JSON, whose ``source_queries`` may be a SLayer SQL statement.
-_DatasetBody = Annotated[dict[str, Any], Body(description=(
-    "A dataset as GET /datasets/{name} returns it; source_queries may be a SLayer SQL statement, stored as its "
-    "stages."))]
+def _statement_dataset_route(engine: SlayerQueryEngine) -> type[APIRoute]:
+    """A route whose JSON body's ``source_queries`` may be a SLayer SQL statement, read as its stages before the
+    body is validated; a statement refused is a 400."""
+
+    class StatementDatasetRoute(APIRoute):
+        def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+            handler = super().get_route_handler()
+
+            async def read_statement(request: Request) -> Response:
+                try:
+                    body = await request.json()
+                except ValueError:
+                    return await handler(request)
+                if isinstance(body, dict) and isinstance(body.get("source_queries"), str):
+                    try:
+                        body = await dataset_input(engine, body)
+                    except SlayerError as exc:
+                        return JSONResponse(status_code=400, content={"detail": str(exc)})
+                    # Starlette caches both forms; FastAPI validates the cached one next.
+                    request._body = json.dumps(body).encode()  # pyright: ignore[reportPrivateUsage]
+                    request._json = body  # pyright: ignore[reportPrivateUsage]
+                return await handler(request)
+
+            return read_statement
+
+    return StatementDatasetRoute
 
 
 class SaveMemoryRequest(BaseModel):
@@ -559,7 +582,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         def register(endpoint: _Endpoint) -> _Endpoint:
             declared[(method, path)] = writes
             if not (writes and read_only_storage):
-                app.add_api_route(path, endpoint, methods=[method], **kwargs)
+                app.router.add_api_route(path, endpoint, methods=[method], **kwargs)
             return endpoint
 
         return register
@@ -815,25 +838,15 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         data["metrics"] = [m.model_dump(exclude_none=True) for m in dataset.listed_metrics]
         return data
 
-    async def _dataset_from(body: dict[str, Any]) -> SlayerDataset:
-        """A dataset body validated, a statement as ``source_queries`` read as its stages; a refusal is a 400."""
-        try:
-            data = await dataset_input(engine, body)
-        except SlayerError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-        try:
-            return SlayerDataset.model_validate(data)
-        except ValidationError as e:
-            raise RequestValidationError(e.errors(include_url=False), body=body) from e
+    statement_dataset = _statement_dataset_route(engine)
 
     @route(
-        "POST", "/datasets", writes=True,
+        "POST", "/datasets", writes=True, route_class_override=statement_dataset,
         responses={400: {"description": "Dataset failed validation (e.g. user-supplied cache fields on a query-backed dataset, save-time SQL generation failure)."}},
     )
-    async def create_dataset(body: _DatasetBody) -> dict[str, Any]:
+    async def create_dataset(dataset: SlayerDataset) -> dict[str, Any]:
         # Route through engine.save_dataset so query-backed datasets get cache
         # populated (and user-supplied cache fields are rejected).
-        dataset = await _dataset_from(body)
         notes: list[SlayerWarning] = []
         try:
             await engine.save_dataset(refuse_document_index_input(dataset), warnings_out=notes)
@@ -842,11 +855,10 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         return {"status": "created", "name": dataset.name, "warnings": _dumped(notes)}
 
     @route(
-        "PUT", "/datasets/{name}", writes=True,
+        "PUT", "/datasets/{name}", writes=True, route_class_override=statement_dataset,
         responses={400: {"description": "Body name does not match path name, or dataset failed validation."}},
     )
-    async def update_dataset(name: str, body: _DatasetBody) -> dict[str, Any]:
-        dataset = await _dataset_from(body)
+    async def update_dataset(name: str, dataset: SlayerDataset) -> dict[str, Any]:
         if dataset.name != name:
             raise HTTPException(
                 status_code=400,

@@ -110,6 +110,15 @@ class MemoryService:
         self._help_catalog = help_catalog
         self._statement_queries = statement_queries
 
+    async def _resolve_listed(self, references: list, *, canonical: list[str], warnings: list[str]) -> None:
+        """Each of ``references`` resolved strictly, its canonical forms and warnings appended."""
+        for raw in references:
+            if not isinstance(raw, str):
+                raise ValueError(f"linked_entities list items must be strings; got {type(raw).__name__}.")
+            result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
+            canonical.extend(result.canonical_forms)
+            warnings.extend(result.warnings)
+
     async def _one_query(self, statement: str) -> dict[str, Any]:
         """The one JSON query ``statement`` converts to; anything else is refused, nothing stored."""
         if self._statement_queries is None:
@@ -152,15 +161,7 @@ class MemoryService:
                     "linked_entities must be a non-empty list of entity "
                     "references (or a SlayerQuery / dict), unless the learning links an entity."
                 )
-            for raw in linked_entities or []:
-                if not isinstance(raw, str):
-                    raise ValueError(
-                        f"linked_entities list items must be strings; "
-                        f"got {type(raw).__name__}."
-                    )
-                result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
-                canonical.extend(result.canonical_forms)
-                warnings.extend(result.warnings)
+            await self._resolve_listed(linked_entities or [], canonical=canonical, warnings=warnings)
         else:
             conversions: list = []
             [query] = await qualified_input([_coerce_query(linked_entities)], storage=self._storage,

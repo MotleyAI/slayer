@@ -34,7 +34,7 @@ def parse_window_duration(value: str) -> list[tuple[int, str]]:
     if not isinstance(value, str):
         raise WindowDurationError(
             summary=f"Window duration must be a compact duration string like '90d', got {value!r}.",
-            suggestion="Use syntax like '1y2m3w5d6h7min8s'.",
+            suggestion="Use syntax like '1y2m3w5d6h7min8s', e.g. '90d' or '3m'.",
         )
     if not value:
         raise WindowDurationError(summary="Window duration cannot be empty.")
@@ -51,6 +51,6 @@ def parse_window_duration(value: str) -> list[tuple[int, str]]:
         pos = match.end()
     if pos != len(value) or not parts:
         raise WindowDurationError(
-            summary=f"Invalid window duration '{value}'.", suggestion="Use syntax like '1y2m3w5d6h7min8s'.",
+            summary=f"Invalid window duration '{value}'.", suggestion="Use syntax like '1y2m3w5d6h7min8s', e.g. '90d' or '3m'.",
         )
     return parts
