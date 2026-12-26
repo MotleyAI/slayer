@@ -19,14 +19,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple, TypeVar
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
 from slayer.core.ossie_content import Dimension
-from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.models import (
+    DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, RepeatedRows, SlayerDataset,
+)
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
 
@@ -175,6 +177,8 @@ class StageSchema(BaseModel):
     #: A restricted raw-row stage's hidden column marking its rows: each carried metric counts only the rows associated
     #: with them (semantics Axiom 14).
     presence: Optional[str] = None
+    #: A raw-row stage's columns reading rows a join may have repeated (queries/joined-relations); planned, never stored.
+    repeated: Dict[str, RepeatedRows] = Field(default_factory=dict)
 
     @property
     def display_name(self) -> str:

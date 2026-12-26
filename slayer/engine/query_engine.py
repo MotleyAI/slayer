@@ -2258,6 +2258,7 @@ class SlayerQueryEngine:
         warnings.extend(WholeListWarning(operation=r.operation, list=r.list)
                         for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
         warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
+        warnings.extend(w for p in plans for w in p.repeated_rows)
         warnings.extend(zone_warnings)
         warnings.extend(stale_spelling_warnings(list(dict.fromkeys([
             *(s for p in plans for s in p.stale_spellings), *render_stale_spellings,

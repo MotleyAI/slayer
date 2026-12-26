@@ -444,7 +444,7 @@ def dataset_from_stage_schema(
         fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
-        columns=frozenset(c.name for c in schema.fields if c.hidden))
+        columns=frozenset(c.name for c in schema.fields if c.hidden)).with_repeated_rows(schema.repeated)
     return _finished_stage(out, schema=schema, cte=name if sql is None else None)
 
 

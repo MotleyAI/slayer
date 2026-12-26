@@ -888,6 +888,11 @@ class AssociationError(_NonCellKeyRefusal):
     """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
+class RepeatedRowsError(QueryTypeError):
+    """A duplicate-sensitive aggregation over rows a join may have repeated, which ``to_many_handling: "error"``
+    forbids."""
+
+
 class ParameterGrainError(QueryTypeError):
     """An aggregation parameter not determined by its operand grain."""
 

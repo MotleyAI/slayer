@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, ModelWrapValidatorHandler, model_validato
 from typing_extensions import deprecated
 
 from slayer.core import vocabulary  # a module reference: vocabulary reaches this module through deprecation
-from slayer.core.errors import NonCellKey, non_cell_keys_text
+from slayer.core.errors import NonCellKey, QueryPart, non_cell_keys_text
 
 _caller_announces: ContextVar[bool] = ContextVar("slayer_caller_announces", default=False)
 
@@ -762,6 +762,32 @@ class ReadPathChangedWarning(SlayerWarning):
         return self.message
 
 
+class RepeatedRowsWarning(SlayerWarning):
+    """A duplicate-sensitive ``aggregation`` (at ``location``) over rows of alias ``alias`` that a join may have
+    repeated: the join adding ``joined`` (``join`` as written) may match one of its rows more than once; ``fix`` counts
+    each row once."""
+
+    kind: Literal["repeated_rows"] = "repeated_rows"
+    aggregation: str
+    location: str
+    alias: str
+    joined: str
+    join: str
+    fix: str
+    #: The native entry holding the aggregation, which a statement restates in its own terms.
+    entry: Optional[QueryPart] = Field(default=None, exclude=True)
+
+    def human_message(self) -> str:
+        return repeated_rows_text(aggregation=self.aggregation, location=self.location, alias=self.alias,
+                                  joined=self.joined, join=self.join, fix=self.fix)
+
+
+def repeated_rows_text(*, aggregation: str, location: str, alias: str, joined: str, join: str, fix: str) -> str:
+    """The warning's sentence, which its refusal repeats."""
+    return (f"{aggregation} ({location}) reads rows of alias {alias!r} that the join adding {joined!r} ({join}) may "
+            f"repeat, so it counts a row once per match. {fix}")
+
+
 class TimeZoneUndeclaredWarning(SlayerWarning):
     """Under a query zone, ``dataset.field`` (reached by ``path``) has no source zone, so it is read as stored."""
 
@@ -851,6 +877,7 @@ AnySlayerWarning = Annotated[
         DateOnlyMidnightWarning,
         ChangedReferenceWarning,
         ReadPathChangedWarning,
+        RepeatedRowsWarning,
         StoredUpgradeNeededWarning,
         IgnoredStoredEntityWarning,
         TimeZoneUndeclaredWarning,

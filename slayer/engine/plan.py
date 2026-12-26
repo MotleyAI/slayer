@@ -41,6 +41,7 @@ from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, host_column, joint_alias_sets, joined_population,
 )
 from slayer.engine.normalization import normalize_query
+from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, union_repeated
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
     localize_stages,
@@ -298,10 +299,33 @@ class _StagePlanner:
                 query, stage_dataset = self._joined(query, chain=chain)
             rows = _Rows(supply=row_supply, anchor=anchor, reroot=reroot or self._reroot(query))
             self._plan_stage(query, chain=chain, stage_dataset=stage_dataset, single=single, owner=owner, rows=rows)
+            index = len(self.state.planned) - 1
             if query.name and not single and query.distinct_dimension_values is False:
                 self._carry(query, chain=chain, stage_dataset=stage_dataset, owner=owner, rows=rows)
+            self._repeated(query, index=index, owner=owner)
         finally:
             self.bundle = statement
+
+    def _repeated(self, query: SlayerQuery, *, index: int, owner: Optional[str]) -> None:
+        """The stage at ``index``'s warnings for its duplicate-sensitive aggregations over rows a join may have
+        repeated, refused under ``to_many_handling: "error"``; a stored query-backed dataset's stages remember no
+        repeated rows (queries/joined-relations)."""
+        planned = self.state.planned[index]
+        schema = planned.stage_schema
+        if owner is not None:
+            if schema is not None and schema.repeated:
+                cleared = schema.model_copy(update={"repeated": {}})
+                self.state.planned[index] = planned.model_copy(update={"stage_schema": cleared})
+                self.state.schemas[schema.relation_name] = cleared
+            return
+        source = self.state.schemas.get(query.population) if isinstance(query.population, str) else None
+        if source is None or not source.repeated:
+            return
+        spelling = source.display.name if source.display is not None else source.relation_name
+        warnings = refuse_or_warn(repeated_reads(query, population=spelling, columns=source.repeated),
+                                  mode=query.to_many_handling)
+        if warnings:
+            self.state.planned[index] = planned.model_copy(update={"repeated_rows": warnings})
 
     def _carry(self, query: SlayerQuery, *, chain: Tuple[str, ...], stage_dataset: Optional[SlayerDataset],
                owner: Optional[str], rows: "_Rows") -> None:
@@ -405,7 +429,11 @@ class _StagePlanner:
             c[i].granularity == f.granularity for c in public) else None}) for i, (f, t) in enumerate(zip(public[0], types))]
         display = self._set_display(query)
         self.state.displays[relation] = display
-        self.state.schemas[relation] = StageSchema(relation_name=relation, fields=fields, grain=None, display=display)
+        # ``union all`` keeps each branch's repeated rows; every other set operation keeps distinct rows.
+        repeated = union_repeated([(s.repeated, [f.name for f in c]) for s, c in zip(schemas, public)],
+                                  columns=[f.name for f in fields]) if query.operation == "union" and query.all else {}
+        self.state.schemas[relation] = StageSchema(relation_name=relation, fields=fields, grain=None, display=display,
+                                                   repeated=repeated)
         wrapper = SlayerQuery(
             population=relation, distinct_dimension_values=False,
             dimensions=[QueryDimension(field=canonical_metric_text(DottedRef(parts=(display.name, f.name))),

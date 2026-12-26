@@ -186,6 +186,7 @@ from slayer.engine.compile.spine import (
 from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame, windowed_frame
 from slayer.engine.compile.staging import stage_slots
 from slayer.engine.stage_edges import inherited_edges, pass_through
+from slayer.engine.repeated_rows import stage_repeated
 from slayer.engine.key_metadata import (
     AttachedTyping,
     SlotTyping,
@@ -7024,6 +7025,7 @@ def _emit_stage_schema(
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
+    value_by_flat: Dict[str, ValueKey] = {}
     collision: Optional[Tuple[str, str, str]] = None
     for column in projection.columns:
         sid, alias = column.slot_id, column.alias
@@ -7046,6 +7048,7 @@ def _emit_stage_schema(
             datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
         ))
         flat_by_sid.setdefault(sid, flat)
+        value_by_flat[flat] = slot.key
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]
     return StageSchema(
         relation_name=stage_name or "(unnamed_stage)", fields=fields,
@@ -7054,6 +7057,7 @@ def _emit_stage_schema(
         inherited_edges=inherited_edges(fields=fields, grain=grain_names, root=root, datasets_by_name=datasets_by_name),
         restricted=restricted,
         flatten_collision=collision,
+        repeated=stage_repeated(value_by_flat, root=root) if grain is None else {},
     )
 
 

@@ -10,9 +10,11 @@ from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import (
     JoinedRelationError, ListTypeError, MissingInstantError, RelationshipConditionError, SlayerError,
 )
-from slayer.core.keys import AggregateKey, FieldKey, TransformKey, ValueKey, walk_value_keys
+from slayer.core.keys import (
+    AggregateKey, ArithmeticKey, FieldKey, TransformKey, ValueKey, split_top_level_and, walk_value_keys,
+)
 from slayer.core.models import (
-    DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RelationshipOrigin, SlayerDataset,
+    DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, JoinRepetition, RelationshipOrigin, SlayerDataset,
 )
 from slayer.core.minting import mint
 from slayer.core.names import match_name, quoted_name
@@ -332,6 +334,75 @@ def _key(name: str, *, side: _Side, operands: Dict[str, SlayerDataset], which: s
     return f'"{alias}"."{field}"'
 
 
+def _written_join(step: RelationJoin) -> str:
+    """A join as its query writes it: its ``ON``, ``USING``, ``NATURAL``, ``UNNEST`` or ``CROSS JOIN``."""
+    if step.unnest is not None:
+        return f"UNNEST({step.unnest})" + (f" ON {step.on}" if step.on else "")
+    if step.on is not None:
+        return f"ON {step.on}"
+    if step.using is not None:
+        return f"USING ({', '.join(step.using)})"
+    return "NATURAL" if step.natural else "CROSS JOIN"
+
+
+def _written_joins(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, str]:
+    """Each alias's join as written, a nested relation's own aliases by their own joins."""
+    for step in relation.joins:
+        if step.relation is not None:
+            _written_joins(step.relation, out)
+        for alias in step.aliases():
+            out.setdefault(alias, _written_join(step))
+    return out
+
+
+def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping[str, SlayerDataset],
+                columns: Mapping[str, JoinedColumns]) -> JoinRepetition:
+    """Which aliases' rows the joins of ``tree`` may repeat: an alias is matched at most once by the aliases whose
+    values its join condition equates with every field of one of its keys (semantics Axiom 1)."""
+    owner = {c: (a, f) for a, held in columns.items() for f, c in held.fields.items()}
+    owner.update({held.identity: (a, None) for a, held in columns.items()})
+    rules: List[Tuple[str, FrozenSet[str]]] = []
+    equated: Dict[str, Dict[str, Set[str]]] = {}
+    for step in _steps(tree):
+        if isinstance(step.right, JoinedOperand) and step.right.unnest is not None:
+            parent = owner.get(step.right.unnest.parent)
+            if parent is not None:
+                rules.append((parent[0], frozenset({step.right.alias})))
+        for conjunct in split_top_level_and(step.condition) if step.condition is not None else []:
+            _equated(conjunct, owner=owner, into=equated)
+    for alias, fields in equated.items():
+        operand = operands[alias]
+        for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]:
+            if key and all(f in fields for f in key):
+                rules.append((alias, frozenset(a for f in key for a in fields[f])))
+    return JoinRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_joins(relation, {}))
+
+
+def _steps(tree: JoinedTree) -> List[JoinedStep]:
+    out: List[JoinedStep] = []
+    for step in tree.steps:
+        out.append(step)
+        if isinstance(step.right, JoinedTree):
+            out.extend(_steps(step.right))
+    return out
+
+
+def _equated(conjunct: ValueKey, *, owner: Mapping[str, Tuple[str, Optional[str]]],
+             into: Dict[str, Dict[str, Set[str]]]) -> None:
+    """Record ``conjunct``, an equality of an alias's field with values of other aliases (or a constant)."""
+    if not isinstance(conjunct, ArithmeticKey) or conjunct.op not in ("=", "==") or len(conjunct.operands) != 2:
+        return
+    reads = [{owner[k.leaf][0] for k in walk_value_keys(o) if isinstance(k, FieldKey) and not k.path and k.leaf in owner}
+             for o in conjunct.operands]
+    for side, other in ((0, 1), (1, 0)):
+        column = conjunct.operands[side]
+        if not isinstance(column, FieldKey) or column.path or column.leaf not in owner:
+            continue
+        alias, field = owner[column.leaf]
+        if field is not None and alias not in reads[other]:
+            into.setdefault(alias, {}).setdefault(field, set()).update(reads[other])
+
+
 def _check_condition(key: ValueKey, *, name: str) -> None:
     """A join condition reads fields of the aliases only: no metric, no aggregate, no path beyond an alias."""
     for node in walk_value_keys(key):
@@ -446,6 +517,9 @@ def joined_population(
         host, *rows, *(m for m in bundle.referenced_datasets if m.name != host.name)]})
     tree, _ = _bound_tree(trees, relation=relation, operands=operands, host=host, bundle=binding, keys=builder.keys,
                           variables=variables or {})
+    host = host.with_repetition(_repetition(tree, relation=relation, operands=operands, columns=builder.columns))
+    binding = binding.model_copy(update={"population": host, "referenced_datasets": [
+        host, *(m for m in binding.referenced_datasets if m.name != host.name)]})
     staged = binding.model_copy(update={"referenced_datasets": [
         *binding.referenced_datasets, *(o for a, o in operands.items()
                                         if a not in builder.lists and binding.get_referenced_dataset(o.name) is None),
