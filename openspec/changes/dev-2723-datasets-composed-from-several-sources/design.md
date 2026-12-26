@@ -227,6 +227,9 @@ The parsers (`cube/parser.py`, `cube/js_parser.py`) and `CubeView` / `CubeViewCu
     SQL as core with extensions, a star over the members' fields, and its row-key columns. (user)
 49. A bare YAML `on` key stays a quoting rule in the docs; one YAML reader typing every key as a string is DEV-2806.
     Weighed: renaming the key, and accepting a `True` key as `on`. (user)
+50. A composite declaring `enforced_keys`, `enforced_not_null` or `range_keys` is refused at save: ingestion sets the
+    first two, and the reading does not read range keys. Weighed: carrying range keys into the reading, and storing all
+    three unread. (user)
 
 ## Risks / Trade-offs
 

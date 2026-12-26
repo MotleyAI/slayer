@@ -530,3 +530,14 @@ def test_nested_composites_resolve_each_member_once(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(composite_core._Resolver, "run", counted)
     assert not composite_core.resolve(peers["k4"], peers=peers).problems
     assert sorted(runs) == ["k1", "k2", "k3", "k4"], runs
+
+
+def test_a_member_resolved_under_another_stack_is_not_reused() -> None:
+    def keyed(name: str, *members: str, **extra: Any) -> SlayerDataset:
+        return composite({"name": name, "data_source": SHOP_DS, **extra, "composite": {
+            "key": ["id"], "members": [{"dataset": m, "on": {"id": "id"}} for m in members]}})
+
+    to_d = {"to": "d", "from_columns": ["id"], "to_columns": ["id"], "cardinality": "one_to_one"}
+    peers = {d.name: d for d in [*plain_datasets(), keyed("c", "profiles", relationships=[to_d]), keyed("d", "c")]}
+    peers["a"] = keyed("a", "c", "d")
+    assert composite_core.resolve(peers["a"], peers=peers).problems == []

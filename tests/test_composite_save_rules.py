@@ -399,6 +399,17 @@ async def test_a_key_part_bound_to_a_list_is_refused(backend: Backend, tmp_path:
     _names(" ".join(_reasons(refused)), "profiles", "id")
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("range_keys", [{"key": ["id"], "start": "plan", "end": "channel"}]),
+    ("enforced_keys", [["id"]]),
+    ("enforced_not_null", ["id"]),
+])
+async def test_a_composite_declaring_a_key_it_cannot_hold_is_refused(plain_shop: SlayerQueryEngine, key: str,
+                                                                    value: Any) -> None:
+    refused = await _refused(plain_shop, edited(customer_def(), **{key: value}))
+    _names(" ".join(_reasons(refused)), key)
+
+
 # --------------------------------------------------------------------------- #
 # A filter cycle through a composite's members
 # --------------------------------------------------------------------------- #

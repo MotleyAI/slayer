@@ -197,7 +197,8 @@ entry names no field or metric of its member; two names of the composite collide
 reads a name the composite does not reach; a composite field has no home dataset; a filter reads what not every row of
 the composite has (`queries/composite-datasets` › A composite's filters decide its rows); a relationship declared on
 the composite targets no dataset of the datasource, keys on a target field the target lacks, or keys on a name that is
-no column of the composite's rows (a key part, a shared relationship, or a field of a `base` composite's base). A
+no column of the composite's rows (a key part, a shared relationship, or a field of a `base` composite's base); the
+composite declares `enforced_keys`, `enforced_not_null` or `range_keys`. A
 composite field reading a
 member across a hop not provably to-one SHALL save with the warning a derived field gets (`models/column-definitions`).
 
@@ -228,6 +229,10 @@ member across a hop not provably to-one SHALL save with the warning a derived fi
 #### Scenario: A relationship keyed on a member's field
 - **WHEN** `customer` declares a relationship to `regions` from its own field `plan`
 - **THEN** the save is refused naming the relationship and `plan`, and suggesting a key part
+
+#### Scenario: A composite declaring range keys
+- **WHEN** `customer` is saved with a `range_keys` entry
+- **THEN** the save is refused naming `range_keys`
 
 ### Requirement: Stored composites stay valid
 
