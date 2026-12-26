@@ -202,7 +202,7 @@ class TestWalk:
     def test_single_reverse_hop(self) -> None:
         models = self._chain()
         chain = walk(root=models["customers"], path=("orders",),
-                     datasets_by_name=models)
+                     datasets_by_name=models, judge_revisits=True)
         assert chain is not None
         assert len(chain) == 1
         assert chain[0].to == "orders"
@@ -210,7 +210,7 @@ class TestWalk:
     def test_two_hop_reverse_walk(self) -> None:
         models = self._chain()
         chain = walk(root=models["regions"], path=("customers", "orders"),
-                     datasets_by_name=models)
+                     datasets_by_name=models, judge_revisits=True)
         assert chain is not None
         assert [e.to for e in chain] == ["customers", "orders"]
         assert [e.cardinality for e in chain] == \
@@ -219,20 +219,20 @@ class TestWalk:
     def test_unknown_hop_returns_none(self) -> None:
         models = self._chain()
         assert walk(root=models["orders"], path=("nope",),
-                    datasets_by_name=models) is None
+                    datasets_by_name=models, judge_revisits=True) is None
 
     def test_revisit_is_guarded(self) -> None:
         # A revisit is a typed circular refusal, not a silent ``None``.
         models = self._chain()
         with pytest.raises(CircularRelationshipPathError):
             walk(root=models["regions"], path=("customers", "regions"),
-                 datasets_by_name=models)
+                 datasets_by_name=models, judge_revisits=True)
 
     def test_ambiguous_hop_raises(self) -> None:
         models = _parallel_pair(named=False)
         with pytest.raises(AmbiguousRelationshipPathError):
             walk(root=models["customers"], path=("orders",),
-                 datasets_by_name=models)
+                 datasets_by_name=models, judge_revisits=True)
 
 
 class TestModeAResolverIsBidirectional:

@@ -13,10 +13,10 @@ Two faces:
 * strict resolution (:func:`resolve_hop`, :func:`walk`) — a path token matches
   an incident edge's name, else the opposite-endpoint dataset name; ``None`` only on
   an unknown/unloaded hop so callers keep their own errors, raises
-  :class:`AmbiguousRelationshipPathError` when two or more edges span the hop, and
-  :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path;
-  :func:`follow` walks an already-resolved composed key path, where a revisit is
-  a separate occurrence (revisits are frame-local).
+  :class:`AmbiguousRelationshipPathError` when two or more edges span the hop; a judged walk (a definition's frame)
+  raises :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path, a walk as written
+  (a query path) follows it as a separate occurrence; :func:`follow` walks an already-resolved composed key path,
+  where a revisit is a separate occurrence (revisits are frame-local).
 """
 
 from __future__ import annotations
@@ -81,6 +81,7 @@ __all__ = [
     "provably_to_one",
     "resolve_hop",
     "resolved_terminal",
+    "returns_over",
     "reaches_spine",
     "SPINE_TOKEN",
     "spine_token",
@@ -836,10 +837,12 @@ def _walk(
     root: SlayerDataset,
     path: Sequence[PathToken],
     datasets_by_name: dict[str, SlayerDataset],
-    revisits: bool,
+    resolved: bool,
+    judge: bool,
     quoted: Sequence[bool] = (),
     via: Sequence[PathToken] = (),
 ) -> tuple[list[OrientedRelationship] | None, WalkMiss | None]:
+    """``resolved``: the tokens are canonical; ``judge``: a hop onto a dataset already on the path raises."""
     current = root
     visited = {root.name}
     chain: list[OrientedRelationship] = []
@@ -849,13 +852,13 @@ def _walk(
             return None, WalkMiss(index=i, token=token, kind="spine")  # a path may end at the spine, never cross it
         edge = resolve_hop(
             current=current, token=token, datasets_by_name=datasets_by_name, quoted=i < len(flags) and flags[i],
-            resolved=revisits or i < len(via),
+            resolved=resolved or i < len(via),
         )
         if edge is None:
             return None, WalkMiss(index=i, token=token, kind="no_edge")
         if is_anchor_edge(edge):
             visited = set()  # a new frame: revisits are frame-local
-        if not revisits and edge.to in visited:
+        if judge and edge.to in visited:
             raise CircularRelationshipPathError(
                 reference=".".join(map(display_token, (*via, *path))),
                 root_dataset=root.spelling,
@@ -917,18 +920,20 @@ def walk(
     root: SlayerDataset,
     path: Sequence[PathToken],
     datasets_by_name: dict[str, SlayerDataset],
+    judge_revisits: bool,
     quoted: Sequence[bool] = (),
     via: Sequence[PathToken] = (),
 ) -> list[OrientedRelationship] | None:
     """Resolve a full ``path`` of tokens spelled in one frame from ``root`` into an oriented chain, after following the
     canonical route ``via`` (never re-read as a spelling; ``quoted`` flags ``path`` alone).
 
-    Returns the chain, ``None`` only on an unknown/unloaded hop, propagates
-    :class:`AmbiguousRelationshipPathError` from any ambiguous hop, and raises
-    :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path
-    (a definite malformation, not a miss).
+    Returns the chain, ``None`` only on an unknown/unloaded hop, and propagates
+    :class:`AmbiguousRelationshipPathError` from any ambiguous hop. ``judge_revisits`` (a definition's frame) raises
+    :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path; without it (a query
+    path) the revisit is a separate occurrence.
     """
-    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False, quoted=quoted, via=via)[0]
+    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, resolved=False, judge=judge_revisits,
+                 quoted=quoted, via=via)[0]
 
 
 def walk_miss(
@@ -936,12 +941,14 @@ def walk_miss(
     root: SlayerDataset,
     path: Sequence[PathToken],
     datasets_by_name: dict[str, SlayerDataset],
+    judge_revisits: bool,
     quoted: Sequence[bool] = (),
     via: Sequence[PathToken] = (),
 ) -> WalkMiss | None:
     """Why :func:`walk` returns ``None`` for ``path`` (``None`` when it does not; its ``index`` counts ``via``); raises as
     :func:`walk` does."""
-    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False, quoted=quoted, via=via)[1]
+    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, resolved=False, judge=judge_revisits,
+                 quoted=quoted, via=via)[1]
 
 
 def walk_terminal(
@@ -949,12 +956,14 @@ def walk_terminal(
     root: SlayerDataset,
     path: Sequence[PathToken],
     datasets_by_name: dict[str, SlayerDataset],
+    judge_revisits: bool,
     quoted: Sequence[bool] = (),
     via: Sequence[PathToken] = (),
 ) -> tuple[SlayerDataset, tuple[PathToken, ...]] | None:
     """``(terminal dataset, canonical path)`` of :func:`walk`, ``None`` where it misses; raises as it does."""
     datasets = with_list_children({**datasets_by_name, root.name: datasets_by_name.get(root.name, root)})
-    chain = walk(root=root, path=path, datasets_by_name=datasets, quoted=quoted, via=via)
+    chain = walk(root=root, path=path, datasets_by_name=datasets, judge_revisits=judge_revisits, quoted=quoted,
+                 via=via)
     if chain is None:
         return None
     return (datasets[chain[-1].to] if chain else root), canonical_path(chain)
@@ -967,7 +976,18 @@ def follow(
     datasets_by_name: dict[str, SlayerDataset],
 ) -> list[OrientedRelationship] | None:
     """:func:`walk` for an already-resolved, possibly composed key path: revisits are separate occurrences."""
-    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, revisits=True)[0]
+    return _walk(root=root, path=path, datasets_by_name=datasets_by_name, resolved=True, judge=False)[0]
+
+
+def returns_over(first: OrientedRelationship, second: OrientedRelationship) -> bool:
+    """Whether ``second`` crosses ``first``'s relationship straight back."""
+    if first.product is not None or first.lateral is not None or second.product is not None \
+            or second.lateral is not None:
+        return False
+    back = reversed_edge(first)
+    return (second.source_dataset, second.to, second.declaring_dataset, second.name, second.forward,
+            sorted(second.column_pairs)) == (back.source_dataset, back.to, back.declaring_dataset, back.name,
+                                             back.forward, sorted(back.column_pairs))
 
 
 def _owner_stack(
@@ -1080,13 +1100,13 @@ def _cancelling_walk(
 
 
 def _terminal(
-    *, root: SlayerDataset, path: Sequence[PathToken], datasets_by_name: dict[str, SlayerDataset], revisits: bool,
+    *, root: SlayerDataset, path: Sequence[PathToken], datasets_by_name: dict[str, SlayerDataset], resolved: bool,
 ) -> SlayerDataset | None:
     datasets = dict(datasets_by_name)
     datasets.setdefault(root.name, root)
     datasets = with_list_children(datasets)
     try:
-        chain, _miss = _walk(root=root, path=path, datasets_by_name=datasets, revisits=revisits)
+        chain, _miss = _walk(root=root, path=path, datasets_by_name=datasets, resolved=resolved, judge=not resolved)
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     if chain is None:
@@ -1103,7 +1123,7 @@ def terminal_dataset(
     """Best-effort terminal dataset of ``path`` from ``root``: ``None`` on an
     unresolvable, revisiting, or ambiguous hop — for callers whose contract is
     to skip rather than raise (the strict doors fail closed on their own)."""
-    return _terminal(root=root, path=path, datasets_by_name=datasets_by_name, revisits=False)
+    return _terminal(root=root, path=path, datasets_by_name=datasets_by_name, resolved=False)
 
 
 def resolved_terminal(
@@ -1113,7 +1133,7 @@ def resolved_terminal(
     datasets_by_name: dict[str, SlayerDataset],
 ) -> SlayerDataset | None:
     """:func:`terminal_dataset` of an already-resolved, possibly composed key path (revisits allowed)."""
-    return _terminal(root=root, path=path, datasets_by_name=datasets_by_name, revisits=True)
+    return _terminal(root=root, path=path, datasets_by_name=datasets_by_name, resolved=True)
 
 
 def reaches_spine(*, root: SlayerDataset, path: Sequence[PathToken], datasets_by_name: dict[str, SlayerDataset]) -> bool:

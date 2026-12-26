@@ -202,7 +202,7 @@ class TestWalkerRaisesOnRevisit:
         models = _chain()
         with pytest.raises(CircularRelationshipPathError) as ei:
             walk(root=models["regions"], path=("customers", "regions"),
-                 datasets_by_name=models)
+                 datasets_by_name=models, judge_revisits=True)
         exc = ei.value
         assert exc.revisited == "regions"
         assert exc.hop == "regions"
@@ -213,13 +213,13 @@ class TestWalkerRaisesOnRevisit:
     def test_walk_returns_none_on_unknown_token(self) -> None:
         models = _chain()
         assert walk(root=models["orders"], path=("nope",),
-                    datasets_by_name=models) is None
+                    datasets_by_name=models, judge_revisits=True) is None
 
     def test_self_join_first_hop_raises(self) -> None:
         model = _self_relationship_dataset()
         with pytest.raises(getattr(core_errors, "SelfRelationshipTraversalError"),
                            match="(?i)self-relationships are not traversable"):
-            walk(root=model, path=("parent",), datasets_by_name={"customers": model})
+            walk(root=model, path=("parent",), datasets_by_name={"customers": model}, judge_revisits=True)
 
     def test_terminal_model_catches_revisit_to_none(self) -> None:
         models = _chain()
@@ -693,16 +693,11 @@ class TestQueryTimeBackstop:
         with pytest.raises(CircularRelationshipPathError):
             await qengine.execute(query, dry_run=True)
 
-    async def test_query_typed_spelling_same_class(self, qengine) -> None:
-        # The binder builds its own reference fields; pin only the class, the
-        # revisited dataset, and that the message names the circular path.
-        exc = await _assert_circular(
-            qengine, _orders_q(metrics=[QueryMetric(
-                metric="sum(customers.regions.customers.spend)", alias="w")]),
-            reference=None)
-        assert "customers.regions.customers" in str(exc)
-        # The query-typed refusal is the base class, not the save-time derived one.
-        assert not isinstance(exc, DerivedFieldCircularError)
+    async def test_query_typed_spelling_runs(self, qengine) -> None:
+        typed = await qengine.execute(_orders_q(metrics=[QueryMetric(
+            metric="sum(customers.regions.customers.spend)", alias="w")]))
+        plain = await qengine.execute(_orders_q(metrics=[QueryMetric(metric="sum(customers.spend)", alias="w")]))
+        assert typed.data[0]["w"] == pytest.approx(plain.data[0]["w"])
 
     async def test_unresolved_model_refused_as_unresolvable(self, unresolved_engine) -> None:
         query = _cust_q(dimensions=["customers.ghost_spend"],
@@ -715,19 +710,13 @@ class TestQueryTimeBackstop:
 
 
 # --------------------------------------------------------------------------- #
-# Section F — Binder parity (task 5.1): the query-typed circular refusal adopts
-# ``CircularJoinPathError`` while keeping its "Circular join" / "revisits" wording.
+# Section F — Binder parity: a query-typed revisit binds as written.
 # --------------------------------------------------------------------------- #
 class TestBinderParity:
-    async def test_query_typed_revisit_raises_circular_class(self, qengine) -> None:
-        exc = await _assert_circular(
-            qengine, _orders_q(metrics=[QueryMetric(
-                metric="sum(customers.regions.customers.spend)", alias="w")]),
-            reference=None)
-        assert isinstance(exc, CircularRelationshipPathError)
-        assert isinstance(exc, ValueError)
-        # The binder adopts the base class, not the save-time derived subclass.
-        assert not isinstance(exc, DerivedFieldCircularError)
+    async def test_query_typed_revisit_binds(self, qengine) -> None:
+        resp = await qengine.execute(_orders_q(metrics=[QueryMetric(
+            metric="sum(customers.regions.customers.spend)", alias="w")]), dry_run=True)
+        assert resp.sql
 
     def test_leading_self_prefix_keeps_full_spelling(self) -> None:
         # C14's ``_strip_self_prefix`` drops a leading same-dataset prefix for
@@ -744,6 +733,13 @@ class TestBinderParity:
         assert exc.reference == "orders.customers.regions.customers.spend"
         assert exc.revisited == "customers"
         assert not isinstance(exc, DerivedFieldCircularError)
+
+    def test_anchored_twin_of_the_leading_self_prefix_binds(self) -> None:
+        bundle = ResolvedSourceBundle(
+            dialect="postgres",
+            population=_orders(), referenced_datasets=[_customers(), _regions()])
+        parsed = parse_expr("orders.customers.regions.customers.spend")
+        assert bind_expr(parsed, scope=DatasetScope(population=_orders(), anchored=True), bundle=bundle) is not None
 
 
 # --------------------------------------------------------------------------- #

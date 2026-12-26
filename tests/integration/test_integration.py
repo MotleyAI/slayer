@@ -1790,13 +1790,16 @@ async def test_unnamed_parallel_edges_fail_closed(tmp_path):
         await engine.execute(query)
 
 
-async def test_circular_join_graph_raises(tmp_path):
-    """A named-edge path that revisits a dataset is rejected as a circular relationship path."""
+async def test_circular_join_graph_is_taken_as_written(tmp_path):
+    """A named-edge query path that revisits a dataset runs as written."""
     engine = await _mutual_relationship_engine(tmp_path, ab_name="fwd", ba_name="back")
-    # fwd.back walks a→b→a — a cycle.
-    query = _b_a_unique_field_query("fwd", "back")
-    with pytest.raises(ValueError, match="Circular relationship"):
-        await engine.execute(query)
+    query = SlayerQuery(
+        population="a",
+        dimensions=[QueryDimension(field="a.fwd.back.id")],
+        metrics=[QueryMetric(metric="count(a.*)", alias="n")],
+    )
+    resp = await engine.execute(query)
+    assert [(float(r["a.fwd.back.id"]), r["n"]) for r in resp.data] == [(1.0, 1)]
 
 
 # ---------------------------------------------------------------------------

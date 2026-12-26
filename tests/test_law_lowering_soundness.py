@@ -6,7 +6,8 @@ value-identical — the claim is scoped to the no-transform branch, the only
 point where a fusion choice exists (transform/combined paths have no fused
 alternative). Untrusted-hop half: the distinct projection equals association
 on data violating declared cardinality, and trusting a hop changes nothing on
-clean data."""
+clean data. Single-home half: an inferred query planned straight from its home
+returns what the general row supply returns."""
 
 from __future__ import annotations
 
@@ -18,9 +19,10 @@ from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
 
-from slayer.core.query import QueryMetric
+from slayer.core.query import QueryMetric, SlayerQuery
 
 from slayer.core.enums import RelationshipCardinality
+from slayer.engine.compile import stages
 
 from tests._dev1739_fixtures import dev1739_datasets
 from tests._dev2437_fixtures import (
@@ -35,6 +37,10 @@ from tests._dev2437_fixtures import (
     to_customers,
 )
 from tests._dev2437_fixtures import engine as dev2437_engine
+from slayer.engine.query_engine import SlayerResponse
+from tests._dev2457_fixtures import window_engine
+from tests._inferred_host_fixtures import result_rows
+from tests.test_inferred_host_parity import BASELINE, CASES, case_engine, execute
 from tests._law_harness import (
     make_law_engine,
     month_key,
@@ -194,3 +200,67 @@ class TestUntrustedHop:
         assert _values(trusted) == pytest.approx(_values(untrusted)), (
             "LAW lowering soundness violated — trusting a hop changed values on clean data"
         )
+
+
+#: Every parity case planned straight from its home on both backends.
+_SINGLE_HOME = [c for c, e in BASELINE.items() if all(e["sql"][b] is not None for b in ("sqlite", "duckdb"))]
+#: Four customers; a row-level window over them reads the same count on every row.
+STAR_WINDOW = "COUNT(customers.*) OVER ()"
+#: (dimension, metric): a star across the host's hop, homed at customers; the host's own star, read at orders.
+STAR_HOMES = [("orders.region", "count(customers.*)"), ("customers.id", "sum(orders.amount)")]
+STAR_HOME_IDS = ["star_of_the_home", "star_of_the_host"]
+
+
+async def _lowered_and_general(monkeypatch: pytest.MonkeyPatch, backend: str, *, dimension: str, metric: str,
+                               window: str) -> tuple[SlayerResponse, SlayerResponse]:
+    query = SlayerQuery.model_validate({"dimensions": [dimension, {"field": window, "alias": "w"}],
+                                        "metrics": [{"metric": metric, "alias": "m"}]})
+    async with window_engine(backend) as eng:
+        lowered = await eng.execute(query)
+        monkeypatch.setattr(stages, "LOWER_SINGLE_HOME", False)
+        general = await eng.execute(query)
+    return lowered, general
+
+
+class TestSingleHomeLowering:
+    @pytest.mark.parametrize("case", _SINGLE_HOME)
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_the_lowered_statement_equals_the_general_supply(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, case: str,
+    ) -> None:
+        async with case_engine(backend, CASES[case]) as eng:
+            lowered = await execute(eng, CASES[case])
+            monkeypatch.setattr(stages, "LOWER_SINGLE_HOME", False)  # forces the general supplied form
+            general = await execute(eng, CASES[case])
+        assert general.sql != lowered.sql
+        assert result_rows(general) == result_rows(lowered), (
+            "LAW lowering soundness violated — the single-home lowering != the general row supply"
+        )
+
+    @pytest.mark.parametrize(("window", "value"), [
+        (STAR_WINDOW, 4), (f"SUM({STAR_WINDOW}) OVER ()", 16), (f"MAX({STAR_WINDOW} * 2) OVER ()", 8),
+    ], ids=["star", "nested", "nested_arithmetic"])
+    @pytest.mark.parametrize(("dimension", "metric"), STAR_HOMES, ids=STAR_HOME_IDS)
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_a_star_window_counts_its_own_rows(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, dimension: str, metric: str, window: str, value: int,
+    ) -> None:
+        lowered, general = await _lowered_and_general(monkeypatch, backend, dimension=dimension, metric=metric,
+                                                      window=window)
+        assert general.sql != lowered.sql
+        assert result_rows(lowered) == result_rows(general)
+        assert {r["w"] for r in lowered.data if r[dimension] is not None} == {value}
+
+    @pytest.mark.parametrize(("dimension", "metric"), STAR_HOMES, ids=STAR_HOME_IDS)
+    @pytest.mark.parametrize("backend", ["sqlite", "duckdb"])
+    async def test_a_star_window_beside_a_partition_key_reads_the_general_supplys_rows(
+        self, monkeypatch: pytest.MonkeyPatch, backend: str, dimension: str, metric: str,
+    ) -> None:
+        # From the customers base, the host's star reaches back across orders: the general form reads it.
+        lowered, general = await _lowered_and_general(
+            monkeypatch, backend, dimension=dimension, metric=metric,
+            window=f"{STAR_WINDOW} + COUNT(customers.*) OVER (PARTITION BY customers.id)")
+        assert result_rows(lowered) == result_rows(general)
+        # The abandoned lowered attempt leaves nothing behind: no warning or reported field differs.
+        assert (lowered.model_dump(exclude={"data", "sql"}, mode="json")
+                == general.model_dump(exclude={"data", "sql"}, mode="json"))

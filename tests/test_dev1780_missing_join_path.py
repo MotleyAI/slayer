@@ -220,16 +220,13 @@ class TestShortFormRoutingAndBrokenChains:
 # ===========================================================================
 
 class TestDiagnosticsPreserved:
-    async def test_circular_join_keeps_its_own_error(self, tmp_path) -> None:
-        """A path that revisits a dataset is a circular-relationship-path error (a
-        distinct ValueError), not folded into the missing-relationship rejection."""
+    async def test_circular_query_path_is_taken_as_written(self, tmp_path) -> None:
+        """A query path that revisits a dataset binds as written, never the missing-relationship rejection."""
         storage = YAMLStorage(base_dir=str(tmp_path))
         await storage.save_datasource(
             DatasourceConfig(name="test", type="sqlite", database=":memory:")
         )
-        # A <-> B cycle over two DISTINCT edges; named so each hop resolves
-        # unambiguously (two edges on one pair fail closed on a bare
-        # dataset-name token) and the revisit check still fires.
+        # A <-> B cycle over two DISTINCT edges, named so each hop resolves unambiguously.
         await storage.save_dataset(SlayerDataset(
             name="B", source='"B"', data_source="test",
             primary_key=["id"], fields=[_id(), _d("a_id"), _t("label")],
@@ -248,9 +245,8 @@ class TestDiagnosticsPreserved:
             "metrics": [{"metric": "sum(A.amount)", "alias": "amt"}],
             "dimensions": ["A.to_b.to_a.amount"],
         })
-        with pytest.raises(ValueError) as ei:
-            await _dry_sql(engine, query)
-        assert "ircular" in str(ei.value)
+        sql = await _dry_sql(engine, query)
+        assert sql.count('"A"') >= 2
 
 
 # ===========================================================================

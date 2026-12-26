@@ -1705,7 +1705,7 @@ def _saved_field_type(
     if quals and match_name(name=quals[0], declared=[dataset.name], quoted=False) is not None:
         quals = quals[1:]
     try:
-        found = walk_terminal(root=dataset, path=quals, datasets_by_name=datasets_by_name)
+        found = walk_terminal(judge_revisits=True, root=dataset, path=quals, datasets_by_name=datasets_by_name)
         owner = found[0] if found is not None else None
         name = match_name(name=leaf, declared=[c.name for c in owner.fields], quoted=False) if owner else None
     except (AmbiguousRelationshipPathError, AmbiguousReferenceError, CircularRelationshipPathError):
