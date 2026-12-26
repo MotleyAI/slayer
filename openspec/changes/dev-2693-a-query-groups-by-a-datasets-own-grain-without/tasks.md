@@ -9,38 +9,38 @@
 
 ## 2. Row identity key and the star expansion
 
-- [ ] 2.1 Add the row identity key property to `SlayerDataset` (primary key, else first constructed key) and make `joined._identity` and `stages._identity_keys` (property, else row number) read it; verify 1.5 still passes and the joined-relation and association suites are unchanged in values
-- [ ] 2.2 Make the dataset-star expansion read the property and record the `DATASET_PARTITION_KEY` spelling as it binds; delete `dataset_key_spellings` and its second bind; verify 1.2 and the existing sibling-reads-the-key test pass
-- [ ] 2.3 Reword `PartitionKeyWithoutPrimaryKeyError` for both positions and name a stage by its display name; verify the keyless-stage test of 1.2 passes
+- [x] 2.1 Add the row identity key property to `SlayerDataset` (primary key, else first constructed key) and make `joined._identity` and `stages._identity_keys` (property, else row number) read it; verify 1.5 still passes and the joined-relation and association suites are unchanged in values
+- [x] 2.2 Make the dataset-star expansion read the property and record the `DATASET_PARTITION_KEY` spelling as it binds; delete `dataset_key_spellings` and its second bind; verify 1.2 and the existing sibling-reads-the-key test pass
+- [x] 2.3 Reword `PartitionKeyWithoutPrimaryKeyError` for both positions and name a stage by its display name; verify the keyless-stage test of 1.2 passes
 
 ## 3. Grain as data
 
-- [ ] 3.1 Let `core.syntax` read a dimension's `D.*` text and `QueryDimension` expose it; refuse `alias` and `label` on it in `core/query.py`; verify the alias/label scenario passes and `tests/test_dev2172_one_mode_b_reader.py` stays green
-- [ ] 3.2 Bind a dimension entry to its grain members (shown or not) through the shared star expansion, with the bare-dataset rewrite; carry the grain list on the bound query; verify the bare-form scenarios pass
-- [ ] 3.3 Move `bind_inputs.py`'s positional grain readers to the grain list: the relative-grain context, fill normalization, list-read analysis, partition-key validation and the `partition_declared_metrics` split; verify the relative-grain and determination scenarios pass
-- [ ] 3.4 Move `compile/stages.py`'s readers to the grain list: `grain_sids`, `_cell_read_slots`, `_carry_attach_keys`, producer row keys, ranking candidates and the schema grain; verify the executed-value scenarios of › A dataset as a dimension groups by its row identity pass
-- [ ] 3.5 Route the pre-binding text readers (population inference, extensions, unrelated-dataset detection, model-scoped metrics, legacy references) through one helper reading a dataset dimension as a reference to its dataset; verify the anchor scenario passes
-- [ ] 3.6 Raise the raw-row and no-column refusals in the checker; then grep `bind_inputs.py` and `compile/stages.py` for `n_dims + n_tds` and confirm every remaining use is result naming or column metadata, noting each in the PR description
-- [ ] 3.7 Append each dataset dimension's row identity to the default order; verify 1.3's order scenarios pass
+- [x] 3.1 Let `core.syntax` read a dimension's `D.*` text and `QueryDimension` expose it; refuse `alias` and `label` on it in `core/query.py`; verify the alias/label scenario passes and `tests/test_dev2172_one_mode_b_reader.py` stays green
+- [x] 3.2 Bind a dimension entry to its grain members (shown or not) through the shared star expansion, with the bare-dataset rewrite; carry the grain list on the bound query; verify the bare-form scenarios pass
+- [x] 3.3 Move `bind_inputs.py`'s positional grain readers to the grain list: the relative-grain context, fill normalization, list-read analysis, partition-key validation and the `partition_declared_metrics` split; verify the relative-grain and determination scenarios pass
+- [x] 3.4 Move `compile/stages.py`'s readers to the grain list: `grain_sids`, `_cell_read_slots`, `_carry_attach_keys`, producer row keys, ranking candidates and the schema grain; verify the executed-value scenarios of › A dataset as a dimension groups by its row identity pass
+- [x] 3.5 Route the pre-binding text readers (population inference, extensions, unrelated-dataset detection, model-scoped metrics, legacy references) through one helper reading a dataset dimension as a reference to its dataset; verify the anchor scenario passes
+- [x] 3.6 Raise the raw-row and no-column refusals in the checker; then grep `bind_inputs.py` and `compile/stages.py` for `n_dims + n_tds` and confirm every remaining use is result naming or column metadata, noting each in the PR description
+- [x] 3.7 Append each dataset dimension's row identity to the default order; verify 1.3's order scenarios pass
 
 ## 4. Stages
 
-- [ ] 4.1 Emit a dataset dimension's key slots as hidden, pass-through stage fields under minted names, named by the schema grain; verify the stage scenarios of `queries/dataset-dimensions` pass
-- [ ] 4.2 Verify `tests/test_law_stage_dataset_parity.py` and `tests/test_law_stage_output_names.py` stay green and the key is absent from the stage's listed fields (inspect)
-- [ ] 4.3 Verify the inherited-edge scenario of 1.3 passes
-- [ ] 4.4 Implement the saved-query round-trip scenario first among the stage tests; if storage refuses the `D.*` text, stop and ask
+- [x] 4.1 Emit a dataset dimension's key slots as hidden, pass-through stage fields under minted names, named by the schema grain; verify the stage scenarios of `queries/dataset-dimensions` pass
+- [x] 4.2 Verify `tests/test_law_stage_dataset_parity.py` and `tests/test_law_stage_output_names.py` stay green and the key is absent from the stage's listed fields (inspect)
+- [x] 4.3 Verify the inherited-edge scenario of 1.3 passes
+- [x] 4.4 Implement the saved-query round-trip scenario first among the stage tests; if storage refuses the `D.*` text, stop and ask
 
 ## 5. SLayer SQL
 
-- [ ] 5.1 Accept `<relation>.*` as a grouping key in the parser and lower it to the native dataset dimension; refuse it under `ossie`; verify 1.4 passes and `tests/test_law_one_sql_front_end.py` stays green
+- [x] 5.1 Accept `<relation>.*` as a grouping key in the parser and lower it to the native dataset dimension; refuse it under `ossie`; verify 1.4 passes and `tests/test_law_one_sql_front_end.py` stays green
 
 ## 6. Architecture, docs, reply
 
-- [ ] 6.1 Apply the two approved arc42 clauses to `architecture/semantics.arc42.md` verbatim from design.md decisions 4 and 5; verify `poetry run la-arch-check` passes
-- [ ] 6.2 Update `docs/concepts/queries.md`, `docs/concepts/expressions.md`, the queries and aggregations help topics, the SLayer SQL reference and the query tool's `dimensions` description (one short clause); state that a key must be a declared field and may be `hidden`; verify the help-topic and MCP surface budget tests pass
+- [x] 6.1 Apply the two approved arc42 clauses to `architecture/semantics.arc42.md` verbatim from design.md decisions 4 and 5; verify `poetry run la-arch-check` passes
+- [x] 6.2 Update `docs/concepts/queries.md`, `docs/concepts/expressions.md`, the queries and aggregations help topics, the SLayer SQL reference and the query tool's `dimensions` description (one short clause); state that a key must be a declared field and may be `hidden`; verify the help-topic and MCP surface budget tests pass
 - [ ] 6.3 Draft the GitHub issue 579 reply (what works, the two former limits and their answers) in the PR description; post it only with the user's go-ahead
 
 ## 7. Gates
 
 - [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the goldens the association identity change reaches); re-bless only goldens whose values are unchanged and list them in the PR
-- [ ] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; verify all pass with no new baseline entries
+- [x] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; verify all pass with no new baseline entries
