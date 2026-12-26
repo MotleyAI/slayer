@@ -83,20 +83,23 @@ class AggregationEligibility(BaseModel):
             if agg in gate.allowed or (range_read and agg in _RANGE_AGGREGATIONS):
                 return None
             return f"field {field!r} restricts allowed_aggregations to {sorted(gate.allowed)}; got {agg!r}."
+        return self._type_refusal(datatype=gate.datatype, field=field, agg=agg)
+
+    def _type_refusal(self, *, datatype: DataType | None, field: str, agg: str) -> str | None:
         # Fields of a type still unknown, and the dataset's own aggregations of a field that is not a list, pass the
         # type gate; a built-in the dataset only sets parameters of does not.
-        if gate.datatype is None:
+        if datatype is None:
             return None
-        allowed = DEFAULT_AGGREGATIONS_BY_TYPE.get(gate.datatype, frozenset())
-        if agg in allowed or (agg in self.custom and gate.datatype is not DataType.ARRAY):
+        allowed = DEFAULT_AGGREGATIONS_BY_TYPE.get(datatype, frozenset())
+        if agg in allowed or (agg in self.custom and datatype is not DataType.ARRAY):
             return None
         remedy = (
             f" For numbers stored as text, convert them: {agg}(TRY_CAST({field} AS DOUBLE))."
-            if gate.datatype is DataType.STRING and agg in NUMERIC_ONLY_AGGREGATIONS else ""
+            if datatype is DataType.STRING and agg in NUMERIC_ONLY_AGGREGATIONS else ""
         )
-        if gate.datatype is DataType.ARRAY:
+        if datatype is DataType.ARRAY:
             remedy = f" {field!r} is a list; aggregate its elements: {agg}({field}.value)."
-        return (f"aggregation {agg!r} is not applicable to {gate.datatype} field {field!r}; "
+        return (f"aggregation {agg!r} is not applicable to {datatype} field {field!r}; "
                 f"default aggregations are {sorted(allowed)}.{remedy}")
 
 

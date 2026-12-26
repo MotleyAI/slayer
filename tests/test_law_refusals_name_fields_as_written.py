@@ -7,7 +7,7 @@ every field and row identity of a joined population, bound as ``alias.field``, i
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
@@ -118,7 +118,7 @@ class _Hosts:
 
 
 @pytest.fixture
-def hosts(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Hosts]:
+def hosts(monkeypatch: pytest.MonkeyPatch) -> _Hosts:
     seen = _Hosts()
     build = joined_module._host_dataset
 
@@ -128,7 +128,7 @@ def hosts(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Hosts]:
         return host
 
     monkeypatch.setattr(joined_module, "_host_dataset", recorded)
-    yield seen
+    return seen
 
 
 async def _refused(engine: SlayerQueryEngine, query: Any) -> SlayerError:
