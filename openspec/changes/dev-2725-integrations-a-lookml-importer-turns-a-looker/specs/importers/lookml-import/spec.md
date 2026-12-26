@@ -25,6 +25,8 @@ and the **shop project**, one model `shop` with `connection: shop`:
   `sql_on: ${orders.customer_id} = ${customers.id}`) and `join: regions` (`relationship: many_to_one`,
   `sql_on: ${customers.region_id} = ${regions.id}`).
 
+Every query through an explore names that explore as its `population`.
+
 ## ADDED Requirements
 
 ### Requirement: A LookML project imports from files
@@ -310,8 +312,11 @@ explore is, with the explore's `label` and `description`. Its base member SHALL 
 explore's `from` names, else its `view_name`, else its own name, under the alias `view_name`, else the explore's name.
 Each join SHALL be a member under the join's name, over the dataset of the view its `from` names, else the view of the
 join's name; one view joined under two names SHALL be two members. A query SHALL read a view's field through the
-explore as `<explore>.<member>.<field>`. An explore whose base view did not import SHALL not import, with a report
-entry naming the view.
+explore as `<explore>.<member>.<field>`. Each member SHALL also give each field and metric it exposes a name on the
+composite itself, `<member>_<name>`, so the explore lists them as its columns; a member that is to-many from the
+composite's rows SHALL give none, its fields and metrics being read through the member only, with an informational
+report entry naming the member. An explore whose base view did not import SHALL not import, with a report entry
+naming the view.
 
 #### Scenario: The orders explore
 - **WHEN** the shop project is imported and `orders.orders.total_amount` is queried by `orders.customers.tier`
@@ -320,6 +325,17 @@ entry naming the view.
 #### Scenario: A second hop
 - **WHEN** `orders.orders.total_amount` is queried by `orders.regions.name`
 - **THEN** it returns `(North, 150)`, `(South, 70)`, `(NULL, 5)`
+
+#### Scenario: Flat names beside member paths
+- **WHEN** the shop project is imported and `orders.orders_total_amount` is queried by `orders.customers_tier`
+- **THEN** it returns `(gold, 150)`, `(silver, 70)`, `(NULL, 5)`, and the SQL catalog lists `orders_total_amount`,
+  `customers_tier` and `regions_name` among the columns of table `orders`
+
+#### Scenario: A to-many member has no flat names
+- **WHEN** explore `orders` also joins `order_items` on `${orders.id} = ${order_items.order_id}` with
+  `relationship: one_to_many`
+- **THEN** the composite has no name `order_items_sku`, `orders.order_items.sku` reads it, and the report holds an
+  informational entry naming `order_items`
 
 #### Scenario: An explore named unlike its view
 - **WHEN** explore `sales` declares `from: orders`
@@ -450,7 +466,13 @@ reported as a row-level security rule that was not converted, and the explore SH
 A dimension or measure whose `sql` reads `${<other view>.<field>}`, and a measure with a filter on another view's
 field, SHALL not import on its view's dataset. On each composite holding both views as members it SHALL import as the
 composite's own field or metric named `<member>_<field>`, where it reads as a portable expression; elsewhere it SHALL
-be dropped with a report entry.
+be dropped with a report entry. A field that reads a member which is to-many from the composite's rows, and any other
+own field or metric the composite's save rules refuse for a reason of its own (`models/composite-datasets` › A
+composite that every read would fail is refused when saved), SHALL be dropped with a report entry naming the refusal,
+and the rest of the explore SHALL import with its member paths and flat names unchanged. A refusal that names a
+member SHALL drop that member and every member joined from it, as a join that does not import does. Any other
+refusal SHALL leave the explore not imported, with a report entry naming the refusal; no composite SHALL be stored
+unresolved.
 
 #### Scenario: A measure filtered on a joined view
 - **WHEN** view `orders` declares `gold_amount` as `type: sum` over `${amount}` with `filters: [customers.tier: "gold"]`
@@ -460,12 +482,29 @@ be dropped with a report entry.
 - **WHEN** view `orders` declares `label_line` with `sql: CONCAT(${customers.name}, ' ', ${status})`
 - **THEN** `orders.orders_label_line` reads `Ann paid` for order 10
 
+#### Scenario: A dimension reading a to-many view
+- **WHEN** explore `orders` joins `order_items` one-to-many and view `orders` declares `first_sku` with
+  `sql: ${order_items.sku}`
+- **THEN** `first_sku` is dropped, the report names it and `order_items`, and `orders.orders_total_amount` by
+  `orders.customers_tier` still returns `(gold, 150)`, `(silver, 70)`, `(NULL, 5)`
+
+#### Scenario: A measure filtered on a to-many view
+- **WHEN** view `orders` declares `a_amount` as `type: sum` over `${amount}` with `filters: [order_items.sku: "a"]`
+  and the composite's save rules refuse it
+- **THEN** `a_amount` is dropped with a report entry naming the refusal, and the explore imports
+
 ### Requirement: A native derived table imports as a saved query over its explore
 
 A view with `derived_table.explore_source` SHALL import as a dataset `<view>_view` whose rows are the result of a
 query over that explore's composite: each `column` as the field or measure it names, under the column's name;
 `filters` as the query's filters, read as Looker filter expressions; each `derived_column` as a further stage where
-its `sql` reads as a portable expression. One using `bind_filters`, `bind_all_filters` or
+its `sql` reads as a portable expression. Where the explore joins the derived table's own view, directly or through
+other derived tables, the query SHALL read a hidden composite equal to the explore's without that view's member, the
+members joined from it, and the explore's own fields and metrics that read any of them; every other member, join type
+and filter SHALL be kept, so the derived table reads the rows Looker gives it. Where one of the explore's filters or
+`always_join` members depends on that view, Looker's own query for the derived table would need the derived table:
+the derived table SHALL be dropped with a report entry naming the dependency, and its join with it. One using
+`bind_filters`, `bind_all_filters` or
 `expression_custom_filter`, one whose explore did not import, and one whose `derived_column` does not read SHALL be
 dropped with a report entry.
 
@@ -473,6 +512,22 @@ dropped with a report entry.
 - **WHEN** view `customer_totals` declares `explore_source: orders` with columns `customer_id` (`orders.customer_id`)
   and `total` (`orders.total_amount`)
 - **THEN** `customer_totals_view` returns `(1, 150)`, `(2, 70)`, `(NULL, 5)`
+
+#### Scenario: Joined back into its own explore
+- **WHEN** explore `orders` also joins `customer_totals` with `relationship: many_to_one` and
+  `sql_on: ${orders.customer_id} = ${customer_totals.customer_id}`, and `orders.orders.count` is queried by
+  `orders.customer_totals.total`
+- **THEN** it returns `(150, 2)`, `(70, 1)`, `(NULL, 1)`, and `customer_totals_view` returns the same three rows as
+  before
+
+#### Scenario: Joined back, with a filter on the explore
+- **WHEN** the same explore also declares `sql_always_where: ${orders.status} = 'paid'`
+- **THEN** `customer_totals_view` returns `(1, 100)`, `(2, 70)`, `(NULL, 5)`
+
+#### Scenario: Joined back under always_join
+- **WHEN** the explore lists `customer_totals` under `always_join`
+- **THEN** `customer_totals_view` is not stored, the explore imports without that join, and the report names the
+  dependency
 
 #### Scenario: A bound filter
 - **WHEN** it also declares `bind_all_filters: yes`
@@ -482,13 +537,20 @@ dropped with a report entry.
 
 Every name the importer writes — `<view>_view`, an explore's name, `<member>_<field>`, a hidden helper — SHALL be
 unique where SLayer requires it. Where two would be equal, the one later in the project's resolved order SHALL take
-the first free of `_2`, `_3` and so on, with a report entry naming both. Two explores of one name in two models
+the first free of `_2`, `_3` and so on, with a report entry naming both. Where a member's flat names would equal a
+name the composite already has, that member's prefix SHALL become `<member>_2_`, then `_3_` and so on, reported; its
+member paths SHALL not change. Two explores of one name in two models
 mapped to one datasource SHALL import as `<model>_<explore>` each, reported. Importing the same project twice SHALL
 produce the same datasets.
 
 #### Scenario: An explore named like a view's dataset
 - **WHEN** the project declares view `orders` and an explore `orders_view`
 - **THEN** both import under distinct names and the report names the pair
+
+#### Scenario: Two members whose flat names meet
+- **WHEN** an explore has member `a` exposing field `b_c` and member `a_b` exposing field `c`
+- **THEN** the composite has `a_b_c` for the first and `a_b_2_c` for the second, both member paths read, and the
+  report names the pair
 
 #### Scenario: Two models, one explore name
 - **WHEN** models `shop` and `ops`, both mapped to `shop`, each declare explore `orders`

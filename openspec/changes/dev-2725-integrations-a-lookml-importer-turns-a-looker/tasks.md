@@ -1,9 +1,11 @@
 ## 1. Before any test is written
 
-- [ ] 1.1 Merge `origin/main` once DEV-2723 is on it, and check on a scratch dataset that a `base` composite and a
-      `relation` composite save and read, that a member alias may equal its composite's name, and that `{var}` binds
-      in a composite filter with a `query_variables` default; if any differs from `models/composite-datasets`, stop
-      and ask. Verified by the probe's output, then delete the probe.
+- [ ] 1.1 DEV-2723's local branch was merged here on 2026-12-26; merge `origin/main` again once DEV-2723 is on it.
+      Then check on a scratch dataset that a `base` composite and a `relation` composite save and read, that a member
+      alias may equal its composite's name, that `{var}` binds in a composite filter with a `query_variables`
+      default, that `flatten` with a prefix works on a `base` member and on a `relation` member, and that a
+      query-backed dataset over a composite may be a member of another composite; if any differs from
+      `models/composite-datasets`, stop and ask. Verified by the probe's output, then delete the probe.
 - [ ] 1.2 Probe that a stored dataset metric may hold a re-aggregation (`sum(max(x, partition_by=key))`) and returns
       18 for the looker shop's shipping; if not, stop and ask. Verified by the probe's output, then delete the probe.
 - [ ] 1.3 Probe that a stored metric may take `partition_by=[]` over a reference to another saved metric, and that
@@ -30,8 +32,13 @@
       measures, result-table measures, measure filters, Liquid. Verified by each scenario of those requirements
       having a test that asserts the query result and the report entries.
 - [ ] 2.4 Explore tests: composite naming and members, `from` and `view_name`, a self-join, joins and cardinality,
-      the join-tree check, the query-free forms, `fields:` and sets, always-applied filters, cross-view fields,
-      native derived tables. Verified as 2.3.
+      the join-tree check, the query-free forms, flat names and their absence on a to-many member, `fields:` and
+      sets, always-applied filters, cross-view fields and the ones the composite refuses, native derived tables and
+      one joined back into its own explore (alone, with an always-applied filter, and under `always_join`). Flat
+      names are tested on the base member, on a member of a `relation` composite, on a member whose alias equals the
+      composite's name, and where two members' flat names meet; each asserts the query paths and the SQL catalog's
+      columns. Refusals are tested per kind: an own item, a member, the whole explore. Every query names its explore
+      as `population`. Verified as 2.3.
 - [ ] 2.5 Name, report and re-import tests, and the CLI test of `slayer import-lookml` (one connection, several
       connections, counts printed). Verified as 2.3.
 - [ ] 2.6 `tests/test_lookml_adapted_forms.py`: every adapted form has a report entry marked `adapted` stating its
@@ -51,8 +58,13 @@
       resolver with its four namespaces. Verified by the resolution tests of 2.2.
 - [ ] 3.5 The view converter: sources, dimensions, time groups, measures, filters, Liquid, on the shared helpers of
       `slayer/importers/`. Verified by the tests of 2.3.
-- [ ] 3.6 The explore converter: base and join tree, composite kind, exposure, filters, cross-view fields; then
-      native derived tables. Verified by the tests of 2.4.
+- [ ] 3.6 The explore converter: base and join tree, composite kind, exposure, flat names, filters, cross-view
+      fields. Verified by the explore tests of 2.4.
+- [ ] 3.6a Saving a composite through the engine's save check and sorting each refusal into an own item, a member or
+      the explore (design decision 45). Verified by the refusal tests of 2.4.
+- [ ] 3.6b Native derived tables: the query over the explore's composite; the dependency analysis of a view joined
+      back into its explore; the hidden composite; the drop where a filter or an `always_join` member depends on the
+      view (design decision 46). Verified by the derived-table tests of 2.4.
 - [ ] 3.7 The name allocator and the writer (views and composites saved together). Verified by the tests of 2.5.
 - [ ] 3.8 `slayer/cli.py`: `import-lookml` with `--datasource`, `--connection`, `--project-path`, `--storage`,
       `--report`. Verified by the CLI test of 2.5.
@@ -65,9 +77,11 @@
       `poetry run la-arch-check` passing; if it reports a new arrow, stop and ask.
 - [ ] 4.2 `architecture/python.importers.arc42.md`: principle 1 and the purpose line, exactly as design decisions 7
       and 8. Verified by `poetry run la-arch-check` passing.
-- [ ] 4.3 `docs/lookml/lookml_import.md`: what imports, the adapted forms, what is reported, the CLI reference; a
-      `nav` entry in `zensical.toml`; `docs/reference/cli.md`; a line in `docs/index.md` and the README where the
-      other importers are listed. Verified by `tests/test_doc_examples.py` passing and the page being in `nav`.
+- [ ] 4.3 `docs/lookml/lookml_import.md`, in the page shape of `docs/CLAUDE.md`: what imports, the adapted forms,
+      what is reported; a `nav` entry in `zensical.toml`; the CLI reference regenerated with
+      `scripts/gen_cli_reference.py` from the command's help text, never edited by hand; a line in `docs/index.md`,
+      the README and `docs/concepts/composite-datasets.md` where the other importers are listed. Verified by
+      `tests/test_doc_examples.py` and `tests/test_docs_guards.py` passing.
 - [ ] 4.4 Run the enforcement bundle and the linters: `poetry run la-arch-check`,
       `npx -y likec4@1.47.0 validate architecture`, `poetry run basedpyright`, `poetry run ruff check slayer/ tests/`.
       Verified by all four passing.
