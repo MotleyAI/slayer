@@ -11,7 +11,9 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import normalized_name
 from slayer.core.query import DatasetExtension, OrderItem, QueryDimension, QueryMetric, SlayerQuery, map_filter
 from slayer.core.spine_names import TIME_SPINE_FIELD, TIME_SPINE_FIELD_TYPE, TIME_SPINE_DATASET
-from slayer.core.syntax import respell_path_heads, text_paths
+from slayer.core.syntax import (
+    AggCall, DottedRef, NamedArg, RelativeGrain, parse_expr, respell_path_heads, text_paths, walk_parsed,
+)
 from slayer.core.warnings import NameCollisionWarning
 
 
@@ -205,12 +207,33 @@ def reads_spine(text: str) -> bool:
 
 
 def is_spine_query(query: SlayerQuery) -> bool:
-    """A query rooted at the spine, or reading it in a time dimension, dimension or filter."""
+    """A query rooted at the spine, or reading it in a time dimension, dimension or filter, or filling an inner level
+    with its buckets."""
     dims = [d.field for d in query.dimensions or []]
     tds = [td.field for td in query.time_dimensions or []]
     return query.population_name == TIME_SPINE_DATASET or any(
         reads_spine(t) for t in [*dims, *tds, *(query.filter_conditions)]
-    )
+    ) or any(fills_spine(m.metric) for m in query.metrics or [] if isinstance(m.metric, str))
+
+
+def fills_spine(text: str) -> bool:
+    """``text`` partitions an aggregation inside another by a spine bucket: a filled inner level."""
+    if not reads_spine(text):
+        return False
+    try:
+        parsed = parse_expr(text)
+    except ValueError:
+        return False
+    return any(_partitions_on_spine(inner) for outer in walk_parsed(parsed) if isinstance(outer, AggCall)
+               for inner in walk_parsed(outer.source) if isinstance(inner, AggCall))
+
+
+def _partitions_on_spine(call: AggCall) -> bool:
+    values = [a.value for a in call.args if isinstance(a, NamedArg) and a.name.lower() == "partition_by"]
+    values += [v for k, v in call.kwargs if k.lower() == "partition_by"]
+    # An ``except`` key removes a member, never adds a spine bucket.
+    return any(isinstance(r, DottedRef) and r.parts[0] == TIME_SPINE_DATASET for v in values
+               if not (isinstance(v, RelativeGrain) and v.op == "except") for r in walk_parsed(v))
 
 
 def query_host(dataset: SlayerDataset, *, query: SlayerQuery) -> SlayerDataset:

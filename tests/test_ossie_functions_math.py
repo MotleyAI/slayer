@@ -15,7 +15,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_functions_fixtures import (
     BACKENDS, assert_twins, by_id, emit_fn, fn_body, fn_dataset, fn_engine, fn_query, named, refusal,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 @pytest.fixture(scope="module", params=BACKENDS)
@@ -48,7 +48,7 @@ class TestTrunc:
         resp = await engine.execute(fn_query(expr, filter=["fn.id IN (1, 2, 3)"]))
         _close(by_id(resp), TRUNCATED[expr])
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("expr", sorted(TRUNCATED))
     async def test_emits_on_every_dialect(self, expr: str, dialect: str) -> None:
         await emit_fn(fn_query(expr), dialect=dialect)
@@ -57,16 +57,21 @@ class TestTrunc:
         resp = await engine.execute(fn_query("trunc(fn.x, fn.n)", filter=["fn.id = 1"]))
         _close(by_id(resp), {1: 2.78})
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_integer_column_digits_emit(self, dialect: str) -> None:
         await emit_fn(fn_query("trunc(fn.x, fn.n)"), dialect=dialect)
 
-    @pytest.mark.parametrize("dialect", ["trino", "presto"])
+    @pytest.mark.parametrize("dialect", ["trino"])
     async def test_presto_family_truncates_digits_by_rounding(self, dialect: str) -> None:
-        # The Presto family's TRUNCATE(x, d) takes only a DECIMAL.
+        # Trino's TRUNCATE(x, d) takes only a DECIMAL.
         sql = (await emit_fn(fn_query("trunc(fn.x, 1)"), dialect=dialect)).upper()
         assert "ROUND(" in sql
         assert "TRUNCATE(" not in sql
+
+    async def test_presto_truncates_natively(self) -> None:
+        # Presto's TRUNCATE(x, d) takes a DOUBLE and a DECIMAL.
+        sql = (await emit_fn(fn_query("trunc(fn.x, 1)"), dialect="presto")).upper()
+        assert "TRUNCATE(" in sql
 
     @pytest.mark.parametrize(("expr", "expected"), [
         ("trunc(2147483647, -1)", 2147483640), ("trunc(-27, -1)", -20), ("trunc(fn.n, -1)", 0),
@@ -140,7 +145,7 @@ class TestDigitsMustBeWhole:
         assert expr.split("(", 1)[0].lower() in message, message
         assert "digit" in message, message
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     @pytest.mark.parametrize("expr", DIGIT_REFUSALS)
     async def test_refused_on_every_dialect(self, expr: str, dialect: str) -> None:
         query = fn_query(expr)
@@ -160,7 +165,7 @@ class TestAngles:
         assert math.isclose(float(row["r"]), math.pi, rel_tol=1e-12)
         assert math.isclose(float(row["d"]), 180.0, rel_tol=1e-12)
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_emits_on_every_dialect(self, dialect: str) -> None:
         await emit_fn(fn_query(named("radians(fn.x)", "r"), named("degrees(fn.x)", "d")), dialect=dialect)
 

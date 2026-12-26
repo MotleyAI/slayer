@@ -42,6 +42,7 @@ from slayer.core.keys import (
     FieldKey,
     TimeTruncKey,
     TransformKey,
+    Phase,
 )
 from slayer.core.keys import Grain
 from slayer.core.models import DatasetField, SlayerDataset
@@ -52,6 +53,7 @@ from slayer.engine.compile.projection import _iter_slot_deps
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.core.syntax import parse_expr
+from slayer.ir.planned import slots_in_phase
 
 
 # ---------------------------------------------------------------------------
@@ -514,7 +516,7 @@ class TestTransformInnerIdentity:
         })
         planned = plan_query(query=q, bundle=_bundle())
         agg_slots = [
-            s for s in planned.aggregate_slots
+            s for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey)
             and getattr(s.key.source, "leaf", None) == "amount"
             and s.key.agg == "sum"
@@ -541,7 +543,7 @@ class TestTransformInnerIdentity:
         )
         planned = plan_query(query=q, bundle=_bundle())
         agg_slots = [
-            s for s in planned.aggregate_slots
+            s for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey)
             and getattr(s.key.source, "leaf", None) == "amount"
             and s.key.agg == "sum"

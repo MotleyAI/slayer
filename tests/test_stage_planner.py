@@ -20,6 +20,7 @@ import pytest
 
 from slayer.core.enums import DataType
 from slayer.core.errors import UnknownReferenceError
+from slayer.core.keys import AggregateKey, Phase
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -95,8 +96,7 @@ class TestSingleStage:
         # One slot in projection.
         assert len(planned.projection) == 1
         slot_id = planned.projection[0]
-        slots = planned.row_slots + planned.aggregate_slots
-        agg_slots = [s for s in slots if s.id == slot_id]
+        agg_slots = [s for s in planned.slots if s.id == slot_id]
         assert len(agg_slots) == 1
 
     def test_dimension_plus_measure(self):
@@ -118,6 +118,41 @@ class TestSingleStage:
         planned = plan_query(query=q, bundle=_bundle())
         # One typed mask per filter conjunct.
         assert len(planned.masks) == 1
+
+
+def _intern_index(slot) -> int:
+    return int(slot.id.removeprefix("s"))
+
+
+class TestPlanOrder:
+    def test_slots_grouped_by_phase_in_intern_order(self):
+        """Order wrap and mask intern after the declared metrics, yet land in their phase's group."""
+        q = SlayerQuery.model_validate({
+            "population": "orders",
+            "dimensions": ["orders.status"],
+            "metrics": [{"metric": "sum(orders.amount)", "alias": "rev"},
+                        {"metric": "rank(sum(orders.amount), direction='desc')", "alias": "rk"}],
+            "filters": ["count(orders.id) > 1"],
+            "order": [{"field": "orders.amount", "direction": "desc"}],
+        })
+        planned = plan_query(query=q, bundle=_bundle())
+        by_id = {s.id: s for s in planned.slots}
+        [mask] = [by_id[m.slot_id] for m in planned.masks]
+        [wrap] = [by_id[o.slot_id] for o in planned.order]
+        declared = max(_intern_index(by_id[sid]) for sid in planned.projection)
+        assert mask.hidden
+        assert wrap.hidden
+        assert isinstance(wrap.key, AggregateKey)
+        assert wrap.phase is Phase.AGGREGATE
+        assert _intern_index(mask) > declared
+        assert _intern_index(wrap) > declared
+        assert {s.phase for s in planned.slots} == {Phase.ROW, Phase.AGGREGATE, Phase.POST}
+
+        phases = [s.phase for s in planned.slots]
+        assert phases == sorted(phases)
+        for phase in Phase:
+            indices = [_intern_index(s) for s in planned.slots if s.phase is phase]
+            assert indices == sorted(indices)
 
 
 # ---------------------------------------------------------------------------

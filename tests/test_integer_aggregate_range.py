@@ -8,6 +8,8 @@ from slayer.core.query import SlayerQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import generate_from_planned
+from slayer.ir.planned import slots_in_phase
+from slayer.core.keys import Phase
 
 duckdb = pytest.importorskip("duckdb")
 
@@ -57,7 +59,7 @@ def test_inferred_integer_aggregate_preserves_native_range(integer_orders: Slaye
     # first/last desugar onto the regroup primitive: their public
     # slot is ROW-phase; the other aggregations keep an AGGREGATE-phase slot.
     slot = next(
-        s for s in (*planned.aggregate_slots, *planned.row_slots)
+        s for s in (*slots_in_phase(planned.slots, phase=Phase.AGGREGATE), *slots_in_phase(planned.slots, phase=Phase.ROW))
         if s.declared_name == f"amount_{aggregation}"
     )
     assert slot.type is DataType.INTEGER
@@ -162,5 +164,5 @@ def test_inferred_integer_sum_preserves_null_and_empty_semantics(integer_orders:
 
 def test_query_type_override_wins_over_saved_integer_type(integer_orders: SlayerDataset):
     sql, planned = _sql(dataset=integer_orders, metrics=[{"metric": "orders.as_int", "datatype": "Float"}])
-    assert planned.aggregate_slots[0].type is DataType.FLOAT
+    assert slots_in_phase(planned.slots, phase=Phase.AGGREGATE)[0].type is DataType.FLOAT
     assert "CAST(SUM(orders.amount) AS DOUBLE)" in sql

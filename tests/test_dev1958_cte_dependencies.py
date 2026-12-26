@@ -26,8 +26,9 @@ from tests._dev1832_fixtures import (
     monthly_q,
 )
 from tests._engine_helpers import _extract_cte_body
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
-DIALECTS = ["postgres", "sqlite", "duckdb", "mysql", "tsql", "bigquery", "snowflake"]
+DIALECTS = TIER1_DIALECTS
 SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.ordered_at])"
 REGION_SHARE = "sum(monthly.amount) / sum(monthly.amount, partition_by=[monthly.region])"
 DEGENERATE_SHARE = "sum(monthly.amount) / max(sum(monthly.amount, partition_by=[monthly.region]), partition_by=monthly.region)"
@@ -43,7 +44,7 @@ def _q(expression: str, *, date_range: bool = False):
 
 
 def _ctes(sql: str) -> list[str]:
-    return re.findall(r"\b(\w+) AS \(", sql)
+    return re.findall(r"\b(\w+)\"? AS \(", sql)
 
 
 def _only(names: list[str], pattern: str) -> str:
@@ -79,8 +80,8 @@ class TestShiftedProducerOrdering:
         shifted = _only(names, r"shifted_\w+")
         assert names.index(carried) < names.index(shifted)
         assert _reaches(sql, shifted, carried)
-        assert_dependency_ordered_ctes(sql, dialect=dialect)
-        assert_scope_closed(sql, dialect=dialect)
+        assert_dependency_ordered_ctes(sql, dialect=sqlglot_name(dialect))
+        assert_scope_closed(sql, dialect=sqlglot_name(dialect))
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     async def test_over_interned_base_producer(self, dialect) -> None:
@@ -90,8 +91,8 @@ class TestShiftedProducerOrdering:
         shifted = _only(names, r"shifted_\w+")
         assert names.index(month_cm) < names.index(shifted)
         assert _reaches(sql, shifted, month_cm)
-        assert_dependency_ordered_ctes(sql, dialect=dialect)
-        assert_scope_closed(sql, dialect=dialect)
+        assert_dependency_ordered_ctes(sql, dialect=sqlglot_name(dialect))
+        assert_scope_closed(sql, dialect=sqlglot_name(dialect))
 
     async def test_frame_mask_splits_base_and_shifted_producers(self) -> None:
         sql = await gen(_q(SHARE, date_range=True))

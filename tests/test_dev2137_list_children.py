@@ -66,17 +66,17 @@ class TestTheChild:
         parent = contractors_dataset()
         skills = parent.get_field("skills")
         assert skills is not None
-        assert list_child(parent=parent, field=skills) is list_child(parent=parent, field=skills)
+        assert list_child(parent=parent, field=skills, datasets_by_name={}) is list_child(parent=parent, field=skills, datasets_by_name={})
 
     def test_a_changed_parent_gets_a_fresh_child(self) -> None:
         parent = contractors_dataset()
         skills = parent.get_field("skills")
         assert skills is not None
-        first = list_child(parent=parent, field=skills)
+        first = list_child(parent=parent, field=skills, datasets_by_name={})
         retyped = skills.model_copy(update={"element_type": DataType.INTEGER})
         changed = parent.model_copy(update={
             "data_source": "other", "fields": [retyped if c is skills else c for c in parent.fields]})
-        child = list_child(parent=changed, field=retyped)
+        child = list_child(parent=changed, field=retyped, datasets_by_name={})
         assert child is not first
         value = child.get_field("value")
         assert value is not None
@@ -86,9 +86,9 @@ class TestTheChild:
         parent = contractors_dataset()
         skills = parent.get_field("skills")
         assert skills is not None
-        first = list_child(parent=parent, field=skills)
+        first = list_child(parent=parent, field=skills, datasets_by_name={})
         skills.element_type = DataType.INTEGER
-        child = list_child(parent=parent, field=skills)
+        child = list_child(parent=parent, field=skills, datasets_by_name={})
         value = child.get_field("value")
         assert child is not first
         assert value is not None

@@ -4,20 +4,17 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import duckdb
 import pytest
 
-from slayer.core.models import DatasourceConfig, SlayerDataset
+from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
-from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
-from slayer.storage.yaml_storage import YAMLStorage
-from tests._engine_helpers import owned_query_engine
+from tests._shop_ingest import SHOP, ingest, shop_engine, stored
 
-SHOP = "shop"
 BACKENDS = ["sqlite", "duckdb"]
 NAME_KEY = ["first_name", "last_name"]
 
@@ -103,23 +100,6 @@ def _datasource(backend: str, tmp_path: Path, statements: Sequence[str]) -> Data
     return DatasourceConfig(name=SHOP, type=backend, database=str(path))
 
 
-@contextlib.asynccontextmanager
-async def _engine(tmp_path: Path, ds: DatasourceConfig) -> AsyncGenerator[SlayerQueryEngine]:
-    async with owned_query_engine(storage=YAMLStorage(base_dir=str(tmp_path / "store")), datasources=[ds]) as eng:
-        yield eng
-
-
-async def _ingest(eng: SlayerQueryEngine, ds: DatasourceConfig) -> None:
-    result = await eng.ingest_idempotent(ds)
-    assert not result.errors, result.errors
-
-
-async def _stored(eng: SlayerQueryEngine, name: str) -> SlayerDataset:
-    dataset = await eng.storage.get_dataset(name, data_source=SHOP)
-    assert dataset is not None
-    return dataset
-
-
 def _key_sets(keys: list[list[str]]) -> list[list[str]]:
     return sorted(sorted(k) for k in keys)
 
@@ -134,9 +114,9 @@ def _joins_people_inline(sql: str | None) -> bool:
 async def test_a_composite_unique_constraint_is_declared(backend: str, tmp_path: Path) -> None:
     """Scenario: A composite unique constraint is declared."""
     ds = _datasource(backend, tmp_path, (*PEOPLE, *BADGES))
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        people = await _stored(eng, "people")
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        people = await stored(eng, "people")
         resp = await eng.execute(SlayerQuery.model_validate(POINTS_BY_CITY))
     assert people.primary_key == ["id"]
     assert people.unique_keys == [NAME_KEY]
@@ -149,12 +129,12 @@ async def test_a_composite_unique_constraint_is_declared(backend: str, tmp_path:
 async def test_reingestion_adds_the_key_to_a_stored_dataset(backend: str, tmp_path: Path) -> None:
     """Scenario: Re-ingestion adds the key to a stored dataset."""
     ds = _datasource(backend, tmp_path, PEOPLE)
-    async with _engine(tmp_path, ds) as eng:
+    async with shop_engine(tmp_path, ds) as eng:
         _write_legacy(tmp_path, PEOPLE_2_3)
-        before = await _stored(eng, "people")
+        before = await stored(eng, "people")
         assert before.enforced_keys == [["id"]]
-        await _ingest(eng, ds)
-        people = await _stored(eng, "people")
+        await ingest(eng, ds)
+        people = await stored(eng, "people")
     assert people.unique_keys == [NAME_KEY]
     assert people.primary_key == ["id"]
     assert _key_sets(people.enforced_keys) == [NAME_KEY, ["id"]]
@@ -165,10 +145,10 @@ async def test_reingestion_adds_the_key_to_a_stored_dataset(backend: str, tmp_pa
 async def test_reingestion_keeps_an_unenforced_declared_key(backend: str, tmp_path: Path) -> None:
     """Re-ingestion adds a missing key and never removes one."""
     ds = _datasource(backend, tmp_path, PEOPLE)
-    async with _engine(tmp_path, ds) as eng:
+    async with shop_engine(tmp_path, ds) as eng:
         _write_legacy(tmp_path, PEOPLE_2_3_CITY_UNIQUE)
-        await _ingest(eng, ds)
-        people = await _stored(eng, "people")
+        await ingest(eng, ds)
+        people = await stored(eng, "people")
     assert _key_sets(people.unique_keys) == [["city"], NAME_KEY]
     assert people.primary_key == ["id"]
     assert _key_sets(people.enforced_keys) == [NAME_KEY, ["id"]]
@@ -178,17 +158,17 @@ async def test_reingestion_keeps_an_unenforced_declared_key(backend: str, tmp_pa
 async def test_a_dropped_composite_constraint_clears_its_enforcement(backend: str, tmp_path: Path) -> None:
     """Scenario: A dropped composite constraint clears its enforcement."""
     ds = _datasource(backend, tmp_path, PEOPLE)
-    async with _engine(tmp_path, ds) as eng:
-        await _ingest(eng, ds)
-        assert _key_sets((await _stored(eng, "people")).enforced_keys) == [NAME_KEY, ["id"]]
+    async with shop_engine(tmp_path, ds) as eng:
+        await ingest(eng, ds)
+        assert _key_sets((await stored(eng, "people")).enforced_keys) == [NAME_KEY, ["id"]]
     _run(backend, Path(ds.database or ""), PEOPLE_WITHOUT_UNIQUE)
-    async with _engine(tmp_path, ds) as eng:
+    async with shop_engine(tmp_path, ds) as eng:
         entries = await eng.validate_datasets(data_source=SHOP)
         texts = [json.dumps(e.model_dump(mode="json")) for e in entries if e.dataset_name == "people"]
         assert any("enforced" in t and "first_name" in t for t in texts), texts
         result = await eng.apply_drift_deletes(entries)
         assert not result.errors, result.errors
-        people = await _stored(eng, "people")
+        people = await stored(eng, "people")
     assert people.enforced_keys == [["id"]]
     assert people.unique_keys == [NAME_KEY]
     assert people.primary_key == ["id"]

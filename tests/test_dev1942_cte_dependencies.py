@@ -36,8 +36,9 @@ from tests._dev1832_fixtures import (
     month_td,
     monthly_q,
 )
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
-DIALECTS = ["postgres", "sqlite", "duckdb", "mysql", "tsql", "bigquery", "snowflake"]
+DIALECTS = TIER1_DIALECTS
 
 _X = "sum(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
 _Y = "max(monthly.amount, partition_by=[monthly.region, monthly.ordered_at])"
@@ -55,7 +56,7 @@ async def exec_backend(request):
 
 def _cm_ctes_in_order(sql: str) -> list[str]:
     """The ``_cm_*`` producer CTE names in declaration order."""
-    return re.findall(r"(_cm_\w+) AS \(", sql)
+    return re.findall(r"(_cm_\w+)\"? AS \(", sql)
 
 
 # --------------------------------------------------------------------------- #
@@ -125,8 +126,8 @@ class TestDualPhaseEmissionOrder:
         carrier, reagg = next(c for c in ctes if not c.startswith("_cm_monthly__")), next(
             c for c in ctes if c.startswith("_cm_monthly__"))
         assert ctes.index(carrier) < ctes.index(reagg)  # nested producer first
-        assert_dependency_ordered_ctes(sql, dialect=dialect)
-        assert_scope_closed(sql, dialect=dialect)
+        assert_dependency_ordered_ctes(sql, dialect=sqlglot_name(dialect))
+        assert_scope_closed(sql, dialect=sqlglot_name(dialect))
 
     async def test_two_distinct_nested_hoists_each_order_their_carrier(self) -> None:
         # Two re-aggregations (min over amount:sum, max over amount:max) each dual-phase:

@@ -11,7 +11,7 @@ Two layers are tested here:
   never mutated).
 
 Integration coverage on DuckDB lives in
-``tests/integration/test_schema_drift_duckdb.py``.
+``tests/_duckdb_family_suite.py::SchemaDriftChecks``.
 """
 
 from __future__ import annotations

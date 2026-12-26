@@ -61,7 +61,7 @@ accepted: joins of every type, subqueries, CTEs, set operators, grouping sets, `
 - **THEN** each returns the rows `execute_slayer_sql` returns for it; the last returns the one row `(1)`, not rows of the dataset `emp`
 
 #### Scenario: Upstream's Layer 2 cases over the wire
-- **WHEN** every case of upstream's `compliance/query` runs through the Postgres wire on DuckDB, under `slayer` and under `ossie-l2`
+- **WHEN** every case of upstream's `compliance/query` runs through the Postgres wire on DuckDB, under `slayer` and under `ossie`
 - **THEN** each has the state the gate declares for it through `execute_slayer_sql`: a result case returns its expected rows, an error case is refused
 
 #### Scenario: Unaliased result names
@@ -101,21 +101,26 @@ its base type on the Postgres wire, and with the measure marker of `facade/disco
 - **THEN** the first two return no rows under the eight field columns of `emp` followed by its measure columns, each typed as listed, and the third no rows under one numeric column `sum_sal`
 
 ### Requirement: Earlier schema names keep resolving
-A data statement naming a relation by a schema a wire protocol advertised before this change — `public`, a
-datasource's `postgres_schema`, or on Flight SQL the datasource's name — SHALL resolve to the dataset it resolved to
-before, when no model of that name exists. These names SHALL NOT be advertised (`facade/discovery`). A name that is
-both a model and an earlier schema name SHALL be read as the model.
+A data statement naming a relation by a schema a wire protocol advertised before this change — `public` or a
+datasource's `postgres_schema` — SHALL resolve to the dataset it resolved to before, when no model of that name
+exists, on the Postgres wire and on Flight SQL alike. A datasource's own name SHALL resolve as every SQL door reads
+it (`lang/relations`). These names SHALL NOT be advertised (`facade/discovery`). A name that is both a model and an
+earlier schema name SHALL be read as the model.
 
 #### Scenario: public
 - **WHEN** a Postgres-wire client runs `SELECT job FROM "public"."emp" LIMIT 1` against a datasource whose `postgres_schema` is unset
 - **THEN** it returns a row of `emp`, and `information_schema.schemata` lists no `public`
+
+#### Scenario: The datasource name on both wires
+- **WHEN** a Postgres-wire client and a Flight SQL client each run `SELECT AGG(emp_count) AS n FROM query.emp` against the scott store, whose datasource is `query`
+- **THEN** each returns `n = 14`, and neither lists a schema `query`
 
 ### Requirement: Errors carry a SQLSTATE by error type
 A wire protocol SHALL report a failed data statement by the type of its error, not by its message. On the Postgres
 wire: a syntax error `42601`; an unknown relation `42P01`; an ambiguous relation `42P09`; an unknown column `42703`;
 an ambiguous column `42702`; a set-operation column mismatch `42804`; a scalar subquery returning more than one row
 `21000`; an invalid setting or conformance value `22023`; a form SLayer SQL does not support yet `0A000`; a measure
-used with no meaning, a statement refused under `ossie-l2`, and every other refusal of SLayer SQL or the engine
+used with no meaning, a statement refused under `ossie`, and every other refusal of SLayer SQL or the engine
 `42000`; a database's own error, the database's SQLSTATE where it gives one. The message SHALL be the error's message,
 with its position for a syntax error. Flight SQL SHALL report the same failures as `INVALID_ARGUMENT` with the same
 message, and a database's own error as it does today. The same mapping SHALL apply to a simple query, `Parse`,

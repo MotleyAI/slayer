@@ -11,7 +11,7 @@ from slayer.core.syntax import bind_variables, parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2120_fixtures import (
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     emit_lib,
     lib_engine,
     lib_ids,
@@ -135,7 +135,7 @@ class TestPortableSubset:
     async def test_subset_construct_accepted(self, engine: SlayerQueryEngine, pattern: str) -> None:
         await engine.execute(lib_query(filters=[f"regexp_like(lib.word, '{pattern}')"]))
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_classes_emit_as_ascii(self, dialect: str) -> None:
         sql = await emit_lib(lib_query(filters=["regexp_like(lib.word, '^\\d+$')"]), dialect=dialect)
         assert "0-9" in sql, sql

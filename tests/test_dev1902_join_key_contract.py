@@ -134,15 +134,11 @@ class TestSourceSideAtConstruction:
             _orders(fk, pairs=[["customer_id", "id"]])
 
     @pytest.mark.parametrize("pair", [["customers.id", "id"], ["customer_id", "c.id"],
-                                      ["cust:id", "id"], ["customer_id", "c:id"]])
+                                      ["cust:id", "id"], ["customer_id", "c:id"],
+                                      ["__slayer_k", "id"], ["customer_id", "__slayer_k"]])
     def test_a_key_entry_names_a_field_of_any_name(self, pair):
         rel = DatasetRelationship(to="customers", from_columns=[pair[0]], to_columns=[pair[1]])
         assert rel.column_pairs == [(pair[0], pair[1])]
-
-    @pytest.mark.parametrize("pair", [["__slayer_k", "id"], ["customer_id", "__slayer_k"]])
-    def test_a_reserved_key_entry_is_refused(self, pair):
-        with pytest.raises(ValueError, match="must not"):
-            DatasetRelationship(to="customers", from_columns=[pair[0]], to_columns=[pair[1]])
 
     def test_model_validate_path_rejects_too(self):
         with pytest.raises(ValueError, match="key 'customer_id'"):

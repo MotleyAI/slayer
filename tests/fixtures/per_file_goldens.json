@@ -6,10 +6,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -32,6 +34,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -46,21 +49,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Customers\"",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -70,6 +76,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": null,
      "source_kind": null,
@@ -84,21 +91,23 @@
        ],
        "population": "orders",
        "population_inferred": false,
-       "version": 25,
+       "version": 26,
        "whole_periods_only": false
       }
      ],
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -108,21 +117,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "crm_seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -145,6 +157,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -171,6 +184,7 @@
        "meta": null,
        "name": "name",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -197,6 +211,7 @@
        "meta": null,
        "name": "region",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -213,21 +228,24 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "customers",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -250,6 +268,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -276,6 +295,7 @@
        "meta": null,
        "name": "order_id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -302,6 +322,7 @@
        "meta": null,
        "name": "qty",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -331,10 +352,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "id"
@@ -352,6 +375,7 @@
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "order_id"
@@ -371,16 +395,18 @@
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": "saved among every kind of peer",
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -403,6 +429,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -429,6 +456,7 @@
        "meta": null,
        "name": "customer_id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -455,6 +483,7 @@
        "meta": null,
        "name": "amount",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -496,10 +525,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "customer_id"
@@ -519,16 +550,18 @@
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -551,6 +584,7 @@
        "meta": null,
        "name": "name",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -577,6 +611,7 @@
        "meta": null,
        "name": "opened_on",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -603,6 +638,7 @@
        "meta": null,
        "name": "opened_at",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -629,6 +665,7 @@
        "meta": null,
        "name": "label",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -645,21 +682,24 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -682,6 +722,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -708,6 +749,7 @@
        "meta": null,
        "name": "region",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -724,10 +766,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "region"
@@ -747,14 +791,14 @@
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: source or source_queries (none specified). [type=value_error, input_value={'version': 36, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, DatasetSourceModeError: Dataset 'broken' must have exactly one of source, source_queries and composite; got none of 'source', 'source_queries' and 'composite'. [type=value_error, input_value={'version': 37, 'name': '...elds': [{'name': 'id'}]}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -782,7 +826,7 @@
   },
   "texts": {
    "Customers-aabe76f1f4ec.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Customers\n  source: '\"Customers\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
-   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: ae4ab5a60e4e1f716138e09ef90804524f5d16ab1f341d3847da75170b00125c\n      kind: dataset\n      source:\n        source_queries:\n        - version: 25\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
+   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: a0e7edb73ad4002ef20fe2647d3234f3e4922b976677ec9f8cfee29fb628e8c0\n      kind: dataset\n      source:\n        source_queries:\n        - version: 26\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
    "crm.semantic_model.yaml": "version: 0.3.0.dev0\nname: crm\ndatasets:\n- name: crm_seed\n  iri: crm_seed.dataset.yaml\n- name: Customers\n  iri: Customers-aabe76f1f4ec.dataset.yaml\n",
    "crm_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: crm_seed\n  source: crm_seed\n",
    "customers.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: customers\n  source: customers\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: name\n    expression:\n      sql: name\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
@@ -800,10 +844,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -826,6 +872,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -840,21 +887,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Customers\"",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -864,6 +914,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": null,
      "source_kind": null,
@@ -878,21 +929,23 @@
        ],
        "population": "orders",
        "population_inferred": false,
-       "version": 25,
+       "version": 26,
        "whole_periods_only": false
       }
      ],
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -902,21 +955,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "crm_seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -939,6 +995,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -965,6 +1022,7 @@
        "meta": null,
        "name": "name",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -991,6 +1049,7 @@
        "meta": null,
        "name": "region",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1007,21 +1066,24 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "customers",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1044,6 +1106,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1070,6 +1133,7 @@
        "meta": null,
        "name": "order_id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1096,6 +1160,7 @@
        "meta": null,
        "name": "qty",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1125,10 +1190,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "id"
@@ -1146,6 +1213,7 @@
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "order_id"
@@ -1165,16 +1233,18 @@
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": "saved among every kind of peer",
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1197,6 +1267,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1223,6 +1294,7 @@
        "meta": null,
        "name": "customer_id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1249,6 +1321,7 @@
        "meta": null,
        "name": "amount",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1290,10 +1363,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "customer_id"
@@ -1313,16 +1388,18 @@
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1345,6 +1422,7 @@
        "meta": null,
        "name": "name",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1371,6 +1449,7 @@
        "meta": null,
        "name": "opened_on",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1397,6 +1476,7 @@
        "meta": null,
        "name": "opened_at",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1423,6 +1503,7 @@
        "meta": null,
        "name": "label",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1439,21 +1520,24 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1476,6 +1560,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1502,6 +1587,7 @@
        "meta": null,
        "name": "region",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1518,10 +1604,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "region"
@@ -1541,14 +1629,14 @@
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [
     [
      "dataset",
      "broken",
-     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, Dataset 'broken' must specify exactly one source: source or source_queries (none specified). [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 36}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
+     "StoredDocumentLoadError: shop.broken: 1 validation error for SlayerDataset\n  Value error, DatasetSourceModeError: Dataset 'broken' must have exactly one of source, source_queries and composite; got none of 'source', 'source_queries' and 'composite'. [type=value_error, input_value={'fields': [{'name': 'id'...'broken', 'version': 37}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/<version>/v/value_error"
     ]
    ],
    "ignored": [],
@@ -1576,7 +1664,7 @@
   },
   "texts": {
    "Customers-aabe76f1f4ec.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: Customers\n  source: '\"Customers\"'\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n",
-   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: ae4ab5a60e4e1f716138e09ef90804524f5d16ab1f341d3847da75170b00125c\n      kind: dataset\n      source:\n        source_queries:\n        - version: 25\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
+   "by_region.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: by_region\n  source: by_region\n  nonportable_extensions:\n  - vendor_name: SLAYER\n    data:\n      version: 4\n      entity: by_region\n      fingerprint: a0e7edb73ad4002ef20fe2647d3234f3e4922b976677ec9f8cfee29fb628e8c0\n      kind: dataset\n      source:\n        source_queries:\n        - version: 26\n          population: orders\n          metrics:\n          - orders.revenue\n          dimensions:\n          - customers.region\n",
    "crm.semantic_model.yaml": "version: 0.3.0.dev0\nname: crm\ndatasets:\n- name: crm_seed\n  iri: crm_seed.dataset.yaml\n- name: Customers\n  iri: Customers-aabe76f1f4ec.dataset.yaml\n",
    "crm_seed.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: crm_seed\n  source: crm_seed\n",
    "customers.dataset.yaml": "version: 0.3.0.dev0\ndataset:\n  name: customers\n  source: customers\n  fields:\n  - name: id\n    expression:\n      sql: id\n    datatype: String\n  - name: name\n    expression:\n      sql: name\n    datatype: String\n  - name: region\n    expression:\n      sql: region\n    datatype: String\n  primary_key:\n  - id\n",
@@ -1594,10 +1682,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -1607,21 +1697,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "bar",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -1631,21 +1724,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1668,6 +1764,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1682,12 +1779,13 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [
@@ -1738,10 +1836,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -1751,21 +1851,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "bar",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -1775,21 +1878,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1812,6 +1918,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1826,12 +1933,13 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [
@@ -1882,10 +1990,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1908,6 +2018,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -1922,12 +2033,13 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [
@@ -1963,10 +2075,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -1989,6 +2103,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2003,12 +2118,13 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [
@@ -2044,10 +2160,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2070,6 +2188,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2084,21 +2203,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -2108,21 +2230,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2145,6 +2270,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2159,12 +2285,13 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [],
@@ -2196,10 +2323,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2222,6 +2351,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2236,21 +2366,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -2260,21 +2393,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2297,6 +2433,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2311,12 +2448,13 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [],
@@ -2348,10 +2486,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2374,6 +2514,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2388,21 +2529,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -2412,21 +2556,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2449,6 +2596,7 @@
        "meta": null,
        "name": "name",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2475,6 +2623,7 @@
        "meta": null,
        "name": "opened_on",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2501,6 +2650,7 @@
        "meta": null,
        "name": "opened_at",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2527,6 +2677,7 @@
        "meta": null,
        "name": "label",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2543,12 +2694,13 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [],
@@ -2578,10 +2730,12 @@
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2604,6 +2758,7 @@
        "meta": null,
        "name": "id",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2618,21 +2773,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [],
      "filters": [],
      "hidden": false,
@@ -2642,21 +2800,24 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     },
     {
      "access_tags": [],
      "aggregations": [],
      "ai_context": null,
+     "composite": null,
      "data_source": "shop",
      "default_time_dimension": null,
      "description": null,
      "enforced_keys": [],
+     "enforced_not_null": [],
      "fields": [
       {
        "ai_context": null,
@@ -2679,6 +2840,7 @@
        "meta": null,
        "name": "name",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2705,6 +2867,7 @@
        "meta": null,
        "name": "opened_on",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2731,6 +2894,7 @@
        "meta": null,
        "name": "opened_at",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2757,6 +2921,7 @@
        "meta": null,
        "name": "label",
        "nonportable_extensions": null,
+       "not_null": false,
        "sampled": null,
        "sampled_values": null,
        "sql": null,
@@ -2773,12 +2938,13 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
      "unique_keys": [],
-     "version": 36
+     "version": 37
     }
    ],
    "failures": [],

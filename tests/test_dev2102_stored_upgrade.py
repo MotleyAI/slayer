@@ -9,6 +9,7 @@ import pytest
 
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.core.query import DatasetExtension, SlayerQuery, query_stages
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.database import engine_factory
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.memories.models import Memory
@@ -60,7 +61,8 @@ def quiet() -> Iterator[list[warnings.WarningMessage]]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         yield caught
-    assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)] == []
+    assert [str(w.message) for w in caught if issubclass(w.category, FutureWarning)
+        and not isinstance(w.message, SlayerStoredUpgradeNeededWarning)] == []
 
 
 @pytest.fixture

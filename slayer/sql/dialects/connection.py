@@ -24,6 +24,11 @@ CONNECTION_FIELDS: frozenset[str] = frozenset({
     "credentials_json", "oauth_credentials_json", *TIER2_CONNECTION_FIELDS,
 })
 
+#: Everything of a datasource an offline compile never reads: how to connect, and the identity it is stored under.
+OFFLINE_UNREAD_FIELDS: frozenset[str] = CONNECTION_FIELDS | {
+    "connection_string", "postgres_schema", "transaction_pooler", "name", "type",
+}
+
 #: Seconds a connection may take to establish, unless ``connect_timeout`` says otherwise.
 DEFAULT_CONNECT_TIMEOUT = 30.0
 

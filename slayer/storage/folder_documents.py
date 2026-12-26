@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from slayer.core.composite import members_first
 from slayer.core import slayer_extension as ext
 from slayer.core.errors import ModelResolutionError, OssieDocumentInvalidError, UnreadableDocumentError
 from slayer.core.granularity import CustomGranularity
@@ -150,14 +151,15 @@ class Reading:
     def held(self, resolved: Resolved) -> list[SlayerDataset]:
         """A stored model's datasets as a load reads them; shared, never to be changed."""
         return document_decomposition(document=resolved.document, name=resolved.name, data_source=self.data_source,
-                                      ds_type=self.ds_type, granularities=self.granularities, shared=True).datasets
+                                      ds_type=self.ds_type, granularities=self.granularities, shared=True,
+                                      stored=True).datasets
 
     def datasets(self, edit: ModelEdit) -> dict[str, SlayerDataset]:
         """``edit``'s datasets as a load reads them, by case-folded name; shared, never to be changed."""
         if not edit.datasets():
             return {}
         decomposed = document_decomposition(document=edit.document, name=edit.name, data_source=self.data_source,
-                                            ds_type=self.ds_type, granularities=self.granularities)
+                                            ds_type=self.ds_type, granularities=self.granularities, stored=True)
         return {d.name.casefold(): d for d in decomposed.datasets}
 
 
@@ -297,7 +299,7 @@ class FolderDocuments:
         """As ``save_dataset`` for each in turn; each run of one datasource's datasets written in one folder
         transaction."""
         out: list[Any] = []
-        for _, group in itertools.groupby(datasets, key=lambda d: d.data_source):
+        for _, group in itertools.groupby(members_first(datasets), key=lambda d: d.data_source):
             run = list(group)
             save = self._save_run if len(run) > 1 else self._save_in_turn  # type: ignore[attr-defined]
             found = await save(run, failures=failures, stop=stop_at_first_failure)
@@ -317,7 +319,11 @@ class FolderDocuments:
 
     async def _list_semantic_model_identities(self) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
-        for ds in await self._folder_data_sources():
+        sources = await self._folder_data_sources()
+        batch = BATCH.get()
+        if batch is not None and batch.owner is self and batch.data_source not in sources:
+            sources = sorted([*sources, batch.data_source])  # a bulk save's first documents, not yet written
+        for ds in sources:
             layout = classify(await self._read_folder(ds))
             out += [(ds, n) for n in sorted({*layout.models, *layout.unreadable})]
         return out

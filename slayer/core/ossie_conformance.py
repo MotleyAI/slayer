@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import (
     AMBIGUOUS_WEEKDAY_NAMES, BUILTIN_AGGREGATIONS, DATE_PART_ALIASES, PART_ONLY_WORDS, SHADOWABLE_PART_CALLS,
-    Conformance, ResultBinding, SqlConformance,
-    normalize_aggregation_name,
+    Conformance, ResultBinding, normalize_aggregation_name,
 )
+from slayer.core.deprecation import deprecated_input
 from slayer.core.errors import ResultBindingError, UnknownConformanceError
 from slayer.core.keys import SCALAR_SPECS, SCALAR_SPELLING_REGISTRY, SCALAR_SPELLINGS
 from slayer.core.legacy_spellings import LegacySpan
@@ -30,8 +30,9 @@ from slayer.core.syntax import (
     statement_expression_reading, unwindowable_function, variable_names, walk_parsed,
 )
 
-__all__ = ["FilterReading", "is_iso_temporal", "parse_conformance", "parse_result_binding", "parse_sql_conformance",
-           "read_expression", "read_filter"]
+__all__ = ["NATIVE_OSSIE", "STATEMENT_OSSIE", "ConformanceChoice", "FilterReading", "is_iso_temporal",
+           "parse_conformance", "parse_result_binding", "parse_sql_conformance", "read_conformance", "read_expression",
+           "read_filter"]
 
 #: Ossie's comparison operators (``is`` / ``is not`` only against NULL).
 OSSIE_COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">=", "in", "not in", "is", "is not", "is distinct from",
@@ -99,34 +100,62 @@ class FilterReading(BaseModel):
     measures: bool = False
 
 
-def parse_conformance(value: Any) -> Conformance:
-    """``value`` as a conformance; raises ``UnknownConformanceError`` naming the two values."""
-    try:
-        return Conformance(value)
-    except ValueError:
-        raise UnknownConformanceError(value) from None
+#: The deprecated spelling of ``ossie`` a native query takes, and the one a SLayer SQL statement takes.
+NATIVE_OSSIE = "ossie-l3"
+STATEMENT_OSSIE = "ossie-l2"
+
+
+class ConformanceChoice(BaseModel):
+    """A conformance as read, and the deprecated spelling it was written in, if any."""
+
+    model_config = ConfigDict(frozen=True)
+
+    conformance: Conformance
+    deprecated: Optional[str] = None
+
+    def warnings(self) -> List[Any]:
+        """The one deprecation warning a deprecated spelling carries (a ``FutureWarning`` too), else none."""
+        if self.deprecated is None:
+            return []
+        return [deprecated_input(f"conformance {self.deprecated!r}", f"conformance {Conformance.OSSIE.value!r}",
+                                 removal="3.0")]
+
+
+def read_conformance(value: Any, *, deprecated: Sequence[str], statement: bool = False) -> ConformanceChoice:
+    """``value`` as a conformance, in any letter case, each of ``deprecated`` read as ``ossie``; raises
+    ``UnknownConformanceError`` naming ``slayer`` and ``ossie`` (``statement`` for a SLayer SQL door)."""
+    if isinstance(value, Conformance):
+        return ConformanceChoice(conformance=value)
+    text = value.strip().lower() if isinstance(value, str) else None
+    if text in {c.value for c in Conformance}:
+        return ConformanceChoice(conformance=Conformance(text))
+    if text is not None and text in deprecated:
+        return ConformanceChoice(conformance=Conformance.OSSIE, deprecated=text)
+    raise UnknownConformanceError(value, statement=statement)
+
+
+def parse_conformance(value: Any) -> ConformanceChoice:
+    """A native query's conformance: ``slayer`` or ``ossie``, ``ossie-l3`` deprecated."""
+    return read_conformance(value, deprecated=(NATIVE_OSSIE,))
+
+
+def parse_sql_conformance(value: Any) -> ConformanceChoice:
+    """A SLayer SQL statement's conformance: ``slayer`` or ``ossie``, ``ossie-l2`` deprecated."""
+    return read_conformance(value, deprecated=(STATEMENT_OSSIE,), statement=True)
 
 
 def parse_result_binding(value: Any, *, conformance: Conformance) -> Optional[ResultBinding]:
-    """``value`` as the run's result binding (``json`` under ``ossie-l3`` when omitted, ``None`` under ``slayer``);
+    """``value`` as the run's result binding (``json`` under ``ossie`` when omitted, ``None`` under ``slayer``);
     raises ``ResultBindingError`` for an unknown value or one given under ``slayer``."""
     if value is None:
-        return ResultBinding.JSON if conformance is Conformance.OSSIE_L3 else None
+        return ResultBinding.JSON if conformance is Conformance.OSSIE else None
     try:
         binding = ResultBinding(value)
     except ValueError:
         raise ResultBindingError(value) from None
-    if conformance is not Conformance.OSSIE_L3:
+    if conformance is not Conformance.OSSIE:
         raise ResultBindingError(value, misplaced=True)
     return binding
-
-
-def parse_sql_conformance(value: Any) -> SqlConformance:
-    """``value`` as a SLayer SQL conformance; raises ``UnknownConformanceError`` naming the two values."""
-    try:
-        return SqlConformance(value)
-    except ValueError:
-        raise UnknownConformanceError(value, SqlConformance.OSSIE_L2.value) from None
 
 
 def is_iso_temporal(text: str) -> bool:

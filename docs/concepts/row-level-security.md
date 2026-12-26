@@ -1,261 +1,225 @@
-# Row-Level Security (Forced Filter)
+# Row-level security
 
-SLayer can scope every query a session runs to a single tenant, so an agent
-only ever sees that tenant's rows — across joins, CTEs, sql-mode sub-queries,
-query-backed stages, and profiling/sample data. The scoping is **immutable
-engine state**: the agent cannot read it, override it, or disable it through
-any query field. Under a policy, field samples are profiled and cached per engine, never read from or written to shared dataset storage.
+!!! info "Build with Python"
+    This page is for Python apps that embed SLayer. A server you start with the `slayer` command cannot apply a policy.
 
-A policy carries exactly one **ruleset**, one of two kinds:
+Row-level security limits every query to one tenant's rows. You write a policy, such as "only rows of store 42", and
+give it to the engine. SLayer then adds that filter to every table each query reads.
 
-- A **`ColumnFilterRuleset`** — "every physical table that has column `C` is
-  filtered to `C = <value>` (or `C IN (...)`)". This fits the common shape
-  where the same tenant column (e.g. `organization_uuid`) is present on every
-  table.
-- A **`JoinFilterRuleset`** — the tenant identifier lives on **one** anchor
-  table; every other table reaches it through an explicit join, and a
-  `whitelist` names the shared tables that need no filtering. Any table that is
-  neither the anchor, a join target, nor whitelisted **fails closed**.
+You need it when one SLayer serves many customers, such as an app with an agent built in. You build an engine for each
+tenant's session, in Python. Your agent's queries through that engine return only that tenant's rows, whatever the
+agent writes. The agent cannot see, change or turn off the policy.
 
-A policy is set on an engine you build in Python. `slayer serve` runs its REST, GraphQL and MCP surfaces on an engine
-without a policy, so they are for trusted callers.
+!!! example "What it looks like"
 
-For a runnable walkthrough on the Jaffle Shop demo, see the
-[Row-Level Security notebook](../examples/10_row_level_security/row_level_security_nb.ipynb).
+    The demo has no tenant column, so on this page `orders.store_id` stands in for one. This session sees only the
+    Brooklyn store:
 
-## Configuring a policy
+    ```python
+    from slayer.client.slayer_client import SlayerClient
+    from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
+    from slayer.storage.yaml_storage import YAMLStorage
 
-A policy is set once, at engine (or local-engine client) construction; `engine.policy` is read-only afterwards:
+    storage = YAMLStorage(base_dir="./slayer_data")
+    BROOKLYN = "808d5c45-b1d0-44a1-8a96-a75a3bce983f"
+
+    policy = SessionPolicy(ruleset=ColumnFilterRuleset(column="store_id", value=BROOKLYN))
+    client = SlayerClient(storage=storage, policy=policy)
+
+    client.query_sync({"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}).data
+    ```
+
+    | orders.status | orders._count |
+    |---------------|---------------|
+    | cancelled | 3997 |
+    | completed | 119582 |
+    | refunded | 9251 |
+
+    Without the policy, the same query counts every store: 8300 cancelled orders, not 3997.
+
+!!! warning "`slayer serve` and `slayer mcp` have no policy"
+    The REST, GraphQL and MCP servers that the CLI starts run without a policy. Use them only for callers you trust
+    with all the data.
+
+## The parts of a policy
+
+- **Policy**: `SessionPolicy`. It holds one rule and is fixed once the engine is built.
+- **Column rule**: every table that has the tenant column is filtered on it.
+- **Join rule**: the tenant column is on one table. Other tables are filtered by a join to it.
+- **Whitelist**: shared tables that a join rule leaves unfiltered, such as a product catalog.
+
+The filter applies everywhere: across joins, sub-queries, multistage queries, SQL datasets and sample values.
+
+## Examples
+
+Unless marked, examples run on the bundled demo. `storage` and `BROOKLYN` come from the first example.
+
+### Let shared tables through
+
+By default, a column rule fails a query that reads a table without the column. `on_unapplicable="pass"` reads such
+tables unfiltered instead.
 
 ```python
-from slayer.core.policy import SessionPolicy, ColumnFilterRuleset
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.storage.yaml_storage import YAMLStorage
-
-storage = YAMLStorage(base_dir="./slayer_data")  # your configured backend
-
 policy = SessionPolicy(
-    ruleset=ColumnFilterRuleset(column="organization_uuid", value="7ef3ab6c-...."),
+    ruleset=ColumnFilterRuleset(column="store_id", value=BROOKLYN, on_unapplicable="pass"),
 )
+client = SlayerClient(storage=storage, policy=policy)
+client.query_sync({"dimensions": ["stores.name"], "metrics": ["count(orders.*)"]}).data
+```
+
+| stores.name | orders._count |
+|-------------|---------------|
+| Brooklyn | 132830 |
+
+`stores` has no `store_id` column, so it is read whole. The orders are still Brooklyn's only.
+
+### Several tenants in one session
+
+A list of values keeps the rows of any of them. `CHICAGO` is another store's id.
+
+```python
+ColumnFilterRuleset(column="store_id", value=[BROOKLYN, CHICAGO], on_unapplicable="pass")
+```
+
+| stores.name | orders._count |
+|-------------|---------------|
+| Brooklyn | 132830 |
+| Chicago | 13348 |
+
+### A join rule
+
+Here only `orders` has the tenant column. Each `items` row is kept if its order is Brooklyn's. `products` is shared.
+
+```python
+from slayer.core.policy import JoinFilterRule, JoinFilterRuleset
+
+policy = SessionPolicy(ruleset=JoinFilterRuleset(
+    table="orders",
+    column="store_id",
+    value=BROOKLYN,
+    joins=[JoinFilterRule(target_table="items", join_path=["items.order_id = orders.id"])],
+    whitelist=["products"],
+))
+client = SlayerClient(storage=storage, policy=policy)
+client.query_sync({"dimensions": ["products.type"], "metrics": ["count(items.*)"]}).data
+```
+
+| products.type | items._count |
+|---------------|--------------|
+| beverage | 150788 |
+| jaffle | 46184 |
+
+A query that reads any other table, such as `customers`, fails.
+
+### A longer join path
+
+When the target table is more than one join away, list each join in order. Each one starts where the last one ended.
+
+!!! note "Illustrative schema"
+
+```python
+JoinFilterRule(
+    target_table="line_items",
+    join_path=["line_items.order_id = orders.id", "orders.customer_id = customers.id"],
+)
+```
+
+### See the SQL that runs
+
+`sql_sync` returns the SQL without running it. In the SQL, each table is read through its filter and keeps its
+name.
+
+```python
+client.sql_sync({"metrics": ["count(orders.*)"]})
+```
+
+```sql
+SELECT
+  COUNT(*) AS "orders._count"
+FROM (
+  SELECT
+    *
+  FROM orders
+  WHERE
+    store_id = '808d5c45-b1d0-44a1-8a96-a75a3bce983f'
+) AS orders
+```
+
+## Set up a policy
+
+Pass `policy=` when you build the engine, once per tenant session. The [Python client](../reference/python-client.md)
+covers the rest of the client. The
+[row-level security notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/10_row_level_security/row_level_security_nb.ipynb) walks through both rules
+on the demo.
+
+```python
+from slayer.engine.query_engine import SlayerQueryEngine
+
 engine = SlayerQueryEngine(storage=storage, policy=policy)
 ```
 
-Every query the engine runs is now tenant-scoped, with no dataset or query
-changes:
+To serve an agent, call this engine or client from your own tool code. The policy works only inside your own Python
+process. It cannot be sent to a SLayer server.
 
-```python
-resp = await engine.execute({
-    "population": "orders",
-    "metrics": ["count(orders.*)"],
-})
-# -> count of THIS org's orders only; a join to customers/regions is
-#    org-scoped on every side too.
-```
+## Reference
 
-The same `policy=` argument works on the local-engine client:
+### Where you pass it
 
-```python
-from slayer.client import SlayerClient
+| Where | What happens |
+|-------|--------------|
+| `SlayerQueryEngine(storage=..., policy=...)` | Every query the engine runs is filtered. `engine.policy` is read-only. |
+| `SlayerClient(storage=..., policy=...)` | The same, through the local client. |
+| `SlayerClient(url=..., policy=...)` | Fails. A policy cannot be sent to a server. |
+| `policy=None` | The default. No filter. |
 
-client = SlayerClient(storage=storage, policy=policy)
-df = client.query_df({"population": "orders", "metrics": ["count(orders.*)"]})
-```
+### `SessionPolicy`
 
-`ruleset` is **required** — the "no filtering" case is simply `policy=None`
-(the default). A bare `SessionPolicy()` raises rather than silently building a
-no-op.
+| Key | What it does |
+|-----|--------------|
+| `ruleset` | Required. One `ColumnFilterRuleset` or one `JoinFilterRuleset`. |
+| `version` | The format version. Always `1`. |
 
-## Column ruleset
+### `ColumnFilterRuleset`
 
-### Operator: scalar vs list
+| Key | What it does |
+|-----|--------------|
+| `column` | Required. The tenant column. |
+| `value` | Required. One value filters with `=`. A non-empty list filters with `IN`. |
+| `on_unapplicable` | For a table without the column: `block` (default) fails the query, `pass` reads it unfiltered. |
 
-The `value` shape selects the operator:
+### `JoinFilterRuleset`
 
-```python
-# Single tenant -> column = value
-ColumnFilterRuleset(column="organization_uuid", value="7ef3...")
+| Key | What it does |
+|-----|--------------|
+| `table` | Required. The anchor: the one table with the tenant column. |
+| `column` | Required. The tenant column on `table`. |
+| `value` | Required. One value or a non-empty list, as for a column rule. |
+| `joins` | `JoinFilterRule`s. One per table that reaches the anchor by a join. |
+| `whitelist` | Tables read unfiltered. Cannot list the anchor or a join target. |
 
-# Several tenants in one session -> column IN (...)
-ColumnFilterRuleset(column="organization_uuid", value=["7ef3...", "a1b2..."])
-```
+### `JoinFilterRule`
 
-### Tables that lack the column: `on_unapplicable`
+| Key | What it does |
+|-----|--------------|
+| `target_table` | Required. The table to filter. One rule per table. |
+| `join_path` | Required. A list of joins, each `"table.column = table.column"`. |
 
-A table that **confirms it does not have** the column is handled by
-`on_unapplicable`:
+A join path runs from the target to the anchor, or from the anchor to the target. Each join links one column pair. The
+anchor appears only at one end, never in the middle. Names are database table and column names, not dataset names.
 
-- `"block"` (default) — fail the whole query, naming the table. Use this when
-  every table is expected to carry the tenant column; a table that doesn't is
-  a leak you want surfaced.
-- `"pass"` — leave that table unfiltered (it is treated as shared/global data).
+## Worth knowing
 
-```python
-# Allow column-less (shared) tables through unfiltered instead of failing:
-SessionPolicy(ruleset=ColumnFilterRuleset(
-    column="organization_uuid", value="7ef3...", on_unapplicable="pass"))
-```
+- **It fails closed.** A table the policy does not cover, or whose columns SLayer cannot check, fails the query.
+- **One policy covers every datasource** the engine reads.
+- **A bare table name matches that table in any schema.** If tenant data spans schemas, write `public.orders` in every
+  name of the policy.
+- **SLayer does not check a join rule's names against the database.** A wrong path can return the wrong rows, so test
+  it.
+- **A SQL dataset must not prefix columns with a schema**, as in `public.orders.id`. Under a policy that query fails.
+  Write `orders.id`.
 
-A table whose column presence **cannot be confirmed** (an introspection error,
-or a probe that resolves no columns for the table) always fails closed — the
-query is blocked regardless of `on_unapplicable`.
-This is a deliberate security control: SLayer never emits an unscoped query on
-a table it could not verify.
+## See also
 
-## Join ruleset
-
-When the tenant column lives on **only one** table, use a `JoinFilterRuleset`.
-It names the anchor `table` + `column` + `value` that hold the identifier;
-every other table either reaches the anchor through an explicit `JoinFilterRule`
-or is listed in the `whitelist`.
-
-```python
-from slayer.core.policy import (
-    SessionPolicy, JoinFilterRuleset, JoinFilterRule,
-)
-
-policy = SessionPolicy(ruleset=JoinFilterRuleset(
-    # The tenant identifier lives on customers.organization_uuid.
-    table="customers",
-    column="organization_uuid",
-    value="7ef3...",
-    joins=[
-        # orders lacks the column -> reach it via orders.customer_id = customers.id
-        JoinFilterRule(
-            target_table="orders",
-            join_path=["orders.customer_id = customers.id"],
-        ),
-        # line_items reaches it multihop: line_items -> orders -> customers
-        JoinFilterRule(
-            target_table="line_items",
-            join_path=[
-                "line_items.order_id = orders.id",
-                "orders.customer_id = customers.id",
-            ],
-        ),
-    ],
-    # exchange_rates is shared reference data — emit it unfiltered.
-    whitelist=["exchange_rates"],
-))
-```
-
-Each table is scoped as follows:
-
-- **The anchor** (`customers`) is filtered directly, exactly like a field
-  ruleset: `WHERE organization_uuid = '7ef3...'`.
-- **A relationship target** (`orders`, `line_items`) is scoped by a correlated
-  `EXISTS` semi-join along its `join_path` — cardinality-safe (it never
-  multiplies rows) and `LEFT JOIN`-preserving. `orders` becomes:
-
-  ```sql
-  FROM (SELECT * FROM orders AS _rls_src
-        WHERE EXISTS (
-          SELECT 1 FROM customers AS _rls_j0
-          WHERE _rls_j0.id = _rls_src.customer_id
-            AND _rls_j0.organization_uuid = '7ef3...'
-        )) AS orders
-  ```
-
-- **A whitelisted table** (`exchange_rates`) is emitted untouched.
-- **Anything else** — a table that is not the anchor, not a relationship target, and
-  not whitelisted — **fails closed** (raises), so a table the operator forgot
-  can never leak.
-
-### The join path
-
-Each hop is a string `"from_table.from_column = to_table.to_column"` in
-**physical DB table/column names** (not dataset names; tables optionally
-schema/catalog-qualified). A path connects the target table to the anchor at
-its two endpoints, and may be written in **either** direction — target-first or
-anchor-first:
-
-```python
-# these two are equivalent
-JoinFilterRule(target_table="orders", join_path=["orders.customer_id = customers.id"])
-JoinFilterRule(target_table="orders", join_path=["customers.id = orders.customer_id"])
-```
-
-A multi-hop path must **chain**: each hop starts on the table the previous one
-ended on (`line_items -> orders`, then `orders -> customers` above). The anchor
-may appear only as the far endpoint, never as an intermediate hop.
-
-`value` selects the operator exactly like a column ruleset (scalar → `=`,
-non-empty list → `IN`). A target schema-qualified as `public.orders` matches
-only the same-schema table; a bare `orders` matches the table in any schema
-(case-insensitive).
-
-### Trust model
-
-The policy author is trusted; the agent is not. SLayer takes the anchor
-`column`, the join-path table/column names, and the `whitelist` entries **on
-trust** — it emits them as written and never introspects or validates them
-against the database. So:
-
-- A **bare** table name matches the table in **any** schema. When your tenant
-  data spans more than one schema, schema-qualify the anchor `table`, every
-  `target_table`, every hop table, and every `whitelist` entry
-  (`public.orders`, `public.customers`, …). A mismatched path can only
-  over-filter / mis-scope (the terminal tenant predicate is always emitted) —
-  it cannot mass-leak — but it can silently return the wrong rows.
-- The anchor's `field` is trusted to exist; a typo surfaces as a database
-  error at execution, not a silent pass.
-- Intermediate hop tables are part of the enforcement path, not agent input,
-  so they are not classified against the whitelist. The `whitelist` governs
-  only which tables an agent's query may read **directly**, unfiltered.
-
-### ClickHouse
-
-On ClickHouse a join target is scoped by a non-correlated semi-join instead —
-`WHERE _rls_src.customer_id GLOBAL IN (SELECT toNullable(_rls_j0.id) FROM customers AS
-_rls_j0 WHERE _rls_j0.id IS NOT NULL AND _rls_j0.organization_uuid = '7ef3...')` — which
-needs no server setting, so join rules work on every server version, for `readonly = 1`
-users, and over sharded `Distributed` tables.
-
-## How it works
-
-The filter is applied at the final-SQL layer: each physical-table reference is
-wrapped in place (a filtered sub-query for a column filter / the anchor, or a
-semi-join sub-query — `EXISTS`, or `IN` on ClickHouse — for a join target),
-preserving its alias.
-
-```sql
--- before
-FROM orders
-LEFT JOIN customers c ON c.id = orders.customer_id
-
--- after (ColumnFilterRuleset on organization_uuid = '7ef3...')
-FROM      (SELECT * FROM orders    WHERE organization_uuid = '7ef3...') AS orders
-LEFT JOIN (SELECT * FROM customers WHERE organization_uuid = '7ef3...') AS c
-       ON c.id = orders.customer_id
-```
-
-Wrapping the table (rather than appending to the outer `WHERE`) preserves
-`LEFT JOIN` semantics. Filter values are always emitted as compiler-built
-literals and identifiers are assembled structurally — never string-interpolated
-— so the rewrite is injection-safe. Previewing a query with `dry_run=True`
-returns exactly the SQL that would execute, including the wraps.
-
-## Scope and limits
-
-- The policy is **engine-global** — it applies to whatever datasource a query
-  targets. Per-dataset / per-datasource scoping is a future addition.
-- It is enforced in the **local engine** only. Passing `policy=` to a
-  `SlayerClient` in HTTP mode raises — server-side policy is not yet available.
-- Relationship paths are **explicit** (authored in the policy), never auto-discovered
-  from dataset relationships or BFS-resolved. Alternate-column-per-table overrides,
-  composite-key hops (one column pair per hop), auto/BFS join resolution,
-  multiple join paths to one target (diamond), and a multi-column
-  `ColumnFilterRuleset` are out of scope.
-- The wrapper preserves each table's original alias (or the bare table name if
-  no alias was written). SLayer-generated SQL references columns by table
-  alias, so this is transparent. A hand-written `sql`-mode dataset that
-  *schema-qualifies its own column references* (`SELECT public.orders.id ...`)
-  is the one shape that won't resolve against the wrapped alias — such a query
-  errors rather than executing. It fails safe (it cannot leak another tenant's
-  rows); reference columns by table name (`orders.id`) instead.
-- Cross-catalog (three-part `catalog.schema.table`) references — e.g. a
-  BigQuery query spanning two projects — cannot be confirmed by a
-  `ColumnFilterRuleset`'s schema-only column probe, so under that ruleset they
-  **fail closed** (the query is blocked). Single-catalog usage is unaffected:
-  the reference names no catalog, or it names the one the datasource itself
-  declares. A datasource that declares no catalog cannot confirm any three-part
-  reference. Catalog-aware introspection is a future addition.
+- [Python client](../reference/python-client.md): building a client and running queries.
+- [Access-filtered storage](../configuration/storage-in-python.md#access-filtered-storage): hides whole datasets from a caller.
+- [Row-level security notebook](https://github.com/MotleyAI/slayer/blob/main/docs/examples/10_row_level_security/row_level_security_nb.ipynb).

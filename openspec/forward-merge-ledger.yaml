@@ -77,3 +77,6 @@
 - title: A changed connection setting builds a new engine
   one_x_hash: d94ae7d171c934b1c92b8e7b388fe7b33af296493f0952094ebda86112959059
   reason: "main keeps its own wording in database/execution: its scenario 'The URL still tells datasources apart' gives equal cache keys only to datasources that differ in nothing, where 1.x's says the same URL, which contradicts its own connect_timeout rule."
+- title: Median and percentile on BigQuery are exact
+  one_x_hash: 717ef0277322ad050157dc46f941e9ebc691fa0d1a3213fe80c80434f12ac078
+  reason: "main keeps its own wording: the requirement lives in `aggregations/distinct-and-percentiles` as `Percentiles are exact on BigQuery`, which adds `percentile_disc` and author-written `WITHIN GROUP` formulas, descending included."

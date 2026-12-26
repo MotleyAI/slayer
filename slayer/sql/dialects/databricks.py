@@ -9,9 +9,10 @@ from sqlalchemy.engine.url import URL, make_url
 
 from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
-from slayer.sql.dialects.base import TIER2_LIBRARY, TIER2_NATIVE_FUNCTIONS, NativeFn, SqlDialect
+from slayer.sql.dialects.base import PORTABLE_LIBRARY
 from slayer.sql.dialects.connection import is_set, refusal, require
 from slayer.sql.dialects.drivers import import_driver
+from slayer.sql.dialects.spark import SparkFamilyDialect
 
 if TYPE_CHECKING:
     from slayer.core.models import DatasourceConfig
@@ -19,24 +20,15 @@ if TYPE_CHECKING:
 _SIGN_IN = ("password", "client_id", "client_secret")
 
 
-class DatabricksDialect(SqlDialect):
-    enforces_unique_keys: ClassVar[bool] = False
+class DatabricksDialect(SparkFamilyDialect):
     sqlglot_name: str = "databricks"
     database_name: ClassVar[str] = "Databricks"
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})
-    library_functions: ClassVar[frozenset[str]] = TIER2_LIBRARY
-    native_functions: ClassVar[frozenset[NativeFn]] = TIER2_NATIVE_FUNCTIONS
-    ilike_native: ClassVar[bool] = True
+    library_functions: ClassVar[frozenset[str]] = PORTABLE_LIBRARY - {"current_time"}
     ds_type_aliases: frozenset[str] = frozenset({"databricks"})
     sa_backend_names: frozenset[str] = frozenset({"databricks"})
     url_scheme: str | None = "databricks"
     install_extra: str | None = "databricks"
-    explain_prefix: str | None = "EXPLAIN EXTENDED"
-    log10_native: bool = True
-    log2_native: bool = True
-    max_identifier_bytes: int | None = None  # unbounded
-    approx_count_distinct_native: bool = True
-    row_number_needs_order: bool = True
     connection_fields: ClassVar[frozenset[str] | None] = frozenset({
         "host", "port", "http_path", "catalog", "schema_name", "password", "client_id", "client_secret",
         "connect_timeout",

@@ -1,5 +1,6 @@
-"""The strict Ossie Layer 3 binding (``conformance="ossie-l3"``, ``wide_table_semantics.md``): Ossie's query shape,
-its §8 errors in their order, and its result bindings over native evaluation of every query it admits."""
+"""The strict Ossie Layer 3 binding (a native query under ``conformance="ossie"``, ``wide_table_semantics.md``):
+Ossie's query shape, its §8 errors in their order, and its result bindings over native evaluation of every query it
+admits."""
 
 from __future__ import annotations
 

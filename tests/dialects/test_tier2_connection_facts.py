@@ -96,7 +96,8 @@ def test_bounded_strings_decimals_and_arrays_are_typed() -> None:
     assert columns["v"].narrowed_type is DataType.STRING
     assert columns["d"].narrowed_type is DataType.DECIMAL
     assert (columns["a"].type, columns["a"].element_type) == (DataType.ARRAY, DataType.INTEGER)
-    (sent,) = connection.sent
+    sent, comments = connection.sent
+    assert "comment" in comments.lower()
     lowered = sent.lower()
     for token in ("information_schema", "'t'", "'default'", "'memory'"):
         assert token in lowered
@@ -150,8 +151,10 @@ def test_a_presto_table_in_another_catalog_keeps_its_types() -> None:
     assert columns["v"].narrowed_type is DataType.STRING
     assert columns["d"].narrowed_type is DataType.DECIMAL
     assert (columns["a"].type, columns["a"].element_type) == (DataType.ARRAY, DataType.INTEGER)
-    (sent,) = connection.sent
-    assert "other.information_schema.columns" in sent.replace('"', "").lower()
+    sent, comments = connection.sent
+    assert "comment" in comments.lower()
+    for statement in (sent, comments):
+        assert "other.information_schema.columns" in statement.replace('"', "").lower()
 
 
 # ---------------------------------------------------------------------------

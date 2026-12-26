@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from slayer.core import slayer_extension as ext
 from slayer.core.field_expression import portable_text
-from slayer.core.models import DatasetMetric, name_problem
+from slayer.core.models import DatasetMetric
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.semantic_model import OssieExpression
 from slayer.core.syntax import text_references
@@ -109,8 +109,6 @@ def _held_metric(metric: dict[str, Any], *, home: str, target: str, aggregations
         if problem is not None or text is None or distinct_array_aggs_as_collect(text) == text:
             return metric
         name = str(metric.get("name"))
-        if name_problem("metric", name) is not None:  # loaded inert, so it holds nothing
-            return metric
         held = ext.MetricPayload(entity=name, dataset=home,
                                  metric=DatasetMetric(name=name, expression=distinct_array_aggs_as_collect(text)))
     out = dict(metric)

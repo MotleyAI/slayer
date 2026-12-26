@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from slayer.core.keys import display_token
 from slayer.core.ossie_content import AIContext, ai_instructions
 from slayer.core.relationship_walker import addressable_token, neighbors
 from slayer.core.models import SlayerDataset, field_type_text, listed
@@ -26,12 +27,13 @@ from slayer.core.errors import OssieDocumentInvalidError, UnreadableDocumentErro
 from slayer.search.render import document_ai_context, document_description, expression_text
 from slayer.storage.base import StorageBackend
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
+from slayer.inspect.composite_render import presented
 from slayer.inspect.dataset_render import (
     _markdown_table,
-    _truncate_description,
     dataset_skeleton_fields,
     saved_queries_index,
 )
+from slayer.inspect.truncation import truncate_description
 
 class ModelSummary(BaseModel):
     """A semantic model of a datasource as ``datasets_summary`` lists it."""
@@ -111,7 +113,7 @@ def _relationship_targets(
         if token is None:
             ambiguous.add(hop.to)
         else:
-            tokens.add(token)
+            tokens.add(display_token(token))
     return sorted(tokens) + [f"{t} (ambiguous: name the edges)" for t in sorted(ambiguous)]
 
 
@@ -204,6 +206,7 @@ def render_datasets_summary(
     ``descriptions_max_chars=None`` the output is byte-identical to the tool. ``ignored`` lists the stored entities
     loaded inert; ``semantic_models`` the datasource's models, each listed once.
     """
+    datasets = presented(datasets)
     if ignored:
         rendered = render_datasets_summary(datasource_name=datasource_name, datasets=datasets, fmt=fmt,
                                            compact=compact, descriptions_max_chars=descriptions_max_chars,
@@ -262,7 +265,7 @@ def _model_metrics_markdown(metrics: list[ModelScopedMetric], *, compact: bool, 
 
 def _desc_fn(descriptions_max_chars: int | None):
     def _desc(text: str | None) -> str | None:
-        return _truncate_description(text, descriptions_max_chars)
+        return truncate_description(text, descriptions_max_chars)
     return _desc
 
 
@@ -426,6 +429,7 @@ def render_dataset_oneliner_index(
     datasource. Deliberately terser than ``datasets_summary`` (scales to large
     catalogs)."""
     errors = inherited_errors or {}
+    groups = [(ds, presented(datasets) if datasets is not None else None) for ds, datasets in groups]
     if fmt == "json":
         return _oneliner_index_json(groups=groups, warnings=warnings, errors=errors)
     return _oneliner_index_markdown(groups=groups, warnings=warnings, errors=errors)
@@ -449,6 +453,7 @@ def _oneliner_index_json(
                     "name": m.name,
                     "field_count": _visible_field_count(m),
                     "relationships_to": _relationship_targets(m, datasets),
+                    **({"composite": m.description} if m.composite is not None else {}),
                     **_inherited_payload(m, errors.get(ds, {})),
                 }
                 for m in datasets
@@ -476,9 +481,10 @@ def _oneliner_index_markdown(
             relationships_str = (
                 ", ".join(f"`{t}`" for t in relationships) if relationships else "_(none)_"
             )
+            composite = f" — {m.description}" if m.composite is not None and m.description else ""
             lines.append(
                 f"- `{m.name}` ({_visible_field_count(m)} fields; "
-                f"relationships: {relationships_str})"
+                f"relationships: {relationships_str}){composite}"
             )
             lines.extend(f"  - {line}" for line in _inherited_lines(m, errors.get(ds, {})))
         blocks.append("\n".join(lines))
@@ -543,7 +549,7 @@ def datasource_skeleton_fields(
     saved = saved_queries_index(datasets, max_chars=descriptions_max_chars)
     return {
         "name": name,
-        "description": _truncate_description(description, descriptions_max_chars),
+        "description": truncate_description(description, descriptions_max_chars),
         "datasets": [
             dataset_skeleton_fields(
                 dataset=m, max_chars=descriptions_max_chars, saved_queries=saved.get(m.name),

@@ -275,9 +275,9 @@ EXTENDED_SHIFTED_WINDOW = (
 async def test_a_nested_window_and_shift_over_a_full_grain_supply(spine: SlayerQueryEngine) -> None:
     alone = await attempt(spine, _per_group(FULL_SHIFTED_WINDOW, MAR_JUN))
     outer = await attempt(spine, _per_group(f"sum({FULL_SHIFTED_WINDOW})", MAR_JUN))
-    # N's January and February orders reach March through the window and the shift; S's value awaits DEV-2528
-    assert [r for r in alone.rows if r[0] == "N"] == [
-        ("N", "2025-03", 170.0), ("N", "2025-04", 70.0), ("N", "2025-05", None), ("N", "2025-06", None)]
+    assert alone.rows == [
+        ("N", "2025-03", 170.0), ("N", "2025-04", 70.0), ("N", "2025-05", None), ("N", "2025-06", None),
+        ("S", "2025-03", 50.0), ("S", "2025-04", None), ("S", "2025-05", None), ("S", "2025-06", None)]
     assert outer == alone
 
 

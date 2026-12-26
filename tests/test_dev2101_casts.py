@@ -16,7 +16,7 @@ from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
 from tests._slayer_sql_harvest import harvesting_now
 from tests._dev2101_fixtures import (
-    EXEC_BACKENDS, TIER1, by_key, day, emit, engine_for, m, make_exec_engine, num, q, single,
+    EXEC_BACKENDS, TIER1_DIALECTS, by_key, day, emit, engine_for, m, make_exec_engine, num, q, single,
 )
 
 TRY_CODE = {1: 12, 2: None, 3: None, 4: 7, 5: None}
@@ -158,7 +158,7 @@ class TestCastEmission:
         assert outer.to.is_type(exp.DataType.Type.TEXT), sql
         assert outer.this.to.is_type(exp.DataType.Type.INT), sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_cast_emits_everywhere(self, dialect: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": "CAST(orders.quantity AS TEXT)", "alias": "x"}],
                      metrics=[m("sum(orders.amount::int)")], filters=["CAST(orders.amount AS DECIMAL(10,2)) > 1"]),
@@ -202,7 +202,7 @@ class TestTryCastEmission:
         assert _TRY_CAST_MARKERS[dialect] in sql.upper(), sql
 
     @pytest.mark.parametrize("target", ["INT", "DOUBLE", "DATE", "TIMESTAMP", "BOOLEAN", "DECIMAL(10,2)"])
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_every_target_emits(self, dialect: str, target: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": f"TRY_CAST(orders.code AS {target})", "alias": "x"}]), dialect=dialect)
 

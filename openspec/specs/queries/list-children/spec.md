@@ -93,7 +93,7 @@ When the mode is omitted or `to_many_handling: associate`, an aggregate homed on
 - **THEN** only the kept parent rows' elements contribute, each element once per cell, and each aggregate equals its value when queried alone, by executed values
 
 #### Scenario: The position renders on every native-list dialect
-- **WHEN** the elements-per-assignment query is rendered for Postgres, DuckDB, BigQuery, Snowflake, ClickHouse and Trino
+- **WHEN** the elements-per-assignment query is rendered for Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Redshift
 - **THEN** no statement joins `contractors` to itself, each element is expanded once with its position, and the DuckDB and Postgres executions return the stated values, including over lists holding NULL elements and repeated values
 
 ### Requirement: Element aggregates never fan out parent values
@@ -106,7 +106,7 @@ An aggregate over `L.value` and an aggregate over `M`'s own rows SHALL be comput
 
 ### Requirement: List children compose like any child
 
-Element access SHALL work at the end of a to-one join path (`contractors.skills.value` from a model joined to-one to `contractors`), on derived list columns, and on list-typed columns of query stages, including a stage's `collect` result. An aggregate over `L.value` SHALL accept a filter across another to-many hop of `M`, which keeps the `M` rows it keeps for `M`'s own aggregates.
+Element access SHALL work at the end of a to-one join path (`contractors.skills.value` from a model joined to-one to `contractors`), on derived list columns, and on list-typed columns of query stages, including a stage's `collect` result. An aggregate over `L.value` SHALL accept a filter across another to-many hop of `M`, which keeps the `M` rows it keeps for `M`'s own aggregates. On Redshift, element access on a derived list column computed from row columns SHALL fail at plan time with a typed error naming Redshift.
 
 #### Scenario: Through a to-one join
 - **WHEN** `assignments` joins `contractors` to-one and a query on `assignments` filters `contractors.skills.value = 'sql'`
@@ -119,6 +119,10 @@ Element access SHALL work at the end of a to-one join path (`contractors.skills.
 #### Scenario: Element aggregates filtered across another to-many hop
 - **WHEN** `contractors` joins `assignments` one-to-many, only Ann has assignment 1, and a query with the dimension `team` measures `count(skills.*)` and `collect(skills.value)` with the filter `assignments.id = 1`
 - **THEN** team A returns 3 and `['go', 'sql']`, and team B is not returned
+
+#### Scenario: A derived list column on Redshift
+- **WHEN** a model on a Redshift datasource declares a derived list column computed from its row's columns and a query has the dimension `<column>.value`
+- **THEN** the query fails at plan time naming Redshift
 
 ### Requirement: List column names do not collide with hop names
 
@@ -134,7 +138,7 @@ Saving a model SHALL fail when one of its list columns has the name of a hop rea
 
 ### Requirement: Element access is emitted inside the parent's own rows
 
-On every database with native lists, the list child SHALL be read from the parent's own row, in the same relation, never by joining the parent back on a key. The result SHALL be the same on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse and Trino.
+On every database with native lists, the list child SHALL be read from the parent's own row, in the same relation, never by joining the parent back on a key. The result SHALL be the same on Postgres, DuckDB, BigQuery, Snowflake, ClickHouse, Trino, Presto, Spark and Redshift.
 
 #### Scenario: Emission per dialect
 - **WHEN** the query with the filter `skills.value = 'go'` and the dimension-and-count query above are rendered for every native-list dialect

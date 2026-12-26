@@ -16,7 +16,7 @@ from sqlglot import exp
 
 from slayer.core.enums import DataType, JoinType, TimeGranularity
 from slayer.core.errors import UnanalyzableAggregationParameterError
-from slayer.core.keys import FieldKey
+from slayer.core.keys import FieldKey, Phase
 from slayer.core.models import (
     Aggregation,
     AggregationParam,
@@ -25,7 +25,7 @@ from slayer.core.models import (
     SlayerDataset,
 )
 from slayer.core.query import QueryMetric, SlayerQuery, TimeDimension
-from slayer.ir.planned import MaskTyping, PlannedQuery, RankedProducerKernel, RegroupAttachPlan
+from slayer.ir.planned import MaskTyping, PlannedQuery, RankedProducerKernel, RegroupAttachPlan, slots_in_phase
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.plan import plan_query
 from slayer.sql.generator import SQLGenerator
@@ -403,7 +403,7 @@ class TestFirstLastNoNestedCmaPlans:
         assert attach.kernel.kind == "ranked"
         assert attach.producer_root == "claim_amount"  # rooted at the host
         # The crossing filter rides on the source field; no second plan needed.
-        assert len(attach.producer_plan.aggregate_slots) == 1
+        assert len(slots_in_phase(attach.producer_plan.slots, phase=Phase.AGGREGATE)) == 1
 
 
 # Widened Law-3 trigger: ANY crossing input isolates.
@@ -603,7 +603,7 @@ class TestWidenedLaw3TriggerCrossingInputs:
         attach = _assert_single_host_rooted(plans)
         (sub,) = attach.substitutions
         ph_slot = next(
-            s for s in planned.row_slots if s.key == sub.placeholder
+            s for s in slots_in_phase(planned.slots, phase=Phase.ROW) if s.key == sub.placeholder
         )
         assert ph_slot.hidden, (
             "The composite's crossing leaf is consumed through a HIDDEN "

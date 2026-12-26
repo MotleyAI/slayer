@@ -34,8 +34,8 @@ def _flat(value: Any) -> list[Any]:
 
 
 def test_the_reference_example_equals_its_post_query_body(demo_client: TestClient) -> None:
-    """The first ``graphql`` block of the Queries section and the ``json`` body after it give the same rows."""
-    queries = _REFERENCE.read_text().split("## Queries", 1)[1]
+    """The page's first ``graphql`` block and the first ``json`` body after it give the same rows."""
+    queries = _REFERENCE.read_text()
     document = re.search(r"```graphql\n(.*?)```", queries, flags=re.DOTALL)
     body = re.search(r"```json\n(.*?)```", queries, flags=re.DOTALL)
     assert document is not None

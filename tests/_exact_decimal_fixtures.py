@@ -26,8 +26,10 @@ from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import SlotTyping
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.sql.dialects import dialect_for_ds_type
 from tests._engine_helpers import _engine_generate, seed_tables, seeded_exec_engine
-from tests._ossie_gate import TIER1 as TIER1  # re-exported: the one Tier-1 list
+from tests._multi_row_insert import insert_rows
+from tests._ossie_gate import TIER1_DIALECTS as TIER1_DIALECTS  # re-exported: the one Tier-1 dialect list
 from tests._pg_helpers import pg_database, pg_query_engine
 
 BACKENDS = ("sqlite", "duckdb", "postgres")
@@ -150,7 +152,8 @@ def planned_type(expression: str, *, dialect: str = "duckdb", dataset: Optional[
     """The type ``expression`` derives over ``big`` (or ``dataset``) on ``dialect``."""
     dataset = dataset or big_dataset()
     scope = DatasetScope(population=dataset)
-    bundle = ResolvedSourceBundle(dialect=dialect, population=dataset)
+    bundle = ResolvedSourceBundle(dialect=dialect_for_ds_type(dialect).sqlglot_name, datasource_type=dialect,
+                                  population=dataset)
     key = bind_expr(parse_expr(expression), scope=scope, bundle=bundle).value_key
     return SlotTyping(scope=scope, bundle=bundle).value_type(key)
 
@@ -168,15 +171,18 @@ _SERVER_COLUMNS = {
     "clickhouse": "id String, amount Decimal(38,10), small Decimal(7,2), ratio Float64, qty Int32",
     "tsql": "id VARCHAR(8) PRIMARY KEY, amount DECIMAL(38,10), small DECIMAL(7,2), ratio FLOAT, qty INT",
     "trino": "id VARCHAR, amount DECIMAL(38,10), small DECIMAL(7,2), ratio DOUBLE, qty INTEGER",
+    "duckdb": "id VARCHAR PRIMARY KEY, amount DECIMAL(38,10), small DECIMAL(7,2), ratio DOUBLE, qty INTEGER",
+    "spark": "id STRING, amount DECIMAL(38,10), small DECIMAL(7,2), ratio DOUBLE, qty INT",
+    "oracle": "id VARCHAR2(8) PRIMARY KEY, amount NUMBER(38,10), small NUMBER(7,2), ratio BINARY_DOUBLE, qty NUMBER(10)",
 }
-_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id"}
+_SUFFIX = {"clickhouse": " ENGINE = MergeTree ORDER BY id", "spark": " USING parquet"}
 
 
 def decimal_statements(dialect: str) -> list[str]:
     """CREATE + INSERT of ``big`` on a server ``dialect``; decimals as unquoted exact literals."""
-    values = ", ".join(f"('{i}', {a}, {s}, {r!r}, {n})" for i, a, s, r, n in ROWS)
+    values = [f"('{i}', {a}, {s}, {r!r}, {n})" for i, a, s, r, n in ROWS]
     return [f"CREATE TABLE big ({_SERVER_COLUMNS[dialect]}){_SUFFIX.get(dialect, '')}",
-            f"INSERT INTO big (id, amount, small, ratio, qty) VALUES {values}"]
+            insert_rows("big", values, dialect=dialect, columns=("id", "amount", "small", "ratio", "qty"))]
 
 
 async def check_decimal_scenarios(engine: SlayerQueryEngine, *, dialect: str) -> None:
@@ -203,4 +209,7 @@ async def check_decimal_scenarios(engine: SlayerQueryEngine, *, dialect: str) ->
               "152415787532388345526596758146624.78024691340000000001")
         check("row modulo", (await row_value(engine, "big.small % 3", row="A"))[0], "1.00")
         check("sum modulo", (await metric_values(engine, m("sum(big.small) % 3", "x"))).data[0]["x"], "2.34")
+    if dialect == "oracle":  # a whole-valued NUMBER result is fetched as int
+        whole = (await metric_values(engine, m("sum(big.small)", "w"), filters=["big.id = 'A'"])).data[0]["w"]
+        check("whole-valued sum", whole, "10")
     assert not failures, "\n".join(failures)

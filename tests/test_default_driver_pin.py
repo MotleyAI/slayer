@@ -35,6 +35,7 @@ _DEFAULT_DRIVER = {
     "oracle": ("oracledb", "oracle"),
     "athena": ("rest", "awsathena"),
     "motherduck": ("psycopg", "postgresql"),
+    "redshift": ("redshift_connector", "redshift"),
 }
 
 # ds type → the URL options its bare URL needs to be accepted
@@ -92,6 +93,7 @@ def _url(ds_type: str | None, connection_string: str) -> str:
         ("sqlserver", "mssql://u@h/d", "mssql+pyodbc://u@h/d"),
         ("mssql", "mssql://u@h/d", "mssql+pyodbc://u@h/d"),
         ("tsql", "mssql://u@h/d", "mssql+pyodbc://u@h/d"),
+        ("redshift", "redshift://u:p%40ss@h:5439/d", "redshift+redshift_connector://u:p%40ss@h:5439/d"),
     ],
 )
 def test_bare_url_pinned_to_default_driver(ds_type, connection_string, expected) -> None:
@@ -133,7 +135,6 @@ def test_named_driver_kept(ds_type, connection_string) -> None:
         ("duckdb", "duckdb:///tmp/x.duckdb"),
         ("snowflake", "snowflake://u:p@acct/db?warehouse=w"),
         ("trino", "trino://u@h:8080/catalog"),
-        ("redshift", "postgresql://u@h:5439/d?b=2&a=1"),
         ("foo", "postgresql://u@h/d?b=2&a=1"),
         (None, "postgresql://u@h/d?b=2&a=1"),
     ],
@@ -153,6 +154,7 @@ def test_in_memory_sqlite_structured_untouched() -> None:
         ("postgres", "mysql://u@h/d?b=2&a=1"),
         ("mysql", "postgresql://u@h/d?b=2&a=1"),
         ("clickhouse", "mysql://u@h/d"),
+        ("redshift", "postgresql://u@h:5439/d?b=2&a=1"),
         ("postgres", "not a url"),
         ("mysql", "garbage::/"),
     ],

@@ -28,6 +28,6 @@ def holds_window(sql: str, *, dialect: str | None = None) -> bool:
     """Whether native ``sql`` parses holding a window function (an ``OVER (`` inside a string literal is not one)."""
     try:
         parsed = sqlglot.parse_one(sql, dialect=dialect)
-    except sqlglot.errors.ParseError:
+    except sqlglot.errors.SqlglotError:  # a tokenizing failure as well as a parse failure
         return False
     return parsed.find(exp.Window) is not None

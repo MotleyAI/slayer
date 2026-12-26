@@ -26,7 +26,7 @@ FLOAT_TYPES = frozenset({exp.DataType.Type.FLOAT, exp.DataType.Type.DOUBLE})
 LOWERED = (exp.Sum, exp.Avg, exp.Min, exp.Max)
 BOOLEAN_SOURCES = ["orders.flag", "orders.big_order", "coalesce(orders.flag, false)", "orders.amount > 15"]
 #: The dialects whose integer AVG is not a full-precision fraction (T-SQL truncates, MySQL keeps 4 decimals).
-FRACTIONAL_AVG_INPUT = frozenset({"tsql", "mysql"})
+FRACTIONAL_AVG_INPUT = frozenset({"tsql", "mysql", "redshift"})
 
 
 def _bool_type(dialect: str):
@@ -75,6 +75,10 @@ class TestLoweringOnEveryDialect:
         for agg in (*_nodes(tree, exp.Min), *_nodes(tree, exp.Max)):
             assert _int_cast(agg.this), f"{agg.sql(dialect=dialect)} takes a raw boolean"
             parent = agg.parent
+            if dialect == "oracle":  # no BOOLEAN before 23ai: the 1 / 0 reads back as ``<> 0``
+                assert isinstance(parent, exp.NEQ), agg.sql(dialect=dialect)
+                assert parent.expression.name == "0", agg.sql(dialect=dialect)
+                continue
             assert isinstance(parent, exp.Cast), f"{agg.sql(dialect=dialect)} not converted back to {bool_type}"
             assert parent.to.this == bool_type, f"{agg.sql(dialect=dialect)} not converted back to {bool_type}"
 

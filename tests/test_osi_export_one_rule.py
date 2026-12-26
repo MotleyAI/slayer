@@ -377,7 +377,7 @@ def test_a_renamed_relationships_version_3_slayer_entry_follows_its_name() -> No
     renamed = ext.renamed_relationship(entity, name="link_2")
     stamped = ext.decode(renamed["nonportable_extensions"][0]["data"])
     assert isinstance(stamped, ext.RelationshipPayload)
-    assert (stamped.entity, stamped.written_version) == ("link_2", ext.PAYLOAD_VERSION)
+    assert (stamped.entity, stamped.written_version) == ("link_2", ext.KEYED_VERSION)
     assert ext.relationship_matches(stamped, relationship=renamed)
 
 

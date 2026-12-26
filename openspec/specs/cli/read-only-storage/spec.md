@@ -115,7 +115,7 @@ content and SHALL be served unchanged.
 #### Scenario: Instructions and descriptions
 - **WHEN** a client initializes a session with a read-only MCP server and lists its tools
 - **THEN** neither the instructions, the server description nor any tool description names a tool that is not
-  listed, and the instructions fit the budget and contain the `memory:help.*` `inspect` call
+  listed, and the instructions fit the budget and contain the `inspect` call for `help:<topic>` ids
 
 #### Scenario: Tool results
 - **WHEN** `describe_datasource`, an `inspect` of the datasource collection on a store without datasources, and a
@@ -149,19 +149,6 @@ later by another process SHALL take precedence over the held one.
 #### Scenario: A stored sample wins
 - **WHEN** a read-only server holds a sample for a field and another process then stores a sample for it
 - **THEN** the next read serves the stored sample
-
-### Requirement: Help topics are served from the bundle
-A read-only server SHALL NOT seed help topics into its store. Its reads SHALL see the help topics the installed
-SLayer bundles, whatever the store holds under their ids, and SHALL see no retired help topic: `inspect` of a
-`memory:help.*` reference returns the bundled text, and `search` can return the bundled topics.
-
-#### Scenario: A store without help topics
-- **WHEN** `inspect` of `memory:help.intro` is called on a read-only server over a store that never held help topics
-- **THEN** the answer is the bundled `help.intro` topic and the store still holds no help topic
-
-#### Scenario: A store with outdated help topics
-- **WHEN** a read-only server runs over a store holding an older text of a help topic and a retired help topic
-- **THEN** `inspect` returns the bundled text, the retired topic reads as absent, and the stored rows are unchanged
 
 ### Requirement: A store opened read-only refuses every write
 A store opened read-only SHALL refuse every write of stored content, sampled values, embeddings and journal entries —

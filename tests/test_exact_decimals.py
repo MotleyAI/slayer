@@ -23,9 +23,10 @@ from tests._dev2217_fixtures import sql_engine
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._dev2373_fixtures import stage_columns
 from tests._exact_decimal_fixtures import (
-    BACKENDS, BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, TIER1, assert_decimal, big_dataset, big_engine, d, filtered_ids, m,
+    BACKENDS, BY_ROW, DEC, FLOAT, INT, SUM_AMOUNT, TIER1_DIALECTS, assert_decimal, big_dataset, big_engine, d, filtered_ids, m,
     planned_type, q, row_value,
 )
+from tests._ossie_gate import sqlglot_name
 
 postgresql_proc = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_directories=")
 
@@ -50,7 +51,7 @@ async def engine(backend: str, pg_info: Any):
 
 def float_casts(sql: Optional[str], *, dialect: str) -> list[exp.Cast]:
     assert sql is not None
-    return [c for c in sqlglot.parse_one(sql, dialect=dialect).find_all(exp.Cast) if c.to.this in _FLOATING]
+    return [c for c in sqlglot.parse_one(sql, dialect=sqlglot_name(dialect)).find_all(exp.Cast) if c.to.this in _FLOATING]
 
 
 def one_row(resp: SlayerResponse) -> dict[str, Any]:
@@ -135,7 +136,7 @@ class TestNeverAFloat:
         assert resp.sql is not None
         tree = sqlglot.parse_one(resp.sql, dialect="duckdb")
         assert [c for c in tree.find_all(exp.Cast) if c.this.find(exp.Column)] == [], resp.sql
-        (expected,) = duckdb.sql("SELECT SUM(x) FROM (VALUES (0.1::DOUBLE), (0.2), (0.3)) t(x)").fetchone() or (None,)
+        [(expected,)] = duckdb.sql("SELECT SUM(x) FROM (VALUES (0.1::DOUBLE), (0.2), (0.3)) t(x)").fetchall()
         assert one_row(resp)["v"] == expected
 
 
@@ -225,7 +226,7 @@ class TestTyping:
         assert (column.datatype, column.element_type) == (DataType.ARRAY, DEC)
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("expression", "expected"), [
     ("big.small + big.qty", DEC), ("big.small - 1", DEC), ("big.small * big.qty", DEC), ("big.small % 2", DEC),
     ("big.small + big.ratio", FLOAT), ("big.small / big.qty", FLOAT), ("big.qty / 2", FLOAT),

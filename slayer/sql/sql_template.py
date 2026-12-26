@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from itertools import count
+from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
@@ -14,6 +15,8 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import Token, TokenType
 
+from slayer.core.names import text_words
+from slayer.core.minting import mint
 from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, RANKED_AGGREGATIONS
 from slayer.core.errors import AggregationArgumentError, SlayerError
 from slayer.core.models import (
@@ -145,7 +148,8 @@ class SqlTemplate(BaseModel):
         tokens = _tokenize(text=self.text, dialect=self.dialect)
         _reject_other_literal_kinds(tokens=tokens, text=self.text)
         taken = self.text.lower()  # a sentinel may occur nowhere, not even inside a literal
-        fresh = (s for s in (f"__slayer_ph{i}__" for i in count()) if s not in taken)
+        words = text_words(self.text)
+        fresh = (s for s in (mint(f"ph{i}__", taken=words) for i in count()) if s.lower() not in taken)
         names: dict[str, str] = {}
         literals: dict[str, LiteralParts] = {}
         spans: list[tuple[int, int, str]] = []
@@ -214,9 +218,12 @@ class SqlTemplate(BaseModel):
         """Every placeholder, quoted ones included, in the order each first appears."""
         return self._order
 
-    def render(self, bindings: Mapping[str, Expression]) -> Expression:
-        """A fresh AST with each placeholder replaced by a copy of its binding; a string literal splices its bindings' literal values."""
-        root = self._root.copy()
+    def render(
+        self, bindings: Mapping[str, Expression], *, own: Optional[Callable[[Expression], Expression]] = None,
+    ) -> Expression:
+        """A fresh AST with each placeholder replaced by a copy of its binding; a string literal splices its bindings'
+        literal values. ``own`` rewrites the template's own tree first."""
+        root = self._root.copy() if own is None else own(self._root.copy())
         if self._literals:
             root = self._render_literals(root=root, bindings=bindings)
         sites = [

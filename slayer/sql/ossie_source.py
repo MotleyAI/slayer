@@ -26,7 +26,7 @@ from sqlglot.errors import SqlglotError
 from slayer.core.errors import DatasetSourceError
 from slayer.core.models import SlayerDataset
 from slayer.core.source_names import (
-    PLAIN_PART, identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
+    bare_part, identifier_quotes, is_bare_call, looks_like_query, name_parts, ossie_spelling, slayer_spelling,
 )
 from slayer.core.source_measures import MeasureRelation, UnsupportedMeasureRelation
 from slayer.sql.dialects import SqlDialect
@@ -95,11 +95,15 @@ def _fold(dialect: SqlDialect | None) -> Callable[[str], str]:
     return dialect.unquoted_identifier if dialect is not None else str.lower
 
 
+def _plain(dialect: SqlDialect | None) -> Callable[[str], bool] | None:
+    return dialect.reads_unquoted if dialect is not None else None
+
+
 def table_name(parts: list[str], *, dialect: SqlDialect | None = None) -> str:
     """The ``sql_table`` naming exactly the table ``parts``: a part quoted only where SLayer would not read it
     unquoted as itself."""
-    read, fold = dialect.sqlglot_name if dialect else None, _fold(dialect)
-    return ".".join(exp.Identifier(this=p, quoted=not (PLAIN_PART.fullmatch(p) and fold(p) == p)).sql(dialect=read)
+    read, fold, plain = dialect.sqlglot_name if dialect else None, _fold(dialect), _plain(dialect)
+    return ".".join(exp.Identifier(this=p, quoted=not (bare_part(p, plain=plain) and fold(p) == p)).sql(dialect=read)
                     for p in parts)
 
 
@@ -125,7 +129,8 @@ def source_table(source: Any, *, dialect: SqlDialect | None = None) -> str:
     parts_of = table_identifier(source)
     if parts_of is not None:
         return table_name(parts_of, dialect=dialect)
-    return slayer_spelling(source, read=dialect.sqlglot_name if dialect else None, fold=_fold(dialect))
+    return slayer_spelling(source, read=dialect.sqlglot_name if dialect else None, fold=_fold(dialect),
+                           plain=_plain(dialect))
 
 
 #: The most recent sources' verdicts, by (table, query, dialect class): a verdict depends on nothing else.

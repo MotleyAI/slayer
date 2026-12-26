@@ -18,6 +18,7 @@ from slayer.core.errors import TimeOfDayValueError
 from slayer.core.format import NumberFormat, NumberFormatType
 from slayer.core.relationship_walker import dataset_field_type, resolved_terminal
 from slayer.core.keys import (
+    KeyPath,
     AggregateKey,
     CastKey,
     FieldKey,
@@ -103,14 +104,7 @@ def _infer_aggregated_format(
 
 def _projected_columns(*, root_planned: PlannedQuery) -> List[Tuple[ValueSlot, ProjectionColumn, str]]:
     """``(slot, column, result key)`` per public column, in projection order."""
-    slots_by_id = {
-        s.id: s
-        for s in (
-            list(root_planned.row_slots)
-            + list(root_planned.aggregate_slots)
-            + list(root_planned.combined_expression_slots)
-        )
-    }
+    slots_by_id = {s.id: s for s in root_planned.slots}
     out: List[Tuple[ValueSlot, ProjectionColumn, str]] = []
     for column in root_planned.columns:
         slot = slots_by_id.get(column.slot_id)
@@ -134,6 +128,12 @@ def returned_column_types(
     type."""
     return {rk: (returned_type(slot, dialect=dialect), slot.element_type)
             for slot, _column, rk in _projected_columns(root_planned=root_planned)}
+
+
+def list_columns(*, root_planned: PlannedQuery) -> Dict[str, Optional[DataType]]:
+    """The result keys whose planned type is a list, each with its element type."""
+    return {rk: slot.element_type for slot, _column, rk in _projected_columns(root_planned=root_planned)
+            if slot.type is DataType.ARRAY}
 
 
 def time_of_day_columns(*, root_planned: PlannedQuery) -> List[str]:
@@ -181,7 +181,7 @@ def projection_result_keys(*, root_planned: PlannedQuery) -> List[str]:
 
 
 def _dataset_for_path(
-    *, bundle: ResolvedSourceBundle, path: Tuple[str, ...]
+    *, bundle: ResolvedSourceBundle, path: KeyPath
 ) -> Optional[SlayerDataset]:
     """The dataset a bound (possibly composed) relationship ``path`` lands on; the host source dataset
     for an empty or unresolvable path."""

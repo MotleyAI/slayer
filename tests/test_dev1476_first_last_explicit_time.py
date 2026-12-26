@@ -20,7 +20,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import DatasetField, DatasourceConfig, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery, TimeDimension
-from slayer.ir.planned import ValueSlot
+from slayer.ir.planned import ValueSlot, slots_in_phase
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.ranked_planner import (
     explicit_ranking_key,
@@ -545,11 +545,7 @@ def _planned_slots(query: SlayerQuery, bundle: ResolvedSourceBundle):
     planned = plan_query(query=query, bundle=bundle)
     slots_by_id = {
         s.id: s
-        for s in (
-            list(planned.row_slots)
-            + list(planned.aggregate_slots)
-            + list(planned.combined_expression_slots)
-        )
+        for s in planned.slots
     }
     return list(planned.projection), slots_by_id
 
@@ -621,11 +617,7 @@ class TestTimeArgJoinDiscovery:
         )
         slots = {
             s.id: s
-            for s in (
-                list(sub.row_slots)
-                + list(sub.aggregate_slots)
-                + list(sub.combined_expression_slots)
-            )
+            for s in sub.slots
         }
         order = list(sub.projection)
         gen = self._gen()
@@ -697,7 +689,7 @@ class TestTimeArgJoinDiscovery:
             if a.producer_root == "customers"
         )
         prod_agg = next(
-            s for s in attach.producer_plan.aggregate_slots
+            s for s in slots_in_phase(attach.producer_plan.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.key.agg == "last"
         )
         assert isinstance(prod_agg.key, AggregateKey)

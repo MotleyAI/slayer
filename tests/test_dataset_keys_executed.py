@@ -71,7 +71,7 @@ async def test_part_of_a_composite_unique_key_proves_nothing(dialect: str) -> No
 async def test_a_grain_covering_a_composite_unique_key_determines_the_dataset(dialect: str, metric: str) -> None:
     """Scenario: A grain covering a composite unique key determines the dataset."""
     body = query(population="people", dimensions=PERSON, metrics={"p": metric})
-    async with keys_engine(dialect, datasets=people_datasets(on=FULL)) as engine:
+    async with keys_engine(dialect, datasets=people_datasets(on=FULL, not_null=FULL)) as engine:
         resp = await engine.execute(body)
         strict = await engine.execute({**body, "to_many_handling": "error"})
     assert by(resp, *PERSON, value="p") == PER_PERSON
@@ -83,7 +83,7 @@ async def test_a_local_grain_covering_a_composite_unique_key_determines_its_fiel
     """The ``(first_name, last_name)`` cells determine ``city``: re-aggregating them by city needs no association."""
     body = query(population="people", dimensions=PERSON, to_many_handling="error",
                  metrics={"n": "sum(count(people.*, partition_by=[people.first_name, people.last_name]))"})
-    async with keys_engine(dialect, datasets=people_datasets(on=FULL)) as engine:
+    async with keys_engine(dialect, datasets=people_datasets(on=FULL, not_null=FULL)) as engine:
         resp = await engine.execute(body)
     assert by(resp, *PERSON, value="n") == dict.fromkeys(PER_PERSON, 1)
 

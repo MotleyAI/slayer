@@ -135,7 +135,11 @@ class _Stage:
         written_len = len(hops) - (1 if anchored_here else 0)
         if new is not None and _same_chain(new[1], old_chain) and len(old_chain) == written_len:
             return text
-        explicit = (self.prefix, *canonical_path(old_chain))
+        names = [t for t in canonical_path(old_chain) if isinstance(t, str)]
+        if len(names) != len(old_chain):
+            raise UnqualifiableReferenceError(
+                reference=text, reason=f"reads a path from {self.population!r} that no qualified spelling names")
+        explicit = (self.prefix, *names)
         again = resolve_anchored_path(explicit, reader=self.host, datasets_by_name=self.datasets)
         if again is None or not _same_chain(again[1], old_chain):
             raise UnqualifiableReferenceError(

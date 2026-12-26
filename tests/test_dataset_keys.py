@@ -215,3 +215,18 @@ def test_a_restated_unique_key_warns_over_rest(tmp_path: Path, restated: dict[st
     found = response.json()["warnings"]
     assert len(found) == 1, found
     assert names_key(found[0], key), found[0]
+
+
+@pytest.mark.parametrize(
+    ("attribute", "replacement"),
+    [("primary_key", "SlayerDataset.primary_key"), ("unique", "SlayerDataset.unique_keys")],
+)
+def test_a_fields_key_flag_deprecation_names_the_datasets_key(attribute: str, replacement: str) -> None:
+    dataset = SlayerDataset.model_validate(body("id", primary_key=["id"]))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        getattr(dataset.fields[0], attribute)
+    messages = [str(w.message) for w in caught]
+    assert any(f"DatasetField.{attribute} is deprecated" in m and f"use {replacement} instead" in m for m in messages), (
+        messages
+    )

@@ -289,7 +289,7 @@ class TestDev1527KwargExpansion:
 # (widened Law-3 trigger); inside that CTE the kwarg's
 # relationship base-pulls with multiply-per-match semantics (F1 decision — 1:N
 # semantics unchanged, only the scope moved). SQL-shape pin; executed
-# multiply-per-match values live in tests/integration/test_integration_duckdb.py.
+# multiply-per-match values live in tests/_duckdb_family_suite.py.
 # --------------------------------------------------------------------------- #
 def _extract_cm_body(sql: str) -> str:
     """First `_cm_*` CTE body, balanced-paren walk (mirrors the helper in

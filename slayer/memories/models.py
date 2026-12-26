@@ -2,9 +2,8 @@
 
 A ``Memory`` carries a free-form ``learning`` text, the canonical
 entities it is indexed under, and an optional ``query`` (a fully-
-materialised ``SlayerQuery``). Memories without a ``query`` are surfaced
-in a dataset ``inspect``'s Learnings section; query-bearing memories appear
-only via ``search`` (in the ``example_queries`` bucket).
+materialised ``SlayerQuery``). An ``inspect`` lists, under Learnings, the
+memories whose explicit entities name the inspected entity.
 
 Ids are non-empty strings. The default ``id=""`` is the
 "unassigned" sentinel the storage layer recognises (it allocates a
@@ -21,8 +20,9 @@ must use the ``memory:<id>`` prefix.
 from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field, ModelWrapValidatorHandler, field_validator, model_validator
+from pydantic import BaseModel, Field, ModelWrapValidatorHandler, PrivateAttr, field_validator, model_validator
 
+from slayer.core.markdown import link_targets
 from slayer.core.query import SlayerQuery
 from slayer.storage.migrations import CURRENT_VERSIONS, migrate as _migrate_schema, migrating_document
 
@@ -93,6 +93,9 @@ class Memory(BaseModel):
     entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
     created_at: datetime = Field(default_factory=_utcnow)
+    # Runtime-only: link destinations the access view withholds from its reader; they read as dangling.
+    _withheld_links: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _query_withheld: bool = PrivateAttr(default=False)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -157,15 +160,57 @@ class Memory(BaseModel):
             )
         return value
 
+    @property
+    def link_entities(self) -> list[str]:
+        """The entity-link destinations of ``learning``, without anchors, in text order; none withheld from the
+        reader."""
+        return self.visible_links(self.learning)
+
+    def visible_links(self, text: str) -> list[str]:
+        """The entity-link destinations of ``text`` (a part of ``learning``), without anchors; none withheld."""
+        return [t for t in link_targets(text) if t not in self._withheld_links]
+
+    @property
+    def explicit_tags(self) -> list[str]:
+        """The tags the memory names explicitly: all of them, unless they were extracted from its query."""
+        return [] if self.query is not None or self._query_withheld else self.entities
+
+    @property
+    def explicit_entities(self) -> list[str]:
+        """The explicit tags, then the link destinations not already among them."""
+        tags = self.explicit_tags
+        return [*tags, *(e for e in self.link_entities if e not in tags)]
+
+    def withholding(self, links: frozenset[str], *, query: bool = False) -> "Memory":
+        """A copy whose ``links`` read as dangling: not among its entities; with ``query``, without its query, its tags
+        still read as extracted from it."""
+        out = self.model_copy(deep=True, update={"query": None} if query else None)
+        out._withheld_links = links
+        out._query_withheld = query or self._query_withheld
+        return out
+
+    @property
+    def effective_entities(self) -> list[str]:
+        """The memory's entities: its tags, then its link destinations not already tagged."""
+        return [*self.entities, *(e for e in self.link_entities if e not in self.entities)]
+
 
 # ---------------------------------------------------------------------------
 # Tool / endpoint response models
 # ---------------------------------------------------------------------------
 
 
+class RewrittenLink(BaseModel):
+    """A link destination ``save_memory`` stored as its canonical id."""
+
+    given: str
+    canonical: str
+
+
 class SaveMemoryResponse(BaseModel):
     memory_id: str
     resolved_entities: list[str]
+    rewritten_links: list[RewrittenLink] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

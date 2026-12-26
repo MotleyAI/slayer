@@ -16,7 +16,7 @@ from slayer.core.enums import DataType
 from slayer.graphql.names import graphql_names
 from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, serving
+from tests._graphql_fixtures import build_shop, customers_dataset, gql, orders_dataset, rebuilt, serving
 
 
 def _meta(client: TestClient) -> list[dict[str, Any]]:
@@ -218,26 +218,29 @@ def test_a_named_relationship_with_an_invalid_name(tmp_path: Path) -> None:
     assert {"datasource": "shop", "dataset": "orders", "member": "line-items", "reason": "invalid name"} in _meta(client)
 
 
-def test_a_stored_dataset_with_a_reserved_variable(tmp_path: Path) -> None:
+@pytest.mark.parametrize("default", [True, False], ids=["with-default", "without-default"])
+def test_a_stored_dataset_with_a_reserved_variable(tmp_path: Path, default: bool) -> None:
+    """Spec scenario (title kept): a ``__slayer_`` variable is read as any other variable starting with ``__``."""
     storage = build_shop(tmp_path)
-    asyncio.run(storage.save_dataset(SlayerDataset(
-        name="recent", data_source="shop", fields=orders_dataset().fields,
-        source="SELECT * FROM orders WHERE status <> '{__slayer_w0}'", query_variables={"__slayer_w0": "open"})))
     client = serving(create_app(storage=storage))
-    assert "recent" not in _type_fields(client, "Namespace_shop")
-    assert {"datasource": "shop", "dataset": "recent", "member": None, "reason": "reserved name"} in _meta(client)
-    rest = client.post("/query", json={"population": "recent", "dimensions": ["recent.id"]})
+    rebuilt(client)  # the startup build ends before the save, so the next build reads the saved dataset
+    saved = client.put("/datasets/recent", json=SlayerDataset(
+        name="recent", data_source="shop", fields=orders_dataset().fields,
+        source="SELECT * FROM orders WHERE status <> '{__slayer_w0}'",
+        query_variables={"__slayer_w0": "open"} if default else {}).model_dump(mode="json", exclude_none=True))
+    assert saved.status_code == 200, saved.text
+    rebuilt(client)
+    recent = [s["reason"] for s in _meta(client) if s["dataset"] == "recent"]
+    if default:
+        assert "recent" in _type_fields(client, "Namespace_shop")
+        assert recent == []
+    else:
+        assert "recent" not in _type_fields(client, "Namespace_shop")
+        assert recent == ["needs a variable"]
+    body: dict[str, Any] = {"population": "recent", "dimensions": ["recent.id"]}
+    rest = client.post("/query", json=body if default else {**body, "variables": {"__slayer_w0": "open"}})
     assert rest.status_code == 200, rest.text
     assert len(rest.json()["data"]) == 4
-
-
-def test_a_reserved_variable_is_named_before_a_missing_one(tmp_path: Path) -> None:
-    storage = build_shop(tmp_path)
-    asyncio.run(storage.save_dataset(SlayerDataset(
-        name="recent", data_source="shop", fields=orders_dataset().fields,
-        source="SELECT * FROM orders WHERE status <> '{__slayer_w0}'")))
-    client = serving(create_app(storage=storage))
-    assert [s["reason"] for s in _meta(client) if s["dataset"] == "recent"] == ["reserved name"]
 
 
 def test_a_dataset_that_failed_to_build_has_no_adjusted_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

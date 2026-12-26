@@ -13,7 +13,8 @@ from typing import AbstractSet, Any, Callable, Dict, Hashable, List, Mapping, No
 
 from pydantic import BaseModel, Field
 
-from slayer.core.errors import QueryBackedCycleError
+from slayer.core.minting import mint
+from slayer.core.errors import QueryBackedCycleError, staged_refusals
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
@@ -34,13 +35,14 @@ from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.definitions import resolved_dataset
 from slayer.engine.elaborate import elaborate_query, typing_bind
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
+from slayer.engine.field_dependency import row_read_closure
+from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, joined_population,
 )
 from slayer.engine.normalization import normalize_query
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
-    JOINED_PREFIX,
     localize_stages,
     stage_sibling_reads,
     stages_in_read_order,
@@ -352,7 +354,9 @@ class _StagePlanner:
                 self.ensure(name, chain=chain, explicit=True)
         extended = apply_query_extensions(query=query, bundle=self.bundle)
         index = sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
-        name = f"{JOINED_PREFIX}{index}"
+        taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays}
+        name = mint(f"joined_{index}", taken=taken)
+        taken.add(name)
 
         def lookup(operand: str) -> Optional[SlayerDataset]:
             if operand in self.state.schemas:
@@ -361,9 +365,16 @@ class _StagePlanner:
                                                  saved=self.bundle.query_backed.get(operand))
             return extended.datasets_by_name.get(operand)
 
+        def alias_name(alias: str) -> str:
+            minted = mint(f"joined_{index}__{alias}", taken=taken)
+            taken.add(minted)
+            return minted
+
         joined = joined_population(
-            relation=relation, name=name, alias_names=lambda alias: f"{name}__{alias}", lookup=lookup,
+            relation=relation, name=name, alias_names=alias_name,
+            lookup=lookup,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
+            variables=query.bound_variables,
         )
         self.state.planned.extend(joined.planned)
         known = {m.name for m in self.bundle.referenced_datasets}
@@ -385,7 +396,8 @@ class _StagePlanner:
                     self.state.displays[name].name if name in self.state.displays else name, scope_kind="set query",
                     scope_summary=f"an input names another entry of the query list ({', '.join(spelled) or 'none'})")
             schemas.append(schema)
-        relation = f"{query.name}__set" if query.name else "__slayer_set"
+        relation = f"{query.name}__set" if query.name else mint("set", taken={
+            *self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays})
         public = [[f for f in s.fields if not f.hidden] for s in schemas]
         types = _set_types(query, fields=public, null_only=[self._null_fields(s) for s in schemas])
         fields = [f.model_copy(update={"datatype": t, "granularity": f.granularity if all(
@@ -412,7 +424,7 @@ class _StagePlanner:
                         if p.stage_schema is not None and p.stage_schema.relation_name == schema.relation_name), None)
         if planned is None:
             return set()
-        slots = {s.id: s for s in (*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots)}
+        slots = {s.id: s for s in planned.slots}
         public = [f.name for f in schema.fields if not f.hidden]
         keys = [slots[sid].key for sid in planned.projection if sid in slots]
         upstream = self.state.schemas.get(planned.source_relation)
@@ -452,6 +464,7 @@ class _StagePlanner:
                 planned, failure, seen, stamped, hosted = self._attempt(
                     query, stage_dataset=stage_dataset, single=single and not self.state.schemas, rows=rows,
                 )
+            seen = self._row_closed(seen, stamped=stamped)
             if self._splice_demand(seen, chain=chain):
                 continue
             on_chain = sorted(n for n, strict in seen.items() if strict and n in chain)
@@ -478,7 +491,8 @@ class _StagePlanner:
             try:
                 supply, typed = rows.supply, None
                 if rows.anchor is not None:
-                    typed = self._row_plan(query, bundle=stamped, anchor=rows.anchor)
+                    with staged_refusals(self._refusal_stage(query)):
+                        typed = self._row_plan(query, bundle=stamped, anchor=rows.anchor)
                     supply = (supply or RowSupply()).model_copy(update={
                         "supplied": typed.supplied, "product": typed.product, "anchor": typed.anchor})
                     host = stamped.population
@@ -500,6 +514,16 @@ class _StagePlanner:
         assert typed_bundle.population is not None
         return row_supply.stage_row_plan(prebound, homes=homes, host=typed_bundle.population, bundle=typed_bundle,
                                          anchor=anchor)
+
+    def _row_closed(self, seen: Dict[str, bool], *, stamped: ResolvedSourceBundle) -> Dict[str, bool]:
+        """``seen`` with every dataset the row definitions of the stage's host and strict reads read, as strict
+        reads, resolved in the stage's universe."""
+        universe = self._with_placeholders(stamped)
+        datasets = universe.datasets_by_name
+        seeds = [d for d in (universe.population, *(datasets.get(n) for n, strict in seen.items() if strict))
+                 if d is not None]
+        reads = row_read_closure(seeds, reachable=datasets, dialect=bundle_dialect(universe))
+        return {**seen, **dict.fromkeys(sorted(reads), True)}
 
     def _with_placeholders(self, bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
         return bundle.model_copy(update={"referenced_datasets": [*bundle.referenced_datasets, *self._placeholders()]})
@@ -555,7 +579,7 @@ class _StagePlanner:
             label = f"stage {query.name!r}"
         else:
             label = f"stages[{len(self.state.planned)}]"
-        with collect_stale_spellings() as spellings:
+        with collect_stale_spellings() as spellings, staged_refusals(self._refusal_stage(query)):
             if single:
                 planned = plan_query(query=query, bundle=bundle, attaches=self.attaches)
             else:
@@ -564,6 +588,13 @@ class _StagePlanner:
                         query=query, bundle=bundle, stage_schemas=self.state.schemas, attaches=self.attaches,
                     )
         return planned.model_copy(update={"stale_spellings": spellings})
+
+    def _refusal_stage(self, query: SlayerQuery) -> Optional[str]:
+        """The stage a refusal of ``query`` names: as the query list spells it; a spliced stored stage by its label."""
+        display = self.state.displays.get(query.name) if query.name else None
+        if display is None:
+            return query.name
+        return display.name if display.dataset is None else display.label
 
     def _universe(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool,
@@ -698,7 +729,8 @@ class _StagePlanner:
         self, name: str, *, dataset: SlayerDataset, chain: Tuple[str, ...], context: Dict[str, Any],
     ) -> None:
         stored = topologically_order_stages(list(dataset.source_queries or []))
-        stages, displays = localize_stages(stored, dataset=name)
+        stages, displays = localize_stages(stored, dataset=name, identities=self.bundle.stored_identities.get(name),
+                                           taken={*self.bundle.datasets_by_name, *self.bundle.query_backed})
         self.state.displays.update(displays)
         record = _Splice(
             dataset=name, context=context, identities=[q.name for q in stages if q.name],
@@ -755,6 +787,7 @@ class _StagePlanner:
         norm = normalize_query(stage, dataset=with_own_extension(source, stage))
         stage = norm.query if norm.query is not None else stage
         variables = {
+            **stage.definition_variables,
             **((source.query_variables if source is not None else None) or {}),
             **self._chain_variables(chain),
             **self.outer_variables,

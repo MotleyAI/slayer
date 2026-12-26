@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Generator
 from enum import Enum
 from typing import TYPE_CHECKING, Any, List, Literal, Self, Sequence, Tuple
 
 from pydantic import BaseModel
 from typing_extensions import deprecated
 
+from slayer.core import value_codec  # a module reference: value_codec imports this module
 from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
@@ -23,10 +25,6 @@ class SlayerError(ValueError):
     slayer failure is caught by ``except ValueError`` / REST-400 call sites and by
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
-
-
-class ReservedQueryVariableError(SlayerError):
-    """A saved dataset's query variable starts with the reserved ``__slayer_`` prefix."""
 
 
 class AmbiguousDatasetError(SlayerError):
@@ -88,6 +86,22 @@ class QueryExtensionError(SlayerError):
 
 class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
+
+
+class MemoryLinkError(SlayerError):
+    """A memory text's link does not resolve, resolves ambiguously, or names an unknown anchor."""
+
+    def __init__(self, link: str, reason: str) -> None:
+        self.link = link
+        super().__init__(f"memory link '{link}': {reason}")
+
+
+class DocumentIndexError(SlayerError):
+    """A dataset's document index names a field the dataset lacks, or has no id to use."""
+
+    def __init__(self, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        super().__init__(f"dataset '{dataset}' document index: {reason}")
 
 
 class DatasetNotFoundError(SlayerError):
@@ -363,6 +377,10 @@ class ExplainUnsupportedError(SlayerError):
     """An EXPLAIN its dialect, or the client serving it, cannot run."""
 
 
+class UnreadableResultValueError(SlayerError):
+    """A result cell the database sent in a form SLayer cannot read as the value it stands for."""
+
+
 class DatasetSqlValidationError(SlayerError, ValueError):
     """Raw-``sql`` dataset source rejected by its reachable datasource at save time.
 
@@ -415,8 +433,179 @@ def _format_error_message(
     return "\n".join(lines)
 
 
+class RemedyKind(StrEnum):
+    """A fix a refusal names, one per wording; each language renders it in its own terms."""
+
+    TIME_AXIS = "time_axis"
+    ONE_TIME_AXIS = "one_time_axis"
+    TIME_BUCKET = "time_bucket"
+    PARTITION_FIELD = "partition_field"
+    PARTITION_KEY = "partition_key"
+    PARTITION_BUCKET = "partition_bucket"
+    EVERY_VALUE = "every_value"
+    SPLIT_OR_GROUP = "split_or_group"
+    GROUP_OR_AGGREGATE = "group_or_aggregate"
+    WRAP_IN_AGGREGATE = "wrap_in_aggregate"
+    REACHED_FIELDS = "reached_fields"
+    RAW_ROWS_NO_METRICS = "raw_rows_no_metrics"
+    RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
+    RAW_ROWS_FINER = "raw_rows_finer"
+    SPINE_USE = "spine_use"
+    SPINE_BUCKET = "spine_bucket"
+    SPINE_FILTER = "spine_filter"
+    SPINE_EXTEND = "spine_extend"
+    METRIC_CONDITION = "metric_condition"
+    TRANSFORM_LEAF = "transform_leaf"
+    NON_CELL_KEYS = "non_cell_keys"
+
+
+class RemedyReference(BaseModel):
+    """A name a fix gives: its ``native`` spelling, and the native ``entry`` it names where another language spells
+    that entry otherwise."""
+
+    native: str
+    entry: QueryPart | None = None
+
+
+class Remedy(BaseModel):
+    """A fix of ``kind``, over the ``references`` it names."""
+
+    kind: RemedyKind
+    references: List[RemedyReference] = []
+
+    @property
+    def names(self) -> List[str]:
+        """Each reference's spelling."""
+        return [r.native for r in self.references]
+
+    def reference(self, index: int, default: str) -> str:
+        return self.references[index].native if index < len(self.references) else default
+
+    def spelled(self, spell: Callable[[RemedyReference], str]) -> Remedy:
+        """This remedy with each reference spelled by ``spell``."""
+        return self.model_copy(update={"references": [r.model_copy(update={"native": spell(r)})
+                                                      for r in self.references]})
+
+
+def _remedy_list(references: Sequence[str]) -> str:
+    return ", ".join(references) or "(none)"
+
+
+def _remedy_subject(remedy: Remedy) -> str:
+    return remedy.reference(0, "the field")
+
+
+#: Each remedy as a native query object's advice: today's text, byte for byte.
+_NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
+    RemedyKind.TIME_AXIS: lambda r: ("Add a single time_dimensions entry, or set main_time_dimension to select among "
+                                     "multiple time dimensions."),
+    RemedyKind.ONE_TIME_AXIS: lambda r: "Add a single time_dimensions entry.",
+    RemedyKind.TIME_BUCKET: lambda r: (f"Group by the time bucket {_remedy_subject(r)}: an extraction is an integer, never a "
+                                       f"time axis."),
+    RemedyKind.PARTITION_FIELD: lambda r: (f"Add it to dimensions/time_dimensions, or choose one of: "
+                                           f"{_remedy_list(r.names[1:])}."),
+    RemedyKind.PARTITION_KEY: lambda r: (f"Add it to dimensions/time_dimensions (as a computed dimension), or choose "
+                                         f"one of: {_remedy_list(r.names[1:])}."),
+    RemedyKind.PARTITION_BUCKET: lambda r: f"Add it to time_dimensions, or choose one of: {_remedy_list(r.names[1:])}.",
+    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, name a population, or use a spine time "
+                                       "dimension."),
+    RemedyKind.SPLIT_OR_GROUP: lambda r: ("Split the top-level AND conjuncts so each resolves in one typing, or add the "
+                                          "row-level reference to the query dimensions."),
+    RemedyKind.GROUP_OR_AGGREGATE: lambda r: "Add the row-level reference to the query dimensions, or aggregate it.",
+    RemedyKind.WRAP_IN_AGGREGATE: lambda r: (f"Wrap it in an aggregation (e.g., 'sum({_remedy_subject(r)})', "
+                                             f"'avg({_remedy_subject(r)})'), or add it to the query dimensions. For COUNT(*), "
+                                             f"use 'count(<dataset>.*)'."),
+    RemedyKind.REACHED_FIELDS: lambda r: ("Read only fields the population reaches beside the aggregate, or split the "
+                                          "top-level AND conjuncts so each resolves in one typing."),
+    RemedyKind.RAW_ROWS_NO_METRICS: lambda r: ("Either remove the metrics (and any other metric references) or set "
+                                               "distinct_dimension_values=True (the default) to keep the "
+                                               "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: ("Either remove the metric reference, or set "
+                                                 "distinct_dimension_values=True (the default) to keep the "
+                                                 "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
+                                          "covering unique key, or set distinct_dimension_values=True (the default)."),
+    RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "
+                                     "(time_dimensions=[{dimension: time_spine.timestamp, granularity: month, "
+                                     "date_range: [...]}]) or inside a date_range / bound filter; for other date logic "
+                                     "use the fact's own time field."),
+    RemedyKind.SPINE_BUCKET: lambda r: ("Bucket time_spine.timestamp itself (time_dimensions=[{dimension: "
+                                        "time_spine.timestamp, granularity: month, date_range: [...]}]) and compute "
+                                        "other date logic from the fact's own field."),
+    RemedyKind.SPINE_FILTER: lambda r: ("Filter the fact's own time field instead, or add it as a time dimension "
+                                        "(time_dimensions) on that field."),
+    RemedyKind.SPINE_EXTEND: lambda r: ("Bucket its timestamp in time_dimensions; add fields or relationships to the "
+                                        "datasets instead."),
+    RemedyKind.METRIC_CONDITION: lambda r: "Use query-level filters for metric conditions.",
+    RemedyKind.TRANSFORM_LEAF: lambda r: (f"Aggregate the leaf — e.g. {r.reference(0, 'op')}(sum("
+                                          f"{r.reference(1, '<field>')})) — project '{r.reference(1, '<field>')}' as a "
+                                          f"query dimension, or compute it in an earlier stage of a multi-stage "
+                                          f"`source_queries` dataset."),
+    RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_remedy_subject(r)}.",
+}
+
+
+def remedies_text(remedies: Sequence[Remedy], render: Callable[[Remedy], str]) -> str:
+    """``remedies`` rendered by ``render``, one sentence after another."""
+    return " ".join(render(r) for r in remedies)
+
+
+def native_remedy(remedy: Remedy) -> str:
+    """``remedy`` as a native query object's advice."""
+    return _NATIVE_REMEDIES[remedy.kind](remedy)
+
+
+class PartKind(StrEnum):
+    """A part of a native query object a refusal is placed at: an entry list, or a call inside an entry."""
+
+    DIMENSIONS = "dimensions"
+    TIME_DIMENSIONS = "time_dimensions"
+    METRICS = "metrics"
+    FILTERS = "filters"
+    ORDER = "order"
+    TRANSFORM = "transform"
+    AGGREGATION = "aggregation"
+
+    @property
+    def label(self) -> str:
+        return _PART_LABELS[self]
+
+    @classmethod
+    def of_label(cls, label: str) -> "PartKind":
+        return next(k for k, v in _PART_LABELS.items() if v == label)
+
+
+_PART_LABELS = {PartKind.DIMENSIONS: "dimension", PartKind.TIME_DIMENSIONS: "time dimension",
+                PartKind.METRICS: "metric", PartKind.FILTERS: "filter", PartKind.ORDER: "order item",
+                PartKind.TRANSFORM: "transform", PartKind.AGGREGATION: "aggregation"}
+#: The parts a statement writes an entry of.
+ENTRY_KINDS = frozenset({PartKind.DIMENSIONS, PartKind.TIME_DIMENSIONS, PartKind.METRICS, PartKind.FILTERS,
+                         PartKind.ORDER})
+
+
+class QueryPart(BaseModel):
+    """A place in a native query: its ``kind``, the ``name`` it shows (an entry's public name, a filter's text, a
+    call's operator), the ``stage`` holding it (``None`` for the final query) and its ``index`` in its entry list."""
+
+    kind: PartKind
+    name: str | int | None = None
+    stage: str | None = None
+    index: int | None = None
+
+    @classmethod
+    def labelled(cls, label: str, name: str | None) -> "QueryPart":
+        """The part a native location ``<label> <name>`` names."""
+        return cls(kind=PartKind.of_label(label), name=name)
+
+    def native(self) -> str:
+        """The part as a native query object's location."""
+        return self.kind.label if self.name is None else f"{self.kind.label} {self.name!r}"
+
+
 class QueryTypeError(SlayerError):
-    """Base of the checker's query type errors; only its concrete families are raised."""
+    """Base of the checker's query type errors; only its concrete families are raised. A typed ``part`` and
+    ``remedies`` are rendered as its ``location`` and ``suggestion``; ``entry`` is the native query entry holding the
+    refused part, when known."""
 
     def __init__(
         self,
@@ -426,16 +615,23 @@ class QueryTypeError(SlayerError):
         scope: str | None = None,
         suggestion: str | None = None,
         extras: List[Tuple[str, str]] | None = None,
+        remedies: Sequence[Remedy] | None = None,
+        part: QueryPart | None = None,
     ) -> None:
         if type(self) is QueryTypeError:
             raise TypeError("QueryTypeError is abstract; raise a concrete family class.")
+        self.remedies = list(remedies or [])
+        self.part = part
+        self.entry = part if part is not None and part.kind in ENTRY_KINDS else None
         self.summary = summary
-        self.location = location
+        self.location = part.native() if location is None and part is not None else location
         self.scope = scope
-        self.suggestion = suggestion
+        self.suggestion = remedies_text(self.remedies, native_remedy) if suggestion is None and self.remedies \
+            else suggestion
+        self.extras = list(extras or [])
         super().__init__(_format_error_message(
-            cls_name=type(self).__name__, summary=summary, location=location,
-            scope=scope, suggestion=suggestion, extras=extras,
+            cls_name=type(self).__name__, summary=summary, location=self.location,
+            scope=scope, suggestion=self.suggestion, extras=extras,
         ))
 
     def __reduce__(self):
@@ -448,6 +644,50 @@ class QueryTypeError(SlayerError):
         Exception.__init__(exc, *args)
         exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
         return exc
+
+    def restated(self, *, location: str | None, suggestion: str | None) -> Self:
+        """This error with its place and fix given another wording; its class, summary and parts kept."""
+        exc = type(self).__new__(type(self))
+        state = getattr(self, "__dict__", {})
+        message = _format_error_message(cls_name=type(self).__name__, summary=self.summary, location=location,
+                                        scope=self.scope, suggestion=suggestion, extras=state.get("extras"))
+        Exception.__init__(exc, message)
+        exc.__dict__.update({**state, "location": location, "suggestion": suggestion})
+        exc.__notes__ = list(getattr(self, "__notes__", []))
+        return exc
+
+    def located(self, entry: QueryPart) -> None:
+        """Note ``entry``, the native entry holding the refused part, unless an entry with an index is noted."""
+        held = getattr(self, "entry", None)
+        if held is None or (held.index is None and held.kind == entry.kind):
+            self.entry = entry if held is None else held.model_copy(update={"index": entry.index})
+
+    def staged(self, stage: str | None) -> None:
+        """Note the stage of the native query holding the refused entry."""
+        held = getattr(self, "entry", None)
+        if held is not None and held.stage is None:
+            self.entry = held.model_copy(update={"stage": stage})
+
+
+@contextlib.contextmanager
+def staged_refusals(stage: str | None) -> Generator[None]:
+    """Within the block, a ``QueryTypeError`` raised notes ``stage`` as the native query holding its entry."""
+    try:
+        yield
+    except QueryTypeError as error:
+        error.staged(stage)
+        raise
+
+
+@contextlib.contextmanager
+def located(entry: QueryPart | None) -> Generator[None]:
+    """Within the block, a ``QueryTypeError`` raised notes ``entry`` as the native entry holding its part."""
+    try:
+        yield
+    except QueryTypeError as error:
+        if entry is not None:
+            error.located(entry)
+        raise
 
 
 class OssieErrorCode(StrEnum):
@@ -517,18 +757,19 @@ class OssieQueryError(SlayerError):
 
 
 class UnknownConformanceError(SlayerError):
-    """A conformance the door does not take: ``slayer`` or its ``other`` one."""
+    """A conformance the door does not take; ``statement`` marks a SLayer SQL door, which notes that Layer 3 is no
+    SQL."""
 
-    def __init__(self, value: Any, other: str = "ossie-l3") -> None:
+    def __init__(self, value: Any, *, statement: bool = False) -> None:
         self.value = value
-        self.other = other
-        layer3 = other == "ossie-l2" and str(value).strip().lower() == "ossie-l3"
+        self.statement = statement
+        layer3 = statement and str(value).strip().lower() == "ossie-l3"
         note = (" Ossie Layer 3 has no SQL query representation: the REST API, MCP, the Python client and the CLI "
-                "take conformance 'ossie-l3'.") if layer3 else ""
-        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or {other!r}.{note}")
+                "take it as a native query under conformance 'ossie'.") if layer3 else ""
+        super().__init__(f"Unknown conformance {value!r}: use 'slayer' (the default) or 'ossie'.{note}")
 
     def __reduce__(self):
-        return type(self), (self.value, self.other)
+        return _rebuild_query_type_error, (type(self), self.args, self.__dict__)
 
 
 class ResultBindingError(SlayerError):
@@ -538,8 +779,8 @@ class ResultBindingError(SlayerError):
         self.value = value
         self.misplaced = misplaced
         if misplaced:
-            message = (f"result_binding {value!r} applies only under conformance 'ossie-l3'; drop it, or run the "
-                       "query with conformance 'ossie-l3'.")
+            message = (f"result_binding {value!r} applies only under conformance 'ossie'; drop it, or run the "
+                       "query with conformance 'ossie'.")
         else:
             message = f"Unknown result binding {value!r}: use 'json' (the default) or 'sql'."
         super().__init__(message)
@@ -572,7 +813,50 @@ class WindowDurationError(QueryTypeError):
     """A malformed ``window=`` duration."""
 
 
-class PartitionKeyError(QueryTypeError):
+class NonCellKey(BaseModel):
+    """A unique key a grain covers that is not a cell key: ``unproven`` are its members without non-null evidence."""
+
+    dataset: str
+    members: List[str]
+    unproven: List[str]
+
+
+def non_cell_keys_text(keys: Sequence[NonCellKey]) -> str:
+    """Why the grain covering ``keys`` does not pin their datasets, and how to give it the evidence; ``""`` for none."""
+    if not keys:
+        return ""
+    named = "; ".join(f"{k.dataset} unique key [{', '.join(k.members)}] (no non-null evidence for "
+                      f"{', '.join(k.unproven)})" for k in keys)
+    return (f"the grain covers a unique key that is not a cell key, so a NULL member's cell can hold several rows: "
+            f"{named}. Declare not_null on those fields, or re-ingest to record the database's NOT NULL")
+
+
+class _NonCellKeyRefusal(QueryTypeError):
+    """A refusal naming the unique keys its grain covers that are not cell keys (``non_cell_keys``)."""
+
+    def __init__(
+        self,
+        *,
+        summary: str,
+        location: str | None = None,
+        scope: str | None = None,
+        suggestion: str | None = None,
+        extras: List[Tuple[str, str]] | None = None,
+        non_cell_keys: Sequence[NonCellKey] = (),
+        remedies: Sequence[Remedy] | None = None,
+        part: QueryPart | None = None,
+    ) -> None:
+        self.non_cell_keys = list(non_cell_keys)
+        explained = non_cell_keys_text(self.non_cell_keys)
+        if explained and remedies:
+            remedies = [*remedies, Remedy(kind=RemedyKind.NON_CELL_KEYS, references=[RemedyReference(native=explained)])]
+        elif explained:
+            suggestion = f"{suggestion} Or: {explained}." if suggestion else f"{explained}."
+        super().__init__(summary=summary, location=location, scope=scope, suggestion=suggestion, extras=extras,
+                         remedies=remedies, part=part)
+
+
+class PartitionKeyError(_NonCellKeyRefusal):
     """A ``partition_by=`` key that does not resolve or is not attributable."""
 
 
@@ -600,7 +884,7 @@ class ComputedDimensionError(QueryTypeError):
     """A malformed computed (expression) dimension."""
 
 
-class AssociationError(QueryTypeError):
+class AssociationError(_NonCellKeyRefusal):
     """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
 
 
@@ -608,7 +892,7 @@ class ParameterGrainError(QueryTypeError):
     """An aggregation parameter not determined by its operand grain."""
 
 
-class ReaggregationError(QueryTypeError):
+class ReaggregationError(_NonCellKeyRefusal):
     """A re-aggregation the outer aggregation cannot express."""
 
 
@@ -690,16 +974,28 @@ class UnsupportedServerFunctionError(QueryTypeError):
     """A library function the connected database cannot yet run with its portable meaning."""
 
 
+def list_databases_text(names: Sequence[str]) -> str:
+    """``a database with list fields (A, B or C)``; without names, the phrase alone."""
+    phrase = "a database with list fields"
+    if not names:
+        return phrase
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    return f"{phrase} ({listed})"
+
+
 class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
     """``ARRAY_AGG`` on a database whose lists cannot hold its value (a NULL element, a NULL list)."""
 
-    def __init__(self, *, database: str, argument: str | None = None, native_lists: bool = True) -> None:
-        self.database, self.native_lists = database, native_lists
+    def __init__(
+        self, *, database: str, argument: str | None = None, native_lists: bool = True,
+        list_databases: Sequence[str] = (),
+    ) -> None:
+        self.database, self.native_lists, self.list_databases = database, native_lists, tuple(list_databases)
         value = argument or "x"
         suggestion = (f"collect({value}) is the list aggregate that runs on {database}: its distinct non-NULL values, "
                       f"sorted.") if native_lists else (
-            f"{database} has no native lists, so collect({value}) does not run there either; run it on a database "
-            f"with list fields (Postgres, DuckDB, Trino, Presto or Snowflake).")
+            f"{database} has no native lists, so collect({value}) does not run there either; run it on "
+            f"{list_databases_text(self.list_databases)}.")
         super().__init__(
             summary=f"ARRAY_AGG is not supported on {database}: it cannot hold SQL's ARRAY_AGG value (NULL elements, "
                     f"NULL over no rows).",
@@ -708,7 +1004,8 @@ class ArrayAggUnsupportedError(UnsupportedServerFunctionError):
 
     def with_argument(self, argument: str | None) -> "ArrayAggUnsupportedError":
         """This refusal offering ``collect`` over ``argument``."""
-        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists)
+        return ArrayAggUnsupportedError(database=self.database, argument=argument, native_lists=self.native_lists,
+                                        list_databases=self.list_databases)
 
 
 class ArrayAggOrderError(SlayerError):
@@ -733,6 +1030,18 @@ class TimeOfDayValueError(SlayerError):
             f"{type(self).__name__}: column {column!r} is a time of day (Time), but the database returned "
             f"{value!r}, which is not one (00:00:00 to 23:59:59.999999). Fix the stored value, or type the field "
             f"String."
+        )
+
+
+class ResultCellError(SlayerError):
+    """A result cell the driver returned as text that does not read as its column's type."""
+
+    def __init__(self, *, column: str, value: str, type_name: str, database: str) -> None:
+        self.column = column
+        self.value = value
+        super().__init__(
+            f"{type(self).__name__}: column {column!r} is {type_name} on {database}, but the driver returned "
+            f"{value!r}, which does not read as one."
         )
 
 
@@ -932,6 +1241,16 @@ class EnforcedKeyError(SlayerError):
         super().__init__(f"Dataset {dataset!r}: enforced key {list(key)} {reason}.")
 
 
+class EnforcedNotNullError(SlayerError):
+    """A dataset's ``enforced_not_null`` entry that names no unique-key member's base column, is named twice, or sits
+    on a source other than a table."""
+
+    def __init__(self, *, dataset: str, field: str, reason: str) -> None:
+        self.dataset = dataset
+        self.field = field
+        super().__init__(f"Dataset {dataset!r}: enforced_not_null entry {field!r} {reason}.")
+
+
 class DuplicateMetricNameError(NameCollisionError):
     """Two metrics in one query declare the same explicit ``name``."""
 
@@ -940,7 +1259,7 @@ class DuplicateMetricNameError(NameCollisionError):
         self.occurrences = list(occurrences)
         super().__init__(
             summary="The metric name is declared more than once.",
-            location=f"metric {name!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=name),
             extras=[("occurrences", repr(self.occurrences))],
         )
 
@@ -954,7 +1273,7 @@ class _RetiredCanonicalAliasShadowsFieldError(NameCollisionError):
         self.dataset = dataset
         super().__init__(
             summary=f"The canonical alias {canonical!r} shadows a source field on dataset {dataset!r}.",
-            location=f"metric {expression!r}",
+            part=QueryPart(kind=PartKind.METRICS, name=expression),
         )
 
 
@@ -1894,6 +2213,38 @@ class DatasetKeyError(SlayerError, ValueError):
         return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason, self.suggestion)
 
 
+class _SummaryError(SlayerError):
+    """An error built from a summary and an optional suggestion."""
+
+    def __init__(self, *, summary: str, suggestion: str | None = None) -> None:
+        self.summary = summary
+        self.suggestion = suggestion
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=summary, suggestion=suggestion))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_summary_error, (type(self), self.summary, self.suggestion)
+
+
+def _rebuild_summary_error(cls: type[_SummaryError], summary: str, suggestion: str | None) -> _SummaryError:
+    return cls(summary=summary, suggestion=suggestion)
+
+
+class RelationshipConditionError(_SummaryError):
+    """A relationship's ``condition`` that is malformed, reads what it may not, or cannot run where it is read."""
+
+
+class RangeKeyError(_SummaryError):
+    """A dataset's range key naming what it may not."""
+
+
+class MissingInstantError(_SummaryError):
+    """A path crossing a relationship whose condition reads ``as_of()`` with no earlier interval hop binding one."""
+
+
+class AsOfOutsideConditionError(_SummaryError):
+    """``as_of()`` written anywhere but a relationship's condition."""
+
+
 def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reason: str,
                                suggestion: str | None = None) -> DatasetKeyError:
     if suggestion is None:
@@ -1970,6 +2321,14 @@ class UndeterminedDatasourceError(SlayerError):
             f"Stored memory's datasource cannot be determined: it names {names}, and neither its entities nor a "
             f"single datasource name one. Add a population or entities naming its datasource and save it again."
         )
+
+
+class DatasourceNotFoundError(SlayerError):
+    """A named datasource holds no dataset in the store as the caller sees it."""
+
+    def __init__(self, *, data_source: str) -> None:
+        self.data_source = data_source
+        super().__init__(f"datasource {data_source!r} holds no dataset in this store")
 
 
 class StoredDocumentLoadError(SlayerError, ValueError):
@@ -2216,7 +2575,7 @@ class BrokenDependent(BaseModel):
     ``entries`` are the ``concept_mappings`` entries the problems sit in (``None`` for the document level); a metric's
     ``reads`` are the datasets and metrics it reads, transitively, case-folded."""
 
-    kind: Literal["mapping", "metric"] = "mapping"
+    kind: Literal["mapping", "metric", "composite"] = "mapping"
     data_source: str
     name: str
     problems: list[str]
@@ -2228,7 +2587,59 @@ class BrokenDependent(BaseModel):
     def label(self) -> str:
         if self.kind == "metric":
             return f"model-scoped metric {self.name!r} of semantic model {self.semantic_model!r}"
+        if self.kind == "composite":
+            return f"composite dataset {self.name!r} of datasource {self.data_source!r}"
         return f"mapping {self.name!r} of datasource {self.data_source!r}"
+
+
+class DatasetSourceModeError(SlayerError):
+    """A dataset with none, or more than one, of ``source``, ``source_queries`` and ``composite``."""
+
+    def __init__(self, *, dataset: str, given: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.given = list(given)
+        named = " and ".join(f"'{m}'" for m in given) if given else "none of 'source', 'source_queries' and 'composite'"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Dataset '{dataset}' must have exactly one of source, source_queries and composite; got {named}."))
+
+
+class CompositeDatasetInvalidError(SlayerError):
+    """A composite dataset refused when saved; ``reasons`` lists every problem."""
+
+    def __init__(self, *, dataset: str, reasons: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{dataset}' cannot be saved:\n{_listed(self.reasons)}"))
+
+
+class CompositeBoundaryError(SlayerError):
+    """A reference past a composite's boundary: ``segment`` is not reachable at ``place``, which reaches
+    ``reachable``."""
+
+    def __init__(self, *, composite: str, place: str, segment: str, reachable: Sequence[str]) -> None:
+        self.composite = composite
+        self.place = place
+        self.segment = segment
+        self.reachable = list(reachable)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"'{place}.{segment}': composite '{composite}' does not reach '{segment}' at '{place}'.",
+            suggestion=f"Reachable at '{place}': {', '.join(self.reachable) or 'nothing'}."))
+
+
+class UnresolvedCompositeError(SlayerError):
+    """A read through composite ``composite``, left unresolved by a change that follows the database."""
+
+    def __init__(self, *, composite: str, problems: Sequence[str]) -> None:
+        self.composite = composite
+        self.problems = list(problems)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{composite}' is unresolved:\n{_listed(self.problems)}",
+            suggestion="Save it again once its members are fixed."))
 
 
 class StoredDependentBreakError(SlayerError):
@@ -2421,6 +2832,36 @@ if TYPE_CHECKING:
 
 
 from slayer.core import deprecation, vocabulary  # noqa: E402  # ALLOW(import-not-top): circular — vocabulary imports errors
+
+
+def encode_error(error: BaseException) -> dict[str, Any]:
+    """REST's body for a SLayer error: its message, class name and public attributes, never its cause."""
+    attributes = {k: value_codec.json_value(v) for k, v in vars(error).items()
+                  if not k.startswith("_") and not isinstance(v, BaseException)}
+    return {"detail": str(error), "error": type(error).__name__, "attributes": attributes}
+
+
+def _error_classes(cls: type[SlayerError]) -> list[type[SlayerError]]:
+    found = [cls]
+    for sub in cls.__subclasses__():
+        found += _error_classes(sub)
+    return found
+
+
+def decode_error(body: dict[str, Any]) -> SlayerError:
+    """The SLayer error ``body`` names (``encode_error``'s form), without re-running its constructor; a
+    ``SlayerError`` when SLayer has no class of that name."""
+    name, detail = body.get("error"), str(body.get("detail", ""))
+    cls = next((c for c in _error_classes(SlayerError) if isinstance(name, str) and c.__name__ == name
+                and not name.startswith("_") and c.__module__.startswith("slayer.")), SlayerError)
+    if cls is SlayerError:
+        return SlayerError(detail)
+    error = cls.__new__(cls)
+    Exception.__init__(error, detail)
+    attributes = body.get("attributes")
+    if isinstance(attributes, dict):
+        error.__dict__.update({k: v for k, v in attributes.items() if isinstance(k, str) and not k.startswith("_")})
+    return error
 
 
 _RETIRED_CLASSES = frozenset({"CanonicalAliasShadowsFieldError", "CanonicalAliasShadowsColumnError"})

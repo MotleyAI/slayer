@@ -25,6 +25,9 @@ CREATE TABLE implicit_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCE
 CREATE TABLE comp_pk (a INTEGER, b TEXT, v REAL, PRIMARY KEY (a, b));
 CREATE TABLE comp_child (id INTEGER PRIMARY KEY, ca INTEGER, cb TEXT, FOREIGN KEY (ca, cb) REFERENCES comp_pk (a, b));
 CREATE TABLE no_rowid (k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID;
+CREATE TABLE nullable_pk (code TEXT PRIMARY KEY, v INTEGER);
+CREATE TABLE desc_pk (id INTEGER PRIMARY KEY DESC, v INTEGER);
+CREATE TABLE partial_comp_pk (a INTEGER NOT NULL, b TEXT, v REAL, PRIMARY KEY (b, a));
 CREATE TABLE uniq_c (id INTEGER PRIMARY KEY, email TEXT UNIQUE, x INTEGER, y INTEGER, UNIQUE (x, y));
 CREATE TABLE uniq_i (id INTEGER PRIMARY KEY, code TEXT, flag INTEGER, code2 TEXT, name TEXT, tag TEXT);
 CREATE UNIQUE INDEX ux_code ON uniq_i (code);
@@ -55,8 +58,8 @@ CREATE TABLE comp_pk (x INTEGER PRIMARY KEY, a INTEGER, b TEXT UNIQUE);
 TEMP_DDL = "CREATE TEMP TABLE IF NOT EXISTS tmp_keys (id INTEGER PRIMARY KEY, code TEXT UNIQUE, parent_id INTEGER)"
 
 MAIN_TABLES = (
-    "parents", "implicit_child", "comp_pk", "comp_child", "no_rowid", "uniq_c", "uniq_i", "keyless", "gen",
-    "affinity", "docs",
+    "parents", "implicit_child", "comp_pk", "comp_child", "no_rowid", "nullable_pk", "desc_pk", "partial_comp_pk",
+    "uniq_c", "uniq_i", "keyless", "gen", "affinity", "docs",
 )
 VIEW = "v_keyless"
 VIRTUAL = "docs"

@@ -11,6 +11,9 @@ from graphql import FieldNode, GraphQLObjectType, OperationDefinitionNode, parse
 from pydantic import ValidationError
 
 import slayer.graphql
+from slayer.core.enums import DataType
+from slayer.core.field_expression import DialectEntry, ExpressionObject
+from slayer.core.models import DatasetField
 from slayer.graphql.catalog import Call, DatasetEntry, SchemaPath
 from slayer.graphql.names import graphql_names
 from slayer.graphql.selection import Fragments
@@ -127,6 +130,21 @@ def test_a_refused_path_names_the_call_by_its_function(entry: DatasetEntry) -> N
 
 _DOCUMENT = ("query($h: Float) { shop { orders { status aggregate { count a: trimmed_mean(high: 100) { amount } "
              "b: trimmed_mean(low: 15, high: $h) { amount } c: trimmed_mean { amount } sum { amount } } } } }")
+
+
+def test_a_slot_meets_no_variable_of_a_later_dialect_entry() -> None:
+    tagged = DatasetField(name="tagged", datatype=DataType.STRING, expression=ExpressionObject(nonportable_dialects=[
+        DialectEntry(dialect="SQLITE", expression="status"),
+        DialectEntry(dialect="DUCKDB", expression="status || '{__slayer_w0}'")]))
+    orders = parameter_orders(fields=[*parameter_orders().fields, tagged])
+    datasets = {"shop": [orders, parameter_customers()]}
+    built = build_schema(datasets_by_datasource=datasets, names=graphql_names(datasets), returned={},
+                         granularities={}, failed=[], resolve=_unused)
+    selection = selected([_orders_node(_DOCUMENT)], fragments=Fragments({}), variables={"h": 100})
+    translated = translate(built.entries["shop"]["orders"], selection=selection, where=None, order_by=None,
+                           limit=None, offset=None)
+    assert translated.variables
+    assert "__slayer_w0" not in translated.variables
 
 
 def test_one_function_under_distinct_arguments(entry: DatasetEntry) -> None:

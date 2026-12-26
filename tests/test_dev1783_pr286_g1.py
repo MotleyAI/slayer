@@ -40,7 +40,7 @@ def _render_ntile(n) -> str:
     window-transform path, with a minimally-materialised input slot."""
     gen = SQLGenerator(dialect="postgres")
     input_key = FieldKey(path=(), leaf="revenue")
-    nt_key = TransformKey(op="ntile", input=input_key, kwargs=(("n", n),))
+    nt_key = TransformKey(op="ntile", input=input_key, descending=(False,), kwargs=(("n", n),))
     in_slot = ValueSlot(type=DataType.INTEGER,
         id="s_in", key=input_key, declared_name="revenue", phase=Phase.ROW,
     )

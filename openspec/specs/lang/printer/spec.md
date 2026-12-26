@@ -28,11 +28,15 @@ SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is D
 ### Requirement: The printed statement has one canonical form
 The printer SHALL write a query as one `SELECT`: its dimensions, a dimension whose field is a `date_trunc` call with
 `WITH (dimension = TRUE)`, then its time dimensions as `date_trunc('<granularity>', <field>)`, then its metrics, each
-with `AS <alias>` and item metadata where set; `FROM <population>` when it has one;
-`WHERE` holding the filter conjuncts with no aggregate, transform or `AGG` call, and `HAVING` the others, each conjunct
-holding a top-level `and` in parentheses; `GROUP BY` the ordinals of every dimension and time dimension when it has
-metrics, or when it reads names natively and a dimension is an aggregate by its syntax, and `GROUP BY ()` when it has
-none and has a metric that is no aggregate by its syntax;
+with `AS <alias>` and item metadata where set; `FROM <population>` when it has one, a joined population as its
+operands left to right — each `<operand> [AS <alias>]`, the alias written where it differs from the operand's name, a
+nested relation in parentheses, an unnest operand as `UNNEST(<path>) AS <alias>[(<column>)]` — joined by `JOIN`,
+`LEFT JOIN`, `RIGHT JOIN`, `FULL JOIN` or `CROSS JOIN` with its `ON`, `USING (…)` or `NATURAL`;
+`WHERE` holding the filter conjuncts with no aggregate, transform, `AGG` call or window, `HAVING` the conjuncts with
+an aggregate, transform or `AGG` call when the query holds no window over aggregates, and `QUALIFY` every other
+conjunct, each conjunct holding a top-level `and` in parentheses; `GROUP BY` the ordinals of every dimension and time
+dimension when it has metrics, or when it reads names natively and a dimension is an aggregate by its syntax, and
+`GROUP BY ()` when it has none and has a metric that is no aggregate by its syntax;
 `ORDER BY` with each entry's direction and
 `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`; `LIMIT` and `OFFSET`; and trailing settings for every setting not at
 its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain
@@ -63,6 +67,14 @@ string literal, or a `{name}`, `{{` or `}}` inside one.
 - **WHEN** `{"dimensions": ["emp.deptno"], "metrics": ["count(dept.*)"]}` is printed
 - **THEN** it is `SELECT emp.deptno, count(dept.*) GROUP BY 1`
 
+#### Scenario: A joined population
+- **WHEN** `{"population": {"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "dept", "alias": "d", "on": "e.deptno = d.deptno"}, {"type": "cross", "unnest": "e.tags", "alias": "u", "column": "tag"}]}, "dimensions": ["d.dname"], "metrics": ["e.emp_count"]}` is printed
+- **THEN** up to whitespace it is `SELECT d.dname, AGG(e.emp_count) FROM emp AS e JOIN dept AS d ON e.deptno = d.deptno CROSS JOIN UNNEST(e.tags) AS u(tag) GROUP BY 1`
+
+#### Scenario: Filters reading a window
+- **WHEN** `{"population": "emp", "dimensions": ["emp.ename"], "filters": ["emp.deptno = 10", "rank() OVER (ORDER BY emp.sal DESC) <= 2"]}` and `{"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["sum(emp.sal)"], "filters": ["sum(emp.sal) < 10000", "rank() OVER (ORDER BY sum(emp.sal) DESC) = 2"]}` are printed
+- **THEN** up to whitespace they are `SELECT DISTINCT emp.ename FROM emp WHERE emp.deptno = 10 QUALIFY rank() OVER (ORDER BY emp.sal DESC) <= 2` and `SELECT emp.deptno, sum(emp.sal) FROM emp GROUP BY 1 QUALIFY sum(emp.sal) < 10000 AND rank() OVER (ORDER BY sum(emp.sal) DESC) = 2`
+
 ### Requirement: A printed query converts back to an equivalent query
 For every valid query or stage list `q`, the statement `to_slayer_sql(q)` SHALL convert, under the `slayer`
 conformance against the catalog `q` runs on, to a query whose generated SQL equals the generated SQL of `q` on the same
@@ -81,4 +93,8 @@ filters, NULL placement and every setting SHALL generate the same SQL.
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
 - **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a
-  family DEV-2570, DEV-2571, DEV-2572 or DEV-2573 tracks
+  family DEV-2570, DEV-2571 or DEV-2573 tracks
+
+#### Scenario: Joined populations, unnest operands and window filters
+- **WHEN** each query of `queries/joined-relations`' scenarios, and the two queries of the window-filter printing scenario, are printed and converted back
+- **THEN** each converted query's generated SQL equals its original's under the comparison above

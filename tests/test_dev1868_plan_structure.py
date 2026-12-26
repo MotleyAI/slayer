@@ -14,9 +14,10 @@ from slayer.core.keys import (
     ScalarCallKey,
     TransformKey,
     walk_value_keys,
+    Phase,
 )
 from slayer.engine.plan import plan_query
-from slayer.ir.planned import regroup_producer_identity
+from slayer.ir.planned import regroup_producer_identity, slots_in_phase
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from slayer.core.query import QueryMetric
@@ -74,8 +75,7 @@ class TestSharedInnerProducerShape:
         assert len(attach.join_pairs) == 1
         [sub] = attach.substitutions
         assert isinstance(sub.original_key, AggregateKey)
-        slots = {s.id: s for s in [*planned.row_slots, *planned.aggregate_slots,
-                                   *planned.combined_expression_slots]}
+        slots = {s.id: s for s in planned.slots}
 
         def _reads_placeholder(slot) -> bool:
             return any(k == sub.placeholder for k in walk_value_keys(slot.key))
@@ -120,7 +120,7 @@ class TestCompositesBecomeCombinedSlots:
         attaches = planned.regroup_attach_plans
         assert len(attaches) == n_producers
         assert all(a.producer_root == "customers" for a in attaches)
-        composite_slots = [s for s in planned.aggregate_slots
+        composite_slots = [s for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
                            if isinstance(s.key, (ArithmeticKey, ScalarCallKey))]
         assert len(composite_slots) == 1
 

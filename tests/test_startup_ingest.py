@@ -45,9 +45,7 @@ from slayer.live_schema.schema_drift import (
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.sqlite_conn import transaction
 
-import slayer.api.server as api_server
 import slayer.live_schema.schema_drift as _sd
-import slayer.mcp.server as mcp_server_mod
 from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.mcp.server import create_mcp_server
@@ -673,18 +671,6 @@ class TestDemoIngestOrdering:
 
 
 class TestProgrammaticKwarg:
-    @pytest.fixture(autouse=True)
-    def _no_seed_help(self, monkeypatch: pytest.MonkeyPatch):
-        # DEV-1658: create_app / create_mcp_server now seed help.* memories on
-        # startup. These tests pass a MagicMock stub storage (no async memory
-        # API), and are about ingest orchestration, not seeding — so no-op the
-        # seed in both server modules.
-        async def _noop(*, storage):  # noqa: ANN001, ANN002 # NOSONAR(S7503) — async signature required; replaces the awaited seed_help_memories
-            return 0
-
-        monkeypatch.setattr(api_server, "seed_help_memories", _noop)
-        monkeypatch.setattr(mcp_server_mod, "seed_help_memories", _noop)
-
     def test_create_app_with_kwarg_triggers_orchestrator(self, monkeypatch: pytest.MonkeyPatch):
         calls: list = []
 

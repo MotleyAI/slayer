@@ -19,6 +19,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_clickhouse.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-clickhouse.yml'
       - '.github/actions/poetry-env/**'
   push:
@@ -31,6 +32,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_clickhouse.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-clickhouse.yml'
       - '.github/actions/poetry-env/**'
   workflow_dispatch:
@@ -73,6 +75,21 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_clickhouse.py \
             -v -m integration --timeout=300
+
+      # The suite above leaves its images behind; a pull the CLI makes fails with its reason, not a later 404.
+      - name: Pull the composite suite's ClickHouse image
+        run: |
+          docker image prune -af
+          docker pull clickhouse/clickhouse-server:25.12
+
+      - name: Run the composite datasets on ClickHouse
+        timeout-minutes: 20
+        env:
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: clickhouse
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=300
 
   record-tested-tree:
     needs: [tested-tree, pytest]

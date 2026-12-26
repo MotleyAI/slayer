@@ -95,7 +95,7 @@ once). `METRIC` SHALL NOT be an aggregate: the definition SHALL NOT make its sub
 a whole select item of a `SELECT` that is not aggregated. `METRIC(…)` in the outermost select list SHALL be judged as
 any select item returning an unevaluated measure is (`lang/conformance`). `<expr> TO MEASURE AS name` SHALL be read as
 `METRIC(<expr>) AS name` under `slayer`, with a deprecation warning naming `METRIC` and its removal in 3.0, and refused
-under `ossie-l2` (`lang/conformance`).
+under `ossie` (`lang/conformance`).
 
 #### Scenario: A base measure
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(SUM(sal)) AS payroll FROM scott_model.emp WHERE job = 'CLERK') SELECT deptno, AGG(payroll) AS payroll FROM v GROUP BY deptno ORDER BY deptno` runs
@@ -125,15 +125,15 @@ naming the construct and the clause it stands in:
   shared column names include a measure column of either side.
 
 `AGG(m) FILTER (WHERE …)` has a meaning under `slayer` (`lang/conformance` › The default conformance accepts every
-native expression) and is refused under `ossie-l2` (`lang/conformance` › ossie-l2 accepts Layer 2 queries only).
+native expression) and is refused under `ossie` (`lang/conformance` › ossie accepts Layer 2 queries only).
 
 #### Scenario: AGG of a field and of an expression
 - **WHEN** `SELECT AGG(sal) FROM scott_model.emp` and `SELECT AGG(sum_sal + sum_comm) FROM scott_model.emp` run
 - **THEN** each fails with the typed error naming the `AGG` argument; the second suggests `AGG(sum_sal) + AGG(sum_comm)`
 
 #### Scenario: AGG with FILTER
-- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno` runs under `ossie-l2` and under `slayer`
-- **THEN** under `ossie-l2` it fails with the typed error naming the `FILTER` clause on `AGG`, and under `slayer` it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`
+- **WHEN** `SELECT deptno, AGG(sum_sal) FILTER (WHERE job = 'CLERK') FROM scott_model.emp GROUP BY deptno` runs under `ossie` and under `slayer`
+- **THEN** under `ossie` it fails with the typed error naming the `FILTER` clause on `AGG`, and under `slayer` it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`
 
 #### Scenario: METRIC over a non-aggregate
 - **WHEN** `WITH v AS (SELECT deptno, METRIC(sal) AS m FROM scott_model.emp) SELECT AGG(m) FROM v` runs
@@ -211,3 +211,43 @@ in SQL.
 #### Scenario: A measure through a subquery operand
 - **WHEN** `SELECT d.dname, AGG(t.payroll) AS payroll FROM scott_model.dept d LEFT JOIN (SELECT deptno, sum_sal AS payroll FROM scott_model.emp WHERE job = 'CLERK') t ON t.deptno = d.deptno GROUP BY d.dname ORDER BY d.dname` runs
 - **THEN** it returns `(ACCOUNTING, 1300.00)`, `(OPERATIONS, NULL)`, `(RESEARCH, 1900.00)`, `(SALES, 950.00)`
+
+### Requirement: An aggregate over aggregates reads as the native nested aggregation
+Under `slayer`, an aggregate whose argument holds an aggregate, an `AGG` call or a bare measure column SHALL be
+accepted wherever an aggregate is — the select list, `HAVING`, `ORDER BY`, `QUALIFY`, a window's arguments, and the
+operand of `METRIC(…)` in a subquery — and SHALL mean what the native nested aggregation over the same tree means
+(`queries/semantics`): `AVG(SUM(sal))` the native `avg(sum(emp.sal))`, `AVG(AGG(sum_sal))` the native aggregate over
+`sum_sal`'s definition, `SUM(sum_sal)` the native `sum(emp.sum_sal)`, with the native query's rows and warnings.
+Without `PER` (`lang/extensions`) each inner aggregate SHALL keep its native default grain. Under grouping sets it
+SHALL be read per set. An aggregate over a measure carried through a subquery or CTE SHALL read that measure's
+definition over the subquery's rows (`lang/measures` › A measure passes through a subquery unevaluated). In
+`GROUP BY` it SHALL be refused as any aggregate is. Under `ossie` it SHALL be refused as `lang/conformance` › ossie
+accepts Layer 2 queries only requires.
+
+#### Scenario: Without PER
+- **WHEN** `SELECT deptno, AVG(SUM(sal)) AS a FROM scott_model.emp GROUP BY deptno ORDER BY deptno` runs under `slayer`
+- **THEN** it returns the rows and warnings of the native query with population `emp`, dimension `emp.deptno` and metric `avg(sum(emp.sal))`: `(10, 8750)`, `(20, 10875)`, `(30, 9400)`
+
+#### Scenario: Over AGG and over a bare measure
+- **WHEN** `SELECT AVG(AGG(sum_sal) PER (deptno)) AS a FROM scott_model.emp` and `SELECT AVG(sum_sal PER (deptno)) AS a FROM scott_model.emp` run under `slayer`
+- **THEN** each returns the one row `9675`
+
+#### Scenario: In HAVING, ORDER BY and a window
+- **WHEN** `SELECT deptno FROM scott_model.emp GROUP BY deptno HAVING MAX(SUM(sal) PER (job)) > 5000 ORDER BY MAX(SUM(sal) PER (job)) DESC` runs under `slayer`
+- **THEN** it returns `20`, `30`
+
+#### Scenario: A metric defined over an aggregate of aggregates
+- **WHEN** `WITH v AS (SELECT deptno, METRIC(AVG(SUM(sal) PER (job))) AS avg_job_pay FROM scott_model.emp) SELECT deptno, AGG(avg_job_pay) AS a FROM v GROUP BY deptno ORDER BY deptno` runs under `slayer`
+- **THEN** it returns `(10, 2916.67)`, `(20, 3625)`, `(30, 3133.33)`, rounded to two places
+
+#### Scenario: Over a measure carried through a CTE
+- **WHEN** `WITH s AS (SELECT deptno, job, sum_sal AS payroll FROM scott_model.emp WHERE job <> 'PRESIDENT') SELECT MAX(AGG(payroll) PER (deptno)) AS m FROM s` runs under `slayer`
+- **THEN** it returns the one row `10875`
+
+#### Scenario: Every dataset-metric parity case
+- **WHEN** each case of the dataset-metric name-parity suite (a dataset metric as an aggregation source, a filter, an order key and an aggregation parameter) runs as the SLayer SQL statement `to_slayer_sql` prints for it, grouping ordinals over such items included
+- **THEN** each returns the rows of its native query
+
+#### Scenario: In GROUP BY
+- **WHEN** `SELECT 1 AS x FROM scott_model.emp GROUP BY AVG(SUM(sal))` runs
+- **THEN** it fails with the typed error naming `GROUP BY`

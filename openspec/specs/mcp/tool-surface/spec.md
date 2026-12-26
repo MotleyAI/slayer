@@ -21,7 +21,7 @@ The server `instructions` SHALL be at most 2048 characters, SHALL lead their que
 
 #### Scenario: Instructions within budget and pointing at help
 - **WHEN** a client initializes a session
-- **THEN** the instructions are at most 2048 characters and contain an `inspect` call whose references are `memory:help.*` topics
+- **THEN** the instructions are at most 2048 characters and contain an `inspect` call with `entity_type='help'` whose references are `help:<topic>` ids
 
 #### Scenario: Instructions give the fan-out reason
 - **WHEN** a client initializes a session
@@ -237,36 +237,6 @@ Every query idiom given as an example in the tool or schema descriptions SHALL e
 #### Scenario: An empty list variable binds only as a list-function argument
 - **WHEN** a filter is `items.status in ({statuses})` with `statuses` set to `[]`, and another is `contains_all(items.tags, {wanted})` with `wanted` set to `[]`
 - **THEN** the first fails with an error naming `statuses` as an empty list, and the second keeps every row whose `tags` is not NULL
-
-### Requirement: Help topics hold the long-form reference and are reachable
-The server SHALL seed the help topics `help.intro`, `help.datasets`, `help.workflow`, `help.aggregations`, `help.transforms`, `help.time`, `help.relationships` and `help.queries`. Each topic SHALL be self-contained and carry a one-line description stating when to read it. Every `memory:help.<topic>` reference in the tool descriptions, input schemas or instructions SHALL name a seeded topic. Seeding a store that holds earlier bodies under these ids SHALL replace them with the current bodies, and re-seeding SHALL keep them.
-
-#### Scenario: Every help reference resolves
-- **WHEN** all `memory:help.<topic>` references are collected from the tool descriptions, input schemas and instructions
-- **THEN** each names a topic present after seeding
-
-#### Scenario: A previously retired topic id is reused
-- **WHEN** a store holding stale bodies under `help.aggregations`, `help.transforms`, `help.time`, `help.relationships` and `help.queries` is seeded, then seeded again
-- **THEN** each id holds the current body after the first seed and still holds it after the second
-
-### Requirement: Help topics are returned in full by inspect
-Inspecting a memory whose id starts with `help.` SHALL return its full body whatever the `compact` setting, on every inspect surface (MCP tool, REST endpoint, CLI, Python client), in markdown and json, for a single reference and in a batch. An explicit `descriptions_max_chars` SHALL still truncate. Memories whose id does not start with `help.` SHALL keep the compact preview behaviour.
-
-#### Scenario: Default inspect of a help topic returns its body
-- **WHEN** `inspect` is called with `reference="memory:help.intro"`, `entity_type="memory"` and no `compact`
-- **THEN** the full topic body is returned, not only its one-line description
-
-#### Scenario: Host help topics are included
-- **WHEN** a host-namespaced topic such as `help.motley.x` is inspected with `compact=True`
-- **THEN** its full body is returned
-
-#### Scenario: Other memories stay compact
-- **WHEN** a user memory is inspected with the default `compact`
-- **THEN** only its one-line description is returned
-
-#### Scenario: Explicit truncation still applies
-- **WHEN** a help topic is inspected with `descriptions_max_chars` set
-- **THEN** the body is truncated to that length
 
 ### Requirement: Optional always-load marking of the query tool
 The server SHALL offer an option, off by default, that marks the `query` tool with the `anthropic/alwaysLoad` meta flag so Claude Code keeps it loaded instead of deferring it behind tool search. The option SHALL be settable for both the standalone MCP server and the MCP server embedded in the REST app, by command-line flag and by the `SLAYER_MCP_ALWAYS_LOAD_QUERY` environment variable. No other tool SHALL carry the flag.
@@ -500,14 +470,6 @@ A tool whose `openWorldHint` is false SHALL complete without connecting to any d
 - **WHEN** each closed-world tool is called with valid arguments against storage seeded with table-backed and query-backed datasets, and every attempt to obtain a database client fails
 - **THEN** no database client is requested and the call does not fail for want of one
 
-### Requirement: Tool output schemas stay the wrapped result string
-Every tool SHALL advertise the output schema of a single required string property `result`, and no other output
-schema.
-
-#### Scenario: Output schemas
-- **WHEN** a client lists the tools
-- **THEN** every tool's output schema is an object whose only property is the required string `result`
-
 ### Requirement: An undeclared tool argument is refused
 A call to any tool with an argument the tool does not declare SHALL be refused with a typed error naming the argument and the tool, before the tool runs, after every pre-2.0 argument name has converted (`compatibility/ossie-vocabulary` › Surfaces follow the vocabulary). No tool SHALL run with part of its arguments dropped.
 
@@ -522,3 +484,116 @@ A call to any tool with an argument the tool does not declare SHALL be refused w
 #### Scenario: A converted old argument is not refused
 - **WHEN** `edit_dataset` is called with `model_name` and `columns`
 - **THEN** it runs as with `dataset_name` and `fields`
+
+### Requirement: Every help reference names a catalog topic
+Every help reference in the tool descriptions, the input schemas, the server instructions and the help topic bodies SHALL be written as `help:<topic>` with `entity_type` `help`, and SHALL name a topic of the built-in help catalog. None of them SHALL use the spelling `memory:help.<topic>`.
+
+#### Scenario: Every help reference resolves
+- **WHEN** all `help:<topic>` references are collected from the tool descriptions, input schemas, instructions and help topic bodies
+- **THEN** each names a topic of the built-in catalog
+
+#### Scenario: The old spelling is gone from the surface
+- **WHEN** the tool descriptions, input schemas, instructions and help topic bodies are searched for `memory:help.`
+- **THEN** nothing is found
+
+### Requirement: The search tool describes kinds and help
+The `search` tool description SHALL state, within the description budget, that help topics are searched only when `kinds` includes `help`, and SHALL give the `inspect` call that lists the help topics. The `kinds` parameter description SHALL list the valid kinds.
+
+#### Scenario: The description points at kinds and the listing
+- **WHEN** the `search` tool description and its input schema are read
+- **THEN** the description names `kinds`, `help` and an `inspect` call with `entity_type='help'`, the `kinds` description lists the eight kinds, and the description is at most 2048 characters
+
+### Requirement: Listed input schemas carry no schema noise
+Every tool's input schema, wherever the server exposes it (the tool list and the schema it checks request headers against), SHALL contain:
+- no `title` keyword at any schema node (a property or definition named `title` is kept);
+- no `default: null`, and on a schema node whose default is null no `{"type": "null"}` branch. A union left with one branch is replaced by that branch, unless the branch and the node share a key, in which case the one-branch union is kept so no text is lost;
+- no `additionalProperties: true`.
+
+A null branch on a node whose default is not null SHALL be kept, because there null carries meaning. `additionalProperties: false` SHALL be kept. Removing this noise SHALL NOT change which arguments the server accepts or refuses. Because the listed schema advertises omission where null means the same as omission, a client validating against it may refuse an explicit null that the server accepts.
+
+#### Scenario: No titles, null defaults or open additionalProperties
+- **WHEN** a client lists the server's tools
+- **THEN** no input schema contains a `title` keyword, a `default: null` or an `additionalProperties: true`
+
+#### Scenario: A null-default parameter is listed without its null branch
+- **WHEN** a client reads `inspect`'s `descriptions_max_chars` property
+- **THEN** it is an integer schema with its description, with no `anyOf`, no null branch and no default
+
+#### Scenario: Meaningful null branches are kept
+- **WHEN** a client reads `edit_datasource`'s `time_zone`, `edit_dataset`'s `ai_context` and `meta`, `edit_semantic_model`'s `ai_context`, the bounds of a time dimension's `date_range`, and `query`'s `refine` `limit`, `offset`, `order`, `main_time_dimension` and `time_zone`
+- **THEN** each still admits null
+
+#### Scenario: Closed objects stay closed
+- **WHEN** a schema node declared `additionalProperties: false` before compaction
+- **THEN** the listed schema still declares it
+
+#### Scenario: Explicit null is still accepted
+- **WHEN** a client calls `inspect` with `descriptions_max_chars` set to null
+- **THEN** the call runs as if the argument were omitted
+
+#### Scenario: One schema per tool
+- **WHEN** the schema the server checks a tool's request headers against is compared with the schema it lists for that tool
+- **THEN** they are identical
+
+### Requirement: Enumerated parameters advertise their values
+`inspect`'s `entity_type`, every tool's `format` parameter and the items of `search`'s `kinds` SHALL advertise their valid values as a JSON Schema `enum`, equal to the values the tool validates against: `entity_type` the ten entity kinds; `query`'s `format` `markdown`, `json` and `csv`; the other `format` parameters `markdown` and `json`; `kinds` the eight search kinds. The server SHALL still accept every spelling it accepts without the enum: the deprecated `entity_type` spellings (with their deprecation warning) and `format` values differing in case or surrounding whitespace.
+
+#### Scenario: Enums are listed
+- **WHEN** a client lists the server's tools
+- **THEN** `inspect`'s `entity_type`, each `format` parameter and each item of `search`'s `kinds` carries an `enum` equal to its valid values
+
+#### Scenario: Deprecated and differently cased spellings still work
+- **WHEN** a client calls `inspect` with `entity_type` `"model"`, and another call passes `format` `"JSON"`
+- **THEN** the first runs as `entity_type` `"dataset"` with a deprecation warning, and the second returns JSON
+
+### Requirement: Internal fields and developer docstrings are not advertised
+No published JSON schema of a query or dataset entity SHALL list the internal `population_inferred` and `load_warning` fields, and no published schema of a custom granularity SHALL carry its class docstring. This covers the MCP input schemas and the REST API schema. Input carrying `population_inferred` or `load_warning` SHALL still be accepted and behave as before.
+
+#### Scenario: Internals absent from the query schema
+- **WHEN** a client reads the `query` tool's input schema
+- **THEN** neither `population_inferred` nor `load_warning` appears anywhere in it
+
+#### Scenario: Internals absent from the REST schema
+- **WHEN** a client reads the REST API's OpenAPI schema
+- **THEN** neither `population_inferred` nor `load_warning` appears in the query or dataset schemas, and the custom-granularity schema carries no description
+
+#### Scenario: Custom granularity without its docstring
+- **WHEN** a client reads `create_datasource`'s and `edit_datasource`'s custom-granularity definitions
+- **THEN** neither carries a description, and each `granularities` parameter keeps its own description
+
+#### Scenario: A stored query carrying population_inferred still runs
+- **WHEN** a saved query whose stored form carries `population_inferred` is loaded and executed
+- **THEN** it returns the same rows as before
+
+### Requirement: Tools advertise no output schema
+No tool SHALL advertise an `outputSchema`. Tool results SHALL carry their text content and no `structuredContent`; the text, including any deprecation warning lines, SHALL be unchanged.
+
+#### Scenario: No output schemas listed
+- **WHEN** a client lists the server's tools
+- **THEN** no tool carries an `outputSchema`
+
+#### Scenario: A call returns text only
+- **WHEN** a client calls a tool over an MCP session, once with a current argument spelling and once with a deprecated one
+- **THEN** each result has text content and no `structuredContent`, and the deprecated call's text carries its deprecation warning
+
+### Requirement: The tool list fits a total size budget
+The surface size of a server SHALL be the sum, over its listed tools, of the characters of the tool description, of its input schema serialized as JSON and of its output schema serialized as JSON, if any. The surface size of the server with every tool and default options SHALL NOT exceed the total budget the test suite pins.
+
+#### Scenario: The full surface is within budget
+- **WHEN** the surface size of a server with every tool is computed
+- **THEN** it is at most the pinned total budget
+
+### Requirement: A surface-size report
+The repository SHALL provide a command that prints, for the tool surface `slayer mcp` would serve, each tool's surface size and estimated tokens (characters / 4, rounded up), a subtotal per tool group and the total. The command SHALL accept every option of `slayer mcp` that changes the tool surface, and report the surface served under it. Every served tool SHALL belong to exactly one group; a served tool missing from the groups SHALL fail the command.
+
+#### Scenario: The report adds up
+- **WHEN** the report runs with no options
+- **THEN** it lists every tool once, the group subtotals sum to the total, and the total equals the surface size the budget test computes
+
+#### Scenario: The report follows the server options
+- **WHEN** the report runs with the read-only storage option
+- **THEN** it lists exactly the read-only tools
+
+#### Scenario: The report takes every surface option
+- **WHEN** the options the report accepts are compared with the tool-surface options of `slayer mcp`
+- **THEN** they are the same

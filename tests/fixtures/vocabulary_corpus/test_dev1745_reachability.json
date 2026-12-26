@@ -108,10 +108,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "amount",
-      "alias": "amount"
-     }
+     "amount"
     ],
     "metrics": [
      {
@@ -147,10 +144,7 @@
    "new": {
     "population": "orders",
     "dimensions": [
-     {
-      "field": "amount",
-      "alias": "amount"
-     }
+     "amount"
     ],
     "metrics": [
      {

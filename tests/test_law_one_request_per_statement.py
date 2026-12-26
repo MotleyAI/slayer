@@ -272,7 +272,7 @@ class _RecordingOracle:
         return _RecordingCursor(self.sent)
 
 
-@pytest.mark.parametrize(("version", "per_transaction"), [("23.4.0.24.05", 0), ("21.3.0.0.0", 1)])
+@pytest.mark.parametrize(("version", "per_transaction"), [("23.4.0.24.05", 0), ("21.3.0.0.0", 1), ("18.4.0.0.0", 1)])
 def test_oracle_read_only_adds_a_request_only_without_a_session_mode(version: str, per_transaction: int) -> None:
     oracle = dialect_for_ds_type("oracle")
     conn = _RecordingOracle(version)

@@ -10,10 +10,10 @@ from typing import List
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.keys import AggregateKey, TransformKey
+from slayer.core.keys import AggregateKey, TransformKey, Phase
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.engine.plan import plan_query
-from slayer.ir.planned import PlannedQuery, RegroupAttachPlan
+from slayer.ir.planned import PlannedQuery, RegroupAttachPlan, slots_in_phase
 
 from slayer.core.query import QueryMetric
 
@@ -96,7 +96,7 @@ def _host_rooted_wrapping(planned: PlannedQuery, agg: str) -> list[RegroupAttach
 
 
 def _assert_inline_with_row_attach(planned, *, agg: str, input_kind: type) -> None:
-    assert [s for s in planned.aggregate_slots
+    assert [s for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.key.agg == agg], (
         "the outer aggregate must be an inline slot of the top plan")
     assert not _host_rooted_wrapping(planned, agg)
@@ -163,7 +163,7 @@ class TestHostLocusWrap:
         [attach] = _plan(HEADLINE, mode="associate").regroup_attach_plans
         assert attach.kernel.kind == "association"
         sub = attach.producer_plan
-        assert [s for s in sub.aggregate_slots
+        assert [s for s in slots_in_phase(sub.slots, phase=Phase.AGGREGATE)
                 if isinstance(s.key, AggregateKey) and s.key.locus == "host"]
         assert [a.attach_phase for a in sub.regroup_attach_plans] == ["row"]
 

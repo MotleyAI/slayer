@@ -20,6 +20,7 @@ from slayer.embeddings.models import Embedding, EntityKind
 from slayer.storage import sidecar_embedding_store as _mod
 from slayer.storage.sidecar_embedding_store import SidecarEmbeddingStore
 from slayer.storage.sqlite_conn import transaction
+from slayer.storage.yaml_storage import YAMLStorage
 
 
 @pytest.fixture
@@ -418,3 +419,29 @@ async def test_delete_escapes_like_wildcards(
         )
     }
     assert remaining == {"aXb"}
+
+
+# ---------------------------------------------------------------------------
+# A store without embeddings
+# ---------------------------------------------------------------------------
+
+
+async def test_a_yaml_store_without_embeddings_opens_no_sidecar(tmp_path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"), embeddings=False)
+    model = "openai/test-embedding"
+    await storage.save_embedding(_embed(canonical_id="memory:1"))
+    await storage.save_embeddings([_embed(canonical_id="memory:2")])
+    assert await storage.get_embedding(canonical_id="memory:1", embedding_model_name=model) is None
+    assert await storage.get_embeddings_for_canonical_ids(canonical_ids=["memory:1"], embedding_model_name=model) == {}
+    assert await storage.list_embeddings(embedding_model_name=model) == []
+    assert await storage.get_embeddings_under(canonical_id="memory:1", embedding_model_name=model) == {}
+    assert await storage.delete_embeddings_for_canonical(canonical_id_prefix="memory:1") == 0
+    await storage.replace_embeddings(rows=[_embed(canonical_id="memory:3")], delete=["memory:1"])
+    assert not (tmp_path / "store" / "embeddings.db").exists()
+
+
+async def test_a_read_only_store_without_embeddings_reads_none(tmp_path) -> None:
+    base_dir = str(tmp_path / "store")
+    await YAMLStorage(base_dir=base_dir).save_embedding(_embed(canonical_id="memory:1"))
+    storage = YAMLStorage(base_dir=base_dir, read_only=True, embeddings=False)
+    assert await storage.list_embeddings(embedding_model_name="openai/test-embedding") == []

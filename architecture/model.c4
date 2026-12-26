@@ -89,9 +89,16 @@ model {
         specs ['search']
       }
     }
+    help = node 'Help topics' {
+      metadata {
+        package 'slayer.help'
+        specs ['help']
+      }
+    }
     memories = bucket 'Agent memories' {
       metadata {
         packages ['slayer.memories']
+        specs ['memories']
       }
     }
     protocols = bucket 'BI wire protocols' {
@@ -216,5 +223,9 @@ model {
     search -> ontology
     lang -> core
     engine -> lang
+    surfaces -> help
+    search -> help
+    memories -> help
+    help -> core
   }
 }

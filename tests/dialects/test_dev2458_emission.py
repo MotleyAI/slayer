@@ -16,8 +16,7 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._engine_helpers import _engine_generate
-
-TIER1 = ["sqlite", "duckdb", "postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery"]
+from tests._ossie_gate import TIER1_DIALECTS
 
 ORDERS = SlayerDataset(
     name="orders", source="orders", data_source="test",
@@ -70,26 +69,28 @@ def _without_output_alias(sql: str, *, dialect: str) -> str:
 # --------------------------------------------------------------------------- #
 # sum_distinct / avg_distinct / MIN-MAX(DISTINCT)
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("agg", "sql_agg"), [("sum_distinct", "SUM"), ("avg_distinct", "AVG")])
 async def test_distinct_aggregate_is_the_sql_distinct_form(dialect: str, agg: str, sql_agg: str) -> None:
     """DISTINCT sum and average: ``SUM/AVG(DISTINCT x)`` on every dialect."""
     sql = await _sql(f"{agg}(orders.qty)", dialect=dialect)
     # SQL Server's AVG of an integer is an integer and MySQL's keeps 4 decimals: the value is read as an exact decimal
     # (a float would merge distinct integers past 2^53), the average as a float.
-    exact = {"tsql": ("NUMERIC", "FLOAT"), "mysql": ("DECIMAL", "DOUBLE")}.get(dialect) if agg == "avg_distinct" else None
+    exact = ({"tsql": ("NUMERIC", "FLOAT"), "mysql": ("DECIMAL", "DOUBLE"), "mariadb": ("DECIMAL", "DOUBLE"),
+              "redshift": ("DECIMAL", "DOUBLE PRECISION")}.get(dialect)
+             if agg == "avg_distinct" else None)
     operand = f"CAST(ORDERS.QTY AS {exact[0]}(38, 10))" if exact else "ORDERS.QTY"
     expected = f"{sql_agg}(DISTINCT {operand})"
     assert (f"CAST({expected} AS {exact[1]})" if exact else expected) in sql.upper().replace("`", "").replace('"', "")
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_sum_distinct_over_a_boolean_sums_distinct_values(dialect: str) -> None:
     """DISTINCT sum and average › Boolean input."""
     assert "SUM(DISTINCT" in (await _sql("sum_distinct(orders.is_paid)", dialect=dialect)).upper()
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize(("ossie", "native"), [
     ("SUM(DISTINCT orders.qty)", "sum_distinct(orders.qty)"),
     ("AVG(DISTINCT orders.qty)", "avg_distinct(orders.qty)"),
@@ -144,10 +145,11 @@ async def test_percentile_disc_is_the_ordered_set_split(dialect: str, column: st
 
 
 @pytest.mark.parametrize("column", ["amount", "status", "order_date"])
-async def test_percentile_disc_on_bigquery_is_analytic_collapsed_by_max(column: str) -> None:
+async def test_percentile_disc_on_bigquery_is_an_inline_array_pick(column: str) -> None:
     sql = await _sql(f"percentile_disc(orders.{column}, 0.5)", dialect="bigquery", dimensions=("orders.status",))
-    assert f"PERCENTILE_DISC(orders.{column}, 0.5) OVER (PARTITION BY orders.status)" in sql
-    assert "MAX(" in sql
+    assert f"ARRAY_AGG(orders.{column} IGNORE NULLS ORDER BY orders.{column})" in sql
+    assert "SAFE_OFFSET(" in sql
+    assert not any(form in sql for form in ("PERCENTILE_DISC", " OVER ", "WITHIN GROUP"))
 
 
 async def test_percentile_disc_on_sql_server_numeric_is_native_windowed() -> None:
@@ -233,7 +235,7 @@ async def test_clickhouse_percentile_disc_is_null_guarded(column: str) -> None:
 # --------------------------------------------------------------------------- #
 # Positional p
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("agg", ["percentile_disc", "percentile_approx"])
 async def test_positional_p_equals_named(dialect: str, agg: str) -> None:
     """Discrete percentile › Positional p equals named."""

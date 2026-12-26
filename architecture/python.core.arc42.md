@@ -37,6 +37,7 @@ flowchart TD
   lang["SLayer SQL"]
   importers("Importers")
   search("Search & embeddings")
+  help["Help topics"]
   memories("Agent memories")
   protocols("BI wire protocols")
   subgraph usage_reporting["Usage reporting"]
@@ -68,8 +69,9 @@ flowchart TD
   otel --> core__probes
   ontology --> core
   lang --> core
+  help --> core
   classDef leaf fill:none;
-  class core__query,core__models,core__syntax,core__probes,sql__dialects,sql__sql_predicate,engine__binding,engine__bind_inputs,database,live_schema,ir,storage__migrations,ontology,lang,importers,search,memories,protocols,usage_reporting__features,otel,surfaces leaf;
+  class core__query,core__models,core__syntax,core__probes,sql__dialects,sql__sql_predicate,engine__binding,engine__bind_inputs,database,live_schema,ir,storage__migrations,ontology,lang,importers,search,help,memories,protocols,usage_reporting__features,otel,surfaces leaf;
 ```
 *Dashed arrows: legacy edges slated to die.*
 <!-- /likec4:core_focus -->

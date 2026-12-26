@@ -16,7 +16,6 @@ import psycopg
 import pytest
 from pytest_postgresql import factories
 
-from slayer.core.errors import ListTypeError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._integrator_1x import DATA_SQL, ReadOnlyStorage, legacy, one_deprecation, quiet, v15_models
 
@@ -125,8 +124,6 @@ ROWS_1_8_4: dict[str, list[list[Any]]] = {
     "grain_year": _grain_rows(("2024-01-01T00:00:00", 105.0)),
 }
 
-LIST_ELEMENT_QUERY = "tags"
-
 
 def _engine(ds_type: str) -> SlayerQueryEngine:
     with quiet():
@@ -180,17 +177,9 @@ def test_every_granularity_renders(rendered: dict[str, dict[str, Any]]) -> None:
 @pytest.mark.parametrize("ds_type", DIALECTS)
 def test_the_query_set_renders_on_every_supported_dialect(ds_type: str, rendered: dict[str, dict[str, Any]]) -> None:
     for name, response in rendered[ds_type].items():
-        if ds_type == "redshift" and name == LIST_ELEMENT_QUERY:
-            continue
         assert not isinstance(response, Exception), f"{name}: {response!r}"
         assert response.sql, name
         assert list(response.columns) == COLUMNS_1_8_4[name], name
-
-
-def test_the_list_element_query_is_refused_on_redshift(rendered: dict[str, dict[str, Any]]) -> None:
-    refusal = rendered["redshift"][LIST_ELEMENT_QUERY]
-    assert isinstance(refusal, ListTypeError)
-    assert "tags.value" in str(refusal)
 
 
 def test_bigquery_spells_result_columns_with_triple_underscores(rendered: dict[str, dict[str, Any]]) -> None:

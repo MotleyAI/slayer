@@ -148,10 +148,15 @@ class TestCliCreate:
         ), result.stderr
 
     def test_skipped_object_is_listed_and_exits_zero(self, tmp_path: Path) -> None:
-        result = _create(tmp_path, _sqlite(tmp_path, "orders", "__slayer_reserved"))
-        assert (result.returncode, "Skipped (1)" in result.stdout, "__slayer_reserved" in result.stdout) == (
+        db = _sqlite(tmp_path, "orders", "__slayer_reserved", "gone")
+        with transaction(db) as conn:
+            conn.execute("CREATE VIEW broken AS SELECT id FROM gone")
+            conn.execute("DROP TABLE gone")
+        result = _create(tmp_path, db)
+        assert (result.returncode, "Skipped (1)" in result.stdout, "broken" in result.stdout) == (
             0, True, True,
         ), result.stdout
+        assert asyncio.run(YAMLStorage(base_dir=_store(tmp_path)).get_dataset("__slayer_reserved", data_source="app")) is not None
 
     def test_empty_database_prints_the_empty_message_and_exits_zero(self, tmp_path: Path) -> None:
         result = _create(tmp_path, _sqlite(tmp_path))

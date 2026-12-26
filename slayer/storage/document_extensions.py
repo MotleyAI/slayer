@@ -93,6 +93,8 @@ def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[E
             update["expression"] = _dialect_only(content.sql, target=target)
         if content.datatype is not None:
             update["datatype"] = content.datatype
+        if content.not_null:
+            update["not_null"] = True
     elif any(getattr(content, k) is not None for k in ("expression", "filter", "granularity", "time_zone",
                                                          "allowed_aggregations")):
         notes.append(ExtensionNote(kind="field", entity=field.name, message=f"{label}: {STALE}; its definition is "
@@ -127,7 +129,7 @@ def _keys(core: Mapping[str, Any], payload: ext.DatasetPayload) -> dict[str, Any
     """The dataset's keys: core's and the payload's (keys over SLayer-only fields); a version 1–3 payload's flagged
     members join core's primary key in field order."""
     primary = list(core.get("primary_key") or [])
-    if payload.written_version < ext.PAYLOAD_VERSION and payload.primary_key:
+    if payload.written_version < ext.KEYED_VERSION and payload.primary_key:
         members = {*primary, *payload.primary_key}
         order = [f.name for f in core.get("fields") or []] + [f.name for f in payload.fields]
         primary = [n for n in dict.fromkeys(order) if n in members]
@@ -150,13 +152,27 @@ def dataset_values(core: dict[str, Any], entry: Entry | None, *, notes: list[Ext
                               "aggregations": list(payload.aggregations), "meta": payload.meta}
     if entry.matched:
         values["enforced_keys"] = [list(k) for k in payload.enforced_keys]
-    values["fields"] = _with_extra_fields(core, payload=payload, notes=notes, target=target)
+        values["enforced_not_null"] = list(payload.enforced_not_null)
+    at, field_notes = len(notes), list[ExtensionNote]()
+    values["fields"] = _with_extra_fields(core, payload=payload, notes=field_notes, target=target)
     values.update(_keys(core, payload))
+    if payload.document_index is not None:
+        values["document_index"] = payload.document_index
+    if payload.range_keys:
+        values["range_keys"] = list(payload.range_keys)
     time_dimension = payload.default_time_dimension
     if time_dimension is None or match_name(name=time_dimension, declared=[f.name for f in values["fields"]],
                                             quoted=False) is not None:
         values["default_time_dimension"] = time_dimension
     written = _apply_source(values, name=core["name"], entry=entry, notes=notes, reader=reader)
+    if values.get("composite") is not None:
+        values.update(fields=list(payload.fields), metrics=list(payload.metrics),
+                      relationships=list(payload.relationships), primary_key=list(payload.primary_key),
+                      unique_keys=[list(k) for k in payload.unique_keys],
+                      default_time_dimension=payload.default_time_dimension)
+        return values, written
+    # A composite's core fields are its names, so only another dataset's SLayer-only fields can collide.
+    notes[at:at] = field_notes
     values["metrics"] = [*core.get("metrics", []), *payload.metrics]
     values["relationships"] = [*core.get("relationships", []), *payload.relationships]
     return values, written
@@ -173,6 +189,10 @@ def _apply_source(update: dict[str, Any], *, name: str, entry: Entry, notes: lis
     if not entry.matched:
         notes.append(ExtensionNote(kind="dataset", entity=name,
                                    message=f"dataset {name!r}: {STALE}; its source is the document's"))
+        return ()
+    if source.composite is not None:
+        update.update(source=None, filters=list(source.filters or []), composite=dict(source.composite),
+                      query_variables=dict(source.query_variables))
         return ()
     if not source.source_queries:
         held = update.get("source")
@@ -326,7 +346,7 @@ def restored_relationship(rel: OssieRelationship, *, datasets: Collection[str],
     entry = read_entry(rel.nonportable_extensions, kind="relationship", entity=rel.name,
                        ossie=ext.relationship_digest(**keys, cardinality=rel.cardinality),
                        label=f"relationship {rel.name!r}", notes=notes)
-    released = entry is not None and entry.payload.written_version < ext.PAYLOAD_VERSION
+    released = entry is not None and entry.payload.written_version < ext.KEYED_VERSION
     if entry is not None:
         entry = Entry(entry.payload, matched=ext.relationship_matches(
             entry.payload, relationship=rel.model_dump(by_alias=True, exclude_none=True)))

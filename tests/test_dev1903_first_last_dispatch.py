@@ -7,6 +7,8 @@ names dispatch by argument shape".
 
 from __future__ import annotations
 
+from collections.abc import Generator
+
 import pytest
 
 from slayer.core.errors import TimeAxisError
@@ -26,6 +28,7 @@ from tests._dev1846_fixtures import (
     sales_dataset,
 )
 from tests._engine_helpers import seeded_exec_engine
+from tests._slayer_sql_harvest import strict_round_trip
 from slayer.core import syntax
 from slayer.engine.query_engine import SlayerQueryEngine
 
@@ -193,6 +196,11 @@ async def exec_engine(request):
 
 
 class TestSavedMeasureExecution:
+    @pytest.fixture(autouse=True)
+    def _round_trips(self) -> Generator[None]:
+        with strict_round_trip():
+            yield
+
     @pytest.mark.parametrize("saved, inline", [
         ("first(sales.rev)", "first(sum(sales.revenue))"),
         ("first(sales.rev * 2)", "first(sum(sales.revenue) * 2)"),

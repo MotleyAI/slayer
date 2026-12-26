@@ -32,13 +32,15 @@ poetry install -E all                                # install with all extras
 poetry run pytest -m "not integration"               # unit tests (excludes integration)
 poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
+  --ignore=tests/integration/test_integration_mariadb.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
   --ignore=tests/integration/test_integration_trino.py \
   --ignore=tests/integration/test_integration_oracle.py \
   --ignore=tests/integration/test_integration_presto.py \
   --ignore=tests/integration/test_integration_spark.py \
-  --ignore=tests/integration/test_integration_ossie_gate.py  # integration tests (CI settings — see Testing)
+  --ignore=tests/integration/test_integration_ossie_gate.py \
+  --ignore=tests/integration/test_integration_composites.py  # integration tests (CI settings — see Testing)
 poetry run pytest tests/test_sql_generator.py -v     # one file
 poetry run slayer serve                              # REST API server
 poetry run slayer mcp                                # MCP server
@@ -75,23 +77,25 @@ What CI runs on which push (tiers, tested-tree keys) and how to change it safely
 
 Backends runnable locally: SQLite and DuckDB (in-process); Postgres via `pytest-postgresql`
 (`factories.postgresql_proc(port=None)` spawns a throwaway server from the local
-`/usr/lib/postgresql/<ver>/bin/pg_ctl` — no Docker); MySQL, ClickHouse, Trino, Oracle,
+`/usr/lib/postgresql/<ver>/bin/pg_ctl` — no Docker); MySQL, MariaDB, ClickHouse, Trino, Oracle,
 Presto and Spark via testcontainers (Docker). SQL Server also needs `ODBC Driver 18` (skips without it);
 BigQuery / Snowflake / Databricks / Athena need credentials, so only emission tests run locally. MySQL /
 ClickHouse / SQL Server / Trino run in CI only in their path-gated `integration-<db>.yml` workflows;
-Oracle / Presto / Spark run there nightly on main, and by hand.
+MariaDB / Oracle / Presto / Spark run there nightly on main, and by hand.
 
 ```bash
 poetry run pytest -m "not integration"                        # unit only
 poetry run pytest tests/ -m "integration and not metabase_e2e and not superset_e2e" -n logical --dist loadscope \
   --ignore=tests/integration/test_integration_mysql.py \
+  --ignore=tests/integration/test_integration_mariadb.py \
   --ignore=tests/integration/test_integration_clickhouse.py \
   --ignore=tests/integration/test_integration_sqlserver.py \
   --ignore=tests/integration/test_integration_trino.py \
   --ignore=tests/integration/test_integration_oracle.py \
   --ignore=tests/integration/test_integration_presto.py \
   --ignore=tests/integration/test_integration_spark.py \
-  --ignore=tests/integration/test_integration_ossie_gate.py  # integration (CI settings)
+  --ignore=tests/integration/test_integration_ossie_gate.py \
+  --ignore=tests/integration/test_integration_composites.py  # integration (CI settings)
 poetry run pytest tests/ -m "integration or not integration" -n logical --dist loadscope  # everything
 poetry run pytest -m metabase_e2e tests/integration/test_metabase_e2e.py  # live Metabase e2e (needs Docker)
 ```
@@ -119,3 +123,7 @@ Every page under `docs/` must be linked from the `nav` block in `zensical.toml` 
 root) — add or update the entry in the same commit as the page. Otherwise the page is
 still published, but as an orphan users cannot reach through site navigation.
 Intentional exceptions: `docs/CLAUDE.md` and `docs/api_gaps.md`.
+
+Notebooks (`.ipynb`) are not in the nav: the site cannot render them. Link each one
+from the page it belongs to, by its GitHub URL
+(`https://github.com/MotleyAI/slayer/blob/main/docs/...`), where it opens rendered.

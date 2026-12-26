@@ -20,7 +20,8 @@ from tests._motherduck_fake import datasource
 
 SQL = "SELECT 1 AS x"
 _TEXT_OID = 25
-_COLUMN_ROWS = [("id", "BIGINT", None), ("amount", "DECIMAL(18,3)", "the amount")]
+_BOOL_OID = 16
+_COLUMN_ROWS = [("id", "BIGINT", None, False), ("amount", "DECIMAL(18,3)", "the amount", True)]
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +35,9 @@ def _fresh_engines() -> Iterator[None]:
 def server(monkeypatch: pytest.MonkeyPatch) -> fake.FakeServer:
     server = fake.install(monkeypatch)
     server.answers(
-        "duckdb_columns", columns=[("column_name", _TEXT_OID), ("data_type", _TEXT_OID), ("comment", _TEXT_OID)],
+        "duckdb_columns",
+        columns=[("column_name", _TEXT_OID), ("data_type", _TEXT_OID), ("comment", _TEXT_OID),
+                 ("is_nullable", _BOOL_OID)],
         rows=_COLUMN_ROWS,
     )
     return server

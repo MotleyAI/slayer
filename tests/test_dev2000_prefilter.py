@@ -7,13 +7,14 @@ import re
 
 import pytest
 
-from tests._dev2000_emission_fixtures import TIER1, parse, raw_sides, render, zoned_query
+from tests._dev2000_emission_fixtures import TIER1_DIALECTS, parse, raw_sides, render, zoned_query
 from tests._dev2000_fixtures import BACKENDS, NY, local, m, q, tz_engine
+from tests._ossie_gate import sqlglot_name
 
 LOW, HIGH = "2024-12-30 00:00:00", "2025-02-03 00:00:00"
 JAN_FILTER = ["{f} >= '2025-01-01'", "{f} < '2025-02-01'"]
 _ZONED_LITERAL = re.compile(r"TIMESTAMPTZ|TIMESTAMP WITH TIME ZONE|TIMESTAMP_TZ|TIMESTAMP_LTZ|\+00(:00)?'|Z'|"
-                            r"DATETIMEOFFSET|'UTC'|TIMESTAMP\(", re.IGNORECASE)
+                            r"DATETIMEOFFSET|'UTC'|(?<!TO_)TIMESTAMP\(", re.IGNORECASE)
 
 
 def _jan(name: str) -> list[str]:
@@ -48,27 +49,27 @@ async def test_widened_bounds_keep_the_exact_result(backend: str, name: str, sha
     assert any(HIGH[:10] in t for t in texts), resp.sql
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_naive_pre_filter_literal_is_naive(dialect: str) -> None:
     sql = await render(dialect, zoned_query(**_shapes("ordered_at")["comparison"]))
     tree = parse(sql, dialect)
-    others = [o.sql(dialect=dialect) for _s, o in raw_sides(tree, "ordered_at")]
+    others = [o.sql(dialect=sqlglot_name(dialect)) for _s, o in raw_sides(tree, "ordered_at")]
     widened = [t for t in others if LOW[:10] in t or HIGH[:10] in t]
     assert len(widened) == 2, sql
     assert not any(_ZONED_LITERAL.search(t) for t in widened), widened
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_instant_pre_filter_literal_is_a_utc_instant(dialect: str) -> None:
     sql = await render(dialect, zoned_query(**_shapes("paid_at")["comparison"]))
     tree = parse(sql, dialect)
-    others = [o.sql(dialect=dialect) for _s, o in raw_sides(tree, "paid_at")]
+    others = [o.sql(dialect=sqlglot_name(dialect)) for _s, o in raw_sides(tree, "paid_at")]
     widened = [t for t in others if LOW[:10] in t or HIGH[:10] in t]
     assert len(widened) == 2, sql
     assert all(_ZONED_LITERAL.search(t) for t in widened), widened
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_no_pre_filter_without_a_zone(dialect: str) -> None:
     sql = await render(dialect, zoned_query(zone=None, **_shapes("ordered_at")["comparison"]))
     assert LOW[:10] not in sql, sql

@@ -103,7 +103,9 @@ class TestSchema:
         assert ext["required"] == ["dataset"]
         metric = ext["properties"]["metrics"]["anyOf"][0]["items"]
         assert metric["title"] == "DatasetMetric"
-        assert set(metric["properties"]) == set(DatasetMetric.model_fields) - UNLISTED_ATTRIBUTES - UNEXPORTED_ATTRIBUTES
+        assert set(metric["properties"]) == (
+            set(DatasetMetric.model_fields) - UNLISTED_ATTRIBUTES - UNEXPORTED_ATTRIBUTES - {"load_warning"}
+        )
         relationship = ext["properties"]["relationships"]["anyOf"][0]["items"]
         assert relationship["title"] == "DatasetRelationship"
         assert set(relationship["properties"]) == set(DatasetRelationship.model_fields) - UNEXPORTED_ATTRIBUTES

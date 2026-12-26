@@ -10,6 +10,7 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from tests._multi_row_insert import insert_rows
 
 #: granularity -> dates of buckets 1, 2, 4, 5.
 _SERIES = {
@@ -32,19 +33,20 @@ def seed_statements(
     float_type: str = "FLOAT",
     table_options: str = "",
     typed_temporals: bool = False,
+    dialect: str = "",
 ) -> list[str]:
     """``CREATE TABLE streak_events`` plus one literal multi-row INSERT (typed DATE / TIMESTAMP literals on request)."""
     date_kw, ts_kw = ("DATE ", "TIMESTAMP ") if typed_temporals else ("", "")
-    values = ", ".join(
+    values = [
         f"({i}, '{g}', 1, {date_kw}'{day}', {ts_kw}'{day} 13:45:00')"
         for i, (g, day) in enumerate(
             ((g, day) for g, days in _SERIES.items() for day in days), start=1,
         )
-    )
+    ]
     return [
         f"CREATE TABLE streak_events (id {int_type}, series {text_type}, "
         f"amount {float_type}, d {date_type}, ts {timestamp_type}) {table_options}",
-        f"INSERT INTO streak_events (id, series, amount, d, ts) VALUES {values}",
+        insert_rows("streak_events", values, dialect=dialect, columns=("id", "series", "amount", "d", "ts")),
     ]
 
 

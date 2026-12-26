@@ -19,6 +19,7 @@ import yaml
 from pydantic import BaseModel
 
 from scripts import release_gate
+from tests._compile_fixtures import TIER1_TYPES
 from tests._doc_examples import load_page
 
 pytestmark = pytest.mark.nightly(group="release-gate")
@@ -111,6 +112,12 @@ def main():
                "object": json.dumps({{"rows": 1}})}}[B["cli_query"]])
     elif command == "inspect":
         print(json.dumps({{"name": "orders", "entity_type": "dataset", "relationships_to": B["cli_relationships"]}}))
+    elif command == "compile":
+        dialect = args[args.index("--dialect") + 1]
+        if dialect == B["compile_fails_on"]:
+            print("Error: MissingDriverError: needs 'snowflake.sqlalchemy'", file=sys.stderr)
+            return 1
+        print("" if B["compile"] == "empty" else "SELECT 1")
     elif command == "mcp":
         mcp_server()
     return 0
@@ -131,6 +138,8 @@ class Behaviour(BaseModel):
     mcp_relationships: list[str] = ["customers", "stores"]
     mcp_start_delay: float = 0.0
     mcp_first_call_delay: float = 0.0
+    compile: str = "sql"
+    compile_fails_on: str | None = None
 
 
 class Invocation(BaseModel):
@@ -426,6 +435,92 @@ def test_readme_without_a_query_fails_the_gate(tmp_path: Path, checkout: Path) -
     result = _gate(slayer=slayer, wheel=_wheel(tmp_path, "9.9.9"), checkout=checkout, cwd=repo)
     assert result.returncode != 0
     assert "readme" in _failed_checks(result), result.stdout + result.stderr
+
+
+# ---------------------------------------------------------------------------
+# The install with no extra compiles offline
+# ---------------------------------------------------------------------------
+
+
+def _base_fake(tmp_path: Path, behaviour: Behaviour) -> tuple[Path, Path]:
+    """A fake install with no extra, recording under its own directory."""
+    directory = tmp_path / "base"
+    directory.mkdir()
+    return _fake_slayer(directory, behaviour), directory
+
+
+def _with_base(tmp_path: Path, checkout: Path, base: Behaviour, **gate: Any) -> tuple[subprocess.CompletedProcess[str],
+                                                                                         Path]:
+    slayer = _fake_slayer(tmp_path, Behaviour())
+    base_slayer, directory = _base_fake(tmp_path, base)
+    result = _gate(slayer=slayer, wheel=_wheel(tmp_path, "9.9.9"), checkout=checkout,
+                   extra=("--base-slayer", str(base_slayer)), **gate)
+    return result, directory
+
+
+def _compile_calls(directory: Path) -> list[list[str]]:
+    return [i.argv for i in _invocations(directory) if i.argv[:1] == ["compile"]]
+
+
+def test_the_base_leg_compiles_layer_2_and_layer_3_on_every_tier1_dialect(tmp_path: Path, checkout: Path) -> None:
+    result, directory = _with_base(tmp_path, checkout, Behaviour())
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _compile_calls(directory)
+    for ds_type in TIER1_TYPES:
+        on = [c for c in calls if c[c.index("--dialect") + 1] == ds_type]
+        assert any("--sql" in c for c in on), ds_type
+        assert any("--json" in c for c in on), ds_type
+    assert not any("--connect" in c for c in calls)
+    corpus = release_gate.CORPUS.resolve()
+    for call in calls:
+        models = [Path(call[i + 1]) for i, arg in enumerate(call) if arg == "--model"]
+        assert models, call
+        assert all(m.resolve().is_relative_to(corpus) for m in models), call
+    for inv in _invocations(directory):
+        assert inv.env.get("SLAYER_USAGE_REPORTING") == "off"
+        assert not Path(inv.cwd).resolve().is_relative_to(REPO_ROOT)
+
+
+def test_the_all_legs_are_unchanged_by_the_base_leg(tmp_path: Path, checkout: Path) -> None:
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    plain = _gate(slayer=_fake_slayer(plain_dir, Behaviour()), wheel=_wheel(plain_dir, "9.9.9"), checkout=checkout)
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    result, directory = _with_base(tmp_path, checkout, Behaviour())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(i.argv for i in _invocations(tmp_path)) == sorted(i.argv for i in _invocations(plain_dir))
+    assert {i.argv[0] for i in _invocations(directory) if not i.argv[0].startswith("-")} == {"compile"}
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "bigquery", "mssql"])
+def test_a_compile_failing_on_the_base_install_stops_the_gate(tmp_path: Path, checkout: Path, dialect: str) -> None:
+    result, _ = _with_base(tmp_path, checkout, Behaviour(compile_fails_on=dialect))
+    assert result.returncode != 0
+    assert "base compile" in _failed_checks(result), result.stdout + result.stderr
+    reasons = [line for line in result.stderr.splitlines() if line.startswith("release gate: base compile: ")]
+    assert reasons
+    assert all(dialect in line for line in reasons), reasons
+
+
+def test_a_base_compile_printing_no_sql_stops_the_gate(tmp_path: Path, checkout: Path) -> None:
+    result, _ = _with_base(tmp_path, checkout, Behaviour(compile="empty"))
+    assert result.returncode != 0
+    assert "base compile" in _failed_checks(result), result.stdout + result.stderr
+
+
+def test_the_base_install_passes_the_same_provenance_check(tmp_path: Path, checkout: Path) -> None:
+    result, _ = _with_base(tmp_path, checkout, Behaviour(version="0.0.1"))
+    assert result.returncode != 0
+    assert "base provenance" in _failed_checks(result), result.stdout + result.stderr
+
+
+@pytest.mark.timeout(600)
+def test_the_real_base_leg_passes_against_the_dev_install(tmp_path: Path, checkout: Path) -> None:
+    opts = release_gate.Options(slayer=DEV_SLAYER, base_slayer=DEV_SLAYER, wheel=tmp_path / "x.whl", checkout=checkout,
+                                mcp_start_timeout=5, mcp_call_timeout=5)
+    leg = tmp_path / "leg"
+    leg.mkdir()
+    assert release_gate.base_compile_leg(opts, leg=leg) == []
 
 
 # ---------------------------------------------------------------------------

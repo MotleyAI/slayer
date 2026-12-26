@@ -41,9 +41,11 @@ from slayer.facade.statements import (
     CONFORMANCE_SETTING,
     DEFAULT_CONFORMANCE,
     PUBLIC_SCHEMA,
+    SQLSTATE_DEPRECATED_FEATURE,
     SQLSTATE_INVALID_PARAMETER_VALUE,
-    conformance_value,
     check_session_default,
+    conformance_choice,
+    deprecation_text,
     is_session_default,
     refusal_sqlstate,
     session_defaults,
@@ -442,7 +444,7 @@ class PgConnection:
         chosen = startup_settings(options)
         try:
             if CONFORMANCE_SETTING in chosen:
-                self._startup_conformance = conformance_value(chosen[CONFORMANCE_SETTING])
+                self._startup_conformance = self._chosen_conformance(chosen[CONFORMANCE_SETTING])
             for name, value in chosen.items():
                 check_session_default(name, value)
                 if is_session_default(name):
@@ -1002,7 +1004,7 @@ class PgConnection:
             result = self._translate(sql, values=values)
             setting = _setting_of(result)
             if setting is not None and setting.name == CONFORMANCE_SETTING:
-                setting.value = conformance_value(setting.value)
+                setting.value = self._chosen_conformance(setting.value)
             elif setting is not None:
                 check_session_default(setting.name, setting.value)
         except (TranslationError, ValueError) as exc:
@@ -1166,6 +1168,14 @@ class PgConnection:
     async def _send_ready(self) -> None:
         self._writer.write(proto.encode_ready_for_query(self._tx_state))
         await self._flush()
+
+    def _chosen_conformance(self, value: str) -> str:
+        """``value`` as the conformance chosen, a deprecated spelling answered with one NOTICE."""
+        choice = conformance_choice(value)
+        deprecated = deprecation_text(choice)
+        if deprecated is not None:
+            self._writer.write(proto.encode_notice_response(code=SQLSTATE_DEPRECATED_FEATURE, message=deprecated))
+        return choice.conformance.value
 
     async def _send_error(self, *, code: str, message: str, severity: str = "ERROR") -> None:
         self._writer.write(

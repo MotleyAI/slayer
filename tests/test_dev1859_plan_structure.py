@@ -13,12 +13,13 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys
+from slayer.core.keys import AggregateKey, FieldKey, walk_value_keys, Phase
 from slayer.engine.plan import plan_query
 from slayer.core.syntax import AggCall, parse_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 from slayer.core.query import QueryMetric
+from slayer.ir.planned import slots_in_phase
 
 from tests._dev1847_fixtures import (
     INNER_UP_CITY,
@@ -92,7 +93,7 @@ class TestRowGrainPlanShape:
         [attach] = planned.regroup_attach_plans
         [sub] = attach.substitutions
         outer = [
-            s for s in planned.aggregate_slots
+            s for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE)
             if isinstance(s.key, AggregateKey) and s.key.agg == "sum"
             and any(k == sub.placeholder for k in walk_value_keys(s.key))
         ]
@@ -104,8 +105,7 @@ class TestRowGrainPlanShape:
         [attach] = planned.regroup_attach_plans
         [sub] = attach.substitutions
         producer = attach.producer_plan
-        for slot in [*producer.row_slots, *producer.aggregate_slots,
-                     *producer.combined_expression_slots]:
+        for slot in producer.slots:
             assert not _references_quantity(slot.key)
             assert not any(k == sub.placeholder
                            for k in walk_value_keys(slot.key))

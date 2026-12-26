@@ -7,16 +7,24 @@ resolves to a column, a relation or a relationship path.
 ## Requirements
 
 ### Requirement: A relation is a dataset named through its semantic model
-In `FROM`, a relation name SHALL be `<model>.<dataset>` or the bare `<dataset>`, each part an identifier or a
-double-quoted identifier. `<model>` SHALL be the name of the semantic model holding the dataset, the
+In `FROM`, a relation name SHALL be `<model>.<dataset>`, `<datasource>.<dataset>` or the bare `<dataset>`, each part
+an identifier or a double-quoted identifier. `<model>` SHALL be the name of the semantic model holding the dataset, the
 datasource model included, and SHALL never be read as a relationship path. The datasource model, named as the
 datasource, SHALL hold every dataset of the datasource that no semantic model declares; where a semantic model has
 that name, those datasets SHALL be named through it beside the datasets it declares, and its model-scoped metrics
-SHALL NOT apply to them. A bare name SHALL resolve as a
-native query's `population` does. A name matching no dataset, a `<model>` that does not hold the dataset, and
-a bare name matching datasets of several models with no rule choosing one SHALL each fail with a typed error
-naming the name and the candidates. A semantic model's own name SHALL NOT be a relation. A CTE name SHALL shadow a
-dataset of the same bare name for the rest of the statement.
+SHALL apply to them as to its own. `<datasource>` SHALL name every dataset of that datasource, the built-in time spine
+included, as the ids `search` and `inspect` show do; it SHALL qualify the relation's columns as written
+(`query.emp.sum_sal` over `FROM query.emp`), and a dataset read through it SHALL be the same relation, with the same
+model-scoped metrics, as through its model. Where a semantic model has the name a datasource has, the model SHALL be
+read first: a dataset the model holds SHALL be read through the model, and only a dataset it does not hold SHALL be
+read through the datasource; a datasource name covering datasets of several datasources SHALL be narrowed as a
+native query's `population` is. The datasource names SHALL NOT be listed as schemas by any discovery surface
+(`facade/discovery`). A bare name SHALL resolve as a native query's `population` does. A name matching no dataset, a
+`<model>` or `<datasource>` that does not hold the dataset, and a bare name matching datasets of several models with
+no rule choosing one SHALL each fail with a typed error naming the name and the candidates. A semantic model's own
+name SHALL NOT be a relation. A CTE name SHALL shadow a dataset of the same bare name for the rest of the statement.
+These names SHALL resolve alike through every SQL door: MCP, REST, the CLI, the Python client, the Postgres wire and
+Flight SQL.
 
 #### Scenario: Two-part and bare names
 - **WHEN** `SELECT AGG(emp_count) AS n FROM scott_model.emp` and `SELECT AGG(emp_count) AS n FROM emp` run on the scott model
@@ -41,6 +49,22 @@ dataset of the same bare name for the rest of the statement.
 #### Scenario: A standalone dataset beside a model named like its datasource
 - **WHEN** datasource `sales` holds a semantic model `sales` declaring `orders`, a dataset `returns` is then saved with no semantic model, and `SELECT COUNT(*) AS n FROM sales.returns`, `SELECT COUNT(*) AS n FROM returns` and `SELECT COUNT(*) AS n FROM sales.orders` run
 - **THEN** each returns its dataset's count; `returns` is a member of `sales` (its datasource model), so a model-scoped metric of `sales` applies to it as to `orders`
+
+#### Scenario: The datasource names a model's dataset
+- **WHEN** the scott model's datasource is `query` and `SELECT AGG(query.emp.sum_sal) AS s FROM query.emp`, `SELECT AGG(emp_count) AS n FROM "query"."emp"` and `DESCRIBE query.emp` run through MCP, REST, the CLI, the Python client, the Postgres wire and Flight SQL
+- **THEN** on every door the first returns `s = 29025`, the second `n = 14`, and the third the fields, measures and relationships `DESCRIBE scott_model.emp` lists
+
+#### Scenario: The time spine through its datasource
+- **WHEN** `SELECT date_trunc('year', timestamp) AS y FROM query.time_spine WHERE timestamp >= DATE '1981-01-01' AND timestamp < DATE '1983-01-01' GROUP BY 1 ORDER BY 1` runs
+- **THEN** it returns the years 1981 and 1982, as the same statement over `time_spine` does
+
+#### Scenario: A model named like another datasource
+- **WHEN** datasource `query` holds the scott datasets, datasource `other` holds a semantic model named `query` declaring a dataset `orders`, and `SELECT AGG(emp_count) AS n FROM query.emp` and `SELECT COUNT(*) AS n FROM query.orders` run, each with no `data_source` and with `data_source="query"`
+- **THEN** with no `data_source` the first returns `n = 14` through datasource `query` and the second counts `other`'s `orders` through the model; with `data_source="query"` the first returns `n = 14` and the second fails with the typed error naming `query.orders`
+
+#### Scenario: Datasource names are not listed
+- **WHEN** a Postgres-wire client reads `information_schema.schemata` and a Flight SQL client lists the schemas of the scott store
+- **THEN** each lists `scott_model` and neither lists `query`
 
 ### Requirement: A relation's columns are its fields and its measures
 A dataset relation SHALL have one column per field and one measure column per dataset metric, of type `T
@@ -88,7 +112,7 @@ the select item at that 1-based position; one outside the select list SHALL fail
 - **THEN** each returns the fourteen `deptno` values
 
 #### Scenario: An alias hides the relation name
-- **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie-l2`
+- **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie`
 - **THEN** it fails with a typed error naming `emp`
 
 #### Scenario: A column two relations have
@@ -145,3 +169,49 @@ readable through `<alias>.*` and, with `*`, every relation's columns in `FROM` o
 #### Scenario: Two relations with one name
 - **WHEN** `SELECT 1 AS x FROM scott_model.emp JOIN scott_model.emp ON emp.mgr = emp.empno` runs
 - **THEN** it fails with the typed error naming `emp`
+
+### Requirement: UNNEST reads a list's elements or a relationship's rows as a joined operand
+`UNNEST(<path>) [AS] alias [(column)]` SHALL be read as a join operand of `CROSS JOIN`, `[INNER] JOIN … ON` and
+`LEFT [OUTER] JOIN … ON`, and as the `FROM` of a subquery, `<path>` reading a row of a relation to its left or of an
+enclosing query, resolved as any column reference is. Its rows SHALL be, for each such row:
+- for a relationship path, of any cardinality, the rows of the dataset the path reaches (`queries/joined-relations` ›
+  An unnest operand reads a path's rows per row of an earlier alias);
+- for a list field, its list child's rows (`queries/list-children`): one per non-NULL element, repeats kept.
+
+The statement's rows SHALL be SQL's rows: `CROSS JOIN` and `JOIN … ON` drop a row with no operand rows, `LEFT JOIN …
+ON TRUE` keeps it null-padded; `COUNT(*)` SHALL count the joined rows, and `AGG` of a relation's measure SHALL count
+each of that relation's rows once per group (`lang/measures` › AGG over a join counts each source row of its relation
+once). A list operand SHALL have one column, the element, named by `column`, else by `alias`; a relationship
+operand's columns SHALL be its dataset's fields and measures. Each of these SHALL fail with a typed error naming the
+construct, before any database is read: `UNNEST` of a field that is no list; a path that no relation to its left or
+enclosing query begins; a column list on a relationship operand, or of more than one column; `RIGHT` or `FULL JOIN
+UNNEST`; and, as not supported yet, `UNNEST` with several arguments, `WITH ORDINALITY`, and `UNNEST` of a literal.
+Under `ossie`, `UNNEST` SHALL be refused as an extension.
+
+#### Scenario: A list's elements
+- **WHEN** a dataset `customers` (primary key `id`, metric `customer_count = COUNT(*)`) holds the list field `tags` with `[a, b]` for customer 1, `[b, b, NULL]` for 2, `[]` for 3 and `NULL` for 4, and `SELECT tag, COUNT(*) AS n, AGG(c.customer_count) AS k FROM customers c CROSS JOIN UNNEST(c.tags) AS u(tag) GROUP BY tag ORDER BY tag` runs, on every Tier-1 database that runs lists
+- **THEN** it returns `(a, 1, 1)`, `(b, 3, 2)`
+
+#### Scenario: LEFT JOIN keeps a row with no elements
+- **WHEN** the same statement joins `LEFT JOIN UNNEST(c.tags) AS u(tag) ON TRUE` and orders `NULLS LAST`
+- **THEN** it returns `(a, 1, 1)`, `(b, 3, 2)`, `(NULL, 2, 2)`
+
+#### Scenario: A bare list name and no column alias
+- **WHEN** `SELECT COUNT(*) AS n FROM customers CROSS JOIN UNNEST(tags) AS u WHERE u = 'b'` runs
+- **THEN** it returns `3`
+
+#### Scenario: A relationship's rows
+- **WHEN** the shop model declares a one-to-many relationship `orders` from `customers` to `orders` on `id = customer_id`, and `SELECT c.region, COUNT(*) AS n, AGG(o.revenue) AS rev, AGG(c.customer_count) AS k FROM customers c CROSS JOIN UNNEST(c.orders) AS o GROUP BY c.region ORDER BY c.region` runs, on every Tier-1 database
+- **THEN** it returns `(APAC, 1, 210.0, 1)`, `(EU, 4, 247.5, 2)`, `(US, 2, 68.0, 1)`
+
+#### Scenario: In a correlated subquery
+- **WHEN** `SELECT c.id FROM customers c WHERE EXISTS (SELECT 1 FROM UNNEST(c.orders) AS o WHERE o.status = 'open') ORDER BY c.id` runs
+- **THEN** it returns `3`, `4`
+
+#### Scenario: A condition on the operand
+- **WHEN** `SELECT c.id, COUNT(*) AS n FROM customers c JOIN UNNEST(c.orders) AS o ON o.status = 'paid' GROUP BY c.id ORDER BY c.id` runs
+- **THEN** it returns `(1, 2)`, `(2, 1)`, `(3, 1)`
+
+#### Scenario: Refused forms
+- **WHEN** statements read `UNNEST(c.region)`, `UNNEST(x.tags)` with no relation `x`, `UNNEST(c.orders) AS o(a)`, `UNNEST(c.tags) AS u(a, b)`, `RIGHT JOIN UNNEST(c.tags) AS u ON TRUE`, `UNNEST(c.tags, c.tags)`, `UNNEST(c.tags) WITH ORDINALITY AS u(t, n)` and `UNNEST(['a', 'b']) AS u`
+- **THEN** each fails with the typed error naming the construct, before any database is read

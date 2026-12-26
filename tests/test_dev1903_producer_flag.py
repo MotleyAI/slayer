@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 import pytest
 
-from slayer.core.keys import AggregateKey, ArithmeticKey, FieldKey, Grain, TransformKey
+from slayer.core.keys import AggregateKey, ArithmeticKey, FieldKey, Grain, TransformKey, Phase
 from slayer.engine import elaborate as elaborate_mod
 from slayer.engine.bind_inputs import bind_query_inputs
 from slayer.engine.compile import compile_query
@@ -19,7 +19,7 @@ from slayer.engine.elaborate import elaborate_query
 from slayer.engine.plan import plan_query, plan_stages
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.ir import elaborated as elaborated_mod
-from slayer.ir.planned import PlannedQuery
+from slayer.ir.planned import PlannedQuery, slots_in_phase
 from slayer.ir.prebound import StrictQueryCarrier
 from slayer.ir.source_bundle import ResolvedSourceBundle, resolve_scope
 
@@ -71,7 +71,7 @@ def _monthly_plan(expression: str) -> PlannedQuery:
 def _shifted(pq: PlannedQuery):
     """The one shifted attach, pinned to the one ``time_shift`` slot."""
     [attach] = [a for a in pq.regroup_attach_plans if a.attach_phase == "shifted"]
-    [slot] = [s for s in (*pq.row_slots, *pq.aggregate_slots, *pq.combined_expression_slots)
+    [slot] = [s for s in pq.slots
               if isinstance(s.key, TransformKey) and s.key.op == "time_shift"]
     assert attach.attach_phase == "shifted"
     assert attach.shift_of == slot.id
@@ -275,7 +275,7 @@ class TestTopOnlySteps:
             alias="x")])
 
         def outer(pq: PlannedQuery) -> AggregateKey:
-            [slot] = [s for s in pq.aggregate_slots
+            [slot] = [s for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE)
                       if isinstance(s.key, AggregateKey) and s.key.agg == "sum"]
             assert isinstance(slot.key, AggregateKey)
             return slot.key
@@ -326,7 +326,7 @@ class TestTopOnlySteps:
         bundle = _dev1836_bundle()
         with pytest.raises(ValueError, match="no routing disposition"):
             plan_query(query=query, bundle=bundle)
-        [slot] = plan_as_producer(query=query, bundle=_dev1836_bundle()).aggregate_slots
+        [slot] = slots_in_phase(plan_as_producer(query=query, bundle=_dev1836_bundle()).slots, phase=Phase.AGGREGATE)
         assert isinstance(slot.key, AggregateKey)
         assert slot.key.partition_keys is not None
 
@@ -337,7 +337,7 @@ class TestStrictSubsetNesting:
         pq = plan_query(query=_probe_a_query(), bundle=_sales_bundle())
         [outer] = pq.regroup_attach_plans
         producer = outer.producer_plan
-        [slot] = producer.aggregate_slots
+        [slot] = slots_in_phase(producer.slots, phase=Phase.AGGREGATE)
         assert isinstance(slot.key, AggregateKey)
         assert slot.key.agg == "avg"
         assert [a.attach_phase for a in producer.regroup_attach_plans] == ["row"]
@@ -375,7 +375,7 @@ class TestStrictSubsetNesting:
         pq = plan_as_producer(query=q, bundle=bundle())
         assert _host_plain_combined(pq, host=host.name) == []
         assert any(isinstance(s.key, AggregateKey) and s.key.agg == "sum"
-                   for s in pq.aggregate_slots)
+                   for s in slots_in_phase(pq.slots, phase=Phase.AGGREGATE))
 
 
 BAND = {"field": SPEND_BAND_EXPR, "alias": "spend_band"}
@@ -412,7 +412,7 @@ class TestShiftedProducerNesting:
         attach = _shifted(_monthly_plan("time_shift(last(monthly.amount), -1)"))
         assert attach.kernel.kind == "ranked"
         assert attach.producer_plan.regroup_attach_plans == []
-        [slot] = attach.producer_plan.aggregate_slots
+        [slot] = slots_in_phase(attach.producer_plan.slots, phase=Phase.AGGREGATE)
         assert isinstance(slot.key, AggregateKey)
         assert slot.key.agg == "last"
         assert attach.answer_slot_id == slot.id
@@ -426,7 +426,7 @@ class TestShiftedProducerNesting:
         pq = _monthly_plan(formula)
         attach = _shifted(pq)
         assert attach.kernel.kind == "plain"
-        [slot] = attach.producer_plan.aggregate_slots
+        [slot] = slots_in_phase(attach.producer_plan.slots, phase=Phase.AGGREGATE)
         assert isinstance(slot.key, ArithmeticKey)
         assert attach.answer_slot_id == slot.id
         [nested] = attach.producer_plan.regroup_attach_plans
@@ -439,6 +439,6 @@ class TestShiftedProducerNesting:
         [base] = [a for a in pq.regroup_attach_plans if a.attach_phase == "combined"]
         [carried] = attach.producer_plan.regroup_attach_plans
         assert carried is base
-        [slot] = [s for s in attach.producer_plan.aggregate_slots
+        [slot] = [s for s in slots_in_phase(attach.producer_plan.slots, phase=Phase.AGGREGATE)
                    if isinstance(s.key, ArithmeticKey)]
         assert attach.answer_slot_id == slot.id

@@ -1,0 +1,28 @@
+{
+  "name": "slayer",
+  "owner": {
+    "name": "Motley Stories AG",
+    "url": "https://motley.ai"
+  },
+  "metadata": {
+    "description": "Skills for setting up and maintaining a SLayer semantic layer"
+  },
+  "plugins": [
+    {
+      "name": "slayer",
+      "displayName": "SLayer",
+      "source": "./skills",
+      "skills": ["./"],
+      "description": "Set up a SLayer semantic layer with your agent, and keep it in sync with your database.",
+      "author": {
+        "name": "Motley Stories AG",
+        "url": "https://motley.ai"
+      },
+      "homepage": "https://docs.motley.ai/slayer/",
+      "repository": "https://github.com/MotleyAI/slayer",
+      "license": "MIT",
+      "keywords": ["semantic-layer", "analytics", "metrics", "data"],
+      "category": "productivity"
+    }
+  ]
+}

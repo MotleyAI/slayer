@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from slayer.core.keys import KeyPath
 from slayer.core import errors as core_errors
 from slayer.core import relationship_search
 from slayer.core.enums import DataType, RelationshipCardinality
@@ -71,7 +72,7 @@ def _unnamed_parallel() -> dict[str, SlayerDataset]:
     )
 
 
-def _tok(route: Route | None) -> tuple[str, ...] | None:
+def _tok(route: Route | None) -> KeyPath | None:
     return None if route is None else route.tokens
 
 

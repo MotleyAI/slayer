@@ -25,6 +25,7 @@ from slayer.core.enums import DataType, DatePart, TimeGranularity, TypeKind
 from slayer.core.errors import CastTypeError
 from slayer.core.time_points import date_bound, parse_temporal_value
 from slayer.core.keys import (
+    AsOfKey,
     AttachedKey,
     CLOCK_FUNCTIONS,
     DATE_ADD_COUNT_ARG,
@@ -91,6 +92,7 @@ from slayer.sql.dialects.base import (
     text_length,
 )
 from slayer.ir.planned import ValueSlot
+from slayer.sql.render.clock import zone_clock
 from slayer.sql.render.library import json_operands, render_library_call
 from slayer.sql.render.parse import rewrite_log_aliases as rewrite_log_alias
 from slayer.sql.render.window import render_window
@@ -376,7 +378,7 @@ def _cast_to_type(expr: Expression, dt: Optional[DataType], *, dialect: SqlDiale
         ):
             return expr
     if dt is DataType.TIME:
-        return dialect.build_time_cast(expr, target, source=None, try_=False)
+        return dialect.declared_time_cast(expr, target)
     return exp.Cast(this=expr, to=target)
 
 
@@ -403,7 +405,8 @@ def render_cast(
         value = part(source)
         if key.try_:
             value.meta[CONSTANT_INPUT] = reads_no_rows(source)
-        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_)
+        cast = dialect.build_author_cast(value, to, source=key.numeric_source, try_=key.try_,
+                                         temporal=key.temporal_source)
     # Under a zone a zoned timestamp is its instant's wall clock there.
     zoned = to.is_type(exp.DataType.Type.TIMESTAMPTZ, exp.DataType.Type.TIMESTAMPLTZ)
     return dialect.zoned_cast(cast) if zoned else cast
@@ -572,9 +575,10 @@ def _render_digits_call(
     if floated and dialect.exact_decimal_native:
         # Non-literal digits: the decimal is read as a float (DuckDB's ROUND takes no column digits over one).
         value = exp.Cast(this=value, to=data_type_target(DataType.FLOAT))
+    integer = integer_valued(key.args[0], field_type=field_type)
     if key.name == "trunc":
-        return dialect.build_trunc(value, digits, integer=integer_valued(key.args[0], field_type=field_type))
-    rounded = dialect.build_round(value, digits, floating=floating)
+        return dialect.build_trunc(value, digits, integer=integer)
+    rounded = dialect.build_round(value, digits, floating=floating, integer=integer)
     return rounded if rounded is not None else passthrough_call(name="round", args=[value, digits], dialect=dialect)
 
 
@@ -691,11 +695,9 @@ def render_date_call(
 def _render_clock(*, name: str, dialect: SqlDialect) -> Expression:
     """``now()`` / ``current_date()``: under a zone the stage's one clock reading in its wall clock, else the
     database's clock."""
-    now = dialect.zone_now if dialect.time_zone is not None else None
-    if now is not None:
-        if name == "now":
-            return dialect.build_temporal_literal(value=now, dt=DataType.DATETIME)
-        return dialect.build_temporal_literal(value=now.date(), dt=DataType.DATE)
+    zoned = zone_clock("now" if name == "now" else "current_date", dialect=dialect)
+    if zoned is not None:
+        return zoned
     return dialect.build_current_timestamp() if name == "now" else dialect.build_current_date()
 
 
@@ -934,7 +936,7 @@ def render_row_expression(
             )
         return _literal(a, dialect=dialect)
 
-    if isinstance(key, (FieldKey, FieldSqlKey, AttachedKey)):
+    if isinstance(key, (FieldKey, FieldSqlKey, AttachedKey, AsOfKey)):
         return resolve_field(key)
     if isinstance(key, LiteralKey):
         return _literal(key.value, dialect=dialect)

@@ -11,11 +11,11 @@ from sqlglot.expressions.core import Expr
 
 from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.generator import SQLGenerator
 from tests._dev2210_fixtures import bundle, table_datasets
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._trusted import trusting_all
-
-DIALECTS = ["postgres", "duckdb", "sqlite", "clickhouse", "bigquery", "tsql", "trino", "mysql", "snowflake"]
 
 SHAPES: dict[str, dict[str, Any]] = {
     "filtered-root": {"population": "done_orders", "dimensions": ["done_orders.id"]},
@@ -33,13 +33,13 @@ def _render(query: dict[str, Any], *, dialect: str, force_association: bool = Fa
     q = SlayerQuery.model_validate(query)
     assert isinstance(q.population, str)
     b = bundle(q.population, dialect=dialect, datasets=trusting_all(table_datasets()))
-    gen = SQLGenerator(dialect=dialect, force_association_filters=force_association)
+    gen = SQLGenerator(dialect=dialect_for_ds_type(dialect), force_association_filters=force_association)
     return gen.generate_from_planned(plan_query(query=q, bundle=b), bundle=b)
 
 
 def _tree(shape: str, dialect: str) -> Expr:
     sql = _render(SHAPES[shape], dialect=dialect, force_association=shape == "forced-association")
-    statements = sqlglot.parse(sql, read=dialect)
+    statements = sqlglot.parse(sql, read=sqlglot_name(dialect))
     assert len(statements) == 1, sql
     assert statements[0] is not None, sql
     return statements[0]
@@ -66,13 +66,13 @@ def _exists(tree: Expr, literal: str) -> list[exp.Exists]:
     return [e for e in tree.find_all(exp.Exists) if _mentions(e, literal)]
 
 
-@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("shape", list(SHAPES))
 def test_renders_valid_sql(shape, dialect):
     _tree(shape, dialect)
 
 
-@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 class TestShapes:
     def test_filtered_root_is_a_derived_table(self, dialect):
         tree = _tree("filtered-root", dialect)

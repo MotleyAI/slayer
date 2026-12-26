@@ -20,7 +20,7 @@ when upstream holds a script the corpus lacks.
 Every `executeExpand` case of every vendored script SHALL be read by the one reader of upstream's case
 scripts, a script holding several cases yielding each, a script defining its model inline included; a script or
 case the reader cannot read SHALL fail the run, never be skipped. Each case SHALL run through `execute_slayer_sql` on
-SQLite and on DuckDB, over the scott data and the model its script loads, under `slayer` and under `ossie-l2`. A case
+SQLite and on DuckDB, over the scott data and the model its script loads, under `slayer` and under `ossie`. A case
 whose expected output is an error SHALL pass when the statement fails with a typed error, the error's text not
 compared. Every case SHALL return its expected result under both conformances, except that under `slayer` the case
 `SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno`, an error of
@@ -42,7 +42,7 @@ does not answer yet SHALL be declared a gap on the databases where it fails, nam
 
 #### Scenario: An expander limit SLayer answers
 - **WHEN** `SELECT emp.sum_sal FROM scott_model.emp LEFT JOIN scott_model.dept ON emp.deptno = dept.deptno` runs
-- **THEN** under `ossie-l2` it fails with the typed error naming the unevaluated measure, and under `slayer` it returns the one row `29025.00`
+- **THEN** under `ossie` it fails with the typed error naming the unevaluated measure, and under `slayer` it returns the one row `29025.00`
 
 #### Scenario: A case waiting for a later change
 - **WHEN** a query case SLayer does not answer yet is declared

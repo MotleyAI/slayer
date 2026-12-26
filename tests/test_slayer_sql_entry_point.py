@@ -40,9 +40,10 @@ def test_the_signature() -> None:
     for name in ("execute_slayer_sql", "execute_slayer_sql_sync"):
         parameters = inspect.signature(getattr(SlayerQueryEngine, name)).parameters
         assert list(parameters) == ["self", "text", "variables", "parameters", "dry_run", "explain", "data_source",
-                                    "conformance"]
+                                    "conformance", "row_cap"]
         assert {p: parameters[p].default for p in list(parameters)[2:]} == {
-            "variables": None, "parameters": None, "dry_run": False, "explain": False, "data_source": None, "conformance": "slayer"}
+            "variables": None, "parameters": None, "dry_run": False, "explain": False, "data_source": None,
+            "conformance": "slayer", "row_cap": None}
         assert all(parameters[p].kind is inspect.Parameter.KEYWORD_ONLY for p in list(parameters)[3:])
 
 
@@ -65,7 +66,7 @@ async def test_explain_returns_the_plan(scott: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("value", ["ossie-l3", "ossie", "", "SLAYER-X"])
+@pytest.mark.parametrize("value", ["ossie-l3", "strict", "", "SLAYER-X"])
 async def test_an_unknown_conformance_is_refused_before_the_statement_is_read(scott: SlayerQueryEngine,
                                                                               value: str) -> None:
     execute = getattr(scott, "execute_slayer_sql")
@@ -75,7 +76,7 @@ async def test_an_unknown_conformance_is_refused_before_the_statement_is_read(sc
             await execute("not a statement", conformance=value)
     assert not isinstance(raised.value, error(SYNTAX_ERROR))
     assert "'slayer'" in str(raised.value)
-    assert "'ossie-l2'" in str(raised.value)
+    assert "'ossie'" in str(raised.value)
 
 
 @MODULE_LOOP
@@ -83,7 +84,7 @@ async def test_the_native_entry_point_does_not_take_ossie_l2(scott: SlayerQueryE
     with pytest.raises(UnknownConformanceError) as raised:
         await scott.execute({"population": "emp", "metrics": ["AGG(emp.emp_count)"]}, conformance="ossie-l2")
     assert "'slayer'" in str(raised.value)
-    assert "'ossie-l3'" in str(raised.value)
+    assert "'ossie'" in str(raised.value)
 
 
 @MODULE_LOOP

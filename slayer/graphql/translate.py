@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import decimal
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from graphql import FieldNode, Undefined, value_from_ast_untyped
 from pydantic import BaseModel
 
+from slayer.core.minting import mint
 from slayer.core.enums import DataType
 from slayer.core.format import finite_or_null
 from slayer.core.query import SlayerQuery
@@ -43,7 +44,6 @@ _COMPARISONS = {"eq": "==", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte"
 _PATTERNS = {"like": ("like", False), "notLike": ("like", True), "ilike": ("ilike", False)}
 TIME_TYPES = frozenset({DataType.DATE, DataType.TIME, DataType.DATETIME, DataType.DATETIME_TZ})
 _TEXT_TYPES = TIME_TYPES | {DataType.STRING}
-VARIABLE_PREFIX = "__slayer_w"
 
 
 class QueryRefused(ValueError):
@@ -197,8 +197,10 @@ def wording(path: SchemaPath, *, grain: str | None) -> str:
 class _Builder:
     """Builds one root field's references and filter nodes, collecting each operand as a variable named by its path."""
 
-    def __init__(self, entry: DatasetEntry) -> None:
+    def __init__(self, entry: DatasetEntry, *, client: Iterable[str] = ()) -> None:
         self.entry = entry
+        #: The variables a translator variable must differ from: every dataset's of the schema and the client's.
+        self.taken = {*client, *(v for spec in entry.datasets.values() for v in spec.query_variables)}
         self.variables: dict[str, Any] = {}
         self.operands: dict[str, str] = {}
         self._calls: dict[tuple[tuple[str, ...], Call], tuple[tuple[str, Any], ...]] = {}
@@ -251,7 +253,7 @@ class _Builder:
 
     def slot(self, value: Any, *, as_text: bool, at: str) -> Any:
         """A variable holding ``value``: a text slot, or a number, boolean or list slot."""
-        name = f"{VARIABLE_PREFIX}{len(self.variables)}"
+        name = mint(f"w{len(self.variables)}", taken=self.taken | set(self.variables))
         self.variables[name] = _bound(value)
         self.operands[name] = at
         return Literal(value=f"{{{name}}}") if as_text else Placeholder(name=name)
@@ -359,6 +361,22 @@ def _selected_alias(
     return alias
 
 
+def _order(
+    order_by: list[Mapping[str, Any]], *, entry: DatasetEntry, builder: _Builder, names: dict[str, str],
+    key_by_path: dict[SchemaPath, str], tie_breakers: list[str],
+) -> list[dict[str, str]]:
+    """``orderBy``'s entries, then the ``tie_breakers`` it does not name; none without ``orderBy``."""
+    order: list[dict[str, str]] = []
+    for item in order_by:
+        ((path, direction),) = order_leaves(item, entry=entry)
+        key = key_by_path.get(path) or builder.key(builder.resolve(path), names=names, path=path)
+        order.append({"field": key, "direction": direction})
+    if order:
+        named = {o["field"] for o in order}
+        order.extend({"field": key, "direction": "asc"} for key in tie_breakers if key not in named)
+    return order
+
+
 def translate(
     entry: DatasetEntry,
     *,
@@ -374,7 +392,7 @@ def translate(
     ``orderBy``, the selected dimensions that are not lists follow its entries, in document order, to break ties. An unknown ``time_zone``
     raises the query's own ``TimeZoneError``."""
     check_zone(time_zone, owner="a query")
-    builder = _Builder(entry)
+    builder = _Builder(entry, client=variables or {})
     dimensions: list[dict[str, str]] = []
     time_dimensions: list[dict[str, str]] = []
     metrics: list[dict[str, str]] = []
@@ -393,14 +411,8 @@ def translate(
         names[alias] = wording(path, grain=resolved.grain)
     if not dimensions and not time_dimensions and not metrics:
         metrics.append({"metric": metric_text_at_path(f"{COUNT}(*)", path=(entry.dataset,)), "alias": "_m0"})
-    order: list[dict[str, str]] = []
-    for item in order_by or []:
-        ((path, direction),) = order_leaves(item, entry=entry)
-        key = key_by_path.get(path) or builder.key(builder.resolve(path), names=names, path=path)
-        order.append({"field": key, "direction": direction})
-    if order:
-        named = {o["field"] for o in order}
-        order.extend({"field": key, "direction": "asc"} for key in tie_breakers if key not in named)
+    order = _order(order_by or [], entry=entry, builder=builder, names=names, key_by_path=key_by_path,
+                   tie_breakers=tie_breakers)
     query = SlayerQuery.model_validate({
         "population": entry.dataset,
         "dimensions": dimensions or None,

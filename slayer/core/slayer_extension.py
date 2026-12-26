@@ -23,15 +23,18 @@ from slayer.core.field_expression import Expression as FieldExpression
 from slayer.core.field_expression import unquoted_identifier
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import GranularitySpec
-from slayer.core.models import Aggregation, DatasetField, DatasetRelationship, DatasetMetric
+from slayer.core.models import Aggregation, DatasetDocumentIndex, DatasetField, DatasetRelationship, DatasetMetric
+from slayer.core.range_keys import RangeKey
 from slayer.core import vocabulary
 from slayer.core.vocabulary import Spellings
 from slayer.core.ossie_expression import OSINonportableExtension
 
 VENDOR = "SLAYER"
-PAYLOAD_VERSION = 4
+PAYLOAD_VERSION = 5
+#: The version every payload without a composite, a condition or a range key is written in; Ossie's keys arrived with it.
+KEYED_VERSION = 4
 #: Every payload version ``decode`` reads.
-KNOWN_VERSIONS = (1, 2, 3, PAYLOAD_VERSION)
+KNOWN_VERSIONS = (1, 2, 3, KEYED_VERSION, PAYLOAD_VERSION)
 #: Fingerprint version 1 (2.x) hashes the payload as written; version 2 its minimal form.
 _FINGERPRINT_VERSION = 2
 #: The keys every payload holds, whatever its content.
@@ -41,7 +44,7 @@ COMMON_KEYS = ("version", "entity", "kind")
 class _Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[4] = PAYLOAD_VERSION
+    version: Literal[4, 5] = KEYED_VERSION
     #: The name of the Ossie entity the payload was written for.
     entity: str
     fingerprint: str = ""
@@ -67,10 +70,16 @@ class _Payload(BaseModel):
         """The payload as written, its fingerprint left out."""
         return self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True)
 
+    def holds_new_content(self) -> bool:
+        """Whether the payload holds a composite, a condition or a range key, which only version 5 reads."""
+        return False
+
     def minimal(self) -> dict[str, Any]:
-        """The payload without any key at its default, at any depth; its common keys always held."""
+        """The payload without any key at its default, at any depth; its common keys always held, its version the
+        least that reads it."""
         rest = self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True, exclude_defaults=True)
         common = {k: getattr(self, k) for k in COMMON_KEYS}
+        common["version"] = PAYLOAD_VERSION if self.holds_new_content() else KEYED_VERSION
         return {**common, **{k: v for k, v in rest.items() if k not in common}}
 
     def holds_nothing(self) -> bool:
@@ -182,6 +191,7 @@ class FieldContent(BaseModel):
     sampled: str | None = None
     sampled_values: list[str] | None = None
     distinct_count: int | None = None
+    not_null: bool = False
 
 
 class FieldPayload(_Payload):
@@ -201,6 +211,8 @@ class SourceStructure(BaseModel):
     filters: list[str] | None = None
     source_queries: list[dict[str, Any]] | None = None
     query_variables: dict[str, Any] = {}
+    #: A composite dataset's definition, as written.
+    composite: dict[str, Any] | None = None
 
 
 class DatasetPayload(_Payload):
@@ -216,9 +228,19 @@ class DatasetPayload(_Payload):
     metrics: list[Annotated[DatasetMetric, _Held, _HeldInput]] = []
     relationships: list[Annotated[DatasetRelationship, _Held, _HeldInput]] = []
     enforced_keys: list[list[str]] = []
+    enforced_not_null: list[str] = []
     #: The keys naming a field core does not hold.
     primary_key: list[str] = []
     unique_keys: list[list[str]] = []
+    document_index: DatasetDocumentIndex | None = None
+    range_keys: list[RangeKey] = []
+
+    def holds_new_content(self) -> bool:
+        queried = (r for q in self.source.source_queries or () for e in q.get("extensions") or ()
+                   if isinstance(e, dict) for r in e.get("relationships") or () if isinstance(r, dict))
+        return (self.source.composite is not None or bool(self.range_keys)
+                or any(r.condition is not None for r in self.relationships)
+                or any(r.get("condition") is not None for r in queried))
 
 
 class ModelMetricContent(BaseModel):
@@ -270,6 +292,9 @@ class DocumentPayload(_Payload):
     #: The stored documents an export merged, so a re-import splits them back.
     documents: list[DocumentBoundary] = []
 
+    def holds_new_content(self) -> bool:
+        return any(d.relationship.condition is not None for d in self.relationships)
+
 
 Payload = Annotated[
     Union[DatasetPayload, DocumentPayload, FieldPayload, MetricPayload, RelationshipPayload],
@@ -300,7 +325,7 @@ def relationship_matches(payload: RelationshipPayload, *, relationship: Mapping[
     """Whether ``payload`` matches core ``relationship`` (Ossie's dict form); a version 1–3 payload was fingerprinted
     before Ossie had ``cardinality``."""
     digest = _entity_digest(relationship)
-    return matches(payload, ossie=digest if payload.written_version >= PAYLOAD_VERSION else digest[:4])
+    return matches(payload, ossie=digest if payload.written_version >= KEYED_VERSION else digest[:4])
 
 
 def _hash(*, ossie: Any, content: dict[str, Any], version: int = _FINGERPRINT_VERSION) -> str:
@@ -400,6 +425,7 @@ def decode(data: dict[str, Any]) -> Payload:
     if version not in (1, 2, 3):
         payload = _ADAPTER.validate_python(data)
         payload._written = {k: v for k, v in data.items() if k != "fingerprint"}
+        payload._written_version = version if isinstance(version, int) else PAYLOAD_VERSION
         return payload
     upgraded = {**renamed_expression_keys(_version_2(data) if version == 1 else data), "version": PAYLOAD_VERSION}
     legacy: dict[str, str] = {}

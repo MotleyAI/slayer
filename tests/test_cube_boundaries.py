@@ -81,18 +81,29 @@ def test_structurally_broken_column_sql_dropped_via_offline_validation():
     assert any(i.category == CubeIssueCategory.COMPLEX_SQL for i in report.issues)
 
 
-def test_cube_name_with_illegal_chars_is_reported_not_fatal():
-    """A Cube name SlayerDataset.name refuses (the reserved `__slayer_` prefix) must be
-    routed to the report, not crash the run."""
+def test_a_cube_named_with_the_internal_prefix_imports():
+    """Every Ossie name is a dataset name, the ``__slayer_`` prefix included."""
     project = CubeProject(cubes=[
-        CubeCube(name="__slayer_x", sql_table="public.x"),
+        CubeCube(name="__slayer_x", sql_table="public.x",
+                 dimensions=[CubeDimension(name="__slayer_d", sql="{CUBE}.d", type="string")]),
         CubeCube(name="ok", sql_table="public.ok",
                  dimensions=[CubeDimension(name="id", sql="{CUBE}.id", type="number")]),
     ])
     models, report = _convert(project)
-    assert "__slayer_x" not in models
+    assert "__slayer_x" in models
+    assert models["__slayer_x"].get_field("__slayer_d") is not None
     assert "ok" in models
-    assert report.issues
+    assert not [i for i in report.issues if "__slayer_" in str(i)]
+
+
+def test_a_literal_spelled_like_a_marker_after_a_newline_is_kept():
+    project = CubeProject(cubes=[CubeCube(name="orders", sql_table="public.orders", dimensions=[
+        CubeDimension(name="id", sql="{CUBE}.id", type="number"),
+        CubeDimension(name="label", sql="'\n__slayer_member_0__' || {id}", type="string")])])
+    models, _ = _convert(project)
+    label = models["orders"].get_field("label")
+    assert label is not None
+    assert label.sql == "'\n__slayer_member_0__' || orders.id"
 
 
 def test_join_on_without_equality_yields_no_empty_join_pairs():

@@ -1,0 +1,6 @@
+/* An example box holds a page's first example. Keep its text at the size of the page text:
+   the theme sets every box to a smaller size. */
+.md-typeset .admonition.example,
+.md-typeset details.example {
+  font-size: inherit;
+}

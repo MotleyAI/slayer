@@ -126,7 +126,7 @@ A declared datatype of `Decimal` (a query metric entry's `datatype`, else the sa
 
 ### Requirement: Exactness holds within the database's decimal precision
 
-A `Decimal` result SHALL be exact as long as it fits the database's decimal type. An overflow the database reports SHALL reach the caller as its error. On ClickHouse, a `Decimal` product SHALL be computed with its operands widened to the widest decimal, and a `Decimal` `%` SHALL be computed with a divisor of the dividend's scale, so that neither returns a wrong number silently. The documentation SHALL state that Trino and SQL Server cut fractional digits from a result whose precision would pass 38 digits.
+A `Decimal` result SHALL be exact as long as it fits the database's decimal type. An overflow the database reports SHALL reach the caller as its error. On ClickHouse, a `Decimal` product SHALL be computed with its operands widened to the widest decimal, and a `Decimal` `%` SHALL be computed with a divisor of the dividend's scale, so that neither returns a wrong number silently. The documentation SHALL state that Trino, SQL Server and Oracle cut fractional digits from a result whose precision would pass 38 digits.
 
 #### Scenario: A ClickHouse product does not wrap
 - **WHEN** `big.amount * big.amount` runs on ClickHouse for row `A`
@@ -203,3 +203,23 @@ REST, MCP, the CLI and GraphQL SHALL write a `Decimal` value as `results/value-e
 #### Scenario: NULLs and lists
 - **WHEN** a client selects a `Decimal` column holding NULL and `collect(small)` over both wires
 - **THEN** the NULL is NULL on both, and the list is the JSON array text `[1.01,3.33,10.00]` with each element's digits
+
+### Requirement: Decimals are exact on Spark and Databricks
+
+On Spark, a value typed `Decimal` SHALL be typed, computed and returned as this capability requires of every Tier-1 dialect, on Spark 3.5 and on Spark 4, with no session option. A rounded quotient of exact numbers SHALL be carried to at least `n + 10` fractional digits before the one rounding whenever the operands' integer digits and those `n + 10` digits fit 38 digits, although Spark's own decimal division keeps as few as 6 fractional digits when the result's precision would pass 38; beyond 38 digits Spark SHALL cut fractional digits as Trino and SQL Server do, and the documentation SHALL state it. An overflow SHALL keep the database's behaviour: NULL where ANSI mode is off (Spark 3.5's default), the database's error where it is on. Databricks SHALL render the same SQL.
+
+#### Scenario: The decimal scenarios on Spark
+- **WHEN** the exact-decimal scenarios every Tier-1 suite runs run on a live Spark 3.5 server and a live Spark 4 server
+- **THEN** every check returns its oracle value, each `Decimal` cell as an exact decimal
+
+#### Scenario: A quotient over a fractional divisor
+- **WHEN** `round(CAST(big.small AS DECIMAL(12,2)) / CAST(big.qty AS DECIMAL(7,2)), 2)` is rendered for Spark
+- **THEN** the quotient is carried to at least 12 fractional digits before it is rounded once, half away from zero
+
+#### Scenario: A quotient past 38 digits
+- **WHEN** `round(sum(big.amount) / sum(big.small), 2)` runs on Spark, `amount` a `DECIMAL(38,10)` and `small` a `DECIMAL(7,2)` column
+- **THEN** it returns the oracle's value as an exact decimal, the quotient's fractional digits cut as Spark's decimal division cuts them
+
+#### Scenario: Databricks renders the Spark SQL
+- **WHEN** `round(sum(big.small) / sum(big.qty), 2)` is rendered for Databricks
+- **THEN** it renders the SQL Spark runs

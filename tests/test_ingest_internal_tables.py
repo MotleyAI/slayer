@@ -1,6 +1,7 @@
 """Recognised ELT/migration housekeeping tables ingest hidden, not skipped — modelled and queryable but absent from every listing surface, with reporting that reflects post-merge state rather than the raw scan verdict."""
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import sys
 import tempfile
@@ -77,6 +78,15 @@ def _ds(workspace: Path, script: str, name: str = "live.db") -> tuple[str, Datas
         conn.executescript(script)
     return db_path, DatasourceConfig(name="ds", type="sqlite", database=db_path)
 
+
+#: A view over a dropped table (a skip cause) beside a table named with the internal prefix (no skip cause).
+_BROKEN_VIEW = """
+    CREATE TABLE orders (id INTEGER PRIMARY KEY);
+    CREATE TABLE __slayer_reserved (id INTEGER PRIMARY KEY);
+    CREATE TABLE gone (id INTEGER);
+    CREATE VIEW broken AS SELECT id FROM gone;
+    DROP TABLE gone;
+"""
 
 # A real table plus the dlt trio and an Alembic bookkeeping table.
 _MIXED = """
@@ -1032,22 +1042,16 @@ class TestDatasourcesCreateReporting:
 
     def test_skipped_section_printed(self, workspace: Path, capsys) -> None:
         """The report form closes the pre-existing gap where this path swallowed
-        skips entirely. ``__`` is no longer a skip cause, so the skip
-        is driven by the reserved ``__slayer_`` prefix instead."""
-        db_path, _ = _ds(
-            workspace,
-            """
-            CREATE TABLE orders (id INTEGER PRIMARY KEY);
-            CREATE TABLE __slayer_reserved (id INTEGER PRIMARY KEY);
-            """,
-        )
+        skips entirely; a view over a dropped table is skipped, a ``__slayer_`` table ingested."""
+        db_path, _ = _ds(workspace, _BROKEN_VIEW)
         storage = YAMLStorage(base_dir=str(workspace / "storage"))
 
         _run_datasources_create(self._create_args(workspace, db_path), storage)
 
         out = capsys.readouterr().out
         assert "Skipped (1)" in out
-        assert "__slayer_reserved" in out
+        assert "broken" in out
+        assert asyncio.run(storage.get_dataset("__slayer_reserved", data_source="ds")) is not None
 
     def test_flag_surfaces_them(self, workspace: Path, capsys) -> None:
         db_path, _ = _ds(workspace, _MIXED)
@@ -1440,21 +1444,15 @@ class TestMcpIngestReporting:
     async def test_skipped_objects_are_reported_too(
         self, workspace: Path
     ) -> None:
-        """Skips are reported here too. ``__`` no longer causes a skip,
-        so the reserved ``__slayer_`` prefix drives the skip instead."""
-        _, ds = _ds(
-            workspace,
-            """
-            CREATE TABLE orders (id INTEGER PRIMARY KEY);
-            CREATE TABLE __slayer_reserved (id INTEGER PRIMARY KEY);
-            """,
-        )
+        """Skips are reported here too: a view over a dropped table is skipped, a ``__slayer_`` table ingested."""
+        _, ds = _ds(workspace, _BROKEN_VIEW)
         storage = await _storage_with(workspace, ds)
 
         out = await self._ingest_via_mcp(storage)
 
         assert "Skipped (1)" in out
-        assert "__slayer_reserved" in out
+        assert "broken" in out
+        assert await storage.get_dataset("__slayer_reserved", data_source="ds") is not None
         # No `--exclude` in sight: this tool has no such argument.
         assert "--exclude" not in out
 

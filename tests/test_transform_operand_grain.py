@@ -890,7 +890,7 @@ def test_no_ungrained_aggregate_carries_the_marker_after_planning(metrics: tuple
         "metrics": [_mt(expr, f"m{i}") for i, expr in enumerate(metrics)]})
     planned = plan_query(query=query, bundle=ResolvedSourceBundle(
         dialect="duckdb", population=city_dataset(), referenced_datasets=[]))
-    slots = [*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots]
+    slots = planned.slots
     for slot in slots:
         for key in walk_value_keys(slot.key):
             if isinstance(key, AggregateKey) and key.partition_keys is None:

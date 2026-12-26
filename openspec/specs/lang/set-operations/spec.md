@@ -59,5 +59,5 @@ measure of any outermost select list (`lang/conformance`).
 - **THEN** it fails with the typed error naming `UNION ALL` and `sum_sal`
 
 #### Scenario: Evaluated or projected away
-- **WHEN** `SELECT deptno FROM scott_model.emp UNION SELECT deptno FROM scott_model.dept ORDER BY deptno` runs under `ossie-l2`
+- **WHEN** `SELECT deptno FROM scott_model.emp UNION SELECT deptno FROM scott_model.dept ORDER BY deptno` runs under `ossie`
 - **THEN** it returns `10`, `20`, `30`, `40`

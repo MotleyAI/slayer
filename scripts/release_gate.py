@@ -1,6 +1,7 @@
-"""Release gate: a freshly installed ``slayer`` runs the README's queries through its CLI and MCP server.
+"""Release gate: a freshly installed ``slayer`` runs the README's queries through its CLI and MCP server; the same
+wheel installed without extras compiles Ossie queries offline on every Tier-1 dialect.
 
-Run from the repo root: ``python -m scripts.release_gate --slayer <bin> --wheel <path>``.
+Run from the repo root: ``python -m scripts.release_gate --slayer <bin> --wheel <path> [--base-slayer <bin>]``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from mcp.types import CallToolResult
 from pydantic import BaseModel, ValidationError
 
 from scripts.doc_examples import REPO_ROOT, DocQuery, load_page
+from slayer.sql.dialects import tier1_dialects
 
 REQUIRED_JOINS = ("customers", "stores")
 CHILD_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -33,6 +35,28 @@ PASSTHROUGH_ENV = ("LANG", "LC_ALL", "TMPDIR")
 COMMAND_TIMEOUT = 900.0
 MCP_HANDSHAKE_LIMIT = 10.0
 TRAMPOLINE = "'''exec' "
+BASE_COMPILE = "base compile"
+CORPUS = REPO_ROOT / "tests" / "fixtures" / "ossie_corpus" / "compliance"
+#: (kind, vendored model, query flags): one Ossie Layer 2 and one Layer 3 case.
+COMPILE_CASES = (
+    ("layer 2", CORPUS / "query" / "scott" / "scott_model.ossie.yaml",
+     ("--sql", "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno")),
+    ("layer 3", CORPUS / "wide_table" / "retail" / "retail_model.ossie.yaml",
+     ("--json", json.dumps({"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}),
+      "--conformance", "ossie")),
+)
+#: Imported first by the base leg's interpreter: every network connection refused.
+NO_NETWORK = """\
+import socket
+
+
+def _refused(*args, **kwargs):
+    raise OSError("the release gate's base compile opens no network connection")
+
+
+socket.socket.connect = socket.socket.connect_ex = _refused
+socket.create_connection = socket.getaddrinfo = _refused
+"""
 PROBE = (
     "import json, os, sys, slayer; "
     "print(json.dumps({'package': slayer.__file__, 'path': [os.path.abspath(p) for p in sys.path]}))"
@@ -54,6 +78,8 @@ class ProbeResult(BaseModel):
 class Options(BaseModel):
     slayer: Path
     wheel: Path
+    #: The same wheel installed without extras.
+    base_slayer: Path | None = None
     checkout: Path
     mcp_start_timeout: float
     mcp_call_timeout: float
@@ -63,6 +89,7 @@ class Options(BaseModel):
 def _parse_args(argv: list[str] | None) -> Options:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slayer", required=True, help="The freshly installed slayer binary.")
+    parser.add_argument("--base-slayer", default=None, help="The same wheel's slayer, installed without extras.")
     parser.add_argument("--wheel", required=True, help="The built wheel it was installed from.")
     parser.add_argument("--checkout", default=str(REPO_ROOT), help="Source checkout the install must not use.")
     parser.add_argument("--mcp-start-timeout", type=float, default=300.0, help="Seconds for MCP start-up.")
@@ -74,6 +101,7 @@ def _parse_args(argv: list[str] | None) -> Options:
     ns = parser.parse_args(argv)
     return Options(
         slayer=Path(ns.slayer).absolute(),
+        base_slayer=Path(ns.base_slayer).absolute() if ns.base_slayer else None,
         wheel=Path(ns.wheel).absolute(),
         checkout=Path(ns.checkout).resolve(),
         mcp_start_timeout=ns.mcp_start_timeout,
@@ -95,11 +123,15 @@ def _leg_dir(root: Path, name: str) -> Path:
     return path
 
 
-def _run(argv: list[str], *, check: str, leg: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``argv`` in ``leg`` with a clean environment; a failure to start or finish raises ``check``."""
+def _run(
+    argv: list[str], *, check: str, leg: Path, env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``argv`` in ``leg`` with a clean environment (``env`` added); a failure to start or finish raises
+    ``check``."""
     try:
         return subprocess.run(
-            argv, cwd=leg, env=_child_env(leg), capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False,
+            argv, cwd=leg, env={**_child_env(leg), **(env or {})}, capture_output=True, text=True,
+            timeout=COMMAND_TIMEOUT, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GateFailure(check, f"{shlex.join(argv)}: {type(exc).__name__}: {exc}") from exc
@@ -137,27 +169,29 @@ def _interpreter(slayer: Path) -> list[str]:
     return shlex.split(lines[0][2:])
 
 
-def check_provenance(opts: Options, *, leg: Path) -> None:
-    """The install reports the wheel's version and imports nothing from the checkout."""
+def check_provenance(opts: Options, *, leg: Path, slayer: Path | None = None, check: str = "provenance") -> None:
+    """The install (``slayer``, else ``opts.slayer``) reports the wheel's version and imports nothing from the
+    checkout; a failure names ``check``."""
+    slayer = slayer or opts.slayer
     expected = f"slayer {_wheel_version(opts.wheel)}"
-    result = _run([str(opts.slayer), "--version"], check="provenance", leg=leg)
+    result = _run([str(slayer), "--version"], check=check, leg=leg)
     reported = result.stdout.strip()
     if result.returncode != 0 or reported != expected:
-        raise GateFailure("provenance", f"slayer --version printed {reported!r}, expected {expected!r}")
-    probe = _run([*_interpreter(opts.slayer), "-c", PROBE], check="provenance", leg=leg)
+        raise GateFailure(check, f"slayer --version printed {reported!r}, expected {expected!r}")
+    probe = _run([*_interpreter(slayer), "-c", PROBE], check=check, leg=leg)
     if probe.returncode != 0:
-        raise GateFailure("provenance", f"the install's interpreter cannot import slayer: {_error(probe)}")
+        raise GateFailure(check, f"the install's interpreter cannot import slayer: {_error(probe)}")
     try:
         found = ProbeResult.model_validate_json(probe.stdout)
     except ValidationError as exc:
-        raise GateFailure("provenance", f"unreadable probe output {probe.stdout[:200]!r}: {exc}") from exc
+        raise GateFailure(check, f"unreadable probe output {probe.stdout[:200]!r}: {exc}") from exc
     for label, entry in [("package", found.package), *(("import path entry", p) for p in found.path)]:
         try:
             inside = Path(entry).resolve().is_relative_to(opts.checkout)
         except (OSError, ValueError) as exc:
-            raise GateFailure("provenance", f"{label} {entry!r} is not a usable path: {exc}") from exc
+            raise GateFailure(check, f"{label} {entry!r} is not a usable path: {exc}") from exc
         if inside:
-            raise GateFailure("provenance", f"{label} {entry} lies inside the checkout {opts.checkout}")
+            raise GateFailure(check, f"{label} {entry} lies inside the checkout {opts.checkout}")
 
 
 def readme_queries() -> list[DocQuery]:
@@ -285,6 +319,39 @@ async def _mcp_checks(
         failures.append(GateFailure("mcp joins", reason))
 
 
+def base_compile_leg(opts: Options, *, leg: Path) -> list[GateFailure]:
+    """On the install without extras, ``slayer compile`` prints SQL for each compile case on every Tier-1 dialect,
+    every network connection refused."""
+    slayer = str(opts.base_slayer or opts.slayer)
+    guard = _leg_dir(leg, "no_network")
+    (guard / "sitecustomize.py").write_text(NO_NETWORK, encoding="utf-8")
+    failures: list[GateFailure] = []
+    for dialect in sorted(min(d.ds_type_aliases) for d in tier1_dialects()):
+        for kind, model, query in COMPILE_CASES:
+            argv = [slayer, "compile", "--model", str(model), "--dialect", dialect, *query]
+            try:
+                result = _run(argv, check=BASE_COMPILE, leg=leg, env={"PYTHONPATH": str(guard)})
+            except GateFailure as failure:
+                failures.append(GateFailure(BASE_COMPILE, f"{dialect}: {kind}: {failure.reason}"))
+                continue
+            if result.returncode != 0:
+                failures.append(GateFailure(BASE_COMPILE, f"{dialect}: {kind}: {_error(result)}"))
+            elif not result.stdout.strip():
+                failures.append(GateFailure(BASE_COMPILE, f"{dialect}: {kind}: printed no SQL"))
+    return failures
+
+
+def _base_legs(opts: Options, *, workdir: Path) -> list[GateFailure]:
+    if opts.base_slayer is None:
+        return []
+    try:
+        check_provenance(opts, leg=_leg_dir(workdir, "base_provenance"), slayer=opts.base_slayer,
+                         check="base provenance")
+    except GateFailure as failure:
+        return [failure]
+    return base_compile_leg(opts, leg=_leg_dir(workdir, "base_compile"))
+
+
 def run_gate(opts: Options, *, workdir: Path) -> list[GateFailure]:
     try:
         check_provenance(opts, leg=_leg_dir(workdir, "provenance"))
@@ -294,6 +361,7 @@ def run_gate(opts: Options, *, workdir: Path) -> list[GateFailure]:
     return [
         *cli_leg(opts, queries, leg=_leg_dir(workdir, "cli")),
         *asyncio.run(mcp_leg(opts, queries, leg=_leg_dir(workdir, "mcp"))),
+        *_base_legs(opts, workdir=workdir),
     ]
 
 

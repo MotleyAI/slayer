@@ -12,7 +12,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.sqlite_conn import transaction
 from tests._dev2120_fixtures import (
     EXEC_BACKENDS,
-    TIER1,
+    TIER1_DIALECTS,
     emit_lib,
     lib_engine,
     lib_ids,
@@ -92,12 +92,13 @@ class TestPatternLanguage:
 
 
 class TestEmission:
-    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "duckdb", "snowflake", "trino", "tsql"])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS
+                                         if d not in ("sqlite", "clickhouse", "bigquery", "redshift")])
     async def test_escape_clause(self, dialect: str) -> None:
         sql = await emit_lib(lib_query(filters=["lib.code LIKE 'a%'"]), dialect=dialect)
         assert "ESCAPE" in sql.upper(), sql
 
-    @pytest.mark.parametrize("dialect", ["clickhouse", "bigquery"])
+    @pytest.mark.parametrize("dialect", ["clickhouse", "bigquery", "redshift"])
     async def test_native_backslash_escaping(self, dialect: str) -> None:
         sql = await emit_lib(lib_query(filters=["lib.code LIKE 'a%'"]), dialect=dialect)
         assert "ESCAPE" not in sql.upper(), sql
@@ -126,7 +127,7 @@ class TestEmission:
         assert "REPLACE(" in sql.upper(), sql
         assert "[[]" in sql, sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_every_pattern_form_emits(self, dialect: str) -> None:
         await emit_lib(lib_query(filters=["lib.code LIKE 'a\\_%'", "lib.code NOT LIKE '[ab]%'", "lib.word ILIKE 'c:\\x%'",
                                           "lib.code LIKE lib.prefix || '%'"]), dialect=dialect)

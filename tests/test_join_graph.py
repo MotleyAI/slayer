@@ -9,6 +9,7 @@ unnamed parallel edges is not executable.
 
 from __future__ import annotations
 
+from slayer.core.keys import PathToken
 from slayer.core.enums import DataType, JoinType
 from slayer.core.relationship_search import reachable, shortest_route
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
@@ -44,7 +45,7 @@ def _reach(datasets: list[SlayerDataset], root: str) -> set[str]:
     return set(reachable(root=by[root], datasets_by_name=by))
 
 
-def _path(datasets: list[SlayerDataset], root: str, target: str) -> list[str] | None:
+def _path(datasets: list[SlayerDataset], root: str, target: str) -> list[PathToken] | None:
     by = _by(datasets)
     route = shortest_route(root=by[root], target=target, datasets_by_name=by)
     return None if route is None else list(route.tokens)

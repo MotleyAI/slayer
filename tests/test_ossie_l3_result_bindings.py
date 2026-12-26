@@ -246,10 +246,10 @@ UNREADABLE = {"no_such_part": 1}
 @pytest.mark.parametrize("binding", ["sql", "json"])
 async def test_a_result_binding_needs_the_strict_conformance(engine: SlayerQueryEngine, binding: str) -> None:
     """A result binding needs the strict conformance; no query is read."""
-    with pytest.raises(ValueError, match="ossie-l3") as raised:
+    with pytest.raises(ValueError, match="'ossie'") as raised:
         await engine.execute(UNREADABLE, result_binding=binding)
     assert not isinstance(raised.value, ossie_query_error())
-    with pytest.raises(ValueError, match="ossie-l3"):
+    with pytest.raises(ValueError, match="'ossie'"):
         await engine.execute(UNREADABLE, conformance=NATIVE, result_binding=binding)
 
 

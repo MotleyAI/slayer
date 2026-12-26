@@ -245,7 +245,7 @@ class TestCommitReplace:
 def _tables(sql: str, dialect: str) -> list[NormalizedTable]:
     """The normalized physical tables of the parsed literal ``sql``."""
     tree = sqlglot.parse_one(sql, dialect=dialect)
-    return [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(tree)]
+    return [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(tree, sql_dialect=get_dialect(dialect))]
 
 
 def _applicable(cache: QueryCache, sql: str, dialect: str) -> list[tuple[str, str]]:
@@ -296,7 +296,10 @@ class TestStatementTables:
     def test_a_number_series_is_not_a_table(self, dialect):
         sequence = get_dialect(dialect).build_integer_sequence(size=4)
         statement = exp.select("*").from_(sequence.subquery("_seq")).join(exp.to_table("orders"), join_type="cross")
-        tables = [QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(statement)]
+        tables = [
+            QueryCache._normalize_table_expr(t, dialect)
+            for t in physical_tables(statement, sql_dialect=get_dialect(dialect))
+        ]
         assert [t[2].casefold() for t in tables] == ["orders"]
         assert QueryCache(self._KEYS).applicable_keys(tables=tables, dialect=dialect) == [("orders", "COUNT(*)")]
 

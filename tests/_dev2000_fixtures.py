@@ -188,6 +188,28 @@ def seed(backend: str, db_path: str, tables: Iterable[Table]) -> None:
         fill(con)
 
 
+def spark_orders_insert(rows: Mapping[int, tuple[float, str, str, str]]) -> str:
+    """``INSERT INTO orders`` of ``rows`` (shaped as ``ROWS``); ``paid_at`` is the UTC instant in any session zone."""
+    values = ", ".join(
+        f"({i}, {a!r}, TIMESTAMP_NTZ '{ts}', TIMESTAMP '{ts}+00:00', TIMESTAMP_NTZ '{slot}', DATE '{d}', "
+        f"TIMESTAMP_NTZ '{ts}')"
+        for i, (a, ts, slot, d) in rows.items()
+    )
+    return f"INSERT INTO orders VALUES {values}"
+
+
+def spark_statements(*, rows: Mapping[int, tuple[float, str, str, str]] = ROWS) -> list[str]:
+    """``orders`` (naive ``TIMESTAMP_NTZ`` columns, instant ``paid_at``) and ``marks`` on Spark."""
+    marks = ", ".join(f"(TIMESTAMP_NTZ '{at}', '{label}')" for at, label in MARKS.items())
+    return [
+        "CREATE TABLE orders (id INT, amount DOUBLE, ordered_at TIMESTAMP_NTZ, paid_at TIMESTAMP, "
+        "local_slot TIMESTAMP_NTZ, order_day DATE, created_raw TIMESTAMP_NTZ) USING parquet",
+        spark_orders_insert(rows),
+        "CREATE TABLE marks (marked_at TIMESTAMP_NTZ, label STRING) USING parquet",
+        f"INSERT INTO marks VALUES {marks}",
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Datasets
 # ---------------------------------------------------------------------------

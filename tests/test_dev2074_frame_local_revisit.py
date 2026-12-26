@@ -10,6 +10,7 @@ import sqlalchemy as sa
 import sqlglot
 from sqlglot import exp
 
+from slayer.core.keys import KeyPath
 from slayer.core import errors as core_errors
 from slayer.core.enums import DataType, RelationshipCardinality, TimeGranularity
 from slayer.core.errors import CircularRelationshipPathError
@@ -480,7 +481,7 @@ class TestComposedWalk:
 
 class TestCancellationToTheNearestOccurrence:
     def _cancel(self, *, owner_path: tuple[str, ...], tokens: tuple[str, ...],
-                datasets: dict[str, SlayerDataset] | None = None, root: str = "orders") -> tuple[str, ...] | None:
+                datasets: dict[str, SlayerDataset] | None = None, root: str = "orders") -> KeyPath | None:
         datasets = datasets or _by_name()
         return walk_cancelling(root=datasets[root], owner_path=owner_path, tokens=tokens, datasets_by_name=datasets)
 

@@ -1,0 +1,35 @@
+version: 0.3.0.dev0
+dataset:
+  name: products
+  source: bigquery-public-data.thelook_ecommerce.products
+  fields:
+  - name: id
+    expression:
+      sql: id
+    datatype: Integer
+  - name: cost
+    expression:
+      sql: cost
+    datatype: Float
+  - name: category
+    expression:
+      sql: category
+    datatype: String
+  - name: brand
+    expression:
+      sql: brand
+    datatype: String
+  - name: retail_price
+    expression:
+      sql: retail_price
+    datatype: Float
+  - name: department
+    expression:
+      sql: department
+    datatype: String
+  - name: sku
+    expression:
+      sql: sku
+    datatype: String
+  primary_key:
+  - id

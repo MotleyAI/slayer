@@ -1035,3 +1035,17 @@ class TestV4ToV5DictMigration:
             "columns": [{"name": "amount", "sql": "amount", "type": "DOUBLE"}],
         })
         assert d["columns"][0]["type"] == "DOUBLE"
+
+
+# --- Aliases equal to their reference's parts joined by ``_`` ---------------
+
+
+def test_current_versions_carry_the_no_op_alias_step() -> None:
+    assert {e: mig.CURRENT_VERSIONS[e] for e in ("SlayerQuery", "SlayerModel", "Memory")} == {
+        "SlayerQuery": 26, "SlayerModel": 37, "Memory": 20}
+
+
+@pytest.mark.parametrize(("entity", "source_version"), [("SlayerQuery", 25), ("SlayerModel", 36), ("Memory", 19)])
+def test_the_no_op_alias_steps_are_stored_only(entity: str, source_version: int) -> None:
+    assert (entity, source_version) in mig._REGISTRY
+    assert (entity, source_version) in mig._STORED_ONLY

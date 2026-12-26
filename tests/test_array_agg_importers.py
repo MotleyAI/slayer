@@ -153,6 +153,24 @@ def test_snowflake_other_forms_are_dropped(sql: str) -> None:
     _assert_dropped(result, sql=sql, constructs=("ARRAY_AGG", "snowflake", "NULL"))
 
 
+@pytest.mark.parametrize("target", ["spark", "databricks"])
+def test_spark_family_distinct_imports_as_collect(target: str) -> None:
+    """The Spark family's ``array_agg`` drops NULL inputs, as Snowflake's does."""
+    project = CubeProject.model_validate({"cubes": [_cube("ARRAY_AGG(DISTINCT {CUBE}.status)")]})
+    result = CubeToSlayerConverter(project=project, data_source=DS, target_dialect=target).convert()
+    found = datasets_of(result)["orders"].get_metric(NAME)
+    assert found is not None, [i.message for i in _issues(result)]
+    assert found.text.replace(" ", "").lower() == "collect(status)", found.text
+
+
+@pytest.mark.parametrize("target", ["spark", "databricks"])
+def test_spark_family_plain_array_agg_is_dropped(target: str) -> None:
+    sql = "ARRAY_AGG({CUBE}.status)"
+    project = CubeProject.model_validate({"cubes": [_cube(sql)]})
+    result = CubeToSlayerConverter(project=project, data_source=DS, target_dialect=target).convert()
+    _assert_dropped(result, sql=sql, constructs=("ARRAY_AGG", target, "NULL"))
+
+
 async def test_imported_order_by_keeps_the_source_null_placement(tmp_path: Path) -> None:
     """Spec: Imported ORDER BY keeps the source's NULL placement."""
     sql = "ARRAY_AGG({CUBE}.status ORDER BY {CUBE}.status DESC)"

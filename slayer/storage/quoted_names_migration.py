@@ -25,6 +25,6 @@ def upgrade_memory(data: dict) -> dict:
     return stamp_memory_query(data)
 
 
-register_migration(entity="SlayerModel", source_version=35, stored_only=True)(derived_names_migration.upgrade_dataset)
-register_migration(entity="SlayerQuery", source_version=24, stored_only=True)(derived_names_migration.upgrade_query)
+register_migration(entity="SlayerModel", source_version=35, stored_only=True)(derived_names_migration.dataset_step(query_version=25))
+register_migration(entity="SlayerQuery", source_version=24, stored_only=True)(derived_names_migration.query_step(version=25))
 register_migration(entity="Memory", source_version=18, stored_only=True)(upgrade_memory)

@@ -290,7 +290,7 @@ def test_every_grammar_refusal_has_a_filter() -> None:
 @pytest.mark.parametrize("filter_text", list(GRAMMAR_REFUSALS.values()), ids=list(GRAMMAR_REFUSALS))
 async def test_each_grammar_refusal_holds_before_sql_runs(engine: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch,
                                                           filter_text: str) -> None:
-    """Spec scenario: Each refusal holds in an ossie-l3 filter."""
+    """Spec scenario: Each refusal holds in an ossie filter."""
     executed: list[str] = []
     real = SlayerSQLClient.execute
     monkeypatch.setattr(SlayerSQLClient, "execute", lambda self, sql, *a, **kw: executed.append(sql) or real(self, sql, *a, **kw))

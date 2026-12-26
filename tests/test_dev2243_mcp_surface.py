@@ -32,7 +32,7 @@ METRICS_FIELD = ("$defs", "SlayerQuery", "properties", "metrics")
 _SEMANTIC_MODEL = re.compile(r"semantic[ _-]model", re.IGNORECASE)
 _AGG = re.compile(r"\bAGG\(\w+\.\w+\)")
 _MODEL_SCOPED = re.compile(r"model-scoped", re.IGNORECASE)
-_HELP_REF = re.compile(r"memory:(help(?:\.\w+)+)")
+_HELP_REF = re.compile(r"help:(\w+(?:\.\w+)*)")
 #: The documented bare-metric example's query, as the help topic writes it.
 _EXAMPLE = re.compile(r'\{[^{}]*"metrics"\s*:\s*\[[^\]]*"revenue_per_customer"[^\]]*\][^{}]*\}')
 
@@ -122,7 +122,7 @@ class TestQueryGuidance:
     def test_a_help_topic_holds_the_reference_reachable_from_the_instructions(self) -> None:
         """Spec: mcp/tool-surface › Query guidance names bare model-scoped metrics and AGG (help topic)."""
         topic = _model_scoped_topic()
-        bodies = {t.id: t.learning for t in load_help_topics()}
+        bodies = {t.id.removeprefix("help."): t.learning for t in load_help_topics()}
         reached: set[str] = set()
         frontier = set(_HELP_REF.findall(server_mod.SERVER_INSTRUCTIONS))
         while frontier:
@@ -131,7 +131,7 @@ class TestQueryGuidance:
                 continue
             reached.add(current)
             frontier |= set(_HELP_REF.findall(bodies[current]))
-        assert topic.id in reached, (topic.id, sorted(reached))
+        assert topic.id.removeprefix("help.") in reached, (topic.id, sorted(reached))
 
     async def test_a_documented_bare_metric_query_works_as_documented(self, tmp_path: Path) -> None:
         """Spec: mcp/tool-surface › A documented bare-metric query works as documented (the ``sales`` store)."""

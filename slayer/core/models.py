@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Mapping, Optional, Sequence, get_args
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Any, Callable, ClassVar, Literal, Mapping, Optional, Sequence, get_args
 
 from pydantic import (
     BaseModel,
@@ -15,12 +15,14 @@ from pydantic import (
     ModelWrapValidatorHandler,
     PlainSerializer,
     PrivateAttr,
+    StrictBool,
     TypeAdapter,
     ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import TokenType
 from sqlglot.tokens import Tokenizer
@@ -51,11 +53,10 @@ from slayer.core.enums import (
     type_display,
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
-from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, match_name, name_rule_problem,
-    qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
@@ -77,9 +78,11 @@ from slayer.core.field_expression import (
     ExpressionObject,
     column_reading,
     dialect_tokens,
+    expression_object,
     portable_text,
     unquoted_identifier,
 )
+from slayer.core.range_keys import RangeKey, is_as_of_end, orderable, range_key_text, reference_of
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.sql_predicate import parse_sql_predicate
 from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migrate as _migrate_schema, migrating_document
@@ -164,11 +167,6 @@ def sanitize_dataset_name(name: str) -> str:
     return _DUNDER_RUN_RE.sub("_", name)
 
 
-def name_problem(kind: str, name: str) -> str | None:
-    """Why SLayer cannot reference a ``kind`` (dataset, field, metric, relationship) named ``name``; ``None`` if it can."""
-    return name_rule_problem(name, label=f"{kind.capitalize()} name")
-
-
 def is_base_field_sql(sql: str | None) -> bool:
     """A definition text that names one physical column (unset, bare or double-quoted identifier)."""
     return sql is None or unquoted_identifier(sql) is not None
@@ -201,24 +199,38 @@ class DatasetPart(AtomicAssignment):
 
     #: Nested dataset-side lists, by key.
     _PARTS: ClassVar[dict[str, type["DatasetPart"]]] = {}
+    #: Nested dataset-side objects, by key.
+    _OBJECTS: ClassVar[dict[str, type["DatasetPart"]]] = {}
+
+    @classmethod
+    def _read_keys(cls) -> set[str]:
+        return {*cls.model_fields, *(f.alias for f in cls.model_fields.values() if f.alias)}
 
     @classmethod
     def stray_paths(cls, data: dict[str, Any], prefix: str = "") -> list[tuple[str, str]]:
         """``(key, path)`` of every key ``data`` and its nested parts carry that the model does not read."""
-        out = [(key, f"{prefix}{key}") for key in data if key not in cls.model_fields]
+        read = cls._read_keys()
+        out = [(key, f"{prefix}{key}") for key in data if key not in read]
         for key, part in cls._PARTS.items():
             items = data.get(key)
             for i, item in enumerate(items if isinstance(items, list) else []):
                 if isinstance(item, dict):
                     out += part.stray_paths(item, f"{prefix}{key}[{i}].")
+        for key, part in cls._OBJECTS.items():
+            if isinstance(data.get(key), dict):
+                out += part.stray_paths(data[key], f"{prefix}{key}.")
         return out
 
     @classmethod
     def without_strays(cls, data: dict[str, Any]) -> dict[str, Any]:
-        kept = {k: v for k, v in data.items() if k in cls.model_fields}
+        read = cls._read_keys()
+        kept = {k: v for k, v in data.items() if k in read}
         for key, part in cls._PARTS.items():
             if isinstance(kept.get(key), list):
                 kept[key] = [part.without_strays(i) if isinstance(i, dict) else i for i in kept[key]]
+        for key, part in cls._OBJECTS.items():
+            if isinstance(kept.get(key), dict):
+                kept[key] = part.without_strays(kept[key])
         return kept
 
     @classmethod
@@ -441,8 +453,15 @@ class DatasetField(DatasetPart):
     )
     allowed_aggregations: list[str] | None = None
     filter: str | None = None  # Desugars to CASE WHEN (filter) THEN (value) END in every position
+    not_null: StrictBool = Field(
+        default=False,
+        description=(
+            "The field's values are never NULL. A unique key determines its dataset only when each member holds no "
+            "NULL; wrong on data holding NULL."
+        ),
+    )
     meta: dict[str, Any] | None = None
-    load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
+    load_warning: SkipJsonSchema[str | None] = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
     sampled: str | None = None  # cached sample-value snapshot
     sampled_values: list[str] | None = None  # structured top-N
     distinct_count: int | None = None  # true cardinality at profile time
@@ -450,6 +469,8 @@ class DatasetField(DatasetPart):
     _respellings: tuple[str, ...] = PrivateAttr(default=())
     # Runtime-only: a column of SLayer's own relation, declared by its exact spelling.
     _exact: bool = PrivateAttr(default=False)
+    # Runtime-only: a joined relation's column, as ``(alias, field)`` its query writes it.
+    _written: tuple[str, str] | None = PrivateAttr(default=None)
     # Runtime-only: the definition came from the deprecated ``sql`` spelling.
     _from_sql: bool = PrivateAttr(default=False)
     # Runtime-only: the native SQL this field runs on its datasource (``with_native``); ``None`` is unresolved.
@@ -466,6 +487,8 @@ class DatasetField(DatasetPart):
     _key_flags: tuple[bool, bool] = PrivateAttr(default=(False, False))
     # Runtime-only: the dataset holding this field (its deprecated key flags read that dataset's keys).
     _owner: "_Owner" = PrivateAttr(default_factory=lambda: _Owner(None))
+    # Runtime-only: the role of a field SLayer adds for its own use; ``None`` for a declared field.
+    _role: "FieldRole | None" = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -511,7 +534,7 @@ class DatasetField(DatasetPart):
     @property
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self) -> bool:
-        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        attribute_used(self, old="primary_key", new="primary_key", new_owner="SlayerDataset")
         return self._in_primary_key()
 
     def _in_primary_key(self) -> bool:
@@ -521,7 +544,7 @@ class DatasetField(DatasetPart):
     @primary_key.setter
     @deprecated("a field's primary_key is deprecated; use the dataset's primary_key", category=None)
     def primary_key(self, value: bool) -> None:
-        attribute_used(self, old="primary_key", new="primary_key of its SlayerDataset")
+        attribute_used(self, old="primary_key", new="primary_key", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             self._key_flags = (bool(value), self._key_flags[1])
@@ -533,7 +556,7 @@ class DatasetField(DatasetPart):
     @property
     @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
     def unique(self) -> bool:
-        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        attribute_used(self, old="unique", new="unique_keys", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             return self._key_flags[1]
@@ -542,7 +565,7 @@ class DatasetField(DatasetPart):
     @unique.setter
     @deprecated("a field's unique is deprecated; use the dataset's unique_keys", category=None)
     def unique(self, value: bool) -> None:
-        attribute_used(self, old="unique", new="unique_keys of its SlayerDataset")
+        attribute_used(self, old="unique", new="unique_keys", new_owner="SlayerDataset")
         owner = self._keyed_by()
         if owner is None:
             self._key_flags = (self._key_flags[0], bool(value))
@@ -622,6 +645,17 @@ class DatasetField(DatasetPart):
         out = self.model_copy()
         out._native, out._resolved, out._windowed, out._states_nulls = native, True, windowed, states_nulls
         return out
+
+    def with_role(self, role: "FieldRole") -> "DatasetField":
+        """A copy that is SLayer's own field of ``role``."""
+        out = self.model_copy()
+        out._role = role
+        return out
+
+    @property
+    def role(self) -> "FieldRole | None":
+        """The role of a field SLayer added for its own use; ``None`` for a declared field."""
+        return self._role
 
     def unresolved(self) -> "DatasetField":
         """A copy whose running SQL is resolved again from its forms."""
@@ -767,6 +801,17 @@ class DatasetField(DatasetPart):
         return out
 
     @property
+    def written(self) -> tuple[str, str] | None:
+        """A joined relation's column as its query writes it, ``(alias, field)``."""
+        return self._written
+
+    def written_as(self, alias: str, field: str) -> "DatasetField":
+        """A copy written ``alias.field`` by its query."""
+        out = self.model_copy()
+        out._written = (alias, field)
+        return out
+
+    @property
     def needs_expansion(self) -> bool:
         """The reference resolves to more than a bare physical column — a derived
         definition or an attached ``filter`` — so its uses expand to that definition."""
@@ -794,8 +839,22 @@ class DatasetField(DatasetPart):
         self.datatype = value
 
 
-#: Runtime-only fields reading a source column a metric's ``source.x`` names.
-SOURCE_READER_PREFIX = "__slayer_source_"
+FieldRoleKind = Literal["source", "measure", "row_identity", "list_position", "window"]
+
+
+class FieldRole(BaseModel, frozen=True):
+    """A field SLayer adds for its own use: a reader of a metric's ``source.column`` (``source``), its measure
+    (``measure``), a per-query row number, a list element's position, or a filter's window column."""
+
+    kind: FieldRoleKind
+    #: The source column a reader reads, as written.
+    column: str | None = None
+    quoted: bool = False
+
+
+def declared_columns(dataset: "SlayerDataset") -> set[str]:
+    """Every name ``dataset``'s fields take: their names, and each base field's physical column."""
+    return {n for f in dataset.fields for n in (f.name, *([f.physical_name] if f.is_base else []))}
 
 
 def is_source_qualifier(name: str, *, dataset: "SlayerDataset") -> bool:
@@ -803,36 +862,29 @@ def is_source_qualifier(name: str, *, dataset: "SlayerDataset") -> bool:
     return name.casefold() == "source" and not any(c.name.casefold() == "source" for c in dataset.fields)
 
 
-def source_reader_name(column: str, *, quoted: bool) -> str:
-    """The runtime reader name of ``source.column``; a quoted leaf keeps its quotes."""
-    return f'{SOURCE_READER_PREFIX}"{column}"' if quoted else f"{SOURCE_READER_PREFIX}{column}"
+def reader_base(*, kind: Literal["source", "measure"], column: str, quoted: bool) -> str:
+    """The base a reader's name is minted from; a quoted leaf keeps its quotes."""
+    return f'{kind}_"{column}"' if quoted else f"{kind}_{column}"
 
 
-#: Runtime-only fields reading a source measure an ``AGG(source.x)`` names (never read outside that ``AGG``).
-SOURCE_MEASURE_READER_PREFIX = "__slayer_measure_"
-
-
-def measure_reader_name(reader: str) -> str:
-    """The measure reader paired with source reader ``reader``."""
-    return SOURCE_MEASURE_READER_PREFIX + reader.removeprefix(SOURCE_READER_PREFIX)
-
-
-def read_by_reader(reader: str) -> tuple[str, bool] | None:
-    """``(column, quoted)`` a source or measure reader named ``reader`` reads as written; ``None`` for another
-    field."""
-    prefix = next((p for p in (SOURCE_READER_PREFIX, SOURCE_MEASURE_READER_PREFIX) if reader.startswith(p)), None)
-    if prefix is None:
-        return None
-    written = reader[len(prefix):]
-    quoted = len(written) > 1 and written[0] == written[-1] == '"'
-    return (written[1:-1], True) if quoted else (written, False)
+def role_reader(dataset: "SlayerDataset", role: FieldRole) -> DatasetField | None:
+    """The field of ``dataset`` SLayer added in ``role``."""
+    return next((f for f in dataset.fields if f.role == role), None)
 
 
 def source_reader(dataset: "SlayerDataset", *, qualifier: str, column: str, quoted: bool) -> DatasetField | None:
     """The runtime reader ``qualifier.column`` names on ``dataset`` when ``qualifier`` is the source qualifier."""
     if not is_source_qualifier(qualifier, dataset=dataset):
         return None
-    return dataset.get_field(source_reader_name(column, quoted=quoted), exact=True)
+    return role_reader(dataset, FieldRole(kind="source", column=column, quoted=quoted))
+
+
+def measure_reader(dataset: "SlayerDataset", reader: DatasetField) -> DatasetField | None:
+    """The measure reader paired with source reader ``reader``."""
+    role = reader.role
+    if role is None or role.kind != "source":
+        return None
+    return role_reader(dataset, role.model_copy(update={"kind": "measure"}))
 
 
 def list_operations_hint(field: DatasetField) -> str:
@@ -1030,7 +1082,7 @@ class DatasetMetric(MetricBase, DatasetPart):
     datatype: DataType | None = None
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     meta: dict[str, Any] | None = None
-    load_warning: str | None = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
+    load_warning: SkipJsonSchema[str | None] = Field(default=None, exclude=True)  # runtime: why a document entity cannot run yet
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1310,22 +1362,35 @@ def rendered_expression(*, agg: str, definition: Aggregation | None) -> str | No
     return (definition.expression if definition else None) or BUILTIN_AGGREGATION_EXPRESSIONS.get(agg)
 
 
+def _query_module() -> Any:
+    """``slayer.core.query``, imported on first use."""
+    import slayer.core.query as query  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
+    return query
+
+
 def _coerce_source_queries(v: Any) -> Any:
-    """Parse source_queries dicts → SlayerQuery or SetQuery (lazy import breaks a cycle; raises ValueError for Pydantic)."""
+    """Parse source_queries dicts → SlayerQuery or SetQuery (raises ValueError for Pydantic)."""
     if v is None:
         return v
     if not isinstance(v, list):
         raise ValueError(f"source_queries must be a list, got {type(v).__name__}")
-    from slayer.core.query import SetQuery, SlayerQuery, query_list_entry  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
+    query = _query_module()
     result = []
     for i, item in enumerate(v):
-        if not isinstance(item, (SlayerQuery, SetQuery, dict)):
+        if not isinstance(item, (query.SlayerQuery, query.SetQuery, dict)):
             raise ValueError(
                 f"source_queries[{i}] must be a SlayerQuery, a SetQuery or a dict, "
                 f"got {type(item).__name__}"
             )
-        result.append(query_list_entry(item))
+        result.append(query.query_list_entry(item))
     return result
+
+
+def _coerce_relation(v: Any) -> Any:
+    """A composite's ``relation`` as the joined relation a query's population takes."""
+    if v is None:
+        return v
+    return _query_module().JoinedRelation.model_validate(v)
 
 
 class ExtensionNote(AtomicAssignment):
@@ -1371,13 +1436,28 @@ class SourceDatasetOrigin(AtomicAssignment):
         self.agg_field_names = value
 
 
-def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_columns: Sequence[str]) -> None:
-    """Raise ``RelationshipKeyError`` unless the key lists are non-empty, of equal length, and valid field names."""
-    if not from_columns and not to_columns:
+def _condition_data(value: Expression | None) -> Any:
+    """A condition as written: the shorthand string, else the object's set keys."""
+    if isinstance(value, ExpressionObject):
+        return value.model_dump(mode="json", exclude_none=True)
+    return value
+
+
+def relationship_label(*, to: str, name: str | None) -> str:
+    """A relationship as messages name it: its name, else its target."""
+    return f"relationship {name!r}" if name else f"relationship to {to!r}"
+
+
+def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_columns: Sequence[str],
+                                 name: str | None = None, conditioned: bool = False) -> None:
+    """Raise ``RelationshipKeyError`` unless the key lists are non-empty (or ``conditioned``), of equal length, and
+    valid field names."""
+    if not from_columns and not to_columns and not conditioned:
         raise RelationshipKeyError(
-            summary=f"relationship to {to!r} has empty from_columns and to_columns",
-            suggestion="to combine a dataset no relationship path reaches, drop the relationship and aggregate "
-                       "its fields in the query (e.g. count(events.id) / count(customers.*))",
+            summary=f"{relationship_label(to=to, name=name)} has empty from_columns and to_columns and no condition",
+            suggestion="declare its key pairs or a condition; to combine a dataset no relationship path reaches, drop "
+                       "the relationship and aggregate its fields in the query (e.g. count(events.id) / "
+                       "count(customers.*))",
         )
     if len(from_columns) != len(to_columns):
         raise RelationshipKeyError(
@@ -1388,6 +1468,12 @@ def check_relationship_key_lists(*, to: str, from_columns: Sequence[str], to_col
         if not key:
             raise RelationshipKeyError(summary=f"relationship to {to!r} has an empty key field name")
         check_name(key, label="Relationship key name")
+
+
+def condition_identity(condition: Expression | None) -> str | None:
+    """A relationship condition's identity: equal for the string shorthand and its ``{sql: …}`` object."""
+    found = expression_object(condition)
+    return None if found is None else found.model_dump_json(exclude_defaults=True)
 
 
 class RelationshipOrigin(BaseModel):
@@ -1404,6 +1490,8 @@ class RelationshipOrigin(BaseModel):
     name: str | None = None
     pairs: frozenset[tuple[str, str]]
     forward: bool
+    #: The declared edge's ``condition_identity``.
+    condition: str | None = None
 
 
 class DatasetRelationship(DatasetPart):
@@ -1411,6 +1499,12 @@ class DatasetRelationship(DatasetPart):
     to: str                               # Name of the joined dataset
     from_columns: list[str] = Field(description="This dataset's key fields, in pair order with to_columns.")
     to_columns: list[str] = Field(description="The joined dataset's key fields, in pair order with from_columns.")
+    condition: Annotated[Expression | None, PlainSerializer(_condition_data)] = Field(
+        default=None,
+        description=(
+            "A boolean expression the related rows also satisfy, written as a field's expression is: a bare name reads "
+            "this dataset, <name>.field the target, as_of() the instant an earlier interval hop binds."),
+    )
     join_type: JoinType = JoinType.LEFT             # LEFT (default) or INNER
     # Relationship arity, read source->target; None = undetermined.
     cardinality: RelationshipCardinality | None = None
@@ -1432,6 +1526,10 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
+    # Runtime-only: the condition as the datasource's own SQL once resolved, or why it cannot run there.
+    _native_condition: str | None = PrivateAttr(default=None)
+    _native_instant: str | None = PrivateAttr(default=None)
+    _condition_error: Exception | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -1465,6 +1563,27 @@ class DatasetRelationship(DatasetPart):
         out._inherited_from = origin
         return out
 
+    @property
+    def native_condition(self) -> str | None:
+        """The condition as the datasource's own SQL, once resolved for it."""
+        return self._native_condition
+
+    @property
+    def native_instant(self) -> str | None:
+        """An interval hop's instant as the datasource's own SQL, once resolved for it."""
+        return self._native_instant
+
+    @property
+    def condition_error(self) -> Exception | None:
+        """Why the condition cannot run on the datasource it was resolved for."""
+        return self._condition_error
+
+    def with_native_condition(self, text: str | None, *, instant: str | None = None,
+                              error: Exception | None = None) -> "DatasetRelationship":
+        out = self.model_copy()
+        out._native_condition, out._native_instant, out._condition_error = text, instant, error
+        return out
+
     @field_validator("ai_context", mode="before")
     @classmethod
     def _check_ai_context(cls, v: Any, info: ValidationInfo) -> Any:
@@ -1479,8 +1598,27 @@ class DatasetRelationship(DatasetPart):
 
     @model_validator(mode="after")
     def _check_key_lists(self) -> "DatasetRelationship":
-        check_relationship_key_lists(to=self.to, from_columns=self.from_columns, to_columns=self.to_columns)
+        condition = self.condition
+        if isinstance(condition, ExpressionObject) and not condition.sql and not condition.nonportable_dialects:
+            raise RelationshipConditionError(
+                summary=f"{relationship_label(to=self.to, name=self.name)}: its condition has neither sql nor a "
+                        f"dialect entry",
+                suggestion="write the condition as a string, or give the object its portable sql")
+        if isinstance(condition, str) and not condition.strip():
+            raise RelationshipConditionError(
+                summary=f"{relationship_label(to=self.to, name=self.name)}: its condition is empty")
+        check_relationship_key_lists(to=self.to, from_columns=self.from_columns, to_columns=self.to_columns,
+                                     name=self.name, conditioned=condition is not None)
         return self
+
+    def __eq__(self, other: object) -> bool:
+        """Equal whether a condition is written as its string shorthand or as ``{sql: …}``."""
+        if not isinstance(other, DatasetRelationship):
+            return NotImplemented
+        mine, theirs = self.condition, other.condition
+        if mine != theirs and condition_identity(mine) == condition_identity(theirs):
+            return super().__eq__(other.model_copy(update={"condition": mine}))
+        return super().__eq__(other)
 
     @property
     def column_pairs(self) -> list[tuple[str, str]]:
@@ -1549,6 +1687,51 @@ def _check_relationship_keys(*, dataset_name: str, fields: list[DatasetField], r
                 raise err
 
 
+def _source_read(name: str, *, quoted: bool) -> tuple[str, str]:
+    return "column", name if quoted else name.casefold()
+
+
+def _field_read(field: DatasetField) -> tuple[str, str]:
+    """What ``field`` reads: its source column when it reads one unfiltered, else itself."""
+    if field.is_physical_reader:
+        return _source_read(field.physical_name, quoted=field.physical_quoted)
+    return "field", field.name
+
+
+def check_range_keys(dataset: "SlayerDataset") -> None:
+    """Refuse a range key of ``dataset`` naming what it may not (``RangeKeyError``)."""
+    if not dataset.awaits_fields:
+        for entry in dataset.range_keys:
+            _check_range_key(dataset, entry)
+
+
+def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
+    """``entry`` names declared fields, distinct bounds of one orderable type, and is no inclusive as-of key."""
+    label = f"dataset {dataset.name!r}: {range_key_text(entry)}"
+    for name in (*entry.key, entry.start, entry.end):
+        if dataset.get_field(name) is None:
+            raise RangeKeyError(summary=f"{label} names {name!r}, no field of the dataset",
+                                suggestion="name declared fields")
+    start, end = dataset.get_field(entry.start), dataset.get_field(entry.end)
+    assert start is not None and end is not None
+    if start.name == end.name:
+        raise RangeKeyError(summary=f"{label}: start and end are one field, {start.name!r}",
+                            suggestion="name the start and the end fields")
+    if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
+        raise RangeKeyError(summary=f"{label}: start {entry.start!r} ({start.datatype}) and end {entry.end!r} "
+                                    f"({end.datatype}) are of different types",
+                            suggestion="give the bounds one type")
+    unordered = next((f for f in (start, end) if not orderable(f.datatype)), None)
+    if unordered is not None:
+        raise RangeKeyError(summary=f"{label}: {unordered.name!r} is {unordered.datatype}, a type with no order",
+                            suggestion="bound a range by ordered values")
+    if entry.end_inclusive and dataset.as_of_key(entry):
+        raise RangeKeyError(
+            summary=f"{label}: end {entry.end!r} is the next {entry.start!r} of its key, so an inclusive end would "
+                    f"hold the next row's start",
+            suggestion="drop end_inclusive")
+
+
 def _check_field_metric_namespace(
     *, dataset_name: str, fields: list[DatasetField], metrics: list[DatasetMetric]
 ) -> None:
@@ -1578,29 +1761,166 @@ def _check_field_metric_namespace(
         )
 
 
+class SharedRelationship(DatasetPart):
+    """A relationship every member of a ``shared`` composite may fill from its own columns: to dataset ``to``, else a
+    value; ``time``: the composite's time axis."""
+
+    name: str
+    to: str | None = None
+    time: bool = False
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        return check_name(v, label="Shared relationship name")
+
+
+class RelationshipBinding(DatasetPart):
+    """A shared relationship bound by one of the member's own stored relationships to its target."""
+
+    relationship: str
+
+
+class Flatten(DatasetPart):
+    """A member's exposed names also named on the composite, each prefixed with ``prefix``."""
+
+    prefix: str = ""
+
+
+#: A member's binding: an expression over its fields, one per target key part, or one of its relationships.
+Binding = str | list[str] | RelationshipBinding
+
+
+class CompositeMember(DatasetPart):
+    """A dataset read through a composite, under ``alias``, with what it binds (``on``) and what it exposes."""
+
+    model_config = ConfigDict(validate_assignment=True, populate_by_name=True)
+
+    dataset: str | None = Field(default=None, description="The member dataset; a relation's alias names its own.")
+    alias: str | None = Field(default=None, description="The member's name in the composite; defaults to dataset.")
+    on: dict[str, Binding] = Field(default_factory=dict, description=(
+        "Each key part, shared relationship or `from`-side field, to the member's expression for it."))
+    complete: bool = Field(default=False, description="A key member holding every key the composite has.")
+    from_: str | None = Field(default=None, alias="from", description="A base member's parent; defaults to the base.")
+    type: str | None = Field(default=None, description="A base member's join: left (default) or inner.")
+    cardinality: RelationshipCardinality | None = None
+    trusted: bool | None = None
+    fields: list[str] | None = Field(default=None, description="Exposed fields: names, '*', '!name'; default ['*'].")
+    metrics: list[str] | None = Field(default=None, description="Exposed metrics: names, '*', '!name'; default ['*'].")
+    flatten: bool | Flatten = Field(default=False, description="Also name each exposed item on the composite.")
+
+    @property
+    def name(self) -> str:
+        """The member's alias, else its dataset's name."""
+        return self.alias or self.dataset or ""
+
+    @property
+    def prefix(self) -> str | None:
+        """The prefix its flattened names take; ``None`` when it flattens nothing."""
+        if isinstance(self.flatten, Flatten):
+            return self.flatten.prefix
+        return "" if self.flatten else None
+
+
+class CompositeBase(DatasetPart):
+    """A ``base`` composite's base member: its rows are the composite's."""
+
+    dataset: str
+    alias: str | None = None
+    fields: list[str] | None = None
+    metrics: list[str] | None = None
+    flatten: bool | Flatten = False
+
+
+_ROW_DEFINITIONS = ("key", "shared", "base", "relation")
+
+
+class CompositeDefinition(DatasetPart):
+    """A composite dataset's members and its one row definition: ``key``, ``shared``, ``base`` or ``relation``."""
+
+    _PARTS: ClassVar[dict[str, type[DatasetPart]]] = {"members": CompositeMember, "shared": SharedRelationship}
+
+    members: list[CompositeMember] = Field(description="The datasets the composite reads.")
+    key: list[str] | None = Field(default=None, description="Key parts: the composite's rows are their tuples.")
+    shared: list[SharedRelationship] | None = Field(default=None, description="Its members' rows, stacked.")
+    base: str | CompositeBase | None = Field(default=None, description="The base member, whose rows it has.")
+    relation: Annotated[Any, BeforeValidator(_coerce_relation)] = Field(
+        default=None, description="A joined relation, whose rows it has.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _has_members(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "members" not in data:
+            raise ValueError("A composite takes 'members': the datasets it reads.")
+        return data
+
+    @model_validator(mode="after")
+    def _one_row_definition(self) -> "CompositeDefinition":
+        given = [k for k in _ROW_DEFINITIONS if getattr(self, k) is not None]
+        if len(given) != 1:
+            named = ", ".join(f"'{k}'" for k in (given or _ROW_DEFINITIONS))
+            raise ValueError(f"A composite takes exactly one of 'key', 'shared', 'base' and 'relation'; got "
+                             f"{'none of ' if not given else ''}{named}.")
+        return self
+
+    @property
+    def row_definition(self) -> str:
+        return next(k for k in _ROW_DEFINITIONS if getattr(self, k) is not None)
+
+    @property
+    def base_member(self) -> CompositeBase | None:
+        """The base member of a ``base`` composite."""
+        return CompositeBase(dataset=self.base) if isinstance(self.base, str) else self.base
+
+    @property
+    def time(self) -> SharedRelationship | None:
+        """The shared relationship marked ``time``, when exactly one is."""
+        marked = [s for s in self.shared or [] if s.time]
+        return marked[0] if len(marked) == 1 else None
+
+
+class DatasetDocumentIndex(BaseModel):
+    """The fields of a dataset whose rows are documents holding each document's content, title, link and id."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    content: str
+    title: str
+    url: str
+    id: str | None = None
+
+
 class SlayerDataset(DatasetPart):
     _PARTS: ClassVar[dict[str, type[DatasetPart]]] = {
         "fields": DatasetField, "metrics": DatasetMetric, "relationships": DatasetRelationship,
         "aggregations": Aggregation,
     }
+    _OBJECTS: ClassVar[dict[str, type[DatasetPart]]] = {"composite": CompositeDefinition}
     version: int = CURRENT_VERSIONS["SlayerModel"]
     name: str
     source: str | None = Field(
         default=None,
         description=(
             "The table or query the dataset reads: a table name, as Ossie's identifier rule reads it (quote a part to "
-            "read it exactly), or a SQL query. Exclusive with source_queries."
+            "read it exactly), or a SQL query. Exclusive with source_queries and composite."
         ),
     )
     # Kind of DB object a table ``source`` names; only auto-ingestion sets it. ``None`` = unknown.
     source_kind: Optional[ObjectKind] = None
     source_queries: Annotated[_SourceQueries, BeforeValidator(_coerce_source_queries)] = None
+    composite: CompositeDefinition | None = Field(
+        default=None, description="The member datasets it is composed of, and its rows. Exclusive with source.")
     primary_key: list[str] = Field(
         default_factory=list,
         description="The fields whose values identify each row, in order; empty: no primary key.")
     unique_keys: list[list[str]] = Field(
         default_factory=list,
         description="Further sets of fields unique on each row, each of one field or several.")
+    range_keys: list[RangeKey] = Field(
+        default_factory=list,
+        description=("Ranges disjoint per key: each entry's key fields, start and end fields (a NULL end reads as the "
+                     "greatest value), end_inclusive and contiguous."))
     ai_context: AiContext = Field(default=None, description=_AI_CONTEXT_DOC, json_schema_extra=ai_context_schema)
     nonportable_extensions: Extensions = Field(default=None, description=_EXTENSIONS_DOC)
     query_variables: dict[str, Any] = Field(default_factory=dict)
@@ -1719,6 +2039,9 @@ class SlayerDataset(DatasetPart):
     relationships: list[DatasetRelationship] = Field(default_factory=list)
     enforced_keys: list[list[str]] = Field(
         default_factory=list, description="Declared key sets the database enforces as unique (set by ingestion).")
+    enforced_not_null: list[str] = Field(
+        default_factory=list,
+        description="Unique-key members whose columns the database enforces as NOT NULL (set by ingestion).")
     filters: list[str] = Field(default_factory=list)  # Dataset-level filters (always applied)
     default_time_dimension: str | None = None
     description: str | None = None
@@ -1726,6 +2049,8 @@ class SlayerDataset(DatasetPart):
     # Callers sharing a tag may read the dataset; empty = public.
     access_tags: list[str] = Field(default_factory=list)
     meta: dict[str, Any] | None = None
+    #: Stored in the dataset's ``SLAYER`` entry only; no surface reads or shows it.
+    document_index: SkipJsonSchema[DatasetDocumentIndex | None] = Field(default=None, exclude=True)
     # In-memory breadcrumb for virtual stage datasets; ``exclude=True`` keeps it unpersisted.
     source_dataset_origin: SourceDatasetOrigin | None = Field(default=None, exclude=True)
     #: Runtime only: the semantic-model document declaring this dataset (``None`` for a standalone dataset).
@@ -1745,7 +2070,7 @@ class SlayerDataset(DatasetPart):
     # Runtime-only: a list child's ``(parent dataset, list field)``.
     _list_of: tuple[str, str] | None = PrivateAttr(default=None)
     # Runtime-only: the list children built from this dataset (``relationship_walker.list_child``).
-    _list_children: dict[tuple[str, str | None, str, DataType | None], "SlayerDataset"] = PrivateAttr(
+    _list_children: dict[tuple[str, str | None, str, DataType | None, str], "SlayerDataset"] = PrivateAttr(
         default_factory=dict)
     # Runtime-only: the field and metric names a query extension added.
     _query_local: frozenset[str] = PrivateAttr(default=frozenset())
@@ -1850,10 +2175,30 @@ class SlayerDataset(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_relationship_keys(self) -> "SlayerDataset":
-        # An unexpanded query-backed dataset has no fields yet; checked once populated.
-        if not self.awaits_fields:
+        # An unexpanded query-backed dataset has no fields yet, a composite's keys are its own names: checked at save.
+        if not self.awaits_fields and self.composite is None:
             _check_relationship_keys(dataset_name=self.name, fields=self.fields, relationships=self.relationships)
         return self
+
+    def as_of_key(self, entry: RangeKey) -> bool:
+        """Whether ``entry``'s end is by definition the next start of the same key, comparing what each name reads."""
+        end, start = self.get_field(entry.end), self.get_field(entry.start)
+        keys = [self.get_field(k) for k in entry.key]
+        if end is None or start is None or any(k is None for k in keys):
+            return False
+        return is_as_of_end(expression=end.expression, start=_field_read(start),
+                            key=[_field_read(k) for k in keys if k is not None], reads=self._definition_read)
+
+    def _definition_read(self, node: Any) -> Optional[tuple[str, str]]:
+        """What a reference in one of this dataset's field definitions reads: a bare name its source column, a name
+        qualified by the dataset that field."""
+        parts, quoted = reference_of(node) or ((), False)
+        if len(parts) == 1:
+            return _source_read(parts[0], quoted=quoted)
+        if len(parts) == 2 and parts[0] == self.name:
+            field = self.get_field(parts[1])
+            return _field_read(field) if field is not None else None
+        return None
 
     @model_validator(mode="after")
     def _validate_list_element_types(self) -> "SlayerDataset":
@@ -1898,7 +2243,7 @@ class SlayerDataset(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_source_mode_exclusivity(self) -> "SlayerDataset":
-        """Exactly one of source, source_queries must be populated."""
+        """Exactly one of source, source_queries and composite is populated."""
         if self.source_queries is not None and len(self.source_queries) == 0:
             raise ValueError(
                 f"Dataset '{self.name}': source_queries cannot be an empty list. "
@@ -1906,18 +2251,16 @@ class SlayerDataset(DatasetPart):
             )
         if self.source is not None and not self.source.strip():
             raise ValueError(f"Dataset '{self.name}': source must name a table or hold a query; got {self.source!r}.")
-        populated = [k for k, v in (("source", self.source), ("source_queries", self.source_queries)) if v]
+        modes = (("source", self.source), ("source_queries", self.source_queries), ("composite", self.composite))
+        populated = [k for k, v in modes if v]
         if len(populated) != 1:
-            raise ValueError(
-                f"Dataset '{self.name}' must specify exactly one source: source or source_queries "
-                f"({'none specified' if not populated else 'got both'})."
-            )
+            raise DatasetSourceModeError(dataset=self.name, given=populated)
         return self
 
     @model_validator(mode="after")
     def _check_keys(self) -> "SlayerDataset":
         """Each key names declared fields (Ossie's name resolution), each once; members take their field's spelling."""
-        if self.awaits_fields:
+        if self.awaits_fields or self.composite is not None:
             return self
         names = [f.name for f in self.fields]
         primary = _key_members(self.primary_key, names=names, dataset=self.name, key="primary_key")
@@ -1997,6 +2340,26 @@ class SlayerDataset(DatasetPart):
         """The dataset's keys: its primary key and each unique key."""
         return [*([list(self.primary_key)] if self.primary_key else []), *(list(k) for k in self.unique_keys)]
 
+    @property
+    def cell_keys(self) -> list[list[str]]:
+        """The keys no cell holds two rows of: the primary key, each constructed key, and each unique key whose
+        members all have non-null evidence or which holds the whole primary key."""
+        primary = set(self.primary_key)
+        unique = [list(k) for k in self.unique_keys
+                  if (primary and primary <= set(k)) or all(self.has_non_null_evidence(n) for n in k)]
+        return [*([list(self.primary_key)] if self.primary_key else []), *self.constructed_keys, *unique]
+
+    def has_non_null_evidence(self, name: str) -> bool:
+        """Field ``name`` declares ``not_null`` or is listed in ``enforced_not_null``."""
+        field = self.get_field(name, exact=True)
+        return name in self.enforced_not_null or (field is not None and field.not_null)
+
+    @property
+    def unheld_not_null(self) -> list[str]:
+        """The ``enforced_not_null`` entries no unique key holds."""
+        held = {n for k in self.unique_keys for n in k}
+        return [n for n in self.enforced_not_null if n not in held]
+
     def _reads(self, dialect: SqlDialect | None) -> str | None:
         dialect = dialect or self._reader
         return dialect.sqlglot_name if dialect is not None else None
@@ -2017,8 +2380,10 @@ class SlayerDataset(DatasetPart):
         dialect = dialect or self._reader
         if self.source is None or looks_like_query(self.source, read=self._reads(dialect)):
             return None
-        fold = dialect.unquoted_identifier if dialect is not None else str.lower
-        return slayer_spelling(self.source, read=self._reads(dialect), fold=fold)
+        if dialect is None:
+            return slayer_spelling(self.source, read=self._reads(dialect))
+        return slayer_spelling(self.source, read=self._reads(dialect), fold=dialect.unquoted_identifier,
+                               plain=dialect.reads_unquoted)
 
     def source_query(self, dialect: SqlDialect | None = None) -> str | None:
         """The query a SQL-backed dataset reads; ``None`` for a table or stages."""
@@ -2128,11 +2493,6 @@ class SlayerDataset(DatasetPart):
     def joined_columns(self) -> dict[str, JoinedColumns]:
         """A joined population's columns by alias; empty for any other dataset."""
         return self._joined_columns
-
-    def joined_column_owner(self, column: str) -> tuple[str, str] | None:
-        """``(alias, field)`` of a joined population's field column ``column``; ``None`` for any other."""
-        return next(((alias, field) for alias, cols in self._joined_columns.items()
-                     for field, held in cols.fields.items() if held == column), None)
 
     def with_joined_columns(self, columns: dict[str, JoinedColumns]) -> "SlayerDataset":
         out = self.model_copy()
@@ -2631,3 +2991,45 @@ __getattr__ = name_twins(
     },
     arguments={"join_key_error": {"model": "dataset", "columns": "fields"}},
 )
+
+
+def checked_document_index(dataset: SlayerDataset) -> SlayerDataset:
+    """``dataset`` with its document index's ``id`` defaulted to a single-field primary key; refused with a
+    ``DocumentIndexError`` when the index names a field the dataset lacks or has no id to use."""
+    index = dataset.document_index
+    if index is None:
+        return dataset
+    if index.id is None:
+        if len(dataset.primary_key) != 1:
+            raise DocumentIndexError(dataset.name, "names no id and the primary key is not a single field; set the "
+                                                   "index's id")
+        index = index.model_copy(update={"id": dataset.primary_key[0]})
+    names = {f.name for f in dataset.fields}
+    for role in ("content", "title", "url", "id"):
+        field = getattr(index, role)
+        if field not in names:
+            raise DocumentIndexError(dataset.name, f"its {role} field '{field}' is not a field of the dataset")
+    return dataset if index == dataset.document_index else dataset.model_copy(update={"document_index": index})
+
+
+def _document_index_refused(*, path: str, dataset: str) -> UnknownKeyError:
+    return UnknownKeyError(key="document_index", path=path, dataset=dataset,
+                           keys="no surface takes a dataset's document index")
+
+
+def refuse_document_index_data(data: Mapping[str, Any], *, dataset: str) -> None:
+    """Refuse a surface's dataset input ``data`` declaring a document index, as a key or in its ``SLAYER`` entry: no
+    surface takes one yet."""
+    if "document_index" in data:
+        raise _document_index_refused(path="document_index", dataset=dataset)
+    if "document_index" in vocabulary.slayer_entry_keys(data):
+        raise _document_index_refused(path="nonportable_extensions.SLAYER.document_index", dataset=dataset)
+
+
+def refuse_document_index_input(dataset: SlayerDataset) -> SlayerDataset:
+    """``dataset`` as a surface takes it: refused when it declares a document index, as a key or in the ``SLAYER``
+    entry it was given."""
+    if "document_index" in dataset.model_fields_set:
+        raise _document_index_refused(path="document_index", dataset=dataset.name)
+    refuse_document_index_data(dataset.given_entity or {}, dataset=dataset.name)
+    return dataset

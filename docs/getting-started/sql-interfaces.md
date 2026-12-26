@@ -1,65 +1,80 @@
 # SQL interfaces
 
-SLayer serves [SLayer SQL](../interfaces/slayer-sql.md) over two wire protocols, so tools that speak SQL can query your
-datasets without an SDK. Both run the same statements against the same catalog and are read-only.
+BI tools and SQL clients query SLayer with SQL. They read the same datasets as your agent and get the same rows.
 
-| I want to... | Use | Start it with |
-|---|---|---|
-| Connect a BI tool or any Postgres client (`psql`, `psycopg`, Metabase, Superset, Tableau) | [SQL API](../interfaces/pg-facade.md) | `slayer pg-serve` (port 5145) |
-| Read results as Arrow record batches (ADBC, Arrow Flight SQL JDBC, `pyarrow`) | [Flight SQL](../interfaces/flight-sql.md) | `slayer flight-serve` (port 5144) |
+SLayer speaks two protocols:
 
-The examples below were run against the bundled demo; the output shown is what they printed.
+| You have | Use | Start it with |
+|----------|-----|---------------|
+| A BI tool or a Postgres client, such as Metabase, Tableau or `psql` | [SQL API](../interfaces/pg-facade.md) | `slayer pg-serve` |
+| An Arrow client, such as ADBC or the Flight SQL JDBC driver | [Flight SQL](../interfaces/flight-sql.md) | `slayer flight-serve` |
 
-## SQL API (Postgres wire)
+## 1. Start the server
+
+Install SLayer as in the [Quickstart](index.md#1-install-slayer). Then start the SQL API with the demo database:
 
 ```bash
 slayer pg-serve --demo
 ```
 
-In another terminal:
+It listens on port 5145, as a Postgres server would.
+
+## 2. Send the query
 
 ```bash
-psql "host=127.0.0.1 port=5145 dbname=jaffle_shop user=me" \
-  -c "SELECT status, AGG(total_revenue) AS revenue FROM jaffle_shop.orders GROUP BY status ORDER BY status"
+psql "host=127.0.0.1 port=5145 dbname=jaffle_shop user=me" -c "
+  SELECT stores.name, AGG(total_revenue) AS revenue
+  FROM jaffle_shop.orders
+  GROUP BY stores.name
+  ORDER BY stores.name"
 ```
 
+Each dataset is a table, such as `jaffle_shop.orders`. A saved metric is a column that you read with `AGG(...)`.
+You write no join: `stores.name` follows the relationship from `orders`.
+
+## 3. See the rows
+
 ```text
-  status   |  revenue
------------+------------
- cancelled |   92078.95
- completed | 2725433.72
- refunded  |  212185.13
-(3 rows)
+     name      |  revenue
+---------------+------------
+ Brooklyn      |  1454657.9
+ Chicago       |  149107.18
+ Philadelphia  | 1303962.44
+ San Francisco |  121970.28
+(4 rows)
 ```
 
 ## Flight SQL
+
+Flight SQL runs the same statement and returns Arrow data. Install the extra and start the server:
 
 ```bash
 pip install 'motley-slayer[flight]' adbc-driver-flightsql adbc-driver-manager
 slayer flight-serve --demo
 ```
 
-In another terminal:
+Then query it on port 5144:
 
 ```python
 import adbc_driver_flightsql.dbapi as flightsql
 
 with flightsql.connect("grpc://127.0.0.1:5144") as conn, conn.cursor() as cur:
-    cur.execute("SELECT status, AGG(total_revenue) AS revenue FROM jaffle_shop.orders "
-                "GROUP BY status ORDER BY status")
-    print(cur.fetchall())
+    cur.execute("SELECT stores.name, AGG(total_revenue) AS revenue "
+                "FROM jaffle_shop.orders "
+                "GROUP BY stores.name ORDER BY stores.name")
+    for row in cur.fetchall():
+        print(row)
 ```
 
 ```text
-[('cancelled', 92078.95), ('completed', 2725433.72), ('refunded', 212185.13)]
+('Brooklyn', 1454657.9)
+('Chicago', 149107.18)
+('Philadelphia', 1303962.44)
+('San Francisco', 121970.28)
 ```
 
-## What to know
+## More
 
-- A semantic model is a schema and each of its datasets a table: `jaffle_shop.orders`.
-- A dataset metric is a **measure** column. Evaluate it with `AGG(<measure>)`; `DESCRIBE <relation>` lists a
-  relation's fields, measures and relationships.
-- Bind values with `$1` (SQL API) or `?` (Flight SQL); a bound value is always a literal, never statement text.
-
-Next: the [SQL API](../interfaces/pg-facade.md) and [Flight SQL](../interfaces/flight-sql.md) pages cover
-authentication, parameters, discovery, type mapping and errors.
+- **[SQL API](../interfaces/pg-facade.md)**: BI tool setup, passwords and data types.
+- **[Flight SQL](../interfaces/flight-sql.md)**: drivers, tokens and data types.
+- **[SLayer SQL](../interfaces/slayer-sql.md)**: the SQL that both accept. MCP, REST, the CLI and Python take it too.

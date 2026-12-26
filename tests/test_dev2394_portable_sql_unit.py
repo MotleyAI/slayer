@@ -15,6 +15,7 @@ from slayer.storage import ossie_render
     ("a * b + INTERVAL '2 weeks' > c", "DATEADD(week, 2, a * b) > c"),
     ("CASE WHEN x - INTERVAL '3 days' > y THEN 1 END", "CASE WHEN DATEADD(day, -3, x) > y THEN 1 END"),
     ("x  +  INTERVAL '7' day", "DATEADD(day, 7, x)"),
+    ("x + INTERVAL '1 day' * 2", "DATEADD(day, 2, x)"),
 ])
 def test_interval_arithmetic_is_respelled(written: str, stored: str) -> None:
     assert portable_sql(written) == stored
@@ -23,7 +24,6 @@ def test_interval_arithmetic_is_respelled(written: str, stored: str) -> None:
 @pytest.mark.parametrize("text", [
     "amount + 1",
     "INTERVAL '1 day' - x",
-    "x + INTERVAL '1 day' * 2",
     "x + INTERVAL '1 fortnight'",
     "x +",
     "x + INTERVAL '1 day' +",
@@ -52,7 +52,7 @@ def test_an_unchanged_expression_object_is_returned_as_is() -> None:
 
 @pytest.mark.parametrize(("text", "exported"), [
     ("x + INTERVAL '1 day'", "DATEADD(day, 1, x)"),
-    ("x + INTERVAL '1 day' * 2", None),
+    ("x + INTERVAL '1 day' * 2", "DATEADD(day, 2, x)"),
     ("x IN ()", None),
     (None, None),
 ])

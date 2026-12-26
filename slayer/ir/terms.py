@@ -14,7 +14,7 @@ from typing import Dict, Literal, Optional, Protocol, Tuple, Union, runtime_chec
 
 from pydantic import BaseModel, ConfigDict, Field as PydanticField, model_validator
 
-from slayer.core.keys import AggregateKey, Grain, TransformKey, ValueKey, is_reaggregation_key, source_anchor_path
+from slayer.core.keys import KeyPath, AggregateKey, Grain, TransformKey, ValueKey, is_reaggregation_key, source_anchor_path
 import slayer.core.enums
 
 
@@ -51,7 +51,7 @@ class AggregateHome(BaseModel, frozen=True):
     """An aggregation's home (semantics Axiom 2): its kind and path relative to the host."""
 
     kind: HomeKind
-    path: Tuple[str, ...] = ()
+    path: KeyPath = ()
 
 
 class HomelessOperand(BaseModel, frozen=True):
@@ -65,7 +65,7 @@ class RowExpressionHome(BaseModel, frozen=True):
     """A row-level expression's home (semantics Axiom 2.2): its path, else the operands no dataset determines
     together, read from ``common``."""
 
-    path: Optional[Tuple[str, ...]] = None
+    path: Optional[KeyPath] = None
     operands: Tuple[HomelessOperand, ...] = ()
     common: str = ""
 
@@ -116,7 +116,7 @@ class Aggregate(_Term, frozen=True):
     home: DatasetT
     recipe: AggregateKey
     grain: Grain
-    home_path: Tuple[str, ...] = ()
+    home_path: KeyPath = ()
     home_kind: HomeKind = "host"
 
     @property

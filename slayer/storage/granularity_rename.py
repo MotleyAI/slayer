@@ -84,6 +84,12 @@ def gated(renames: Renames, *, written: Written) -> Renames:
     return {f: n for f, n in renames.items() if (gate := RENAME_GATES.get(f)) is None or version < gate[entity]}
 
 
+def below_a_rename_gate(query: dict, *, enclosing: Written) -> bool:
+    """Whether a stored query (by its own version, else ``enclosing``) was written below some rename gate."""
+    entity, version = _own_written(query, entity="SlayerQuery", enclosing=enclosing)
+    return version is None or any(version < gate[entity] for gate in RENAME_GATES.values())
+
+
 def _own_written(data: dict, *, entity: str, enclosing: Written) -> Written:
     """What a nested query was written at: its own version, else its enclosing document's."""
     version = data.get("version")

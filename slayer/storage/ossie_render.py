@@ -13,18 +13,21 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 from sqlglot.expressions.core import Expression
 
+from slayer.core.minting import mint
 from slayer.core.errors import (
     AmbiguousReferenceError, SlayerError,
 )
 from slayer.core.granularity import CustomGranularity
 from slayer.core.names import match_name
-from slayer.core.field_expression import ExpressionObject, dialect_entries, portable_text, token
+from slayer.core.field_expression import ExpressionObject, dialect_entries, dialect_tokens, portable_text, token
+from slayer.core.range_keys import range_key_text
 from slayer.core.enums import RANKED_AGGREGATIONS, RelationshipCardinality, to_ossie_cardinality
 from slayer.core.relationship_walker import (
     aggregation_owner, dataset_field_type, terminal_dataset, walk,
 )
 from slayer.core.time_points import parse_temporal_value
 from slayer.core.keys import (
+    KeyPath,
     MIRRORED_TIME_POINT_OP,
     AggregateKey,
     ArithmeticKey,
@@ -43,8 +46,8 @@ from slayer.core.keys import (
     walk_value_keys,
 )
 from slayer.core.models import (
-    SOURCE_READER_PREFIX,
     WINDOW_PARAM,
+    DatasetDocumentIndex,
     DatasetField,
     DatasourceConfig,
     DatasetRelationship,
@@ -75,7 +78,6 @@ from slayer.sql.dialects.ossie import OssieDialect
 from slayer.sql.render.aggregates import AggregateSpec, render_aggregate
 from slayer.sql.render.value_expr import AliasFacilities, CompositeFacilities, RenderContext, render_value_key
 
-_SELF = "__slayer_self"
 
 
 # Aggregations with no Ossie metric form: ranked picks and list collection.
@@ -128,6 +130,8 @@ class RenderedDataset(BaseModel):
     fields: dict[str, DatasetField] = {}
     slayer_fields: list[DatasetField] = []
     slayer_metrics: list[DatasetMetric] = []
+    #: Relationships Ossie core cannot hold (a condition), carried in the dataset's ``SLAYER`` entry.
+    slayer_relationships: list[DatasetRelationship] = []
     primary_key: list[str] = []
     unique_keys: list[list[str]] = []
     metrics: list[dict[str, Any]] = []
@@ -152,6 +156,14 @@ class RenderedMetric(BaseModel):
 #: ``(from_dataset, to, from_columns, to_columns)``.
 
 
+class _CoreRefusal(BaseModel):
+    """Why Ossie core cannot hold a relationship: the report's message after its label, category and suggestion."""
+
+    message: str
+    category: str
+    suggestion: str
+
+
 class _Relationship(BaseModel):
     """One relationship in its declared direction, its Ossie ``cardinality`` and the SLayer relationship it stands
     for."""
@@ -171,9 +183,9 @@ def slayer_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
     return kept or None
 
 
-def _strip_self(tree: exp.Expr) -> exp.Expr:
+def _strip_self(tree: exp.Expr, *, alias: str) -> exp.Expr:
     for column in tree.find_all(exp.Column):
-        if column.table == _SELF:
+        if column.table == alias:
             column.set("table", None)
     return tree
 
@@ -395,6 +407,9 @@ class OssieRenderer:
                 self.graph[name] = rendered.model_copy(update={
                     "metrics": stored.metrics, "relationships": stored.relationships, "aggregations": stored.aggregations,
                 })
+        #: The alias a dataset's own columns are qualified by while its definitions expand.
+        self.own = mint("self", taken={n for d in self.graph.values()
+                                       for n in (d.name, *(r.name or r.to for r in d.relationships))})
         self.osi_datasets = RenderedDatasets()
         self.relationships: list[_Relationship] = []
         self.model_metrics: list[dict[str, Any]] = []
@@ -490,19 +505,19 @@ class OssieRenderer:
         return query.sql(dialect=self.target), structure
 
     def _own_filter(self, dataset: SlayerDataset, predicate: str) -> exp.Expr:
-        crossed: set[tuple[str, ...]] = set()
+        crossed: set[KeyPath] = set()
         try:
-            expanded = expand_derived_refs_sync(sql=predicate, dataset=dataset, alias_path=_SELF,
+            expanded = expand_derived_refs_sync(sql=predicate, dataset=dataset, alias_path=self.own,
                                                 datasets_by_name=self.graph, dialect=self.target,
                                                 crossed_paths=crossed)
             tree = sqlglot.parse_one(expanded or predicate, read=self.target)
         except Exception as exc:  # noqa: BLE001 — any expansion failure refuses the dataset
             raise _Refused(f"has a row filter {predicate!r} that does not expand ({exc})",
                            "Fix the filter.") from exc
-        if crossed or any(c.table and c.table != _SELF for c in tree.find_all(exp.Column)):
+        if crossed or any(c.table and c.table != self.own for c in tree.find_all(exp.Column)):
             raise _Refused(f"has the row filter {predicate!r}, which reads a joined dataset",
                            "Express the restriction in the dataset's SQL, or apply it as a query filter.")
-        return _strip_self(tree)
+        return _strip_self(tree, alias=self.own)
 
     # ---- fields ----
 
@@ -510,7 +525,7 @@ class OssieRenderer:
         ds = self.osi_datasets[name]
         stored = {c.name: c for c in ds.dataset.fields}
         for field in ds.graph.fields:
-            if field.name.startswith(SOURCE_READER_PREFIX):
+            if field.role is not None and field.role.kind == "source":
                 continue
             ds.fields[field.name] = stored.get(field.name, field)
             try:
@@ -543,15 +558,15 @@ class OssieRenderer:
         if self.extensions:
             ds.slayer_fields.append(field.model_copy(deep=True))
 
-    def _expand(self, dataset: SlayerDataset, field: DatasetField) -> tuple[exp.Expr, set[tuple[str, ...]]]:
-        crossed: set[tuple[str, ...]] = set()
+    def _expand(self, dataset: SlayerDataset, field: DatasetField) -> tuple[exp.Expr, set[KeyPath]]:
+        crossed: set[KeyPath] = set()
         value, predicate = expand_field_definition_parts_sync(
-            field=field, dataset=dataset, alias_path=_SELF, datasets_by_name=self.graph, dialect=self.target,
+            field=field, dataset=dataset, alias_path=self.own, datasets_by_name=self.graph, dialect=self.target,
             crossed_paths=crossed,
         )
-        tree = _strip_self(sqlglot.parse_one(value, read=self.target))
+        tree = _strip_self(sqlglot.parse_one(value, read=self.target), alias=self.own)
         if predicate:
-            mask = _strip_self(sqlglot.parse_one(predicate, read=self.target))
+            mask = _strip_self(sqlglot.parse_one(predicate, read=self.target), alias=self.own)
             tree = exp.Case(ifs=[exp.If(this=mask, true=tree)])
         return tree, crossed
 
@@ -567,7 +582,7 @@ class OssieRenderer:
         verbatim = own[0].expression if own else stored.sql
         if verbatim is not None:
             try:
-                if _strip_self(sqlglot.parse_one(verbatim, read=self.target)) == tree:
+                if _strip_self(sqlglot.parse_one(verbatim, read=self.target), alias=self.own) == tree:
                     native = verbatim
             except SqlglotError:
                 pass
@@ -706,43 +721,60 @@ class OssieRenderer:
     # ---- relationships ----
 
     def _relationship(self, name: str, relationship: DatasetRelationship) -> None:
-        target = relationship.to
-        label = f"Relationship {relationship.name or target!r} from {name!r} to {target!r}"
-        if target not in self.osi_datasets:
-            missing = [target]
-            self._report(f"{label}: {target!r} is not exported; not exported.", severity="dropped",
-                         category="subset", suggestion=self._needs_suggestion(missing), dataset=name)
+        label = f"Relationship {relationship.name or relationship.to!r} from {name!r} to {relationship.to!r}"
+        if relationship.to in self.osi_datasets and relationship.condition is not None:
+            self._conditioned_relationship(name, relationship, label=label)
             return
-        if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:
-            self._report(f"{label} is many-to-many, which Ossie relationships cannot express; not exported.",
-                         severity="dropped", category="relationship", dataset=name,
-                         suggestion="Model the bridge as its own dataset with many-to-one relationships to both sides.")
+        shape = self._core_shape(name, relationship)
+        if isinstance(shape, _CoreRefusal):
+            self._report(f"{label}{shape.message}; not exported.", severity="dropped", category=shape.category,
+                         suggestion=shape.suggestion, dataset=name)
             return
-        sources = [p[0] for p in relationship.column_pairs]
-        targets = [p[1] for p in relationship.column_pairs]
-        bad = self._bad_keys(name, target, sources) + self._bad_keys(target, name, targets)
-        if bad:
-            self._report(f"{label} keys on {bad}; not exported.", severity="dropped", category="relationship",
-                         suggestion="Key the relationship on unfiltered base fields exported as fields.", dataset=name)
-            return
-        cardinality = self._ossie_cardinality(relationship, name=name, target=target, sources=sources,
-                                              targets=targets)
-        if cardinality is None:
-            self._report(f"{label} has no cardinality and its keys are a primary or unique key of neither "
-                         f"side; not exported.", severity="dropped", category="relationship", dataset=name,
-                         suggestion="Set the relationship's cardinality.")
-            return
-        self.relationships.append(_Relationship(
-            from_dataset=name, to=target, from_columns=sources, to_columns=targets,
-            cardinality=None if cardinality == "ManyToOne" else cardinality,
-            declaration=ext.RelationshipDeclaration(dataset=name, relationship=relationship)))
+        self.relationships.append(shape)
         plain = (relationship.cardinality is not None and relationship.join_type.value == "left"
                  and relationship.name is None and not relationship.trusted)
         if not plain:
             self._lossy(f"{label} ({relationship.cardinality.value if relationship.cardinality else 'no cardinality'}, "
                         f"{relationship.join_type.value}{', named' if relationship.name else ''}"
                         f"{', trusted' if relationship.trusted else ''}) imports back as a plain untrusted "
-                        f"{cardinality} left join.", dataset=name)
+                        f"{shape.cardinality or 'ManyToOne'} left join.", dataset=name)
+
+    def _core_shape(self, name: str, relationship: DatasetRelationship) -> "_Relationship | _CoreRefusal":
+        """``relationship``, declared on ``name``, as Ossie core holds it, or why core cannot."""
+        target = relationship.to
+        if target not in self.osi_datasets:
+            return _CoreRefusal(message=f": {target!r} is not exported", category="subset",
+                                suggestion=self._needs_suggestion([target]))
+        if relationship.condition is not None:
+            return _CoreRefusal(message=" joins on a condition", category="relationship", suggestion=_RESTORE)
+        if relationship.cardinality is RelationshipCardinality.MANY_TO_MANY:
+            return _CoreRefusal(message=" is many-to-many, which Ossie relationships cannot express",
+                                category="relationship", suggestion="Model the bridge as its own dataset with "
+                                                                    "many-to-one relationships to both sides.")
+        sources = [p[0] for p in relationship.column_pairs]
+        targets = [p[1] for p in relationship.column_pairs]
+        bad = self._bad_keys(name, target, sources) + self._bad_keys(target, name, targets)
+        if bad:
+            return _CoreRefusal(message=f" keys on {bad}", category="relationship",
+                                suggestion="Key the relationship on unfiltered base fields exported as fields.")
+        cardinality = self._ossie_cardinality(relationship, name=name, target=target, sources=sources,
+                                              targets=targets)
+        if cardinality is None:
+            return _CoreRefusal(message=" has no cardinality and its keys are a primary or unique key of neither side",
+                                category="relationship", suggestion="Set the relationship's cardinality.")
+        return _Relationship(from_dataset=name, to=target, from_columns=sources, to_columns=targets,
+                             cardinality=None if cardinality == "ManyToOne" else cardinality,
+                             declaration=ext.RelationshipDeclaration(dataset=name, relationship=relationship))
+
+    def _conditioned_relationship(self, name: str, relationship: DatasetRelationship, *, label: str) -> None:
+        """Carry a conditioned relationship in the ``SLAYER`` entry, which Ossie core cannot hold."""
+        condition = relationship.condition
+        assert condition is not None
+        written = portable_text(condition) or ", ".join(dialect_tokens(condition))
+        if self.extensions:
+            self.osi_datasets[name].slayer_relationships.append(relationship)
+        self._slayer_only(f"{label} joins on the condition {written!r}, which Ossie relationships cannot express",
+                          dataset=name)
 
     def _ossie_cardinality(self, relationship: DatasetRelationship, *, name: str, target: str, sources: list[str],
                            targets: list[str]) -> str | None:
@@ -884,7 +916,7 @@ class OssieRenderer:
         if leaf_name is not None and exported is not None and leaf_name not in exported.osi_fields:
             raise _Refused(f"reads the SLayer-only field {leaf_name!r}", _RESTORE)
 
-    def _unique_route(self, home: SlayerDataset, path: tuple[str, ...]) -> bool:
+    def _unique_route(self, home: SlayerDataset, path: KeyPath) -> bool:
         try:
             chain = walk(root=home, path=path, datasets_by_name=self.graph)
         except SlayerError:
@@ -895,9 +927,9 @@ class OssieRenderer:
             src, dst = self.graph.get(hop.source_dataset), self.graph.get(hop.to)
             if src is None or dst is None:  # a synthetic hop (a list's elements) has no Ossie route
                 return False
-            edges = [j for j in src.relationships if j.to == dst.name]
-            edges += [j for j in dst.relationships if j.to == src.name]
-            if len(edges) != 1:
+            edges = [(src.name, j) for j in src.relationships if j.to == dst.name]
+            edges += [(dst.name, j) for j in dst.relationships if j.to == src.name]
+            if len(edges) != 1 or isinstance(self._core_shape(*edges[0]), _CoreRefusal):
                 return False
         return True
 
@@ -1115,13 +1147,34 @@ class OssieRenderer:
                      for c in ds.slayer_fields],
             metrics=ds.slayer_metrics,
             enforced_keys=[list(k) for k in dataset.enforced_keys],
+            enforced_not_null=list(dataset.enforced_not_null),
             # The keys core cannot hold (a member is not a plain, unfiltered core field).
             primary_key=list(dataset.primary_key) if list(dataset.primary_key) != ds.primary_key else [],
             unique_keys=[list(k) for k in dataset.unique_keys if list(k) not in ds.unique_keys],
+            document_index=self._exported_document_index(ds),
+            relationships=list(ds.slayer_relationships), range_keys=list(dataset.range_keys),
         )
+        if not self.extensions:
+            for entry in dataset.range_keys:
+                self._slayer_only(f"The {range_key_text(entry)} of {dataset.name!r}", dataset=dataset.name)
         self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))
         return entity
+
+    def _exported_document_index(self, ds: RenderedDataset) -> DatasetDocumentIndex | None:
+        """The dataset's document index when every field it names is exported; else ``None``, reported dropped."""
+        index = ds.dataset.document_index
+        if index is None or not self.extensions:
+            return index
+        exported = {*ds.osi_fields, *(f.name for f in ds.slayer_fields)}
+        missing = sorted({index.content, index.title, index.url, index.id} - exported - {None})
+        if not missing:
+            return index
+        name = ds.dataset.name
+        self._report(f"The document index of {name!r} names {missing}, which are not exported; not exported.",
+                     severity="dropped", category="subset", suggestion="Export the datasets its fields read.",
+                     dataset=name)
+        return None
 
     def _relationship_entity(self, rel: _Relationship) -> dict[str, Any]:
         entity: dict[str, Any] = {"name": rel.name, "from": rel.from_dataset, "to": rel.to,

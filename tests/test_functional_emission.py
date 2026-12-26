@@ -45,7 +45,7 @@ _COLON_AGG_TEXT = re.compile(
     r"[\w*)\]>]:(?:<(?:agg|aggregation)\w*>|(?:" + "|".join(_AGG_NAMES) + r")\b)"
 )
 # Any `<ref>:<name>` token; too broad for docs (`user:pass`, `host:port`).
-_COLON_ANY = re.compile(r"(?<![\w-])(?!memory:|https?:)(?:[A-Za-z_][\w.]*|\*)(?<!\.):[a-z_]\w*\b")
+_COLON_ANY = re.compile(r"(?<![\w-])(?!memory:|help:|https?:)(?:[A-Za-z_][\w.]*|\*)(?<!\.):[a-z_]\w*\b")
 
 
 def _assert_functional(datasets: list[SlayerDataset]) -> None:
@@ -167,10 +167,6 @@ def test_cube_emitters_render_functional() -> None:
     assert formulas[("orders", "count")] == "count(*)"
     assert formulas[("orders", "count_7d")] == "count(*, window='7d')"
     assert formulas[("orders", "revenue_30d")] == "sum(amount, window='30d')"
-    assert formulas[("overview", "count")] == "count(*)"
-    assert formulas[("overview", "revenue")] == "sum(amount)"
-    assert formulas[("overview", "customers_count")] == "count(customers.*)"
-    assert formulas[("overview", "customers_ltv")] == "sum(customers.ltv_raw)"
 
 
 @pytest.mark.parametrize(

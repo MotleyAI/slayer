@@ -27,7 +27,7 @@ from typing import List, Literal, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from slayer.core.relationship_walker import resolved_terminal
-from slayer.core.keys import TimeTruncKey, ValueKey
+from slayer.core.keys import KeyPath, TimeTruncKey, ValueKey
 from slayer.core.models import SlayerDataset
 from slayer.core.warnings import DateOnlyMidnightWarning
 from slayer.ir.bound import BoundFilter, DeclaredMetric, GranularityConflict, OrderSpec, WholeListRead
@@ -199,7 +199,7 @@ class StrictQueryCarrier(BaseModel):
 
 
 def walk_key_path(
-    *, dataset: SlayerDataset, path: Tuple[str, ...], bundle: ResolvedSourceBundle,
+    *, dataset: SlayerDataset, path: KeyPath, bundle: ResolvedSourceBundle,
 ) -> Optional[SlayerDataset]:
     """The terminal dataset of a bound (possibly composed) key ``path`` from ``dataset``; ``None`` on any miss."""
     return resolved_terminal(root=dataset, path=path, datasets_by_name=bundle.datasets_by_name)

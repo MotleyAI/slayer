@@ -4,7 +4,8 @@ Like ``docs/examples/jaffle_data/setup_jaffle.py``, but with an isolated
 ``YAMLStorage`` rooted next to the notebook so ``save_memory`` calls in
 the talk don't bleed into the other example notebooks. The Jaffle Shop
 DuckDB itself is shared across notebooks — only the SLayer dataset /
-memory store is local.
+memory store is local. That store is generated on the first run and
+git-ignored.
 
 Returns ``(engine, storage, client, datasets)``. Idempotent: re-runs reuse
 the existing DuckDB file and YAML store. Pre-deletes the two stable
@@ -53,7 +54,7 @@ def ensure_lightning_talk_demo(
     - DuckDB lives at ``docs/examples/jaffle_data/demo/jaffle_shop.duckdb``
       (shared with the other example notebooks).
     - Datasets live at ``docs/examples/09_lightning_talk/slayer_datasets/``
-      (isolated; ``save_memory`` calls only affect this dir).
+      (isolated and generated; ``save_memory`` calls only affect this dir).
     - Both stable memory ids are pre-deleted (best-effort) so re-running
       the notebook is idempotent after partial prior runs.
     """

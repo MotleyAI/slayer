@@ -173,8 +173,10 @@ class TestPositionsDoNotDependOnFilters:
 ELEMENTS_PER_ASSIGNMENT = SlayerQuery.model_validate(body("assignments", m(COUNT_ELEMENTS, "n"),
                                                           dimensions=["assignments.id"]))
 #: The position marker each dialect's element expansion carries (ClickHouse: checked structurally).
-POSITION = {"postgres": "WITH ORDINALITY", "trino": "WITH ORDINALITY", "bigquery": "WITH OFFSET",
-            "duckdb": r"ROW_NUMBER\(\) OVER \(\)", "snowflake": r"\.INDEX\b"}
+POSITION = {"postgres": "WITH ORDINALITY", "trino": "WITH ORDINALITY", "presto": "WITH ORDINALITY",
+            "bigquery": "WITH OFFSET", "duckdb": r"ROW_NUMBER\(\) OVER \(\)", "snowflake": r"\.INDEX\b",
+            "redshift": r"\bAT\s+\w+",
+            "spark": r"POSEXPLODE\("}
 
 
 async def _correlating(_self: Any) -> ServerProfile:
@@ -219,7 +221,7 @@ async def test_clickhouse_builds_position_tuples_after_null_compaction(monkeypat
     assert isinstance(mapped.this, exp.ArrayFilter), sql
 
 
-@pytest.mark.parametrize("dialect", ["postgres", "trino", "bigquery", "duckdb", "snowflake"])
+@pytest.mark.parametrize("dialect", ["postgres", "trino", "presto", "bigquery", "duckdb", "snowflake"])
 @pytest.mark.parametrize("q", [
     SlayerQuery.model_validate(body("contractors", m("count(contractors.skills.*)", "n"),
                                     dimensions=["contractors.skills.value"])),

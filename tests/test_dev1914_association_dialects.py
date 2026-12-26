@@ -22,7 +22,7 @@ from tests._dev1914_fixtures import (
     postgres_statements,
     query,
 )
-from tests._dev2120_fixtures import TIER1
+from tests._dev2120_fixtures import TIER1_DIALECTS
 from tests._pg_helpers import pg_database, pg_query_engine
 
 postgresql_proc = factories.postgresql_proc(port=None)
@@ -46,7 +46,7 @@ def _datasets(data_source: str = "test"):
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 async def test_renders(dialect: str, shape: str) -> None:
     q: SlayerQuery = SHAPES[shape][0]
     assert await gen(q, dialect=dialect, datasets=_datasets())

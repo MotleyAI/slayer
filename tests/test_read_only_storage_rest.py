@@ -71,7 +71,7 @@ def _read_only_app(path: Path) -> FastAPI:
 
 @pytest.fixture
 async def seeded(tmp_path: Path) -> Path:
-    return await seed_store("yaml", tmp_path, help_topics=True)
+    return await seed_store("yaml", tmp_path)
 
 
 @pytest.fixture

@@ -211,7 +211,7 @@ def compile_problems() -> list[str]:
 # --------------------------------------------------------------------------- #
 # Query cases (Layer 2)
 # --------------------------------------------------------------------------- #
-QUERY_CONFORMANCES = ("slayer", "ossie-l2")
+QUERY_CONFORMANCES = ("slayer", "ossie")
 #: Every upstream query case's state on every Tier-1 engine, by case name (``<script>`` or ``<script>.<n>``).
 QUERY_CASE_STATES: dict[str, tuple[Declared, ...]] = {
     **{name: (PASS,) for name in (

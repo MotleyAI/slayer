@@ -11,7 +11,8 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.inspect.dataset_render import _resolve_inspect_sections, _truncate_description
+from slayer.inspect.dataset_render import _resolve_inspect_sections
+from slayer.inspect.truncation import truncate_description
 from slayer.inspect.service import InspectService
 from slayer.mcp.server import create_mcp_server
 from slayer.search.service import SearchService
@@ -126,7 +127,7 @@ class TestModelViews:
     async def test_descriptions_truncated(self, storage: YAMLStorage, compact: bool) -> None:
         payload = json.loads(await _inspect(storage, "orders", compact=compact, format="json",
                                             descriptions_max_chars=5))
-        assert _listed(payload)["monthly_revenue"] == _truncate_description(DESCRIPTIONS["monthly_revenue"], 5)
+        assert _listed(payload)["monthly_revenue"] == truncate_description(DESCRIPTIONS["monthly_revenue"], 5)
 
     async def test_inspect_model_tool(self, storage: YAMLStorage) -> None:
         server = create_mcp_server(storage=storage)

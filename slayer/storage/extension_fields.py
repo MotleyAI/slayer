@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.keys import display_token, Hop, KeyPath
 from slayer.core.enums import DataType, stored_datatype
 from slayer.core.errors import AmbiguousReferenceError, UnconvertibleStoredQueryError
 from slayer.core.models import SlayerDataset
@@ -31,6 +32,7 @@ from slayer.core.syntax import (
     Ref,
     canonical_metric_text,
     dotted_quoting,
+    drop_root_hop,
     map_refs,
     onto_path,
     parse_expr,
@@ -187,7 +189,7 @@ class _Stage:
                 raise UnconvertibleStoredQueryError(f"an extension relationship of {owner!r} keyed on an extension field")
 
     # -- resolution ----------------------------------------------------------
-    def _hit(self, ref: Any, *, root: Optional[SlayerDataset]) -> Optional[Tuple[Tuple[str, ...], Key]]:
+    def _hit(self, ref: Any, *, root: Optional[SlayerDataset]) -> Optional[Tuple[KeyPath, Key]]:
         """The qualifying path and extension field a reference resolves to; ``None`` for anything else."""
         parts, quoted = _parts(ref), _quoting(ref)
         hops, leaf = tuple(parts[:-1]), parts[-1]
@@ -200,6 +202,9 @@ class _Stage:
         if resolved is None:
             return None
         path, chain = resolved
+        if any(isinstance(t, Hop) for t in path):
+            # A generated hop has no spelling: the route as written resolves as ``resolve`` did.
+            path = drop_root_hop(rest, dataset.spelling, head_quoted=bool(rest_quoted and rest_quoted[0]))
         owner = chain[-1].to if chain else dataset.name
         name = self._field_named(owner, leaf=leaf, quoted=quoted[-1])
         return ((*prefix, *path), (owner, name)) if name is not None else None
@@ -242,7 +247,7 @@ class _Stage:
     def _inlined(self, tree: Any, *, root: Optional[SlayerDataset]) -> Any:
         def _replace(ref: Ref | DottedRef) -> Any:
             hit = self._hit(ref, root=root)
-            return ref if hit is None else onto_path(self.expansion(hit[1]), hit[0])
+            return ref if hit is None else onto_path(self.expansion(hit[1]), tuple(map(display_token, hit[0])))
 
         return map_refs(tree, _replace)
 
@@ -255,8 +260,8 @@ class _Stage:
         out = self._inlined(parsed, root=root)
         return None if out is parsed else canonical_metric_text(out)
 
-    def _expression(self, hit: Tuple[Tuple[str, ...], Key]) -> str:
-        return canonical_metric_text(onto_path(self.expansion(hit[1]), hit[0]))
+    def _expression(self, hit: Tuple[KeyPath, Key]) -> str:
+        return canonical_metric_text(onto_path(self.expansion(hit[1]), tuple(map(display_token, hit[0]))))
 
     # -- positions -----------------------------------------------------------
     def converted(self, *, extensions: List[dict]) -> SlayerQuery:
@@ -297,13 +302,13 @@ class _Stage:
         hit = self._hit(ref, root=root)
         if hit is None:
             return dim
-        return QueryDimension(field=self._expression(hit), alias="__".join([*hit[0], hit[1][1]]), label=dim.label)
+        return QueryDimension(field=self._expression(hit), alias="__".join([*map(display_token, hit[0]), hit[1][1]]), label=dim.label)
 
     def _time_dimension(self, td: TimeDimension, *, root: Optional[SlayerDataset]) -> TimeDimension:
         parsed = _parsed(td.field)
         hit = self._hit(parsed, root=root) if isinstance(parsed, (Ref, DottedRef)) else None
         if hit is not None:
-            text, name = self._expression(hit), td.alias or "__".join([*hit[0], hit[1][1]])
+            text, name = self._expression(hit), td.alias or "__".join([*map(display_token, hit[0]), hit[1][1]])
             label = td.label or self.fields[hit[1]].label
         else:
             text = self._text(td.field, root=root)

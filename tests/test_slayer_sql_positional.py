@@ -15,7 +15,7 @@ from slayer.core import syntax
 from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._slayer_sql_fixtures import (
-    BASE_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE_L2, OSSIE_L2_ERROR, SLAYER, SYNTAX_ERROR, assert_rows, error,
+    BASE_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, SYNTAX_ERROR, assert_rows, error,
     parse_statement, refused, result_rows, run, scott_fixtures, seal_database,
 )
 
@@ -273,7 +273,7 @@ async def test_a_zoned_literal_is_read_as_the_cast_is(scott: SlayerQueryEngine, 
     assert await outcome(scott, COUNT + f"hiredate >= {spelling}", conformance=conformance) == want
     if backend == "duckdb" and conformance == SLAYER:
         assert want == [(9,)]
-    if conformance == OSSIE_L2:
+    if conformance == OSSIE:
         assert want is error(OSSIE_L2_ERROR)
 
 
@@ -389,7 +389,7 @@ async def test_an_aggregate_over_a_measure_in_having_and_order_by(scott: SlayerQ
 ])
 async def test_an_aggregate_over_a_measure_is_refused_under_ossie_l2(scott: SlayerQueryEngine, text: str,
                                                                      construct: str, clause: str) -> None:
-    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
     assert construct.replace(" ", "").lower() in str(refusal.construct).replace(" ", "").lower()
     assert refusal.clause == clause
     assert "AGG(sum_sal)" in refusal.hint
@@ -398,7 +398,7 @@ async def test_an_aggregate_over_a_measure_is_refused_under_ossie_l2(scott: Slay
 @MODULE_LOOP
 async def test_a_positional_value_under_ossie_l2(scott: SlayerQueryEngine, backend: str) -> None:
     text = "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno"
-    response = await run(scott, text, conformance=OSSIE_L2, parameters=[10])
+    response = await run(scott, text, conformance=OSSIE, parameters=[10])
     assert_rows(response, [(10, 8750)], backend=backend)
 
 

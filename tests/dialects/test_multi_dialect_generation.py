@@ -32,9 +32,12 @@ from tests._field_builders import literal_time_orders, log_completed_orders, log
 # flags would make the log-alias tests self-fulfilling.
 _LOG10_NATIVE_DIALECTS = frozenset({
     "sqlite", "postgres", "duckdb", "mysql", "clickhouse",
-    "bigquery", "redshift",
+    "bigquery",
     "trino", "presto", "databricks", "spark", "tsql",
 })
+#: Redshift's compute nodes run neither ``LOG10`` nor the two-argument ``LOG``: ``LOG(x)`` is base 10.
+_REDSHIFT_LOGS = {10: "LOG(ORDERS.AMOUNT)", 2: "LN(ORDERS.AMOUNT)ASDOUBLEPRECISION)/LN(2)",
+                  3: "LN(ORDERS.AMOUNT)ASDOUBLEPRECISION)/LN(3)"}
 _LOG2_NATIVE_DIALECTS = frozenset({
     "sqlite", "duckdb", "mysql", "clickhouse",
     "trino", "presto", "databricks", "spark",
@@ -227,7 +230,7 @@ class TestMultiDialectGeneration:
         sql_upper = sql.upper()
         expected = {
             "sqlite": "SLAYER_DATE_ADD(", "tsql": "DATEADD", "clickhouse": "ADDYEARS(",
-            "snowflake": "DATEADD(YEAR", "bigquery": "DATETIME_ADD(",
+            "snowflake": "DATEADD(YEAR", "bigquery": "DATETIME_ADD(", "redshift": "DATEADD(MONTH",
         }
         assert expected.get(dialect, "INTERVAL") in sql_upper
 
@@ -382,7 +385,7 @@ class TestMultiDialectGeneration:
     # formula on MySQL and T-SQL (neither has native two-arg functions), so those
     # dialects are filtered out of the direct two-arg call assertion matrix.
     @pytest.mark.parametrize(
-        "dialect", [d for d in ALL_DIALECTS if d not in ("mysql", "tsql")],
+        "dialect", [d for d in ALL_DIALECTS if d not in ("mysql", "tsql", "redshift")],
     )
     @pytest.mark.parametrize(
         "formula",
@@ -497,7 +500,9 @@ class TestLogAliasPreservation:
         )
         sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         upper_no_ws = "".join(sql.upper().split())
-        if dialect in _LOG10_NATIVE_DIALECTS:
+        if dialect == "redshift":
+            assert _REDSHIFT_LOGS[10] in upper_no_ws, sql
+        elif dialect in _LOG10_NATIVE_DIALECTS:
             assert "LOG10(ORDERS.AMOUNT)" in upper_no_ws, (
                 f"{dialect}: expected literal LOG10(amount), got:\n{sql}"
             )
@@ -526,7 +531,9 @@ class TestLogAliasPreservation:
         )
         sql = await _generate(generator=gen, query=query, dataset=log_dataset)
         upper_no_ws = "".join(sql.upper().split())
-        if dialect in _LOG2_NATIVE_DIALECTS:
+        if dialect == "redshift":
+            assert _REDSHIFT_LOGS[2] in upper_no_ws, sql
+        elif dialect in _LOG2_NATIVE_DIALECTS:
             assert "LOG2(ORDERS.AMOUNT)" in upper_no_ws, (
                 f"{dialect}: expected literal LOG2(amount), got:\n{sql}"
             )
@@ -608,6 +615,9 @@ class TestLogAliasPreservation:
         assert "LOG3(" not in upper_no_ws, (
             f"{dialect}: must not invent LOG3() — only base 10 and 2 are aliased:\n{sql}"
         )
+        if dialect == "redshift":
+            assert _REDSHIFT_LOGS[3] in upper_no_ws, sql
+            return
         # The 2-arg form must remain in some arg order.
         assert ("LOG(3,ORDERS.AMOUNT)" in upper_no_ws or "LOG(ORDERS.AMOUNT,3)" in upper_no_ws
                 or "LOG(3,CAST(ORDERS.AMOUNTASDECIMAL))" in upper_no_ws), (

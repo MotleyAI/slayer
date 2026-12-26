@@ -19,6 +19,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
 from slayer.sql.dialects import dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.athena import AthenaDialect
+from slayer.sql.dialects.base import SqlDialect
 from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.trino import PrestoFamilyDialect, TrinoDialect
 
@@ -63,14 +64,16 @@ _CONNECTION_HOOKS = frozenset({
 })
 
 
-def test_presto_differs_from_the_family_only_in_name_and_connection() -> None:
+def test_presto_differs_from_the_family_only_where_presto_differs() -> None:
+    """Presto's own translations, readers, timeout and catalog override dialect hooks; it adds no API of its own."""
     differing = {
         name for name, field in PrestoDialect.model_fields.items()
         if field.default != PrestoFamilyDialect.model_fields[name].default
     }
     assert differing <= {"sqlglot_name", "ds_type_aliases", "url_scheme", "install_extra", "sa_backend_names"}
-    own_methods = {n for n, v in vars(PrestoDialect).items() if callable(v) and not n.startswith("__")}
-    assert own_methods <= _CONNECTION_HOOKS
+    own_methods = {n for n, v in vars(PrestoDialect).items() if callable(v) and not n.startswith("_")}
+    hooks = {n for n in dir(SqlDialect) if callable(getattr(SqlDialect, n)) and not n.startswith("_")}
+    assert own_methods <= _CONNECTION_HOOKS | hooks
 
 
 def test_presto_and_athena_resolve_to_their_own_dialects() -> None:
@@ -389,13 +392,13 @@ class TestTimeoutHooks:
         TrinoDialect().restore_connection_timeout(conn, prior)
         assert conn._client_session.properties == before
 
-    def test_presto_has_no_timeout_hooks(self) -> None:
+    def test_athena_has_no_timeout_hooks(self) -> None:
         props = {"query_max_run_time": "1h"}
         conn = _conn(props)
-        prior = PrestoDialect().set_connection_timeout(conn, 30)
-        PrestoDialect().restore_connection_timeout(conn, prior)
+        prior = AthenaDialect().set_connection_timeout(conn, 30)
+        AthenaDialect().restore_connection_timeout(conn, prior)
         assert props == {"query_max_run_time": "1h"}
-        assert PrestoDialect().statement_timeout(30) is None
+        assert AthenaDialect().statement_timeout(30) is None
 
 
 # ---------------------------------------------------------------------------

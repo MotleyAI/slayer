@@ -11,7 +11,7 @@ import pytest
 
 from slayer.core.enums import TimeGranularity
 from slayer.core.errors import PartitionKeyError, ReaggregationError
-from slayer.core.keys import AggregateKey, FieldKey, Grain, TimeTruncKey
+from slayer.core.keys import AggregateKey, FieldKey, Grain, TimeTruncKey, Phase
 from slayer.engine.plan import plan_query
 
 from tests._dev1847_fixtures import (
@@ -52,6 +52,7 @@ from tests._reagg_outer_grain_fixtures import (
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.query_engine import SlayerResponse
+from slayer.ir.planned import slots_in_phase
 
 MODES = ["broadcast", "error", "associate"]
 ACCOUNT = "account_snapshots.account_id"
@@ -340,7 +341,7 @@ class TestPlanStructure:
     @staticmethod
     def _outer_slot_of(q):
         producer = _outer_attach(plan_query(query=q, bundle=bundle())).producer_plan
-        (slot,) = producer.aggregate_slots
+        (slot,) = slots_in_phase(producer.slots, phase=Phase.AGGREGATE)
         assert isinstance(slot.key, AggregateKey)
         return slot.key, producer
 
@@ -368,7 +369,7 @@ class TestPlanStructure:
 
     def test_keyless_settled_grain_is_empty(self):
         pq = plan_query(query=query(metrics=[m(f"sum({MAX_Q})")]), bundle=bundle())
-        (slot,) = _outer_attach(pq).producer_plan.aggregate_slots
+        (slot,) = slots_in_phase(_outer_attach(pq).producer_plan.slots, phase=Phase.AGGREGATE)
         assert isinstance(slot.key, AggregateKey)
         assert slot.key.partition_keys == Grain.EMPTY
 

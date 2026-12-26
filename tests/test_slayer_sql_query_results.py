@@ -280,3 +280,44 @@ CORRELATED = {
 async def test_a_correlated_subquery(scott: SlayerQueryEngine, backend: str, name: str, conformance: str) -> None:
     text, rows = CORRELATED[name]
     assert_rows(await run(scott, text, conformance=conformance), rows, backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A window over aggregates reads the statement's final groups
+# --------------------------------------------------------------------------- #
+#: Name → (statement, rows); each ordered.
+FINAL_GROUPS = {
+    "a window over the groups having keeps": (
+        "SELECT deptno, AGG(sum_sal) AS s, RANK() OVER (ORDER BY AGG(sum_sal) DESC) AS r FROM scott_model.emp "
+        "GROUP BY deptno HAVING AGG(sum_sal) < 10000 ORDER BY deptno", [(10, 8750, 2), (30, 9400, 1)]),
+    "a window ordering the groups having keeps": (
+        "SELECT deptno FROM scott_model.emp GROUP BY deptno HAVING AGG(sum_sal) < 10000 "
+        "ORDER BY RANK() OVER (ORDER BY AGG(sum_sal) DESC) LIMIT 1", [(30,)]),
+    "a window in having ranks every group": (
+        "SELECT deptno FROM scott_model.emp GROUP BY deptno HAVING AGG(sum_sal) < 10000 "
+        "AND RANK() OVER (ORDER BY AGG(sum_sal) DESC) = 2 ORDER BY deptno", [(30,)]),
+    "a window over every grouping set's rows": (
+        "SELECT deptno, AGG(sum_sal) AS s, RANK() OVER (ORDER BY AGG(sum_sal) DESC) AS r FROM scott_model.emp "
+        "GROUP BY ROLLUP (deptno) ORDER BY deptno NULLS LAST",
+        [(10, 8750, 4), (20, 10875, 2), (30, 9400, 3), (None, 29025, 1)]),
+    "qualify over every grouping set's rows": (
+        "SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY ROLLUP (deptno) "
+        "QUALIFY RANK() OVER (ORDER BY AGG(sum_sal) DESC) <= 2 ORDER BY deptno NULLS LAST",
+        [(20, 10875), (None, 29025)]),
+    "a window over grouping sets with having and a limit": (
+        "SELECT deptno, RANK() OVER (ORDER BY AGG(sum_sal) DESC) AS r FROM scott_model.emp "
+        "GROUP BY ROLLUP (deptno) HAVING AGG(sum_sal) > 9000 ORDER BY r LIMIT 2", [(None, 1), (20, 2)]),
+    "qualify over grouping sets with having": (
+        "SELECT deptno FROM scott_model.emp GROUP BY ROLLUP (deptno) HAVING AGG(sum_sal) < 20000 "
+        "QUALIFY RANK() OVER (ORDER BY AGG(sum_sal)) = 1", [(10,)]),
+    "distinct over a window of the final groups": (
+        "SELECT DISTINCT COUNT(*) OVER () AS n FROM scott_model.emp GROUP BY deptno HAVING AGG(sum_sal) < 10000",
+        [(2,)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(FINAL_GROUPS))
+async def test_a_window_reads_the_final_groups(scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    text, rows = FINAL_GROUPS[name]
+    assert_rows(await run(scott, text), rows, backend=backend)

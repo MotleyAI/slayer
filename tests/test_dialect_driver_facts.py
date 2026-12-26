@@ -35,7 +35,7 @@ _EXPECTED = {
     "bigquery": ("bigquery", None, "bigquery"),
     "sqlite": ("sqlite", None, None),
     "duckdb": ("duckdb", None, None),
-    "redshift": (None, None, None),
+    "redshift": ("redshift+redshift_connector", "redshift_connector", "redshift"),
     "trino": ("trino", None, "trino"),
     "presto": ("presto", None, "presto"),
     "athena": ("awsathena+rest", "rest", "athena"),
@@ -52,6 +52,7 @@ _EXTRA_DRIVERS = {
     "mysql": _MYSQL_EXTRA_DRIVERS,
     "mariadb": _MYSQL_EXTRA_DRIVERS,
     "motherduck": _PG_EXTRA_DRIVERS,
+    "redshift": {"redshift_connector": "redshift-connector"},
 }
 
 _STRUCTURED: dict[str, Any] = dict(host="h.example", port=1234, database="db", username="u", password="p@ss")
@@ -216,7 +217,7 @@ def test_registry_is_the_one_driver_table(monkeypatch: pytest.MonkeyPatch) -> No
         ("mariadb", "mysql+pymysql://u:p%40ss@h.example:1234/db"),
         ("clickhouse", "clickhouse+http://u:p%40ss@h.example:1234/db"),
         ("bigquery", "bigquery://u:p%40ss@h.example:1234/db"),
-        ("redshift", "redshift://u:p%40ss@h.example:1234/db"),
+        ("redshift", "redshift+redshift_connector://u:p%40ss@h.example:1234/db"),
         ("trino", "trino://u:p%40ss@h.example:1234/db"),
         ("foo", "foo://u:p%40ss@h.example:1234/db"),
         (

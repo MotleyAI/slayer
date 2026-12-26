@@ -12,6 +12,7 @@ Callbacks (so the transform is dataset-agnostic and unit-testable in isolation):
 import pytest
 import sqlglot
 
+from slayer.core.keys import display_token
 from slayer.core.enums import DataType
 from slayer.core.relationship_search import shortest_route
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
@@ -271,7 +272,7 @@ def test_multihop_ref_backed_by_real_join_graph():
         route = shortest_route(root=by_name[anchor], target=model, datasets_by_name=by_name)
         if route is None:
             return None
-        return ".".join([*route.tokens, column])
+        return ".".join([*map(display_token, route.tokens), column])
 
     r = _run("SUM(regions.population)", owner_of=lambda q, c: "regions", ref_of=ref_of)
     assert r.ok

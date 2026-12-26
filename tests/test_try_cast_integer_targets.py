@@ -6,7 +6,7 @@ import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._cast_fixtures import TRY_CAST_CASE_IDS, TRY_CAST_TARGET_CASES, check_try_cast_targets
-from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1, by_key, emit, m, make_exec_engine, q, single
+from tests._dev2101_fixtures import EXEC_BACKENDS, TIER1_DIALECTS, by_key, emit, m, make_exec_engine, q, single
 
 
 @pytest.fixture(params=EXEC_BACKENDS)
@@ -66,7 +66,7 @@ class TestBooleanSource:
         got = {int(k): _value(v, target=target) for k, v in by_key(resp, "id", "x").items()}
         assert got == {1: 0, 2: 1, 3: 1, 4: 1, 5: None}, resp.sql
 
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_emits_everywhere(self, dialect: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": "TRY_CAST(orders.amount > 15 AS INT)", "alias": "x"}]), dialect=dialect)
 
@@ -103,7 +103,7 @@ class TestUnsignedTarget:
 class TestEmission:
     @pytest.mark.parametrize("source", ["orders.code", "CAST(1.5 AS DOUBLE)", "orders.price / 2"])
     @pytest.mark.parametrize("target", ["INT", "SMALLINT", "BIGINT", "INTEGER"])
-    @pytest.mark.parametrize("dialect", TIER1)
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_integer_targets_emit_everywhere(self, dialect: str, target: str, source: str) -> None:
         await emit(q(dimensions=["orders.id", {"field": f"TRY_CAST({source} AS {target})", "alias": "x"}]),
                    dialect=dialect)

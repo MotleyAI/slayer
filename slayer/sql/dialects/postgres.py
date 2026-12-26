@@ -13,7 +13,7 @@ from pydantic import Field
 from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.json_path import JsonPath
@@ -21,7 +21,7 @@ from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
     ArrayAggOrder,
-    LIST_ELEMENT,
+    fresh_name,
     CONSTANT_INPUT,
     PORTABLE_LIBRARY,
     SET_TRANSACTION_READ_ONLY,
@@ -48,6 +48,7 @@ from slayer.sql.dialects.base import (
     at_time_zone,
     iso_text,
 )
+from slayer.sql.dialects.clock_calls import ClockCall, ClockReading
 from slayer.sql.dialects.patterns import POSTGRES, RegexFlavour
 from slayer.sql.dialects.reflection import (
     ResultColumnType,
@@ -117,8 +118,6 @@ _PG_REGEXP_COUNT_SINCE = (15, 0, 0)
 #: Functions whose rendering reads the server version.
 _PROFILED_FUNCTIONS = frozenset({"json_value", "regexp_count"})
 #: The array type both lists of ``contains_any`` / ``contains_all`` are read as, by element type.
-#: The element-set subquery's one relation: a fixed name, so every copy of the expression reads alike.
-_SET_RELATION = "__slayer_s"
 _CANONICAL_ARRAYS_BY_KIND = {
     TypeKind.TEXT: "TEXT[]", TypeKind.INT: "BIGINT[]", TypeKind.DECIMAL: "NUMERIC[]", TypeKind.DOUBLE: "DOUBLE PRECISION[]",
     TypeKind.BOOLEAN: "BOOLEAN[]", TypeKind.DATE: "DATE[]", TypeKind.TIMESTAMP: "TIMESTAMP[]",
@@ -200,12 +199,28 @@ PG_SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast"})
 PG_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
 
 
+#: Postgres's special date/time inputs read from the clock, by their day offset.
+_SPECIAL_DAYS = {"now": 0, "today": 0, "tomorrow": 1, "yesterday": -1}
+
+
+def _cast_reading(to: exp.DataType) -> ClockReading:
+    if to.is_type(exp.DataType.Type.DATE):
+        return "date"
+    if to.is_type(exp.DataType.Type.TIME, exp.DataType.Type.TIMETZ):
+        return "time"
+    return "timestamp"
+
+
 class PostgresDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMPTZ 'infinity'"
     enforces_unique_keys: ClassVar[bool] = True
     sqlglot_name: str = "postgres"
     varchar_cast_truncates: ClassVar[bool] = True
     array_cast_types: ClassVar[bool] = True
     ds_type_aliases: frozenset[str] = frozenset({"postgres", "postgresql"})
+    tier1: ClassVar[bool] = True
     vendor_cast_types: ClassVar[frozenset[DType]] = frozenset({exp.DataType.Type.MONEY})
     ilike_native: ClassVar[bool] = True
     set_all_native: ClassVar[bool] = True
@@ -226,6 +241,15 @@ class PostgresDialect(SqlDialect):
     refused_loops: dict[str, frozenset[str]] = Field(
         default_factory=lambda: {"psycopg": frozenset({"ProactorEventLoop"})},
     )
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """A cast of a special date/time input (``'now'::timestamp``, ``'today'::date``) reads the session's clock."""
+        if isinstance(node, exp.Cast) and isinstance(node.this, exp.Literal) and node.this.is_string:
+            word = str(node.this.this).strip().lower()
+            if word in _SPECIAL_DAYS:
+                return ClockCall(name="now" if word == "now" else "current_date", reading=_cast_reading(node.to),
+                                 days=_SPECIAL_DAYS[word])
+        return super().database_clock(node)
 
     database_name: ClassVar[str] = "Postgres"
     system_schemas: ClassVar[frozenset[str]] = PG_SYSTEM_SCHEMAS
@@ -410,7 +434,9 @@ class PostgresDialect(SqlDialect):
         read = exp.Cast(this=exact, to=exp.DataType.build("DOUBLE PRECISION"))
         return self._valid_json(value, case((exp.And(this=number, expression=fits), read)), native=native)
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """A DOUBLE takes the exact-tie form: its ``numeric`` cast keeps only 15 digits."""
         return self.exact_tie_round(value, digits) if floating else None
 
@@ -460,10 +486,11 @@ class PostgresDialect(SqlDialect):
         array = _CANONICAL_ARRAYS.get(element) if element is not None else None
         to = exp.DataType.build(array, dialect=self.sqlglot_name) if array else None
         typed = exp.Cast(this=values.copy(), to=to.copy()) if to is not None else values.copy()
-        e = exp.column(LIST_ELEMENT)
+        name, relation = fresh_name("e", values), fresh_name("s", values)
+        e = exp.column(name)
         rows = (exp.select(e).distinct().from_(exp.Unnest(
             expressions=[typed],
-            alias=exp.TableAlias(this=exp.to_identifier(_SET_RELATION), columns=[exp.to_identifier(LIST_ELEMENT)])))
+            alias=exp.TableAlias(this=exp.to_identifier(relation), columns=[exp.to_identifier(name)])))
             .where(is_not_null(e.copy())).order_by(e.copy()))
         absent: Expression = exp.Cast(this=exp.Null(), to=to.copy()) if to is not None else exp.Null()
         return case((is_null(values), absent), default=exp.Array(expressions=[rows]))

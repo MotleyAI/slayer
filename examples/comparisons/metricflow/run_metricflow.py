@@ -306,7 +306,7 @@ def main() -> int:
         if p.metricflow and (not args.row or p.row == args.row) and (not args.id or args.id in p.id)
     ]
     vers = ", ".join(f"{n} {version(n)}" for n in ("metricflow", "dbt-metricflow", "dbt-core", "dbt-duckdb", "duckdb"))
-    print(f"=== MetricFlow ({vers}) ===")
+    print(f"=== MetricFlow v1 ({vers}) ===")
     with tempfile.TemporaryDirectory(prefix="metricflow-probes-") as tmp_name:
         tmp = Path(tmp_name)
         db_path = tmp / "probe.duckdb"
@@ -315,8 +315,8 @@ def main() -> int:
         mf = build_engine(tmp, db_path)
         results = [(p, run_probe(mf, p, truth, args.verbose)) for p in probes]
     declared = {p.id for p in probes if p.metricflow and p.metricflow.model_declared}
-    print_summary("Summary (MetricFlow, query-only)", [(p, o) for p, o in results if p.id not in declared])
-    print_summary("Summary (MetricFlow, model-declared)", [(p, o) for p, o in results if p.id in declared])
+    print_summary("Summary (MetricFlow v1, query-only)", [(p, o) for p, o in results if p.id not in declared])
+    print_summary("Summary (MetricFlow v1, model-declared)", [(p, o) for p, o in results if p.id in declared])
     return 1 if any(o.status == FAIL for _, o in results) else 0
 
 

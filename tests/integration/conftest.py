@@ -53,6 +53,9 @@ try:
 except ImportError:
     pass
 
+# The shared Presto-family checks run as tests: rewrite their asserts as pytest does a test module's.
+pytest.register_assert_rewrite("tests.integration._presto_family_suite")
+
 JDBC_DRIVER_VERSION = "18.3.0"
 JDBC_DRIVER_URL = (
     "https://repo1.maven.org/maven2/org/apache/arrow/flight-sql-jdbc-driver/"

@@ -179,8 +179,8 @@ async def test_a_model_scoped_metric_calling_a_declared_aggregation_loads_and_ev
 async def test_a_declared_aggregations_model_scoped_metric_evaluates_under_ossie_layer_3(backend: str) -> None:
     """Spec scenario: A declared aggregation's model-scoped metric evaluates under Ossie Layer 3."""
     async with document_engine(backend=backend, documents=(declared_doc(backend),)) as engine:
-        assert await value(engine, "orders.dt", conformance="ossie-l3") == 1300.0
-        assert await value(engine, "mdt", conformance="ossie-l3") == 1300.0
+        assert await value(engine, "orders.dt", conformance="ossie") == 1300.0
+        assert await value(engine, "mdt", conformance="ossie") == 1300.0
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

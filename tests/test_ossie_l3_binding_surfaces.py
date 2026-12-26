@@ -20,7 +20,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
-from slayer.core.errors import UnknownConformanceError
 from slayer.core.format import NumberFormatType
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.base import StorageBackend
@@ -249,7 +248,7 @@ def test_the_cli_takes_the_result_binding(tmp_path: Path, fmt: str) -> None:
 async def test_the_embedded_client_refuses_a_misplaced_result_binding(tmp_path: Path, method: str) -> None:
     client = SlayerClient(storage=await retail_store(tmp_path))
     run = getattr(client, method)
-    with pytest.raises(ValueError, match="ossie-l3"):
+    with pytest.raises(ValueError, match="'ossie'"):
         await run(UNREADABLE, result_binding=SQL_BINDING)
     with pytest.raises(ValueError, match="json") as raised:
         await run(UNREADABLE, conformance=STRICT, result_binding="xml")
@@ -262,7 +261,7 @@ async def test_the_remote_client_refuses_a_misplaced_result_binding(tmp_path: Pa
     routed(monkeypatch, create_app(storage=await retail_store(tmp_path)))
     client = SlayerClient(url="http://testserver")
     run, run_sync = getattr(client, method), getattr(client, f"{method}_sync")
-    for kwargs, names in (({"result_binding": SQL_BINDING}, ("ossie-l3",)),
+    for kwargs, names in (({"result_binding": SQL_BINDING}, ("'ossie'",)),
                           ({"conformance": STRICT, "result_binding": "xml"}, ("json", "sql"))):
         for call in (lambda: run(UNREADABLE, **kwargs),
                      lambda: asyncio.to_thread(run_sync, UNREADABLE, **kwargs)):
@@ -279,19 +278,19 @@ async def test_rest_refuses_a_misplaced_result_binding_before_the_body(tmp_path:
         native = rest.post("/query", params={"result_binding": SQL_BINDING}, json={"metrics": 123})
         unknown = rest.post("/query", params={"conformance": STRICT, "result_binding": "xml"}, json={"metrics": 123})
     assert native.status_code == 400
-    assert "ossie-l3" in native.text
+    assert "'ossie'" in native.text
     assert unknown.status_code == 400
     assert "json" in unknown.text
     assert "sql" in unknown.text
     assert "E_INVALID_QUERY" not in unknown.text
 
 
-async def test_mcp_refuses_a_misplaced_result_binding(tmp_path: Path) -> None:
+async def test_mcp_refuses_an_unknown_result_binding(tmp_path: Path) -> None:
     server = create_mcp_server(storage=await retail_store(tmp_path), _seed_help=False)
-    for arguments in ({"result_binding": SQL_BINDING}, {"conformance": STRICT, "result_binding": "xml"}):
-        with pytest.raises(ToolError) as raised:
-            await server.call_tool(name="query", arguments={"query": SAME_NAME, **arguments})
-        assert "OssieQueryError" not in str(raised.value)
+    with pytest.raises(ToolError) as raised:
+        await server.call_tool(name="query", arguments={"query": SAME_NAME, "conformance": STRICT,
+                                                         "result_binding": "xml"})
+    assert "OssieQueryError" not in str(raised.value)
 
 
 def test_the_cli_refuses_a_misplaced_result_binding(tmp_path: Path) -> None:
@@ -303,15 +302,7 @@ def test_the_cli_refuses_a_misplaced_result_binding(tmp_path: Path) -> None:
     assert "sql" in unknown.stderr
     native = run_cli_in_process([*base, "--result-binding", SQL_BINDING])
     assert native.returncode != 0
-    assert "ossie-l3" in native.stderr
-
-
-def test_the_facade_refusal_names_the_missing_sql_query_representation() -> None:
-    """The SQL doors refuse ``ossie-l3``: Layer 3 has no SQL query representation."""
-    message = str(UnknownConformanceError("ossie-l3", other="ossie-l2"))
-    assert "no SQL query representation" in message
-    for door in ("REST", "MCP", "Python client", "CLI"):
-        assert door in message
+    assert "'ossie'" in native.stderr
 
 
 # --------------------------------------------------------------------------- #

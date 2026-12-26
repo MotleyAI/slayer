@@ -6,17 +6,16 @@ upstream). See DEV-1608 §3.
 """
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 
 from pydantic import BaseModel, Field
 
-from slayer.core.names import IDENTIFIER_RE
+from slayer.core.minting import mint
+from slayer.core.names import IDENTIFIER_RE, begins_a_word
 
 _JINJA_RE = re.compile(r"\{\{|\{%|%\}|\}\}")
 _LITERAL_RE = re.compile(r"'(?:''|[^'])*'")  # SQL string literal, doubled-quote aware
 _REF_RE = re.compile(r"\{([^{}]+)\}")
-_MARKER_PREFIX = "__slayer_member_"
-_PHYSICAL_PREFIX = "__slayer_physical_"
 _IDENT_RE = re.compile(r'"(?:[^"]|"")+"|[A-Za-z_]\w*')
 
 # Operand forms accepted inside a join ON clause.
@@ -99,11 +98,21 @@ class CubeSql(BaseModel):
         return out
 
 
-def member_marker(index: int) -> str:
-    return f"{_MARKER_PREFIX}{index}__"
+class MarkerPrefixes(BaseModel, frozen=True):
+    """The prefixes of a cube's markers, minted so that none begins a word of its SQL."""
+
+    member: str
+    physical: str
+
+    @classmethod
+    def of(cls, texts: Iterable[str]) -> "MarkerPrefixes":
+        """The prefixes for a cube whose strings, as decoded, are ``texts``."""
+        avoid = begins_a_word("\n".join(texts))
+        return cls(member=mint("member_", taken=(), avoid=avoid), physical=mint("physical_", taken=(), avoid=avoid))
 
 
-def classify_cube_refs(text: str, *, cube: str, members: Collection[str], start: int = 0) -> CubeSql:
+def classify_cube_refs(text: str, *, cube: str, members: Collection[str], prefixes: MarkerPrefixes,
+                       start: int = 0) -> CubeSql:
     """Translate ``text``'s Cube refs: ``{CUBE}.x`` / ``{<cube>}.x`` → physical ``x``; ``{other}.x`` → a marker for
     ``other``'s physical ``x``; ``{m}`` / ``{CUBE.m}`` / ``{<cube>.m}`` → a member marker; ``{other.m}`` →
     ``other.m``; ``{CUBE}`` → the cube name. Markers are numbered from ``start``."""
@@ -115,7 +124,8 @@ def classify_cube_refs(text: str, *, cube: str, members: Collection[str], start:
         if m.start() < last or any(s <= m.start() < e for s, e in literal_spans):
             continue
         out.append(text[last:m.start()])
-        replacement, last = _classify(m, text=text, cube=cube, members=members, found=found, start=start)
+        replacement, last = _classify(m, text=text, cube=cube, members=members, found=found, start=start,
+                                      prefixes=prefixes)
         out.append(replacement)
     out.append(text[last:])
     found.text = "".join(out)
@@ -123,7 +133,7 @@ def classify_cube_refs(text: str, *, cube: str, members: Collection[str], start:
 
 
 def _classify(m: re.Match[str], *, text: str, cube: str, members: Collection[str], found: CubeSql,
-              start: int) -> tuple[str, int]:
+              start: int, prefixes: MarkerPrefixes) -> tuple[str, int]:
     """One brace ref's replacement and the position after it; markers are recorded on ``found``."""
     parts = m.group(1).strip().split(".")
     end = m.end()
@@ -132,7 +142,7 @@ def _classify(m: re.Match[str], *, text: str, cube: str, members: Collection[str
         if parts[0] in ("CUBE", cube):
             return "", end + 1  # `{CUBE}.col` → `col`
         if (col := _IDENT_RE.match(text, end + 1)) is not None:
-            marker = f"{_PHYSICAL_PREFIX}{index}__"
+            marker = f"{prefixes.physical}{index}__"
             found.foreign[marker] = ForeignRef(cube=parts[0], column=col.group(0))
             return marker, col.end()
     if parts == ["CUBE"]:
@@ -140,7 +150,7 @@ def _classify(m: re.Match[str], *, text: str, cube: str, members: Collection[str
     if len(parts) == 1 or (len(parts) == 2 and parts[0] in ("CUBE", cube)):
         if parts[-1] not in members:
             found.unknown.append(parts[-1])
-        marker = member_marker(index)
+        marker = f"{prefixes.member}{index}__"
         found.members[marker] = parts[-1]
         return marker, end
     return m.group(1).strip(), end

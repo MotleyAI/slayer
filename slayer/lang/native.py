@@ -7,6 +7,17 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict
 
 
+class WrittenPart(BaseModel):
+    """A native entry of query ``stage`` (``None`` for the final one) — its list ``kind`` and ``index`` there, and its
+    ``native`` alias or filter text — with the statement part it lowers, as written."""
+
+    stage: Optional[str] = None
+    kind: str
+    index: int
+    text: str
+    native: Optional[str] = None
+
+
 class Native(BaseModel):
     """A native query object: its population (``None`` without ``FROM``), positions, filters (native text), ordering,
     row limits, whether its dimension values are distinct, its ``EXTEND`` entries, the query-local relationships of its
@@ -26,6 +37,21 @@ class Native(BaseModel):
     extensions: List[Dict[str, Any]] = []
     relationships: List[Dict[str, Any]] = []
     settings: Dict[str, Any] = {}
+    #: Read as a native query reads it (``native_names``): its placeholders bind as a native query's do.
+    native_names: bool = False
+    #: The statement part behind each entry, as written; a filter's by its native text; each order entry's.
+    written: List[WrittenPart] = []
+    conditions: Dict[str, str] = {}
+    order_texts: List[str] = []
+
+    def provenance(self, stage: Optional[str]) -> List[WrittenPart]:
+        """Each entry, filter and order entry of this query, as query ``stage``, with the part it lowers."""
+        out = [w.model_copy(update={"stage": stage}) for w in self.written]
+        out += [WrittenPart(stage=stage, kind="filters", index=i, text=self.conditions[f], native=f)
+                for i, f in enumerate(self.filters) if f in self.conditions]
+        if len(self.order_texts) == len(self.order):
+            out += [WrittenPart(stage=stage, kind="order", index=i, text=t) for i, t in enumerate(self.order_texts)]
+        return out
 
     def dump(self, name: Optional[str] = None) -> Dict[str, Any]:
         out: Dict[str, Any] = {"population": self.population} if self.population is not None else {}

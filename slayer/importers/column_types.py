@@ -14,11 +14,11 @@ from sqlglot.schema import MappingSchema
 from slayer.core.enums import DataType, NUMERIC_DATATYPES, TEMPORAL_DATATYPES, finer_datatype
 from slayer.live_schema.ingestion import introspect_table_columns
 from slayer.live_schema.schema_scope import live_name, table_live_parts, table_schema_ref
-from slayer.importers.physical import PhysicalIndex, case_insensitive, live_exact_name
+from slayer.importers.physical import PhysicalIndex, case_insensitive
 from slayer.database.client import ResultColumnType, SqlClient, render_type_probe
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, dialect_for_ds_type, get_dialect
 from slayer.sql.dialects.base import slayer_type_of
-from slayer.sql.naming import denoted_name
+from slayer.sql.naming import denoted_live_name, denoted_name
 from slayer.sql.render.parse import parse_expression, parse_query, parse_table
 
 Typed = tuple[DataType, DataType | None]
@@ -110,7 +110,7 @@ def _is_star(select: exp.Expr) -> bool:
 async def _table_columns(*, client: SqlClient, table: exp.Table,
                          dialect: SqlDialect) -> list[tuple[str, ResultColumnType]]:
     """``table``'s live columns in SQLAlchemy's spelling; raises ``ValueError`` when it is not found."""
-    *qualifiers, name = table_live_parts(table)
+    *qualifiers, name = table_live_parts(table, dialect=dialect)
     ref = await table_schema_ref(catalog=qualifiers[-2] if len(qualifiers) > 1 else None,
                                  schema=qualifiers[-1] if qualifiers else None, client=client)
     columns = await introspect_table_columns(client=client, table_name=name, ref=ref)
@@ -134,7 +134,7 @@ async def _query_labels(*, client: SqlClient, query: exp.Query, dialect: SqlDial
                 node = mapping
                 for part in table.parts[:-1]:
                     node = node.setdefault(part.name, {})
-                node[table.name] = {live_exact_name(name, dialect=dialect): "unknown" for name, _ in
+                node[table.name] = {denoted_live_name(name, dialect=dialect): "unknown" for name, _ in
                                     await _table_columns(client=client, table=table, dialect=dialect)}
         schema = MappingSchema(mapping, dialect=dialect.sqlglot_name, normalize=False)
         for i in stars:
@@ -170,7 +170,7 @@ class LiveSource:
         self.result_types: dict[str, ResultColumnType] = dict(found)
         self.columns: dict[str, Typed] = {name: _typed(t) for name, t in found}
         self._index = PhysicalIndex([], dialect=source.sqlglot_name, live=self.names)
-        self._by_exact = {live_exact_name(name, dialect=source): _typed(t) for name, t in found}
+        self._by_exact = {denoted_live_name(name, dialect=source): _typed(t) for name, t in found}
         keys = [self._label_key(label) for label in labels or []]
         self._duplicated = frozenset(k for k in keys if keys.count(k) > 1)
 

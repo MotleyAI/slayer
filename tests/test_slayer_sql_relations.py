@@ -19,7 +19,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import dataset, document_text, field, metric
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE_L2, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
+    COLUMN_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE, RELATION_ERROR, UNSUPPORTED_ERROR, Backend, assert_rows, refused, run,
     scott_engine, scott_fixtures,
 )
 
@@ -164,9 +164,9 @@ async def test_a_mixed_case_document_dataset_is_in_its_document(backend: Backend
         metrics=[metric("total_quantity", "SUM(quantity)")])])
     async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[mixed]) as engine:
         response = await run(engine, 'SELECT AGG(total_quantity) AS q FROM mixed_model."Orders"')
-        refusal = await refused(engine, f'SELECT id FROM {QUERY_DS}."Orders"', RELATION_ERROR)
+        through_datasource = await run(engine, f'SELECT id FROM {QUERY_DS}."Orders" ORDER BY id')
     assert_rows(response, [(5,)], backend=backend)
-    assert refusal.name == f'{QUERY_DS}.Orders'
+    assert_rows(through_datasource, [(1,), (2,)], backend=backend)
 
 
 async def test_an_unreadable_document_of_an_unregistered_datasource_breaks_no_catalog(tmp_path: Path) -> None:
@@ -270,7 +270,7 @@ async def test_a_qualified_column(scott: SlayerQueryEngine, backend: str, text: 
 
 @MODULE_LOOP
 async def test_an_alias_hides_the_relation_name(scott: SlayerQueryEngine) -> None:
-    refusal = await refused(scott, "SELECT emp.deptno FROM scott_model.emp e", COLUMN_ERROR, conformance=OSSIE_L2)
+    refusal = await refused(scott, "SELECT emp.deptno FROM scott_model.emp e", COLUMN_ERROR, conformance=OSSIE)
     assert refusal.name in ("emp", "emp.deptno")
 
 

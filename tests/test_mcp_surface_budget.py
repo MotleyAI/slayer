@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import re
 import tempfile
 import warnings
@@ -17,6 +16,7 @@ from pydantic import BaseModel, Field
 from pydantic.json_schema import PydanticJsonSchemaWarning
 
 import slayer.mcp.server as server_mod
+from scripts.mcp_surface_report import build_parser, report, served_tools
 from slayer.mcp.server import create_mcp_server
 from slayer.memories.help_seed import load_help_topics
 from slayer.storage.yaml_storage import YAMLStorage
@@ -33,9 +33,10 @@ from tests._mcp_idiom_fixtures import (
 )
 
 DESCRIPTION_BUDGET = 2048
-# The query schema ships with every request; the measured size + ~10%, raised for the SQL-grammar guidance.
-QUERY_SCHEMA_BUDGET = 32_000
-FIVE_TOPICS = {"help.aggregations", "help.transforms", "help.time", "help.relationships", "help.queries"}
+#: The full server's tool-list size in chars: the total after compaction (61,293) plus a little headroom.
+TOTAL_SURFACE_BUDGET = 62_000
+_TOOL_CONFIG_ENV = ("SLAYER_READ_ONLY_STORAGE", "SLAYER_MCP_ALWAYS_LOAD_QUERY")
+FIVE_TOPICS = {"aggregations", "transforms", "time", "relationships", "queries"}
 
 #: Distinctive guidance phrase → its one owning ($defs model, field) in the query schema.
 MARKER_OWNERS: dict[str, tuple[str, str]] = {
@@ -138,10 +139,11 @@ def _query_texts() -> dict[tuple[str, ...], str]:
 
 
 def _inspect_call_refs(text: str) -> list[set[str]]:
-    """The ``memory:help.*`` ids inside each ``inspect(...)`` call in ``text``."""
+    """The ``help:<topic>`` ids inside each ``inspect(..., entity_type='help')`` call in ``text``."""
     return [
-        set(re.findall(r"memory:(help(?:\.\w+)+)", call))
+        set(re.findall(r"help:(\w+(?:\.\w+)*)", call))
         for call in re.findall(r"inspect\((.*?)\)", text, re.S)
+        if re.search(r"""entity_type=['"]help['"]""", call)
     ]
 
 
@@ -323,7 +325,7 @@ def test_name_describes_when_a_stage_is_needed() -> None:
         "filters). Compute the value in an inner stage and filter in the outer one. An outer stage sees the "
         "inner result's columns with dotted paths flattened to __: an inner dimension customers.regions.name "
         "is customers__regions__name outside; a metric keeps its name. More: "
-        'inspect(reference=["memory:help.queries"], entity_type="memory").'
+        'inspect(reference=["help:queries"], entity_type="help").'
     )
 
 
@@ -334,9 +336,11 @@ def test_dimensions_require_a_readable_label() -> None:
     )
 
 
-def test_query_schema_within_size_budget() -> None:
-    size = len(json.dumps(_tools()["query"].input_schema))
-    assert size <= QUERY_SCHEMA_BUDGET, f"query inputSchema is {size} chars"
+def test_total_surface_within_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _TOOL_CONFIG_ENV:
+        monkeypatch.delenv(name, raising=False)
+    total = report(tools=served_tools(build_parser().parse_args([]))).chars
+    assert total <= TOTAL_SURFACE_BUDGET, f"the MCP tool list is {total} chars"
 
 
 # --------------------------------------------------------------------------- #
@@ -411,7 +415,7 @@ def test_no_example_groups_by_an_id() -> None:
 
 def test_intro_time_deep_dive_line_drops_gaps() -> None:
     intro = next(t.learning for t in load_help_topics() if t.id == "help.intro")
-    line = re.search(r"^- `memory:help\.time`.*?(?=^- |\Z)", intro, re.M | re.S)
+    line = re.search(r"^- \[help:time\]\(help:time\).*?(?=^- |\Z)", intro, re.M | re.S)
     assert line is not None
     assert "gaps" not in line.group(0)
 
@@ -432,7 +436,7 @@ def test_refinement_clauses_point_to_the_query_fields() -> None:
 
 def test_metric_expression_points_to_the_metrics_field() -> None:
     extension = _tools()["query"].input_schema["$defs"]["DatasetExtension"]["properties"]["metrics"]
-    [metric] = [form["items"] for form in extension["anyOf"] if form.get("type") == "array"]
+    metric = extension["items"]
     text = metric["properties"]["expression"].get("description") or ""
     assert "metrics" in text
     assert len(text) <= 200, text

@@ -17,6 +17,7 @@ import pytest
 
 from slayer.core.deprecation import DeprecatedInputFutureWarning
 from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.warnings import SlayerStoredUpgradeNeededWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.migrations import CURRENT_VERSIONS
@@ -91,7 +92,8 @@ class TestStoredFieldSql:
             assert dumped_field(loaded, "label")["expression"] == '"Label"'
             assert dumped_field(loaded, "doubled")["expression"] == {"nonportable_dialects": [entry("DUCKDB", "amount * 2")]}
             assert dumped_field(loaded, "ratio")["expression"] == {"nonportable_dialects": [entry("DUCKDB", "items.doubled / qty")]}
-            assert not [w for w in caught if issubclass(w.category, FutureWarning)]
+            assert not [w for w in caught if issubclass(w.category, FutureWarning)
+                and not isinstance(w.message, SlayerStoredUpgradeNeededWarning)]
             assert stored_bytes(backend=backend, base=base, name="items") == before
             assert (await asyncio.to_thread(upgrade, store_path(storage))).code == 0
             assert_current(ossie_document(backend=backend, base=base, name="items"))

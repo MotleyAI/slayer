@@ -29,6 +29,7 @@ from slayer.core.errors import ArrayAggUnsupportedError
 from slayer.core.models import VALUE_PLACEHOLDER, reserved_value_param_message
 from slayer.sql.dialects.base import ArrayAggOrder, SqlDialect, is_decimal_aggregate, is_stat_agg1, is_stat_agg2
 from slayer.sql.render.row_expr import data_type_target, int_value
+from slayer.sql.render.clock import with_zone_clock
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 
 # Which mechanism renders an aggregation. Retained as data so the generator's
@@ -289,7 +290,7 @@ def _expression_aggregate(spec: AggregateSpec, *, dialect: SqlDialect) -> Expres
     # A source ``DatasetField.filter`` is already baked into the value.
     bindings[VALUE_PLACEHOLDER] = exp.Star() if spec.value is None else _expression_value(spec, dialect=dialect)
     try:
-        return template.render(bindings)
+        return template.render(bindings, own=lambda tree: with_zone_clock(tree, dialect=dialect))
     except SqlTemplateError as e:
         raise SqlTemplateError(f"Aggregation '{agg_name}': {e}") from e
 

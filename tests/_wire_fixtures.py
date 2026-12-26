@@ -21,7 +21,7 @@ from slayer.core.policy import SessionPolicy
 from slayer.flight import _flight_sql_pb2 as fsql_pb
 from tests._dev2172_fixtures import FacadeStore, PgResult, Servers, serve
 from tests._ossie_gate_fixtures import QUERY_DS, Table, file_provider, query_engine, query_fixture
-from tests._slayer_sql_fixtures import OSSIE_L2, SLAYER
+from tests._slayer_sql_fixtures import OSSIE, SLAYER
 
 #: The schema scott's relations are advertised under.
 MODEL = "scott_model"
@@ -272,4 +272,4 @@ def field_metadata(field: pa.Field, key: bytes) -> str | None:
     return value.decode() if value is not None else None
 
 
-__all__ = ["OSSIE_L2", "SLAYER", "Servers"]
+__all__ = ["OSSIE", "SLAYER", "Servers"]

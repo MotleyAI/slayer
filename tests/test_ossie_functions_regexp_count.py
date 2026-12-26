@@ -14,7 +14,7 @@ from tests._dev2120_fixtures import patch_profile
 from tests._ossie_functions_fixtures import (
     BACKENDS, assert_twins, by_id, emit_fn, execute_offline, fn_body, fn_engine, fn_query, named,
 )
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS
 
 
 @pytest.fixture(scope="module", params=BACKENDS)
@@ -58,14 +58,14 @@ class TestCounts:
             return
         assert _ints(by_id(await engine.execute(EMPTY_MATCH))) == {1: 4}
 
-    @pytest.mark.parametrize("dialect", [d for d in TIER1 if d != "mysql"])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in ("mysql", "mariadb")])
     async def test_empty_match_emits_or_is_refused_at_plan_time(self, dialect: str) -> None:
         try:
             await emit_fn(EMPTY_MATCH, dialect=dialect)
         except QueryTypeError as exc:
             assert "regexp_count" in str(exc), str(exc)
 
-    @pytest.mark.parametrize("dialect", [d for d in TIER1 if d != "mysql"])
+    @pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d not in ("mysql", "mariadb")])
     async def test_emits(self, dialect: str) -> None:
         await emit_fn(fn_query(named("regexp_count(fn.status, 'n')", "a"), named("regexp_count(fn.status, 'n', 'i')",
                                                                                    "b")), dialect=dialect)
@@ -87,12 +87,13 @@ RUNS = {"dry-run": _dry_run, "execution": execute_offline}
 
 
 class TestMySQL:
+    @pytest.mark.parametrize(("dialect", "database"), [("mysql", "MySQL"), ("mariadb", "MariaDB")])
     @pytest.mark.parametrize("run", sorted(RUNS))
-    async def test_refused(self, run: str) -> None:
+    async def test_refused(self, run: str, dialect: str, database: str) -> None:
         with pytest.raises(UnsupportedServerFunctionError) as info:
-            await RUNS[run](COUNT_QUERY, dialect="mysql")
+            await RUNS[run](COUNT_QUERY, dialect=dialect)
         assert "regexp_count" in str(info.value), str(info.value)
-        assert "MySQL" in str(info.value), str(info.value)
+        assert database in str(info.value), str(info.value)
 
 
 class TestVersionGates:

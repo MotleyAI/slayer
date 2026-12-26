@@ -9,6 +9,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequ
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
+from slayer.core.keys import KeyPath
 from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.granularity import CustomGranularity
@@ -83,7 +84,7 @@ class LinkageAnchor(BaseModel):
     #: The path's datasets, sorted.
     datasets: Tuple[str, ...]
     #: Each branch from the reader: its route and the key its last hop reaches, non-NULL iff the branch matched.
-    branches: Tuple[Tuple[Tuple[str, ...], str], ...] = ()
+    branches: Tuple[Tuple[KeyPath, str], ...] = ()
 
     @property
     def display(self) -> str:
@@ -195,6 +196,8 @@ class ResolvedSourceBundle(BaseModel):
     # anchor when its metrics plan its rows.
     stored_supplies: Dict[Tuple[str, str], RowSupply] = Field(default_factory=dict)
     stored_anchors: Dict[Tuple[str, str], StageAnchor] = Field(default_factory=dict)
+    #: Each stored query-backed dataset's stage identities, by stage name, minted once for the statement.
+    stored_identities: Dict[str, Dict[str, str]] = Field(default_factory=dict)
     # The row supply of the stage being planned (its producers inherit it), and its anchor when its metrics plan it.
     row_supply: Optional[RowSupply] = None
     stage_anchor: Optional[StageAnchor] = None
@@ -355,8 +358,8 @@ def _absorb_into(
         hit = next((d for d in declared if d.to == j.to and _absorbs(d, j, reverse=False)), None)
         if hit is not None and j.name is not None and hit.name is None:
             aliases.setdefault(id(hit), []).append(j.name)
-        if hit is not None or _declared_back(j, name=name, datasets=datasets) or (
-                j.name is not None and any(d.name == j.name for d in declared)):
+        if hit is not None or _declared_back(j, name=name, datasets=datasets) or any(
+                d.name is not None and d.name == (j.name or j.to) for d in declared):
             dropped.add(id(j))
     if not dropped:
         return None

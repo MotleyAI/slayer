@@ -31,7 +31,6 @@ from slayer.core.granularity import (
 from slayer.graphql.names import ROW_COUNT, GraphQLNames, OfferedFunction
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset, builtin_semantics
-from slayer.core.names import RESERVED_NAME_PREFIX
 from slayer.core.query import extract_variable_refs, mode_a_texts
 from slayer.core.syntax import (
     AggCall,
@@ -353,13 +352,12 @@ def _component_digests(datasets: list[SlayerDataset]) -> dict[str, str]:
 
 
 def _undefaulted(dataset: SlayerDataset) -> set[str]:
-    """The query variables ``dataset`` reads outside a ``{? ?}`` block and gives no default, ``__slayer_`` ones
-    left out."""
+    """The query variables ``dataset`` reads outside a ``{? ?}`` block and gives no default."""
     read = {name for _, text in mode_a_texts(dataset) for name in extract_variable_refs(text)[0]}
     portable = (portable_text(f.expression) for f in dataset.fields)
     read.update(name for text in [*portable, *(m.text for m in dataset.metrics)] if text
                 for name in variable_names(text))
-    return {n for n in read - set(dataset.query_variables) if not n.startswith(RESERVED_NAME_PREFIX)}
+    return read - set(dataset.query_variables)
 
 
 def _typing_variables(datasets: list[SlayerDataset]) -> dict[str, dict[str, Any]]:

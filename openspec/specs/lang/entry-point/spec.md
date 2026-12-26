@@ -8,15 +8,23 @@ database, and what it shares with a native query run.
 
 ### Requirement: The engine runs a SLayer SQL statement
 The engine SHALL offer `execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False,
-data_source=None, conformance="slayer")` and a synchronous twin, returning the response type `execute`
+data_source=None, conformance="slayer", row_cap=None)` and a synchronous twin, returning the response type `execute`
 returns. `variables`, `dry_run`, `explain` and `data_source` SHALL mean what they mean on `execute`:
 placeholder values, the generated SQL without running it, the database's plan, and the datasource names
 resolve in. `parameters` SHALL be the values of the statement's positional placeholders, in order
 (`lang/statements`); giving more values than the statement has placeholders SHALL be refused with a typed error
-naming both counts. `conformance` SHALL be `slayer` or `ossie-l2` (`lang/conformance`); any other value, `ossie-l3`
-included, SHALL be refused with an error naming those two values, before the statement is read. The Postgres wire and
-Flight SQL SHALL run their data statements through this entry point (`facade/statements`). No other surface SHALL
-change: the MCP tools, the REST routes and the CLI behave as before.
+naming both counts. `conformance` SHALL be `slayer` or `ossie` (`lang/conformance`). The value `ossie-l2` SHALL be
+read as `ossie`, the response carrying one deprecation warning naming `ossie`; any other value, `ossie-l3` included,
+SHALL be refused with an error naming `slayer` and `ossie`, before the statement is read. `row_cap`, when given,
+SHALL bound the rows of a statement whose own outermost query sets no row limit (`LIMIT` or `FETCH`, a placeholder
+count included): it returns at most `row_cap` rows, the limit reaching the database as `row_cap + 1` rows so a cut is
+detected without reading the rest, and a response cut short SHALL carry a truncation warning whose hint says to add a
+`LIMIT` to the statement. Whether the outermost query sets a row limit SHALL be judged from the converted statement,
+never from its text: a limit inside a subquery, a CTE or a set operation's input does not count, and an `OFFSET`
+alone sets none. A statement answered without a database (`DESCRIBE`, a select list of constants) SHALL be cut to
+`row_cap` rows the same way. A dry run SHALL never carry the truncation warning; an explain plan SHALL be cut like
+rows. The Postgres wire and Flight SQL SHALL run their data statements through this entry point
+(`facade/statements`), and so SHALL MCP, REST, the CLI and the Python client (`lang/surfaces`).
 
 #### Scenario: A statement runs
 - **WHEN** `execute_slayer_sql("SELECT AGG(emp_count) AS n FROM scott_model.emp")` and its synchronous twin run
@@ -27,12 +35,12 @@ change: the MCP tools, the REST routes and the CLI behave as before.
 - **THEN** the response carries the generated SQL and no rows, and no query reaches the database
 
 #### Scenario: An unknown conformance
-- **WHEN** a statement runs with `conformance="ossie-l3"` or `conformance="ossie"`
-- **THEN** it fails with an error naming `slayer` and `ossie-l2`, and the statement is not read
+- **WHEN** a statement runs with `conformance="ossie-l3"` or `conformance="strict"`
+- **THEN** it fails with an error naming `slayer` and `ossie`, and the statement is not read
 
 #### Scenario: The native entry point does not take ossie-l2
 - **WHEN** `execute(query, conformance="ossie-l2")` runs
-- **THEN** it fails as `queries/ossie-l3-binding` › The conformance is chosen beside the query requires, naming `slayer` and `ossie-l3`
+- **THEN** it fails as `queries/ossie-l3-binding` › The conformance is chosen beside the query requires, naming `slayer` and `ossie`
 
 #### Scenario: Positional values
 - **WHEN** `execute_slayer_sql("SELECT AGG(emp_count) AS n FROM scott_model.emp WHERE deptno = $1", parameters=[10])` runs, and again with `parameters=[10, 20]`
@@ -41,6 +49,26 @@ change: the MCP tools, the REST routes and the CLI behave as before.
 #### Scenario: A value never reaches the database as statement text
 - **WHEN** the first call runs with `dry_run=True`
 - **THEN** the generated SQL compares `deptno` with the literal `10`, built as the SQL of a literal `10` in the statement is
+
+#### Scenario: The deprecated spelling
+- **WHEN** `SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno` runs with `conformance="ossie-l2"`
+- **THEN** it returns the rows it returns with `conformance="ossie"`, and the response carries exactly one deprecation warning naming `ossie`
+
+#### Scenario: A row cap bounds a statement without a limit
+- **WHEN** `SELECT empno FROM scott_model.emp ORDER BY empno` runs with `row_cap=5`, then with `dry_run=True` and `row_cap=5`
+- **THEN** the first returns 5 rows and a truncation warning whose hint names `LIMIT`, and the second's SQL limits the rows to 6 and carries no truncation warning
+
+#### Scenario: A statement's own limit is trusted
+- **WHEN** `SELECT empno FROM scott_model.emp ORDER BY empno LIMIT 10` runs with `row_cap=5`, and so does the same statement with `LIMIT $1` and `parameters=[10]`
+- **THEN** each returns 10 rows and no truncation warning
+
+#### Scenario: Only the outermost limit counts
+- **WHEN** `SELECT empno FROM (SELECT empno FROM scott_model.emp ORDER BY empno LIMIT 10) e`, `SELECT empno FROM scott_model.emp UNION ALL (SELECT empno FROM scott_model.emp LIMIT 1)` and `SELECT empno FROM scott_model.emp ORDER BY empno OFFSET 2` each run with `row_cap=5`
+- **THEN** each returns 5 rows and a truncation warning
+
+#### Scenario: A statement answered without a database is cut too
+- **WHEN** `DESCRIBE scott_model.emp` runs with `row_cap=3`
+- **THEN** it returns the first 3 of its rows and a truncation warning
 
 ### Requirement: A statement runs as a native query
 Every statement SHALL be converted to a native query, or to a list of native query stages, and SHALL reach a
@@ -60,3 +88,42 @@ when its conversion fails.
 #### Scenario: A refused statement reads nothing
 - **WHEN** `SELECT AGG(sal) FROM scott_model.emp` runs
 - **THEN** it fails with its typed error and no query reaches the database
+
+### Requirement: A refusal of a statement names its place and its fix in SQL
+When the native query a statement converts to is refused by the engine's checks, the error SHALL keep the error type
+and summary line the native query's refusal has, and SHALL name where it fails and how to fix it in SQL terms. Its
+place SHALL be the statement's own part, as written: a select item by its alias, else by its text; a condition of
+`WHERE` or `HAVING` by its text; an `ORDER BY` item by its text — in the outer query, a CTE, a subquery or a set
+operation's input alike. A refusal with no single such part SHALL name no place, and SHALL never name a name the
+engine minted. Its fix SHALL be spelled as the statement spells it: a grouping key as `GROUP BY`, a time bucket as a
+`date_trunc('<unit>', <date>)` item, the time axis as the `main_time_dimension` statement setting, the population as
+the `FROM` dataset, an ungrouped read as a statement without `GROUP BY`, an earlier stage as a CTE or subquery, and a
+value as a `{name}` variable or a positional placeholder. Its place and its fix SHALL name no part of a query object a
+statement does not spell (`dimensions`, `time_dimensions`, `metrics`, `filters`, `population`, `order`,
+`distinct_dimension_values`, `source_queries`). This SHALL hold under every conformance, for a statement run,
+dry-run, explained or described (its result columns or its placeholders typed), through every SQL door. A native
+query's refusal SHALL keep its text unchanged, byte for byte.
+
+#### Scenario: A transform with no time axis
+- **WHEN** `SELECT deptno, cumsum(sum_sal) FROM scott_model.emp GROUP BY deptno` runs
+- **THEN** it fails with `TimeAxisError` and the native query's summary line, placed at `cumsum(sum_sal)`; its fix names a `date_trunc(…)` item in `GROUP BY` and the `main_time_dimension` setting, and neither its place nor its fix names `time_dimensions` or `dimensions`
+
+#### Scenario: A partition key not in GROUP BY
+- **WHEN** `SELECT deptno, sum(sal, partition_by=job) AS x FROM scott_model.emp GROUP BY deptno` runs
+- **THEN** it fails with `PartitionKeyError`, placed at `x`; its fix says to add `job` to `GROUP BY` or partition by `deptno`, and neither its place nor its fix names `dimensions` or `time_dimensions`
+
+#### Scenario: A row-level reference beside a measure
+- **WHEN** `SELECT deptno, AGG(sum_sal) + sal FROM scott_model.emp GROUP BY deptno` runs
+- **THEN** it fails with `PositionTypingError`, placed at `AGG(sum_sal) + sal` and never at `emp.sum_sal_sal`; its fix says to add `sal` to `GROUP BY` or aggregate it, and neither its place nor its fix names `dimensions`
+
+#### Scenario: A refusal inside a CTE
+- **WHEN** `WITH t AS (SELECT deptno, cumsum(sum_sal) AS c FROM scott_model.emp GROUP BY deptno) SELECT * FROM t` runs
+- **THEN** it fails with `TimeAxisError` placed at `c`, with the same SQL fix as the outer-query case
+
+#### Scenario: Every door and every path
+- **WHEN** the transform statement above runs through MCP, REST, the CLI, the Python client, the Postgres wire and Flight SQL, and is dry-run and described
+- **THEN** each refusal carries the same place and the same SQL fix
+
+#### Scenario: A native query's refusal is unchanged
+- **WHEN** `{"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["cumsum(emp.sum_sal)"]}` runs
+- **THEN** it fails with `TimeAxisError` whose text is exactly today's, naming `time_dimensions` and `main_time_dimension`

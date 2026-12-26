@@ -52,6 +52,7 @@ from tests._array_agg_fixtures import check_array_agg
 from tests._array_agg_fixtures import orders_dataset as array_agg_orders
 from tests._array_agg_fixtures import orders_statements as array_agg_statements
 from tests._cast_fixtures import check_author_casts, check_try_cast_targets
+from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._dotted_schema import (
     ORDER_ROWS,
     TABLE_COMMENT,
@@ -81,7 +82,26 @@ from tests._dev2018_fixtures import (
     with_granularities as logical_type_granularities,
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
+from tests.integration._conditioned_suite import (
+    TABLE_PREFIX as CONDITIONED_PREFIX,
+    check_boundary,
+    check_parity,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+    suite_tables as conditioned_tables,
+)
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration._dollar_names import (
+    DOLLAR_SCHEMA_ROWS,
+    EXACT_ROWS,
+    FOLDED_ROWS,
+    DollarSeed,
+    check_dollar_default_schema,
+    check_dollar_schema,
+    check_dollar_table,
+    check_quoted_dollar_name,
+)
 from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import MARKERS, PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
@@ -1590,6 +1610,77 @@ async def test_all_schemas_leaves_out_information_schema(sf_datasource: Datasour
 
 
 # ---------------------------------------------------------------------------
+# A live name holding ``$`` (spec: models/table-names)
+# ---------------------------------------------------------------------------
+
+#: Unique on the shared account; the prefixed table never collides with another schema's under ``all_schemas``.
+_DOLLAR = DollarSeed(sales=f"SALES_{_SUFFIX.upper()}", archive=f"ARCHIVE_{_SUFFIX.upper()}",
+                     dollar_schema=f"APP${_SUFFIX.upper()}", orders=f"D{_SUFFIX.upper()}_ORDERS")
+
+
+def _dollar_ddl(seed: DollarSeed) -> list[str]:
+    def table(name: str, n: int) -> list[str]:
+        values = ", ".join(f"({i})" for i in range(1, n + 1))
+        return [f"CREATE TABLE {name} (id NUMBER(38,0) PRIMARY KEY)", f"INSERT INTO {name} VALUES {values}"]
+
+    return [
+        f"CREATE TRANSIENT SCHEMA {seed.sales}",
+        f"CREATE TRANSIENT SCHEMA {seed.archive}",
+        f"CREATE TRANSIENT SCHEMA {seed.dollar_schema}",
+        *table(f"{seed.sales}.ORDERS$HIST", FOLDED_ROWS),
+        *table(f'{seed.archive}."orders$hist"', EXACT_ROWS),
+        *table(f"{seed.dollar_schema}.{seed.orders}", DOLLAR_SCHEMA_ROWS),
+    ]
+
+
+@pytest.fixture(scope="module")
+def dollar_ds(sf_transient_schema: str):
+    """A datasource on a server holding ``_DOLLAR``'s schemas and tables."""
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        for statement in _dollar_ddl(_DOLLAR):
+            cur.execute(statement)
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            for schema in (_DOLLAR.sales, _DOLLAR.archive, _DOLLAR.dollar_schema):
+                cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        finally:
+            cur.close()
+            conn.close()
+
+
+async def test_a_table_name_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A table name holding a dollar sign."""
+    await check_dollar_table(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_quoted_lower_case_dollar_name_stays_exact(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A quoted lower-case name holding a dollar sign stays exact."""
+    await check_quoted_dollar_name(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_schema_name_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A schema name holding a dollar sign."""
+    await check_dollar_schema(dollar_ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_ds: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/table-names › A persisted default schema holding a dollar sign."""
+    ds = dollar_ds.model_copy(update={"name": "sf_dollar_default", "schema_name": _DOLLAR.dollar_schema.lower()})
+    engine_factory.invalidate_engine(ds)
+    try:
+        await check_dollar_default_schema(ds, path=str(tmp_path), seed=_DOLLAR)
+    finally:
+        engine_factory.invalidate_engine(ds)
+
+
+# ---------------------------------------------------------------------------
 # QUOTED_IDENTIFIERS_IGNORE_CASE (spec: models/table-names, models/schema-drift)
 # ---------------------------------------------------------------------------
 
@@ -1662,3 +1753,79 @@ def test_json_column_cells_are_the_servers_json_text(sf_datasource: DatasourceCo
         sf_datasource,
         "SELECT PARSE_JSON('{\"a\":1}') AS o, PARSE_JSON('null') AS jn, NULL::VARIANT AS sn",
     )
+
+
+# ---------------------------------------------------------------------------
+# Reflected nullability and enforced non-null key members (spec: models/fk-ingestion)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def non_null_ds(sf_transient_schema: str):
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    table = f"{sf_transient_schema}.nn_people"
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        cur.execute(non_null_ddl(table, text="VARCHAR"))
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema)
+    finally:
+        try:
+            cur.execute(f"DROP TABLE IF EXISTS {table}")
+        finally:
+            cur.close()
+            conn.close()
+
+
+class TestSnowflakeNonNullIngestion(NonNullIngestionChecks):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant, › Parity)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _sf_conditioned_tables(sf_transient_schema: str):
+    """The conditioned-relationship tables, seeded once per module; tests only read them."""
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in conditioned_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield cur
+    finally:
+        try:
+            for table in conditioned_tables():
+                cur.execute(f"DROP TABLE IF EXISTS {CONDITIONED_PREFIX}{table.name}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.fixture
+def sf_conditioned(_sf_conditioned_tables, sf_datasource: DatasourceConfig, tmp_path) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for base in conditioned_datasets(data_source="sf_test"):
+        run_sync(storage.save_dataset(base.model_copy(update={"fields": [
+            c if c.expression is not None else c.model_copy(update={"expression": c.name}) for c in base.fields]})))
+    return SlayerQueryEngine(storage=storage)
+
+
+def test_conditioned_tiers(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_tiers(sf_conditioned))
+
+
+def test_conditioned_boundary_instant(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_boundary(sf_conditioned))
+
+
+def test_conditioned_native_and_generic_as_of_parity(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_parity(sf_conditioned, read="snowflake"))

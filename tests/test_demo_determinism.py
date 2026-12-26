@@ -19,7 +19,7 @@ from tests._cli_inprocess import run_cli_in_process
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLI_GUIDE = REPO_ROOT / "docs" / "getting-started" / "cli.md"
-COUNT_QUERY = '{"population": "orders", "metrics": ["count(orders.*)"]}'
+REVENUE_QUERY = '{"metrics": ["orders.total_revenue"], "dimensions": ["stores.name"]}'
 
 _SEED_PROBE = """
 import random, uuid
@@ -85,21 +85,22 @@ class TestUnseedableGenerator:
         assert list(tmp_path.rglob("*.csv")) == []
 
 
-def _documented_count() -> tuple[str, str]:
-    """The CLI guide's "Verify it works" query and its expected-output block."""
-    section = CLI_GUIDE.read_text(encoding="utf-8").split("## Verify it works", 1)[1].split("\n## ", 1)[0]
-    command = re.search(r"```bash\n(slayer query .+?)\n```", section)
-    expected = re.search(r"Expected output:\s*\n```[^\n]*\n(.*?)```", section, re.S)
-    assert command, section
+def _documented_rows() -> tuple[str, str]:
+    """The CLI guide's query and the output block under "See the rows"."""
+    guide = CLI_GUIDE.read_text(encoding="utf-8")
+    command = re.search(r"```bash\n(slayer query .+?)\n```", guide)
+    assert command, guide
+    section = guide.split("## 3. See the rows", 1)[1].split("\n## ", 1)[0]
+    expected = re.search(r"```text\n(.*?)```", section, re.S)
     assert expected, section
     return command.group(1), expected.group(1)
 
 
-def test_cli_guide_shows_the_real_count(doc_demo_storage: YAMLStorage) -> None:
-    command, expected = _documented_count()
+def test_cli_guide_shows_the_real_rows(doc_demo_storage: YAMLStorage) -> None:
+    command, expected = _documented_rows()
     argv = shlex.split(command)
     assert argv[:2] == ["slayer", "query"]
-    assert argv[2] == COUNT_QUERY
+    assert argv[2] == REVENUE_QUERY
     result = run_cli_in_process([*argv[1:], "--storage", doc_demo_storage.base_dir])
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected.strip()

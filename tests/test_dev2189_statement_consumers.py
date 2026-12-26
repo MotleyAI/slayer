@@ -19,7 +19,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.cache import CacheConfig, NormalizedTable, QueryCache
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
-from slayer.sql.dialects import SqlDialect
+from slayer.sql.dialects import SqlDialect, get_dialect
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.physical_tables import physical_tables
@@ -58,7 +58,9 @@ async def _prepare(engine: SlayerQueryEngine, payload: Any):
 
 def _tables_of(sql: str, *, dialect: str) -> set[NormalizedTable]:
     tree = sqlglot.parse_one(sql, read=dialect)
-    return {QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(tree)}
+    return {
+        QueryCache._normalize_table_expr(t, dialect) for t in physical_tables(tree, sql_dialect=get_dialect(dialect))
+    }
 
 
 # --------------------------------------------------------------------------- #

@@ -35,7 +35,7 @@ landed, so the gate is now removable. This module pins FULL support (user-approv
 
 Every SQL-shape test asserts ``assert_scope_closed`` on the emitted statement.
 Executed-value coverage runs on SQLite (this file, unit suite) with a DuckDB
-mirror in ``tests/integration/test_integration_duckdb.py``.
+mirror in ``tests/_duckdb_family_suite.py::DerivedSharedGrainChecks``.
 """
 
 from __future__ import annotations

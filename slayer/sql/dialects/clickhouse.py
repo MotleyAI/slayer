@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar, Literal, Optional
 
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
@@ -29,7 +29,7 @@ from slayer.sql.dialects.base import (
     AngleFn,
     DecimalArithmeticOp,
     NativeFn,
-    LIST_ELEMENT,
+    fresh_name,
     LIST_POSITION,
     LIST_VALUE,
     PORTABLE_LIBRARY,
@@ -62,6 +62,7 @@ from slayer.sql.dialects.reflection import (
     TableLocation,
     all_of,
     call,
+    clickhouse_wraps_nullable,
     col,
     eq_literal,
     relation,
@@ -71,7 +72,6 @@ from slayer.sql.dialects.reflection import (
 #: A ``DateTime`` / ``DateTime64`` type naming its zone: an instant.
 _ZONED_DATETIME = re.compile(r"^DateTime(64)?\s*\(.*'[^']+'\s*\)$", re.I)
 #: Byte-based string functions and their character (UTF-8) counterparts.
-_INDEX = "__slayer_i"
 _UTF8_FUNCTIONS = {exp.Substring: "substringUTF8", exp.Lower: "lowerUTF8", exp.Upper: "upperUTF8"}
 _JSON_SCALAR_TYPES = ("Int64", "UInt64", "Double", "Bool")
 #: Types ClickHouse refuses inside ``Nullable``.
@@ -111,7 +111,7 @@ def _json_parts(value: Expression, path: JsonPath, *, native: bool) -> tuple[Exp
 
 def _compact(values: Expression) -> Expression:
     """``arrayFilter(e -> e IS NOT NULL, values)`` (the lambda comes first here)."""
-    element = exp.to_identifier(LIST_ELEMENT)
+    element = exp.to_identifier(fresh_name("e", values))
     keep = exp.Lambda(this=is_not_null(exp.Column(this=element.copy())), expressions=[element])
     return exp.Anonymous(this="arrayFilter", expressions=[keep, values.copy()])
 
@@ -119,7 +119,7 @@ def _compact(values: Expression) -> Expression:
 def _positioned_rows(values: Expression, *, kind: str) -> Expression:
     """``arrayMap(i -> CAST(tuple(values[i], i) AS Tuple(value T, pos)), arrayFilter(i -> values[i] IS NOT NULL,
     arrayEnumerate(values)))``: NULLs leave before the cast to the non-Nullable ``T``."""
-    index = exp.to_identifier(_INDEX)
+    index = exp.to_identifier(fresh_name("i", values))
     row_type = exp.DataType.build(f"STRUCT<{LIST_VALUE} {kind}, {LIST_POSITION} BIGINT>")
 
     def element(i: Expression) -> Expression:
@@ -168,6 +168,8 @@ _CORRELATED_MIN_VERSION = (25, 4, 0)
 _CORRELATED_DEFAULT_ON_VERSION = (25, 8, 0)
 _CH_TIME_SETTING = "enable_time_time64_type"
 _TIME_MIN_VERSION = (25, 6, 0)
+# A range test in a ``LEFT JOIN``'s ``ON`` runs from 24.12 (tasks.md of the conditioned-relationships change).
+_CONDITIONED_MIN_VERSION = (24, 12, 0)
 _TIME_DEFAULT_ON_VERSION = (25, 12, 0)
 _TIMEOUT_SETTING = "max_execution_time"
 # Reads, plus the settings SLayer sends with them.
@@ -277,7 +279,16 @@ def _decimal_type_text(value: Decimal) -> str:
     return f"DECIMAL({max(len(digits), scale, 1)}, {scale})"
 
 
+def _nullable(value: Expression) -> bool:
+    return isinstance(value, exp.Anonymous) and str(value.this).lower() == "tonullable"
+
+
 class ClickhouseDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "toDate32('2299-12-31')"
+    greatest_timestamp_sql: ClassVar[str] = "toDateTime64('2299-12-31 23:59:59.999999', 6)"
+    native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = "join_type"
+    native_asof_needs_pairs: ClassVar[bool] = True
+    conditioned_joins_gated: ClassVar[bool] = True
     enforces_unique_keys: ClassVar[bool] = False
     round_keeps_scale: ClassVar[bool] = True
     sqlglot_name: str = "clickhouse"
@@ -301,6 +312,14 @@ class ClickhouseDialect(SqlDialect):
         """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable; a
         compound one cannot be (nor need be, for a variant), and its pad reads as its empty value."""
         return value if compound else exp.Anonymous(this="toNullable", expressions=[value])
+
+    def window_call(self, key: WindowKey, args: list[Expression], *, input_type: Optional[DataType] = None) -> Expression:
+        """``lead`` / ``lag`` over a non-``Nullable`` scalar read its type's default past a partition's edge: read NULL. A
+        list or opaque value cannot be ``Nullable``, and reads its empty value there."""
+        if (key.function in ("lag", "lead") and args and not _nullable(args[0])
+                and input_type not in (DataType.ARRAY, DataType.OPAQUE)):
+            args = [anon("toNullable", args[0]), *args[1:]]
+        return super().window_call(key, args, input_type=input_type)
 
     def finish_window(
         self, key: WindowKey, window: exp.Window,
@@ -376,7 +395,9 @@ class ClickhouseDialect(SqlDialect):
     def list_contains_all(self, values: Expression, other: Expression) -> Expression:
         return anon("hasAll", values, _compact(other))
 
-    def result_readers(self, description: Sequence[Any]) -> dict[int, Callable[[Any], Any]]:
+    def result_readers(
+        self, description: Sequence[Any], *, column_types: Sequence[str] = (),  # NOSONAR(S1172) — unread here
+    ) -> dict[int, Callable[[Any], Any]]:
         """The HTTP driver returns ``Bool`` and ``Array(T)`` cells as their text."""
         readers: dict[int, Callable[[Any], Any]] = {}
         for i, d in enumerate(description):
@@ -398,7 +419,7 @@ class ClickhouseDialect(SqlDialect):
     ) -> ListRelation:
         """``ARRAY JOIN`` of named tuples, so the element reads as ``alias.value``; ``positioned``: one array of
         ``(value, position)`` tuples, compacted once."""
-        element_name = exp.to_identifier(LIST_ELEMENT)
+        element_name = exp.to_identifier(fresh_name("e", values))
         kind = (element or DataType.OPAQUE).kind.value
         if positioned:
             return ListRelation(relation=exp.Alias(this=_positioned_rows(values, kind=kind), alias=alias.copy()),
@@ -501,7 +522,9 @@ class ClickhouseDialect(SqlDialect):
         """A comparison yields UInt8; its own boolean results (``TRUE``, a predicate) are Bool."""
         return exp.Cast(this=super().number_to_boolean(value), to=exp.DataType(this=exp.DataType.Type.BOOLEAN))
 
-    def build_round(self, value: Expression, digits: Expression, *, floating: bool) -> Optional[Expression]:
+    def build_round(
+        self, value: Expression, digits: Expression, *, floating: bool, integer: bool = False,
+    ) -> Optional[Expression]:
         """``round`` breaks a Float64 tie to even: a DOUBLE takes the exact-tie form; a number literal is exact,
         though ClickHouse reads it as a Float64."""
         known = literal_int(digits)
@@ -542,7 +565,7 @@ class ClickhouseDialect(SqlDialect):
             return exp.Mod(this=_same_scale(left, right), expression=_same_scale(right, left))
         return None
 
-    def quotient_dividend_type(self, scale: int) -> exp.DataType:
+    def quotient_dividend_type(self, scale: int, *, dividend: Expression) -> exp.DataType:  # NOSONAR(S1172) — hook signature
         """The widest decimal: a decimal divisor's scale multiplies the dividend first."""
         return self.decimal_type(_DECIMAL256_DIGITS, scale)
 
@@ -630,6 +653,7 @@ class ClickhouseDialect(SqlDialect):
         return case((fraction, anon("JSONExtractFloat", document, *keys)))
 
     ds_type_aliases: frozenset[str] = frozenset({"clickhouse"})
+    tier1: ClassVar[bool] = True
     sa_backend_names: frozenset[str] = frozenset({"clickhouse"})
     explain_prefix: str | None = "EXPLAIN"
     log10_native: bool = True
@@ -657,6 +681,10 @@ class ClickhouseDialect(SqlDialect):
             .from_(relation("columns", db="system"))
             .where(all_of([eq_literal(col("table"), location.name), exp.EQ(this=col("database"), expression=database)]))
         )
+
+    def inspector_nullable(self, reflected: Mapping[str, Any]) -> bool | None:
+        """A column is nullable exactly when its type wraps ``Nullable``, under ``LowCardinality`` included."""
+        return reflected.get("nullable") is True or clickhouse_wraps_nullable(reflected["type"])
 
     def catalog_types_query(self, location: TableLocation) -> Optional[exp.Select]:
         """``system.columns`` types (the driver cannot type ``JSON``)."""
@@ -783,6 +811,20 @@ class ClickhouseDialect(SqlDialect):
     def timeout_permitted(self, profile: ServerProfile) -> bool:
         """``readonly = 1`` forbids every setting change; ``0`` and ``2`` allow it."""
         return profile.readonly != 1
+
+    def conditioned_join_refusal(
+        self, profile: ServerProfile, *, conditioned: Sequence[str], keyless: Sequence[str],
+    ) -> str | None:
+        if keyless:
+            return (f"ClickHouse cannot run a conditioned hop with no key pair ({', '.join(keyless)}): its joins need "
+                    f"at least one equality.")
+        version = profile.version
+        if version is None or version < _CONDITIONED_MIN_VERSION:
+            detected = ("the server version could not be determined" if version is None
+                        else f"the server reports version {version[0]}.{version[1]}")
+            return (f"A conditioned hop ({', '.join(conditioned)}) needs ClickHouse 24.12 or later; {detected}. "
+                    f"Upgrade the server.")
+        return None
 
     def correlated_subquery_refusal(self, profile: ServerProfile, *, statement: Expr) -> str | None:
         version = profile.version

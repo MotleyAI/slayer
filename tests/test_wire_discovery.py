@@ -28,7 +28,7 @@ from tests._wire_fixtures import (
     EMP_FIELDS,
     EMP_MEASURES,
     MODEL,
-    OSSIE_L2,
+    OSSIE,
     REMARKS_KEY,
     SCOTT_TABLES,
     SLAYER,
@@ -339,7 +339,7 @@ class TestMeasuresAreMarkedColumns:
         assert result.columns == ["deptno", "n"]
         assert result.type_codes == [proto.OID_INT8, proto.OID_INT8]
 
-    @pytest.mark.parametrize("conformance", [SLAYER, OSSIE_L2])
+    @pytest.mark.parametrize("conformance", [SLAYER, OSSIE])
     def test_a_client_that_ignores_the_marker(self, servers: Servers, conformance: str) -> None:
         sql = f"SELECT deptno, AGG(emp_count) AS n FROM {MODEL}.emp GROUP BY deptno"
         want = [(10, 3), (20, 5), (30, 6)]
@@ -780,7 +780,7 @@ class TestTheRegistriesAreGone:
 # --------------------------------------------------------------------------- #
 # lang/discovery › DESCRIBE over the wire
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("conformance", [SLAYER, OSSIE_L2])
+@pytest.mark.parametrize("conformance", [SLAYER, OSSIE])
 def test_describe_over_the_wire_returns_what_the_engine_returns(store: FacadeStore, servers: Servers,
                                                                conformance: str) -> None:
     sql = f"DESCRIBE {MODEL}.emp"

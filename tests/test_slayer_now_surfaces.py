@@ -9,7 +9,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 import slayer.api.server as api_server
-import slayer.mcp.server as mcp_server_mod
 from slayer import cli
 from slayer.api.server import create_app
 from slayer.async_utils import run_sync
@@ -73,14 +72,9 @@ def test_server_factories_fail_before_side_effects(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("SLAYER_NOW", "yesterday-ish")
     calls: list[str] = []
 
-    async def spy_seed(*args, **kwargs):  # NOSONAR(S7503) — replaces an async seam
-        calls.append("seed")
-
     async def spy_ingest(*args, **kwargs):  # NOSONAR(S7503) — replaces an async seam
         calls.append("ingest")
 
-    monkeypatch.setattr(mcp_server_mod, "seed_help_memories", spy_seed)
-    monkeypatch.setattr(api_server, "seed_help_memories", spy_seed)
     monkeypatch.setattr(ingestion_module, "ingest_all_datasources_idempotent", spy_ingest)
     storage = YAMLStorage(base_dir=str(tmp_path))
     build = create_mcp_server if factory == "mcp" else create_app

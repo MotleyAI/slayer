@@ -8,6 +8,9 @@ import ast
 import re
 from collections.abc import Callable, Iterator
 
+from slayer.core.minting import mint
+from slayer.core.names import text_words
+
 # The 1.9.1 names its ``=``-vs-keyword-argument scanner read.
 _SCALAR_FUNCTIONS = frozenset({
     "abs", "ceil", "ceiling", "coalesce", "concat", "contains", "contains_all", "contains_any", "current_date",
@@ -66,7 +69,6 @@ _CALL_TOKEN_RE = re.compile(
     re.DOTALL,
 )
 _COLON_AGG_RE = re.compile(r"(\*|[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*(?:\.\*)?):([a-zA-Z_]\w*)")
-_STAR_ARG_TOKEN = "__slayer_star__"
 _PLACEHOLDER_ATOMS = ("0", "_v")
 
 _Token = tuple[str, str, int, int]
@@ -108,9 +110,10 @@ def _probe_placeholder(match: re.Match[str], *, atom: str) -> str:
 
 def _preprocess_colons(text: str) -> str:
     spans = [(m.start(), m.end()) for m in _PY_STRING_LITERAL_RE.finditer(text)]
+    stand_in = mint("agg__", taken=text_words(text))
 
     def replace(m: re.Match[str]) -> str:
-        return m.group(0) if any(s <= m.start() < e for s, e in spans) else "__slayer_agg__"
+        return m.group(0) if any(s <= m.start() < e for s, e in spans) else stand_in
 
     return _COLON_AGG_RE.sub(replace, text)
 
@@ -485,6 +488,7 @@ def _preprocess_star_args(text: str) -> str:  # NOSONAR(S3776) — frozen 1.9.1 
         return text
     toks = [(m.lastgroup or "", m.group(0)) for m in _SCAN_TOKEN_RE.finditer(text)]
     n = len(toks)
+    star = mint("star__", taken=text_words(text))
 
     def prev(i: int) -> int:
         j = i - 1
@@ -522,7 +526,7 @@ def _preprocess_star_args(text: str) -> str:  # NOSONAR(S3776) — frozen 1.9.1 
                 (toks[p][0] == "lparen" and is_call_lparen(p))
                 or (toks[p] == ("other", ".") and dotted_star_opens_call(p))
             ):
-                out.append(_STAR_ARG_TOKEN)
+                out.append(star)
                 continue
         out.append(val)
     return "".join(out)

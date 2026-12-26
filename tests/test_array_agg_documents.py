@@ -77,7 +77,7 @@ async def test_an_ossie_l2_statement_refuses_array_agg(engine: SlayerQueryEngine
     """Spec: Refused under strict conformance."""
     statement = clause.format(a=STRICT_FORMS[form][1])
     with pytest.raises(OssieL2RefusalError) as refused:
-        await engine.execute_slayer_sql(statement, conformance="ossie-l2")
+        await engine.execute_slayer_sql(statement, conformance="ossie")
     assert_not_an_ossie_function(str(refused.value).replace(refused.value.construct, ""))
 
 

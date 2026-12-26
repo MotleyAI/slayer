@@ -58,7 +58,7 @@ SLAYER_RESERVED_KEYWORDS: frozenset[str] = frozenset({
 })
 
 # Per sqlglot dialect: further words that fail there as a bare table alias, quoted for that dialect
-# only (live-probed by the engines' integration suites; Snowflake's from its reserved-keyword list).
+# only (live-probed by the engines' integration suites; Snowflake's and Databricks' from their reserved-word lists).
 DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     "sqlite": frozenset({
         "add", "autoincrement", "commit", "delete", "escape", "exists", "index", "nothing", "raise",
@@ -69,15 +69,24 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
         "summarize", "unpivot",
     }),
     "postgres": frozenset({"current_schema", "system_user"}),
+    "redshift": frozenset({"databases", "unload", "within"}),
     "clickhouse": frozenset({"top"}),
     "bigquery": frozenset({"current_datetime", "match_recognize"}),
     "trino": frozenset({"cube", "current_schema", "grouping", "json_table", "recursive", "rollup", "unnest"}),
+    "spark": frozenset({"anti", "current_path", "minus", "semi", "varbyte"}),
+    "databricks": frozenset({"anti", "mask", "minus", "semi"}),
+    "presto": frozenset({"cube", "grouping", "recursive", "rollup", "unnest"}),
     "mysql": frozenset({
         "_armscii8", "_ascii", "_big5", "_binary", "_cp1250", "_cp1251", "_cp1256", "_cp1257", "_cp850",
         "_cp852", "_cp866", "_cp932", "_dec8", "_eucjpms", "_euckr", "_gb18030", "_gb2312", "_gbk",
         "_geostd8", "_greek", "_hebrew", "_hp8", "_keybcs2", "_koi8r", "_koi8u", "_latin1", "_latin2",
         "_latin5", "_latin7", "_macce", "_macroman", "_sjis", "_swe7", "_tis620", "_ucs2", "_ujis",
         "_utf16", "_utf16le", "_utf32", "_utf8", "_utf8mb3", "_utf8mb4",
+        # MariaDB renders as ``mysql``; these it alone reserves.
+        "delete_domain_id", "do_domain_ids", "ignore_domain_ids", "master_demote_to_replica",
+        "master_demote_to_slave", "page_checksum", "parse_vcol_expr", "portion", "ref_system_id",
+        "sql_after_gtids", "sql_before_gtids", "stats_auto_recalc", "stats_persistent", "stats_sample_pages",
+        "vector",
     }),
     "tsql": frozenset({
         "add", "backup", "begin", "by", "cascade", "commit", "contains", "continue", "convert", "current",
@@ -90,6 +99,21 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     "snowflake": frozenset({
         "by", "connect", "current", "delete", "exists", "following", "minus", "nulls", "of", "row", "rows",
         "sample", "set", "start", "top", "trigger", "update", "values",
+    }),
+    "oracle": frozenset({
+        "access", "add", "audit", "av_cache", "binary_double_infinity", "binary_double_nan", "binary_float_infinity",
+        "binary_float_nan", "by", "char", "cluster", "comment", "compress", "connect", "connect_by_iscycle",
+        "connect_by_isleaf", "connect_by_root", "current", "current_partset_key", "current_shard_key", "date",
+        "dbtimezone", "decimal", "delete", "exclusive", "exists", "external", "file", "float", "hierarchies",
+        "identified", "immediate", "increment", "index", "initial", "integer", "json_equal", "json_exists",
+        "json_table", "json_textcontains", "jsontoxml", "level", "lock", "long", "maxextents", "minus", "mlslabel",
+        "mode", "modify", "noaudit", "nocompress", "nowait", "number", "of", "offline", "online", "option",
+        "ora_invoking_user", "ora_invoking_userid", "ora_invoking_xs_user", "ora_invoking_xs_user_guid", "pctfree",
+        "prior", "public", "raw", "rename", "resource", "row", "rowid", "rownum", "rows", "session", "sessiontimezone",
+        "set", "share", "size", "smallint", "start", "successful", "synonym", "sys_op_part_id", "sys_op_zone_id",
+        "sysdate", "systimestamp", "trigger", "uid", "update", "validate", "validate_conversion", "values", "varchar",
+        "varchar2", "view", "whenever", "xml2object", "xmlcast", "xmlcolattval", "xmlforest", "xmlroot", "xmlserialize",
+        "xmltojson",
     }),
 }
 

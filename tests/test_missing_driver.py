@@ -345,15 +345,33 @@ async def test_a_raw_hive_url_for_spark_is_refused(tmp_path, scheme: str) -> Non
         assert "spark_ds" in str(raised.value)
 
 
-def test_tier2_missing_plugin_gets_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_missing_redshift_plugin_names_the_scheme_and_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     ds = _structured("redshift")
-    _hide_plugin(monkeypatch, "redshift")
+    _hide_plugin(monkeypatch, "redshift.redshift_connector")
     with pytest.raises(MissingDriverError) as info:
         engine_factory.get_engine(ds)
-    _assert_names(info.value, ds=ds, missing="redshift")
-    assert "install" in info.value.hint.lower()
+    _assert_names(info.value, ds=ds, missing="redshift+redshift_connector")
+    assert "pip install 'motley-slayer[redshift]'" in str(info.value)
+
+
+def test_a_missing_redshift_connector_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = DatasourceConfig(name="redshift_ds", type="redshift", connection_string=f"redshift://u@{_HOST}:5439/d")
+    _block_modules(monkeypatch, "redshift_connector")
+    with pytest.raises(MissingDriverError) as info:
+        engine_factory.get_engine(ds)
+    _assert_names(info.value, ds=ds, missing="redshift_connector")
+    assert "pip install 'motley-slayer[redshift]'" in str(info.value)
+
+
+def test_a_missing_psycopg2_for_redshift_gets_the_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = DatasourceConfig(name="redshift_ds", type="redshift",
+                          connection_string=f"redshift+psycopg2://u@{_HOST}:5439/d")
+    _block_modules(monkeypatch, "psycopg2")
+    with pytest.raises(MissingDriverError) as info:
+        engine_factory.get_engine(ds)
+    _assert_names(info.value, ds=ds, missing="psycopg2")
+    assert "connection_string" in info.value.hint
     assert "motley-slayer[" not in str(info.value)
-    assert "configuration/datasources" in str(info.value)
 
 
 # ---------------------------------------------------------------------------

@@ -9,12 +9,13 @@ import pytest
 from pydantic import ValidationError
 
 from slayer.core.errors import MaterialisationStageError
-from slayer.core.keys import AggregateKey, TransformKey, walk_value_keys
+from slayer.core.keys import AggregateKey, TransformKey, walk_value_keys, Phase
 from slayer.engine.plan import plan_query
 from slayer.ir.planned import (
     PlannedQuery,
     RegroupAttachPlan,
     regroup_producer_identity,
+    slots_in_phase,
 )
 from slayer.core.query import QueryMetric, SlayerQuery
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -45,7 +46,7 @@ def _plan(*expressions: str) -> PlannedQuery:
 
 
 def _slots(pq: PlannedQuery) -> list:
-    return [*pq.row_slots, *pq.aggregate_slots, *pq.combined_expression_slots]
+    return list(pq.slots)
 
 
 def _shift_slots(pq: PlannedQuery) -> list:
@@ -83,7 +84,7 @@ class TestShiftedAttachShape:
     def test_join_pairs_cover_the_complete_grain(self) -> None:
         pq = _plan(f"time_shift({SHARE}, -1)")
         [attach] = _shifted(pq)
-        grain = {s.key for s in pq.row_slots if not s.hidden}
+        grain = {s.key for s in slots_in_phase(pq.slots, phase=Phase.ROW) if not s.hidden}
         assert len(grain) == 2  # region + month
         assert {k for k, _ in attach.join_pairs} == grain
         producer_ids = {s.id for s in _slots(attach.producer_plan)}
@@ -98,7 +99,7 @@ class TestShiftedAttachShape:
             "metrics": [{"metric": "time_shift(sum(orders.amount) / 2, -1)", "alias": "t"}]}),
             bundle=_bundle("orders"))
         [attach] = _shifted(pq)
-        grain = {s.key for s in pq.row_slots if not s.hidden}
+        grain = {s.key for s in slots_in_phase(pq.slots, phase=Phase.ROW) if not s.hidden}
         assert len(grain) == 3  # status + both month buckets
         assert {k for k, _ in attach.join_pairs} == grain
 
@@ -173,7 +174,7 @@ class TestValidatorsRejectMalformedShiftedAttaches:
 
     def test_shift_of_non_transform_slot_rejected(self) -> None:
         pq, attach, others = self._valid()
-        dim = next(s for s in pq.row_slots if not s.hidden)
+        dim = next(s for s in slots_in_phase(pq.slots, phase=Phase.ROW) if not s.hidden)
         plans = [*others, _attach(attach, shift_of=dim.id)]
         with pytest.raises(ValueError):
             _rebuild(pq, regroup_attach_plans=plans)
@@ -200,9 +201,9 @@ class TestValidatorsRejectMalformedShiftedAttaches:
     def test_stage_order_recurses_into_shifted_producer(self) -> None:
         pq, attach, others = self._valid()
         producer = attach.producer_plan
-        [first, *rest] = producer.aggregate_slots
+        first = slots_in_phase(producer.slots, phase=Phase.AGGREGATE)[0]
         broken = producer.model_copy(update={
-            "aggregate_slots": [first.model_copy(update={"stage": None}), *rest]})
+            "slots": [first.model_copy(update={"stage": None}) if s is first else s for s in producer.slots]})
         plans = [*others, attach.model_copy(update={"producer_plan": broken})]
         # Pydantic wraps a validator's ValueError subclass in ValidationError.
         with pytest.raises((MaterialisationStageError, ValidationError)):

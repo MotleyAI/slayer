@@ -7,7 +7,7 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 
 ### Requirement: Every Mode-B formula surface substitutes variables
 
-`{var}` placeholders in a query's filters, measure formulas, computed-dimension expressions (string and object form) and order expressions SHALL be bound from the query's effective variables as literal values, never as text spliced into the expression. A placeholder inside a string literal, wholly or partly (`'{status}'`, `'%{q}%'`), SHALL contribute its value's text to that literal; a placeholder in a bare literal position SHALL take a number or boolean value, a numeric string reading as its number; a placeholder forming the whole parenthesised list of `IN` SHALL take a list value. `{{` and `}}` inside a string literal SHALL render literal braces, and a brace pair inside a string literal whose contents are only digits, commas and spaces (`'[0-9]{3}'`, `'{1, 2, 3}'`, `'{}'`) SHALL be literal text, not a placeholder. A query carrying placeholders on these surfaces SHALL construct successfully and SHALL execute with the bound values.
+`{var}` placeholders in a query's filters, measure formulas, computed-dimension expressions (string and object form), order expressions and the `on` conditions of its joined population SHALL be bound from the query's effective variables as literal values, never as text spliced into the expression. A placeholder inside a string literal, wholly or partly (`'{status}'`, `'%{q}%'`), SHALL contribute its value's text to that literal; a placeholder in a bare literal position SHALL take a number or boolean value, a numeric string reading as its number; a placeholder forming the whole parenthesised list of `IN` SHALL take a list value. `{{` and `}}` inside a string literal SHALL render literal braces, and a brace pair inside a string literal whose contents are only digits, commas and spaces (`'[0-9]{3}'`, `'{1, 2, 3}'`, `'{}'`) SHALL be literal text, not a placeholder. A query carrying placeholders on these surfaces SHALL construct successfully and SHALL execute with the bound values.
 
 #### Scenario: Measure formula
 
@@ -38,6 +38,11 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 
 - **WHEN** a filter is `regexp_like(code, '^[a-z]{1,2}[0-9]{2,}$')`, `status = '{1, 2, 3}'` or `status = '{}'`, with or without variables
 - **THEN** the braces stay in the literal and no variable is looked up
+
+#### Scenario: Join condition
+
+- **WHEN** a query's population joins `emp` as `e` to `emp` as `m` with `on` `e.mgr = m.empno and m.sal > {s}`, with `variables={"s": 2000}`
+- **THEN** it executes as with the literal `2000` in the condition
 
 ### Requirement: Each saved metric binds on its own wherever its dataset is read
 
@@ -238,7 +243,7 @@ A placeholder in any other position — an identifier or path segment (`{col}:su
 
 ### Requirement: Reported variable demand equals binding's lookups
 The variables a Mode-B surface (filters, measure formulas, computed-dimension and time-dimension
-expressions, order expressions, saved measure formulas) is reported to need — by model and saved-query
+expressions, order expressions, a joined population's `on` conditions, saved measure formulas) is reported to need — by model and saved-query
 inspection, and by the variable footprint of a spliced query-backed model — SHALL be exactly the
 variables binding that
 surface looks up: a placeholder in a bare literal position or inside a string literal is one; a doubled

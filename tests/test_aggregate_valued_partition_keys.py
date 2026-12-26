@@ -20,12 +20,13 @@ from slayer.core.errors import (
     SlayerError,
     UnsafeRelationshipInputError,
 )
-from slayer.core.keys import AggregateKey
+from slayer.core.keys import AggregateKey, Phase
 from slayer.core.models import Aggregation, AggregationParam
 from slayer.core.query import SlayerQuery
 from slayer.engine.plan import plan_query
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.ir.planned import slots_in_phase
 from tests._dev2015_fixtures import bucket_key, cg_engine
 from tests._dev2101_fixtures import engine_for
 from tests._dev2420_fixtures import BACKENDS, Outcome, orders_dataset, orders_engine, outcome
@@ -420,7 +421,7 @@ async def test_key_aggregate_alone(local: SlayerQueryEngine) -> None:
 
 def test_key_aggregate_alone_has_no_separate_producer() -> None:
     planned = plan_query(query=SlayerQuery.model_validate(_q(dimensions=REGION, metric=K)), bundle=_BUNDLE)
-    assert [s.key.agg for s in planned.aggregate_slots if isinstance(s.key, AggregateKey)] == ["weighted_avg"]
+    assert [s.key.agg for s in slots_in_phase(planned.slots, phase=Phase.AGGREGATE) if isinstance(s.key, AggregateKey)] == ["weighted_avg"]
     for attach in planned.regroup_attach_plans:
         assert all(getattr(s.original_key, "agg", None) != "weighted_avg" for s in attach.substitutions)
         assert all(getattr(a.root, "agg", None) != "weighted_avg" for a in attach.producer_plan.answer_slots)

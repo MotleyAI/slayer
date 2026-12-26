@@ -19,6 +19,8 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.keys import (
+    display_token,
+    KeyPath,
     AggregateKey,
     AttachedKey,
     ArithmeticKey,
@@ -57,7 +59,7 @@ from slayer.sql.field_expansion import (
 )
 from slayer.sql.root_scope import reference_sites
 
-Path = Tuple[str, ...]
+Path = KeyPath
 
 
 # The planner doesn't carry the datasource dialect, so a backend-specific
@@ -156,7 +158,7 @@ def field_read_paths(
     if terminal is None or col is None:
         return (path,)
     reads: List[Path] = [path] if is_trivial_base(field=col) or col.definition_sql is None else []
-    owner_relation = "__".join(path) if path else anchor_dataset.name
+    owner_relation = "__".join(map(display_token, path)) if path else anchor_dataset.name
     for sql in _definition_fragments(col):
         frag = _fragment_paths(sql=sql, dataset=terminal, owner_path=path, anchor_relation=owner_relation,
                                bundle=bundle, cache=None)
@@ -252,7 +254,7 @@ def _child_keys(node, *, descend_aggregates: bool = True) -> List:
             return []
         return [node.source, *node.args, *(v for _name, v in node.kwargs), *([node.filter] if node.filter else [])]
     if isinstance(node, TransformKey):
-        return [node.input, *sorted(node.partition_keys, key=repr), node.time_key]
+        return [*node.operands, *sorted(node.partition_keys, key=repr), node.time_key]
     if isinstance(node, (WindowKey, AttachedKey)):
         return list(node.children())
     return _row_children(node)
@@ -360,7 +362,7 @@ def _field_key_closure(
     col = terminal.get_field(node.field_name) if terminal is not None else None
     if terminal is None or col is None:
         return out
-    owner_relation = "__".join(path) if path else anchor_relation
+    owner_relation = "__".join(map(display_token, path)) if path else anchor_relation
     for sql in _definition_fragments(col):
         try:
             frag = fragment_closure(
@@ -531,7 +533,7 @@ def _unanalyzable_derived_name(
     col = terminal.get_field(ref.field_name) if terminal is not None else None
     if terminal is None or col is None:
         return None
-    owner_relation = "__".join(path) if path else anchor_relation
+    owner_relation = "__".join(map(display_token, path)) if path else anchor_relation
     for sql in (
         col.definition_sql if not is_trivial_base(field=col) else None,
         col.filter,

@@ -7,7 +7,7 @@ from typing import Any
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.errors import UnreadableDocumentError
-from slayer.inspect.dataset_render import _truncate_description
+from slayer.inspect.truncation import truncate_description
 from slayer.ontology.documents import ref_name
 from slayer.ontology.ontology import CONCEPT_NAME, CONCEPTS, Ontology
 from slayer.ontology.rules import member_rules, read_requires_rules, read_rules
@@ -156,7 +156,7 @@ def capped_descriptions(held: DatasetAnnotations, max_chars: int | None) -> Data
     if max_chars is None:
         return held
     return held.model_copy(update={"fields": {
-        key: [a.model_copy(update={"description": _truncate_description(a.description, max_chars)}) for a in found]
+        key: [a.model_copy(update={"description": truncate_description(a.description, max_chars)}) for a in found]
         for key, found in held.fields.items()}})
 
 

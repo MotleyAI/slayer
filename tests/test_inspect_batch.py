@@ -39,7 +39,7 @@ from slayer.core.models import (
     DatasourceConfig,
     SlayerDataset,
 )
-from slayer.inspect.dataset_render import _TRUNCATION_MARKER
+from slayer.inspect.truncation import TRUNCATION_MARKER
 from slayer.inspect.service import InspectService
 from slayer.storage.yaml_storage import YAMLStorage
 
@@ -454,8 +454,8 @@ class TestPerIdFieldsAcrossList:
         # Each element's description is independently truncated to 5 chars +
         # the truncation marker.
         for e in arr:
-            assert e["description"].endswith(_TRUNCATION_MARKER)
-            prefix = e["description"][: -len(_TRUNCATION_MARKER)]
+            assert e["description"].endswith(TRUNCATION_MARKER)
+            prefix = e["description"][: -len(TRUNCATION_MARKER)]
             assert len(prefix) <= 5
 
     async def test_resolver_warnings_scoped_to_element(self) -> None:

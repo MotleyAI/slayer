@@ -18,12 +18,13 @@ reason + workaround, and the raw construct is stashed into the owning entity's
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Literal, TypeVar
 
 from slayer.core.enums import DataType, NUMERIC_DATATYPES
 from slayer.core.format import NumberFormat, NumberFormatType
-from slayer.core.names import name_taken
+from slayer.core.names import name_taken, quoted_name
+from slayer.core.range_keys import RangeKey
 from slayer.core.vocabulary import query_source
 from slayer.core.models import (
     DatasetField,
@@ -163,6 +164,23 @@ def _entity_column(expr: str) -> str | None:
     return physical_column_sql(sql=expr, name=expr) if is_base_field_sql(expr) else None
 
 
+def _validity_window(sm: DbtSemanticModel) -> tuple[str, str] | None:
+    """``(start, end)`` dimension names of ``sm``'s validity window, else ``None``."""
+    def flagged(flag: str) -> str | None:
+        return next((d.name for d in sm.dimensions
+                     if (params := d.validity_params or (d.type_params.validity_params if d.type_params else None))
+                     and getattr(params, flag)), None)
+
+    start, end = flagged("is_start"), flagged("is_end")
+    return (start, end) if start is not None and end is not None else None
+
+
+def _missing(names: Iterable[str], *, cols: list[DatasetField]) -> str | None:
+    """The first of ``names`` no field of ``cols`` holds."""
+    held = {c.name for c in cols}
+    return next((n for n in names if n not in held), None)
+
+
 def _key_field(*, expr: str, cols: list[DatasetField]) -> DatasetField | None:
     """The unfiltered base field reading the column entity ``expr`` names (a same-named one first)."""
     phys = _entity_column(expr)
@@ -274,6 +292,8 @@ class DbtToSlayerConverter:
         self._dbt_models_by_name: dict[str, DbtSemanticModel] = {}
         # Filtered-field dedup: {(dataset, column_expr, normalized_filter): col_name}
         self._filtered_fields: dict[tuple[str, str, str | None], str] = {}
+        #: A validity relationship's (source, target) → the target's window bounds.
+        self._validity_windows: dict[tuple[str, str], tuple[str, str]] = {}
         # {regular_model_name: raw_code} — used to inline SQL into semantic
         # models whose underlying dbt model is a query rather than a table.
         self._regular_models_sql: dict[str, str] = {
@@ -332,6 +352,7 @@ class DbtToSlayerConverter:
         self._datasets_by_name = {}
         self._dbt_models_by_name = {}
         self._filtered_fields = {}
+        self._validity_windows = {}
 
     def _convert(self) -> ConversionResult:
         self._reset()
@@ -601,6 +622,9 @@ class DbtToSlayerConverter:
                 if e.type == "foreign" and e.expr and not is_base_field_sql(e.expr)
             ],
         )
+        names = {m.name for m in metrics}
+        range_keys = self._validity_range_keys(sm=sm, cols=cols, metric_names=names)
+        relationships += self._validity_relationships(sm=sm, cols=cols, metric_names=names)
         if sql_table is not None:
             dataset_source = ossie_source(sql_table, dialect=self._sql_dialect)
         else:
@@ -616,8 +640,79 @@ class DbtToSlayerConverter:
             fields=finished_fields(cols, dataset=sm.name, token=self._token, dialect=self._dialect),
             metrics=metrics,
             relationships=relationships,
+            range_keys=range_keys,
             meta=model_meta or None,
         )
+
+    def _validity_range_keys(self, *, sm: DbtSemanticModel, cols: list[DatasetField],
+                             metric_names: set) -> list[RangeKey]:
+        """A validity window's range key: its natural entity's field, the start and the end, end exclusive."""
+        window = _validity_window(sm)
+        if window is None:
+            return []
+        natural = next((e for e in sm.entities if e.type == "natural"), None)
+        key = self._declare_key(key=natural.expr or natural.name, cols=cols, metric_names=metric_names) \
+            if natural is not None else None
+        if key is None:
+            self._warnings.append(ConversionWarning(
+                dataset_name=sm.name, category="validity", severity="dropped",
+                message=f"Semantic model {sm.name!r}: its validity window ({window[0]!r}, {window[1]!r}) was not "
+                        f"imported: it has no natural entity naming one column, so no key the window is per.",
+                suggestion="Declare the versioned key as a natural entity."))
+            return []
+        if missing := _missing(window, cols=cols):
+            self._warnings.append(ConversionWarning(
+                dataset_name=sm.name, category="validity", severity="dropped",
+                message=f"Semantic model {sm.name!r}: its validity window ({window[0]!r}, {window[1]!r}) was not "
+                        f"imported: its dimension {missing!r} was dropped."))
+            return []
+        return [RangeKey(key=[key], start=window[0], end=window[1])]
+
+    def _validity_relationships(self, *, sm: DbtSemanticModel, cols: list[DatasetField],
+                                metric_names: set) -> list[DatasetRelationship]:
+        """Each foreign entity of ``sm`` naming another model's natural entity with a validity window, as a
+        relationship joining the version valid at ``sm``'s aggregation time dimension."""
+        found = (self._validity_relationship(sm=sm, entity=entity, target=target, cols=cols, metric_names=metric_names)
+                 for entity in sm.entities if entity.type == "foreign" for target in self.project.semantic_models)
+        return [r for r in found if r is not None]
+
+    def _validity_relationship(self, *, sm: DbtSemanticModel, entity: DbtEntity, target: DbtSemanticModel,
+                               cols: list[DatasetField], metric_names: set) -> DatasetRelationship | None:
+        """``sm``'s relationship joining ``target``'s version valid at ``sm``'s aggregation time dimension, through
+        foreign ``entity``; ``None`` when ``target`` is not versioned on it or the relationship cannot be built."""
+        window = _validity_window(target)
+        natural = next((e for e in target.entities if e.type == "natural" and e.name == entity.name), None)
+        if target.name == sm.name or window is None or natural is None:
+            return None
+        instant = self._aggregation_time(sm, entity=entity.name)
+        key = self._declare_key(key=entity.expr or entity.name, cols=cols, metric_names=metric_names)
+        if instant is None or key is None:
+            return None
+        if _missing([instant], cols=cols):
+            self._warn_dropped_version(sm_name=sm.name, entity=entity.name, dropped=instant)
+            return None
+        self._validity_windows[(sm.name, target.name)] = window
+        start, end = (f"{quoted_name(target.name)}.{quoted_name(w)}" for w in window)
+        at = quoted_name(instant)
+        return DatasetRelationship(
+            to=target.name, from_columns=[key], to_columns=[natural.expr or natural.name],
+            condition=f"{at} >= {start} and ({end} is null or {at} < {end})")
+
+    def _aggregation_time(self, sm: DbtSemanticModel, *, entity: str) -> str | None:
+        """The one aggregation time dimension of ``sm``'s measures (its default when none declares one); ``None``,
+        reported, when there is none or there are several."""
+        default = sm.defaults.agg_time_dimension if sm.defaults else None
+        found = sorted({m.agg_time_dimension or default for m in sm.measures} if sm.measures else {default}, key=str)
+        if len(found) == 1 and found[0] is not None:
+            return found[0]
+        reason = ("declares no aggregation time dimension" if found in ([None], []) else
+                  f"aggregates on several aggregation time dimensions ({', '.join(str(f) for f in found)})")
+        self._warnings.append(ConversionWarning(
+            dataset_name=sm.name, category="validity", severity="dropped",
+            message=f"Semantic model {sm.name!r}: its relationship to the versions of entity {entity!r} was not "
+                    f"imported: it {reason}, so no one instant picks the version.",
+            suggestion="Give the model's measures one aggregation time dimension."))
+        return None
 
     def _live_source(self, *, sql_table: str | None, sql: str | None) -> LiveSource | None:
         """The semantic model's live schema; ``None`` (noted once per reason) when the database is not reachable."""
@@ -746,11 +841,17 @@ class DbtToSlayerConverter:
         return kept
 
     def _resolve_target_keys(self) -> None:
-        """Rewrite each relationship's physical target key to the target field's name, dropping unresolvable ones."""
+        """Rewrite each relationship's physical target key to the target field's name, dropping unresolvable ones
+        and validity relationships whose target lost a window bound."""
         for dataset in self._datasets_by_name.values():
             kept: list[DatasetRelationship] = []
             for relationship in dataset.relationships:
                 target = self._datasets_by_name[relationship.to]
+                window = self._validity_windows.get((dataset.name, target.name))
+                if relationship.condition is not None and window is not None and (
+                        missing := _missing(window, cols=target.fields)):
+                    self._warn_dropped_version(sm_name=dataset.name, entity=target.name, dropped=missing)
+                    continue
                 tgts = [col.name if (col := _key_field(expr=tgt, cols=target.fields)) else None
                         for _, tgt in relationship.column_pairs]
                 bad = next((tgt for (_, tgt), name in zip(relationship.column_pairs, tgts) if name is None), None)
@@ -759,6 +860,12 @@ class DbtToSlayerConverter:
                     continue
                 self._warn_dropped_relationship(dataset_name=dataset.name, target=target.name, key=bad)
             dataset.relationships = kept
+
+    def _warn_dropped_version(self, *, sm_name: str, entity: str, dropped: str) -> None:
+        self._warnings.append(ConversionWarning(
+            dataset_name=sm_name, category="validity", severity="dropped",
+            message=f"Semantic model {sm_name!r}: its relationship to the versions of {entity!r} was not imported: "
+                    f"the dimension {dropped!r} it reads was dropped."))
 
     def _warn_dropped_relationship(self, *, dataset_name: str, target: str, key: str) -> None:
         self._warnings.append(ConversionWarning(

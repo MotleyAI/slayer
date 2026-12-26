@@ -8,6 +8,8 @@ referenced a Cube measure *name* instead of the underlying field would raise
 """
 
 
+import pytest
+
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import QueryDimension, SlayerQuery
 from slayer.cube.converter import CubeToSlayerConverter
@@ -23,8 +25,15 @@ from slayer.cube.models import (
 )
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._ossie_gate import IN_PROCESS
+from tests._ossie_gate_fixtures import Table, file_provider, gate_engine
+from tests._slayer_sql_fixtures import assert_rows
 
 DS = "cube_ds"
+_ORDERS = Table(name="orders", columns=(("id", "INT"), ("status", "TEXT"), ("amount", "DOUBLE"), ("customer_id", "INT")),
+                rows=((1, "completed", 10.0, 101), (2, "open", 20.0, 101), (3, "completed", 5.0, 102)))
+_CUSTOMERS = Table(name="customers", columns=(("id", "INT"), ("name", "TEXT"), ("ltv", "DOUBLE")),
+                   rows=((101, "Ann", 100.0), (102, "Bo", 50.0)))
 
 
 def _orders_customers_view_project() -> CubeProject:
@@ -95,18 +104,27 @@ async def _gen_sql(engine: SlayerQueryEngine, query: SlayerQuery) -> str:
     return resp.sql
 
 
-async def test_view_cross_model_measure_resolves_to_underlying_column(tmp_path):
-    """The facade metric `customers_lifetime_value` must resolve through the
-    relationship to the underlying `ltv` field — this is the Codex #1 regression."""
-    engine, _models = await _save_converted(tmp_path)
-    query = SlayerQuery.model_validate({
-        "population": "orders_overview",
-        "dimensions": [QueryDimension(field="orders_overview.status")],
-        "metrics": [{"metric": "orders_overview.customers_lifetime_value"}],
-    })
-    sql = await _gen_sql(engine, query)  # must not raise "Column not found"
-    assert "ltv" in sql.lower()
-    assert "sum" in sql.lower()
+@pytest.mark.parametrize("backend", IN_PROCESS)
+async def test_view_cross_model_measure_resolves_to_underlying_column(backend, tmp_path):
+    """The view's `customers_lifetime_value` reads the customers member's metric through the composite."""
+    cube_project = _orders_customers_view_project()
+    for cube in cube_project.cubes:
+        cube.sql_table = cube.name
+    provider = file_provider(backend, tmp_path / "db", [_ORDERS, _CUSTOMERS])
+    async with gate_engine(provider, tmp_path / "engine", data_source=DS) as engine:
+        converter = CubeToSlayerConverter(project=cube_project, data_source=DS)
+        await converter.collect_metadata(client=engine.client_for(provider.datasource(DS)))
+        datasets = converter.convert().datasets
+        composites = [d for d in datasets if "composite" in d.model_dump(mode="json", exclude_none=True, by_alias=True)]
+        assert [d.name for d in composites] == ["orders_overview"]
+        for dataset in datasets:
+            if dataset not in composites:
+                await engine.storage.save_dataset(dataset, _validate=False)
+        await engine.storage.save_dataset(composites[0])
+        response = await engine.execute({
+            "population": "orders_overview", "dimensions": ["orders_overview.status"],
+            "metrics": ["orders_overview.customers_lifetime_value"]})
+    assert_rows(response, [("completed", 150), ("open", 100)], backend=backend, ordered=False)
 
 
 async def test_view_status_dimension_generates(tmp_path):

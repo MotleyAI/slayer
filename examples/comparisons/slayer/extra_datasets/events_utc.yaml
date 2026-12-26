@@ -1,0 +1,8 @@
+# Events with a UTC source zone on event_ts, for time-zone probes (Q30).
+name: events_utc
+data_source: probe
+sql_table: events
+fields:
+  - {name: id, datatype: Float, primary_key: true}
+  - {name: amount, datatype: Float}
+  - {name: event_ts, datatype: DateTime, time_zone: UTC}

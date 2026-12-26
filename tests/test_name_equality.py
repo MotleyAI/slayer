@@ -99,7 +99,7 @@ class TestBigQueryDatasets:
 _DIALECTS = {type(d).__name__: d for d in (
     *(get_dialect(name) for name in SQLGLOT_NAMES), dialect_for_ds_type("mariadb"), dialect_for_ds_type("athena"),
 )}
-_STATIC = {"SqliteDialect": ALL_ASCII, "DuckdbDialect": ALL_ASCII, "TrinoDialect": ALL_LOWER, "SparkDialect": SPARK}
+_STATIC = {"SqliteDialect": ALL_ASCII, "DuckdbDialect": ALL_ASCII, "TrinoDialect": ALL_LOWER, "PrestoDialect": ALL_LOWER, "SparkDialect": SPARK}
 
 
 @pytest.mark.parametrize("dialect_name", sorted(_DIALECTS))
@@ -108,7 +108,8 @@ def test_static_name_equality(dialect_name: str) -> None:
 
 
 @pytest.mark.parametrize("dialect_name", sorted(set(_DIALECTS) - {"MysqlDialect", "MariadbDialect", "TsqlDialect",
-                                                                  "SnowflakeDialect", "BigqueryDialect"}))
+                                                                  "SnowflakeDialect", "BigqueryDialect",
+                                                                  "RedshiftDialect"}))
 def test_a_static_dialect_reads_nothing(dialect_name: str) -> None:
     connection = _Connection([])
     dialect = _DIALECTS[dialect_name]
@@ -177,6 +178,19 @@ class TestMysqlReading:
 
 # COLLATIONPROPERTY(…, 'ComparisonStyle'): 1 ignore case, 2 ignore accents, 65536 kana, 131072 width.
 _CS_AS, _CI_AS, _CI_AI, _KANA_WIDTH_ONLY = 0, 196609, 196611, 196608
+
+
+class TestRedshiftReading:
+    @pytest.mark.parametrize(("setting", "expected"), [("off", ALL_ASCII), ("on", EXACT)])
+    def test_enable_case_sensitive_identifier(self, setting: str, expected: NameEquality) -> None:
+        """Spec: models/table-names › A quoted request in another case on Redshift."""
+        equality, statements = _read("redshift", [(setting,)])
+        assert equality == expected
+        assert any("enable_case_sensitive_identifier" in s.lower() for s in statements), statements
+
+    @pytest.mark.parametrize("rows", [[], [(None,)]])
+    def test_no_reading_is_exact(self, rows: list[tuple[Any, ...]]) -> None:
+        assert _read("redshift", rows)[0] == EXACT
 
 
 class TestSqlServerReading:

@@ -16,11 +16,14 @@ from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
+from slayer.core.keys import PathToken, display_token, KeyPath
+from slayer.core.composite import is_copy
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
     AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
     CircularRelationshipPathError,
+    MissingInstantError,
     PopulationErrorReason,
     PopulationInferenceError,
     SlayerError,
@@ -285,9 +288,9 @@ def _query_dimension_refs(query: SlayerQuery) -> list[str]:
 
 
 def _restriction_refs(query: SlayerQuery) -> list[str]:
-    """Each query-declared INNER join, read as a field filter on its declaring dataset's key."""
+    """Each query-declared INNER join, read as a field filter on its declaring dataset's key (its token, with none)."""
     return [
-        f"{e.dataset}.{j.column_pairs[0][0]}"
+        f"{e.dataset}.{j.column_pairs[0][0] if j.column_pairs else j.name or j.to}"
         for e in query.extensions or [] for j in e.relationships or [] if j.join_type is JoinType.INNER
     ]
 
@@ -331,8 +334,8 @@ def _associates(edge: Any, *, datasets_by_name: dict[str, SlayerDataset]) -> boo
 
 def _walk_to_one(
     *, start: SlayerDataset, tokens: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool = False,
-    via: tuple[str, ...] = (),
-) -> tuple[SlayerDataset | None, str, tuple[str, ...]]:
+    via: KeyPath = (),
+) -> tuple[SlayerDataset | None, str, KeyPath]:
     """Walk ``tokens`` from ``start`` after its canonical route ``via``; ``(terminal dataset, verdict, canonical path)``.
 
     Every oriented hop must be provably to-one, or with ``associate`` an unproven hop in its declared direction;
@@ -342,7 +345,7 @@ def _walk_to_one(
         chain = walk(root=start, path=tokens, via=via, datasets_by_name=datasets_by_name)
     except AmbiguousRelationshipPathError:
         return (None, _AMBIGUOUS, ())
-    except CircularRelationshipPathError:
+    except (CircularRelationshipPathError, MissingInstantError):
         return (None, _UNREACHABLE, ())
     if chain is None:
         return (None, _NO_EDGE, ())
@@ -355,7 +358,7 @@ def _walk_to_one(
 
 def _anchored_tokens(
     *, start: SlayerDataset, parts: list[str], datasets_by_name: dict[str, SlayerDataset],
-) -> tuple[tuple[tuple[str, ...], list[str]] | None, str]:
+) -> tuple[tuple[KeyPath, list[str]] | None, str]:
     """``item``'s path from ``start``: the canonical route binding takes to its anchor, and its explicit route."""
     anchor = find_anchor(parts[0], quoted=False, reader=start, datasets_by_name=datasets_by_name)
     if anchor is None:
@@ -372,7 +375,7 @@ def _anchored_tokens(
 
 def probe_item(
     *, root: str, item: str, datasets_by_name: dict[str, SlayerDataset], associate: bool = False,
-) -> tuple[str, tuple[str, ...]]:
+) -> tuple[str, KeyPath]:
     """Route ``item`` (``anchor[.route].leaf``) from ``root`` as binding does; ``(verdict, canonical path)`` — hops are
     its length.
 
@@ -400,14 +403,14 @@ def probe_item(
     return (_OK, hops)
 
 
-def determined_path(*, root: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> tuple[str, ...] | None:
+def determined_path(*, root: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> KeyPath | None:
     """``item``'s canonical path from ``root`` when ``root`` determines it, an unproven hop by association as the
     dimension anchor counts it (semantics 12.2), else ``None``."""
     verdict, path = probe_item(root=root, item=item, datasets_by_name=datasets_by_name, associate=True)
     return path if verdict == _OK else None
 
 
-def ambiguity_resolved_path(*, root: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> tuple[str, ...] | None:
+def ambiguity_resolved_path(*, root: str, item: str, datasets_by_name: dict[str, SlayerDataset]) -> KeyPath | None:
     """For a ``dataset.leaf`` item whose probe fails only on ambiguity, its tie-break-best fan-out-free canonical path."""
     if probe_item(root=root, item=item, datasets_by_name=datasets_by_name)[0] != _AMBIGUOUS:
         return None
@@ -437,13 +440,15 @@ def item_blockers(*, root: str, item: str, datasets_by_name: dict[str, SlayerDat
     if not path:
         return []
     first = path[0]
+    if not isinstance(first, str):
+        return []
     try:
         if walk(root=start, path=rest, via=route, datasets_by_name=datasets_by_name) is not None or len(path) > 1:
             return []
     except AmbiguousRelationshipPathError as e:
         return [p for p in unaddressable_pairs(datasets_by_name=datasets_by_name)
                 if {p.source_dataset, p.to} == {e.source_dataset, e.target_dataset}]
-    except CircularRelationshipPathError:
+    except (CircularRelationshipPathError, MissingInstantError):
         return []
     return blocking_pairs(root=start, target=first, datasets_by_name=datasets_by_name)
 
@@ -536,7 +541,7 @@ def _reads_through(
     route = anchor_route(reader=datasets_by_name[reader], anchor=datasets_by_name[anchor],
                          datasets_by_name=datasets_by_name).route
 
-    def path(root: str, item: str) -> tuple[str, ...]:
+    def path(root: str, item: str) -> KeyPath:
         return tuple(probe_item(root=root, item=item, datasets_by_name=datasets_by_name, associate=associate)[1])
 
     return all(path(reader, it) == (*route, *path(anchor, it)) for it in items)
@@ -976,10 +981,11 @@ def items_anchor(
     items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
     stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
-    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` are never candidates."""
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` and members' private
+    readings are never candidates."""
     if not items:
         return DimensionAnchor()
-    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages}
+    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages and not is_copy(n)}
     groups: dict[str, list[str]] = {}
     for item in items:
         head = name_segments(item)[0]
@@ -1079,8 +1085,8 @@ def _linkage(items: list[str], *, datasets_by_name: dict[str, SlayerDataset]) ->
         if [_occurrence(e) for e in chain] != [*reversed(occ[a][shared:]), *occ[b][shared:]]:
             through_reader = [*(reverse_token(e) for e in reversed(branch[a][shared:])),
                               *canonical_path(branch[b][shared:])]
-            raise _ambiguous_linkage(items, paths=[qualified_reference(*(a, *canonical_path(chain))),
-                                                   qualified_reference(*(a, *through_reader))])
+            raise _ambiguous_linkage(items, paths=[qualified_reference(a, *map(display_token, canonical_path(chain))),
+                                                   qualified_reference(a, *map(display_token, through_reader))])
     return _linkage_of(reader=reader, members=members, branch=branch, datasets_by_name=datasets_by_name)
 
 
@@ -1091,7 +1097,7 @@ def _linkage_of(
     """The linkage read from ``reader`` along each member's branch (its anchor's, then its explicit route); ``None``
     when a branch does not walk. Each hop is its own occurrence under its alias path, so the branches form a tree."""
     root = datasets_by_name[reader]
-    branches: dict[tuple[tuple[str, ...], str], None] = {}
+    branches: dict[tuple[KeyPath, str], None] = {}
     datasets = {reader}
     for anchor, route in members:
         tokens = [*canonical_path(branch[anchor]), *route]
@@ -1110,7 +1116,7 @@ def _linkage_of(
 
 
 def _steps(
-    root: SlayerDataset, path: Sequence[str], *, datasets_by_name: dict[str, SlayerDataset],
+    root: SlayerDataset, path: Sequence[PathToken], *, datasets_by_name: dict[str, SlayerDataset],
 ) -> Optional[list[tuple[tuple, bool, str]]]:
     """``path``'s hops from ``root`` as (occurrence, walked forward, dataset reached); ``None`` when it does not walk."""
     try:
@@ -1122,7 +1128,7 @@ def _steps(
 
 
 def on_linkage(
-    linkage: LinkageAnchor, *, host: SlayerDataset, paths: Sequence[Sequence[str]],
+    linkage: LinkageAnchor, *, host: SlayerDataset, paths: Sequence[Sequence[PathToken]],
     datasets_by_name: dict[str, SlayerDataset],
 ) -> bool:
     """Every path from ``host``, itself one dataset occurrence of ``linkage``, ends on the linkage's tree."""

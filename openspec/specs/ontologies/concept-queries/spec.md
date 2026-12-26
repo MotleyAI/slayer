@@ -80,7 +80,7 @@ Every clause, aggregation, time dimension, transform, order, limit, variable, `e
 - **THEN** each equals the hand-written query's value over `FLIGHT` grouped by `carrier_code`
 
 ### Requirement: An ontology reads as data through its mappings
-A concept query SHALL read the ontology through every mapping of its datasource that resolves and targets that ontology, as the caller sees each mapping. The objects of an entity concept SHALL be the distinct identifier tuples, with no NULL part and under each expression's `WHERE` predicate, that the `object_mappings` of the concept and of its subtypes produce; the objects of a derived concept SHALL be those its rules derive. The links of a relationship SHALL be the distinct role tuples, with no NULL and under the predicates, of every link-mapping node naming it, of the object mappings' referents for an identifying relationship, and of its rules for a derived relationship; several sources SHALL be unioned. A hop to an entity SHALL reach only objects of that concept. Rows SHALL be read without de-duplication exactly when the dataset's declared keys prove the object mapping's identifier unique.
+A concept query SHALL read the ontology through every mapping of its datasource that resolves and targets that ontology, as the caller sees each mapping. The objects of an entity concept SHALL be the distinct identifier tuples, with no NULL part and under each expression's `WHERE` predicate, that the `object_mappings` of the concept and of its subtypes produce; the objects of a derived concept SHALL be those its rules derive. The links of a relationship SHALL be the distinct role tuples, with no NULL and under the predicates, of every link-mapping node naming it, of the object mappings' referents for an identifying relationship, and of its rules for a derived relationship; several sources SHALL be unioned. A hop to an entity SHALL reach only objects of that concept. Rows SHALL be read without de-duplication exactly when the dataset's declared keys prove the object mapping's identifier unique; such a read SHALL keep only the rows whose identifier fields without non-null evidence (`models/join-cardinality` › A grain determines a dataset only through a cell key) are non-NULL, and SHALL test no field that has the evidence.
 
 #### Scenario: Duplicate rows are one object
 - **WHEN** `AIRCRAFT` holds five rows naming manufacturer `Boeing` and a concept query has metric `count(Manufacturer.*)`
@@ -101,6 +101,18 @@ A concept query SHALL read the ontology through every mapping of its datasource 
 #### Scenario: A proving key reads rows directly
 - **WHEN** `FLIGHT` declares `id` its primary key and a concept query with metric `count(Flight.*)` is run with `dry_run`
 - **THEN** the generated SQL counts `FLIGHT`'s rows without `DISTINCT`
+
+#### Scenario: A direct read drops NULL identifiers
+- **WHEN** `RUNWAY` declares `unique_keys: [[designator, airport_code]]`, `RUNWAYS` holds two runways and two more rows with a NULL `airport_code`, and a concept query has metric `count(Runway.*)`, on DuckDB and on SQLite
+- **THEN** it returns `2`, and its SQL reads `RUNWAYS` without `DISTINCT` or `GROUP BY`
+
+#### Scenario: A field with non-null evidence is not tested
+- **WHEN** `designator` and `airport_code` both declare `not_null: true` and the same concept query is run with `dry_run`
+- **THEN** the generated SQL holds no `IS NOT NULL` test on either field
+
+#### Scenario: A nullable unique key still agrees as an identifier
+- **WHEN** `RUNWAY`'s identifier fields `designator` and `airport_code` form a unique key with no non-null evidence and `validate_datasets` runs
+- **THEN** it reports no identifier finding for `Runway`
 
 ### Requirement: One reader of the formula language
 `requires` and `derived_by` entries SHALL be read by one grammar: paths over `.`; facts `r(args)`; `AND`, `OR`, `NOT`; `EXISTS ( … )`; the comparisons `==`, `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `IN ( … )`, `NOT IN ( … )`; `+`, `-`, `*`, `/` and unary minus; integer, decimal, string and boolean literals; `AGG[ … ]` with `AVG`, `COUNT`, `MAX`, `MIN`, `SUM`, an optional `WHERE` and an optional `GROUP BY`; `<expression> WHERE ( <formula> )`; parentheses around a formula or an expression; and calls of Ossie Layer 1 scalar functions. Precedence, from loosest: `OR`, `AND`, `NOT`, comparison, `+` `-`, `*` `/`, unary minus. Every formula upstream's reference parser reads SHALL be read. Names SHALL be compared as Ossie compares identifiers.
@@ -257,7 +269,7 @@ The rewrite SHALL read the mappings as the caller sees them (`ontologies/ontolog
 - **THEN** it answers
 
 ### Requirement: Stored queries, refinement and conformances
-A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie-l3"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
+A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
 
 #### Scenario: A stored concept query
 - **WHEN** a query-backed dataset `delays` is saved from `{"ontology": "Flights", "dimensions": [{"field": "Airport.code", "alias": "code"}, {"field": "Airport.average_departure_delay", "alias": "d"}]}`, exported, and read as a population with metric `max(delays.d)`
@@ -272,7 +284,7 @@ A saved query or query-backed dataset holding a concept query SHALL be stored as
 - **THEN** it fails with the typed error naming the key
 
 #### Scenario: Layer 3 refuses the field
-- **WHEN** `{"ontology": "Flights", "metrics": ["Flight.id"]}` runs under `ossie-l3`
+- **WHEN** `{"ontology": "Flights", "metrics": ["Flight.id"]}` runs under `ossie`
 - **THEN** it fails with `E_INVALID_QUERY`
 
 #### Scenario: A statement and back

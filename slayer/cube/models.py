@@ -7,7 +7,7 @@ by ``slayer.cube.parser`` and consumed by ``slayer.cube.converter``.
 Unknown keys are tolerated (Cube's schema evolves); Pydantic's default
 ``extra="ignore"`` drops them, except for the fields explicitly captured below
 so the converter can either map them or stash the raw value under
-``meta.cube_unmapped.<feature>`` (see the spec on DEV-1608, §7).
+``meta.cube_unmapped.<feature>``.
 """
 
 from typing import Any, Literal
@@ -16,8 +16,7 @@ from pydantic import BaseModel, Field
 
 
 class CubeFilterParamRef(BaseModel):
-    """A captured Cube ``FILTER_PARAMS.<cube>.<member>.filter(...)`` occurrence
-    (DEV-1730).
+    """A captured Cube ``FILTER_PARAMS.<cube>.<member>.filter(...)`` occurrence.
 
     Front-ends (JS parser / YAML text scan) replace each occurrence with
     ``sentinel`` in the surface text and record the structured ref here; the
@@ -85,6 +84,13 @@ class CubeJoin(BaseModel):
     name: str  # target cube name
     relationship: str = "many_to_one"
     sql: str  # ON clause, e.g. "{CUBE}.customer_id = {customers.id}"
+    alias: str | None = None  # names the join, so one target cube can be joined twice
+
+
+class CubeViewDimension(CubeDimension):
+    """A view's own dimension; ``shared`` ones are bound per ``cubes`` entry by its ``dimension_remap``."""
+
+    shared: bool = False
 
 
 class CubeSegment(BaseModel):
@@ -118,7 +124,7 @@ class CubeCube(BaseModel):
     access_policy: list[dict[str, Any]] | None = None
     # FILTER_PARAMS occurrences captured from this cube's raw-SQL surfaces
     # (sentinels sit in the surface text). Populated by the front-end; resolved
-    # by the converter once requiredness is known (DEV-1730).
+    # by the converter once requiredness is known.
     filter_params: list[CubeFilterParamRef] = Field(default_factory=list)
 
 
@@ -128,8 +134,6 @@ class CubeViewCubeRef(BaseModel):
 
     ``includes`` is a list of member names, the string ``"*"``, or Cube's
     per-member override object form (``[{name, alias, title, format, meta}, …]``).
-    The converter extracts the member names and reports per-member overrides as
-    unsupported (Stage 1) rather than silently dropping them.
     """
 
     join_path: str
@@ -137,6 +141,8 @@ class CubeViewCubeRef(BaseModel):
     excludes: list[str] = Field(default_factory=list)
     prefix: bool = False
     alias: str | None = None  # renames the cube for member prefixing
+    #: Shared view dimension → the member it binds: ``cube.dimension`` or a path through joins.
+    dimension_remap: dict[str, str] = Field(default_factory=dict)
 
 
 class CubeView(BaseModel):
@@ -150,6 +156,8 @@ class CubeView(BaseModel):
     folders: list[dict[str, Any]] | None = None
     default_filters: list[dict[str, Any]] | None = None
     access_policy: list[dict[str, Any]] | None = None
+    dimensions: list[CubeViewDimension] = Field(default_factory=list)
+    measures: list[CubeMeasure] = Field(default_factory=list)
 
 
 class CubeProject(BaseModel):

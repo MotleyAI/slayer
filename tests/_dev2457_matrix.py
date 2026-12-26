@@ -20,6 +20,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2101_fixtures import emit
 from tests._dev2457_fixtures import AMOUNT_OF_ID, by, raw, run, window_datasets
+from tests._ossie_gate import sqlglot_name
 
 ORDER_IDS = tuple(range(1, 8))
 #: Population standard deviation of a three-row region (amounts 10 apart).
@@ -203,7 +204,7 @@ async def emit_window(case: WindowCase, *, dialect: str) -> str:
 
 
 def holds_window(sql: str, *, dialect: str) -> bool:
-    return any(tree is not None and tree.find(exp.Window) is not None for tree in sqlglot.parse(sql, dialect=dialect))
+    return any(tree is not None and tree.find(exp.Window) is not None for tree in sqlglot.parse(sql, dialect=sqlglot_name(dialect)))
 
 
 async def window_values(engine: SlayerQueryEngine, population: str, expression: str) -> dict[int, Any]:

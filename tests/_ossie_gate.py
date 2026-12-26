@@ -13,6 +13,8 @@ from typing import Any, Literal, NoReturn, Optional
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from slayer.sql.dialects import dialect_for_ds_type
+
 VENDORED = Path(__file__).parent / "fixtures" / "ossie_corpus"
 CORPUS_ENV = "SLAYER_OSSIE_CORPUS"
 #: Comma-separated server engines a run requires; unset runs every server engine available.
@@ -25,14 +27,65 @@ def corpus_root() -> Path:
 
 
 IN_PROCESS = ("sqlite", "duckdb")
-SERVER = ("postgres", "mysql", "clickhouse", "tsql", "trino", "snowflake", "bigquery")
+SERVER = ("postgres", "mysql", "mariadb", "clickhouse", "tsql", "trino", "presto", "snowflake", "bigquery", "motherduck",
+          "redshift",
+          "oracle", "spark")
 TIER1 = (*IN_PROCESS, *SERVER)
+#: Engines whose SQL dialect is another engine's; every other engine is its own dialect.
+_DIALECT = {"motherduck": "duckdb"}
+
+
+def dialect_of(engine: str) -> str:
+    """The engine whose SQL ``engine`` runs."""
+    return _DIALECT.get(engine, engine)
+
+
+#: The distinct dialects of the Tier-1 engines, in ``TIER1`` order.
+TIER1_DIALECTS = tuple(dict.fromkeys(dialect_of(e) for e in TIER1))
 #: The compliance page's name for each engine.
 DISPLAY = {"sqlite": "SQLite", "duckdb": "DuckDB", "postgres": "PostgreSQL", "mysql": "MySQL",
-           "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino", "snowflake": "Snowflake",
-           "bigquery": "BigQuery"}
-#: Engines whose boolean results arrive as 1 / 0.
-INT_BOOLEANS = frozenset({"sqlite", "mysql", "tsql"})
+           "mariadb": "MariaDB", "clickhouse": "ClickHouse", "tsql": "SQL Server", "trino": "Trino",
+           "presto": "Presto", "snowflake": "Snowflake", "bigquery": "BigQuery", "motherduck": "MotherDuck",
+           "redshift": "Redshift",
+           "oracle": "Oracle", "spark": "Spark"}
+#: The Oracle release a run starts: ``18``, ``21`` or ``23``; 23ai when unset.
+ORACLE_RELEASE_ENV = "SLAYER_GATE_ORACLE_RELEASE"
+ORACLE_RELEASES = (18, 21, 23)
+#: Engines whose boolean results arrive as 1 / 0, by the releases that do (None: every release).
+INT_BOOLEANS: dict[str, Optional[frozenset[int]]] = {"sqlite": None, "mysql": None, "mariadb": None, "tsql": None,
+                                                     "oracle": frozenset({18, 21})}
+#: Engines holding no empty text: an expected ``''`` compares equal to NULL there.
+EMPTY_TEXT_IS_NULL = frozenset({"oracle"})
+
+
+def sqlglot_name(engine: str) -> str:
+    """The sqlglot dialect ``engine`` reads and writes (``mariadb`` → ``mysql``)."""
+    return dialect_for_ds_type(engine).sqlglot_name
+
+
+def oracle_release() -> int:
+    """The release ``$SLAYER_GATE_ORACLE_RELEASE`` selects; any value but 18, 21 and 23 fails the run."""
+    text = os.environ.get(ORACLE_RELEASE_ENV, "").strip()
+    if not text:
+        return ORACLE_RELEASES[-1]
+    if text not in {str(r) for r in ORACLE_RELEASES}:
+        raise ValueError(f"{ORACLE_RELEASE_ENV} must be one of {ORACLE_RELEASES}, got {text!r}")
+    return int(text)
+
+
+def release_problem(engine: str, *, started: int, selected: int) -> Optional[str]:
+    """Why a provider that started ``started`` does not serve the run's selected release, else None."""
+    return None if started == selected else f"{engine}: started release {started}, the run selects {selected}"
+
+
+def int_booleans(engine: str, *, release: Optional[int] = None) -> bool:
+    """Whether ``engine`` (on ``release``; Oracle's selected release when None) returns booleans as 1 / 0."""
+    if engine not in INT_BOOLEANS:
+        return False
+    releases = INT_BOOLEANS[engine]
+    if releases is None:
+        return True
+    return (oracle_release() if release is None else release) in releases
 
 
 def required_servers() -> tuple[str, ...]:
@@ -45,7 +98,11 @@ def required_servers() -> tuple[str, ...]:
 
 
 def selected_servers() -> tuple[str, ...]:
-    return required_servers() or SERVER
+    """The servers a run covers; an unknown Oracle release fails it when Oracle is among them."""
+    servers = required_servers() or SERVER
+    if "oracle" in servers:
+        oracle_release()
+    return servers
 
 
 def unavailable(engine: str, reason: str) -> NoReturn:
@@ -249,16 +306,19 @@ def _now_problem(got: Any, want: Now, bracket: Optional[Bracket]) -> Optional[st
     return None
 
 
-def logical_problem(got: Any, want: Any, *, engine: str, bracket: Optional[Bracket] = None) -> Optional[str]:
+def logical_problem(got: Any, want: Any, *, engine: str, bracket: Optional[Bracket] = None,
+                    release: Optional[int] = None) -> Optional[str]:
     """Why ``got`` is not ``want`` by its logical type, else None."""
     if isinstance(want, Now):
         return _now_problem(got, want, bracket)
+    if want == "" and isinstance(want, str) and engine in EMPTY_TEXT_IS_NULL:
+        return None if got is None else f"expected '' (NULL on {engine}), got {got!r}"
     if want is None or got is None:
         return None if got is want else f"expected {want!r}, got {got!r}"
     if isinstance(want, bool):
         if isinstance(got, bool):
             return None if got == want else f"expected {want}, got {got}"
-        if engine in INT_BOOLEANS and type(got) is int and got in (0, 1):
+        if int_booleans(engine, release=release) and type(got) is int and got in (0, 1):
             return None if bool(got) == want else f"expected {want}, got {got}"
         return f"expected the boolean {want}, got {got!r}"
     if isinstance(want, Approx):

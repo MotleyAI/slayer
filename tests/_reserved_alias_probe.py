@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from sqlglot.dialects.dialect import Dialect
 
 import slayer.sql.dialects  # noqa: F401  (installs the reserved-keyword patch)
+from slayer.sql.dialects import get_dialect
 
 # SQLite's keyword list (sqlite.org/lang_keywords.html); sqlglot's tokenizers miss several.
 SQLITE_KEYWORDS = """
@@ -39,35 +40,87 @@ new no not null nulls of on or order outer over partition preceding proto range 
 rows select set some struct tablesample then to treat true unbounded union unnest using when where window with within
 """.split()
 
+#: ``sql_keywords()`` of Spark 3.5.10 and 4.3.0, united.
+SPARK_KEYWORDS = """
+add after aggregate align all alter always analyze and anti any any_value apply approx archive array as asc asensitive
+asof at atomic authorization auto begin bernoulli between bigint bin bin_distribute_ratio bin_end bin_start binary
+binding boolean both bucket buckets by byte cache call called cascade case cast catalog catalogs cdc change changes
+char character check clear close cluster clustered codegen collate collation collations collection column columns
+comment commit compact compactions compensation compute concatenate condition constraint contains continue cost create
+cross cube current current_database current_date current_path current_schema current_time current_timestamp
+current_user cursor data database databases date date_add date_diff dateadd datediff day dayofyear days dbproperties
+dec decimal declare default default_path defined definer delay delete delimited desc describe deterministic dfs
+directories directory distance distinct distribute div do double drop else elseif end enforced error escape escaped
+evolution exact except exchange exclude exclusive execute exists exit explain export extend extended external extract
+false fetch fields fileformat filter first float flow following for foreign format formatted found from full function
+functions generated geography geometry global grant group grouping handler having history hour hours identified
+identifier identity if ignore ilike immediate import in include inclusive increment index indexes inner inpath input
+inputformat insensitive insert int integer intersect interval into invoker is items iterate join json json_table key
+keys language last lateral lazy leading leave left level like limit lines list load local localtime location lock
+locks logical long loop macro map match_condition matched materialized max measure merge metrics microsecond
+microseconds millisecond milliseconds minus minute minutes modifies month months msck name namespace namespaces
+nanosecond nanoseconds natural nearest next no none norely not null nulls numeric of offset on only open option
+options or order ordinality out outer outputformat over overlaps overlay overwrite partition partitioned partitions
+path percent percentile_cont percentile_disc pivot placing position preceding primary principals procedure procedures
+properties purge qualify quarter query range read reads real recordreader recordwriter recover recursion recursive
+reduce references refresh rely rename repair repeat repeatable replace reset respect restrict return returns revoke
+right role roles rollback rollup row rows scd schema schemas second seconds security select semi separated sequence
+serde serdeproperties session_user set sets short show similarity single skewed smallint some sort sorted source
+specific sql sqlexception sqlstate start statistics stored stratify stream streaming string struct substr substring
+sync system system_path system_time system_version table tables tablesample target tblproperties terminated then time
+timediff timestamp timestamp_ltz timestamp_ntz timestampadd timestampdiff tinyint to touch track trailing transaction
+transactions transform trim true truncate try_cast type unarchive unbounded uncache uniform union unique unknown
+unlock unnest unpivot unset until update use user using value values var varchar variable variant version view views
+void watermark week weeks when where while width window with within without x year years zone
+""".split()
+
 _SQLGLOT_DIALECTS = (
     "postgres", "mysql", "duckdb", "bigquery", "redshift", "trino", "tsql", "snowflake", "sqlite", "clickhouse",
 )
+
+
+#: Oracle's own keyword catalog (needs a user that may read ``V$`` views).
+ORACLE_KEYWORDS_SQL = "SELECT keyword FROM v$reserved_words"
+
+
+def dialect_keywords(name: str) -> set[str]:
+    """The keywords sqlglot's ``name`` dialect tokenizes or reserves, lower-cased."""
+    dialect = Dialect.get_or_raise(name)
+    return ({k.lower() for k in getattr(dialect.tokenizer_class, "KEYWORDS", {})}
+            | {k.lower() for k in dialect.generator_class.RESERVED_KEYWORDS})
 
 
 def keyword_universe(*extra: Iterable[str]) -> set[str]:
     """Every identifier-shaped keyword sqlglot knows, plus SQLite's and ``extra``."""
     words = set(SQLITE_KEYWORDS)
     for name in _SQLGLOT_DIALECTS:
-        dialect = Dialect.get_or_raise(name)
-        words |= {k.lower() for k in getattr(dialect.tokenizer_class, "KEYWORDS", {})}
-        words |= {k.lower() for k in dialect.generator_class.RESERVED_KEYWORDS}
+        words |= dialect_keywords(name)
     for more in extra:
         words |= {w.lower() for w in more}
     return {w for w in words if w.isidentifier()}
 
 
+#: The join probe's other alias: no database's keyword, so a probed word never collides with it.
+_BASE = "alias_probe_base"
+
+
 def unquoted_alias_failures(
     *, dialect: str, words: set[str], table: str, column: str, fails: Callable[[str], bool], workers: int = 1,
+    alias_keyword: str = "AS ",
 ) -> list[str]:
-    """Words ``dialect`` leaves bare that the engine rejects as a table alias or a join alias."""
+    """Words ``dialect`` leaves bare (neither reserved nor quoted by its naming rule) that the engine rejects as a
+    table alias or a join alias (``alias_keyword`` ``''`` where a table alias takes no ``AS``, as on Oracle)."""
     quoted = {k.lower() for k in Dialect.get_or_raise(dialect).generator_class.RESERVED_KEYWORDS}
+    a = alias_keyword
 
     def rejected(word: str) -> bool:
-        return fails(f"SELECT {word}.{column} FROM {table} AS {word}") or fails(
-            f"SELECT x.{column} FROM {table} AS x LEFT JOIN {table} AS {word} ON x.{column} = {word}.{column}"
+        return fails(f"SELECT {word}.{column} FROM {table} {a}{word}") or fails(
+            f"SELECT {_BASE}.{column} FROM {table} {a}{_BASE} LEFT JOIN {table} {a}{word} "
+            f"ON {_BASE}.{column} = {word}.{column}"
         )
 
-    candidates = sorted(words - quoted)
+    reads_unquoted = get_dialect(dialect).reads_unquoted
+    candidates = sorted(w for w in words - quoted if reads_unquoted(w))
     if workers == 1:
         verdicts = [rejected(w) for w in candidates]
     else:

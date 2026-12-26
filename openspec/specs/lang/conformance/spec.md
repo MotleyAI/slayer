@@ -2,18 +2,18 @@
 
 ## Purpose
 The two conformances of SLayer SQL: `slayer`, a superset that also answers statements Ossie Layer 2 rejects
-or leaves undefined when they have one SLayer meaning, and `ossie-l2`, which accepts Layer 2 queries only.
+or leaves undefined when they have one SLayer meaning, and `ossie`, which accepts Layer 2 queries only.
 
 ## Requirements
 
 ### Requirement: A Layer 2 query means the same under both conformances
-A statement SHALL run under the conformance `slayer` (the default) or `ossie-l2`. Every statement `ossie-l2`
+A statement SHALL run under the conformance `slayer` (the default) or `ossie`. Every statement `ossie`
 accepts SHALL be accepted under `slayer` and SHALL return the same rows, columns and column names under
 both. The conformance SHALL change only which statements are accepted, never the result of one accepted
 under both.
 
 #### Scenario: The same rows under both
-- **WHEN** `SELECT deptno, AGG(sum_sal) AS sum_sal, AGG(emp_count) AS emp_count FROM scott_model.emp GROUP BY deptno ORDER BY deptno` runs under `slayer` and under `ossie-l2`
+- **WHEN** `SELECT deptno, AGG(sum_sal) AS sum_sal, AGG(emp_count) AS emp_count FROM scott_model.emp GROUP BY deptno ORDER BY deptno` runs under `slayer` and under `ossie`
 - **THEN** both return `(10, 8750.00, 3)`, `(20, 10875.00, 5)`, `(30, 9400.00, 6)` with columns `deptno`, `sum_sal`, `emp_count`
 
 ### Requirement: The default conformance reads a bare measure as its evaluation
@@ -72,7 +72,7 @@ under every conformance.
 - **THEN** it returns both rows
 
 #### Scenario: Ossie Layer 2 keeps its refusal
-- **WHEN** `SELECT * FROM scott_model.dept` runs under `ossie-l2`
+- **WHEN** `SELECT * FROM scott_model.dept` runs under `ossie`
 - **THEN** it is refused as before this change, naming the top-level `*`
 
 ### Requirement: The default conformance evaluates measures before a top-level DISTINCT
@@ -133,8 +133,8 @@ error.
 - **WHEN** `SELECT iif(sum(emp.sal, partition_by=emp.deptno) > 9000, 'high', 'low') AS band, AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1` runs under `slayer`
 - **THEN** it returns `(high, 11)`, `(low, 3)`, as the native query with that computed dimension does
 
-### Requirement: ossie-l2 accepts Layer 2 queries only
-Under `ossie-l2` a statement SHALL be accepted only if it is a Layer 2 query: the statement forms of
+### Requirement: ossie accepts Layer 2 queries only
+Under `ossie` a statement SHALL be accepted only if it is a Layer 2 query: the statement forms of
 `lang/statements`, expressions of Ossie's Layer 1 expression language in every clause (select items,
 `WHERE`, grouping keys, `HAVING`, order keys, join predicates, aggregate and window arguments, `METRIC` operands,
 subqueries), and the measure rules R1 and R2 and §7 of `relational_semantics.md`. Each of these SHALL fail with a typed
@@ -146,7 +146,7 @@ database is read:
 - a select item of an aggregated statement that holds no aggregate, reads a column and is not a grouping key, with
   the hint to add it to `GROUP BY`;
 - an aggregate or `AGG` call in `WHERE` (§7.3), with the hint to use `HAVING`;
-- an unevaluated measure returned by the outermost statement, `*` over a relation with measure columns
+- an unevaluated measure returned by the outermost statement, `*` over a relation with measures
   included (§13.1);
 - `DISTINCT` over an unevaluated measure (§7.8);
 - `<expr> TO MEASURE AS name` (apache/ossie#774), with the hint to write `METRIC(<expr>) AS name`;
@@ -155,59 +155,66 @@ database is read:
 - a model-scoped metric by bare name, a select alias outside `GROUP BY` and `ORDER BY`, a relationship path, a dataset
   reached from the relation, `count(<dataset>.*)`, a `{var}` placeholder, a transform, a keyword argument, and any
   function or operator Layer 1 does not define with SLayer's meaning;
-- every extension of `lang/extensions`: trailing settings, item metadata, `WITH EXTEND`, `NULLS DEFAULT`, and a
-  statement with no `FROM` that reads a dataset.
+- an aggregate whose argument holds an aggregate, an `AGG` call or a measure column;
+- every extension of `lang/extensions`: trailing settings, item metadata, `WITH EXTEND`, `NULLS DEFAULT`, a
+  statement with no `FROM` that reads a dataset, `PER`, `WITH FILL`, `PARTITION BY EXCLUDING` and `QUALIFY`;
+- `UNNEST` in `FROM` (`lang/relations`).
 
-The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL hold under `ossie-l2` unchanged.
+The refusals of `lang/measures`, `lang/statements` and `lang/subqueries` SHALL hold under `ossie` unchanged.
 
 #### Scenario: Each default reading is refused
-- **WHEN** each `slayer` statement in the scenarios of the six requirements above runs under `ossie-l2`, the constant scenario excepted
+- **WHEN** each `slayer` statement in the scenarios of the six requirements above runs under `ossie`, the constant scenario excepted
 - **THEN** each fails with the typed error naming its construct and clause: the bare `sum_sal`, the ungrouped `deptno`, the top-level `*`, `DISTINCT`, `emp_count` in `WHERE`, `AGG` in `WHERE`, `dept.dname`, `{d}`, and `FILTER` on `AGG(sum_sal)` and on `AGG(avg_pay)`
 
 #### Scenario: A constant passes
-- **WHEN** the constant scenario above runs under `ossie-l2`
+- **WHEN** the constant scenario above runs under `ossie`
 - **THEN** it returns the same row as under `slayer`
 
 #### Scenario: Layer 1 expressions pass
-- **WHEN** the ordinary-aggregate `FILTER` statement and the `RANK() OVER` statement above run under `ossie-l2`
+- **WHEN** the ordinary-aggregate `FILTER` statement and the `RANK() OVER` statement above run under `ossie`
 - **THEN** both return the same rows as under `slayer`
 
 #### Scenario: A non-Layer-1 construct in each clause
-- **WHEN** a transform or SLayer-only function stands in the select list, in `WHERE`, in `GROUP BY`, in `HAVING`, in `ORDER BY` and in a join's `ON` of six statements under `ossie-l2`
+- **WHEN** a transform or SLayer-only function stands in the select list, in `WHERE`, in `GROUP BY`, in `HAVING`, in `ORDER BY` and in a join's `ON` of six statements under `ossie`
 - **THEN** each fails with the typed error naming the construct and its clause
 
 #### Scenario: A pass-through measure stays legal
-- **WHEN** the `staff` CTE statement of `lang/measures` runs under `ossie-l2`
+- **WHEN** the `staff` CTE statement of `lang/measures` runs under `ossie`
 - **THEN** it returns `(10, 1300.00, 1)`, `(20, 1900.00, 2)`, `(30, 6550.00, 5)`
 
 #### Scenario: Each extension is refused
-- **WHEN** statements carrying a trailing `WITH (time_zone = 'UTC')`, item metadata `WITH (label = 'x')`, `WITH EXTEND emp (METRIC m AS max(sal))`, `NULLS DEFAULT`, and no `FROM` with a dataset read run under `ossie-l2`
+- **WHEN** statements carrying a trailing `WITH (time_zone = 'UTC')`, item metadata `WITH (label = 'x')`, `WITH EXTEND emp (METRIC m AS max(sal))`, `NULLS DEFAULT`, no `FROM` with a dataset read, `AVG(SUM(sal))`, `AVG(SUM(sal) PER (job))`, `PER (deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept))`, `OVER (PARTITION BY EXCLUDING job)`, `QUALIFY RANK() OVER (ORDER BY sal) = 1` and `CROSS JOIN UNNEST(e.tags) AS u(tag)` run under `ossie`
 - **THEN** each fails with the typed error naming the extension, before any database is read
 
 #### Scenario: TO MEASURE under ossie-l2
-- **WHEN** a subquery defines `SUM(sal) TO MEASURE AS payroll` under `ossie-l2`
+- **WHEN** a subquery defines `SUM(sal) TO MEASURE AS payroll` under `ossie`
 - **THEN** it fails with the typed error naming `TO MEASURE` and suggesting `METRIC(SUM(sal)) AS payroll`
 
 ### Requirement: The default conformance reads an ordinary aggregate over a measure as the native query does
-Under `slayer`, an ordinary aggregate whose argument is a measure column of a relation — `SUM(sum_sal)`,
-`MAX(avg_sal)` — SHALL be accepted in every clause that accepts an aggregate, and SHALL mean what the native metric
-`<aggregate>(<dataset>.<metric>)` means (`queries/semantics`). One the native query refuses SHALL fail with the native
-error. Under `ossie-l2` it SHALL be refused with the typed error naming the aggregate and its clause, with the hint to
-write `AGG(<measure>)`, before any database is read. `AGG` of a field, and an aggregate whose argument holds an
-aggregate or an `AGG` call, stay refused as `lang/measures` and `lang/statements` require.
+Under `slayer`, an ordinary aggregate whose argument is or holds a measure column of a relation — `SUM(sum_sal)`,
+`MAX(avg_sal)`, `AVG(sum_sal PER (deptno))` — SHALL be accepted in every clause and position that accepts an
+aggregate, a grouping ordinal over such a select item included, and SHALL mean what the native metric
+`<aggregate>(<dataset>.<metric>)` means (`queries/semantics`), as `lang/measures` › An aggregate over aggregates reads
+as the native nested aggregation requires. One the native query refuses SHALL fail with the native error. Under
+`ossie` it SHALL be refused with the typed error naming the aggregate and its clause, with the hint to write
+`AGG(<measure>)`, before any database is read. `AGG` of a field stays refused as `lang/measures` requires.
 
 #### Scenario: A sum over a measure
 - **WHEN** `SELECT deptno, SUM(sum_sal) AS s FROM scott_model.emp GROUP BY deptno ORDER BY deptno` runs under `slayer`
 - **THEN** it returns what the native query with population `emp`, dimension `emp.deptno` and metric `sum(emp.sum_sal)` returns: `(10, 8750.00)`, `(20, 10875.00)`, `(30, 9400.00)`
 
 #### Scenario: Refused under ossie-l2
-- **WHEN** the same statement runs under `ossie-l2`
+- **WHEN** the same statement runs under `ossie`
 - **THEN** it fails with the typed error naming `SUM(sum_sal)`, with the hint `AGG(sum_sal)`
 
+#### Scenario: In HAVING and ORDER BY
+- **WHEN** `SELECT deptno FROM scott_model.emp GROUP BY 1 HAVING SUM(sum_sal) > 9000 ORDER BY SUM(sum_sal)` runs under `slayer`
+- **THEN** it returns `30`, `20`, the rows of the native query with that filter and order key
+
 ### Requirement: A bound positional placeholder is a literal under every conformance
-A positional placeholder (`lang/statements`) bound to a value SHALL be accepted under `slayer` and under `ossie-l2`
+A positional placeholder (`lang/statements`) bound to a value SHALL be accepted under `slayer` and under `ossie`
 wherever a literal of the value's type is. A `{name}` placeholder stays a `slayer` reading.
 
 #### Scenario: A positional value under ossie-l2
-- **WHEN** `SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno` runs under `ossie-l2` with the value `10`
+- **WHEN** `SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp WHERE deptno = $1 GROUP BY deptno` runs under `ossie` with the value `10`
 - **THEN** it returns `(10, 8750.00)`

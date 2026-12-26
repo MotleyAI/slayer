@@ -33,6 +33,12 @@ def encode_alias(alias: str) -> str:
     return escaped.replace(_ALIAS_SEP, _ALIAS_SEP * 2).replace(".", _ALIAS_SEP)
 
 
+def encode_quotes(name: str) -> str:
+    """A name holding ``"`` with ``%`` and ``"`` percent-escaped, for a database whose identifiers hold no ``"``;
+    any other name as it is."""
+    return name.replace(*_PERCENT).replace(*_QUOTE) if _QUOTE[0] in name else name
+
+
 def decode_alias(key: str) -> str:
     """Reverse of :func:`encode_alias`. Walks ``key`` left-to-right, consuming
     the escape-doubled ``______`` BEFORE the plain ``___`` so the two encodings

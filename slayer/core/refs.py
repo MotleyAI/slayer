@@ -6,11 +6,17 @@ from decimal import Decimal
 from operator import attrgetter
 from typing import Any, Callable, cast
 
+from slayer.core.direction import spells_direction
 from slayer.core.enums import GRANULARITY_NAMES
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
     REGROUP_LEAF_PREFIX,
     AttachedKey,
+    AS_OF,
+    AsOfKey,
+    FillMemberKey,
+    RelativeGrainKey,
+    KeyPath,
     display_token,
     MIRRORED_TIME_POINT_OP,
     spelled_key_field,
@@ -32,6 +38,7 @@ from slayer.core.keys import (
     VALUE_KEY_TYPES,
     WindowFrameSpec,
     WindowKey,
+    field_leaf,
     ValueKey,
 )
 
@@ -196,8 +203,16 @@ def _aggregate_display(key: AggregateKey) -> str:
 
 
 def _transform_display(key: TransformKey) -> str:
-    args = [key_display(key.input), *(_scalar_display(a) for a in key.args)]
-    args.extend(f"{k}={_scalar_display(v)}" for k, v in key.kwargs)
+    kwargs = list(key.kwargs)
+    if key.order:
+        items = ", ".join(f"{'desc' if d else 'asc'}({key_display(o)})" for o, d in zip(key.operands, key.descending))
+        args = [f"order_by=[{items}]"]
+    else:
+        args = [key_display(key.input)]
+        if key.descending and spells_direction(op=key.op, descending=key.descending[0]):
+            kwargs = sorted([*kwargs, ("direction", "desc" if key.descending[0] else "asc")], key=lambda kv: kv[0])
+    args.extend(_scalar_display(a) for a in key.args)
+    args.extend(f"{k}={_scalar_display(v)}" for k, v in kwargs)
     if key.partition_keys:
         args.append(f"partition_by={_grain_display_list(key.partition_keys)}")
     return _call_display(key.op, args)
@@ -255,13 +270,21 @@ def _fragment_display(key: SqlFragmentKey) -> str:
     return text
 
 
-def field_display(path: tuple[str, ...], leaf: str) -> str:
+def field_display(path: KeyPath, leaf: str) -> str:
     """A field reference as written: its path then its leaf."""
     return ".".join((*map(display_token, path), leaf))
 
 
+def shown_field(key: FieldKey | FieldSqlKey) -> str:
+    """A field's name in a message: ``alias.field`` where its query wrote a joined relation's field, else its leaf."""
+    return key_display(key) if isinstance(key, FieldKey) and key.written is not None else field_leaf(key)
+
+
 def _leaf_display(key: ValueKey) -> str | None:
     if isinstance(key, FieldKey):
+        if key.written is not None:
+            alias, field = key.written
+            return field_display((*key.path, alias), field)
         return field_display(key.path, key.leaf)
     if isinstance(key, FieldSqlKey):
         return field_display(key.path, key.field_name)
@@ -302,9 +325,13 @@ def first_bucket_remedy(keys: Any) -> str | None:
 
 def key_display(key: ValueKey) -> str:
     """User-facing expression text of any key kind."""
-    shown = _leaf_display(key) or _listed_display(key)
+    shown = _leaf_display(key) or _listed_display(key) or _structural_display(key) or _call_like_display(key)
     if shown is not None:
         return shown
+    raise TypeError(f"key_display has no rule for {type(key).__name__}")
+
+
+def _structural_display(key: ValueKey) -> str | None:
     if isinstance(key, TimeTruncKey):
         return f"date_trunc('{key.granularity}', {key_display(key.source)})"
     if isinstance(key, AggregateKey):
@@ -315,6 +342,10 @@ def key_display(key: ValueKey) -> str:
         return window_display(key)
     if isinstance(key, ArithmeticKey):
         return _arithmetic_display(key)
+    return None
+
+
+def _call_like_display(key: ValueKey) -> str | None:
     if isinstance(key, ScalarCallKey):
         return _call_display(key.name, [_arg_display(a) for a in key.args])
     if isinstance(key, CastKey):
@@ -323,7 +354,13 @@ def key_display(key: ValueKey) -> str:
         return _time_point_cmp_display(key)
     if isinstance(key, SqlFragmentKey):
         return _fragment_display(key)
-    raise TypeError(f"key_display has no rule for {type(key).__name__}")
+    if isinstance(key, RelativeGrainKey):
+        return _call_display(key.op, [key_display(k) for k in key.keys])
+    if isinstance(key, FillMemberKey):
+        return _call_display("fill", [key_display(key.member), key_display(key.values)])
+    if isinstance(key, AsOfKey):
+        return _call_display(AS_OF, [])
+    return None
 
 
 def _decimal_to_plain_str(value: Decimal) -> str:

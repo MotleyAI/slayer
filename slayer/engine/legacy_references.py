@@ -391,7 +391,7 @@ class _Converter(BaseModel):
         new = self.text(d.field, position="entry", own=own)
         if new == d.field:
             return d
-        return d.model_copy(update={"field": new, **({"alias": None} if _noop_alias(d) else {})})
+        return d.model_copy(update={"field": new})
 
     def _time_dimension(self, td: TimeDimension, *, own: Optional[EntryNames]) -> TimeDimension:
         new = self.text(td.field, position="entry", own=own)
@@ -418,17 +418,6 @@ def _extension_edges(query: SlayerQuery, *, population: str) -> List[str]:
             if r.name and folded in (e.dataset.casefold(), r.to.casefold())]
 
 
-def _noop_alias(d: QueryDimension) -> Optional[str]:
-    """A 1.x alias naming a plain reference by its own name, which renamed nothing."""
-    return d.alias if d.alias is not None and d.ref is not None and not d.is_computed else None
-
-
-def _live_aliases(*sources: Any) -> List[str]:
-    """The declared aliases of ``sources`` that rename something."""
-    noop = {a for s in sources for d in (getattr(s, "dimensions", None) or []) if (a := _noop_alias(d))}
-    return [a for a in declared_names(*sources) if a not in noop]
-
-
 def _rebuilt(entity: Any, data: Dict[str, Any]) -> Any:
     """``entity``'s class validated over ``data``, keeping ``entity``'s recorded deprecations."""
     with broadcast_already_warned():
@@ -443,7 +432,7 @@ def convert_query(query: SlayerQuery, *, anchors: AnchorNames, conversions: Conv
     if population is None:
         return query
     names = query_names(query)
-    converter = _Converter(population=population, aliases=_with_entry_names(_live_aliases(query), names),
+    converter = _Converter(population=population, aliases=_with_entry_names(declared_names(query), names),
                            anchors=anchors.extended_by(query),
                            conversions=conversions, edges=_extension_edges(query, population=population),
                            names=names, own=_by_position(names))
@@ -465,7 +454,7 @@ def convert_refinement(
     own = query_names(refinement, root=population)
     saved_names = query_names(saved)
     converter = _Converter(population=population,
-                           aliases=_with_entry_names(_live_aliases(saved, refinement), [*saved_names, *own]),
+                           aliases=_with_entry_names(declared_names(saved, refinement), [*saved_names, *own]),
                            anchors=anchors.extended_by(saved, refinement), conversions=conversions,
                            edges=_extension_edges(saved, population=population),
                            names=[*saved_names, *own], own=_by_position(own))

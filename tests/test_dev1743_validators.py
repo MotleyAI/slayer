@@ -1,13 +1,5 @@
-"""Validator relaxation (WP1) and the ``__slayer_`` reservation (P3).
-
-The flip lifts the ``__`` ban on dataset/query names while keeping ``.``/``:``
-banned, and reserves the ``__slayer_`` prefix (which the colon-agg preprocessor
-mints internally) so user input cannot spoof a placeholder.
-
-These fail today because the ban is still in force: constructing a ``__``-named
-dataset raises, and the parser lets a literal ``__slayer_agg_0__`` through (the
-pre-existing spoof hole [C3] closes).
-"""
+"""Validator relaxation (WP1): ``__`` is legal in dataset/query names, and a ``__slayer_`` name is a name like any
+other."""
 
 from __future__ import annotations
 
@@ -74,43 +66,33 @@ class TestFlatColumnNamesUnchanged:
 
 
 # --------------------------------------------------------------------------- #
-# P3 — the __slayer_ prefix is reserved on every user-facing name surface.
+# The __slayer_ prefix is accepted on every user-facing name surface.
 # --------------------------------------------------------------------------- #
-class TestSlayerPrefixReservedOnNames:
-    def test_model_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            SlayerDataset(name="__slayer_x", data_source="ds", source="t")
+class TestSlayerPrefixAcceptedOnNames:
+    def test_model_name_accepted(self) -> None:
+        assert SlayerDataset(name="__slayer_x", data_source="ds", source="t").name == "__slayer_x"
 
-    def test_query_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            SlayerQuery(name="__slayer_x", population="orders")
+    def test_query_name_accepted(self) -> None:
+        assert SlayerQuery(name="__slayer_x", population="orders").name == "__slayer_x"
 
-    def test_column_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            DatasetField(name="__slayer_agg_0__", datatype=DataType.STRING)
+    def test_column_name_accepted(self) -> None:
+        assert DatasetField(name="__slayer_agg_0__", datatype=DataType.STRING).name == "__slayer_agg_0__"
 
-    def test_measure_name_reserved(self) -> None:
-        with pytest.raises(ValueError):
-            DatasetMetric(name="__slayer_x", expression="sum(amount)")
+    def test_measure_name_accepted(self) -> None:
+        assert DatasetMetric(name="__slayer_x", expression="sum(amount)").name == "__slayer_x"
 
 
 # --------------------------------------------------------------------------- #
-# P3 — the parser rejects a literal __slayer_ spoof.
+# The parser reads a __slayer_ identifier like any other.
 # --------------------------------------------------------------------------- #
-class TestParserSlayerPrefixReservation:
-    def test_literal_placeholder_spoof_rejected(self) -> None:
-        with pytest.raises(ValueError):
-            parse_expr("__slayer_agg_0__")
+class TestParserSlayerPrefix:
+    def test_literal_placeholder_spelling_parses(self) -> None:
+        assert parse_expr("__slayer_agg_0__") is not None
 
-    def test_slayer_prefixed_identifier_rejected(self) -> None:
-        with pytest.raises(ValueError):
-            parse_expr("__slayer_secret + 1")
+    def test_slayer_prefixed_identifier_parses(self) -> None:
+        assert parse_expr("__slayer_secret + 1") is not None
 
     def test_embedded_slayer_run_still_parses(self) -> None:
-        # A2/A1 carve-out: name validation reserves ``__slayer_`` only as a
-        # *prefix*, so ``foo__slayer_bar`` is a legal saved name and must stay
-        # referenceable in Mode-B. The reservation scan matches at an identifier
-        # boundary, not as a raw substring, so the embedded run is allowed.
         parsed = parse_expr("foo__slayer_bar")
         assert parsed is not None
 
@@ -119,9 +101,6 @@ class TestParserSlayerPrefixReservation:
         assert parsed is not None
 
     def test_unicode_embedded_slayer_run_still_parses(self) -> None:
-        # The identifier-boundary check must be Unicode-aware (Codex): a name
-        # like ``é__slayer_bar`` is a legal saved name (reservation is a prefix
-        # check) and a valid Python identifier, so it stays referenceable.
         assert parse_expr("é__slayer_bar") is not None
         assert parse_expr("变量__slayer_bar") is not None
 

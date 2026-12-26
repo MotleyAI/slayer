@@ -33,6 +33,7 @@ from collections.abc import Iterable
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.keys import display_token
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     AmbiguousDatasetError,
@@ -65,13 +66,41 @@ from slayer.core.syntax import (
     split_entity_agg_ref,
     walk_parsed_refs,
 )
-from slayer.core.names import entity_reference
+from slayer.core.names import entity_reference, match_name
+from slayer.core.vocabulary import deprecated_spelling
+from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
 )
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures, all_or_raise
+
+_OLD_HELP_PREFIX = f"{_MEMORY_PREFIX}help."
+
+def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool] | None:
+    """``(topic, deprecated)`` for a help reference ``raw``, reporting nothing; ``memory:help.<topic>`` of a catalog
+    topic is the deprecated spelling. ``None`` when ``raw`` is no help reference."""
+    if raw.startswith(HELP_PREFIX):
+        topic = catalog.get(raw)
+        if topic is None:
+            raise EntityResolutionError(f"No help topic {raw!r}; known topics: "
+                                        f"{', '.join(t.reference for t in catalog.topics)}.")
+        return topic, False
+    if not raw.startswith(_OLD_HELP_PREFIX):
+        return None
+    old = raw[len(_OLD_HELP_PREFIX):]
+    topic = catalog.get(RENAMED_TOPICS.get(old, old))
+    return (topic, True) if topic is not None else None
+
+
+def help_spelling(raw: str, *, catalog: HelpCatalog) -> tuple[str, list[str]] | None:
+    """``(help:<topic>, warnings)`` for a help reference ``raw``, the deprecated spelling reported."""
+    named = named_help_topic(raw, catalog=catalog)
+    if named is None:
+        return None
+    topic, deprecated = named
+    return topic.reference, [deprecated_spelling(raw, topic.reference).human_message()] if deprecated else []
 
 
 def canonical_id_rooted_at(canonical_id: str, datasource: str) -> bool:
@@ -136,6 +165,32 @@ async def _all_datasets_in_datasource(
     return all_or_raise(await storage.load_datasets(data_source=data_source))
 
 
+def _quoted(reference: str) -> bool:
+    return reference.rstrip().endswith('"')
+
+
+async def _priority_order(storage: StorageBackend) -> list[str]:
+    """Every datasource, the priority list first."""
+    priority = await storage.get_datasource_priority()
+    return priority + [d for d in await storage.list_datasources() if d not in priority]
+
+
+async def _model_scoped_metric(storage: StorageBackend, data_source: str, *, name: str, quoted: bool) -> str | None:
+    """``<ds>.<metric>`` of the model-scoped metric of ``data_source`` that ``name`` names; ``None`` when none."""
+    declared = [m.name for m in await storage.list_model_scoped_metrics(data_source)]
+    found = match_name(name=name, declared=declared, quoted=quoted)
+    return entity_reference(data_source, found) if found is not None else None
+
+
+async def _first_model_scoped_metric(storage: StorageBackend, *, name: str, quoted: bool) -> str | None:
+    """The model-scoped metric ``name`` names in the first datasource, in priority order, that declares one."""
+    for ds in await _priority_order(storage):
+        found = await _model_scoped_metric(storage, ds, name=name, quoted=quoted)
+        if found is not None:
+            return found
+    return None
+
+
 async def _find_leaf_in_priority_winner(
     storage: StorageBackend, leaf: str
 ) -> tuple[str | None, list[SlayerDataset]]:
@@ -144,10 +199,7 @@ async def _find_leaf_in_priority_winner(
     metric / custom aggregation. ``matches`` may have multiple datasets
     (Case B1, ambiguous).
     """
-    priority = await storage.get_datasource_priority()
-    all_dses = await storage.list_datasources()
-    # Walk priority list first, then any unlisted datasources.
-    for ds in priority + [d for d in all_dses if d not in priority]:
+    for ds in await _priority_order(storage):
         datasets = await _all_datasets_in_datasource(storage, ds)
         matches = [m for m in datasets if _dataset_has_leaf(m, leaf)]
         if matches:
@@ -178,7 +230,7 @@ def _walk_relationship_path(
     assert miss is not None
     via = walk_terminal(root=starting_dataset, path=path[:miss.index], datasets_by_name=datasets_by_name)
     raise EntityResolutionError(
-        f"'{miss.token}' is not a relationship target on dataset "
+        f"'{display_token(miss.token)}' is not a relationship target on dataset "
         f"'{via[0].name if via is not None else starting_dataset.name}'."
     )
 
@@ -220,6 +272,7 @@ async def resolve_entity(
     *,
     storage: StorageBackend,
     source_dataset: SlayerDataset | None = None,
+    help_catalog: HelpCatalog | None = None,
 ) -> EntityResolution:
     """Resolve a single entity reference.
 
@@ -235,6 +288,11 @@ async def resolve_entity(
     raw = raw.strip()
     if not raw:
         raise EntityResolutionError("entity reference is empty")
+    catalog = help_catalog or default_catalog()
+    help_reference = help_spelling(raw, catalog=catalog)
+    if help_reference is not None:
+        canonical, warnings = help_reference
+        return EntityResolution(canonical_forms=[canonical], warnings=warnings)
 
     # ``memory:<id>`` runs before the parser, which would refuse it as a colon spelling. Memory ids are
     # opaque strings (with a small charset forbidden); the resolver checks existence via ``get_memory_row``.
@@ -336,6 +394,10 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             return EntityResolution(canonical_forms=[ds], warnings=warnings)
         dataset_name = rest[0]
         dataset = await storage.get_dataset(dataset_name, data_source=ds)
+        scoped = None if dataset is not None or len(rest) > 1 else await _model_scoped_metric(
+            storage, ds, name=dataset_name, quoted=_quoted(prefix))
+        if scoped is not None:
+            return EntityResolution(canonical_forms=[scoped], warnings=warnings)
         if dataset is None:
             raise EntityResolutionError(
                 f"No dataset '{dataset_name}' in datasource '{ds}'."
@@ -381,6 +443,12 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
                 canonical_forms=[entity_reference(ds_winner, dataset_name)],
                 warnings=warnings,
             )
+
+        # Outside a query, a model-scoped metric precedes a dataset member of that name.
+        if source_dataset is None:
+            scoped = await _first_model_scoped_metric(storage, name=leaf, quoted=_quoted(prefix))
+            if scoped is not None:
+                return EntityResolution(canonical_forms=[scoped], warnings=warnings)
 
         # No dataset match → search for field / metric / custom-agg in
         # priority-winner datasource.

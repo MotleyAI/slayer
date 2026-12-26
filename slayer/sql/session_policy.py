@@ -125,10 +125,10 @@ def _wrap_table(table: exp.Table, predicates: list) -> None:
 
 
 def _apply_column_ruleset(
-    ast: Expression, ruleset: ColumnFilterRuleset, has_column: HasColumn
+    ast: Expression, ruleset: ColumnFilterRuleset, has_column: HasColumn, *, sql_dialect: SqlDialect,
 ) -> None:
     predicate = _build_predicate(ruleset.column, ruleset.value)
-    for table in physical_tables(ast):
+    for table in physical_tables(ast, sql_dialect=sql_dialect):
         scoped = _scoped_table(table)
         present = has_column(scoped, ruleset.column)
         if present is None:
@@ -248,7 +248,7 @@ def _apply_join_ruleset(
     ast: Expression, ruleset: JoinFilterRuleset, *, sql_dialect: SqlDialect
 ) -> None:
     """Structurally scope every physical table; never probes column presence."""
-    for table in physical_tables(ast):
+    for table in physical_tables(ast, sql_dialect=sql_dialect):
         scoped = _scoped_table(table)
         if _target_matches(scoped, ruleset.table):
             _wrap_table(table, [_build_predicate(ruleset.column, ruleset.value)])
@@ -269,12 +269,14 @@ def _apply_join_ruleset(
         )
 
 
-def policy_column_checks(statement: Expr, *, policy: SessionPolicy) -> list[tuple[ScopedTable, str]]:
+def policy_column_checks(
+    statement: Expr, *, sql_dialect: SqlDialect, policy: SessionPolicy,
+) -> list[tuple[ScopedTable, str]]:
     """The ``(table, column)`` presence facts ``apply_session_policy`` will ask ``has_column`` for."""
     ruleset = policy.ruleset
     if not isinstance(ruleset, ColumnFilterRuleset) or not isinstance(statement, _ALLOWED_ROOTS):
         return []  # the rewrite refuses a non-query statement itself
-    checks = (_scoped_table(table) for table in physical_tables(statement))
+    checks = (_scoped_table(table) for table in physical_tables(statement, sql_dialect=sql_dialect))
     return list(dict.fromkeys((scoped, ruleset.column) for scoped in checks))
 
 
@@ -300,7 +302,7 @@ def apply_session_policy(
 
     ast = statement.copy()
     if isinstance(ruleset, ColumnFilterRuleset):
-        _apply_column_ruleset(ast, ruleset, has_column)
+        _apply_column_ruleset(ast, ruleset, has_column, sql_dialect=sql_dialect)
     else:  # JoinFilterRuleset
         _apply_join_ruleset(ast, ruleset, sql_dialect=sql_dialect)
     return ast

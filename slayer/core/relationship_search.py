@@ -2,7 +2,8 @@
 
 Every emitting search walks *addressable* hops only — an edge whose canonical token
 resolves back to exactly that edge — and spells each hop canonically. No search
-crosses the time spine: a route may begin or end there, never pass through it. Ties
+crosses the time spine or a composite member's private reading: a route may begin or end there, never pass through
+it. Ties
 among equal-length routes break by fewer fanning hops, then the smallest token sequence.
 
 Route enumeration counts paths up to path identity (semantics Axiom 3.4): routes whose key equalities, substituted
@@ -24,6 +25,8 @@ from slayer.core.relationship_walker import (
     OrientedRelationship, addresses_alone, canonical_token, graph_memoised, neighbors, observe_enumerated, ossie_step,
     provably_to_one,
 )
+from slayer.core.composite import is_copy
+from slayer.core.keys import PathToken, path_order, token_order
 from slayer.core.models import SlayerDataset
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 
@@ -60,11 +63,11 @@ class Route(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     edges: tuple[OrientedRelationship, ...] = ()
-    tokens: tuple[str, ...] = ()
+    tokens: tuple[PathToken, ...] = ()
     fanning: int = 0
 
-    def rank(self) -> tuple[int, int, tuple[str, ...]]:
-        return len(self.edges), self.fanning, self.tokens
+    def rank(self) -> tuple[int, int, tuple[tuple[int, str, str], ...]]:
+        return len(self.edges), self.fanning, path_order(self.tokens)
 
 
 class UnaddressablePair(BaseModel):
@@ -86,7 +89,7 @@ class _Hop(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     edge: OrientedRelationship
-    token: str
+    token: PathToken
     to_one: bool
     addressable: bool
     ossie: bool
@@ -120,24 +123,28 @@ class _Graph:
             hops.append(_Hop(edge=e, token=canonical_token(e), to_one=provably_to_one(edge=e, target_dataset=target),
                              addressable=addresses_alone(edge=e, incident=edges),
                              ossie=ossie_step(edge=e, datasets_by_name=self.datasets)))
-        hops.sort(key=lambda h: (h.token, h.edge.to))
+        hops.sort(key=lambda h: (token_order(h.token), h.edge.to))
         return tuple(hops), tuple(e.to for e in edges)
 
     def hops(self, name: str, hop_filter: HopFilter) -> list[_Hop]:
         return [h for h in self.incident(name) if h.addressable and _admits(hop_filter, h)]
 
     def passes(self, name: str, *, root: str) -> bool:
-        """A route may continue through ``name``: the root, or anything but the spine."""
-        return name == root or not is_spine(self.datasets[name])
+        """A route may continue through ``name``: the root, or anything that is no end-only node."""
+        return name == root or not self._end_only(name)
+
+    def _end_only(self, name: str) -> bool:
+        """A route may begin or end at ``name``, never pass through it: the spine, or a member's private reading."""
+        return is_spine(self.datasets[name]) or is_copy(name)
 
     def relevant(self, *, root: str | None, target: str) -> set[str]:
-        """Datasets a simple route ``root → target`` can visit (reverse BFS, never through the root or spine);
-        with no ``root``, every dataset with a route to ``target``."""
+        """Datasets a simple route ``root → target`` can visit (reverse BFS, never through the root or an end-only
+        node); with no ``root``, every dataset with a route to ``target``."""
         seen = {target}
         frontier = deque([target])
         while frontier:
             node = frontier.popleft()
-            if node == root or (node != target and is_spine(self.datasets[node])):
+            if node == root or (node != target and self._end_only(node)):
                 continue
             for h in self.incident(node):
                 if h.edge.to not in seen:
@@ -391,7 +398,7 @@ def _class_search(
         return []
     found = _Found()
     seen: dict[tuple[str, _Term], list[_Seen]] = {}
-    heap: list[tuple[tuple[int, int, tuple[str, ...]], int, _State]] = [
+    heap: list[tuple[tuple[int, int, tuple[tuple[int, str, str], ...]], int, _State]] = [
         ((0, 0, ()), 0, _State.model_construct(route=Route(), node=root, term=_ROOT, visited=frozenset((root,))))]
     tie = itertools.count(1)
     while heap and len(found.routes) < cap:

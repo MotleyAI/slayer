@@ -167,6 +167,8 @@ class ReflectedColumn(BaseModel):
     quoted: bool = False
     #: The dialect's type holds an instant (BigQuery ``TIMESTAMP``, MySQL ``TIMESTAMP``, ClickHouse zoned ``DateTime``).
     instant: bool = False
+    #: Whether the column admits NULL; ``None`` where the catalog read does not state it.
+    nullable: bool | None = None
 
     @property
     def narrowed_type(self) -> DataType:
@@ -501,7 +503,7 @@ def result_column_type_of_name(
 def column_from_type_string(
     *, name: str, data_type: str | None, comment: str | None = None, overrides: Mapping[str, DataType] | None = None,
     zoned_types: frozenset[str] = frozenset(), json_types: frozenset[str] = frozenset(),
-    instant: Callable[[str], bool] | None = None,
+    instant: Callable[[str], bool] | None = None, nullable: bool | None = None,
 ) -> ReflectedColumn:
     """A column read from a catalog type string; ``db_type`` kept where ``DataType`` is lossy (opaque, a list,
     exact numerics, a JSON type in ``json_types``, a zoned timestamp in ``zoned_types``)."""
@@ -510,7 +512,7 @@ def column_from_type_string(
     if element is not None:
         return ReflectedColumn(
             name=name, type=DataType.ARRAY, element_type=element, db_type=unwrapped, comment=clean_comment(comment),
-            type_name=unwrapped,
+            type_name=unwrapped, nullable=nullable,
         )
     mapped, is_float = info_schema_type(unwrapped, overrides=overrides)
     word = unwrapped.split("(")[0].upper().strip()
@@ -519,7 +521,7 @@ def column_from_type_string(
     return ReflectedColumn(
         name=name, type=mapped, is_float=is_float, db_type=unwrapped if lossy else None,
         comment=clean_comment(comment), type_name=unwrapped or None,
-        instant=bool(unwrapped) and instant is not None and instant(unwrapped),
+        instant=bool(unwrapped) and instant is not None and instant(unwrapped), nullable=nullable,
     )
 
 
@@ -539,6 +541,20 @@ def _unwrap_clickhouse_wrappers(sa_type: sa.types.TypeEngine) -> sa.types.TypeEn
             return current
         current = inner
     return current
+
+
+def clickhouse_wraps_nullable(sa_type: sa.types.TypeEngine) -> bool:
+    """A ClickHouse type is ``Nullable`` at some wrapper depth (``LowCardinality(Nullable(String))`` included)."""
+    current = sa_type
+    for _ in range(CLICKHOUSE_WRAPPER_MAX_DEPTH):
+        name = type(current).__name__.upper()
+        if name == "NULLABLE":
+            return True
+        inner = getattr(current, "nested_type", None)
+        if name not in CLICKHOUSE_WRAPPER_NAMES or inner is None:
+            return False
+        current = inner
+    return False
 
 
 #: Element types that are records or containers: a list of them has opaque elements.
@@ -696,7 +712,7 @@ def _sa_type_is_json(sa_type: sa.types.TypeEngine, *, json_types: frozenset[str]
 def column_from_sa_type(
     *, name: str, sa_type: sa.types.TypeEngine, comment: str | None = None,
     zoned_types: frozenset[str] = frozenset(), json_types: frozenset[str] = frozenset(), sa_dialect: Any = None,
-    instant: Callable[[str], bool] | None = None,
+    instant: Callable[[str], bool] | None = None, nullable: bool | None = None,
 ) -> ReflectedColumn:
     """A column read through the Inspector; ``db_type`` kept only where ``DataType`` is lossy (opaque, a list,
     exact NUMERIC/DECIMAL, a JSON type in ``json_types``, a zoned timestamp in ``zoned_types``)."""
@@ -706,6 +722,7 @@ def column_from_sa_type(
         return ReflectedColumn(
             name=name, type=data_type, element_type=element_type, db_type=list_type,
             comment=clean_comment(comment), type_name=list_type, quoted=getattr(name, "quote", None) is True,
+            nullable=nullable,
         )
     type_name = _raw_db_type_str(_unwrap_clickhouse_wrappers(sa_type), sa_dialect=sa_dialect)
     lossy = data_type.is_opaque or _sa_type_is_exact_numeric(sa_type) or _sa_type_is_json(
@@ -715,8 +732,20 @@ def column_from_sa_type(
     return ReflectedColumn(
         name=name, type=data_type, is_float=_sa_type_is_float(sa_type), db_type=type_name if lossy else None,
         comment=clean_comment(comment), type_name=type_name, quoted=getattr(name, "quote", None) is True,
-        instant=instant is not None and any(instant(n) for n in names if n),
+        instant=instant is not None and any(instant(n) for n in names if n), nullable=nullable,
     )
+
+
+def catalog_nullable(value: Any) -> bool | None:
+    """A catalog's nullability cell (``YES`` / ``NO``, ``Y`` / ``N``, a boolean or 0/1) as ``nullable``; ``None`` for
+    anything else."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return {0: False, 1: True}.get(value)
+    if isinstance(value, str):
+        return {"YES": True, "Y": True, "NO": False, "N": False}.get(value.strip().upper())
+    return None
 
 
 # --- Catalog queries ---

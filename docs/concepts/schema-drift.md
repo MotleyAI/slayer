@@ -1,206 +1,231 @@
 # Schema drift
 
-When a live database schema changes — a column is dropped, a type bucket
-flips, a table goes away — persisted SLayer datasets stop being valid. Until
-the change is reconciled, queries against the affected datasets fail with
-raw DBAPI errors that don't tell you which dataset is broken or what to fix.
+Schema drift is a change in your database that your datasets do not know about. A column is dropped or renamed, a
+table goes away, or a column changes type. The datasets still reference the old columns, so queries that read them fail.
 
-SLayer surfaces drift as a first-class concept across three behaviours:
+Your agent checks for drift with the MCP tool `validate_datasets`, and you check with `slayer validate-datasets`.
+You get a report: the fields, metrics and datasets that no longer match the database, and what to remove. From the
+CLI you can then apply the fix.
 
-1. **`validate_datasets`** — read-only diff that returns the minimal list of
-   *deletes* needed to make persisted datasets valid against the live state.
-2. **Idempotent re-ingestion** — additive only; never overwrites
-   user-customised entries. Returns a combined report of what was added
-   plus what `validate_datasets` says still needs deleting.
-3. **`SchemaDriftError`** — query-time wrap that checks for drift when a
-   query fails and surfaces the structured drift payload instead of the
-   raw DBAPI message. It checks only the datasets the failed statement read,
-   reuses live-schema facts for up to 60 seconds, and its `datasets` lists
-   the drifted datasets. It wraps the failure only when a drift entry touches
-   what the statement reads — a whole-dataset drop, a field it reads (also
-   through a derived field or as a join key), a relationship it crosses, a metric
-   or aggregation it uses, any dataset filter, or a re-type finding on a
-   field it reads; any other drift leaves the original database error.
+!!! example "How it works"
 
-Use `validate_datasets` to inspect drift; use `slayer validate-datasets
---force-clean` (CLI only) to apply the deletes and write in the types of
-[untyped semantic-model fields](#untyped-findings).
+    Say someone renames the `cost` column of the demo's `supplies` table to `unit_cost`:
 
-## How drift is detected
+    ```bash
+    slayer validate-datasets --dataset supplies
+    ```
 
-Drift is computed per source mode:
+    ```text
+    EDIT DATASET: supplies (datasource: jaffle_shop)
+      drop fields: cost
+      drop metrics: total_supply_cost, avg_unit_cost
+        - field:cost: Live column 'cost' not found
+        - metric:total_supply_cost: Expression 'sum(cost)' references dropped field supplies.'cost'
+        - metric:avg_unit_cost: Expression 'avg(cost)' references dropped field supplies.'cost'
 
-* **A table `source`** — open the datasource via SQLAlchemy `Inspector`, read
-  live columns, types, primary keys, and foreign keys. Compare against
-  `dataset.fields` and `dataset.relationships`. Live types are mapped through SLayer's
-  coarse buckets (`number` / `string` / `boolean` / `temporal`):
-  `Integer`, `Decimal` and `Float` collapse to `number`, `Date`, `DateTime` and `DateTimeTz`
-  collapse to `temporal`. A bucket change on a field that still exists is a
-  [re-type finding](#re-type-findings), never a delete — switching `BIGINT` ↔
-  `FLOAT` is *not* drift, but `NUMBER` ↔ `STRING` is. On SQLite, which stores
-  dates as text, a `Date`, `DateTime` or `DateTimeTz` field over a live text column is not drift.
-* **`sql`** — trial-execute `SELECT * FROM (<dataset.sql>) AS _sd_validate
-  WHERE 1=0`. Successful execution exposes cursor metadata (column names
-  and types), which goes through the same field-level diff. A failed
-  trial-execute means the SQL itself is broken — emit a whole-dataset drop.
-  A field whose stored type conflicts with its result column's (e.g. one an
-  older SLayer probe typed) is a re-type finding.
-* **`source_queries`** (query-backed) — never re-introspected directly.
-  Treated as a *cascade target*: when validation against the underlying
-  datasource produces a field or dataset drop, any query-backed dataset that
-  transitively references the dropped thing gets a whole-dataset drop.
+    Relationship safety
+      [jaffle_shop] supplies → products: Relationship supplies → products is provably to-one; the reverse hop products → supplies fans out.
+    ```
 
-A dataset whose listed table cannot be read, or whose datasource cannot be
-connected to, gets no verdict rather than a drop.
+    The two metrics are on the list because they read `cost`. The check only reads. Nothing changes until you apply it.
 
-An [enforced key](datasets.md#trusted-relationships) that the live table no longer carries as a primary or unique
-key is reported as `enforced_key:<fields>` and removed on apply (`remove.enforced_keys`), as is every enforced key
-on a database that enforces none. Only the enforcement record goes; the declared key, the relationships and their
-`trusted` flags stay as they are. A field whose column is gone takes every key it is a member of with it, the whole key, reported beside the field (`primary_key:<fields>`, `unique_key:<fields>`).
+## The parts
 
-## Cascade rules
+- **The report** lists what no longer matches, one entry per dataset.
+- **Deletes** are the fields, metrics, relationships, filters or whole datasets to remove.
+- **Findings** are problems SLayer reports but does not delete, such as a column whose type changed.
+- **Cleanup** applies the deletes. It is the CLI flag `--force-clean`.
+- **The query-time check** runs when a query fails. It tells you which dataset drifted.
 
-A drop on `M.X` cascades through:
+## Examples
 
-1. **Derived fields on M.** Any field expression on `M` that references `X`
-   (via sqlglot AST walk) is dropped, transitively across chains of
-   derived fields.
-2. **Metrics on M.** Any `DatasetMetric.expression` on `M` referencing `X`
-   or any other dropped metric on `M` is dropped.
-3. **Relationships.** Any relationship on `M` with `X` as a local FK field drops; any
-   relationship from `K` whose `to == M` and whose `to_columns` name `X`
-   drops.
-4. **Filters.** Dataset-level filter strings on `M` referencing `X` are
-   moved to `remove_filters`.
-5. **Cross-dataset derived references.** Derived fields / metrics /
-   filters on any dataset in the same datasource that resolve through the
-   relationship graph to dropped `M.X` cascade-drop on the referencing side.
-6. **Query-backed source_queries.** Any query-backed dataset whose stages
-   transitively reference dropped `M.X` (or whole-dropped `M`) is
-   whole-dropped.
-7. **PK drops do NOT cascade.** A primary-key field drop only emits its
-   own field-drop entry; it never expands into derived fields,
-   metrics, or filters.
+These outputs come from the bundled demo after changes to its database.
+[Worked example: schema drift](../examples/schema-drift.md) walks through the whole loop.
 
-Cascade walking stays strictly within the parent datasource. Relationships and
-references that resolve into another datasource are skipped silently.
+### Fix a renamed column
 
-## Re-type findings
+A renamed column shows up as a removed one. Point the field at the new column, and the field and its metrics keep
+working:
 
-A field whose live column exists with a conflicting type is reported as `{finding: "retype", dataset_name, data_source,
-field, stored_type, live_type, live_db_type, remedy_kind, remedy, summary}` — never deleted, never applied by
-`--force-clean`, printed by the CLI as a `RE-TYPE:` line — whose `remedy_kind` is `reingest` for a live list on a
-table-backed dataset or a SQLite field the affinity probe widened, and otherwise `set_type` (set the field's datatype to
-`live_type`), with `remedy` and `summary` its human-readable text.
+```yaml
+- name: cost
+  expression:
+    sql: unit_cost
+```
 
-A stored non-list field whose live column is a native list is one: re-ingesting re-types it to the list in place,
-keeping only `count` among its `allowed_aggregations`. An `sql`-mode dataset is treated the same way, its result columns typed from the
-live schema of the tables its query reads (else from the type the database
-reports for the result column), so a list the query returns is found even on
-BigQuery, whose driver reports a repeated result column by its element type.
+### Apply the deletes
 
-## Untyped findings
+Use this when the data is gone. `--force-clean` prints the report, asks to confirm, then edits the datasets. `--yes`
+skips the question.
 
-A [semantic-model](semantic-models.md) field that declares no `datatype`, and whose live type validation can read, is reported as `{finding: "untyped", dataset_name, data_source, semantic_model, field, live_type, summary}`, printed by the CLI as an `UNTYPED:` line. Such a field already works: the engine reads its type at query time without storing it.
+```bash
+slayer validate-datasets --datasource jaffle_shop --force-clean --yes
+```
 
-`--force-clean` writes the live type into the document, with the same prompt and `--yes` as its deletes: an Ossie type (or `Opaque`) as the field's `datatype`, and a list as `datatype: Opaque` plus a `SLAYER` entry recording the list and its element type. Only those fields' lines change. MCP and REST report untyped findings but never apply them. A field whose live type cannot be read is not reported.
+```text
+...
+Applied 1 entry/entries.
 
-## Output shape
+✓ no remaining drift
+```
 
-`validate_datasets` returns a `List[ToDeleteEntry]`, where each entry is
-either:
+### A column that changed type
 
-* `EditDatasetDelete` — `{tool: "edit_dataset", dataset_name, data_source,
-  remove: {fields, metrics, aggregations, relationships, relationship_edges}, remove_filters,
-  reasons}`. Replays directly as an `edit_dataset` call; `relationships` lists each
-  dropped relationship by its target (its edge name when several relationships share that
-  target) and `relationship_edges` addresses each exactly as `{to, name, from_columns, to_columns}`.
-* `WholeDatasetDelete` — `{tool: "delete_dataset", dataset_name, data_source,
-  reasons}`. Replays directly as a `delete_dataset` call.
+A changed type is a finding, not a delete. Fix it yourself: set the field's `datatype`, or re-ingest when the report
+says so.
 
-The list also carries the report-only `retype` and `narrowed_access` findings
-and the [`untyped`](#untyped-findings) findings. A delete on a semantic-model
-dataset is applied inside its document.
+```text
+RE-TYPE: Field 'supplies.perishable' is stored as String but its live column is BOOLEAN (Boolean); set the field's type to Boolean.
+```
 
-If a single dataset receives both kinds, the `WholeDatasetDelete` preempts
-and only the whole-dataset drop is emitted (the field-level deletes would
-be no-ops once the dataset is gone).
+### A table that is gone
 
-## Surfaces
+The whole dataset goes on the list.
 
-* **Engine.** `await engine.validate_datasets(data_source=...)` — read-only.
-  `await engine.apply_drift_deletes(deletes)` — destructive; returns
-  `ApplyDriftResult` (applied / errors / residual).
-* **MCP.** `validate_datasets(data_source: Optional[str] = None)` —
-  read-only, returns JSON. No apply path is exposed via MCP.
-* **REST.** `POST /validate-datasets` — read-only. Query-time failures
-  attributed to drift surface as **HTTP 422** with body
-  `{error: "schema_drift", datasets, to_delete, original}`.
-* **CLI.** `slayer validate-datasets [--datasource X] [--dataset M]
-  [--format text|json] [--force-clean] [--yes] [--cardinality]`. Without `--force-clean`,
-  prints the diff and exits 0. `--force-clean` prompts (or skips with
-  `--yes`), applies via `apply_drift_deletes` (and writes untyped fields'
-  types via `apply_untyped_findings`), and exits non-zero on
-  per-entry errors or non-empty residual drift. `--dataset` scopes both the
-  report and the applied deletes. Unlike the engine method, an unscoped CLI
-  run validates each datasource explicitly and exits 1 if any of them fails,
-  rather than dropping it from the result. `--cardinality` adds an opt-in
-  [relationship-arity profiling](datasets.md#relationship-cardinality) pass, which runs after
-  any `--force-clean` apply. See the
-  [CLI reference](../reference/cli.md#slayer-validate-datasets).
+```text
+DELETE DATASET: tweets (datasource: jaffle_shop)
+    - dataset:tweets: Live table 'tweets' not found in datasource 'jaffle_shop'
+```
 
-`--force-clean` is intentionally CLI-only — destructive auto-application
-must be opt-in at the human-typed layer.
+### A query that hits drift
 
-## Idempotent re-ingestion
+When a query fails, SLayer checks the datasets it read. If drift explains the failure, the error says so:
 
-`slayer ingest --datasource <name>` (and the equivalent MCP / REST
-endpoints) is idempotent by default — re-runs are safe. For each
-in-scope live table:
+```text
+Error: Schema drift detected on datasets ['supplies']. Run validate_datasets to inspect the 1 pending delete(s). Original error: ...
+```
 
-* No persisted dataset with that name → ingest from scratch.
-* Existing table-backed dataset → append new fields and relationships;
-  *never* overwrite description, label, format, meta, or
-  `allowed_aggregations` on existing entries.
-* Existing `sql`-mode or `source_queries`-mode dataset with the matching
-  name → skipped silently.
-* A stored non-list field whose live column is a native list → re-typed
-  to that list in place (description, label and meta kept, only `count`
-  kept among its aggregations, `format` and granularity dropped); until
-  then `validate_datasets` reports it as a `RE-TYPE` finding instead of a
-  deletion, and a query failure it explains raises `SchemaDriftError`
-  carrying that finding. Each stored metric, derived field, dataset filter
-  or saved query the re-type breaks is listed in
-  `IdempotentIngestResult.broken_dependents` and warned, and the re-type is
-  saved regardless.
+Over REST, the same failure returns HTTP 422 with a `schema_drift` error. It lists the `datasets` and their
+`to_delete` entries.
 
-After the additive pass, `validate_datasets` runs against the in-scope
-datasets and the result is merged into `IdempotentIngestResult.to_delete`.
-`include_tables` / `exclude_tables` constrain *both* the additive pass
-and the validator — excluded tables are not touched in either direction.
+### The report as JSON
 
-## SQLite affinity-probe drift
+`--format json` returns one object with `drift`, `relationship_safety` and `cardinality`.
 
-On SQLite, `validate_datasets` additionally runs the value-level affinity
-probe (see [Ingestion → SQLite affinity probing](ingestion.md#sqlite-affinity-probing))
-against every persisted base field with `datatype = Integer`. When the probe
-disagrees with the persisted type — the live storage class is `REAL`,
-non-coercible `TEXT`, `BLOB`, or otherwise non-integral numeric evidence —
-`validate_datasets` reports a re-type finding with the probe's verdict as
-`live_type` and the re-ingest remedy, deleting nothing.
+```bash
+slayer validate-datasets --dataset supplies --format json
+```
 
-Probe failures and saturated samples produce no drift entry (a `WARNING`
-is logged instead). Non-SQLite datasources skip the probe entirely.
+## Pick up new columns
 
-## FK-introspection limitations
+Drift checks only remove what is gone. To add columns that are new in the database, re-run
+[ingestion](ingestion.md):
 
-Some dialects (ClickHouse, BigQuery, Snowflake) don't expose foreign-key
-metadata through the SQLAlchemy `Inspector`. On those backends, relationships
-are still validated by name (the relationship target must exist as a dataset in
-the datasource), but the additive ingestion pass cannot infer new relationships
-from FK relationships — define relationships manually via `edit_dataset`.
+```bash
+slayer ingest --datasource jaffle_shop
+```
 
-## Related
+```text
+Updated: supplies (+fields: unit_cost)
+```
 
-* [Datasets](datasets.md) — `SlayerDataset` source modes, fields, metrics.
-* [Ingestion](ingestion.md) — auto-ingestion details, FK rollups.
+Re-ingesting adds new fields and relationships. It keeps your descriptions, labels and metrics, and it never deletes.
+It also prints any drift still pending.
+
+## Reference
+
+### Where to run it
+
+| Interface | Check | Apply |
+|-----------|-------|-------|
+| CLI | `slayer validate-datasets` | `slayer validate-datasets --force-clean` |
+| MCP | `validate_datasets`, with optional `data_source` | Not available. |
+| REST | `POST /validate-datasets`, body `{"data_source": ...}` | Not available. |
+| [Python](../reference/python-client.md#the-query-engine) | `engine.validate_datasets()` | `engine.apply_drift_deletes()` |
+
+### CLI flags
+
+| Flag | What it does |
+|------|--------------|
+| `--datasource X` | Checks one datasource. Default: all of them. |
+| `--dataset D` | Limits the report, and the cleanup, to one dataset. |
+| `--format` | `text` (default) or `json`. `json` cannot be used with `--force-clean`. |
+| `--force-clean` | Applies the deletes after asking. Also writes in the types of [untyped fields](#untyped-findings). |
+| `-y`, `--yes` | With `--force-clean`, skips the question. |
+| `--cardinality` | Also measures each relationship's [cardinality](datasets.md#relationship-cardinality) from the data. It scans whole tables. |
+| `--persist-cardinality` | Saves the measured cardinality on each relationship. Implies `--cardinality`. |
+| `--storage` | Where the datasets are stored. |
+| `--debug` | Shows the full traceback on failure. |
+
+The text report ends with a `Relationship safety` section. It says whether each join can repeat rows.
+
+The command exits with 0 whenever it produces a report, drift or not. It exits with 1 when it cannot do its job: an
+unknown datasource or dataset, a datasource it cannot check, or drift left after `--force-clean`. See the
+[CLI reference](../reference/cli.md#slayer-validate-datasets) for the full output.
+
+### What SLayer checks
+
+| Dataset source | How it is checked |
+|----------------|-------------------|
+| A table `source` | Reads the table's columns and types. Checks each field's column, each relationship's key columns and target dataset, and each enforced key. |
+| A query `source` | Runs the query with no rows and compares the result columns. If the query fails to run, the whole dataset is listed. |
+| `source_queries` | Not checked directly. It goes on the list when something it reads is removed. |
+
+SLayer compares types in broad groups: numbers, text, booleans and dates. A change inside a group is not drift.
+
+### What a delete takes with it
+
+Removing a field also removes what depends on it:
+
+| Removed | Because |
+|---------|---------|
+| Fields | Their expression uses the field. |
+| Metrics | Their expression uses the field or another removed metric. |
+| Relationships | The field is one of their key columns, on either side. |
+| [Keys](datasets.md#keys) | The field is one of their members. The whole key goes, listed as `primary_key:<fields>` or `unique_key:<fields>`. |
+| Dataset filters | They use the field. They are listed in `remove_filters`. |
+| Query-backed datasets | Their query reads the field or the dataset. |
+
+An enforced key that the database no longer enforces is removed too. Its relationships stay.
+
+An [`enforced_not_null`](datasets.md#cell-keys) entry is removed when its column now allows NULL, is gone, or is no
+longer in a unique key. It is listed as `enforced_not_null:<field>`. If the database does not say whether a column
+allows NULL, the entry stays. A field's own `not_null` is never removed.
+
+### Report entries
+
+| Entry | What it means | Applied by `--force-clean` |
+|-------|---------------|----------------------------|
+| `tool: edit_dataset` | Parts of a dataset to remove. | Yes. |
+| `tool: delete_dataset` | A whole dataset to remove. | Yes. |
+| `finding: retype` | A field's column has a new type. `remedy` says how to fix it. | No. |
+| `finding: untyped` | A [semantic-model](semantic-models.md) field has no `datatype`. | Yes, it writes the type in. |
+| `finding: narrowed_access` | The dataset reads datasets with [access tags](../configuration/storage-in-python.md#access-filtered-storage) its own tags do not cover. | No. |
+| `finding: ontology` | A check against an [ontology](ontologies.md). | No. |
+
+When a dataset gets both kinds of delete, only the `delete_dataset` entry is listed.
+
+### Delete entry keys
+
+| Key | What it holds |
+|-----|---------------|
+| `tool` | `edit_dataset` or `delete_dataset`: the MCP tool that makes the change. |
+| `dataset_name`, `data_source` | The dataset. |
+| `remove` | Lists of `fields`, `metrics`, `aggregations`, `relationships`, `relationship_edges`, `enforced_keys` and `enforced_not_null` to remove. |
+| `remove_filters` | Dataset filters to remove. |
+| `reasons` | One `{target, reason}` per item, such as `field:cost` or `primary_key:id`. |
+
+`relationships` names each relationship by its target dataset. `relationship_edges` gives each one exactly, as
+`{to, name, from_columns, to_columns}`.
+
+### Untyped fields
+
+<a id="untyped-findings"></a>A field in a semantic model can leave out its `datatype`. It still works: SLayer reads
+the type from the database when a query runs. The report lists each such field with its `live_type`.
+
+`--force-clean` writes the type into the document and changes nothing else in it. A list column is written as
+`datatype: Opaque` with a `SLAYER` entry for the list type. MCP and REST report these fields but do not write them.
+
+## Worth knowing
+
+- **A table SLayer cannot read is never listed as gone.** If SLayer cannot connect or cannot read a table, it lists
+  nothing for that dataset.
+- **A failed query names drift only if the query reads it.** Drift elsewhere leaves the database's own error.
+- **On SQLite, a date field over a text column is not drift.** SQLite stores dates as text.
+
+## See also
+
+- [Worked example: schema drift](../examples/schema-drift.md): break a column, find it, fix it.
+- [Datasets](datasets.md): what the report checks.
+- [Ingestion](ingestion.md): how to add new columns.
+- [CLI reference](../reference/cli.md#slayer-validate-datasets): every flag of `slayer validate-datasets`.

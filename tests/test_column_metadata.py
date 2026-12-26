@@ -269,7 +269,7 @@ def test_non_coercing_declared_datatype_shares_the_value() -> None:
     bundle = ResolvedSourceBundle(dialect="postgres", population=_orders(), referenced_datasets=[_customers()])
     planned = plan_query(query=_q(metrics=[
         "count(orders.id)", {"metric": "count(orders.id)", "alias": "n", "datatype": "Integer"}]), bundle=bundle)
-    slots = [*planned.row_slots, *planned.aggregate_slots, *planned.combined_expression_slots]
+    slots = planned.slots
     assert len([s for s in slots if not s.hidden]) == 1
 
 

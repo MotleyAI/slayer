@@ -24,7 +24,7 @@ from slayer.sql.naming import AliasAllocator
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2212_fixtures import BACKENDS, DS, q, rows, run, seed_datasets, seed_engine, table
 from tests._engine_helpers import _engine_generate
-from tests._ossie_gate import TIER1
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 
 REGION = "customers.region"
 BAND_STATUS = "CASE WHEN sum(orders.amount, partition_by=orders.status) > 250 THEN 1 ELSE 0 END"
@@ -118,8 +118,8 @@ def test_a_relation_the_on_defines_is_never_rebound_to_the_spine() -> None:
     on = sqlglot.parse_one(
         "customers.region = a.k AND EXISTS (SELECT 1 FROM UNNEST(o.tags) AS e(v) WHERE e.v = a.k)", read="postgres")
     assert isinstance(on, Expression)
-    [(_, rebound)], projection = _spine_outer_reads(
-        attach_joins=[(exp.to_table("_cm_x"), on)], spine="sp", inner_aliases={"a", "o"},
+    [rebound], projection = _spine_outer_reads(
+        ons=[on], spine="sp", inner_aliases={"a", "o"},
         allocator=AliasAllocator(folds_case=False),
     )
     assert rebound is not None
@@ -171,13 +171,13 @@ def _attach_joins(subquery: exp.Expr) -> list[exp.Join]:
             if isinstance(j.this, exp.Table) and j.this.name.lower().startswith("_cm_")]
 
 
-@pytest.mark.parametrize("dialect", TIER1)
+@pytest.mark.parametrize("dialect", [d for d in TIER1_DIALECTS if d != "mariadb"])  # MariaDB's shape: test_mariadb_semi_join_spine
 async def test_no_attachment_join_in_the_subquery_reads_the_outer_row(
     dialect: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
     sql = await _emit(dialect, dimensions=[REGION], metrics=["returns.total_returns"], filters=[ABOVE_REGION_AVG])
-    subqueries = [e.this for e in sqlglot.parse_one(sql, read=dialect).find_all(exp.Exists)]
+    subqueries = [e.this for e in sqlglot.parse_one(sql, read=sqlglot_name(dialect)).find_all(exp.Exists)]
     joins = [j for sub in subqueries for j in _attach_joins(sub)]
     assert joins, sql
     for join in joins:

@@ -50,6 +50,7 @@ from slayer.sql.reserved_keywords import (
 )
 
 from tests._engine_helpers import _engine_generate
+from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
 
 
@@ -79,21 +80,17 @@ async def _gen(
 
 
 def _assert_parses(sql: str, dialect: str = "postgres") -> None:
-    stmts = sqlglot.parse(sql, dialect=dialect)
+    stmts = sqlglot.parse(sql, dialect=sqlglot_name(dialect))
     assert stmts, f"expected 1 parseable statement:\n{sql}"
     assert len(stmts) == 1, f"expected 1 parseable statement:\n{sql}"
 
 
-# Dialects whose byte-level emission we assert (Tier-1). Each has a quote char.
-_QUOTE_CHAR = {
-    "postgres": '"', "sqlite": '"', "duckdb": '"', "snowflake": '"',
-    "clickhouse": '"', "mysql": "`", "bigquery": "`", "tsql": "[",
-}
-_EMIT_DIALECTS = list(_QUOTE_CHAR)
+# Dialects whose byte-level emission we assert.
+_EMIT_DIALECTS = TIER1_DIALECTS
 
 
 def _q(name: str, dialect: str) -> str:
-    return sqlglot.exp.Identifier(this=name, quoted=True).sql(dialect=dialect)
+    return sqlglot.exp.Identifier(this=name, quoted=True).sql(dialect=sqlglot_name(dialect))
 
 
 def _grant_dataset(*, with_relationship: bool = False, extra_cols=()) -> SlayerDataset:
@@ -193,6 +190,20 @@ class TestDialectReservedKeywords:
     def test_snowflake_live_probed_words_are_quoted(self, word: str) -> None:
         assert exp.to_identifier(word).sql(dialect="snowflake") == f'"{word}"'
 
+    @pytest.mark.parametrize("word", ["anti", "semi", "minus"])
+    def test_spark_live_probed_words_are_quoted(self, word: str) -> None:
+        """Each fails as a bare table alias on Spark 3.5 and on Spark 4."""
+        assert exp.to_identifier(word).sql(dialect="spark") == f"`{word}`"
+
+    @pytest.mark.parametrize("word", ["anti", "mask", "minus", "semi"])
+    def test_databricks_documented_alias_words_are_quoted(self, word: str) -> None:
+        """Databricks' reserved-word list requires backticks for each as a table alias."""
+        assert exp.to_identifier(word).sql(dialect="databricks") == f"`{word}`"
+
+    def test_spark_4_live_probed_word_is_quoted(self) -> None:
+        """``varbyte`` fails as a bare table alias on Spark 4.3."""
+        assert exp.to_identifier("varbyte").sql(dialect="spark") == "`varbyte`"
+
     def test_dialect_words_stay_bare_elsewhere(self) -> None:
         assert exp.to_identifier("index").sql(dialect="postgres") == "index"
 
@@ -225,8 +236,8 @@ class TestReservedAliasQuoting:
         q = SlayerQuery.model_validate({"population": "grant", "dimensions": ["grant.namespace"], "metrics": ["count(grant.*)"]})
         sql = _norm(await _gen(q, _grant_dataset(), dialect=dialect))
         qg = _q("grant", dialect)
-        # FROM "Grant" AS "grant"  (table name already quoted; alias now quoted)
-        assert f"AS {qg}" in sql, sql
+        # FROM "Grant" AS "grant"  (table name already quoted; alias now quoted); Oracle has no AS before a table alias
+        assert (f'"Grant" {qg}' if dialect == "oracle" else f"AS {qg}") in sql, sql
         # qualifier "grant".namespace
         assert f"{qg}.namespace" in sql or f"{qg}.{_q('namespace', dialect)}" in sql, sql
         _assert_parses(sql, dialect)

@@ -8,21 +8,15 @@ Any other column the statement reads across the hop comes from one representativ
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, List, Optional, Set, Tuple, TypeVar
+from typing import AbstractSet, Dict, Iterator, List, Optional, Set, Tuple, TypeVar
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
+from slayer.sql.minted_columns import identifiers_in, minted_column, open_minted
 from slayer.sql.zoned_reads import READ_TAG
 
 UNTRUSTED_HOP = "slayer_untrusted_hop"
-# Under the save-time reserved ``__slayer_`` prefix: no column or field read through the projection can collide.
-_DIMENSION_PREFIX = "__slayer_d"
-_COLUMN_PREFIX = "__slayer_c"
-_PREDICATE = "__slayer_p"
-_MATCHED = "__slayer_m"
-_ONE = "__slayer_q"
-_ROW = "__slayer_r"
 _CARRIED = "slayer_carried"
 
 
@@ -43,10 +37,13 @@ def mark_carried(expr: _E) -> _E:
     return expr
 
 
-def project_untrusted_hops(statement: _E) -> _E:
-    """``statement`` with every marked join read through its subtree's distinct projection."""
+def project_untrusted_hops(statement: _E, *, minted: AbstractSet[str] = frozenset()) -> _E:
+    """``statement`` with every marked join read through its subtree's distinct projection; each projection's names
+    are minted against the statement's identifiers other than the names composing it minted (``minted`` and the open
+    collection's), which a projection reuses in a scope of its own."""
+    taken = frozenset(identifiers_in(statement) - minted - open_minted())
     for select in list(statement.find_all(exp.Select)):  # NOSONAR(S7504) — each rewrite edits the tree being walked
-        _project_select(select)
+        _project_select(select, taken=taken)
     return statement
 
 
@@ -149,19 +146,21 @@ def _subtree_joins(joins: List[exp.Join], start: int) -> Tuple[Set[str], List[in
     return subtree, members
 
 
-def _project_select(select: exp.Select) -> None:
+def _project_select(select: exp.Select, *, taken: frozenset[str]) -> None:
     while True:
         joins: List[exp.Join] = list(select.args.get("joins") or [])
         start = next((i for i, j in enumerate(joins) if j.this.meta.get(UNTRUSTED_HOP)), None)
         if start is None:
             return
-        _Projection(select=select, joins=joins, start=start).apply()
+        _Projection(select=select, joins=joins, start=start, taken=taken).apply()
 
 
 class _Projection:
     """One marked join's rewrite inside ``select``."""
 
-    def __init__(self, *, select: exp.Select, joins: List[exp.Join], start: int) -> None:
+    def __init__(self, *, select: exp.Select, joins: List[exp.Join], start: int, taken: frozenset[str]) -> None:
+        self.taken = taken
+        self.predicate, self.matched, self.one, self.row = (minted_column(b, taken=taken) for b in "pmqr")
         self.select = select
         self.joins = joins
         self.root = joins[start]
@@ -195,13 +194,13 @@ class _Projection:
         holds, kept = self._valued_filter(valued, null_extended=null_extended)
         where = [*outside, kept] if kept is not None else outside
         self.select.set("where", exp.Where(this=exp.and_(*where)) if where else None)
-        group, other = self._project_reads(dim_names={name for _, name in dims} | {_PREDICATE, _MATCHED})
+        group, other = self._project_reads(dim_names={name for _, name in dims} | {self.predicate, self.matched})
         for expr, name in dims:
             group.append(expr)
             self.projected.append(expr.as_(name))
         if holds is not None:
             group.append(holds)
-            self.projected.append(holds.copy().as_(_PREDICATE))
+            self.projected.append(holds.copy().as_(self.predicate))
         inner = self._inner(inside=inside, group=group, other=other)
         self.relation.meta.pop(UNTRUSTED_HOP, None)
         self.root.set("this", exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(self.alias))))
@@ -224,9 +223,11 @@ class _Projection:
         order = [g.copy() for g in group] or [exp.Subquery(this=exp.select(exp.Null()))]
         rank = exp.Window(this=exp.RowNumber(), partition_by=[g.copy() for g in group],
                           order=exp.Order(expressions=[exp.Ordered(this=o) for o in order]))
-        numbered = exp.Subquery(this=body.select(rank.as_(_ROW)), alias=exp.TableAlias(this=exp.to_identifier(_ONE)))
-        names = [exp.Column(this=p.args["alias"].copy(), table=exp.to_identifier(_ONE)) for p in [*self.projected, *other]]
-        first = exp.EQ(this=exp.Column(this=exp.to_identifier(_ROW), table=exp.to_identifier(_ONE)),
+        numbered = exp.Subquery(this=body.select(rank.as_(self.row)),
+                                alias=exp.TableAlias(this=exp.to_identifier(self.one)))
+        names = [exp.Column(this=p.args["alias"].copy(), table=exp.to_identifier(self.one))
+                 for p in [*self.projected, *other]]
+        first = exp.EQ(this=exp.Column(this=exp.to_identifier(self.row), table=exp.to_identifier(self.one)),
                        expression=exp.Literal.number(1))
         return exp.select(*names).from_(numbered).where(first)
 
@@ -289,16 +290,16 @@ class _Projection:
         if not valued:
             return None, None
         holds = exp.Case(ifs=[exp.If(this=exp.and_(*(c.copy() for c in valued)), true=exp.Literal.number(1))])
-        kept: Expr = exp.EQ(this=self._read(_PREDICATE), expression=exp.Literal.number(1))
+        kept: Expr = exp.EQ(this=self._read(self.predicate), expression=exp.Literal.number(1))
         if not null_extended:
             return holds, kept
         return holds, exp.or_(kept, exp.and_(self._unmatched(), *(_carried(c, self.subtree) for c in valued)))
 
     def _unmatched(self) -> Expr:
         """True on a home row the subtree null-extends; projects the match marker once."""
-        if not any(p.alias == _MATCHED for p in self.projected):
-            self.projected.append(exp.Literal.number(1).as_(_MATCHED))
-        return exp.Is(this=self._read(_MATCHED), expression=exp.Null())
+        if not any(p.alias == self.matched for p in self.projected):
+            self.projected.append(exp.Literal.number(1).as_(self.matched))
+        return exp.Is(this=self._read(self.matched), expression=exp.Null())
 
     def _read(self, name: str) -> exp.Column:
         return exp.Column(this=exp.to_identifier(name), table=exp.to_identifier(self.alias))
@@ -313,7 +314,7 @@ class _Projection:
             return self.names[ident]
         if column.table == self.alias and column.name not in self.names.values():
             return column.name
-        return f"{_COLUMN_PREFIX}{len(self.names)}"
+        return minted_column(f"c{len(self.names)}", taken=self.taken | set(self.names.values()))
 
     def _rename(self, column: exp.Column) -> None:
         column.set("this", _ident(column, self.names[(column.table, column.name)]))
@@ -332,7 +333,7 @@ class _Projection:
                 continue
             if isinstance(g, exp.Column) and g.table == self.alias:
                 continue
-            name = f"{_DIMENSION_PREFIX}{i}"
+            name = minted_column(f"d{i}", taken=self.taken)
             out.append((g.copy(), name))
             replacement: Expr = self._read(name)
             if null_extended and not _subtree_column(g, self.subtree):
