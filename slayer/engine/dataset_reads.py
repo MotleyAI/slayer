@@ -34,6 +34,14 @@ def datasets_read_by(
     return frozenset(reads.out)
 
 
+def stages_read_by(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset]) -> frozenset[Identity]:
+    """``(data_source, name)`` of every stored dataset query-backed ``dataset``'s stages read; its own definitions are
+    not followed."""
+    reads = _Reads(datasets)
+    reads.stage_list(dataset)
+    return frozenset(reads.out)
+
+
 def datasets_read_closure(query: SlayerQuery, *, host: SlayerDataset, datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
     """``host`` and every dataset ``query``, rooted at ``host``, reads — directly or through what it reads."""
     reads = _Reads(datasets)
@@ -145,10 +153,13 @@ class _Reads:
             for name in datasets_read(dataset):
                 self.read(name, scope=scope)
             return
+        self.stage_list(dataset)
+        self.definitions(dataset, scope=self.stored_scope(dataset))
+
+    def stage_list(self, dataset: SlayerDataset) -> None:
         if dataset.source_queries:
             # A set query reads only its inputs, siblings of its list: its stand-in keeps its name shadowing.
             self.stages(set_stand_ins(list(dataset.source_queries))[0], data_source=dataset.data_source or None)
-        self.definitions(dataset, scope=self.stored_scope(dataset))
 
     def definitions(self, dataset: SlayerDataset, *, scope: QueryScope) -> None:
         for field in dataset.fields:

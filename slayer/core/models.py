@@ -469,6 +469,8 @@ class DatasetField(DatasetPart):
     _respellings: tuple[str, ...] = PrivateAttr(default=())
     # Runtime-only: a column of SLayer's own relation, declared by its exact spelling.
     _exact: bool = PrivateAttr(default=False)
+    # Runtime-only: a joined relation's column, as ``(alias, field)`` its query writes it.
+    _written: tuple[str, str] | None = PrivateAttr(default=None)
     # Runtime-only: the definition came from the deprecated ``sql`` spelling.
     _from_sql: bool = PrivateAttr(default=False)
     # Runtime-only: the native SQL this field runs on its datasource (``with_native``); ``None`` is unresolved.
@@ -796,6 +798,17 @@ class DatasetField(DatasetPart):
         """A copy reading its column by its exact spelling, as SLayer declares its own relations' columns."""
         out = self.model_copy()
         out._exact = True
+        return out
+
+    @property
+    def written(self) -> tuple[str, str] | None:
+        """A joined relation's column as its query writes it, ``(alias, field)``."""
+        return self._written
+
+    def written_as(self, alias: str, field: str) -> "DatasetField":
+        """A copy written ``alias.field`` by its query."""
+        out = self.model_copy()
+        out._written = (alias, field)
         return out
 
     @property
@@ -2480,11 +2493,6 @@ class SlayerDataset(DatasetPart):
     def joined_columns(self) -> dict[str, JoinedColumns]:
         """A joined population's columns by alias; empty for any other dataset."""
         return self._joined_columns
-
-    def joined_column_owner(self, column: str) -> tuple[str, str] | None:
-        """``(alias, field)`` of a joined population's field column ``column``; ``None`` for any other."""
-        return next(((alias, field) for alias, cols in self._joined_columns.items()
-                     for field, held in cols.fields.items() if held == column), None)
 
     def with_joined_columns(self, columns: dict[str, JoinedColumns]) -> "SlayerDataset":
         out = self.model_copy()

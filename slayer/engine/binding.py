@@ -66,7 +66,7 @@ from slayer.core.aggregation_eligibility import AggregationEligibility
 from slayer.core.direction import RANK_ORDER_KWARGS, SORT_ITEMS, sort_item_outside_order_by, with_direction_kwarg
 from slayer.core.enums import RANK_FAMILY_TRANSFORMS, TRANSFORM_POSITIONAL_KWARGS
 from slayer.core.granularity import CustomGranularity, Granularity, resolve_granularity, unknown_granularity_message
-from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display
+from slayer.core.refs import EXPRESSION_SOURCE_KINDS, key_display, shown_field
 from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
@@ -1264,7 +1264,7 @@ def _field_key(field: DatasetField, *, dataset: SlayerDataset, path: KeyPath) ->
     path keeps the planner routing it), else its bare column."""
     if field.needs_expansion:
         return FieldSqlKey(path=path, dataset=dataset.name, field_name=field.name)
-    return FieldKey(path=path, leaf=field.name)
+    return FieldKey(path=path, leaf=field.name, written=field.written)
 
 
 def _check_evaluable(entity: "DatasetField | DatasetMetric", *, dataset: SlayerDataset) -> None:
@@ -2912,15 +2912,16 @@ def _validate_agg_eligibility(
     gate = eligibility.fields.get(leaf)
     if gate is None:
         return effective
-    reason = eligibility.refusal(field=leaf, agg=effective, range_read=_RANGE_READ.get())
+    shown = shown_field(source) if isinstance(source, (FieldKey, FieldSqlKey)) else leaf
+    reason = eligibility.refusal(field=leaf, agg=effective, range_read=_RANGE_READ.get(), shown=shown)
     if reason is not None and gate.datatype is DataType.ARRAY:
         raise ListTypeError(
-            summary=f"`{leaf}` is a list: an aggregation over a list is only count or count_distinct; {effective}() "
+            summary=f"`{shown}` is a list: an aggregation over a list is only count or count_distinct; {effective}() "
             f"cannot take it.",
-            suggestion=f"Aggregate its elements: {effective}({leaf}.value).",
+            suggestion=f"Aggregate its elements: {effective}({shown}.value).",
         )
     if reason is not None:
-        raise AggregationNotAllowedError(field=leaf, agg=effective, reason=reason)
+        raise AggregationNotAllowedError(field=shown, agg=effective, reason=reason)
     return effective
 
 
