@@ -200,7 +200,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "configuration/datasources.md", "database-support.md",
     },
     "Model your data": {
-        "concepts/datasets.md", "concepts/semantic-models.md", "concepts/ontologies.md", "concepts/ingestion.md",
+        "concepts/datasets.md", "concepts/composite-datasets.md", "concepts/semantic-models.md", "concepts/ontologies.md", "concepts/ingestion.md",
         "concepts/schema-drift.md",
     },
     "Query your data": {

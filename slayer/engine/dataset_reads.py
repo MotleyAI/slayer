@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TypeVar
 
+from slayer.core.composite import datasets_read
 from slayer.core.errors import AmbiguousReferenceError, AmbiguousRelationshipPathError, CircularRelationshipPathError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
@@ -34,8 +35,8 @@ def datasets_read_by(
 
 
 def stages_read_by(dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset]) -> frozenset[Identity]:
-    """``(data_source, name)`` of every stored dataset query-backed ``dataset``'s stages read; its own definitions are
-    not followed."""
+    """``(data_source, name)`` of every stored dataset query-backed or composite ``dataset``'s stages read; its own
+    definitions are not followed."""
     reads = _Reads(datasets)
     reads.stage_list(dataset)
     return frozenset(reads.out)
@@ -80,7 +81,7 @@ def _reached(declared: Sequence[_Named], *, name: str) -> list[_Named]:
 
 
 def _is_placeholder(dataset: SlayerDataset) -> bool:
-    return not (dataset.source or dataset.source_queries)
+    return not (dataset.source or dataset.source_queries or dataset.composite)
 
 
 def narrowing_datasets(datasets: Sequence[SlayerDataset]) -> dict[Identity, list[Identity]]:
@@ -148,10 +149,15 @@ class _Reads:
 
     def dataset(self, dataset: SlayerDataset) -> None:
         self.stage_list(dataset)
-        self.definitions(dataset, scope=self.stored_scope(dataset))
+        if dataset.composite is None:
+            self.definitions(dataset, scope=self.stored_scope(dataset))
 
     def stage_list(self, dataset: SlayerDataset) -> None:
-        if dataset.source_queries:
+        if dataset.composite is not None:  # a composite's reading reads the datasets it names
+            scope = self.stored_scope(dataset)
+            for name in datasets_read(dataset):
+                self.read(name, scope=scope)
+        elif dataset.source_queries:
             # A set query reads only its inputs, siblings of its list: its stand-in keeps its name shadowing.
             self.stages(set_stand_ins(list(dataset.source_queries))[0], data_source=dataset.data_source or None)
 

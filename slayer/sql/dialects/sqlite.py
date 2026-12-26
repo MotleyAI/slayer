@@ -1272,6 +1272,9 @@ class SqliteDialect(SqlDialect):
         """Canonical decimal text, NULL for text that is not a number."""
         return self.carry_decimal(anon("slayer_dec", column))
 
+    def carries_decimal(self, value: Expression) -> bool:
+        return isinstance(value, exp.Collate) and value.expression.name == DECIMAL_COLLATION
+
     def carry_decimal(self, value: Expression) -> Expression:
         if isinstance(value, exp.Collate):
             return value

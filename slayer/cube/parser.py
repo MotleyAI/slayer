@@ -2,7 +2,7 @@
 
 Walks the directory for ``*.yml`` / ``*.yaml``, extracts top-level ``cubes:``
 and ``views:``, and surfaces Jinja-templated files/members + malformed files as
-report issues. See DEV-1608 §2.
+report issues.
 """
 
 import logging
@@ -10,6 +10,7 @@ import os
 
 import yaml
 
+from slayer.cube.js_parser import parse_cube_js
 from slayer.cube.models import CubeCube, CubeProject, CubeView
 from slayer.cube.refs import contains_jinja
 from slayer.cube.report import CubeConversionIssue, CubeIssueCategory
@@ -169,10 +170,8 @@ def parse_cube_project(project_path: str) -> tuple[CubeProject, list[CubeConvers
 
 
 def _parse_js_files(project_path: str, cubes: list, views: list, issues: list) -> None:
-    """Discover + parse ``.js`` Cube configs (DEV-1730), merging cubes / views /
+    """Discover + parse ``.js`` Cube configs, merging cubes / views /
     issues into the same aggregation as the YAML front-end."""
-    from slayer.cube.js_parser import parse_cube_js  # local: keeps esprima lazy
-
     for path in _collect_paths(project_path, (".js",)):
         try:
             with open(path, encoding="utf-8") as fh:

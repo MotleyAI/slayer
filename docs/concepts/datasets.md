@@ -28,7 +28,8 @@ You write datasets, and your agent queries them. Queries are made to datasets, n
 
 ## The parts of a dataset
 
-- **Source**: where the rows come from. Usually a table, but it can be a SQL query or a saved SLayer query.
+- **Source**: where the rows come from. Usually a table, but it can be a SQL query, a saved SLayer query, or other
+  datasets, in a [composite dataset](composite-datasets.md).
 - **Fields**: the columns you can query. A field is a column as it is, or a SQL expression over columns.
 - **Keys**: the fields that tell one row from another, such as `id`.
 - **Metrics**: saved calculations, such as revenue. Queries use them by name.
@@ -178,6 +179,11 @@ source_queries:
 {"dimensions": ["monthly_revenue.stores__name"], "metrics": ["avg(monthly_revenue.revenue)"]}
 ```
 
+### Other datasets as the source
+
+Use `composite`. A [composite dataset](composite-datasets.md) reads its member datasets, such as orders and returns
+on one date, and reaches only what it lists.
+
 ## Create and change datasets
 
 Write the YAML and save it with `slayer datasets create sales.yaml`. Agents use the MCP tools `create_dataset` and
@@ -190,8 +196,8 @@ and foreign keys. Treat it as a draft. Add the metrics, descriptions and relatio
 
 ### Dataset keys
 
-<a id="fields-at-a-glance"></a>A dataset needs a `name` and one source: `source` or `source_queries`. It also needs
-`data_source`, unless its source is a saved query.
+<a id="fields-at-a-glance"></a>A dataset needs a `name` and exactly one source: `source`, `source_queries` or
+`composite`. It also needs `data_source`, unless its source is a saved query.
 
 | Key | Type | What it does |
 |-----|------|--------------|
@@ -199,6 +205,7 @@ and foreign keys. Treat it as a draft. Add the metrics, descriptions and relatio
 | `data_source` | string | The database connection it reads. |
 | `source` | string | Source: a table or view, such as `public.orders`, or a `SELECT` statement. |
 | `source_queries` | list | Source: a saved query. See [Query-backed datasets](#query-backed-datasets). |
+| `composite` | object | Source: other datasets. See [Composite datasets](composite-datasets.md). |
 | `primary_key` | list | The fields that identify each row. See [Keys](#keys). |
 | `unique_keys` | list of lists | Other sets of fields that are unique on each row. See [Keys](#keys). |
 | `range_keys` | list | Ranges that never overlap, such as one per version. See [Range keys](#range-keys). |

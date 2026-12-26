@@ -2575,7 +2575,7 @@ class BrokenDependent(BaseModel):
     ``entries`` are the ``concept_mappings`` entries the problems sit in (``None`` for the document level); a metric's
     ``reads`` are the datasets and metrics it reads, transitively, case-folded."""
 
-    kind: Literal["mapping", "metric"] = "mapping"
+    kind: Literal["mapping", "metric", "composite"] = "mapping"
     data_source: str
     name: str
     problems: list[str]
@@ -2587,7 +2587,59 @@ class BrokenDependent(BaseModel):
     def label(self) -> str:
         if self.kind == "metric":
             return f"model-scoped metric {self.name!r} of semantic model {self.semantic_model!r}"
+        if self.kind == "composite":
+            return f"composite dataset {self.name!r} of datasource {self.data_source!r}"
         return f"mapping {self.name!r} of datasource {self.data_source!r}"
+
+
+class DatasetSourceModeError(SlayerError):
+    """A dataset with none, or more than one, of ``source``, ``source_queries`` and ``composite``."""
+
+    def __init__(self, *, dataset: str, given: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.given = list(given)
+        named = " and ".join(f"'{m}'" for m in given) if given else "none of 'source', 'source_queries' and 'composite'"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Dataset '{dataset}' must have exactly one of source, source_queries and composite; got {named}."))
+
+
+class CompositeDatasetInvalidError(SlayerError):
+    """A composite dataset refused when saved; ``reasons`` lists every problem."""
+
+    def __init__(self, *, dataset: str, reasons: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{dataset}' cannot be saved:\n{_listed(self.reasons)}"))
+
+
+class CompositeBoundaryError(SlayerError):
+    """A reference past a composite's boundary: ``segment`` is not reachable at ``place``, which reaches
+    ``reachable``."""
+
+    def __init__(self, *, composite: str, place: str, segment: str, reachable: Sequence[str]) -> None:
+        self.composite = composite
+        self.place = place
+        self.segment = segment
+        self.reachable = list(reachable)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"'{place}.{segment}': composite '{composite}' does not reach '{segment}' at '{place}'.",
+            suggestion=f"Reachable at '{place}': {', '.join(self.reachable) or 'nothing'}."))
+
+
+class UnresolvedCompositeError(SlayerError):
+    """A read through composite ``composite``, left unresolved by a change that follows the database."""
+
+    def __init__(self, *, composite: str, problems: Sequence[str]) -> None:
+        self.composite = composite
+        self.problems = list(problems)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{composite}' is unresolved:\n{_listed(self.problems)}",
+            suggestion="Save it again once its members are fixed."))
 
 
 class StoredDependentBreakError(SlayerError):

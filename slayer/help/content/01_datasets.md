@@ -6,9 +6,9 @@ covers the semantics.
 
 ## Source
 
-Exactly one of `source` — a table name (`"public.orders"`; quote a part to read it exactly,
-`'"Sales".orders'`) or a SQL query (`"SELECT ..."`), which becomes the FROM clause at query time — or
-`source_queries` (a query-backed dataset, see below).
+Exactly one of: `source`, a table name (`"public.orders"`; quote a part to read it exactly,
+`'"Sales".orders'`) or a SQL query (`"SELECT ..."`) that becomes the FROM clause at query time; `source_queries`
+(a query-backed dataset, see below); `composite` (see Composite datasets).
 
 ## Keys
 
@@ -89,6 +89,19 @@ axis for transforms and `first`/`last`, and the dataset's `time_spine` axis; a f
 takes it out. `hidden: true` excludes the dataset from discovery while keeping it
 queryable by name. `ai_context` (a string, or `{instructions, synonyms, examples}`) on a dataset, field, metric or
 relationship feeds search and `inspect`; `null` clears it in `edit_dataset`.
+
+## Composite datasets
+
+A composite is built from other datasets, its members: `create_dataset(name=..., data_source=...,
+composite={"members": [{"dataset", "alias", "on", "fields", "metrics", "flatten"}], <one row definition>})`. `on` maps
+each key part, shared relationship or join field to the member's field. Row definitions:
+- `key: [id]`: one row per key value any member holds (an entity).
+- `shared: [{name, to, time}]`: every member's rows stacked; each member binds the shared relationships it has.
+- `base: orders`: the base member's rows; other members join from it (`from`, `type: left|inner`).
+- `relation`: a joined relation, as a query's `population` takes it; members name its aliases.
+Its own `fields`, `metrics` and `filters` read members by alias (`profiles.plan`); `{var}` defaults come from
+`query_variables`. Query `C.name`, `C.member.name`, `C.shared.name`, `count(C.*)`. A composite is a boundary: a
+query reaches only the members, fields and metrics it lists (`fields`/`metrics`: names, `'*'`, `'!name'`).
 
 ## Result keys and query-backed datasets
 

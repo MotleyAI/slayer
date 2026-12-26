@@ -50,6 +50,9 @@ from slayer.inspect.dataset_render import (
     render_dataset_skeleton,
     saved_queries_index,
 )
+from slayer.inspect.composite_render import (
+    CompositeInspection, composite_inspection, composite_markdown, composite_payload,
+)
 from slayer.inspect.learnings import Learnings, dataset_ids, find_learnings, query_markdown, query_payload
 from slayer.inspect.truncation import truncate_description
 from slayer.core.markdown import section_anchors, section_subtree, split_anchor
@@ -161,6 +164,17 @@ def _leaf_agent_payload(member: DatasetField | DatasetMetric | None, *, compact:
     if isinstance(member, DatasetField) and member.dimension is not None and member.dimension.is_time is not None:
         out["dimension"] = {"is_time": member.dimension.is_time}
     return out
+
+
+def _with_composite(result: "_OneResult", *, composite: CompositeInspection | None, fmt: str) -> "_OneResult":
+    """A compact inspection with a composite's part added."""
+    if composite is None or result.is_error:
+        return result
+    if fmt == "json":
+        payload = json.loads(result.serialized)
+        payload.update(composite_payload(composite))
+        return result._replace(serialized=json.dumps(payload, indent=2, default=str))
+    return result._replace(serialized=f"{result.serialized}\n\n{composite_markdown(composite)}")
 
 
 class _OneResult(NamedTuple):
@@ -901,6 +915,17 @@ class InspectService:
             )
         return self._markdown_with_warnings(learnings.with_markdown("\n".join(md_lines)), warnings)
 
+    async def _inspected_canonical(self, reference: str) -> str | None:
+        """``reference``'s canonical dataset id, the time spine's included; ``None`` when it names no dataset."""
+        canonical = await self._resolve_dataset_canonical(reference)
+        read = entity_segments(reference) or (reference,)
+        if canonical is None and read[-1] == TIME_SPINE_DATASET:
+            spine = await self._storage.get_dataset_or_builtin(
+                TIME_SPINE_DATASET, data_source=read[0] if len(read) > 1 else None,
+            )
+            canonical = entity_reference(spine.data_source, TIME_SPINE_DATASET) if spine is not None else None
+        return canonical
+
     async def _inspect_dataset(
         self,
         *,
@@ -914,15 +939,9 @@ class InspectService:
         warnings: list[str],
     ) -> _OneResult:
         try:
-            canonical = await self._resolve_dataset_canonical(reference)
+            canonical = await self._inspected_canonical(reference)
         except AmbiguousDatasetError as exc:
             return _OneResult(None, True, str(exc))
-        read = entity_segments(reference) or (reference,)
-        if canonical is None and read[-1] == TIME_SPINE_DATASET:
-            spine = await self._storage.get_dataset_or_builtin(
-                TIME_SPINE_DATASET, data_source=read[0] if len(read) > 1 else None,
-            )
-            canonical = entity_reference(spine.data_source, TIME_SPINE_DATASET) if spine is not None else None
         if canonical is None:
             return _OneResult(None, True, (
                 f"'{reference}' does not resolve to a dataset. Pass a "
@@ -939,15 +958,19 @@ class InspectService:
         warnings = [*warnings, *load_warnings(dataset)]
         held = await self._dataset_concepts(dataset, max_chars=descriptions_max_chars)
         model_context = await self._model_context(dataset)
+        composite = await composite_inspection(dataset, storage=self._storage) if dataset.composite else None
+        if composite is not None:
+            dataset = composite.view
         if compact:
-            return await self._compact_dataset(dataset=dataset, data_source=ds_name, canonical=canonical, held=held,
-                                               fmt=fmt, descriptions_max_chars=descriptions_max_chars,
-                                               warnings=warnings, model_context=model_context, sections=sections)
+            result = await self._compact_dataset(dataset=dataset, data_source=ds_name, canonical=canonical, held=held,
+                                                 fmt=fmt, descriptions_max_chars=descriptions_max_chars,
+                                                 warnings=warnings, model_context=model_context, sections=sections)
+            return _with_composite(result, composite=composite, fmt=fmt)
         rendered = await render_dataset_inspection(
             model_context=model_context,
             dataset=dataset,
             storage=self._storage,
-            engine=self._engine,
+            engine=self._engine if composite is None else None,
             num_rows=num_rows,
             show_sql=show_sql,
             format=fmt,
@@ -958,12 +981,15 @@ class InspectService:
             payload = _with_concepts(json.loads(rendered), dataset=dataset, held=held)
             payload["canonical_id"] = canonical
             payload["warnings"] = warnings
+            if composite is not None:
+                payload.update(composite_payload(composite))
             return _OneResult(
                 canonical, False, json.dumps(payload, indent=2, default=str),
             )
         concepts = await self._dataset_concept_markdown(dataset, held, sections=sections)
+        shown = [rendered, *([composite_markdown(composite)] if composite is not None else []), *concepts]
         return _OneResult(
-            canonical, False, self._markdown_with_warnings("\n\n".join([rendered, *concepts]), warnings),
+            canonical, False, self._markdown_with_warnings("\n\n".join(shown), warnings),
         )
 
     async def _model_context(self, dataset: SlayerDataset) -> ModelContext | None:

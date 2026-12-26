@@ -18,6 +18,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_trino.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-trino.yml'
       - '.github/actions/poetry-env/**'
   push:
@@ -30,6 +31,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_trino.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-trino.yml'
       - '.github/actions/poetry-env/**'
   workflow_dispatch:
@@ -72,6 +74,15 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_trino.py \
             -v -m integration --timeout=300
+
+      - name: Run the composite datasets on Trino
+        timeout-minutes: 20
+        env:
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: trino
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=300
 
   record-tested-tree:
     needs: [tested-tree, pytest]

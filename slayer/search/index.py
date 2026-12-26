@@ -25,7 +25,9 @@ from __future__ import annotations
 import tantivy
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.models import SlayerDataset
+from slayer.core.composite import is_composite, resolve as resolve_composite
+from slayer.core.models import SlayerDataset, listed
+from slayer.core.names import entity_reference, spelled_name
 from slayer.memories.models import Memory
 from slayer.ontology.use import Annotations
 from slayer.search.render import (
@@ -33,6 +35,7 @@ from slayer.search.render import (
     collect_dataset_entity_pairs,
     memory_section_documents,
     render_datasource_pair,
+    render_field_text,
     section_entities,
 )
 
@@ -197,9 +200,35 @@ def _collect_render_pairs(
         )
         out.append(pair)
     for dataset in visible_datasets:
-        out.extend(collect_dataset_entity_pairs(dataset=dataset, concepts=(concepts or {}).get(dataset.data_source)))
+        held = (concepts or {}).get(dataset.data_source)
+        if is_composite(dataset):
+            out.extend(_composite_entity_pairs(dataset, peers=datasets_by_ds.get(dataset.data_source, []),
+                                               concepts=held))
+            continue
+        out.extend(collect_dataset_entity_pairs(dataset=dataset, concepts=held))
     for memory in memories:
         out.extend(section_entities(memory_section_documents(memory), kind="memory", description=memory.description))
+    return out
+
+
+def _composite_entity_pairs(dataset: SlayerDataset, *, peers: list[SlayerDataset],
+                            concepts: Annotations | None) -> list[RenderedEntity]:
+    """A composite's entries: its own names, then each name a member exposes, under the member's alias."""
+    resolution = resolve_composite(dataset, peers={d.name: d for d in peers})
+    view = dataset.model_copy(update={"fields": resolution.fields, "metrics": resolution.metrics})
+    out = collect_dataset_entity_pairs(dataset=view, concepts=concepts)
+    qualifier = entity_reference(dataset.data_source, dataset.name)
+    for member in resolution.members:
+        if member.dataset is None or member.dataset.composite is not None:
+            continue
+        for name in member.fields:
+            field = member.dataset.get_field(name)
+            if field is None or not listed(field):
+                continue
+            out.append(RenderedEntity(
+                canonical_id=f"{qualifier}.{spelled_name(member.alias)}.{spelled_name(name)}", kind="field",
+                text=render_field_text(dataset=member.dataset, field=field, concepts=concepts),
+                description=field.description))
     return out
 
 

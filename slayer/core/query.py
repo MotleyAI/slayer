@@ -726,8 +726,12 @@ def field_ref_of(text: str) -> FieldRef | None:
 
 @functools.cache
 def _advertised_keys(model: type[BaseModel]) -> str:
-    """The keys ``model``'s input schema advertises, as a backticked list."""
-    return ", ".join(f"`{k}`" for k in model.model_json_schema(mode="validation").get("properties", {}))
+    """The keys ``model``'s input schema advertises, as a backticked list; a recursive model's schema is a ``$ref``
+    into its ``$defs``."""
+    schema = model.model_json_schema(mode="validation")
+    if "$ref" in schema:
+        schema = schema["$defs"][schema["$ref"].rsplit("/", 1)[-1]]
+    return ", ".join(f"`{k}`" for k in schema.get("properties", {}))
 
 
 class QueryInput(AtomicAssignment):
@@ -2073,6 +2077,19 @@ class SlayerQuery(QueryInput):
         """A copy reading each dataset of ``filters`` under its row filters, beside its own."""
         out = self.model_copy()
         out._row_filters = {**self._row_filters, **{k: tuple(v) for k, v in filters.items() if v}}
+        return out
+
+    # Runtime-only: the defaults of the definitions respelled into this query, below every other variable layer.
+    _definition_variables: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    @property
+    def definition_variables(self) -> dict[str, Any]:
+        return self._definition_variables
+
+    def with_definition_variables(self, variables: Mapping[str, Any]) -> "SlayerQuery":
+        """A copy whose lowest variable layer is ``variables``."""
+        out = self.model_copy()
+        out._definition_variables = dict(variables)
         return out
 
     variables: dict[str, Any] | None = Field(

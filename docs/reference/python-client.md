@@ -449,7 +449,7 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
 | `forget_memory` | The memory's id. |
 | `recommend_population` | A list of fields and metrics, optional `data_source` and `root_hint`. |
 | `list_datasets`, `get_dataset` | Optional `data_source`. `get_dataset` also takes the name. |
-| `create_dataset`, `create_datasource` | A dict in the same shape as the YAML. |
+| `create_dataset`, `create_datasource` | A dict in the same shape as the YAML. A [composite dataset](../concepts/composite-datasets.md)'s dict holds `composite`. |
 | `set_datasource_priority` | A list of datasource names, most preferred first. |
 
 ## Worth knowing

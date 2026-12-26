@@ -31,7 +31,7 @@ from slayer.core.ossie_expression import OSINonportableExtension
 
 VENDOR = "SLAYER"
 PAYLOAD_VERSION = 5
-#: The version every payload without a condition or a range key is written in; Ossie's keys arrived with it.
+#: The version every payload without a composite, a condition or a range key is written in; Ossie's keys arrived with it.
 KEYED_VERSION = 4
 #: Every payload version ``decode`` reads.
 KNOWN_VERSIONS = (1, 2, 3, KEYED_VERSION, PAYLOAD_VERSION)
@@ -71,7 +71,7 @@ class _Payload(BaseModel):
         return self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True)
 
     def holds_new_content(self) -> bool:
-        """Whether the payload holds a condition or a range key, which only version 5 reads."""
+        """Whether the payload holds a composite, a condition or a range key, which only version 5 reads."""
         return False
 
     def minimal(self) -> dict[str, Any]:
@@ -211,6 +211,8 @@ class SourceStructure(BaseModel):
     filters: list[str] | None = None
     source_queries: list[dict[str, Any]] | None = None
     query_variables: dict[str, Any] = {}
+    #: A composite dataset's definition, as written.
+    composite: dict[str, Any] | None = None
 
 
 class DatasetPayload(_Payload):
@@ -236,7 +238,8 @@ class DatasetPayload(_Payload):
     def holds_new_content(self) -> bool:
         queried = (r for q in self.source.source_queries or () for e in q.get("extensions") or ()
                    if isinstance(e, dict) for r in e.get("relationships") or () if isinstance(r, dict))
-        return (bool(self.range_keys) or any(r.condition is not None for r in self.relationships)
+        return (self.source.composite is not None or bool(self.range_keys)
+                or any(r.condition is not None for r in self.relationships)
                 or any(r.get("condition") is not None for r in queried))
 
 

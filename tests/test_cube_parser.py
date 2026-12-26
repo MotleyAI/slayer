@@ -161,3 +161,61 @@ def test_empty_dir_yields_empty_project(tmp_path):
     project, _ = parse_cube_project(str(tmp_path))
     assert project.cubes == []
     assert project.views == []
+
+
+# ── views composed from several cubes (spec: importers/cube-import) ─────────
+
+_SUPPORT_YAML = """
+    cubes:
+      - name: tickets
+        sql_table: tickets
+        joins:
+          - name: dates
+            alias: opened_on
+            relationship: many_to_one
+            sql: "{CUBE}.opened_at = {opened_on}.date"
+    views:
+      - name: support
+        dimensions:
+          - name: date
+            type: time
+            shared: true
+          - name: loud_label
+            type: string
+            sql: "UPPER({CUBE.label})"
+        measures:
+          - name: open_rate
+            type: number
+            multi_stage: true
+            sql: "{CUBE.opened_count} / NULLIF({CUBE.resolved_count}, 0)"
+        cubes:
+          - join_path: tickets
+            alias: opened
+            prefix: true
+            includes: [count]
+            dimension_remap:
+              date: tickets.opened_on.date
+"""
+
+
+def test_view_dimensions_measures_and_dimension_remap_parsed(tmp_path):
+    (tmp_path / "support.yml").write_text(textwrap.dedent(_SUPPORT_YAML))
+    project, issues = parse_cube_project(str(tmp_path))
+    assert not issues, [i.message for i in issues]
+    (view,) = project.views
+    date, label = view.dimensions
+    assert (date.name, date.type, date.shared) == ("date", "time", True)
+    assert (label.name, label.sql, label.shared) == ("loud_label", "UPPER({CUBE.label})", False)
+    (measure,) = view.measures
+    assert (measure.name, measure.type, measure.multi_stage) == ("open_rate", "number", True)
+    assert measure.sql == "{CUBE.opened_count} / NULLIF({CUBE.resolved_count}, 0)"
+    (entry,) = view.cubes
+    assert entry.alias == "opened"
+    assert entry.dimension_remap == {"date": "tickets.opened_on.date"}
+
+
+def test_join_alias_parsed(tmp_path):
+    (tmp_path / "support.yml").write_text(textwrap.dedent(_SUPPORT_YAML))
+    project, _ = parse_cube_project(str(tmp_path))
+    (join,) = next(c for c in project.cubes if c.name == "tickets").joins
+    assert (join.name, join.alias) == ("dates", "opened_on")

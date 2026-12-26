@@ -1,4 +1,4 @@
-"""Parse JavaScript Cube configs into ``CubeCube`` / ``CubeView`` (DEV-1730).
+"""Parse JavaScript Cube configs into ``CubeCube`` / ``CubeView``.
 
 Handles the declarative ``cube('Name', {...})`` / ``view(...)`` subset via an
 esprima ESTree AST, converting object/array/template literals into the same dict
@@ -35,6 +35,7 @@ from slayer.cube.models import (
     CubeSegment,
     CubeView,
     CubeViewCubeRef,
+    CubeViewDimension,
 )
 from slayer.cube.report import CubeConversionIssue, CubeIssueCategory
 
@@ -47,6 +48,7 @@ _MEAS_FIELDS = set(CubeMeasure.model_fields)
 _SEG_FIELDS = set(CubeSegment.model_fields)
 _RELATIONSHIP_FIELDS = set(CubeJoin.model_fields)
 _VIEW_CUBE_FIELDS = set(CubeViewCubeRef.model_fields)
+_VIEW_DIM_FIELDS = set(CubeViewDimension.model_fields)
 
 # member-map sections: key → (target field set)
 _MEMBER_SECTIONS = {
@@ -232,8 +234,10 @@ class _Walker:
                 out[key] = self._value(prop.value)
         return out
 
-    def _member_map(self, node: _JsNode, *, section: str, cube: str) -> dict:
-        """Convert a ``{name: {...}}`` member map, isolating per-member failures."""
+    def _member_map(self, node: _JsNode, *, section: str, cube: str) -> dict | list:
+        """Convert a ``{name: {...}}`` member map (a ``joins`` array as a list), isolating per-member failures."""
+        if section == "joins" and node.type == "ArrayExpression":
+            return self._join_list(node, cube=cube)
         if node.type != "ObjectExpression":
             raise _DynamicValue(f"'{section}' is not an object literal")
         out: dict = {}
@@ -263,6 +267,22 @@ class _Walker:
                     message=f"'{section}.{label}' is dynamic ({exc.reason}); skipped."))
         return out
 
+    def _join_list(self, node: _JsNode, *, cube: str) -> list:
+        """A ``joins: [{name, alias, relationship, sql}, …]`` array, isolating per-entry failures."""
+        out: list = []
+        for element in node.elements:
+            fp_mark = len(self._fp_refs)
+            try:
+                if element is None or element.type != "ObjectExpression":
+                    raise _DynamicValue("not an object literal")
+                out.append(self._object(element))
+            except _DynamicValue as exc:
+                del self._fp_refs[fp_mark:]
+                self.issues.append(CubeConversionIssue(
+                    category=CubeIssueCategory.COMPLEX_SQL, severity="warning",
+                    cube=cube, message=f"A 'joins' entry is dynamic ({exc.reason}); skipped."))
+        return out
+
     def _build_cube(self, name, body, cubes: list) -> None:
         d = _normalize_keys(body, _CUBE_FIELDS)
         _member_maps_to_lists(d)
@@ -276,6 +296,9 @@ class _Walker:
 
     def _build_view(self, name, body, views: list) -> None:
         d = _normalize_keys(body, _VIEW_FIELDS)
+        for key, fields in (("dimensions", _VIEW_DIM_FIELDS), ("measures", _MEAS_FIELDS)):
+            if isinstance(d.get(key), dict):
+                d[key] = _map_to_member_list(d[key], fields)
         cubes = d.get("cubes")
         if isinstance(cubes, list):
             d["cubes"] = [_normalize_keys(c, _VIEW_CUBE_FIELDS) if isinstance(c, dict) else c
@@ -491,6 +514,8 @@ def _member_maps_to_lists(d: dict) -> None:
     joins = d.get("joins")
     if isinstance(joins, dict):
         d["joins"] = _map_to_member_list(joins, _RELATIONSHIP_FIELDS)
+    elif isinstance(joins, list):
+        d["joins"] = [_normalize_keys(j, _RELATIONSHIP_FIELDS) for j in joins if isinstance(j, dict)]
     pre = d.get("pre_aggregations")
     if isinstance(pre, dict):
         d["pre_aggregations"] = [

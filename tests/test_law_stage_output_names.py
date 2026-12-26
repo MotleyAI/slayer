@@ -1,4 +1,7 @@
-"""Law: a stage's static output names equal the field names of its compiled stage schema."""
+"""Law: a stage's static output names equal the field names of its compiled stage schema.
+
+Spec: queries/composite-datasets › A read through a composite is an ordinary query (a stage over a composite).
+"""
 
 from __future__ import annotations
 
@@ -103,6 +106,35 @@ async def test_static_output_names_equal_the_compiled_stage_schema(engine: Slaye
 
 def _static(stages: list[SlayerQuery], *, datasets: dict[str, SlayerDataset]) -> list[str]:
     return list(stage_names(stages[-1], among=stages[:-1], datasets=datasets, data_source="test").outputs)
+
+
+#: A base composite over ``orders`` (flattened) with ``customers`` joined on ``customer_id``.
+ORDER_DESK: dict[str, Any] = {"name": "order_desk", "data_source": "test", "composite": {
+    "base": {"dataset": "orders", "flatten": True}, "members": [{"dataset": "customers", "on": {"customer_id": "id"}}]}}
+
+#: case → the stages of a query-backed dataset reading ``ORDER_DESK``; the law reads its last stage.
+COMPOSITE_CASES: dict[str, list[dict[str, Any]]] = {
+    "composite-own-and-member-names": [{"population": "order_desk",
+                                        "dimensions": ["order_desk.status", "order_desk.customers.name"],
+                                        "metrics": ["sum(order_desk.amount)", "count(order_desk.*)"]}],
+    "composite-time-dimension": [{"population": "order_desk", "metrics": ["order_desk.revenue"],
+                                  "time_dimensions": [{"field": "order_desk.created_at", "granularity": "month"}]}],
+    "stage-over-a-composite": [
+        {"name": "s1", "population": "order_desk", "dimensions": ["order_desk.customers.name"],
+         "metrics": [m("sum(order_desk.amount)", "rev")]},
+        {"population": "s1", "dimensions": ["s1.customers__name"], "metrics": [m("max(s1.rev)", "top")]}],
+}
+
+
+@pytest.mark.parametrize("case", sorted(COMPOSITE_CASES))
+async def test_static_output_names_over_a_composite_equal_the_compiled_stage_schema(
+        engine: SlayerQueryEngine, case: str) -> None:
+    desk = SlayerDataset.model_validate(ORDER_DESK)
+    await engine.storage.save_dataset(desk)
+    stages = [SlayerQuery.model_validate(s) for s in COMPOSITE_CASES[case]]
+    expanded = await engine.expand_query_backed_dataset(
+        SlayerDataset(name=f"law_{case.replace('-', '_')}", data_source="test", source_queries=stages))
+    assert set(_static(stages, datasets={**DATASETS, desk.name: desk})) == {f.name for f in expanded.fields}
 
 
 _NESTED = "sum(orders.amount, partition_by=sum(orders.amount, partition_by=orders.status))"

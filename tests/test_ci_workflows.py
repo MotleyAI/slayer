@@ -13,6 +13,8 @@ import pytest
 import yaml
 
 from scripts import expensive_ci_gate as gate
+from tests._ossie_gate import ORACLE_RELEASE_ENV, SERVER
+from tests.integration._ossie_gate_servers import ORACLE_IMAGES as ORACLE_RELEASE_IMAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -563,9 +565,39 @@ def test_unit_artifacts_keep_their_per_python_per_shard_names(python: str) -> No
     assert names == {f"{kind}-{python}-{shard}" for kind in ("hang-reports", "shard-durations") for shard in range(1, 5)}
 
 
+def _integration_suite_command() -> str:
+    """The full tier's integration command over the whole ``tests/`` tree."""
+    [command] = [c for c in pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"]) if "pytest tests/ " in c]
+    return command
+
+
 def test_the_full_tiers_integration_job_ignores_the_db_specific_suites() -> None:
-    [command] = pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"])
-    assert set(re.findall(r"--ignore[ =](\S+)", command)) == gate.DB_SPECIFIC
+    assert set(re.findall(r"--ignore[ =](\S+)", _integration_suite_command())) == gate.DB_SPECIFIC
+
+
+#: Each Tier-1 server engine's workflow and job, and the engine name the composite module selects there.
+COMPOSITE_ENGINE_JOBS = {"postgres": ("full-tier.yml", "integration-tests"), "mysql": ("integration-mysql.yml", "pytest"),
+                         "clickhouse": ("integration-clickhouse.yml", "pytest"),
+                         "tsql": ("integration-sqlserver.yml", "pytest"), "trino": ("integration-trino.yml", "pytest"),
+                         "snowflake": ("integration-snowflake.yml", "snowflake-integration"),
+                         "bigquery": ("ci.yml", "bigquery-example"),
+                         "mariadb": ("integration-mariadb.yml", "pytest"),
+                         "presto": ("integration-presto.yml", "pytest"),
+                         "motherduck": ("integration-motherduck.yml", "motherduck-integration"),
+                         "redshift": ("integration-redshift.yml", "redshift-integration"),
+                         "oracle": ("integration-oracle.yml", "pytest"), "spark": ("integration-spark.yml", "pytest")}
+
+
+def test_composite_engine_jobs_cover_every_server_engine() -> None:
+    assert set(COMPOSITE_ENGINE_JOBS) == set(SERVER)
+
+
+@pytest.mark.parametrize("engine", sorted(COMPOSITE_ENGINE_JOBS))
+def test_each_server_engines_job_runs_the_composite_module_on_it_alone(engine: str) -> None:
+    workflow, job = COMPOSITE_ENGINE_JOBS[engine]
+    steps = [s for s in load(workflow)["jobs"][job]["steps"]
+             if re.search(r"(?<!--ignore=)tests/integration/test_integration_composites\.py", s.get("run", ""))]
+    assert [s.get("env", {}).get("SLAYER_GATE_ENGINES") for s in steps] == [engine]
 
 
 def test_no_workflow_uses_the_full_tiers_old_artifact_layout() -> None:
@@ -675,6 +707,7 @@ ORACLE_WORKFLOW = "integration-oracle.yml"
 ORACLE_SUITE = "tests/integration/test_integration_oracle.py"
 ORACLE_IMAGES = ("gvenzl/oracle-xe:18-slim-faststart", "gvenzl/oracle-xe:21-slim", "gvenzl/oracle-free:23-slim-faststart")
 ORACLE_IMAGE_ENV = "SLAYER_ORACLE_IMAGE"
+COMPOSITE_SUITE = "tests/integration/test_integration_composites.py"
 #: The step limit of the smoke-test workflow the live suite replaced.
 SMOKE_STEP_MINUTES = 30
 
@@ -696,6 +729,23 @@ def test_oracle_runs_one_independent_job_per_release_image() -> None:
     assert sorted(images) == sorted(ORACLE_IMAGES)
 
 
+def test_oracle_runs_the_composites_on_each_images_release() -> None:
+    workflow, job = oracle_job()
+    [step] = [s for s in job["steps"] if COMPOSITE_SUITE in s.get("run", "")]
+    images = {image: release for release, (image, _) in ORACLE_RELEASE_IMAGES.items()}
+    for combo in combos(job):
+        [extra] = [i for i in job["strategy"]["matrix"]["include"] if i["image"] == combo["image"]]
+        contexts = job_contexts(workflow, job, {**combo, **extra})
+        assert render(str(step["env"][ORACLE_RELEASE_ENV]), contexts) == str(images[combo["image"]])
+
+
+def test_the_clickhouse_composites_pull_the_gates_image_first() -> None:
+    [image] = re.findall(r'ClickHouseContainer\("([^"]+)"', (ROOT / "tests/integration/_ossie_gate_servers.py").read_text())
+    steps = load("integration-clickhouse.yml")["jobs"]["pytest"]["steps"]
+    [suite] = [i for i, s in enumerate(steps) if COMPOSITE_SUITE in s.get("run", "")]
+    assert f"docker pull {image}" in steps[suite - 1].get("run", "")
+
+
 def test_oracle_fails_on_environment_skips() -> None:
     _, job = oracle_job()
     assert job["env"]["SLAYER_REQUIRE_LIVE_ENV"] == "1"
@@ -707,7 +757,7 @@ def test_oracle_fails_on_environment_skips() -> None:
 
 def test_oracle_runs_its_live_suite_under_a_raised_limit() -> None:
     _, job = oracle_job()
-    [command] = pytest_commands(job)
+    [command] = [c for c in pytest_commands(job) if ORACLE_SUITE in c]
     assert re.findall(r"tests/\S+\.py", command) == [ORACLE_SUITE]
     [step] = [step for step in job["steps"] if step.get("run") == command]
     assert step["timeout-minutes"] > SMOKE_STEP_MINUTES
@@ -910,8 +960,8 @@ def test_redshift_skips_without_its_secrets_and_requires_them_when_present() -> 
     assert "skip=false" in gate["run"]
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
     assert install["if"] == REDSHIFT_SKIP
-    assert install["with"]["install-args"] == "-E redshift"
-    [suite] = [step for step in steps if "pytest" in step.get("run", "")]
+    assert "install-args" not in install["with"]  # the default: the gate helper imports every driver
+    [suite] = [step for step in steps if "tests/integration/test_integration_redshift.py" in step.get("run", "")]
     assert suite["if"] == REDSHIFT_SKIP
     assert suite["env"] == {**REDSHIFT_SECRETS, "SLAYER_REDSHIFT_REQUIRED": "1"}
     assert "tests/integration/test_integration_redshift.py" in suite["run"]
@@ -960,8 +1010,8 @@ def test_motherduck_fails_without_its_token() -> None:
     assert _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": ""})
     assert not _fails_without(check["run"], env={"SLAYER_MOTHERDUCK_TOKEN": "t"})
     [install] = [step for step in steps if step.get("uses") == POETRY_ENV]
-    assert install["with"]["install-args"] == "-E postgres"
-    [suite] = [step for step in steps if "pytest" in step.get("run", "")]
+    assert "install-args" not in install["with"]  # the default: the gate helper imports every driver
+    [suite] = [step for step in steps if "tests/integration/test_integration_motherduck.py" in step.get("run", "")]
     assert suite["env"] == {
         "SLAYER_MOTHERDUCK_TOKEN": MOTHERDUCK_TOKEN,
         "SLAYER_MOTHERDUCK_REGION": "${{ vars.SLAYER_MOTHERDUCK_REGION }}",
@@ -1007,9 +1057,8 @@ def test_unit_shards_use_worksteal(workflow: str, job_id: str) -> None:
 
 
 def test_the_integration_job_keeps_loadscope() -> None:
-    commands = pytest_commands(load("full-tier.yml")["jobs"]["integration-tests"])
-    assert len(commands) == 1
-    assert re.search(r"--dist[ =]loadscope\b", commands[0]), commands[0]
+    command = _integration_suite_command()
+    assert re.search(r"--dist[ =]loadscope\b", command), command
 
 
 # --- the nightly tier ----------------------------------------------------------------------------------------------

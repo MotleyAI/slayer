@@ -787,6 +787,7 @@ class _StagePlanner:
         norm = normalize_query(stage, dataset=with_own_extension(source, stage))
         stage = norm.query if norm.query is not None else stage
         variables = {
+            **stage.definition_variables,
             **((source.query_variables if source is not None else None) or {}),
             **self._chain_variables(chain),
             **self.outer_variables,

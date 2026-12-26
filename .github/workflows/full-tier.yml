@@ -165,7 +165,8 @@ jobs:
         # markers) have their own workflows (pg-facade-e2e.yml, superset-e2e.yml) — same
         # reasoning, exclude here so this job isn't on the hook for booting
         # a BI-tool container. The Ossie compliance gate's server engines run
-        # nightly in ossie-compliance.yml.
+        # nightly in ossie-compliance.yml. The composite datasets' server module runs
+        # Postgres in the next step and each other engine in that engine's workflow.
         # -n logical --dist loadscope: parallelise across all vCPUs, but pin each
         # test module to one worker so the notebook suite's fixed-path DuckDB
         # (single-writer) can't hit a cross-process lock. --durations logs slowest.
@@ -180,4 +181,12 @@ jobs:
             --ignore=tests/integration/test_integration_oracle.py \
             --ignore=tests/integration/test_integration_presto.py \
             --ignore=tests/integration/test_integration_spark.py \
-            --ignore=tests/integration/test_integration_ossie_gate.py
+            --ignore=tests/integration/test_integration_ossie_gate.py \
+            --ignore=tests/integration/test_integration_composites.py
+
+      - name: Run the composite datasets on Postgres
+        timeout-minutes: 10
+        env:
+          # Runs Postgres alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: postgres
+        run: poetry run pytest tests/integration/test_integration_composites.py -v -rs -m integration --timeout=180

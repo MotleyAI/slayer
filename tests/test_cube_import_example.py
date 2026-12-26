@@ -225,8 +225,13 @@ async def test_orders_joins_customers(tmp_path):
 async def test_view_is_clean_facade(tmp_path):
     _, storage, _, _ = await _prepare(tmp_path)
     view = await _dataset(storage, "orders_overview")
-    assert "region" in {c.name for c in view.fields}
-    assert not view.filters  # no default_filters -> no always-applied WHERE
+    dump = view.model_dump(mode="json", exclude_none=True, by_alias=True)
+    assert "composite" in dump, sorted(dump)
+    base = dump["composite"]["base"]
+    assert (base if isinstance(base, str) else base["dataset"]) == "orders"
+    assert "customers" in {m.get("alias", m.get("dataset")) for m in dump["composite"]["members"]}
+    assert "region" in {f["name"] for f in dump.get("fields", [])}
+    assert not dump.get("filters")  # no default_filters -> no always-applied WHERE
 
 
 # --------------------------------------------------------------------------- #

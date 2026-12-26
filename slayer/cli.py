@@ -76,6 +76,7 @@ from slayer.engine.profiling import (
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.live_schema.schema_drift import (
     REPORT_ONLY_FINDINGS,
+    CompleteMemberFinding,
     DriftReportEntry,
     EditDatasetDelete,
     IdempotentIngestResult,
@@ -2593,11 +2594,13 @@ def _format_edit_entry_lines(entry: EditDatasetDelete) -> list[str]:
     return lines
 
 
-_FINDING_KINDS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding)
+_FINDING_KINDS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding,
+                  CompleteMemberFinding)
 
 
 def _finding_line(
-    entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | RangeKeyFinding,
+    entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | RangeKeyFinding
+    | CompleteMemberFinding,
 ) -> str:
     """A report-only finding's one line."""
     if isinstance(entry, NarrowedAccessFinding):
@@ -2609,7 +2612,13 @@ def _finding_line(
         return f"UNTYPED: {entry.summary}"
     if isinstance(entry, OntologyFinding):
         return f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}"
-    return f"RANGE KEY {entry.kind.upper().replace('_', ' ')}: {entry.summary}"
+    if isinstance(entry, RangeKeyFinding):
+        return f"RANGE KEY {entry.kind.upper().replace('_', ' ')}: {entry.summary}"
+    if entry.error is not None:
+        return f"COMPLETE MEMBER NOT CHECKED: composite {entry.dataset_name}: {entry.error}"
+    samples = ", ".join(str(s) for s in entry.samples)
+    return (f"COMPLETE MEMBER: composite {entry.dataset_name}'s member {entry.member} lacks "
+            f"{entry.missing} key(s) other members hold (e.g. {samples})")
 
 
 def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str:

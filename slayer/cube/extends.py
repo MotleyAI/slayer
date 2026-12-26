@@ -94,6 +94,8 @@ def _merge_view(parent: CubeView, child: CubeView) -> CubeView:
         "cubes": list(parent.cubes) + list(child.cubes),
         "default_filters": ((parent.default_filters or []) + (child.default_filters or [])) or None,
         "folders": ((parent.folders or []) + (child.folders or [])) or None,
+        "dimensions": _merge_by_name(parent.dimensions, child.dimensions),
+        "measures": _merge_by_name(parent.measures, child.measures),
     })
 
 

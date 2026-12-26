@@ -75,7 +75,20 @@ MINIMAL: dict[type[BaseModel], tuple[dict[str, Any], str]] = {
     DialectEntry: ({"dialect": "duckdb", "expression": "x"}, "expression"),
     RangeKey: ({"start": "s", "end": "e"}, "contiguous"),
 }
+#: The composite models, by class name: found on the walk, so a missing one fails only its own case.
+COMPOSITE_MINIMAL: dict[str, tuple[dict[str, Any], str]] = {
+    "CompositeDefinition": ({"key": ["id"], "members": [{"dataset": "p", "on": {"id": "id"}}]}, "key"),
+    "CompositeMember": ({"dataset": "p"}, "dataset"),
+    "SharedRelationship": ({"name": "date", "time": True}, "name"),
+    "CompositeBase": ({"dataset": "p"}, "dataset"),
+    "Flatten": ({"prefix": "p_"}, "prefix"),
+    "RelationshipBinding": ({"relationship": "r"}, "relationship"),
+}
 NON_FROZEN = sorted((c for c in reachable_models() if not _frozen(c)), key=lambda c: c.__name__)
+
+
+def _payload(cls: type[BaseModel]) -> tuple[dict[str, Any], str]:
+    return MINIMAL[cls] if cls in MINIMAL else COMPOSITE_MINIMAL[cls.__name__]
 
 
 def test_the_walk_reaches_every_dataset_side_model() -> None:
@@ -84,8 +97,14 @@ def test_the_walk_reaches_every_dataset_side_model() -> None:
     assert not any(c.__module__ == QUERY_MODULE for c in reached)
 
 
+@pytest.mark.parametrize("name", sorted(COMPOSITE_MINIMAL))
+def test_the_walk_reaches_the_composite_model(name: str) -> None:
+    assert name in {c.__name__ for c in reachable_models()}, f"no {name} reachable from SlayerDataset"
+
+
 def test_every_non_frozen_reachable_model_has_a_minimal_payload() -> None:
-    assert set(NON_FROZEN) <= set(MINIMAL), sorted(c.__name__ for c in set(NON_FROZEN) - set(MINIMAL))
+    missing = [c.__name__ for c in NON_FROZEN if c not in MINIMAL and c.__name__ not in COMPOSITE_MINIMAL]
+    assert not missing, sorted(missing)
 
 
 @pytest.mark.parametrize("cls", NON_FROZEN, ids=lambda c: c.__name__)
@@ -96,7 +115,7 @@ def test_a_reachable_model_validates_assignment_atomically(cls: type[BaseModel])
 
 @pytest.mark.parametrize("cls", NON_FROZEN, ids=lambda c: c.__name__)
 def test_a_wrong_typed_assignment_raises_and_changes_nothing(cls: type[BaseModel]) -> None:
-    payload, attribute = MINIMAL[cls]
+    payload, attribute = _payload(cls)
     obj = cls.model_validate(payload)
     before, wrong = state(obj), object()
     with pytest.raises(ValidationError):
@@ -107,7 +126,7 @@ def test_a_wrong_typed_assignment_raises_and_changes_nothing(cls: type[BaseModel
 @pytest.mark.parametrize("via", ["setattr", "assign"])
 @pytest.mark.parametrize("cls", NON_FROZEN, ids=lambda c: c.__name__)
 def test_a_valid_assignment_is_accepted_and_changes_nothing_else(cls: type[BaseModel], via: str) -> None:
-    payload, attribute = MINIMAL[cls]
+    payload, attribute = _payload(cls)
     obj = cls.model_validate(payload)
     dumped, value = obj.model_dump(), getattr(obj, attribute)
     if via == "assign":

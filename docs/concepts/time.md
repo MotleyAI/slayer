@@ -270,6 +270,9 @@ for it.
 - Each dataset joins the spine through one date field: its `default_time_dimension`, or else its only date or
   timestamp field with the [time role](datasets.md#the-time-role). `slayer inspect <datasource>.time_spine --type
   dataset` lists them.
+- A dataset read through a [composite dataset](composite-datasets.md#place-each-member-on-the-time-spine) joins the
+  spine on the date field the composite binds for it, when the composite has one. The same dataset read directly
+  keeps its own date.
 - The spine needs a start: a `date_range`, or a filter such as `time_spine.timestamp >= 'last year'`. Without an
   end, it stops at the current period.
 - A period with no rows returns 0 for `count` and `count_distinct`, and NULL for other aggregations. Wrap a metric in

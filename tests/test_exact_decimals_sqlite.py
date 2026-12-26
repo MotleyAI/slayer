@@ -92,6 +92,18 @@ async def test_comparison_and_membership(engine: SlayerQueryEngine, condition: s
     assert await filtered_ids(engine, condition) == kept
 
 
+@pytest.mark.parametrize(("condition", "kept"), [("small > 2.5", {"A", "B"}), ("small <= 3.33", {"B", "C"}),
+                                                ("small <> 10", {"B", "C"}), ("(small) > 2.5", {"A", "B"}),
+                                                ("2.5 < (small)", {"A", "B"})])
+async def test_a_dataset_filter_compares_decimals_as_numbers(condition: str, kept: set[str]) -> None:
+    async with big_engine("sqlite") as eng:
+        big = await eng.storage.get_dataset("big", data_source="test")
+        assert big is not None
+        await eng.storage.save_dataset(big.model_copy(update={"filters": [condition]}))
+        resp = await eng.execute(q(dimensions=["big.id"]))
+    assert {r["big.id"] for r in resp.data} == kept
+
+
 async def test_having_compares_the_decimal_sum(engine: SlayerQueryEngine) -> None:
     resp = await engine.execute(q(metrics=[m("sum(big.small)")], filters=["sum(big.small) > 14"]))
     assert_decimal(one_row(resp)["v"], "14.34")
