@@ -828,20 +828,10 @@ class QueryDimension(QueryInput):
         return ref.name if ref is not None else None
 
 
-def dataset_reference(d: QueryDimension) -> Ref | DottedRef | None:
-    """A dataset dimension ``D.*`` read as a reference to its dataset ``D``, else ``None``."""
-    star = d.dataset_star
-    if star is None:
-        return None
-    parts, quoted = star.parts[:-1], star.quoted_parts[:-1]
-    if len(parts) == 1:
-        return Ref(name=parts[0], quoted=bool(quoted and quoted[0]))
-    return DottedRef(parts=parts, quoted=any(quoted), quoted_parts=quoted)
-
-
 def dataset_order_text(d: QueryDimension) -> str | None:
     """A dataset dimension's default-order item: its dataset as written, which the binder reads as its row identity."""
-    return d.field.strip()[:-2] if d.dataset_star is not None else None
+    star = d.dataset_star
+    return None if star is None else FieldRef.of_parts(star.parts[:-1], quoted=star.quoted_parts[:-1]).spelling
 
 
 def _time_dimension_name_identity(td: "TimeDimension") -> tuple[str, tuple] | None:

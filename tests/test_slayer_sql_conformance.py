@@ -549,6 +549,13 @@ async def test_a_statement_groups_by_a_relations_rows(backend: Backend, tmp_path
     assert sorted(result_rows(response), key=repr) == sorted(result_rows(native), key=repr)
 
 
+async def test_select_distinct_dedups_rows_grouped_by_a_relations_rows(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=TWIN_TABLES, documents=[TWINS_MODEL]) as engine:
+        response = await run(engine, "SELECT DISTINCT customers.name FROM twins_model.orders "
+                                     "GROUP BY customers.name, customers.*")
+    assert_rows(response, [("Ann",), ("Bob",)], backend=backend, ordered=False)
+
+
 async def test_a_relation_without_a_row_identity_is_refused(backend: Backend, tmp_path: Path) -> None:
     async with scott_engine(backend, tmp_path, tables=TWIN_TABLES, documents=[TWINS_MODEL]) as engine:
         with pytest.MonkeyPatch.context() as patch:

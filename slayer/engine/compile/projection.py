@@ -88,6 +88,12 @@ def _as_read(key: ValueKey, *, position: ReadPosition, dims: AbstractSet[ValueKe
 # ValueRegistry
 
 
+def _raised_flags(slot: ValueSlot, *, is_dimension: bool, preserve_native_type: bool) -> Dict[str, bool]:
+    """The flags a re-intern raises on ``slot`` (a flag is never lowered)."""
+    flags = (("is_dimension", is_dimension), ("preserve_native_type", preserve_native_type))
+    return {name: True for name, on in flags if on and not getattr(slot, name)}
+
+
 def _fill_missing_metadata(
     *,
     slot: ValueSlot,
@@ -235,7 +241,7 @@ class ValueRegistry:
         is_dimension: bool = False,
     ) -> SlotId:
         slot = self._slots[existing_sid]
-        updates: Dict = {"is_dimension": True} if is_dimension and not slot.is_dimension else {}
+        updates: Dict = {}
         if public_name is not None and public_name not in slot.public_aliases:
             updates = self._publish(existing_sid=existing_sid, public_name=public_name, declared_name=declared_name)
         elif not hidden and slot.hidden and public_name is None:
@@ -250,8 +256,7 @@ class ValueRegistry:
             updates["type"] = type
             updates["type_is_explicit"] = True
             updates["element_type"] = (element_type or slot.element_type) if type is DataType.ARRAY else None
-        if preserve_native_type and not slot.preserve_native_type:
-            updates["preserve_native_type"] = True
+        updates.update(_raised_flags(slot, is_dimension=is_dimension, preserve_native_type=preserve_native_type))
         if updates:
             new_slot = slot.model_copy(update=updates)
             self._slots[existing_sid] = new_slot

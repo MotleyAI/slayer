@@ -3335,15 +3335,15 @@ def _host_coordinates(key: ValueKey, *, target_path: KeyPath, root: SlayerDatase
 
 
 def _identity_keys(root: SlayerDataset, *, bundle: ResolvedSourceBundle) -> List[ValueKey]:
-    """What tells ``root``'s rows apart, in its coordinates: its row identity key, else its per-query row number; a
-    list child's, its parent row's (over the back hop) and the element's position (design D2/D3)."""
+    """What tells ``root``'s rows apart, in its coordinates: its primary key, else its per-query row number (a grain
+    key can be NULL); a list child's, its parent row's (over the back hop) and the element's position (design D2/D3)."""
     if root.list_of is None:
         owner, path, position = root, (), []
     else:
         owner, path = bundle.datasets_by_name[root.list_of[0]], (root.list_of[1],)
         position = [FieldKey(leaf=LIST_POSITION)]
     # A standalone UNIQUE constraint can allow NULLs, which cannot identify individual rows.
-    keys = [field_default_key(path=path, leaf=col, base=owner) for col in owner.row_identity_key]
+    keys = [field_default_key(path=path, leaf=col, base=owner) for col in owner.primary_key]
     return [*(keys or [FieldKey(path=path, leaf=row_identity_field(owner))]), *position]
 
 
@@ -4566,6 +4566,8 @@ def _stage_supply(
     names: Dict[ValueKey, str] = {}
     for dm in prebound.grain_declared_metrics:
         names.setdefault(dm.bound.value_key, dm.public_name or dm.declared_name)
+    for k in prebound.unshown_dimensions:
+        names.setdefault(k, _canonical_name(k))  # its hidden projection slot's name
     return rows_on(prebound.grain_keys, functools.partial(_cell_name, names=names)), plan
 
 
@@ -7038,8 +7040,13 @@ def _emit_stage_schema(
     for sid in projection.unshown_grain if grain is not None else ():
         slot = projection.registry.get(sid)
         name = mint(slot.declared_name, taken=[*(f.name for f in fields)])
+        state = output_time_zone(
+            originals.get(slot.key, slot.key), root=root, datasets_by_name=datasets_by_name, zone=bundle.time_zone,
+            datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
+        ) if slot.type in (DataType.DATETIME, DataType.DATETIME_TZ) else None
         fields.append(StageField(
-            name=name, sql_alias=name, datatype=slot.type, element_type=slot.element_type, hidden=True,
+            name=name, sql_alias=name, element_type=slot.element_type, hidden=True, time_zone=state,
+            datatype=DataType.DATETIME if state is not None and slot.type is DataType.DATETIME_TZ else slot.type,
             pass_through=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name),
         ))
         flat_by_sid[sid] = name

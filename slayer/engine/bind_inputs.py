@@ -1032,7 +1032,7 @@ def _unshown_grain(
                 check_partition_rows_keyed(label=QueryPart(kind=PartKind.DIMENSIONS, index=i), pk=k,
                                            dataset=_rows_dataset(k, scope=scope, bundle=bundle),
                                            what=f"The dimension {dims[i].field!r}")
-            if query.distinct_dimension_values is False:
+            if query.distinct_dimension_values is False and members[i]:
                 check_raw_rows_dataset_dimension(entry=dims[i].field, dataset=_member_dataset(
                     members[i][0], written=dims[i].field, scope=scope, bundle=bundle))
     taken = set(shown)
@@ -1995,14 +1995,24 @@ def _declared_metrics_from_query(
         *_merged_metrics([metrics[i].model_copy(update={"declared": _declared_by(
             metrics[i].declared, kind=PartKind.METRICS, index=i)}) for i in sorted(metrics)]),
     ]
-    column_reads = _uncoerced_column_reads(declared)
+    positions = _read_positions(declarations, column_reads=_uncoerced_column_reads(declared), metrics=metrics,
+                                frame=frame, scope=scope, bundle=bundle)
+    return declared, positions, members
+
+
+def _read_positions(
+    declarations: Mapping[int, Tuple[EntryNames, str, Any]], *, column_reads: Dict[ValueKey, ValueKey],
+    metrics: Mapping[int, _BoundMetric],
+    frame: Optional[str], scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> QueryNames:
+    """The names a filter or order key reads: each entry's column read (a metric) or home reading."""
     positions = QueryNames(frame=frame)
     for k in sorted(declarations):
         e, label, value = declarations[k]
         read = (_column_read(metrics[e.index].declared, column_reads).value_key if e.kind == "metric"
                 else _home_reading(value, scope=scope, bundle=bundle))
         positions = positions.with_entry(e.segments, entry=label, value=read)
-    return declared, positions, members
+    return positions
 
 
 # Result keys (queries/references): an unaliased entry keys by its anchor, canonical route and leaf.

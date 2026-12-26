@@ -23,7 +23,7 @@ M2O = RelationshipCardinality.MANY_TO_ONE
 INT, S, F = DataType.INTEGER, DataType.STRING, DataType.FLOAT
 
 
-def _seed(db_path: str) -> None:
+def twins_seed(db_path: str) -> None:
     seed_tables(db_path, {
         "customers": ("id INTEGER, name VARCHAR, region VARCHAR", [(1, "Ann", "N"), (2, "Ann", "N"), (3, "Bob", "S")]),
         "orders": ("id INTEGER, customer_id INTEGER, amount DOUBLE, note_id INTEGER",
@@ -56,7 +56,7 @@ async def twins_engine(dialect: str, *, hidden_key: bool = False) -> AsyncGenera
     """An executing engine over the twins seed."""
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
-    async with seeded_exec_engine(dialect=dialect, seed=_seed,
+    async with seeded_exec_engine(dialect=dialect, seed=twins_seed,
                                   datasets=twins_datasets(hidden_key=hidden_key)) as (engine, _db):
         yield engine
 

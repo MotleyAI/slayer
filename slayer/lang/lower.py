@@ -1804,7 +1804,8 @@ class _SelectLowering:
         row_constants = [i for i in self.items if self.constant(i) and _reads_column(i.tree)]
         hidden = self.positions(native, keys=keys, row_constants=row_constants)
         self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
-        if row_constants or (hidden and self.select.distinct and not self.keyed):
+        unshown = hidden or any(wildcard_ref(k) for k in keys)
+        if row_constants or (unshown and self.select.distinct and not self.keyed):
             native = self.projected(native, row_constants=row_constants)
         if self.keyed and (_count(self.query.limit) is not None or _count(self.query.offset) is not None):
             return None, await self.per_key_window(native)

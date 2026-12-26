@@ -38,7 +38,7 @@ from slayer.core.relationship_walker import (
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import (
-    JoinedRelation, SlayerQuery, dataset_reference, extension_dataset_names, population_operands,
+    JoinedRelation, SlayerQuery, extension_dataset_names, population_operands,
 )
 from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
@@ -276,7 +276,8 @@ def _dimension_refs(query: SlayerQuery) -> list[list[str]]:
     for dim in query.dimensions or []:
         ref, star = dim.ref, dim.dataset_star
         if star is not None:
-            refs.append([".".join(drop_root_qualifier(star.parts, root, quoted=star.quoted_parts))])
+            *path, _star = drop_root_qualifier(star.parts, root, quoted=star.quoted_parts)
+            refs.append([f"{qualified_reference(*path)}.*"])
         elif dim.is_computed or ref is None:
             refs.append(_computed_dimension_refs(dim.field, root=root))
         else:
@@ -337,7 +338,7 @@ def _row_identity_items(ref: str, *, datasets_by_name: Mapping[str, SlayerDatase
     if found is None:
         return [path]
     keys = found.row_identity_key or [f.name for f in found.fields[:1]]
-    return [f"{path}.{k}" for k in keys] or [path]
+    return [f"{path}.{spelled_name(k)}" for k in keys] or [path]
 
 
 # --------------------------------------------------------------------------- #
@@ -799,7 +800,7 @@ def _spelled_paths(verdict: CandidateVerdict, *, datasets_by_name: dict[str, Sla
 # --------------------------------------------------------------------------- #
 def _entry_trees(query: SlayerQuery, *, metrics: bool) -> list[Any]:
     """The parse trees of the query's dimensions, time dimensions and filters (and metrics), unparseable ones skipped."""
-    out: list[Any] = [r for d in query.dimensions or [] if (r := dataset_reference(d)) is not None]
+    out: list[Any] = [star for d in query.dimensions or [] if (star := d.dataset_star) is not None]
     texts = [d.field for d in query.dimensions or [] if d.dataset_star is None]
     texts += [td.field for td in query.time_dimensions or []]
     texts += list(query.filter_conditions)

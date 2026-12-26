@@ -128,6 +128,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    name_segments,
     AsOf,
     sql_array_agg,
     wildcard_ref,
@@ -2072,12 +2073,20 @@ def or_bare_dataset(
     its star form recorded."""
     try:
         return bind()
-    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        found = None if parsed is None else _bare_dataset_keys(parsed, scope=scope, bundle=bundle,
-                                                                metric_ctx=_root_metric_ctx())
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as err:
+        # A declared member failing on a reference of its own keeps its error.
+        own = isinstance(err, UnknownReferenceError) and parsed is not None and not _names_itself(err, parsed)
+        found = None if parsed is None or own else _bare_dataset_keys(parsed, scope=scope, bundle=bundle,
+                                                                       metric_ctx=_root_metric_ctx())
         if found is None:
             raise
         return found
+
+
+def _names_itself(err: UnknownReferenceError, parsed: ParsedExpr) -> bool:
+    """``err`` is about ``parsed`` itself, not a reference inside a member it names."""
+    leaf = parsed.name if isinstance(parsed, Ref) else parsed.parts[-1] if isinstance(parsed, DottedRef) else None
+    return leaf is not None and name_segments(err.name)[-1] == leaf
 
 
 def _bare_dataset_keys(

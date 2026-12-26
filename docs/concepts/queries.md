@@ -137,7 +137,8 @@ customers with the same name stay two rows.
 }
 ```
 
-The key is the dataset's `primary_key`. It must be a field of the dataset, and it can be `hidden`.
+The key is the dataset's `primary_key`. It must be a field of the dataset, and it can be `hidden`. A stage's key is
+its dimensions.
 
 ### List rows
 

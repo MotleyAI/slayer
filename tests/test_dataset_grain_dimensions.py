@@ -13,16 +13,24 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import DistinctDimensionValuesError, PartitionKeyWithoutPrimaryKeyError, UnknownReferenceError
+from slayer.core.keys import FieldKey
+from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery, query_stages
+from slayer.engine.compile.projection import ReadPosition, ValueRegistry
 from slayer.engine.plan import plan_query
+from slayer.engine.population.inference import determination_items
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.core.scope import StageField
 from slayer.ir.source_bundle import ResolvedSourceBundle, dataset_from_stage_schema
-from tests._dataset_dimension_fixtures import BACKENDS, TWIN_ROWS, TWINS, twins_datasets, twins_engine
+from tests._dataset_dimension_fixtures import BACKENDS, TWIN_ROWS, TWINS, twins_datasets, twins_engine, twins_seed
 from tests._dev2420_fixtures import Outcome, assert_same_outcome, outcome
+from tests._engine_helpers import seeded_exec_engine
 from tests._module_engines import MODULE_LOOP, checked
 from tests._query_namespace_fixtures import error, rule_warnings, tpch_engine
 from tests._slayer_sql_fixtures import seal_database
+from tests._slot_typing_fixtures import SHOP_TYPING
 
 SHARED = pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
 RULE = "DATASET_PARTITION_KEY"
@@ -247,3 +255,96 @@ class TestStageKeyedByADataset:
                                           "metrics": ["sum(per_customer.spend)", "count(per_customer.*)"]})
         assert [d.field for d in stored.dimensions or []] == ["orders.customers.*"]
         assert rows(resp) == [("N", 35.0, 2), ("S", 7.0, 1)]
+
+
+def _quoted_datasets() -> list[SlayerDataset]:
+    """The twins seed's customers and orders under names that need quoting, the customer key ``cust id``."""
+    customers = SlayerDataset(name="my customers", data_source="test", source="customers", primary_key=["cust id"],
+                              fields=[DatasetField(name="cust id", sql="id", datatype=DataType.INTEGER),
+                                      DatasetField(name="name", datatype=DataType.STRING)])
+    orders = SlayerDataset(name="my orders", data_source="test", source="orders", primary_key=["id"],
+                           fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                                   DatasetField(name="customer_id", datatype=DataType.INTEGER),
+                                   DatasetField(name="amount", datatype=DataType.FLOAT)],
+                           relationships=[DatasetRelationship(to="my customers", from_columns=["customer_id"],
+                                                              to_columns=["cust id"],
+                                                              cardinality=RelationshipCardinality.MANY_TO_ONE)])
+    return [customers, orders]
+
+
+@MODULE_LOOP
+class TestSpellingsAndPaths:
+    async def test_a_star_written_with_a_space_orders_by_default(self, twins: SlayerQueryEngine) -> None:
+        resp = await execute(twins, with_dims(TWINS, "orders.customers. *", "orders.customers.name"))
+        assert rows(resp) == sorted(TWIN_ROWS, key=repr)
+
+    async def test_a_dataset_needing_quotes_anchors_a_rootless_query(self) -> None:
+        async with seeded_exec_engine(dialect="duckdb", seed=twins_seed, datasets=_quoted_datasets()) as (engine, _):
+            resp = await execute(engine, {"dimensions": ['"my customers".*', '"my customers".name']})
+        assert rows(resp) == [("Ann",), ("Ann",), ("Bob",)]
+
+    async def test_a_hidden_key_serves_rows_several_datasets_supply(self) -> None:
+        async with twins_engine("duckdb", hidden_key=True) as engine:
+            resp = await execute(engine, {"dimensions": ["customers.*", "customers.name"],
+                                          "metrics": ["sum(orders.amount)", "count(customers.*)"]})
+        assert rows(resp) == [("Ann", 30.0, 1), ("Ann", 5.0, 1), ("Bob", 7.0, 1)]
+
+    async def test_a_broken_member_keeps_its_error(self) -> None:
+        datasets = twins_datasets()
+        datasets[1] = datasets[1].model_copy(update={
+            "metrics": [DatasetMetric(name="customers", expression="sum(nonexistent)")]})
+        async with seeded_exec_engine(dialect="duckdb", seed=twins_seed, datasets=datasets, cache=False) as (e, _):
+            with pytest.raises(UnknownReferenceError, match="nonexistent"):
+                await execute(e, {"population": "orders", "dimensions": ["orders.customers"],
+                                  "metrics": ["sum(orders.amount)"]})
+
+    async def test_a_stages_null_group_counts_across_a_fanning_hop(self, twins: SlayerQueryEngine) -> None:
+        by_note = {"name": "s1", "population": "orders", "dimensions": ["orders.note_id"],
+                   "metrics": [{"metric": "sum(orders.amount)", "alias": "spend"}]}
+        back = {"dataset": "s1", "relationships": [{"to": "orders", "from_columns": ["note_id"],
+                                                    "to_columns": ["note_id"]}]}
+        resp = await execute(twins, [by_note, {"population": "s1", "extensions": [back],
+                                               "dimensions": ["s1.orders.customer_id"],
+                                               "metrics": ["sum(s1.spend)", "count(s1.*)"]}])
+        assert rows(resp) == [(1, 30.0, 1), (2, 5.0, 1), (None, 7.0, 1)]
+
+
+def test_a_published_slot_keeps_its_dimension_flag() -> None:
+    key = FieldKey(leaf="status")
+    registry = ValueRegistry(typing=SHOP_TYPING)
+    registry.intern(key=key, declared_name="status", position=ReadPosition.PER_ROW, hidden=True)
+    sid = registry.intern(key=key, declared_name="status", public_name="status", position=ReadPosition.PER_ROW,
+                          is_dimension=True)
+    assert registry.get(sid).is_dimension
+
+
+def test_a_key_needing_quotes_stays_in_the_grain() -> None:
+    query = SlayerQuery.model_validate({"dimensions": ['"my orders"."my customers".*']})
+    items = determination_items(query, datasets_by_name={d.name: d for d in _quoted_datasets()})
+    assert items == ['"my orders"."my customers"."cust id"']
+
+
+def test_a_hidden_timestamp_key_carries_its_zone() -> None:
+    events = SlayerDataset(name="events", data_source="test", source="events", primary_key=["at"],
+                           fields=[DatasetField(name="at", datatype=DataType.DATETIME)])
+    logs = SlayerDataset(name="logs", data_source="test", source="logs", primary_key=["id"],
+                         fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                                 DatasetField(name="event_at", datatype=DataType.DATETIME),
+                                 DatasetField(name="n", datatype=DataType.FLOAT)],
+                         relationships=[DatasetRelationship(to="events", from_columns=["event_at"],
+                                                            to_columns=["at"],
+                                                            cardinality=RelationshipCardinality.MANY_TO_ONE)])
+
+    def key_field(dim: str) -> StageField:
+        bundle = ResolvedSourceBundle(population=logs, referenced_datasets=[events, logs], dialect="duckdb",
+                                      time_zone="America/New_York", datasource_time_zone="UTC")
+        query = SlayerQuery.model_validate({"name": "s", "population": "logs", "dimensions": [dim],
+                                            "metrics": [{"metric": "sum(logs.n)", "alias": "tot"}]})
+        schema = plan_query(query=query, bundle=bundle).stage_schema
+        assert schema is not None
+        return next(f for f in schema.fields if f.name != "tot")
+
+    hidden, shown_key = key_field("logs.events.*"), key_field("logs.events.at")
+    assert hidden.hidden
+    assert (hidden.datatype, hidden.time_zone) == (shown_key.datatype, shown_key.time_zone) != (
+        DataType.DATETIME, None)
