@@ -64,9 +64,11 @@ def elaborate_query(
     scope = resolve_scope(bundle=bundle)
     if scope.population is not None:
         datasets = bundle.datasets_by_name
+        # A filter cycle may close through a query-backed dataset's stages, spliced or still in flight.
+        stored = {n: m for n, m in bundle.query_backed.items() if m.data_source == scope.population.data_source}
         with unobserved():
             for dataset in datasets_read_closure(query, host=scope.population, datasets=list(datasets.values())):
-                check_dataset_filters(dataset=dataset, reachable=datasets, dialect=bundle_dialect(bundle))
+                check_dataset_filters(dataset=dataset, reachable={**datasets, **stored}, dialect=bundle_dialect(bundle))
     sides = ProductSides(host=scope.population, bundle=bundle) if scope.population is not None else None
     prebound, filter_typings, homes = _typed_filters(prebound, bundle=bundle, scope=scope, sides=sides)
     if sides is not None:
@@ -76,7 +78,7 @@ def elaborate_query(
         _check_population_entries(prebound, query=query, scope=scope, population=scope.population, bundle=bundle)
     check_combined_partition_keys(
         prebound, filter_typings=filter_typings, witness=query_grain_witness(scope=scope, bundle=bundle),
-        order_texts=[o.raw_expression or o.field for o in query.order or []], population=scope.population,
+        order_texts=[o.raw_expression or o.field for o in query.order or []],
     )
     return ElaboratedStage(query=query, **_environment_fields(
         prebound, filter_typings=filter_typings, bundle=bundle, scope=scope,
