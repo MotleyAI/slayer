@@ -26,7 +26,8 @@ from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
-    parse_expr, option_key, statement_text, walk_parsed, written_conjuncts, written_date_trunc,
+    dataset_star_of, parse_expr, option_key, statement_text, walk_parsed, wildcard_ref, written_conjuncts,
+    written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
@@ -158,6 +159,8 @@ def _position(native: Native, item: _Item) -> int:
         for index, entry in enumerate(getattr(native, listed)):
             if (listed, index) == (item.entry, item.index):
                 return position
+            if listed == "dimensions" and dataset_star_of(entry.get("field", "")) is not None:
+                continue  # a dataset dimension shows no column
             key = (listed, entry.get("alias"), entry.get("field"), entry.get("granularity"), entry.get("metric"))
             if "alias" in entry or key not in seen:
                 seen.add(key)
@@ -1073,6 +1076,7 @@ class _SelectLowering:
 
     async def clauses_lowered(self) -> Lowered:
         """The select list and every clause bound, lowered as an aggregated query or as rows."""
+        self.refuse_row_keys()
         await self.select_list()
         self.aliases = {i.alias: (i.native or i.key, i.kind == "aggregate") for i in self.items if i.alias is not None}
         where = await self.where()
@@ -1101,6 +1105,12 @@ class _SelectLowering:
             out = await self.rows(filters=filters)
         self.emit_guards()
         return out
+
+    def refuse_row_keys(self) -> None:
+        """Under ``ossie``, a relation's rows (``<relation>.*``) are no grouping key."""
+        for expr in _grouping_exprs(self.group.elements if self.group is not None else ()):
+            if wildcard_ref(expr.tree):
+                self.owner.reading(expr.text, _GROUP_BY, f"a relation's rows as a grouping key {_SLAYER_ONLY}", None)
 
     def reads_tuples(self, trees: List[Any]) -> bool:
         """Whether ``trees`` read the enclosing query's tuples joined in."""
@@ -1823,6 +1833,9 @@ class _SelectLowering:
                 self.add_entry(native, item, metric=item.kind != "value" or not any(k == item.tree for k in keys))
         hidden: List[Tuple[Any, _Item]] = []
         for key in keys:
+            if wildcard_ref(key):
+                native.dimensions.append({"field": text_of(key)})  # a relation's rows: no column
+                continue
             if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
                 placed = _Item(name=text_of(key), text=text_of(key), tree=key, kind="value", shown=False)
                 self.add_entry(native, placed, metric=False)

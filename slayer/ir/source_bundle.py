@@ -392,6 +392,7 @@ def _dataset_field_of(c: StageField) -> DatasetField:
         label=c.label,
         format=c.format,
         description=c.description,
+        hidden=c.hidden,
     ).with_respellings(c.respellings).exactly_spelled()
 
 

@@ -109,6 +109,8 @@ class PreboundQuery(BaseModel):
     main_time_key: Optional[TimeTruncKey] = None
     n_dims: int = Field(default=0, ge=0)
     n_time_dimensions: int = Field(default=0, ge=0)
+    # Grain members with no column: each dataset dimension's row-identity keys no shown dimension already is.
+    unshown_dimensions: List[ValueKey] = Field(default_factory=list)
     limit: Optional[int] = None
     offset: Optional[int] = None
     distinct_dimension_values: bool = True
@@ -160,6 +162,20 @@ class PreboundQuery(BaseModel):
                 f"declared metrics for them to be a prefix of.",
             )
         return self
+
+    @property
+    def dimension_keys(self) -> List[ValueKey]:
+        """Every dimension grain member: the shown dimensions' keys, then the unshown ones."""
+        return [*(dm.bound.value_key for dm in self.declared_metrics[:self.n_dims]), *self.unshown_dimensions]
+
+    @property
+    def time_dimension_keys(self) -> List[ValueKey]:
+        return [dm.bound.value_key for dm in self.declared_metrics[self.n_dims:self.n_dims + self.n_time_dimensions]]
+
+    @property
+    def grain_keys(self) -> List[ValueKey]:
+        """The query's grain: every dimension member, then the time dimensions."""
+        return [*self.dimension_keys, *self.time_dimension_keys]
 
     @property
     def grain_declared_metrics(self) -> List[DeclaredMetric]:

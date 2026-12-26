@@ -88,6 +88,7 @@ from slayer.core.syntax import (
     TransformCall,
     call_source,
     canonical_metric_text,
+    dataset_star_of,
     drop_root_qualifier,
     has_bindings,
     metric_text_at_path,
@@ -792,10 +793,23 @@ class QueryDimension(QueryInput):
         """The field as written, before ``{var}`` substitution."""
         return self._template or self.field
 
+    @model_validator(mode="after")
+    def _dataset_dimension_shows_no_column(self) -> "QueryDimension":
+        if self.dataset_star is not None and (self.alias is not None or self.label is not None):
+            what = "alias" if self.alias is not None else "label"
+            raise ValueError(f"Dimension {self.field!r} is a dataset dimension: it groups by that dataset's rows and "
+                             f"shows no column, so it takes no {what}.")
+        return self
+
     @property
     def ref(self) -> FieldRef | None:
         """The field as a reference when it is one, else ``None``."""
         return field_ref_of(self.field)
+
+    @property
+    def dataset_star(self) -> DottedRef | None:
+        """The field as a dataset star ``D.*`` (a dataset dimension), else ``None``."""
+        return dataset_star_of(self.field)
 
     @property
     def is_computed(self) -> bool:
@@ -812,6 +826,22 @@ class QueryDimension(QueryInput):
         if ref is None and self._written is not None and (written := field_ref_of(self._written.text)) is not None:
             return written.name
         return ref.name if ref is not None else None
+
+
+def dataset_reference(d: QueryDimension) -> Ref | DottedRef | None:
+    """A dataset dimension ``D.*`` read as a reference to its dataset ``D``, else ``None``."""
+    star = d.dataset_star
+    if star is None:
+        return None
+    parts, quoted = star.parts[:-1], star.quoted_parts[:-1]
+    if len(parts) == 1:
+        return Ref(name=parts[0], quoted=bool(quoted and quoted[0]))
+    return DottedRef(parts=parts, quoted=any(quoted), quoted_parts=quoted)
+
+
+def dataset_order_text(d: QueryDimension) -> str | None:
+    """A dataset dimension's default-order item: its dataset as written, which the binder reads as its row identity."""
+    return d.field.strip()[:-2] if d.dataset_star is not None else None
 
 
 def _time_dimension_name_identity(td: "TimeDimension") -> tuple[str, tuple] | None:
@@ -1169,8 +1199,8 @@ def _coerce_metrics(v: Any) -> Any:
 
 
 def _check_dimension_text(text: str) -> None:
-    """A string dimension is a field reference or a parseable Mode-B expression."""
-    if field_ref_of(text) is not None:
+    """A string dimension is a field reference, a dataset star or a parseable Mode-B expression."""
+    if field_ref_of(text) is not None or dataset_star_of(text) is not None:
         return
     try:
         parse_expr(text)

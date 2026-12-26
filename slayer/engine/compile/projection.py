@@ -169,6 +169,7 @@ class ValueRegistry:
                 type_is_explicit=type_is_explicit,
                 preserve_native_type=preserve_native_type,
                 format=format,
+                is_dimension=is_dimension,
             )
 
         # Fresh slot. Check declared_name collision against a different key.
@@ -231,9 +232,10 @@ class ValueRegistry:
         type_is_explicit: bool = False,
         preserve_native_type: bool = False,
         format: Optional[NumberFormat] = None,
+        is_dimension: bool = False,
     ) -> SlotId:
         slot = self._slots[existing_sid]
-        updates: Dict = {}
+        updates: Dict = {"is_dimension": True} if is_dimension and not slot.is_dimension else {}
         if public_name is not None and public_name not in slot.public_aliases:
             updates = self._publish(existing_sid=existing_sid, public_name=public_name, declared_name=declared_name)
         elif not hidden and slot.hidden and public_name is None:
@@ -303,6 +305,8 @@ class ProjectionPlan(BaseModel):
 
     registry: "ValueRegistry"
     public_projection: List[SlotId] = Field(default_factory=list)
+    #: The hidden slots of the grain members no column shows, in their order.
+    unshown_grain: List[SlotId] = Field(default_factory=list)
     columns: List[ProjectionColumn] = Field(default_factory=list)
     filters: List[BoundFilter] = Field(default_factory=list)
     order: List["OrderSpec"] = Field(default_factory=list)
@@ -374,9 +378,12 @@ class ProjectionPlanner:
         order: List[OrderSpec],
         typing: SlotTyping,
         filter_positions: Sequence[ReadPosition],
+        unshown: Sequence[ValueKey] = (),
     ) -> ProjectionPlan:
-        """``filter_positions``: each filter's read position, aligned with ``filters``."""
-        registry = ValueRegistry(typing=typing, dims=frozenset(m.bound.value_key for m in metrics if m.is_dimension))
+        """``filter_positions``: each filter's read position, aligned with ``filters``; ``unshown``: the grain
+        members no column shows."""
+        registry = ValueRegistry(typing=typing, dims=frozenset(
+            [*(m.bound.value_key for m in metrics if m.is_dimension), *unshown]))
         # Claim every declared name before interning so hidden-name uniquification
         # is order-independent.
         registry.reserve_public_names(
@@ -407,6 +414,11 @@ class ProjectionPlanner:
             for dep, at in _slot_reads(m.bound.value_key, position=position):
                 if dep != m.bound.value_key:
                     self.intern_hidden(registry, dep, position=at)
+        unshown_grain = [
+            registry.intern(key=k, declared_name=_canonical_name(k), hidden=True, position=ReadPosition.PER_ROW,
+                            is_dimension=True)
+            for k in unshown
+        ]
 
         # Filter and order: intern each slot-worthy dep as a hidden slot.
         for f, position in zip(filters, filter_positions, strict=True):
@@ -435,6 +447,7 @@ class ProjectionPlanner:
         return ProjectionPlan(
             registry=registry,
             public_projection=public_projection,
+            unshown_grain=unshown_grain,
             columns=columns,
             filters=filters,
             order=order,

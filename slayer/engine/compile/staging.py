@@ -318,7 +318,7 @@ def _compute_needs_field(
     grain: Optional[List[SlotId]],
 ) -> Set[SlotId]:
     """Slot ids that must be projected as a field of their own relation (D4)."""
-    needs: Set[SlotId] = set(projection)
+    needs: Set[SlotId] = {*projection, *(grain or ())}
     needs |= _later_stage_reads(all_slots, by_key=by_key, stages=stages)
     needs |= _metric_mask_deps(masks, by_id=by_id, by_key=by_key)
     needs |= _attach_join_keys(attach_plans, by_key=by_key)

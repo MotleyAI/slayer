@@ -862,7 +862,7 @@ class PartitionKeyError(_NonCellKeyRefusal):
 
 
 class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
-    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
+    """A dataset named as a ``partition_by=`` key or a dimension whose rows have no row identity."""
 
 
 class UnsafeRelationshipInputError(QueryTypeError):
@@ -929,6 +929,10 @@ class TimeLiteralError(QueryTypeError):
 class DistinctDimensionValuesError(QueryTypeError):
     """``distinct_dimension_values=False`` (raw rows) conflicts with an aggregation, an empty projection, or a
     dimension the population does not determine."""
+
+
+class NoResultColumnError(QueryTypeError):
+    """An outermost query whose result would hold no column: only dataset dimensions, no metric."""
 
 
 class UnknownGranularityError(QueryTypeError):

@@ -173,6 +173,7 @@ from slayer.engine.ranked_planner import (
     resolve_ranking_time_key,
 )
 from slayer.engine.compile.projection import (
+    ProjectionPlan,
     ProjectionPlanner,
     ReadPosition,
     ValueRegistry,
@@ -586,7 +587,7 @@ def _assert_attach_covers_producer_grain(
 
 def _assert_in_place_transform_grains(prebound: PreboundQuery, *, in_place: AbstractSet[ValueKey]) -> None:
     """A transform evaluated over the plan's rows has the plan grain as its operand grain, up to determination."""
-    grain = Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics)
+    grain = Grain.of(prebound.grain_keys)
     plan = _prune_functionally_determined_grain(grain)
     for t in in_place:
         if not is_transform(t):
@@ -1228,7 +1229,7 @@ def _synthesize_wrap_attach(
     def _raw(key: ValueKey) -> ValueKey:
         return substitute_value_keys(key, undo_desugar) if undo_desugar else key
 
-    projected = [_raw(dm.bound.value_key) for dm in (*dim_dms, *td_dms)]
+    projected = [_raw(k) for k in prebound.grain_keys]
     consumer_order = {k: i for i, k in enumerate(projected)}
     grain_name_by_key = {
         _raw(dm.bound.value_key): dm.declared_name
@@ -1350,10 +1351,8 @@ def _plan_shifted_attaches(
     if not shift_slots:
         return []
     n_grain = prebound.n_dims + prebound.n_time_dimensions
-    grain = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
-    host_grain = [dm.bound.value_key for dm in rewritten.declared_metrics[:n_grain]]
-    dim_keys = grain[:prebound.n_dims]
-    td_keys = grain[prebound.n_dims:]
+    grain, host_grain = prebound.grain_keys, rewritten.grain_keys
+    dim_keys, td_keys = prebound.dimension_keys, prebound.time_dimension_keys
     consumer_order = {k: i for i, k in enumerate(grain)}
     grain_name_by_key = {
         dm.bound.value_key: dm.declared_name
@@ -3253,7 +3252,7 @@ def _check_attached_params_determined(
     an ungrained aggregate types at the query grain and is determined by
     construction. A grained transform resolves to its
     result grain first, so this predicate needs no transform arm."""
-    primary_key = _primary_key_fields(root_dataset)
+    primary_key = root_dataset.row_identity_key
     grain_display = _grain_display(Grain.of(
         field_default_key(path=target_path, leaf=col, base=root_dataset)
         for col in primary_key
@@ -3299,10 +3298,6 @@ def _check_inline_params_determined(
         )
 
 
-def _primary_key_fields(dataset: SlayerDataset) -> List[str]:
-    return list(dataset.primary_key)
-
-
 class _AssociationEntity(NamedTuple):
     """The entities an association producer deduplicates: the home (carrying the row identity or list position
     its keys read), each unattributable dimension rerooted into it, the keys telling its rows apart in its
@@ -3340,7 +3335,7 @@ def _host_coordinates(key: ValueKey, *, target_path: KeyPath, root: SlayerDatase
 
 
 def _identity_keys(root: SlayerDataset, *, bundle: ResolvedSourceBundle) -> List[ValueKey]:
-    """What tells ``root``'s rows apart, in its coordinates: its primary key, else its per-query row identity; a
+    """What tells ``root``'s rows apart, in its coordinates: its row identity key, else its per-query row number; a
     list child's, its parent row's (over the back hop) and the element's position (design D2/D3)."""
     if root.list_of is None:
         owner, path, position = root, (), []
@@ -3348,7 +3343,7 @@ def _identity_keys(root: SlayerDataset, *, bundle: ResolvedSourceBundle) -> List
         owner, path = bundle.datasets_by_name[root.list_of[0]], (root.list_of[1],)
         position = [FieldKey(leaf=LIST_POSITION)]
     # A standalone UNIQUE constraint can allow NULLs, which cannot identify individual rows.
-    keys = [field_default_key(path=path, leaf=col, base=owner) for col in _primary_key_fields(owner)]
+    keys = [field_default_key(path=path, leaf=col, base=owner) for col in owner.row_identity_key]
     return [*(keys or [FieldKey(path=path, leaf=row_identity_field(owner))]), *position]
 
 
@@ -3555,9 +3550,7 @@ def _substitute_reaggregations(
 ) -> PreboundQuery:
     """Substitute re-aggregation roots where discovery finds them — its per-position walk, each position reading its
     phase's answer; ``rebuilt`` records each aggregate rebuilt."""
-    classes = position_classes(
-        prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
-    )
+    classes = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
 
     def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
         answers = mapping.at(_answer_phase(p))
@@ -4570,11 +4563,10 @@ def _stage_supply(
     plan, rows_on = _stage_rows(context, producer_registry=producer_registry)
     if rows_on is None:
         return None, plan
-    grain = prebound.grain_declared_metrics
     names: Dict[ValueKey, str] = {}
-    for dm in grain:
+    for dm in prebound.grain_declared_metrics:
         names.setdefault(dm.bound.value_key, dm.public_name or dm.declared_name)
-    return rows_on([dm.bound.value_key for dm in grain], functools.partial(_cell_name, names=names)), plan
+    return rows_on(prebound.grain_keys, functools.partial(_cell_name, names=names)), plan
 
 
 def _reader_rows(
@@ -4660,9 +4652,8 @@ def _stage_rows(
     if anchor is None:
         return None, None
     typing = _supply_typing(context)
-    grain = context.prebound.grain_declared_metrics
-    keys = [dm.bound.value_key for dm in grain]
-    metrics = [dm.bound.value_key for dm in context.prebound.declared_metrics[len(grain):]]
+    keys = context.prebound.grain_keys
+    metrics = [dm.bound.value_key for dm in context.prebound.declared_metrics[len(context.prebound.grain_declared_metrics):]]
     plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor)
     if not plan.supplied:
         return plan, None
@@ -4705,7 +4696,7 @@ def _assert_inline_aggregates_determined(
 ) -> None:
     """Producer routing invariant: an aggregate a producer computes inline sits at a grain its own grain
     determines; any other was misrouted and would be computed at the wrong grain."""
-    grain = Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics)
+    grain = Grain.of(prebound.grain_keys)
     keys = [*(dm.bound.value_key for dm in prebound.declared_metrics),
             *(bf.value_key for bf in prebound.bound_filters), *(sp.bound.value_key for sp in prebound.order_specs)]
     for vk in keys:
@@ -5254,9 +5245,7 @@ def _rewrite_regrouped_prebound(
     """Every root replaced by its attached value at its position's phase: a field position takes the full (row)
     mapping, a measure position the combined one plus each dimension value's own substitution; ``rebuilt`` records
     each aggregate rebuilt."""
-    metric_dims = position_classes(
-        prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
-    ).dim_keys
+    metric_dims = position_classes(prebound.declared_metrics, grain=prebound.grain_keys).dim_keys
     dim_values: Dict[ValueKey, ValueKey] = {}
     for d in metric_dims:
         sub = substitute_value_keys(d, mapping)
@@ -5438,7 +5427,7 @@ def _attached_reads(prebound: PreboundQuery, *, filter_typings: Sequence[Conjunc
     inline aggregate's interior, at the combined SELECT elsewhere (a dimension's own value read from its column);
     an attached value's grain members join it per row."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
-    dims = frozenset(dm.bound.value_key for dm in prebound.declared_metrics[:n_grain])
+    dims = frozenset(prebound.grain_keys)
     out: Dict[Tuple[AttachedKey, str], None] = {}
     roots = [
         *((dm.bound.value_key, "row" if i < n_grain else "combined") for i, dm in enumerate(prebound.declared_metrics)),
@@ -5635,13 +5624,12 @@ def _main_synthesis_units(
     dim_dms, td_dms, _ = partition_declared_metrics(
         declared_metrics=prebound.declared_metrics, n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
     )
-    projected_dim_keys = [dm.bound.value_key for dm in dim_dms]
-    projected_td_keys = [dm.bound.value_key for dm in td_dms]
+    projected_dim_keys, projected_td_keys = prebound.dimension_keys, prebound.time_dimension_keys
     local, target = (routed.row_local, routed.row_target) if phase == "row" else (routed.combined_local,
                                                                                  routed.combined_target)
     # A combined producer keeps the consumer's dimension order (row producers use the alphabetical default) and names
     # its grain by the consumer's dimension name (a month td is ``ordered_at``, not ``ordered_at_month``).
-    consumer_order = {dm.bound.value_key: idx for idx, dm in enumerate([*dim_dms, *td_dms])}
+    consumer_order = {k: idx for idx, k in enumerate(prebound.grain_keys)}
     grain_names = {} if phase == "row" else {
         dm.bound.value_key: dm.declared_name for dm in [*dim_dms, *td_dms] if dm.declared_name is not None
     }
@@ -5765,11 +5753,10 @@ def _synthesis_context(
     """What every dataset-rooted producer of ``prebound`` synthesizes against: its dimensions, masks and homes."""
     host = scope.population
     assert host is not None
-    grain = prebound.grain_declared_metrics
     return _ProducerSynthesisContext(
         prebound=prebound, bundle=bundle, host_dataset=host, datasets_by_name=bundle.datasets_by_name,
-        projected_dim_keys=[dm.bound.value_key for dm in grain[:prebound.n_dims]],
-        projected_td_keys=[dm.bound.value_key for dm in grain[prebound.n_dims:]],
+        projected_dim_keys=prebound.dimension_keys,
+        projected_td_keys=prebound.time_dimension_keys,
         masks=_population_masks(prebound, filter_typings, phase="row"), scope=scope,
         stage_schemas=stage_schemas, homes=homes,
         population=population, own_window_cells=own_window_cells,
@@ -5864,7 +5851,7 @@ def compile_synthesized(
         source_dataset=source_dataset,
     )
     context = ProducerContext(
-        enclosing_grain=Grain.of(dm.bound.value_key for dm in env.prebound.grain_declared_metrics),
+        enclosing_grain=Grain.of(env.prebound.grain_keys),
         population=population,
         kernel_answer=kernel_answer,
         domain_of=domain_of,
@@ -5928,7 +5915,7 @@ class _WindowRows(BaseModel):
 
     @property
     def keyless(self) -> bool:
-        return self.home.list_of is None and not _primary_key_fields(self.home)
+        return self.home.list_of is None and not self.home.row_identity_key
 
 
 def _window_rows(
@@ -6065,7 +6052,7 @@ def _wrapped_window_orders(
 ) -> Tuple[List[OrderSpec], Dict[AggregateKey, AggregateHome]]:
     """A grouped plan's order keys reading a query window off its grain, each ordering its groups by the value's MIN
     (ascending) or MAX (descending), as a column's does; and the homes of those wraps."""
-    grain = {dm.bound.value_key for dm in prebound.grain_declared_metrics}
+    grain = set(prebound.grain_keys)
     if prebound.distinct_dimension_values is False or not grain:
         return list(prebound.order_specs), {}
     specs: List[OrderSpec] = []
@@ -6187,7 +6174,7 @@ def _route_top_level(
             declared_metrics=prebound.declared_metrics, order_specs=prebound.order_specs,
             bound_filters=prebound.bound_filters, metric_typed=frozenset(),
         )], host=scope.population, bundle=bundle, homes=homes,
-            grain=Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics))
+            grain=Grain.of(prebound.grain_keys))
     dispositions = discover_roots(
         prebound, filter_typings=filter_typings, scope=scope, bundle=bundle, homes=homes,
         transforms=TransformRouting(
@@ -6282,7 +6269,7 @@ def _inline_at_query_grain(env: ElaboratedStage) -> FrozenSet[ValueKey]:
     """LOCAL row-attach roots partitioned by exactly the query grain, computed inline with their inputs
     row-attached; a root a row-phase producer answers is read from it at every phase."""
     prebound, scope, bundle, homes = env.prebound, env.scope, env.bundle, env.homes
-    query_grain = Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics)
+    query_grain = Grain.of(prebound.grain_keys)
     dispositions = discover_roots(
         prebound, filter_typings=env.filter_typings, scope=scope, bundle=bundle, homes=homes,
     )
@@ -6309,12 +6296,7 @@ def _producer_nesting_rule(
     iff it is row-restricted, or kernel-requiring and not the producer's kernel answer; off the
     producer grain only the producer's own answers stay inline (their dropped
     members are the synthesizer's disposition)."""
-    dim_dms, td_dms, _ = partition_declared_metrics(
-        declared_metrics=prebound.declared_metrics,
-        n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
-    )
-    projected_dim_keys = [dm.bound.value_key for dm in dim_dms]
-    projected_td_keys = [dm.bound.value_key for dm in td_dms]
+    projected_dim_keys, projected_td_keys = prebound.dimension_keys, prebound.time_dimension_keys
     answers = {
         dm.bound.value_key for dm in prebound.declared_metrics if not dm.is_dimension
     }
@@ -6331,6 +6313,12 @@ def _producer_nesting_rule(
         return grain != context.enclosing_grain or _needs_own_producer(root, kernel_answer=context.kernel_answer)
 
     return nests
+
+
+def _grain_slots(projection: ProjectionPlan, *, n_dims: int, n_tds: int) -> List[SlotId]:
+    """The grain's slots: the shown dimensions', the unshown members', the time dimensions'."""
+    shown = projection.public_projection
+    return [*shown[:n_dims], *projection.unshown_grain, *shown[n_dims:n_dims + n_tds]]
 
 
 def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projection and final plan assembly over one routed stage; the order-wrap / mask / shifted arms share the projection registry.
@@ -6382,8 +6370,9 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         order=order_specs,
         typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry),
         filter_positions=[_mask_position(ct.typing) for ct in filter_typings],
+        unshown=prebound.unshown_dimensions,
     )
-    grain_sids = projection.public_projection[:n_dims + n_tds]
+    grain_sids = _grain_slots(projection, n_dims=n_dims, n_tds=n_tds)
     carried = _cell_read_slots(
         roots=[*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
                *(sp.bound.value_key for sp in order_specs)],
@@ -6396,10 +6385,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     ]
 
     slots = _phase_ordered(projection.registry.slots)
-    grain: Optional[List[SlotId]] = (
-        list(dict.fromkeys(projection.public_projection[:n_dims + n_tds]))
-        if distinct_dimension_values else None
-    )
+    grain: Optional[List[SlotId]] = list(dict.fromkeys(grain_sids)) if distinct_dimension_values else None
 
     # Raw-rows mode: any aggregate-phase slot came from a filter or order item, which the flag forbids.
     raw_rows_aggregates = slots_in_phase(slots, phase=Phase.AGGREGATE)
@@ -6429,12 +6415,12 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     # Minted after routing: a joined wrap is host-locus, a local one reads host rows only.
     order_wraps: set = set()
     host_dataset_for_wraps = scope.population
-    grain_dim_keys = frozenset(dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds])
+    grain_dim_keys = frozenset(prebound.grain_keys)
     for spec in order_specs:
         okey = spec.bound.value_key
         osid = projection.registry.find_by_key(okey)
-        if osid is not None and not projection.registry.get(osid).hidden:
-            continue  # declared / projected output — orders on a real field
+        if osid is not None and (not projection.registry.get(osid).hidden or osid in grain_sids):
+            continue  # declared / projected output or a grain member — orders on a real field
         if isinstance(okey, AggregateKey):
             continue  # hidden aggregate (local base or cross-dataset CTE)
         if isinstance(okey, AttachedKey):
@@ -6506,7 +6492,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     host_population_gated = False
     if population_filters is not None and render_source_dataset is not None:
         host_grain_paths = _grain_closure_paths(
-            [dm.bound.value_key for dm in declared_metrics[:n_dims + n_tds]],
+            prebound.grain_keys,
             host_dataset=render_source_dataset, bundle=bundle,
         )
         pop_semi_join_groups, pushed_conjunct_keys = (
@@ -6610,7 +6596,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         field_relation = anchored.spelling if anchored is not None else (supply.anchor or "")
     # A stage rewritten from a concept query keys its columns by its population as written.
     field_relation = prebound.written_population or field_relation
-    stage_schema = _emit_stage_schema(
+    stage_schema, stage_keys = _emit_stage_schema(
         stage_name=query.name, source_relation=source_relation, field_relation=field_relation,
         projection=projection, grain=grain,
         root=render_source_dataset,
@@ -6693,6 +6679,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         active_time_dimension_slot_id=active_td_slot_id,
         render_source_dataset=render_source_dataset,
         grain=grain,
+        stage_keys=stage_keys,
         carried=carried,
         frame_bound_fields=frame_bound_fields,
         empty_base_plan=empty_base_plan,
@@ -7017,9 +7004,10 @@ def _emit_stage_schema(
     upstream: Mapping[str, Tuple[str, ...]],
     restricted: bool = False,
     bundle: ResolvedSourceBundle,
-) -> StageSchema:
-    """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode. Under ``bundle``'s zone
-    each timestamp output carries its zone state."""
+) -> Tuple[StageSchema, List[Tuple[SlotId, str]]]:
+    """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode; a grain member no column
+    shows is a hidden pass-through field under a minted name, returned with its slot. Under ``bundle``'s zone each
+    timestamp output carries its zone state."""
     datasets_by_name, dialect = bundle.datasets_by_name, bundle_dialect(bundle)
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
@@ -7046,8 +7034,18 @@ def _emit_stage_schema(
             datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
         ))
         flat_by_sid.setdefault(sid, flat)
+    stage_keys: List[Tuple[SlotId, str]] = []
+    for sid in projection.unshown_grain if grain is not None else ():
+        slot = projection.registry.get(sid)
+        name = mint(slot.declared_name, taken=[*(f.name for f in fields)])
+        fields.append(StageField(
+            name=name, sql_alias=name, datatype=slot.type, element_type=slot.element_type, hidden=True,
+            pass_through=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name),
+        ))
+        flat_by_sid[sid] = name
+        stage_keys.append((sid, name))
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]
-    return StageSchema(
+    schema = StageSchema(
         relation_name=stage_name or "(unnamed_stage)", fields=fields,
         grain=grain_names,
         default_time_dimension=_surviving_default(projection=projection, fields=fields, root=root),
@@ -7055,6 +7053,7 @@ def _emit_stage_schema(
         restricted=restricted,
         flatten_collision=collision,
     )
+    return schema, stage_keys
 
 
 def _stage_restricts(

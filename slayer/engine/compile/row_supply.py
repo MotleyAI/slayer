@@ -516,11 +516,11 @@ def _supplied_host(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[s
 def stage_typing(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,
                  bundle: ResolvedSourceBundle) -> SupplyTyping:
     """The supply rule's reading of a bound stage hosted at ``host``."""
-    grain = [dm.bound.value_key for dm in prebound.grain_declared_metrics]
+    grain = prebound.grain_keys
     spine = spine_field(host, bundle=bundle) is not None
     return SupplyTyping(
-        host=host, bundle=bundle, homes=homes, projected_dim_keys=grain[:prebound.n_dims],
-        projected_td_keys=grain[prebound.n_dims:], active_bucket=prebound.main_time_key,
+        host=host, bundle=bundle, homes=homes, projected_dim_keys=prebound.dimension_keys,
+        projected_td_keys=prebound.time_dimension_keys, active_bucket=prebound.main_time_key,
         associates=prebound.mode_policy.associates,
         buckets=spine_buckets(grain, host=host, datasets_by_name=bundle.datasets_by_name) if spine else (),
     )
@@ -531,7 +531,7 @@ def stage_row_plan(prebound: PreboundQuery, *, homes: AggregateHomes, host: Slay
     """A bound inferred stage's row plan."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
     return row_plan(metrics=[dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]],
-                    keys=[dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]],
+                    keys=prebound.grain_keys,
                     typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor)
 
 

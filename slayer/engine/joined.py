@@ -49,14 +49,6 @@ class JoinedPopulation(BaseModel):
     reads: List[str]
 
 
-def _identity(dataset: SlayerDataset) -> Tuple[str, ...]:
-    """The fields identifying ``dataset``'s rows: its primary key, else a key unique by construction; empty when none."""
-    key = tuple(dataset.primary_key)
-    if key:
-        return key
-    return tuple(dataset.constructed_keys[0]) if dataset.constructed_keys else ()
-
-
 def _plain_field(field: DatasetField, *, name: str) -> DatasetField:
     """``field`` as a plain field ``name`` of a derived relation."""
     return DatasetField(
@@ -108,7 +100,7 @@ class _Builder:
         fields = tuple(f.name for f in _readable(found))
         self.columns[alias] = joined_columns(alias, fields, taken=self.taken)
         return JoinedOperand(alias=alias, dataset=found.name, fields=fields, columns=self.columns[alias],
-                             identity=_identity(found))
+                             identity=tuple(found.row_identity_key))
 
     def unnest(self, step: RelationJoin) -> "JoinedOperand | _Collected":
         """An ``unnest`` operand: the dataset its relationship reaches, keyed on its pairs, or its list's elements; a

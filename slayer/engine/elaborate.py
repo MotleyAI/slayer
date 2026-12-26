@@ -130,7 +130,9 @@ def _check_product_hops(
         for i, dm in enumerate(prebound.declared_metrics)
         if not (product_anchor and i < prebound.n_dims + prebound.n_time_dimensions)
     ]
-    dims = {dm.bound.value_key for dm in prebound.declared_metrics[:prebound.n_dims + prebound.n_time_dimensions]}
+    if not product_anchor:
+        roots += [(k, f"dimension {key_display(k)!r}") for k in prebound.unshown_dimensions]
+    dims = set(prebound.grain_keys)
     roots += [(sp.bound.value_key, "order") for sp in prebound.order_specs
               if not (product_anchor and sp.bound.value_key in dims)]
     for bf, typing in zip(prebound.bound_filters, filter_typings, strict=True):
@@ -152,10 +154,10 @@ def _check_row_expression_homes(prebound: PreboundQuery, *, host: SlayerDataset,
         declared_metrics=prebound.declared_metrics,
         n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
     )
-    dim_keys = [dm.bound.value_key for dm in dim_dms]
-    td_keys = [dm.bound.value_key for dm in td_dms]
+    dim_keys, td_keys = prebound.dimension_keys, prebound.time_dimension_keys
     positions: List[Tuple[ValueKey, str]] = [
         *((dm.bound.value_key, f"dimension {dm.public_name!r}") for dm in dim_dms),
+        *((k, f"dimension {key_display(k)!r}") for k in prebound.unshown_dimensions),
         *((dm.bound.value_key, f"time dimension {dm.public_name!r}") for dm in td_dms),
     ]
     grain = {*dim_keys, *td_keys}
@@ -233,10 +235,6 @@ def resolve_homes(
     prebound: PreboundQuery, *, bundle: ResolvedSourceBundle, scope: DatasetScope,
 ) -> AggregateHomes:
     """The home of every aggregate ``prebound`` reads."""
-    dim_dms, td_dms, _ = partition_declared_metrics(
-        declared_metrics=prebound.declared_metrics,
-        n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
-    )
     return resolve_aggregate_homes(
         roots=[
             *(dm.bound.value_key for dm in prebound.declared_metrics),
@@ -245,8 +243,8 @@ def resolve_homes(
         ],
         host_dataset=scope.population,
         datasets_by_name=bundle.datasets_by_name, bundle=bundle,
-        dim_keys=[dm.bound.value_key for dm in dim_dms],
-        td_keys=[dm.bound.value_key for dm in td_dms],
+        dim_keys=prebound.dimension_keys,
+        td_keys=prebound.time_dimension_keys,
         active_bucket=prebound.main_time_key,
     )
 
