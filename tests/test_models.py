@@ -700,7 +700,7 @@ class TestSelfRelationshipAccepted:
         assert staff.relationships[0].to == "staff"
         with pytest.raises(getattr(core_errors, "SelfRelationshipTraversalError"),
                            match="(?i)self-relationships are not traversable"):
-            walk(root=staff, path=("manager",), datasets_by_name={"staff": staff})
+            walk(root=staff, path=("manager",), datasets_by_name={"staff": staff}, judge_revisits=True)
 
     def test_distinct_target_still_accepted(self) -> None:
         m = SlayerDataset(

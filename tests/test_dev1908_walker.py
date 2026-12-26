@@ -128,4 +128,4 @@ class TestPlainWalkUnchanged:
         # ``walk_cancelling`` cancels.
         M = _named_chain()
         with pytest.raises(CircularRelationshipPathError):
-            walk(root=M["regions"], path=("customers", "regions"), datasets_by_name=M)
+            walk(root=M["regions"], path=("customers", "regions"), datasets_by_name=M, judge_revisits=True)

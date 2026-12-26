@@ -312,9 +312,10 @@ class TestFailClosed:
         with pytest.raises(UnresolvableDimensionRelationshipError, match="(?i)nowhere"):
             await _gen("wnowhere(sum(orders.amount, partition_by=orders.status))")
 
-    async def test_query_typed_revisit_raises_circular_join(self):
-        # test_dev1952_derived_revisit owns the dataset-SQL derived-field revisit; only the query-typed
-        # revisit is pinned here.
-        with pytest.raises(ValueError, match="(?i)circular"):
-            await _gen("sum(customers.regions.customers.spend)")
+
+class TestQueryTypedRevisit:
+    async def test_query_typed_revisit_runs_homed_on_its_terminal(self, engine):
+        # test_dev1952_derived_revisit owns the dataset-SQL derived-field revisit.
+        typed = await _value(engine, "sum(customers.regions.customers.spend)")
+        assert typed == pytest.approx(await _value(engine, "sum(customers.spend)"))
 

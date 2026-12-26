@@ -26,8 +26,9 @@
       `tests/test_dev1908_golden_sql.py` / `tests/golden/dev1908_sql_baseline.json` through that file's
       allowed-delta procedure (regenerate at implementation, when the SQL exists).
 - [ ] 2.6 Align `tests/test_dev1952_derived_revisit.py`: `test_query_typed_spelling_same_class`,
-      `test_query_typed_revisit_raises_circular_class`, `test_leading_self_prefix_keeps_full_spelling` (the
-      query-typed spelling binds and runs); leave every stored-definition test beside them.
+      `test_query_typed_revisit_raises_circular_class` (the query-typed spelling binds and runs);
+      `test_leading_self_prefix_keeps_full_spelling` keeps its unanchored (definition-frame) refusal and gains an
+      anchored twin that binds; leave every stored-definition test beside them.
 - [ ] 2.7 Align `tests/test_dev1780_missing_join_path.py::test_circular_join_keeps_its_own_error` (the `A → B → A`
       query path over two distinct relationships runs).
 - [ ] 2.8 Align `tests/test_dev2102_edge_merge.py::test_cyclic_query_local_chain_fails_like_a_stored_cycle`
