@@ -264,7 +264,7 @@ class TestStageKeyedByADataset:
 def _quoted_datasets() -> list[SlayerDataset]:
     """The twins seed's customers and orders under names that need quoting, the customer key ``cust id``."""
     customers = SlayerDataset(name="my customers", data_source="test", source="customers", primary_key=["cust id"],
-                              fields=[DatasetField(name="cust id", sql="id", datatype=DataType.INTEGER),
+                              fields=[DatasetField(name="cust id", expression="id", datatype=DataType.INTEGER),
                                       DatasetField(name="name", datatype=DataType.STRING)])
     orders = SlayerDataset(name="my orders", data_source="test", source="orders", primary_key=["id"],
                            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
