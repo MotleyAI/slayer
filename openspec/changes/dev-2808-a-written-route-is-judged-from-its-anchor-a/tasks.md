@@ -33,7 +33,7 @@
       query path over two distinct relationships runs).
 - [x] 2.8 Align `tests/test_dev2102_edge_merge.py::test_cyclic_query_local_chain_fails_like_a_stored_cycle`
       (`customers.home_region.manager.name` runs, same rows for query-local and stored relationships).
-- [ ] 2.9 `tests/test_inferred_query_host.py::TestAJunctionCycle` (after PR #846): remove the xfail markers; assert
+- [x] 2.9 `tests/test_inferred_query_host.py::TestAJunctionCycle` (after PR #846): remove the xfail markers; assert
       exact rows for Q6, R3, R4 and the `PartitionKeyError` for R6.
 - [x] 2.10 Any other test found pinning a query-typed circular refusal: stop and ask before changing it.
 

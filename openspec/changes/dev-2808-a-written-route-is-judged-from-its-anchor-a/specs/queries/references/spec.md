@@ -21,9 +21,11 @@ dataset over the `orders` table with the same fields and relationship.
 - **WHEN** the payer seed is queried with `population: "orders"`, the dimension `customers.orders.payer_id` and the metric `sum(customers.orders.amount)`
 - **THEN** the rows are `(1, 50)`, `(2, 170)`, `(4, 7)` and `(NULL, NULL)`: the dimension reads the orders of each order's customer, order `12` having none, and the measure counts each `orders` row once under its own `payer_id`
 
-#### Scenario: The inferred population gives the same rows
+#### Scenario: The inferred population reads the dimension from its anchor
 - **WHEN** the same query names no population
-- **THEN** it returns the same four rows
+- **THEN** the rows are `(1, 50)`, `(2, 170)`, `(3, 5)` and `(4, 7)`: the dimension is read from its anchor
+  `customers` (`queries/population` › An inferred query does not depend on which dataset hosts it), and order
+  `12`, which has no customer, keeps its own `payer_id`
 
 #### Scenario: A twin dataset gives the same rows
 - **WHEN** the same query names `population: "twin"`

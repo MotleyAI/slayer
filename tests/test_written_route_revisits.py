@@ -194,8 +194,8 @@ class TestAWrittenRouteIsTakenAsWritten:
     async def test_route_back_through_the_anchor_runs_under_the_population_it_returns_to(self, payer) -> None:
         assert rows(await run(payer, population="orders", **ISSUE_QUERY)) == ISSUE_ROWS
 
-    async def test_inferred_population_gives_the_same_rows(self, payer) -> None:
-        assert rows(await run(payer, **ISSUE_QUERY)) == ISSUE_ROWS
+    async def test_inferred_population_reads_the_dimension_from_its_anchor(self, payer) -> None:
+        assert rows(await run(payer, **ISSUE_QUERY)) == _sorted([(1, 50), (2, 170), (3, 5), (4, 7)])
 
     async def test_twin_dataset_gives_the_same_rows(self, payer) -> None:
         assert rows(await run(payer, population="twin", **ISSUE_QUERY)) == ISSUE_ROWS
