@@ -13,6 +13,8 @@ import pytest
 
 from slayer.core.query import QueryMetric
 
+from tests import _conditioned_fixtures as cf
+from tests._conditioned_audit_fixtures import expected_rows
 from tests._dev1841_fixtures import (
     ASSOC_COUNT_BY_STATUS,
     ASSOC_GOLD_SPEND_BY_STATUS,
@@ -219,3 +221,35 @@ class TestCardinalityNeutral:
         assert set(a) == set(b)
         for key in a:
             assert a[key]["m"] == b[key]["m"]
+
+
+# --------------------------------------------------------------------------- #
+# Association across a conditioned hop reads its pairs and its condition (spec: models/relationship-conditions › A
+# conditioned hop's cardinality is proven, declared or unproven)
+# --------------------------------------------------------------------------- #
+_ORDER_COUNT = {"metric": "count(orders.*)", "alias": "n"}
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_dimension_rows_across_an_unproven_condition_are_its_associated_rows(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(dimensions=["orders.id", "orders.later_returns.reason"]))
+    assert cf.rows(resp, "orders.id", "orders.later_returns.reason") == expected_rows(
+        (1, "damaged"), (1, "late"), (2, "late"), (3, None), (4, "damaged"), (5, "damaged"), (6, None))
+    assert resp.population == "orders"
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_count_across_an_unproven_condition_counts_associated_rows_once(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(dimensions=["orders.later_returns.reason"], metrics=[_ORDER_COUNT]))
+    assert cf.by(resp, "orders.later_returns.reason", "n") == {"damaged": 3, "late": 2, None: 2}
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_unproven_band_associates_each_row_with_its_band(cond_backend: str) -> None:
+    datasets = cf.all_datasets(salgrade=cf.salgrade_dataset(with_range_key=False))
+    async with cf.engine(cond_backend, datasets) as eng:
+        resp = await eng.execute(cf.q(population="emp", dimensions=["emp.grade.grade"],
+                                      metrics=[{"metric": "sum(emp.sal)", "alias": "s"}]))
+    assert cf.by(resp, "emp.grade.grade", "s") == {1: 800, 3: 1500, 4: 3000, 5: 9999}

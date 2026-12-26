@@ -37,6 +37,7 @@ from slayer.core.syntax import DottedRef, Ref, parse_expr, walk_parsed
 from slayer.engine.binding import bind_expr
 from slayer.engine.elaborate_env import check_numeric_arguments
 from slayer.ir.source_bundle import ResolvedSourceBundle
+from slayer.engine.relationship_conditions import resolved_relationships
 from slayer.sql.definitions import check_metric_forms, with_converted_sql
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type, ossie_token
 from slayer.sql.ossie_source import measure_relation_of
@@ -348,7 +349,8 @@ def resolved_dataset(
     readers = _metric_readers(dataset, live=live, ds_type=ds_type)
     fields = _filter_windows(fields, dataset=dataset.name, dialect=dialect_for_ds_type(ds_type).sqlglot_name,
                              taken=declared_columns(dataset) | {r.name for r in readers})
-    return dataset.model_copy(update={"fields": [*fields, *readers]})
+    return dataset.model_copy(update={"fields": [*fields, *readers], "relationships": resolved_relationships(
+        dataset, peers=datasets, ds_type=ds_type)})
 
 
 def _filter_windows(fields: list[DatasetField], *, dataset: str, dialect: str, taken: set[str]) -> list[DatasetField]:

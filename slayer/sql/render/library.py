@@ -26,6 +26,7 @@ from slayer.sql.dialects.base import (
     literal_int,
     require_library,
 )
+from slayer.sql.render.clock import zone_clock
 
 
 def check_library_support(dialect: SqlDialect, keys: Iterable[object]) -> None:
@@ -96,8 +97,8 @@ def render_library_call(*, name: str, args: List[Expression], dialect: SqlDialec
 
 def _current_time(dialect: SqlDialect) -> Expression:
     """Under a zone the stage's one clock reading in its wall clock, else the time of day of the database's ``now()``."""
-    now = dialect.zone_now if dialect.time_zone is not None else None
-    return dialect.build_current_time() if now is None else dialect.build_time_literal(now.time())
+    zoned = zone_clock("current_time", dialect=dialect)
+    return dialect.build_current_time() if zoned is None else zoned
 
 
 def _split_part(args: List[Expression], *, dialect: SqlDialect) -> Expression:

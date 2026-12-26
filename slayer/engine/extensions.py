@@ -240,10 +240,19 @@ def _restriction(*, declaring: str, relationship: DatasetRelationship, merge: Ed
     """The population filter of the INNER ``relationship``, read off the merged graph it already belongs to."""
     merged = merge.add(declaring=declaring, relationship=relationship)
     source, target = merge.datasets[declaring], merge.datasets[relationship.to]
-    return InnerRestriction(
-        dataset=source.spelling, token=merged.token, key=merged.edge.column_pairs[0][1],
-        label=f"INNER join from {source.spelling!r} to {target.spelling!r}" + (f" in {where}" if where else ""),
-    )
+    label = f"INNER join from {source.spelling!r} to {target.spelling!r}" + (f" in {where}" if where else "")
+    return InnerRestriction(dataset=source.spelling, token=merged.token,
+                            key=_matched_key(merged.edge.column_pairs, target=target, label=label), label=label)
+
+
+def _matched_key(pairs: Sequence[Tuple[str, str]], *, target: SlayerDataset, label: str) -> str:
+    """A target field never NULL on a matched row: a pair's, else the target's primary key's."""
+    if pairs:
+        return pairs[0][1]
+    if target.primary_key:
+        return target.primary_key[0]
+    raise QueryExtensionError(f"The {label} has no key pair, and {target.spelling!r} has no primary key to tell a "
+                              f"matched row; add a key pair or a primary key.")
 
 
 def _flag(quoted: Sequence[bool], i: int) -> bool:
