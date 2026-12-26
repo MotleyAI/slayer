@@ -146,8 +146,9 @@ class TestStageKeys:
         assert_same_outcome(star, await outcome(seed, staged(dims, fields)), same_keys=False, same_sql=False)
 
     async def test_a_keyless_stage_is_named_as_the_query_spells_it(self, seed: SlayerQueryEngine) -> None:
+        query = staged(["ship_mode", "quantity"], "s1.*", raw=True)
         with pytest.raises(PartitionKeyWithoutPrimaryKeyError) as err:
-            await execute(seed, staged(["ship_mode", "quantity"], "s1.*", raw=True))
+            await execute(seed, query)
         message = str(err.value)
         assert "'s1'" in message
         assert USER_STAGE_PREFIX not in message

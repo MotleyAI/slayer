@@ -43,7 +43,7 @@ async def tpch(request: pytest.FixtureRequest) -> AsyncGenerator[SlayerQueryEngi
         yield engine
 
 
-def parsed(query: dict[str, Any] | list[dict[str, Any]]) -> SlayerQuery | list[SlayerQuery]:
+def parsed(query: dict[str, Any] | list[dict[str, Any]]) -> SlayerQuery | list[SlayerQuery | dict[Any, Any]]:
     if isinstance(query, list):
         return [SlayerQuery.model_validate(s) for s in query]
     return SlayerQuery.model_validate(query)
@@ -89,7 +89,8 @@ class TestGroupsByRowIdentity:
             self, twins: SlayerQueryEngine) -> None:
         star = await outcome(twins, TWINS)
         fields = await outcome(twins, with_dims(TWINS, "orders.customers.id", "orders.customers.name"))
-        assert star.error is None and fields.error is None, (star, fields)
+        assert star.error is None, star
+        assert fields.error is None, fields
         assert shown(fields, star.columns) == shown(star, star.columns)
 
     async def test_a_composite_key_stands_for_all_its_fields(self, tpch: SlayerQueryEngine) -> None:

@@ -254,6 +254,7 @@ Flight SQL with a header. The shortcuts under `slayer`:
 |----------|---------|
 | A bare measure, such as `SELECT status, total_revenue … GROUP BY status` | `AGG(total_revenue)`. |
 | A select item missing from `GROUP BY` | A grouping key. |
+| `GROUP BY customers.*` | Groups by each customer's row, its primary key, and shows no column. |
 | `SELECT *` | The fields, then the measures. |
 | `DISTINCT` over measures | The measures are computed first. |
 | `FILTER (WHERE …)` on a measure | The measure, over the rows that pass. |

@@ -64,7 +64,7 @@ free name.
 one key, a list, a dotted path for a joined field, or `[]` for the grand total. Keys
 are spelled exactly like the query's dimensions, an expression key (`upper(city)`) being
 the computed dimension with that expression. A dataset's rows (`part.*`, `lineitem.part.*`) are its
-primary-key fields; a dataset without a primary key is refused. In a metric, filter, order or
+primary-key fields (hidden ones included); a dataset without a primary key is refused. In a metric, filter, order or
 transform input every key must be one of the query's dimensions (a time dimension
 partitions by its bucket). The coarser total is computed over the rows that pass the
 row-level conditions; aggregate conditions and `limit` never change it.

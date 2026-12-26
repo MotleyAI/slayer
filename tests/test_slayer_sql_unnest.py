@@ -8,7 +8,7 @@ import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._slayer_sql_fixtures import (
-    BASE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, refused,
+    BASE_ERROR, MODULE_LOOP, Backend, OSSIE, OSSIE_L2_ERROR, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, refused,
     run,
 )
 from tests._slayer_sql_unnest_fixtures import lists_only, unnest_engine, unnest_fixtures
@@ -125,7 +125,7 @@ LIST_IN_SUBQUERY = ("SELECT COUNT(*) AS n FROM customers c "
 
 
 @MODULE_LOOP
-async def test_a_list_of_an_enclosing_row_reads_a_hidden_key(shop: SlayerQueryEngine, backend: str,
+async def test_a_list_of_an_enclosing_row_reads_a_hidden_key(shop: SlayerQueryEngine, backend: Backend,
                                                               tmp_path: Path) -> None:
     lists_only(backend)
     assert_rows(await run(shop, LIST_IN_SUBQUERY), [(2,)], backend=backend)

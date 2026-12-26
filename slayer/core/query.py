@@ -2010,8 +2010,8 @@ class SlayerQuery(QueryInput):
         description=(
             "Group-by fields, one result row per distinct combination: fields named by their "
             "dataset (orders.status), a route from it (customers.regions.name), row-level "
-            'expressions, or {"field": ..., "alias": ...}. '
-            "date_trunc('<unit>', expr) buckets a timestamp like a time_dimensions entry: "
+            'expressions, or {"field": ..., "alias": ...}. A dataset\'s rows (customers.*) group by each row '
+            "and show no column. date_trunc('<unit>', expr) buckets a timestamp like a time_dimensions entry: "
             "date_trunc('month', orders.created_at); units are second, minute, hour, day, week, "
             "week_sunday, month, quarter, year, or the datasource's custom ones, while "
             "month(orders.created_at) is the month of year (an integer). An aggregate inside a "

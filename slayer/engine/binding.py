@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
+from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -205,6 +205,7 @@ __all__ = [
     "bind_time_dimension",
     "bind_dataset_dimension",
     "collect_bind_records",
+    "or_bare_dataset",
     "dataset_star_spellings",
 ]
 
@@ -2056,21 +2057,27 @@ def _partition_key(
         return keys
 
 
-def bind_dataset_dimension(
-    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames] = None,
-) -> Optional[List[ValueKey]]:
-    """A dimension's grain members when it is a dataset dimension (``D.*``, or a bare ``D`` binding as nothing
-    else), else ``None``."""
-    metric_ctx = _root_metric_ctx()
-    if wildcard_ref(parsed):
-        return _dataset_row_keys(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
-    if not isinstance(parsed, (Ref, DottedRef)):
-        return None
+_BoundT = TypeVar("_BoundT")
+
+
+def bind_dataset_dimension(star: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> List[ValueKey]:
+    """A dataset dimension ``D.*``'s grain members: ``D``'s row-identity fields."""
+    return _dataset_row_keys(star, scope=scope, bundle=bundle, metric_ctx=_root_metric_ctx())
+
+
+def or_bare_dataset(
+    bind: Callable[[], _BoundT], parsed: Optional[ParsedExpr], *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> _BoundT | List[ValueKey]:
+    """``bind()``; when it binds ``parsed`` as no reference and ``parsed`` names a dataset, that dataset's row keys,
+    its star form recorded."""
     try:
-        _bind(parsed=parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)
+        return bind()
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        return _bare_dataset_keys(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
-    return None
+        found = None if parsed is None else _bare_dataset_keys(parsed, scope=scope, bundle=bundle,
+                                                                metric_ctx=_root_metric_ctx())
+        if found is None:
+            raise
+        return found
 
 
 def _bare_dataset_keys(

@@ -101,6 +101,7 @@ from slayer.engine.population.anchors import (
 )
 from slayer.engine.binding import (
     QueryNames, bind_dataset_dimension, bind_expr, bind_filter, bind_time_dimension, dataset_star_spellings,
+    or_bare_dataset,
 )
 from slayer.engine.extensions import EntryNames, entry_naming_aliases, query_names
 from slayer.engine.elaborate_env import (
@@ -1628,19 +1629,13 @@ def _dataset_dimension(
     """Dimension ``i``'s grain members when it is a dataset dimension (``D.*``, or a bare dataset binding as nothing
     else), else it bound as :func:`_declared_dimension` binds it."""
     star = d.dataset_star
-    if star is not None:
-        with stale_spelling_position(f"dimensions[{i}]"):
-            return cast(List[ValueKey], bind_dataset_dimension(star, scope=scope, bundle=bundle, names=names))
-    try:
-        return _declared_dimension(i, d, query=query, scope=scope, bundle=bundle, names=names, aliases=aliases)
-    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        if d.ref is None or d.alias is not None or d.label is not None:
-            raise
-        with stale_spelling_position(f"dimensions[{i}]"):
-            found = bind_dataset_dimension(parse_expr(d.ref.spelling), scope=scope, bundle=bundle, names=names)
-        if found is None:
-            raise
-        return found
+    with stale_spelling_position(f"dimensions[{i}]"):
+        if star is not None:
+            return bind_dataset_dimension(star, scope=scope, bundle=bundle)
+        bare = parse_expr(d.ref.spelling) if d.ref is not None and d.alias is None and d.label is None else None
+        return or_bare_dataset(
+            lambda: _declared_dimension(i, d, query=query, scope=scope, bundle=bundle, names=names, aliases=aliases),
+            bare, scope=scope, bundle=bundle)
 
 
 def _bound_time_dimension(

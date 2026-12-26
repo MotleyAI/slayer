@@ -418,6 +418,7 @@ class TestDatasetDimensions:
             second = await twins.execute({**TWINS, "limit": 1, "offset": 1})
         assert [(r["orders.customers.name"], r["orders.amount_sum"]) for r in first.data] == [("Ann", 30.0)]
         assert [(r["orders.customers.name"], r["orders.amount_sum"]) for r in second.data] == [("Ann", 5.0)]
+        assert first.sql is not None
         order = _outer_order(first.sql, dialect=dialect)
         assert order is not None
         assert len(order.expressions) == 2
@@ -432,6 +433,7 @@ class TestDatasetDimensions:
             twin = await tpch.execute(fields)
         key = "lineitem.quantity_sum"
         assert _column(star, key) == _column(twin, key)
+        assert star.sql is not None
         order = _outer_order(star.sql, dialect=dialect)
         assert order is not None
         assert len(order.expressions) == 2

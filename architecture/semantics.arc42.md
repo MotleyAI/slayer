@@ -155,7 +155,7 @@ principles every layer obeys.
    [enforced: test:tests/test_dev1836_producer_execution.py]
    [enforced: test:tests/test_dev1994_empty_value.py]
    [enforced: test:tests/test_dev2046_all_null_inputs.py]
-5. **Grain and cells**: an aggregate is typed by its grain — its partition_by dimension set, defaulting to the query's dimensions, or for a ranked aggregation over an aggregate to that operand's grain; a **relative** set `plus(K)` / `except(K)` is its **context grain** — the nearest enclosing aggregation's grain, skipping a `first` / `last` whose grain is its operand's, else the query's dimensions — with `K` added or removed, a time field standing for each of its buckets; an unwindowed ranked aggregation's grain drops its ranking key. One combination of grain values is a cell. A grain **determines** a key with one value per cell: a member, a literal, a coarser calendar bucket of a member bucket, a field its members pin over provably to-one hops (Axiom 1) — members pin a dataset by covering one of its **cell keys**, keys no cell holds two rows of: its primary key, a key unique by construction, or a unique key whose members are all known non-null (a NULL member's cell can hold several rows), an aggregate or transform whose grain it determines (2.3), or a row-level combination of these (2.2). A grain is coarser than any grain determining each of its members; adding a key it determines changes none of its cells. [enforced: test:tests/test_dev1871_grain_retype.py] [enforced: test:tests/test_dev2436_ranked_aggregation.py] [enforced: test:tests/test_dev2426_determined_partition_keys.py] [enforced: test:tests/test_relative_partitions.py] [enforced: test:tests/test_nullable_unique_key_determination.py]
+5. **Grain and cells**: an aggregate is typed by its grain — its partition_by dimension set, defaulting to the query's dimensions, or for a ranked aggregation over an aggregate to that operand's grain; a **relative** set `plus(K)` / `except(K)` is its **context grain** — the nearest enclosing aggregation's grain, skipping a `first` / `last` whose grain is its operand's, else the query's dimensions — with `K` added or removed, a time field standing for each of its buckets; an unwindowed ranked aggregation's grain drops its ranking key. One combination of grain values is a cell. A grain **determines** a key with one value per cell: a member, a literal, a coarser calendar bucket of a member bucket, a field its members pin over provably to-one hops (Axiom 1) — members pin a dataset by covering one of its **cell keys**, keys no cell holds two rows of: its primary key, a key unique by construction, or a unique key whose members are all known non-null (a NULL member's cell can hold several rows), an aggregate or transform whose grain it determines (2.3), or a row-level combination of these (2.2). A dataset written as a member (`D.*`) is its **row identity**: its primary key, else a key unique by construction, a dataset with neither refused. A grain is coarser than any grain determining each of its members; adding a key it determines changes none of its cells. [enforced: test:tests/test_dev1871_grain_retype.py] [enforced: test:tests/test_dev2436_ranked_aggregation.py] [enforced: test:tests/test_dev2426_determined_partition_keys.py] [enforced: test:tests/test_relative_partitions.py] [enforced: test:tests/test_nullable_unique_key_determination.py] [enforced: test:tests/test_dataset_grain_dimensions.py]
 6. **An aggregate is a dataset**
    [enforced: test:tests/test_dev1871_terms.py]: it can be filtered, queried,
    and aggregated again; a strictly coarser grain is reached only through an
@@ -279,7 +279,9 @@ principles every layer obeys.
       association, no product.
       [enforced: test:tests/test_dev2212_raw_rows.py]
 13. **Positions**: every query expression is a field or a measure; dimensions
-    and measures return the value, filters mask on it, order sorts by it — the
+    and measures return the value, filters mask on it, order sorts by it; a
+    dataset as a dimension (`D.*`) is a member of the query's grain (Axiom 5)
+    and returns nothing — the
     expression evaluates identically in every position, compiled by
     construction as a hidden field/measure where not projected. A column
     reference is the one-leaf row-level expression: every position that takes
@@ -293,6 +295,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2119_ranked_expressions.py]
     [enforced: test:tests/test_dev2423_aggregate_time_buckets.py]
     [enforced: test:tests/test_dev2426_determined_partition_keys.py]
+    [enforced: test:tests/test_dataset_grain_dimensions.py]
 14. **Filters**: a field-typed filter masks the rows of the population and of
     every home before every aggregation in measure position, and never chooses a
     population (12.4); a measure-typed filter masks result cells after all values
