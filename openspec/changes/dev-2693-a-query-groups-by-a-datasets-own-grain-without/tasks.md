@@ -1,15 +1,15 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Add the twins fixture (`customers`, `orders`, and a keyless `notes`; SQLite and DuckDB) and write `tests/test_dataset_grain_dimensions.py` covering every scenario of `queries/dataset-dimensions` by executed values; verify each test fails for the stated reason before implementation
-- [ ] 1.2 Extend `tests/test_dataset_partition_keys.py` with the three new scenarios of › A dataset as a partition key is its row identity (one-dimension stage, unique key refused, keyless stage named as written); verify they fail today (the first with `PartitionKeyWithoutPrimaryKeyError`)
-- [ ] 1.3 Add the default-order scenarios of `queries/result-order` and the inherited-edge scenario of `queries/multi-stage` to their existing test files; verify they fail today
-- [ ] 1.4 Add the three `lang/conformance` scenarios to the SLayer SQL conformance tests; verify they fail today (a parse error)
-- [ ] 1.5 Add a test that a list of an enclosing row as a subquery's `FROM` works when the parent's primary-key field is `hidden`; verify it fails today
-- [ ] 1.6 Add the new raise sites to `tests/_dev1871_raise_ledger.py` as the checker tests require; verify `tests/test_dev1871_raise_parity.py` collects them
+- [x] 1.1 Add the twins fixture (`customers`, `orders`, and a keyless `notes`; SQLite and DuckDB) and write `tests/test_dataset_grain_dimensions.py` covering every scenario of `queries/dataset-dimensions` by executed values; verify each test fails for the stated reason before implementation
+- [x] 1.2 Extend `tests/test_dataset_partition_keys.py` with the three new scenarios of › A dataset as a partition key is its row identity (one-dimension stage, unique key refused, keyless stage named as written); verify they fail today (the first with `PartitionKeyWithoutPrimaryKeyError`)
+- [x] 1.3 Add the default-order scenarios of `queries/result-order` and the inherited-edge scenario of `queries/multi-stage` to their existing test files; verify they fail today
+- [x] 1.4 Add the three `lang/conformance` scenarios to the SLayer SQL conformance tests; verify they fail today (a parse error)
+- [x] 1.5 Add a test that a list of an enclosing row as a subquery's `FROM` works when the parent's primary-key field is `hidden`; it passes today and guards the behaviour
+- [x] 1.6 Add the new raise sites to `tests/_dev1871_raise_ledger.py` as the checker tests require; verify `tests/test_dev1871_raise_parity.py` collects them
 
 ## 2. Row identity key and the star expansion
 
-- [ ] 2.1 Add the row identity key property to `SlayerDataset` (primary key, else first constructed key) and make `joined._identity`, `stages._identity_keys` (property, else row number) and the list-subquery parent in `lang/lower.py` read it; verify 1.5 passes and the joined-relation and association suites are unchanged in values
+- [ ] 2.1 Add the row identity key property to `SlayerDataset` (primary key, else first constructed key) and make `joined._identity` and `stages._identity_keys` (property, else row number) read it; verify 1.5 still passes and the joined-relation and association suites are unchanged in values
 - [ ] 2.2 Make the dataset-star expansion read the property and record the `DATASET_PARTITION_KEY` spelling as it binds; delete `dataset_key_spellings` and its second bind; verify 1.2 and the existing sibling-reads-the-key test pass
 - [ ] 2.3 Reword `PartitionKeyWithoutPrimaryKeyError` for both positions and name a stage by its display name; verify the keyless-stage test of 1.2 passes
 

@@ -11,12 +11,12 @@ import pytest
 from pydantic import BaseModel
 
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2243_fixtures import dataset, document_text, field, metric
+from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
     COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
-    assert_rows, converted, refused, result_rows, run, scott_engine, scott_fixtures,
+    assert_rows, converted, error, refused, result_rows, run, scott_engine, scott_fixtures, seal_database,
 )
 
 backend, scott = scott_fixtures()
@@ -512,3 +512,56 @@ async def test_each_new_extension_is_refused_under_ossie_l2(scott: SlayerQueryEn
     text, construct = NEW_EXTENSIONS[name]
     refusal = await refused(scott, text, OSSIE_L2_ERROR, conformance=OSSIE)
     assert construct in refusal.construct.upper(), refusal.construct
+
+
+# --------------------------------------------------------------------------- #
+# GROUP BY a relation's rows
+# --------------------------------------------------------------------------- #
+TWIN_TABLES = [
+    Table(name="customers", columns=(("id", "INT"), ("name", "TEXT"), ("region", "TEXT")),
+          rows=((1, "Ann", "N"), (2, "Ann", "N"), (3, "Bob", "S"))),
+    Table(name="orders", columns=(("id", "INT"), ("customer_id", "INT"), ("amount", "INT"), ("note_id", "INT")),
+          rows=((1, 1, 10, 1), (2, 1, 20, 1), (3, 2, 5, 2), (4, 3, 7, None))),
+    Table(name="notes", columns=(("note_id", "INT"), ("body", "TEXT")), rows=((1, "a"), (2, "b"))),
+]
+TWINS_MODEL = document_text(name="twins_model", datasets=[
+    dataset("customers", primary_key=["id"],
+            fields=[field("id", datatype="Integer"), field("name"), field("region")]),
+    dataset("orders", primary_key=["id"],
+            fields=[field("id", datatype="Integer"), field("customer_id", datatype="Integer"),
+                    field("amount", datatype="Integer"), field("note_id", datatype="Integer")]),
+    dataset("notes", fields=[field("note_id", datatype="Integer"), field("body")]),
+], relationships=[
+    relationship("customers", src="orders", to="customers", from_columns=["customer_id"], to_columns=["id"]),
+    relationship("notes", src="orders", to="notes", from_columns=["note_id"], to_columns=["note_id"]),
+])
+BY_CUSTOMER_ROWS = ("SELECT customers.name, SUM(amount) AS total FROM twins_model.orders "
+                    "GROUP BY customers.name, customers.*")
+
+
+async def test_a_statement_groups_by_a_relations_rows(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=TWIN_TABLES, documents=[TWINS_MODEL]) as engine:
+        response = await run(engine, BY_CUSTOMER_ROWS)
+        native = await engine.execute({"population": "orders", "metrics": ["sum(orders.amount)"],
+                                       "dimensions": ["orders.customers.*", "orders.customers.name"]})
+    assert response.columns == ["name", "total"]
+    assert_rows(response, [("Ann", 30), ("Ann", 5), ("Bob", 7)], backend=backend, ordered=False)
+    assert sorted(result_rows(response), key=repr) == sorted(result_rows(native), key=repr)
+
+
+async def test_a_relation_without_a_row_identity_is_refused(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=TWIN_TABLES, documents=[TWINS_MODEL]) as engine:
+        with pytest.MonkeyPatch.context() as patch:
+            seal_database(patch)
+            with pytest.raises(error("PartitionKeyWithoutPrimaryKeyError")) as raised:
+                await run(engine, "SELECT notes.body, SUM(amount) AS total FROM twins_model.orders "
+                                  "GROUP BY notes.body, notes.*")
+    assert "'notes'" in str(raised.value)
+    assert "primary_key" in str(raised.value)
+
+
+async def test_ossie_refuses_a_relations_rows_as_a_grouping_key(backend: Backend, tmp_path: Path) -> None:
+    async with scott_engine(backend, tmp_path, tables=TWIN_TABLES, documents=[TWINS_MODEL]) as engine:
+        refusal = await refused(engine, BY_CUSTOMER_ROWS, OSSIE_L2_ERROR, conformance=OSSIE)
+    assert "customers.*" in refusal.construct
+    assert refusal.clause == "GROUP BY"

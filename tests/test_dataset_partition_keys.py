@@ -13,9 +13,10 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from slayer.core.errors import QueryTypeError
+from slayer.core.errors import PartitionKeyWithoutPrimaryKeyError, QueryTypeError
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.stage_ordering import USER_STAGE_PREFIX
 from tests._dev2420_fixtures import assert_same_outcome, by_key, outcome
 from tests._module_engines import MODULE_LOOP, checked
 from tests._query_namespace_fixtures import BACKENDS, error, rule_warnings, tpch_engine
@@ -50,9 +51,11 @@ def ranked(key: str) -> dict[str, Any]:
             "metrics": [f"rank(sum(lineitem.quantity), partition_by={key}, direction='desc')"]}
 
 
-async def execute(engine: SlayerQueryEngine, query: dict[str, Any]) -> Any:
+async def execute(engine: SlayerQueryEngine, query: dict[str, Any] | list[dict[str, Any]]) -> Any:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        if isinstance(query, list):
+            return await engine.execute([SlayerQuery.model_validate(s) for s in query])
         return await engine.execute(SlayerQuery.model_validate(query))
 
 
@@ -112,3 +115,39 @@ class TestKeylessDataset:
         o = await outcome(seed, {"population": "orders", "dimensions": ["orders.status"],
                                  "metrics": ["count(orders.notes.*)"]})
         assert by_key(o, "orders.status") == {("new",): (1,), ("ok",): (3,)}
+
+    @pytest.mark.parametrize("dialect", BACKENDS)
+    async def test_a_unique_key_is_no_row_identity(self, dialect: str) -> None:
+        async with tpch_engine(dialect, notes_unique_key=True) as engine:
+            with pytest.raises(PartitionKeyWithoutPrimaryKeyError, match="notes"):
+                await execute(engine, {"population": "orders",
+                                       "metrics": ["sum(orders.amount, partition_by=orders.notes.*)"]})
+
+
+def staged(dims: list[str], key: str, *, raw: bool = False) -> list[dict[str, Any]]:
+    """Stage ``s1`` over ``lineitem`` grouped by ``dims`` (raw rows if ``raw``), then ``max(qty)`` per ``key``."""
+    first: dict[str, Any] = {"name": "s1", "population": "lineitem", "dimensions": [f"lineitem.{d}" for d in dims]}
+    if raw:
+        first["distinct_dimension_values"] = False
+        metric = f"avg(max(s1.quantity, partition_by={key}))"
+    else:
+        first["metrics"] = [{"metric": "sum(lineitem.quantity)", "alias": "qty"}]
+        metric = f"avg(max(s1.qty, partition_by={key}))"
+    return [first, {"population": "s1", "metrics": [metric]}]
+
+
+@MODULE_LOOP
+class TestStageKeys:
+    @pytest.mark.parametrize("dims", [["ship_mode"], ["ship_mode", "order_id"]], ids=["one_dimension", "two"])
+    async def test_a_grouped_stage_is_a_dataset_key(self, seed: SlayerQueryEngine, dims: list[str]) -> None:
+        star = await outcome(seed, staged(dims, "s1.*"))
+        assert star.error is None, star
+        fields = f"[{', '.join(f's1.{d}' for d in dims)}]"
+        assert_same_outcome(star, await outcome(seed, staged(dims, fields)), same_keys=False, same_sql=False)
+
+    async def test_a_keyless_stage_is_named_as_the_query_spells_it(self, seed: SlayerQueryEngine) -> None:
+        with pytest.raises(PartitionKeyWithoutPrimaryKeyError) as err:
+            await execute(seed, staged(["ship_mode", "quantity"], "s1.*", raw=True))
+        message = str(err.value)
+        assert "'s1'" in message
+        assert USER_STAGE_PREFIX not in message

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -9,7 +11,7 @@ from tests._slayer_sql_fixtures import (
     BASE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SYNTAX_ERROR, UNSUPPORTED_ERROR, assert_rows, error, refused,
     run,
 )
-from tests._slayer_sql_unnest_fixtures import lists_only, unnest_fixtures
+from tests._slayer_sql_unnest_fixtures import lists_only, unnest_engine, unnest_fixtures
 
 backend, shop = unnest_fixtures()
 TAGS = ("SELECT tag, COUNT(*) AS n, AGG(c.customer_count) AS k FROM customers c {join} GROUP BY tag "
@@ -116,3 +118,16 @@ async def test_refused_under_ossie(shop: SlayerQueryEngine, backend: str, operan
     refusal = await refused(shop, f"SELECT COUNT(*) AS n FROM customers c CROSS JOIN UNNEST({operand}) AS u",
                             OSSIE_L2_ERROR, conformance=OSSIE)
     assert "UNNEST" in refusal.construct.upper()
+
+
+LIST_IN_SUBQUERY = ("SELECT COUNT(*) AS n FROM customers c "
+                    "WHERE EXISTS (SELECT 1 FROM UNNEST(c.tags) AS u(tag) WHERE tag = 'b')")
+
+
+@MODULE_LOOP
+async def test_a_list_of_an_enclosing_row_reads_a_hidden_key(shop: SlayerQueryEngine, backend: str,
+                                                              tmp_path: Path) -> None:
+    lists_only(backend)
+    assert_rows(await run(shop, LIST_IN_SUBQUERY), [(2,)], backend=backend)
+    async with unnest_engine(backend, tmp_path, hidden_key=True) as engine:
+        assert_rows(await run(engine, LIST_IN_SUBQUERY), [(2,)], backend=backend)
