@@ -42,7 +42,7 @@ from slayer.core.keys import (
     WindowKey,
     prepend_value_key,
 )
-from slayer.core.keys import FillMemberKey, Grain, RelativeGrainKey
+from slayer.core.keys import AsOfKey, FillMemberKey, Grain, RelativeGrainKey
 
 # The visitor under construction. Imported at module scope (not inside each
 # test) so the whole module reports ONE clear collection error while it does
@@ -366,6 +366,7 @@ class TestTotalityAndFailClosed:
             RelativeGrainKey: RelativeGrainKey(op="plus", keys=(FieldKey(path=("customers",), leaf="tier"),)),
             FillMemberKey: FillMemberKey(member=FieldKey(path=("customers",), leaf="tier"),
                                          values=FieldKey(path=("customers", "tiers"), leaf="name")),
+            AsOfKey: AsOfKey(datatype=DataType.DATE),
         }
         members = set(get_args(ValueKey))
         missing = members - set(samples)

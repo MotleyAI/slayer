@@ -93,3 +93,16 @@ def test_fused_score_is_finite_for_long_rankings() -> None:
     for score in fused.values():
         assert math.isfinite(score)
         assert score > 0
+
+
+def test_duplicate_doc_within_single_ranking_uses_first_rank_only() -> None:
+    """A single ranker must not double-score a duplicate doc or shift later ranks."""
+    fused = rrf_fuse(rankings=[["a", "a", "b"]], k=60)
+    assert fused["a"] == pytest.approx(1.0 / 61)
+    assert fused["b"] == pytest.approx(1.0 / 62)
+
+
+def test_negative_k_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="non-negative"):
+        rrf_fuse(rankings=[["a"]], k=-1)
+

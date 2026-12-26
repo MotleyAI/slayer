@@ -89,6 +89,7 @@ from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology
 from slayer.osi.importer import import_osi
 from slayer.ontology.documents import document_name
 from slayer.ontology.findings import OntologyFinding
+from slayer.live_schema.range_key_check import RangeKeyFinding
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
@@ -2592,26 +2593,33 @@ def _format_edit_entry_lines(entry: EditDatasetDelete) -> list[str]:
     return lines
 
 
+_FINDING_KINDS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding)
+
+
+def _finding_line(
+    entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | RangeKeyFinding,
+) -> str:
+    """A report-only finding's one line."""
+    if isinstance(entry, NarrowedAccessFinding):
+        return (f"NARROWED ACCESS: {entry.dataset_name} (datasource: {entry.data_source}) "
+                f"reads {', '.join(entry.narrowed_by)}")
+    if isinstance(entry, RetypeFinding):
+        return f"RE-TYPE: {entry.summary}"
+    if isinstance(entry, UntypedFinding):
+        return f"UNTYPED: {entry.summary}"
+    if isinstance(entry, OntologyFinding):
+        return f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}"
+    return f"RANGE KEY {entry.kind.upper().replace('_', ' ')}: {entry.summary}"
+
+
 def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str:
     """Render a List[ToDeleteEntry] as human-readable text for CLI output."""
     if not entries:
         return "No drift detected."
     lines: list[str] = []
     for entry in entries:
-        if isinstance(entry, NarrowedAccessFinding):
-            lines.append(
-                f"NARROWED ACCESS: {entry.dataset_name} (datasource: {entry.data_source}) "
-                f"reads {', '.join(entry.narrowed_by)}"
-            )
-            continue
-        if isinstance(entry, RetypeFinding):
-            lines.append(f"RE-TYPE: {entry.summary}")
-            continue
-        if isinstance(entry, UntypedFinding):
-            lines.append(f"UNTYPED: {entry.summary}")
-            continue
-        if isinstance(entry, OntologyFinding):
-            lines.append(f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}")
+        if isinstance(entry, _FINDING_KINDS):
+            lines.append(_finding_line(entry))
             continue
         if entry.tool == "delete_dataset":
             lines.append(

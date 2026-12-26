@@ -302,7 +302,8 @@ one does: in a time dimension, `date_trunc`, a relative token such as `'last 2 f
 
 A query's `time_zone` is an IANA name, such as `"America/New_York"`. The query then groups, filters and returns
 timestamps on that zone's clock. Relative tokens, `whole_periods_only`, `now()` and `current_date()` use the zone's
-current time too.
+current time too. So do the clock calls in a dataset's fields, aggregations and relationship conditions. A dataset's
+filters keep the database's clock, so a dataset's rows never depend on the zone.
 
 | `time_zone` on | What it does |
 |----------------|--------------|

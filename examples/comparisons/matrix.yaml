@@ -1275,8 +1275,9 @@ rows:
   intent: Join a fact to the dimension row valid at that time.
   origin: MetricFlow v1
   slayer:
-    verdict: partial
-    text: "A joined population with a range `on` condition (verified)."
+    verdict: 'yes'
+    how: "A relationship `condition` against the target's `range_keys` (verified)."
+    caveat: "`as_of()` carries the instant across hops; a joined population takes any range condition (verified)."
   malloy:
     verdict: partial
     text: A range join in SQL.

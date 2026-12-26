@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.errors import (
     AmbiguousReferenceError,
+    AsOfOutsideConditionError,
     ArrayAggOrderError,
     NameCollisionError,
     AggArgumentError,
@@ -70,10 +71,11 @@ from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
-from slayer.core.keys import display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
+from slayer.core.keys import AsOfKey, display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
 from slayer.engine.relative_grains import (
     check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
 )
+from slayer.core.relationship_condition import in_condition_binding
 from slayer.core.relationship_walker import (
     canonical_token,
     observe_read,
@@ -126,6 +128,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    AsOf,
     sql_array_agg,
     wildcard_ref,
     map_partition_keys,
@@ -680,10 +683,21 @@ def _bind(
     if isinstance(parsed, Filtered):
         return _bind_filtered_term(parsed, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
                                    metric_ctx=metric_ctx)
+    if isinstance(parsed, AsOf):
+        return _bind_as_of()
     _refuse_partition_marker(parsed)
     raise ValueError(
         f"Unsupported ParsedExpr node: {type(parsed).__name__}"
     )
+
+
+def _bind_as_of() -> AsOfKey:
+    """``as_of()``: the instant a join path carries, bound only in a relationship's condition."""
+    if not in_condition_binding():
+        raise AsOfOutsideConditionError(
+            summary="as_of() reads the instant a join path carries, and is valid only in a relationship's condition",
+            suggestion="read a field of the row, or declare the relationship's condition with as_of()")
+    return AsOfKey()
 
 
 def _refuse_partition_marker(parsed: ParsedExpr) -> None:
@@ -2566,7 +2580,7 @@ def _bind_agg_source(
     if isinstance(bound, (FieldKey, FieldSqlKey, StarKey)):
         return bound
     if _carries_aggregate(bound):
-        if isinstance(bound, (SqlFragmentKey, ArrayLiteralKey, RelativeGrainKey, FillMemberKey)):
+        if isinstance(bound, (SqlFragmentKey, ArrayLiteralKey, RelativeGrainKey, FillMemberKey, AsOfKey)):
             raise _not_an_aggregation_source(bound, agg=parsed.agg)
         return bound
     # A row-level expression; a field carrying ``DatasetField.filter`` desugars to ``CASE WHEN``.

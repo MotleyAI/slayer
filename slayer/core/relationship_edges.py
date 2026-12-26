@@ -13,7 +13,7 @@ from slayer.core.relationship_walker import OrientedRelationship, declared_token
 from slayer.core import vocabulary
 from slayer.core.names import check_name
 from slayer.core.models import (
-    DatasetRelationship, SlayerDataset, _check_relationship_keys, check_relationship_key_lists,
+    DatasetRelationship, SlayerDataset, _check_relationship_keys, check_relationship_key_lists, condition_identity,
 )
 
 __all__ = [
@@ -110,6 +110,12 @@ def _check_unique(matches: list[_Candidate], *, label: str) -> None:
         raise QueryExtensionError(f"The {label} matches {len(matches)} edges ({names}); name the edge it means.")
 
 
+def _same_condition(candidate: _Candidate, *, relationship: DatasetRelationship, declaring: str) -> bool:
+    """Does ``candidate`` join on ``relationship``'s condition? A condition reads from its declaring side."""
+    mine, theirs = condition_identity(candidate.relationship.condition), condition_identity(relationship.condition)
+    return mine == theirs and (mine is None or candidate.declaring == declaring)
+
+
 def _cardinality_label(cardinality: RelationshipCardinality | None) -> str:
     return cardinality.value if cardinality is not None else "unset"
 
@@ -148,8 +154,14 @@ class EdgeMerge:
                     f"The {label} is named like the edge {relationship.name!r}, which joins on "
                     f"{sorted(match.pairs)}; use another name or the edge's from_columns and to_columns."
                 )
+            if not _same_condition(match, relationship=relationship, declaring=declaring):
+                raise QueryExtensionError(
+                    f"The {label} is named like the edge {relationship.name!r}, which joins on another condition; "
+                    f"use another name or the edge's condition."
+                )
             return self._reuse(match, relationship=relationship, extended=declaring, label=label, alias=None)
-        matches = [c for c in candidates if c.pairs == pairs]
+        matches = [c for c in candidates
+                   if c.pairs == pairs and _same_condition(c, relationship=relationship, declaring=declaring)]
         _check_unique(matches, label=label)
         target_spelling = target.spelling if target is not None else relationship.to
         declared = relationship.name if relationship.name != target_spelling else None

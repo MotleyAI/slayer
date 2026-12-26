@@ -21,6 +21,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.warnings import TimeZoneUndeclaredWarning
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects.base import SqlDialect
+from slayer.sql.render.clock import read_marked_clocks
 
 Context = Literal["value", "stored"]
 VALUE: Context = "value"
@@ -198,7 +199,8 @@ def mark_read(column: exp.Column, site: ReadSite) -> exp.Column:
 
 
 def apply_reads(tree: Expression, *, dialect: SqlDialect, setting: ZoneSetting) -> Expression:
-    """``tree`` with every marked column read through the read path."""
+    """``tree`` with every marked column and clock call read through the read path."""
+    tree = read_marked_clocks(tree, dialect=dialect)
     marked = [c for c in tree.find_all(exp.Column) if isinstance(c.meta.get(SITE_MARK), ReadSite)]
     for column in marked:
         site = column.meta.pop(SITE_MARK)

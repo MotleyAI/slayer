@@ -61,6 +61,8 @@ Most features work on every database. These do not:
 | Windowed `COUNT(DISTINCT …)`, `MEDIAN`, `PERCENTILE_CONT` | DuckDB, Snowflake, Oracle. Spark and Databricks run the last two. | See [Window functions](#window-functions) |
 | A filter on a related dataset that can match a missing row, such as `customers.tier = 'gold' or orders.status = 'ok'` | Postgres, SQLite, DuckDB, MySQL 8.0.14 or later, MariaDB | ClickHouse, BigQuery, older MySQL |
 | A [read-only connection](#read-only-connections) | SQLite, DuckDB, Postgres, MySQL, MariaDB, ClickHouse, Oracle, MotherDuck, Redshift | Every other database |
+| A [relationship condition](concepts/datasets.md#relationship-conditions) | Every database. ClickHouse needs server 24.12 or later, and at least one key field. | |
+| The native as-of join for an [as-of key](concepts/datasets.md#as-of-keys) | DuckDB, MotherDuck, ClickHouse, Snowflake | Every other database joins on the computed end instead, with the same rows. |
 
 MotherDuck runs DuckDB's SQL, so it supports what DuckDB supports.
 
@@ -313,6 +315,8 @@ short form.
 
 ### ClickHouse
 
+- A [relationship condition](concepts/datasets.md#relationship-conditions) needs server 24.12 or later. A relationship
+  with a condition and no key fields does not run on any version.
 - A filter across a to-many relationship needs server 25.4. So does a filter on a list in a related dataset.
 - A query that reads a list's items and filters across a to-many relationship needs 25.8.
 - `json_value` reads `JSON` and `Object` columns directly. Re-ingest datasets ingested before this was added.

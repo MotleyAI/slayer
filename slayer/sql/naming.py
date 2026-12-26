@@ -27,6 +27,8 @@ from slayer.core.enums import (
 from slayer.core.errors import IdentifierCollisionError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.keys import (
+    AS_OF,
+    AsOfKey,
     FillMemberKey,
     RelativeGrainKey,
     PathToken,
@@ -818,6 +820,8 @@ def key_tree(key: ValueKey) -> NameNode:  # NOSONAR(S3776) — explicit dispatch
         return NameExpression(parts=(key.op, *map(key_tree, key.keys)))
     if isinstance(key, FillMemberKey):
         return NameExpression(parts=("fill", key_tree(key.member), key_tree(key.values)))
+    if isinstance(key, AsOfKey):
+        return NameExpression(parts=(AS_OF,))
     raise TypeError(f"The namer has no rule for key kind {type(key).__name__}")
 
 

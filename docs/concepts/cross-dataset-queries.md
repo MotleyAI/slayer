@@ -164,6 +164,9 @@ Recommended root dataset: `orders`
 Relationships live on datasets. [Ingestion](ingestion.md) adds them from foreign keys, and you add the rest. See
 [Relationships](datasets.md#relationships).
 
+A relationship can also join on a [condition](datasets.md#relationship-conditions), such as the version of a row that
+was valid on the order's date.
+
 ## Reference
 
 ### Multi-hop dimensions

@@ -7,8 +7,10 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from slayer.core.enums import JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousRelationshipPathError
 from slayer.core.keys import FieldKey, FieldSqlKey, ValueKey
-from slayer.core.models import DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.models import DatasetRelationship, RelationshipOrigin, SlayerDataset, condition_identity
+from slayer.core.relationship_condition import ConditionRef, condition_reading, respelled_condition
 from slayer.core.relationship_walker import OrientedRelationship, follow, neighbors, unobserved
+from slayer.core.syntax import DottedRef, Ref
 from slayer.core.scope import InheritedEdge, PassThrough, StageField
 
 __all__ = [
@@ -16,7 +18,7 @@ __all__ = [
     "pass_through",
 ]
 
-_EdgeId = Tuple[str, str, str, Optional[str], frozenset]
+_EdgeId = Tuple[str, str, str, Optional[str], frozenset, Optional[str]]
 _Position = Tuple[_EdgeId, ...]
 
 
@@ -45,7 +47,8 @@ def _renamed_base(dataset: Optional[SlayerDataset], leaf: str) -> bool:
 
 
 def _edge_id(edge: OrientedRelationship) -> _EdgeId:
-    return (edge.declaring_dataset, edge.source_dataset, edge.to, edge.name, frozenset(edge.column_pairs))
+    return (edge.declaring_dataset, edge.source_dataset, edge.to, edge.name, frozenset(edge.column_pairs),
+            condition_identity(edge.condition))
 
 
 def _pairs(pairs: Iterable[Sequence[str]]) -> frozenset:
@@ -59,8 +62,9 @@ def _declaration(edge: OrientedRelationship, datasets_by_name: Mapping[str, Slay
     forward = edge.source_dataset == edge.declaring_dataset
     target = edge.to if forward else edge.source_dataset
     pairs = _pairs(edge.column_pairs if forward else [(t, s) for s, t in edge.column_pairs])
-    return next((j for j in declaring.relationships
-                 if j.to == target and j.name == edge.name and _pairs(j.column_pairs) == pairs), None)
+    condition = condition_identity(edge.condition)
+    return next((j for j in declaring.relationships if j.to == target and j.name == edge.name
+                 and _pairs(j.column_pairs) == pairs and condition_identity(j.condition) == condition), None)
 
 
 def _origin(
@@ -76,6 +80,7 @@ def _origin(
         dataset=declaring.name, dataset_spelling=declaring.spelling,
         relationship=declaration.name or (target.spelling if target is not None else declaration.to),
         to=declaration.to, name=declaration.name, pairs=_pairs(declaration.column_pairs), forward=forward,
+        condition=condition_identity(declaration.condition),
     )
 
 
@@ -183,7 +188,10 @@ def _inherit(
     own, proxy = names.get(at, {}), names.get((*at, _edge_id(edge)), {})
     picked = [own.get(d) or proxy.get(t) for d, t in edge.column_pairs]
     declaration = _declaration(edge, datasets_by_name)
-    if declaration is None or not picked or any(c is None for c in picked):
+    condition = _stage_condition(edge, own=own) if edge.condition is not None else None
+    if declaration is None or any(c is None for c in picked) or (edge.condition is not None and condition is None):
+        return None
+    if not picked and condition is None:
         return None
     from_columns = tuple(c for c in picked if c is not None)
     return InheritedEdge(
@@ -192,4 +200,27 @@ def _inherit(
         cardinality=_cardinality(edge, keys=from_columns, grain=grain),
         trusted=edge.trusted,
         origin=_origin(edge, declaration, datasets_by_name),
+        condition=condition,
     )
+
+
+def _stage_condition(edge: OrientedRelationship, *, own: Mapping[str, str]) -> Optional[str]:
+    """``edge``'s condition as the stage declares it: each field of the stage's side read by the stage field passing
+    it through, the other side's qualified as the inherited edge names its target; ``None`` when a field of the
+    stage's side is not passed through, or the condition reads ``as_of()`` or has no portable form."""
+    declared_target = edge.to if edge.forward else edge.source_dataset
+    qualifier = edge.name or declared_target
+    reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset, qualifier=qualifier)
+    if reading is None or reading.problem is not None or reading.uses_as_of:
+        return None
+    stage_side = "source" if edge.forward else "target"
+    target_qualifier = edge.name or edge.to
+
+    def respell(ref: ConditionRef) -> Optional[Ref | DottedRef]:
+        if ref.side == stage_side:
+            name = own.get(ref.field)
+            return Ref(name=name, quoted=True) if name is not None else None
+        return DottedRef(parts=(target_qualifier, ref.field), quoted=True, quoted_parts=(False, True))
+
+    return respelled_condition(condition=edge.condition, declaring=edge.declaring_dataset, qualifier=qualifier,
+                               respell=respell)

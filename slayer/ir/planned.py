@@ -34,6 +34,7 @@ from slayer.core.keys import (
     walk_value_keys,
 )
 from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDataset
+from slayer.core.relationship_walker import OrientedRelationship
 from slayer.core.scope import StageSchema, StaleSpelling
 from slayer.core.time_zones import CIVIL
 from slayer.core.warnings import DateOnlyMidnightWarning
@@ -347,6 +348,8 @@ class SemiJoinHop(BaseModel):
     lateral: Optional[str] = None
     #: A provably but untrusted to-one hop: its target is read through its distinct projection.
     untrusted: bool = False
+    #: A conditioned hop's edge, oriented from the parent node to the hop; its condition joins it beside the pairs.
+    edge: Optional[OrientedRelationship] = None
 
     @property
     def node_id(self) -> str:

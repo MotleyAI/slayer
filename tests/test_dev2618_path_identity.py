@@ -18,6 +18,7 @@ from slayer.core.relationship_walker import OrientedRelationship, list_child_nam
 from slayer.core.time_spine import TIME_SPINE_DATASET
 
 from tests._dev2212_fixtures import rows, table
+from tests import _conditioned_fixtures as cf
 from tests._dev2217_fixtures import strict_error
 from tests._dev2618_fixtures import (
     BACKENDS,
@@ -296,3 +297,79 @@ def test_the_class_search_is_bounded(monkeypatch: pytest.MonkeyPatch, search: st
         assert count_routes(root=datasets["a0"], target=f"a{levels}", datasets_by_name=datasets) == 1
     # 2**8 = 256 member routes; the search expands a bounded number of states, never each member.
     assert expanded <= 20 * len(datasets)
+
+
+# --------------------------------------------------------------------------- #
+# Conditioned hops in route search (spec: models/relationship-conditions › A conditioned hop is its own path)
+# --------------------------------------------------------------------------- #
+def _versioned() -> dict[str, SlayerDataset]:
+    """``orders`` with ``tier_at_sale`` and ``tier_now``, both on ``customer_id``, and nothing else to ``tier_history``."""
+    return _by_name([cf.orders_dataset(relationships=[cf.tier_at_sale(), cf.tier_now()]),
+                     cf.tier_history_dataset(relationships=[])])
+
+
+def _bands(*, range_key: bool) -> dict[str, SlayerDataset]:
+    """``emp`` with two keyless conditioned edges to ``salgrade``."""
+    floor = cf.rel("salgrade", condition="sal >= grade_floor.losal", name="grade_floor")
+    return _by_name([cf.emp_dataset(relationships=[cf.rel("salgrade", condition=cf.BAND, name="grade"), floor]),
+                     cf.salgrade_dataset(with_range_key=range_key)])
+
+
+def test_two_conditioned_hops_on_one_key_are_two_routes() -> None:
+    datasets = _versioned()
+    assert count_routes(root=datasets["orders"], target="tier_history", datasets_by_name=datasets) == 2
+
+
+def test_interval_hops_are_to_one_routes() -> None:
+    datasets = _versioned()
+    found = routes(root=datasets["orders"], target="tier_history", datasets_by_name=datasets,
+                   hop_filter=HopFilter.TO_ONE)
+    assert sorted(_tokens(found)) == [("tier_at_sale",), ("tier_now",)]
+
+
+def test_two_keyless_conditioned_hops_are_two_routes() -> None:
+    datasets = _bands(range_key=False)
+    assert count_routes(root=datasets["emp"], target="salgrade", datasets_by_name=datasets) == 2
+
+
+def test_only_the_band_hop_is_a_to_one_route() -> None:
+    datasets = _bands(range_key=True)
+    found = routes(root=datasets["emp"], target="salgrade", datasets_by_name=datasets, hop_filter=HopFilter.TO_ONE)
+    assert _tokens(found) == [("grade",)]
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_anchored_target_of_two_interval_hops_is_ambiguous(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        query = cf.q(population="orders", dimensions=["tier_history.tier"], metrics=[cf.REVENUE])
+        with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
+            await eng.execute(query)
+    assert "tier_at_sale" in str(refused.value), str(refused.value)
+    assert "tier_now" in str(refused.value), str(refused.value)
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_anchored_target_of_one_interval_hop_takes_it(cond_backend: str) -> None:
+    datasets = cf.all_datasets(orders=cf.orders_dataset(relationships=[cf.tier_at_sale()]))
+    async with cf.engine(cond_backend, datasets) as eng:
+        got = await cf.revenue_by(eng, "tier_history.tier", population="orders")
+    assert got == cf.TIER_AT_SALE_REVENUE
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_anchored_band_target_takes_the_band_hop(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(population="emp", dimensions=["salgrade.grade"],
+                                      metrics=[{"metric": "count(emp.*)", "alias": "n"}]))
+    assert cf.by(resp, "salgrade.grade", "n") == {1: 1, 3: 1, 4: 1, 5: 1}
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_anchored_target_of_two_unproven_band_hops_is_ambiguous(cond_backend: str) -> None:
+    datasets = cf.all_datasets(**_bands(range_key=False))
+    async with cf.engine(cond_backend, datasets) as eng:
+        query = cf.q(population="emp", dimensions=["salgrade.grade"],
+                                   metrics=[{"metric": "count(emp.*)", "alias": "n"}])
+        with pytest.raises(UnresolvableDimensionRelationshipError) as refused:
+            await eng.execute(query)
+    assert "grade_floor" in str(refused.value), str(refused.value)

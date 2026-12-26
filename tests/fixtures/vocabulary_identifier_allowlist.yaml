@@ -398,6 +398,7 @@ carve_outs:
   - {name: _read_measure_catalog, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _refuse_view_source_measures, file: slayer/engine/query_engine.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: list_columns, file: slayer/engine/query_engine.py, reason: "result-set column"}
+  - {name: _require_conditioned_joins, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: expected_columns, file: slayer/engine/response_meta.py, reason: "physical database or result-set column"}
   - {name: measures, file: slayer/engine/response_meta.py, reason: "deprecated twin until 3.0"}
@@ -626,6 +627,8 @@ carve_outs:
   - {name: column_types, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_of_sa_type, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_of_type_name, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
+  - {name: conditioned_join_refusal, file: slayer/sql/dialects/base.py, reason: "SQL JOIN as an operation"}
+  - {name: conditioned_joins_gated, file: slayer/sql/dialects/base.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: columns_query, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
   - {name: read_column, file: slayer/sql/dialects/bigquery.py, reason: "physical database or result-set column"}
@@ -639,6 +642,8 @@ carve_outs:
   - {name: column_comments_query, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
   - {name: joined_operand_column, file: slayer/sql/dialects/clickhouse.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_types, file: slayer/sql/dialects/clickhouse.py, reason: "physical database or result-set column"}
+  - {name: conditioned_join_refusal, file: slayer/sql/dialects/clickhouse.py, reason: "SQL JOIN as an operation"}
+  - {name: conditioned_joins_gated, file: slayer/sql/dialects/clickhouse.py, reason: "SQL JOIN as an operation"}
   - {name: _plain_index_columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
   - {name: describe_cursor_column, file: slayer/sql/dialects/duckdb.py, reason: "physical database or result-set column"}
@@ -730,6 +735,9 @@ carve_outs:
   - {name: src_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_exists, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: measure, file: slayer/sql/generator.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: _append_path_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _conditioned_join, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _semi_join_condition, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: minted_column, file: slayer/sql/minted_columns.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _join_alias_memo, file: slayer/sql/naming.py, reason: "SQL JOIN as an operation"}
   - {name: _join_alias_used, file: slayer/sql/naming.py, reason: "SQL JOIN as an operation"}
@@ -1044,3 +1052,6 @@ carve_outs:
   - {name: _first_model_scoped_metric, file: slayer/memories/resolver.py, reason: "Ossie's semantic model (the document)"}
   - {name: _model_scoped_metric, file: slayer/memories/resolver.py, reason: "Ossie's semantic model (the document)"}
   - {name: _live_model_scoped_metric, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _column, file: slayer/engine/relationship_conditions.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _column_side, file: slayer/sql/conditioned_joins.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: column, file: slayer/sql/conditioned_joins.py, reason: "SQL column in a SQL AST, statement or wire surface"}

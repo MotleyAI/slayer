@@ -146,6 +146,8 @@ def _absent_properties(exc: BaseException, *, table: str) -> bool:
 
 
 class PrestoDialect(PrestoFamilyDialect):
+    greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '292278994-08-17 07:12:55.807'"
     enforces_unique_keys: ClassVar[bool] = False
     sqlglot_name: str = "presto"
     database_name: ClassVar[str] = "Presto"

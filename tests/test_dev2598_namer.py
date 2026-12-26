@@ -15,6 +15,7 @@ import pytest
 from slayer.core.enums import DataType, TimeGranularity
 from slayer.core.keys import (
     VALUE_KEY_TYPES,
+    AsOfKey,
     FillMemberKey,
     RelativeGrainKey,
     AggregateKey,
@@ -175,6 +176,7 @@ SAMPLES: dict[type, ValueKey] = {
     AttachedKey: AttachedKey(attach="a0", on=(("s0", _STATUS),)),
     FillMemberKey: FillMemberKey(member=_STATUS, values=FieldKey(path=("statuses",), leaf="name")),
     RelativeGrainKey: RelativeGrainKey(op="plus", keys=(_STATUS,)),
+    AsOfKey: AsOfKey(),
 }
 
 #: The kinds whose name the spec fixes.

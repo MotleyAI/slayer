@@ -14,6 +14,8 @@ from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
+from tests import _conditioned_fixtures as cf
+from tests._conditioned_audit_fixtures import expected_rows
 from tests._dev2501_fixtures import JOINED_RELATION_ERROR, joined, raise_inside
 from tests._slayer_sql_fixtures import MODULE_LOOP, Backend, assert_rows, result_rows, seal_database
 from tests._slayer_sql_unnest_fixtures import SHOP_DS, lists_only, unnest_engine, unnest_fixtures
@@ -195,3 +197,50 @@ async def test_a_path_past_a_lists_elements_is_refused_at_save(backend: Backend,
         with pytest.raises(SlayerError) as raised:
             await engine.storage.save_dataset(bad)
     assert "u.nothing" in str(raised.value)
+
+
+# --------------------------------------------------------------------------- #
+# An unnest step through a conditioned relationship (spec: models/relationship-conditions › A joined population
+# follows a conditioned relationship)
+# --------------------------------------------------------------------------- #
+AT_SALE = unnest("cross", "o.tier_at_sale", "t")
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_unnest_through_a_conditioned_relationship_keeps_the_rows_it_selects(cond_backend: str) -> None:
+    query = {"population": joined("orders", "o", AT_SALE), "dimensions": ["t.tier"],
+             "metrics": [{"metric": "sum(o.amount)", "alias": "revenue"}]}
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(query)
+    assert cf.by(resp, "t.tier") == {"silver": 100.0, "gold": 500.0, "bronze": 50.0}
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_left_unnest_through_a_conditioned_relationship_pads_unmatched_rows(cond_backend: str) -> None:
+    step = unnest("left", "o.tier_at_sale", "t", on="true")
+    query = {"population": joined("orders", "o", step), "dimensions": ["o.id", "t.tier"],
+             "distinct_dimension_values": False}
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(query)
+    assert cf.rows(resp, "o.id", "t.tier") == expected_rows(
+        (1, "silver"), (2, "gold"), (3, "gold"), (4, None), (5, "bronze"), (6, None))
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_unnest_through_a_band_relationship(cond_backend: str) -> None:
+    query = {"population": joined("emp", "e", unnest("cross", "e.grade", "g")), "dimensions": ["e.ename", "g.grade"],
+             "distinct_dimension_values": False}
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(query)
+    assert cf.rows(resp, "e.ename", "g.grade") == expected_rows(("A", 1), ("B", 3), ("C", 4), ("D", 5))
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_an_unnest_through_an_as_of_relationship_carries_no_instant(cond_backend: str) -> None:
+    query = {"population": joined("plan_history", "p", unnest("cross", "p.plan", "pl")), "dimensions": ["pl.name"],
+             "metrics": ["count(*)"]}
+    async with cf.engine(cond_backend) as eng:
+        with pytest.raises(SlayerError) as refused:
+            await eng.execute(query)
+    assert "plan" in str(refused.value), str(refused.value)
+    assert "instant" in str(refused.value), str(refused.value)

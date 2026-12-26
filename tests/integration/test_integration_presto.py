@@ -30,6 +30,7 @@ import docker  # ALLOW(import-not-top): optional DB driver, gated by pytest.impo
 from tests.integration import _presto_container  # ALLOW(import-not-top): imports the drivers gated above
 from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): imports the drivers gated above  # noqa: F401 — collected fixtures
     CATALOG,
+    ConditionedRelationshipsChecks,
     DOTTED_CATALOG_PROPERTIES,
     DS,
     CrossModelAndMultistageChecks,
@@ -62,6 +63,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     base_env,
     base_storage,
     comments_ds,
+    conditioned_storage,
     cross_dataset_env,
     dates,
     dates_storage,
@@ -221,6 +223,10 @@ class TestPrestoPortableLibrary(PortableLibraryChecks):
 
 
 class TestPrestoWindows(WindowsChecks):
+    pass
+
+
+class TestPrestoConditionedRelationships(ConditionedRelationshipsChecks):
     pass
 
 

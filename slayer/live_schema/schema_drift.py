@@ -76,6 +76,7 @@ from slayer.core.syntax import (
 )
 from slayer.database import sqlite_introspect
 from slayer.ontology.findings import OntologyFinding
+from slayer.live_schema.range_key_check import RangeKeyFinding
 from slayer.database.client import SqlClient, render_type_probe
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.reflection import ResultColumnType, SchemaLocation
@@ -342,11 +343,11 @@ class NarrowedAccessFinding(BaseModel):
 
 
 #: Validation entries that report rather than delete (cleanup writes an untyped finding in).
-REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding)
+REPORT_ONLY_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding)
 
 #: One entry of a ``validate_datasets`` report.
 DriftReportEntry = (EditDatasetDelete | WholeDatasetDelete | NarrowedAccessFinding | RetypeFinding | UntypedFinding
-                    | OntologyFinding)
+                    | OntologyFinding | RangeKeyFinding)
 
 
 def unloadable_dataset_delete(*, error: StoredDocumentLoadError) -> WholeDatasetDelete:
