@@ -7,10 +7,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from slayer.core.enums import McpFlavor
 from slayer.core.markdown import markdown_sections, section_anchors
 from slayer.core.models import SlayerDataset
 from slayer.core.names import entity_reference
 from slayer.core.query import SlayerQuery
+from slayer.engine.slayer_sql import printed_statement
 from slayer.inspect.truncation import truncate_description
 from slayer.memories.models import Memory
 from slayer.search.render import first_paragraph
@@ -27,13 +29,33 @@ def dataset_ids(dataset: SlayerDataset) -> list[str]:
             *(entity_reference(ds, dataset.name, a.name) for a in dataset.aggregations)]
 
 
-def query_payload(query: SlayerQuery) -> Any:
-    """``query`` in the JSON shape a ``search`` memory hit carries."""
-    return json.loads(query.model_dump_json())
+def query_payload(query: SlayerQuery | dict[str, Any] | list[Any], *, flavor: McpFlavor = McpFlavor.JSON) -> Any:
+    """A stored query (or stage list) as a reply carries it: in the ``sql`` flavour the statement it prints as, else,
+    or when it does not print, its JSON."""
+    if flavor is McpFlavor.SQL:
+        statement = printed_statement(query)
+        if statement is not None:
+            return statement
+    if isinstance(query, list):
+        return [json.loads(q.model_dump_json()) if isinstance(q, BaseModel) else q for q in query]
+    return json.loads(query.model_dump_json()) if isinstance(query, SlayerQuery) else query
 
 
-def query_markdown(query: SlayerQuery) -> str:
-    return f"```json\n{json.dumps(query_payload(query), indent=2)}\n```"
+def query_markdown(query: SlayerQuery | list[Any], *, flavor: McpFlavor = McpFlavor.JSON) -> str:
+    """A stored query as a fenced block in its printed language."""
+    payload = query_payload(query, flavor=flavor)
+    if isinstance(payload, str):
+        return f"```sql\n{payload}\n```"
+    return f"```json\n{json.dumps(payload, indent=2)}\n```"
+
+
+def printed_hits(payload: dict[str, Any], *, flavor: McpFlavor) -> dict[str, Any]:
+    """A dumped search response, each hit's stored query as ``query_payload`` prints it."""
+    if flavor is McpFlavor.JSON:
+        return payload
+    results = [{**hit, "query": query_payload(hit["query"], flavor=flavor)} if hit.get("query") else hit
+               for hit in payload.get("results", [])]
+    return {**payload, "results": results}
 
 
 class Learnings(BaseModel):
@@ -43,6 +65,7 @@ class Learnings(BaseModel):
     wanted: list[str]
     compact: bool = False
     max_chars: int | None = None
+    flavor: McpFlavor = McpFlavor.JSON
 
     @classmethod
     def none(cls) -> Learnings:
@@ -80,7 +103,7 @@ class Learnings(BaseModel):
                 (f"memory:{memory.id}", truncate_description(memory.learning, self.max_chars) or "")]
             lines += [f"- **{label}** ({matched}): {text}" for label, text in shown]
             if memory.query is not None:
-                lines += ["", query_markdown(memory.query), ""]
+                lines += ["", query_markdown(memory.query, flavor=self.flavor), ""]
         return "\n".join(lines).rstrip()
 
     def payload(self) -> list[dict[str, Any]]:
@@ -98,7 +121,7 @@ class Learnings(BaseModel):
         if shown:
             entry["sections"] = [{"section": ref, "text": text} for ref, text in shown]
         if memory.query is not None:
-            entry["query"] = query_payload(memory.query)
+            entry["query"] = query_payload(memory.query, flavor=self.flavor)
         return entry
 
     def with_markdown(self, body: str) -> str:
@@ -113,9 +136,10 @@ class Learnings(BaseModel):
 
 
 async def find_learnings(storage: StorageBackend, *, wanted: list[str], compact: bool, max_chars: int | None,
-                         exclude: str | None = None, failures: DocumentLoadFailures | None = None) -> Learnings:
+                         exclude: str | None = None, failures: DocumentLoadFailures | None = None,
+                         flavor: McpFlavor = McpFlavor.JSON) -> Learnings:
     """The memories the caller sees whose explicit entities meet ``wanted``, in store order; memory ``exclude`` left
     out."""
     candidates = await storage.list_memories(entities=wanted, failures=failures)
     found = [m for m in candidates if m.id != exclude and set(wanted) & set(m.explicit_entities)]
-    return Learnings(memories=found, wanted=wanted, compact=compact, max_chars=max_chars)
+    return Learnings(memories=found, wanted=wanted, compact=compact, max_chars=max_chars, flavor=flavor)

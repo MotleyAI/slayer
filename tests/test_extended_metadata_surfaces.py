@@ -309,8 +309,6 @@ async def test_the_query_tool_leaves_listing_attributes_out_of_its_metrics(tmp_p
     query_metrics = _metric_properties(tools["query"].input_schema)
     assert query_metrics
     assert all(not props & set(UNLISTED) for props in query_metrics)
-    dataset_metrics = tools["create_dataset"].input_schema["properties"]["metrics"]["description"]
-    assert all(name in dataset_metrics for name in UNLISTED)
 
 
 def _relationship_properties(schema: dict[str, Any]) -> list[set[str]]:

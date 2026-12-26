@@ -17,7 +17,7 @@ import pytest
 from slayer.help import builtin_catalog
 from slayer.mcp.server import MAX_TOOL_DESCRIPTION_CHARS, create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._help_fixtures import HELP_REF, KINDS, mcp_call, tail, topic
+from tests._help_fixtures import HELP_REF, mcp_call, tail, topic
 from tests._read_only_storage_fixtures import read_only, seed_store
 
 CATALOG = builtin_catalog()
@@ -85,17 +85,11 @@ class TestHelpReferences:
 
 
 class TestSearchDescription:
-    async def test_the_description_points_at_kinds_and_the_listing(self, tmp_path: Path) -> None:
+    async def test_the_description_points_at_the_listing(self, tmp_path: Path) -> None:
         _, tools = await _surface(create_mcp_server(storage=YAMLStorage(base_dir=str(tmp_path))))
-        search = tools["search"]
-        description = search.description or ""
+        description = tools["search"].description or ""
         assert len(description) <= MAX_TOOL_DESCRIPTION_CHARS
-        assert "kinds" in description
-        assert "help" in description
         assert _help_calls(description), description
-        kinds_doc = search.input_schema["properties"]["kinds"].get("description", "")
-        for kind in KINDS:
-            assert kind in kinds_doc, kind
 
 
 

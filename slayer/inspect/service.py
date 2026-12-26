@@ -10,7 +10,7 @@ from typing import Any, NamedTuple, TypeVar
 
 from slayer.core.document_text import parse_document_text
 from slayer.core.time_spine import TIME_SPINE_DATASET
-from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, respelled_token
+from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, deprecated_spelling, respelled_token
 from slayer.core.errors import (
     AmbiguousDatasetError,
     EntityResolutionError,
@@ -24,7 +24,7 @@ from slayer.core.models import Aggregation, DatasetField, DatasetMetric, SlayerD
 from slayer.core.query import SlayerQuery
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.ossie_content import AIContext, ai_instructions
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, McpFlavor
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import reads_source_measure
 from slayer.core.warnings import DeprecatedInputWarning
@@ -53,7 +53,7 @@ from slayer.inspect.dataset_render import (
 from slayer.inspect.learnings import Learnings, dataset_ids, find_learnings, query_markdown, query_payload
 from slayer.inspect.truncation import truncate_description
 from slayer.core.markdown import section_anchors, section_subtree, split_anchor
-from slayer.help import HELP_KIND, HelpCatalog, default_catalog, help_links
+from slayer.help import HELP_KIND, HelpCatalog, current_anchor, default_catalog, help_links, retired_links
 from slayer.memories.links import LinkedEntity, linked_entities
 from slayer.memories.models import Memory
 from slayer.memories.resolver import help_spelling, named_help_topic, resolve_entity
@@ -217,9 +217,9 @@ def _memory_full_text(memory: Memory, *, descriptions_max_chars: int | None) -> 
     return render_memory_text(memory=memory)
 
 
-def _with_query(text: str, query: SlayerQuery | None) -> str:
-    """``text`` followed by ``query`` as a JSON code block, when there is one."""
-    return text if query is None else "\n\n".join([text, query_markdown(query)])
+def _with_query(text: str, query: SlayerQuery | None, *, flavor: McpFlavor) -> str:
+    """``text`` followed by ``query`` as a code block, when there is one."""
+    return text if query is None else "\n\n".join([text, query_markdown(query, flavor=flavor)])
 
 
 def _with_linked_entities(body: str, linked: list[LinkedEntity]) -> str:
@@ -273,11 +273,14 @@ class InspectService:
         storage: StorageBackend,
         engine: SlayerQueryEngine | None = None,
         help_catalog: HelpCatalog | None = None,
+        flavor: McpFlavor = McpFlavor.JSON,
     ) -> None:
-        """``help_catalog`` defaults to the process default catalog."""
+        """``help_catalog`` defaults to the process default catalog; ``flavor`` is the language stored queries print
+        in."""
         self._storage = storage
         self._engine = engine
         self._help_catalog = help_catalog
+        self._flavor = flavor
 
     @property
     def help_catalog(self) -> HelpCatalog:
@@ -712,19 +715,19 @@ class InspectService:
             if full_text:
                 payload["text"] = full_text
             if query is not None:
-                payload["query"] = query_payload(query)
+                payload["query"] = query_payload(query, flavor=self._flavor)
             payload["linked_entities"] = [e.model_dump() for e in linked]
             learnings.into(payload)
             payload["warnings"] = warnings
             return _OneResult(canonical, False, json.dumps(payload))
-        text = description if compact else _with_query(full_text, query)
+        text = description if compact else _with_query(full_text, query, flavor=self._flavor)
         body = learnings.with_markdown(_with_linked_entities(text or "", linked))
         return _OneResult(canonical, False, self._markdown_with_warnings(body, warnings))
 
     async def _learnings(self, wanted: list[str], *, compact: bool, max_chars: int | None,
                          exclude: str | None = None) -> Learnings:
         return await find_learnings(self._storage, wanted=wanted, compact=compact, max_chars=max_chars,
-                                    exclude=exclude)
+                                    exclude=exclude, flavor=self._flavor)
 
     def _section_result(self, *, text: str, reference: str, anchor: str, entity_type: str, fmt: str,
                         max_chars: int | None, warnings: list[str]) -> _OneResult:
@@ -769,12 +772,17 @@ class InspectService:
             topic = catalog.require(spelled[0])
             warnings = [*warnings, *spelled[1]]
         if anchor is not None:
-            return self._section_result(text=topic.body, reference=f"{topic.reference}#{anchor}", anchor=anchor,
+            current = current_anchor(topic.id, anchor)
+            if current != anchor:
+                warnings = [*warnings, deprecated_spelling(f"{topic.reference}#{anchor}",
+                                                           f"{topic.reference}#{current}").human_message()]
+            return self._section_result(text=topic.body, reference=f"{topic.reference}#{current}", anchor=current,
                                         entity_type=HELP_KIND, fmt=fmt, max_chars=descriptions_max_chars,
                                         warnings=warnings)
         body = truncate_description(text=topic.body, max_chars=descriptions_max_chars) or ""
         linked = [LinkedEntity(id=t.reference, kind=HELP_KIND, description=t.description)
                   for t in help_links(topic, catalog=catalog)]
+        warnings = [*warnings, *(deprecated_spelling(old, new).human_message() for old, new in retired_links(topic))]
         learnings = await self._learnings([topic.reference], compact=False, max_chars=descriptions_max_chars)
         if fmt == "json":
             return _OneResult(topic.reference, False, json.dumps(learnings.into({
@@ -953,6 +961,7 @@ class InspectService:
             format=fmt,
             sections=sections,
             descriptions_max_chars=descriptions_max_chars,
+            flavor=self._flavor,
         )
         if fmt == "json":
             payload = _with_concepts(json.loads(rendered), dataset=dataset, held=held)

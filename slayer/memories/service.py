@@ -20,7 +20,9 @@ wrappers catch and format them per their convention.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
 
+from slayer.core.errors import UnstorableStatementError
 from slayer.core.markdown import link_targets
 from slayer.core.query import SlayerQuery, broadcast_deprecations
 from slayer.help import HelpCatalog
@@ -38,9 +40,12 @@ from slayer.engine.legacy_references import qualified_input
 from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
 
+if TYPE_CHECKING:
+    from slayer.engine.slayer_sql import StatementQueries
+
 
 QueryInput = SlayerQuery | dict
-LinkedEntities = list[str] | SlayerQuery | dict
+LinkedEntities = list[str] | SlayerQuery | dict | str
 
 
 def _coerce_query(query: QueryInput) -> SlayerQuery:
@@ -98,9 +103,34 @@ class MemoryService:
     Memory write-side tools (``save_memory`` / ``forget_memory``).
     Retrieval is handled by :class:`slayer.search.service.SearchService`."""
 
-    def __init__(self, storage: StorageBackend, *, help_catalog: HelpCatalog | None = None) -> None:
+    def __init__(self, storage: StorageBackend, *, help_catalog: HelpCatalog | None = None,
+                 statement_queries: StatementQueries | None = None) -> None:
+        """``statement_queries`` reads a SLayer SQL statement given as ``linked_entities``."""
         self._storage = storage
         self._help_catalog = help_catalog
+        self._statement_queries = statement_queries
+
+    async def _resolve_listed(self, references: list, *, canonical: list[str], warnings: list[str]) -> None:
+        """Each of ``references`` resolved strictly, its canonical forms and warnings appended."""
+        for raw in references:
+            if not isinstance(raw, str):
+                raise ValueError(f"linked_entities list items must be strings; got {type(raw).__name__}.")
+            result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
+            canonical.extend(result.canonical_forms)
+            warnings.extend(result.warnings)
+
+    async def _one_query(self, statement: str) -> dict[str, Any]:
+        """The one JSON query ``statement`` converts to; anything else is refused, nothing stored."""
+        if self._statement_queries is None:
+            raise ValueError("this surface takes no SLayer SQL statement as linked_entities; pass a query object.")
+        entries = await self._statement_queries(statement)
+        if len(entries) == 1 and "operation" not in entries[0]:
+            return entries[0]
+        shape = "a set query (UNION, INTERSECT or EXCEPT)" if any("operation" in e for e in entries) \
+            else f"{len(entries)} stages"
+        raise UnstorableStatementError(reason=(
+            f"a memory holds one query, and this statement converts to {shape}; save one SELECT without CTEs. "
+            "The statement can still be run as it is"))
 
     # ---- save_memory ---------------------------------------------------
 
@@ -122,6 +152,8 @@ class MemoryService:
         warnings: list[str] = []
         attached_query: SlayerQuery | None = None
 
+        if isinstance(linked_entities, str):
+            linked_entities = await self._one_query(linked_entities)
         linked = await canonical_text(learning, memory_id=id, storage=self._storage, help_catalog=self._help_catalog)
         if linked_entities is None or isinstance(linked_entities, list):
             if not linked_entities and not link_targets(linked.text):
@@ -129,15 +161,7 @@ class MemoryService:
                     "linked_entities must be a non-empty list of entity "
                     "references (or a SlayerQuery / dict), unless the learning links an entity."
                 )
-            for raw in linked_entities or []:
-                if not isinstance(raw, str):
-                    raise ValueError(
-                        f"linked_entities list items must be strings; "
-                        f"got {type(raw).__name__}."
-                    )
-                result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
-                canonical.extend(result.canonical_forms)
-                warnings.extend(result.warnings)
+            await self._resolve_listed(linked_entities or [], canonical=canonical, warnings=warnings)
         else:
             conversions: list = []
             [query] = await qualified_input([_coerce_query(linked_entities)], storage=self._storage,

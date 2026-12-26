@@ -27,8 +27,8 @@ with a finer bucket (`max(change(sum(x, partition_by=plus(date_trunc('day', ...)
 steps along that bucket when it is on the active time dimension's column or, with no time
 dimension, on the operand's only time column. Time-ordered
 transforms run separately for every combination of the other dimensions: grouped by
-store, `cumsum` gives one running total per store and `change` never compares one
-store with another.
+customer, `cumsum` gives one running total per customer and `change` never compares one
+customer with another.
 
 `change`, `change_pct` and `time_shift` match buckets by calendar, so a missing
 month gives NULL rather than comparing with an older one, and they read the bucket
@@ -44,19 +44,34 @@ non-NULL and non-zero); a false or missing bucket resets the run to 0.
 ## Ranking
 
 `rank` and `dense_rank` require `direction='desc'` (highest is 1) or `'asc'`; `ntile` and `percent_rank` default to
-`'asc'`. To break ties, pass sort keys instead of the value: `order_by=[desc(sum(orders.amount)), asc(stores.name)]`,
+`'asc'`. To break ties, pass sort keys instead of the value: `order_by=[desc(sum(orders.amount)), asc(customers.name)]`,
 each item `asc(…)` or `desc(…)` (aggregate, dimension or expression); never both a value and `order_by=`.
 `partition_by=` ranks within groups; its keys are any values the ranked cells determine. A NULL value (the first sort
-key) ranks NULL, so a rank filter drops it; a NULL later key sorts as the largest value. Top N per group is a filter:
-`rank(order_by=[desc(sum(orders.amount)), asc(stores.name)], partition_by=stores.region) <= 3`. Ossie's SQL windows
-also work: `RANK() OVER (PARTITION BY stores.region ORDER BY SUM(orders.amount) DESC)` ranks cells, and a window
-with no aggregate inside (`ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)`) is a column of
-its dataset computed over the rows the query's field filters keep, as SQL's `WHERE` applies before its windows; a filter
-on it applies after the windows. An unstated NULL placement sorts NULL largest.
+key) ranks NULL, so a rank filter drops it; a NULL later key sorts as the largest value. Top N per group is a filter,
+here the top customer of each region:
+
+```json flavor:json
+{"population": "orders", "dimensions": ["customers.regions.name", "customers.name"],
+ "metrics": ["sum(orders.amount)"],
+ "filters": ["rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1"]}
+```
+
+```sql flavor:sql
+SELECT customers.regions.name, customers.name, SUM(orders.amount) AS amount FROM orders GROUP BY 1, 2
+QUALIFY RANK() OVER (PARTITION BY customers.regions.name ORDER BY SUM(orders.amount) DESC) <= 1
+```
+
+SQL windows also work in expressions: `RANK() OVER (PARTITION BY customers.regions.name ORDER BY
+SUM(orders.amount) DESC)` ranks cells, and a window with no aggregate inside (`ROW_NUMBER() OVER (PARTITION BY
+orders.status ORDER BY orders.order_date)`) is a column of its dataset computed over the rows the query's field
+filters keep, as SQL's `WHERE` applies before its windows; a filter on it applies after the windows. An unstated
+NULL placement sorts NULL largest.
 
 ## Limits
 
 `partition_by=` is accepted on the rank family only; other transforms partition by
-the query's dimensions. Its keys are any values the ranked cells determine (`lower(orders.city)` by `orders.city`). A row-level field that is not a query dimension cannot be
-mixed into a transform's input. Whether a filter needs a stage around a transform:
-the query object's `name` field.
+the query's dimensions. Its keys are any values the ranked cells determine (`lower(customers.name)` by
+`customers.name`). A row-level field that is not a query dimension cannot be mixed into a transform's input. A
+filter on a transform's value applies after it, which is computed over every row the other filters keep; to drop
+rows a transform must still see, use a stage ([help:json_queries](help:json_queries),
+[help:sql_queries](help:sql_queries)).

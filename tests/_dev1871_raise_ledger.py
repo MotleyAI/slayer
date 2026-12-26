@@ -89,14 +89,14 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="time-axis", user=True, owner="checker"),
     _row(module=_WD, function="parse_window_duration", exc="WindowDurationError",
          message="Window duration must be a compact duration string like '90d', got …."
-         + SUGGEST + "Use syntax like '1y2m3w5d6h7min8s'.",
+         + SUGGEST + "Use syntax like '1y2m3w5d6h7min8s', e.g. '90d' or '3m'.",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_WD, function="parse_window_duration", exc="WindowDurationError",
          message="Window duration cannot be empty.",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_WD, function="parse_window_duration", exc="WindowDurationError",
          message="Invalid window duration '…'."
-         + SUGGEST + "Use syntax like '1y2m3w5d6h7min8s'.",
+         + SUGGEST + "Use syntax like '1y2m3w5d6h7min8s', e.g. '90d' or '3m'.",
          category="checker", family="local-partitioned", user=True, owner="checker"),
     _row(module=_WD, function="parse_window_duration", exc="WindowDurationError",
          message="Window duration parts must be positive in '…'.",

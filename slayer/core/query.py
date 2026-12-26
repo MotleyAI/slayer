@@ -32,7 +32,7 @@ from slayer.core.assignment import AtomicAssignment
 from slayer.core.deprecation import deprecated_input
 from slayer.core.direction import normalize_direction
 from slayer.core import vocabulary
-from slayer.core.enums import DataType, TimeGranularity, TypeKind, stored_datatype
+from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS, DataType, TimeGranularity, TypeKind, stored_datatype
 from slayer.core.errors import (
     Remedy,
     RemedyKind,
@@ -47,6 +47,7 @@ from slayer.core.errors import (
 )
 from slayer.core.field_expression import dialect_tokens
 from slayer.core.granularity import GranularitySpec, granularity_key
+from slayer.core.keys import SCALAR_SPECS
 from slayer.core.query_scoped_metric import QueryScopedMetricSchema, QueryScopedRelationshipSchema
 from slayer.core.models import (
     DatasetMetric,
@@ -915,13 +916,8 @@ class TimeDimension(QueryInput):
     date_range: Annotated[list[str | None] | None, BeforeValidator(_coerce_date_range)] = Field(
         default=None, json_schema_extra=_advertise_string_date_range,
         description=(
-            'The buckets to return: one period ("2025", "2025-Q1", "last month") or [lower, upper] '
-            'with either bound null (one-sided); a bound may be a {var} placeholder, written unquoted ("{start}"). '
-            "change, change_pct, time_shift and window= "
-            "aggregates read rows before the range (a forward time_shift, after it) by themselves, "
-            "so each month of 2025 with its "
-            'change vs the previous month is just "2025": never widen the range and drop rows '
-            "afterwards. cumsum starts at the range start."
+            'The buckets returned: one period ("2025", "last month") or [lower, upper], either bound null; a bound '
+            'may be "{start}". change, change_pct and time_shift read the rows before it by themselves.'
         ),
     )
     label: str | None = None
@@ -1582,7 +1578,7 @@ def _join_name(data: dict[str, Any]) -> str:
 
 
 class JoinedRelation(QueryInput):
-    """A joined population: ``dataset`` (``alias``) joined left to right by ``joins``; its rows are SQL's rows."""
+    """A joined population, as SQL's FROM: help:json_queries#joined-population."""
 
     _WHAT: ClassVar[str] = "a joined population"
 
@@ -1777,6 +1773,28 @@ def _parsed_identity(text: str, root: str | None) -> str:
     return text if node is None else quote_blind_metric_text(root_relative(node, root))
 
 
+_METRICS_DOC = (
+    'Values to return: expressions, or {"metric": ..., "alias": ...}. Every field, saved metric and row count '
+    "starts at its dataset: orders.amount, orders.revenue, count(orders.*); a bare name is an alias of this query, "
+    "else a semantic model's metric. Aggregates of different datasets combine, each over its own rows: "
+    "sum(orders.amount) / count(customers.*).\n"
+    "- partition_by= gives an aggregate a coarser grain, repeated on every row: "
+    "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name) is the share of the region, "
+    "partition_by=[] of the grand total; plus(k) / except(k) add or drop keys of the enclosing grain.\n"
+    "- window='90d' aggregates a trailing window ending at each time bucket: "
+    "count_distinct(orders.customer_id, window='90d').\n"
+    "- FILTER (WHERE c) keeps the rows where c holds: count(orders.*) FILTER (WHERE orders.status = 'paid').\n"
+    "- Nested: avg(sum(orders.amount, partition_by=[customers.regions.name, customers.id]), "
+    "partition_by=[customers.regions.name]) averages each region's customer totals.\n"
+    "- Transforms take an aggregate: cumsum(sum(orders.amount)), change_pct(sum(orders.amount)), "
+    "time_shift(sum(orders.amount), -1, 'year'); rank(sum(orders.amount), direction='desc') ranks, within groups "
+    "with partition_by=.\n"
+    f"Aggregations: {' '.join(sorted(BUILTIN_AGGREGATIONS))}. Transforms: {' '.join(sorted(ALL_TRANSFORMS))}. "
+    f"Scalar functions: {' '.join(sorted(SCALAR_SPECS))}. "
+    "More: inspect(reference=['help:aggregations', 'help:transforms'], entity_type='help')."
+)
+
+
 @vocabulary.input_object("query")
 class SlayerQuery(QueryInput):
     """User-facing query object — what to retrieve from a dataset, as names/references, no SQL."""
@@ -1787,46 +1805,18 @@ class SlayerQuery(QueryInput):
     name: str | None = Field(
         default=None,
         description=(
-            "Stage name. In a list of query objects every entry but the last carries a name, and "
-            "later stages use it as their population. A STAGE IS NOT NEEDED for top N per group "
-            "(filter on `rank(...)` in the same stage), for averaging or bucketing per-entity "
-            "totals (a nested aggregate, or a computed dimension with `partition_by`), or for "
-            "shares and totals (`partition_by`). A filter on a transform's value "
-            "(`rank(...) <= 3`, `cumsum(...) > 100`) applies after it, which is computed over "
-            "every row the other filters keep. Stages ARE "
-            "needed only to drop rows by a dimension or time condition that a cross-row value "
-            "must still see, or to join or reuse a whole result: a row filter or date_range "
-            "applies before a running total, lag / lead, rank, ntile, consecutive_periods or "
-            "`partition_by` total (change, change_pct, time_shift and window= still read past "
-            "date_range or a filter on their own time dimension, but not past other filters). "
-            "Compute the value "
-            "in an inner stage and filter in the outer one. An outer stage sees the inner "
-            "result's columns with dotted paths flattened to __: an inner dimension "
-            "customers.regions.name is customers__regions__name outside; a metric keeps its "
-            "name. More: "
-            'inspect(reference=["help:queries"], entity_type="help").'
+            "Stage name: in a list of query objects every entry but the last has one, and later stages read it as "
+            "their population. One stage already does top N per group, shares and nested totals: "
+            'inspect(reference="help:json_queries#stages", entity_type="help").'
         ),
     )
     population: PopulationSpec | None = Field(
         default=None,
         json_schema_extra=_flatten_population_schema,
         description=(
-            "The population: the rows the result lists. When the question asks for every X (each "
-            "region, zero included), root at X so rows without facts appear: rooted at regions, "
-            "the metrics count(customers.orders.id) and "
-            "{\"metric\": \"sum(iif(customers.orders.order_date >= '2025-01-01', 1, 0))\", "
-            '"alias": "orders_2025"} list every region, including those without orders (a count '
-            "over no rows is 0, any other aggregate NULL). Always alias a conditional aggregate. "
-            "Otherwise root where the facts are (rows without facts then drop out), or omit to infer "
-            "the rows: every dimension combination some metric's rows reach (the dimension values "
-            "alone with no metrics, one row with no dimensions), reported in the response. "
-            "A saved dataset or stage name, or a joined relation: {\"dataset\": \"emp\", \"alias\": \"e\", "
-            "\"joins\": [{\"type\": \"left\", \"dataset\": \"emp\", \"alias\": \"m\", \"on\": \"e.mgr = m.empno\"}]}. "
-            "Its rows are SQL's rows: a plain "
-            "aggregate such as sum(m.sal) counts them, a metric through an alias such as m.sum_sal counts each of "
-            "that alias's rows once. "
-            "Write a per-query field as an expression in the position that uses it (a "
-            "dimension, a filter, an aggregation's argument)."
+            "The rows the result lists: a dataset or stage name, or a joined relation. Omitted, they are the "
+            "dimension combinations some metric's rows reach, reported back. To list every region, zero included, "
+            "root at regions: count(customers.orders.id) is 0 where a region has no orders."
         ),
     )
     population_inferred: SkipJsonSchema[bool] = Field(
@@ -1842,75 +1832,9 @@ class SlayerQuery(QueryInput):
     )
     extensions: list[DatasetExtension] | None = Field(
         default=None,
-        description=(
-            "Query-scoped metrics and relationships added to any dataset this query object reads "
-            "(its population, a joined dataset, or a stage), at most one entry per dataset, visible "
-            "only in this query object. A relationship repeating a stored relationship, in either "
-            "direction, is that edge, and its name is a local alias. An `inner` relationship keeps only "
-            "the rows with a match; it never multiplies rows. Rooted at orders: "
-            '[{"dataset": "customers", "metrics": [{"name": "credit_total", "expression": '
-            '"sum(credit)"}], "relationships": [{"to": "vip_list", "from_columns": ["id"], '
-            '"to_columns": ["customer_id"], "join_type": "inner"}]}] adds customers.credit_total and '
-            "keeps only the orders of customers on the vip list."
-        ),
+        description="Query-scoped metrics and relationships added to a dataset this query reads: help:json_queries#extensions.",
     )
-    metrics: MetricsField = Field(
-        default=None,
-        description=(
-            'Values to return: expression strings or {"metric": ..., "alias": ...} (alias sets the '
-            "result key). Every field, metric and row count names its dataset first: orders.amount, "
-            "orders.revenue (a saved metric), count(orders.*); a bare name is another entry's alias or name in "
-            "this query, in any order and inside transforms too (qty / n), else a model-scoped metric of a semantic model. "
-            "AGG(orders.revenue) evaluates the dataset metric. "
-            "The engine joins the datasets. Expressions combine aggregations with arithmetic, also "
-            "across datasets: rooted at customers, sum(orders.amount) / count(customers.*) divides "
-            "the orders' total by the number of customers.\n"
-            "- Aggregations: count(orders.*), sum(orders.amount), count_distinct(orders.customer_id), "
-            "avg(orders.amount - orders.cost), percentile(orders.amount, p=0.9), sum_distinct(orders.amount), "
-            "percentile_disc(orders.status, p=0.5) (an observed value, any ordered type).\n"
-            "- agg(x) FILTER (WHERE c) aggregates only the rows where c holds: "
-            "count(orders.*) FILTER (WHERE orders.status = 'paid'). A metric or any expression over "
-            "aggregates takes it too, on every aggregation inside: orders.revenue FILTER (WHERE c).\n"
-            "- partition_by= computes an aggregate at a coarser grain, repeated on every row; "
-            "spell its keys exactly like the query's dimensions; a dataset's rows (customers.*) are its primary "
-            "key. Share of group: "
-            "sum(orders.amount) / sum(orders.amount, partition_by=customers.regions.name); share of "
-            "the grand total: sum(orders.amount) / sum(orders.amount, partition_by=[]); "
-            "partition_by=plus(k)/except(k): enclosing grain +/- k.\n"
-            "- window= turns any aggregation into a trailing time window ending at each time "
-            "bucket, in compact durations only ('90d', '3m', '1y'; never '3 months'): "
-            "count_distinct(orders.customer_id, window='90d').\n"
-            "- Nesting aggregates per-group values: "
-            "avg(sum(orders.amount, partition_by=[customers.regions.name, customers.id]), "
-            "partition_by=[customers.regions.name]) averages the per-customer totals in each region.\n"
-            "- Transforms wrap an aggregate; all but the rank family need a time dimension: "
-            "cumsum(sum(orders.amount)) running total; change(sum(orders.amount)) / "
-            "change_pct(sum(orders.amount)) period-over-period delta / ratio; "
-            "time_shift(sum(orders.amount), -1) the previous "
-            "bucket's value ('year' as a third argument for year-over-year); lag(x, n) / "
-            "lead(x, n) n rows back / ahead; rank(x, direction='desc') / "
-            "dense_rank(x, direction='asc') with direction required and partition_by= to rank "
-            "within groups; ntile(x, n=4) buckets, lowest first; tie-breaks as sort keys, "
-            "rank(order_by=[desc(sum(orders.amount)), asc(customers.name)]); "
-            "consecutive_periods(sum(orders.amount) > 0) trailing run length.\n"
-            "- A joined dataset's aggregate such as sum(customers.credit) from orders is computed "
-            "over that dataset's own rows, each customer once. Sliced by a dimension it cannot "
-            "be attributed to (an order's status), each group aggregates the distinct customers "
-            "reaching it, with an associated warning (groups may overlap); "
-            "sum(customers.credit, partition_by=[]) repeats the total on every group instead. Rooted at customers, "
-            "sum(orders.amount) and sum(returns.amount) in one query are each computed over their "
-            "own rows: several child datasets never fan out or double count. A child row without a "
-            "parent (an order with no customer) has NULL parent fields: it counts in the NULL "
-            "row of a parent dimension when that row exists, and in an ungrouped total; never add "
-            "it again. An aggregate over a dataset no relationship path reaches from the root is computed "
-            "over that dataset's own rows and repeated on every row (per bucket of a time_spine "
-            "time dimension), with an unrelated_dataset warning: rooted at customers, "
-            "count(events.id) / count(customers.*).\n"
-            "More (every aggregation, empty-input values, nesting and transform rules): "
-            'inspect(reference=["help:aggregations", "help:transforms"], '
-            'entity_type="help").'
-        ),
-    )
+    metrics: MetricsField = Field(default=None, description=_METRICS_DOC)
 
     _deprecated_inputs: tuple[DeprecatedInputWarning, ...] = PrivateAttr(default=())
 
@@ -1978,67 +1902,37 @@ class SlayerQuery(QueryInput):
     dimensions: DimensionsField = Field(
         default=None,
         description=(
-            "Group-by fields, one result row per distinct combination: fields named by their "
-            "dataset (orders.status), a route from it (customers.regions.name), row-level "
-            'expressions, or {"field": ..., "alias": ...}. '
-            "date_trunc('<unit>', expr) buckets a timestamp like a time_dimensions entry: "
-            "date_trunc('month', orders.created_at); units are second, minute, hour, day, week, "
-            "week_sunday, month, quarter, year, or the datasource's custom ones, while "
-            "month(orders.created_at) is the month of year (an integer). An aggregate inside a "
-            "computed dimension needs partition_by= to fix its grain: "
-            "{\"field\": \"iif(sum(orders.amount, partition_by=customers.id) > 150, 'high', "
-            "'low')\", \"alias\": \"spend_band\"}. Group by naturally readable labels: a name "
-            "(customers.regions.name), never by an id alone unless ids are asked for; when a name "
-            "may repeat (people, products), by the id and the name."
+            "Group-by keys, one result row per distinct combination: a field from its dataset (orders.status), "
+            "a path to a related dataset's field (customers.regions.name), a row-level expression, or "
+            '{"field": ..., "alias": ...}. date_trunc(\'month\', orders.order_date) buckets a date; '
+            "month(orders.order_date) is the month number."
         ),
     )
     time_dimensions: list[TimeDimension] | None = Field(
         default=None,
         json_schema_extra=_advertise_string_time_dimensions,
         description=(
-            "Time-bucketed group-bys, one result row per bucket: a TimeDimension, or a string such as "
-            "date_trunc('month', orders.created_at) over any date or time expression. Buckets without rows are absent. "
-            "To return every bucket, "
-            "empty ones included, bucket time_spine.timestamp with a lower date_range bound and "
-            "aggregate datasets by dotted path: "
-            '{"field": "time_spine.timestamp", "granularity": "month", "date_range": "2025"} '
-            "with sum(orders.amount) returns all twelve months. It also lines several datasets up "
-            "on one time axis."
+            'Time-bucketed group-bys: {"field": "orders.order_date", "granularity": "month", "date_range": "2025"}, '
+            "or the string date_trunc('month', orders.order_date). A bucket without rows is absent; to list every "
+            "bucket, bucket time_spine.timestamp with a lower date_range bound."
         ),
     )
     main_time_dimension: str | None = Field(
         default=None,
         description=(
-            "Name (or field) of the time dimension that time-ordered transforms (change, lag, ...) "
-            "key off; overrides auto-detection when the query has multiple time dimensions."
+            "The time dimension (its name or field) transforms such as change and lag follow, when the query has "
+            "several."
         ),
     )
     filters: FilterField = Field(
         default=None,
         description=(
-            "A condition, or a list of conditions AND-ed; each routes automatically to row filtering (WHERE), aggregate "
-            "filtering (HAVING) or filtering after transforms. SQL operators: = <> < <= > >=, in, "
-            "between, like / ilike, is null / is not null, IS [NOT] TRUE / FALSE (NULL counts as "
-            "not true), IS DISTINCT FROM / IS NOT DISTINCT FROM (NULL-safe =), and / or / not, "
-            "CAST(x AS DATE), regex x ~ '^A[0-9]{3}', "
-            "JSON payload ->> 'key'; strings are single-quoted ('paid'); build them from the "
-            "field's sampled values.\n"
-            "- Aggregates and transforms filter too, by expression or by an entry's alias or name (a time "
-            "dimension's reads its bucket): "
-            "sum(orders.amount) > 100; top N per group: "
-            "rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1.\n"
-            "- Anti-join: rooted at customers, orders.id is null keeps the customers without "
-            "orders.\n"
-            "- A list tags: contains(tags, 'x') or tags.value = 'x'; contains_any(tags, ['x', "
-            "'y']) shares an element, contains_all(tags, ['x', 'y']) holds every one.\n"
-            "- Time points: a string compared with a date/time field is a half-open period: "
-            "'2025', '2025-Q1', '2025-03', '2025-W05' (ISO week), or "
-            "relative: 'today', 'last month', 'last 7 days' (excludes the current day), "
-            "'year to date'. order_date >= '2025-Q1' starts at the period, <= ends with it, "
-            "order_date in '2025-Q1' is inside it. A date '2025-03-01' is its midnight; "
-            "created_at in '2025-03-01' is the whole day.\n"
-            'More: inspect(reference=["help:time", "help:relationships"], '
-            'entity_type="help").'
+            "A condition, or a list of conditions AND-ed. A condition on an aggregate or a transform applies after "
+            "it: sum(orders.amount) > 100, rank(...) <= 3. SQL operators, IS DISTINCT FROM included; single-quote "
+            "strings and build them from the field's sampled values. A string compared with a date is a period: "
+            "orders.order_date in '2025-Q1', orders.order_date >= 'last month'. Rooted at customers, orders.id is "
+            "null keeps the customers without orders. "
+            "More: inspect(reference=['help:time', 'help:relationships'], entity_type='help')."
         ),
     )
     # The effective variables a whole-``IN`` placeholder left unwritten by binding reads (``parse_bound_expr``).
@@ -2078,46 +1972,34 @@ class SlayerQuery(QueryInput):
     variables: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "{placeholder} values scoped to this query object / stage; the "
-            "tool-level variables argument overrides. A placeholder binds a literal value only: "
-            "its text inside quotes ('{s}'), a number, numeric string or boolean in a bare slot, "
-            "a list as the whole right-hand side of IN (items.status in ({statuses}); over a list field, one "
-            "list: items.tags in ({wanted})) or as a list literal anywhere else (items.tags = {wanted}, a "
-            "list-function argument). A placeholder in a name position is an error."
+            "{placeholder} values for this stage; the tool's variables override them. A placeholder holds a value, "
+            "never a name: help:json_queries#variables."
         ),
     )
     order: OrderField = Field(
         default=None,
         description=(
-            "Sort keys. field is a result column name or any aggregate or transform "
-            "expression, displayed or not: with "
-            'metrics ["count(orders.*)"], [{"field": "sum(orders.amount)", "direction": "desc"}] sorts by '
-            "an amount it does not return. Add limit for the top N. Return only the columns the "
-            "question asks for: never add the sort value to metrics just to sort by it."
+            'Sort keys, {"field": ..., "direction": "asc" or "desc"}: a result column, or any aggregate or '
+            "transform, returned or not."
         ),
     )
     limit: int | None = Field(
         default=None,
         description=(
-            "Max rows to return: the top N, or a limit covering a list longer than "
-            "the 20 rows an uncapped MCP response returns (with a notice). Never "
-            "use it to cut a list asked for in full."
+            "At most this many rows: the top N, or enough for a whole list."
         ),
     )
     offset: int | None = Field(default=None, description="Rows to skip.")
     whole_periods_only: bool = Field(
         default=False,
         description=(
-            "Snap date filters to whole time buckets and drop the current "
-            "incomplete bucket."
+            "Snap date conditions to whole buckets and drop the current, unfinished bucket."
         ),
     )
     distinct_dimension_values: bool = Field(
         default=True,
         description=(
-            "Dimension-only queries return distinct dimension combinations; false returns raw "
-            "per-record rows and needs empty `metrics` and no metric reference in `filters`/`order`. "
-            "For rows plus a count, keep the default and add `count(<dataset>.*)`."
+            "false returns one row per record instead of distinct combinations; it takes no metrics."
         ),
     )
 
@@ -2126,15 +2008,14 @@ class SlayerQuery(QueryInput):
         default=None,
         json_schema_extra=_offered_modes,
         description=(
-            "An aggregation sliced by a dimension not attributable to it: associate (default) "
-            "aggregates each cell over its distinct associated rows (see metrics); error refuses."
+            "For an aggregate sliced by a dimension it cannot be attributed to: associate (default) or error. "
+            "See help:relationships."
         ),
     )
     time_zone: str | None = Field(
         default=None,
         description=(
-            "IANA zone (e.g. 'America/New_York') to bucket, filter and return timestamps in; 'today' and now() "
-            "follow it. A stage without one takes the final stage's."
+            "IANA zone, e.g. 'America/New_York', to bucket, filter and return timestamps in."
         ),
     )
 
@@ -2303,7 +2184,7 @@ SetOperationName = Literal["union", "intersect", "except"]
 
 
 class SetQuery(QueryInput):
-    """A query-list entry combining other entries' rows with a set operator, left to right."""
+    """A stage combining other stages' rows by union, intersect or except: help:json_queries#set-queries."""
 
     _WHAT: ClassVar[str] = "a set query"
 

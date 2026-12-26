@@ -88,6 +88,15 @@ app = create_app(storage=storage, help_catalog=catalog)         # slayer.api.ser
 
 `InspectService` and `SearchService` take the same `help_catalog` argument.
 
+A server with `flavor="sql"` needs a catalog built with `builtin_catalog(flavor="sql", ...)`, so its examples are
+SLayer SQL. Given a catalog of the other flavour, it refuses to start and names both.
+
+The topics `queries` and `sql` are now `json_queries` and `sql_queries`:
+
+- `help:queries` and `help:sql` still read as the new topics, with a deprecation warning. This holds in `inspect`,
+  `search`, a memory's links and your own topics' links.
+- An override keyed `queries` or `sql` still replaces the renamed topic, with the same warning. Key it by the new id.
+
 - `seed_help_memories` writes nothing now. It makes its topics the default for every server given no catalog, and
   warns.
 - `with_bundled_help` returns the storage it is given, and warns.

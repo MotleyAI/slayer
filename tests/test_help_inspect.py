@@ -69,8 +69,8 @@ class TestReadOnEverySurface:
             assert t.description in strings, t.id
 
     def test_a_batch_of_topics(self, store: YAMLStorage, surface: str) -> None:
-        text = inspect_on(surface, store, reference=["help:time", "help:queries"], entity_type="help")
-        assert in_order(text, [tail(topic(CATALOG, "time").body), tail(topic(CATALOG, "queries").body)]), text
+        text = inspect_on(surface, store, reference=["help:time", "help:json_queries"], entity_type="help")
+        assert in_order(text, [tail(topic(CATALOG, "time").body), tail(topic(CATALOG, "json_queries").body)]), text
 
     def test_an_unknown_topic(self, store: YAMLStorage, surface: str) -> None:
         text = inspect_on(surface, store, reference="help:nope", entity_type="help")
@@ -96,18 +96,18 @@ class TestReadOptions:
         assert "MOTLEYMARK" in text
 
     async def test_explicit_truncation_still_applies(self, tmp_path: Path) -> None:
-        body = topic(CATALOG, "queries").body
+        body = topic(CATALOG, "json_queries").body
         text = await InspectService(storage=YAMLStorage(base_dir=str(tmp_path))).inspect(
-            reference="help:queries", entity_type="help", descriptions_max_chars=40)
+            reference="help:json_queries", entity_type="help", descriptions_max_chars=40)
         assert tail(body) not in text
         assert len(text) < len(body) // 2
         assert "truncated" in text
 
-    @pytest.mark.parametrize("reference", ["help:queries", None], ids=["topic", "listing"])
+    @pytest.mark.parametrize("reference", ["help:json_queries", None], ids=["topic", "listing"])
     async def test_explicit_truncation_shortens_the_descriptions(self, tmp_path: Path, reference: str | None) -> None:
         text = await InspectService(storage=YAMLStorage(base_dir=str(tmp_path))).inspect(
             reference=reference, entity_type="help", format="json", descriptions_max_chars=5)
-        assert topic(CATALOG, "queries").description not in text
+        assert topic(CATALOG, "json_queries").description not in text
 
     async def test_a_json_batch_carries_every_body(self, tmp_path: Path) -> None:
         text = await InspectService(storage=YAMLStorage(base_dir=str(tmp_path))).inspect(
@@ -148,7 +148,7 @@ class TestDeprecatedSpelling:
         with recorded():
             text = await mcp_call(YAMLStorage(base_dir=str(tmp_path)), "inspect",
                                   reference=["memory:help.time", "memory:help.queries"], entity_type="memory")
-        assert in_order(text, [tail(topic(CATALOG, "time").body), tail(topic(CATALOG, "queries").body)]), text
+        assert in_order(text, [tail(topic(CATALOG, "time").body), tail(topic(CATALOG, "json_queries").body)]), text
 
     async def test_a_user_memory_named_like_help(self, tmp_path: Path) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))

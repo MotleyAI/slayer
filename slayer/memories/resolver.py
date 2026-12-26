@@ -68,7 +68,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.names import entity_reference, match_name
 from slayer.core.vocabulary import deprecated_spelling
-from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog
+from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog, topic_id
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
@@ -86,7 +86,7 @@ def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool
         if topic is None:
             raise EntityResolutionError(f"No help topic {raw!r}; known topics: "
                                         f"{', '.join(t.reference for t in catalog.topics)}.")
-        return topic, False
+        return topic, topic_id(raw) != topic.id
     if not raw.startswith(_OLD_HELP_PREFIX):
         return None
     old = raw[len(_OLD_HELP_PREFIX):]
