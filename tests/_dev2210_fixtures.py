@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.enums import DataType, JoinType
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
@@ -83,6 +83,36 @@ def _orders(name: str, **kw: Any) -> SlayerDataset:
     return SlayerDataset(name=name, data_source="test", source="orders", primary_key=["id"], fields=_order_fields(), **kw)
 
 
+M2O = RelationshipCardinality.MANY_TO_ONE
+
+
+def native(name: str, text: str, *, datatype: DataType = DataType.STRING) -> DatasetField:
+    """A field whose definition is the dialect entry ``text`` on every fixture dialect."""
+    return DatasetField(name=name, datatype=datatype, expression=ExpressionObject(nonportable_dialects=[
+        DialectEntry(dialect=d, expression=text) for d in ("CLICKHOUSE", "DUCKDB", "POSTGRES", "SQLITE")]))
+
+
+def probe_datasets() -> list[SlayerDataset]:
+    """Datasets on ``returns`` whose filters read a query-backed dataset."""
+    to_qb = _to("done_orders_qb", cardinality=M2O)
+    qb_status = native("qb_status", "done_orders_qb.status")
+    return [
+        _returns("probe", relationships=[to_qb, _to("orders", cardinality=M2O)], filters=["done_orders_qb.status = 'done'"]),
+        _returns("probe_unproven", relationships=[_to("done_orders_qb")], filters=["done_orders_qb.status = 'done'"]),
+        _returns("probe_trusted", relationships=[_to("done_orders_qb", cardinality=M2O, trusted=True)],
+                 filters=["done_orders_qb.status = 'done'"]),
+        _returns("probe_parent", relationships=[_to("probe", pairs=("id", "id"), cardinality=M2O)]),
+        _returns("probe_own_derived", relationships=[to_qb], extra=[qb_status], filters=["probe_own_derived.qb_status = 'done'"]),
+        _returns("probe_status", relationships=[to_qb], extra=[qb_status]),
+        _returns("probe_joined_derived", relationships=[_to("probe_status", pairs=("id", "id"), cardinality=M2O)],
+                 filters=["probe_status.qb_status = 'done'"]),
+        _returns("win", relationships=[to_qb], extra=[
+            native("rn", "row_number() over (partition by done_orders_qb.status order by id)", datatype=DataType.INTEGER)]),
+        _returns("probe_win", relationships=[_to("win", pairs=("id", "id"), cardinality=M2O)], filters=["win.rn = 1"]),
+        _returns("probe_deep", relationships=[_to("done_big_qb", cardinality=M2O)], filters=["done_big_qb.id is not null"]),
+    ]
+
+
 def table_datasets() -> list[SlayerDataset]:
     """Every table- and SQL-backed dataset of the fixture."""
     to_shipments = [_to("shipments", pairs=("id", "order_ref"))]
@@ -108,15 +138,48 @@ def table_datasets() -> list[SlayerDataset]:
                     fields=[_id(), DatasetField(name="status", datatype=DataType.STRING)], filters=["status = 'done'"]),
         _returns("returns_sql", relationships=[_to("done_orders_sql")]),
         _returns("returns_qb", relationships=[_to("done_orders_qb")]),
+        *probe_datasets(),
     ]
+
+
+def _qb(name: str, *, dimensions: list[str], population: str = "orders", **kw: Any) -> SlayerDataset:
+    return SlayerDataset(name=name, data_source="test", source_queries=[
+        SlayerQuery.model_validate({"population": population, "dimensions": dimensions})], **kw)
 
 
 def query_backed_dataset() -> SlayerDataset:
     """``done_orders_qb``: a query-backed dataset over ``orders``, filtered to done orders."""
-    return SlayerDataset(
-        name="done_orders_qb", data_source="test", filters=["status = 'done'"],
-        source_queries=[SlayerQuery.model_validate({"population": "orders", "dimensions": ["orders.id", "orders.status"]})],
-    )
+    return _qb("done_orders_qb", dimensions=["orders.id", "orders.status"], filters=["status = 'done'"])
+
+
+def query_backed_datasets() -> list[SlayerDataset]:
+    """Every query-backed dataset of the fixture, in save order; ``done_big_qb``'s filter reads ``big_orders_qb``."""
+    return [
+        query_backed_dataset(),
+        _qb("big_orders_qb", dimensions=["orders.id", "orders.amount"], filters=["amount >= 200"]),
+        _qb("done_big_qb", dimensions=["orders.id", "orders.status"],
+            filters=["status = 'done'", "big_orders_qb.amount >= 200"],
+            relationships=[DatasetRelationship(to="big_orders_qb", from_columns=["id"], to_columns=["id"], cardinality=M2O)]),
+    ]
+
+
+def broken_datasets() -> list[SlayerDataset]:
+    """``broken_qb`` cannot be planned (its population does not exist); ``probe_broken``'s filter reads it."""
+    return [
+        _qb("broken_qb", population="no_such_dataset", dimensions=["no_such_dataset.id"]),
+        _returns("probe_broken", relationships=[_to("broken_qb", cardinality=M2O), _to("orders", cardinality=M2O)],
+                 filters=["broken_qb.id is not null"]),
+    ]
+
+
+def loop_datasets(*, filters: Sequence[str] = ("loop_qb.n > 0",)) -> tuple[SlayerDataset, SlayerDataset]:
+    """``probe_loop``, whose filter reads ``loop_qb``, a query-backed dataset computed from ``probe_loop``."""
+    loop_qb = SlayerDataset(name="loop_qb", data_source="test", source_queries=[SlayerQuery.model_validate({
+        "population": "probe_loop", "dimensions": ["probe_loop.order_id"],
+        "metrics": [{"metric": "count(probe_loop.id)", "alias": "n"}]})])
+    probe_loop = _returns("probe_loop", relationships=[_to("loop_qb", pairs=("order_id", "order_id"), cardinality=M2O)],
+                          filters=list(filters))
+    return probe_loop, loop_qb
 
 
 @contextlib.asynccontextmanager
@@ -127,7 +190,7 @@ async def filtered_engine(backend: str, request: pytest.FixtureRequest) -> Async
         base_dir = str(request.getfixturevalue("tmp_path") / "store")
         with pg_database(info, statements=DDL, name="test") as ds:
             async with pg_query_engine(ds, base_dir=base_dir, datasets=table_datasets(), validate=False) as engine:
-                await engine.save_dataset(query_backed_dataset())
+                await _save_query_backed(engine)
                 yield engine
         return
     if backend == "duckdb":
@@ -135,8 +198,13 @@ async def filtered_engine(backend: str, request: pytest.FixtureRequest) -> Async
     async with seeded_exec_engine(
         dialect=backend, seed=lambda p: seed(backend, p), datasets=table_datasets(),
     ) as (engine, _db):
-        await engine.save_dataset(query_backed_dataset())
+        await _save_query_backed(engine)
         yield engine
+
+
+async def _save_query_backed(engine: SlayerQueryEngine) -> None:
+    for dataset in query_backed_datasets():
+        await engine.save_dataset(dataset)
 
 
 def seeded_file(backend: str, tmp_dir: str) -> str:

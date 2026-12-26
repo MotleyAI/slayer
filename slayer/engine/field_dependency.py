@@ -63,6 +63,7 @@ from slayer.core.syntax import (
 from slayer.engine.binding import bind_expr
 from slayer.engine.elaborate_env import validate_dataset_filter
 from slayer.engine.cardinality.relationship_safety import provably_fans
+from slayer.engine.dataset_reads import stages_read_by
 from slayer.engine.model_scope_tree import ModelScope
 from slayer.engine.param_binding import check_percentile_fraction
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -70,6 +71,7 @@ from slayer.sql.definitions import qualified_siblings, sibling_names
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.ossie_source import measure_relation_of
 from slayer.sql.field_expansion import (
+    definition_owner_or_none,
     is_trivial_base,
     reads_source_column,
     resolve_ref_target,
@@ -604,15 +606,7 @@ def _resolve_owner(
     *, quals, host: SlayerDataset, reachable: dict[str, SlayerDataset],
 ) -> tuple[SlayerDataset, list[OrientedRelationship]] | None:
     """The dataset owning a reference and the chain reaching it, else ``None`` when unresolvable."""
-    path = _hop_path(quals=quals, host=host)
-    try:
-        chain = walk(root=host, path=path, datasets_by_name=reachable) if path else []
-    except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
-        return None
-    if chain is None:
-        return None
-    owner = reachable.get(chain[-1].to) if chain else host
-    return None if owner is None else (owner, chain)
+    return definition_owner_or_none(qualifiers=tuple(quals), source_dataset=host, datasets_by_name=reachable)
 
 
 def windowed_field(field: DatasetField, *, dialect: SqlDialect | None = None) -> bool:
@@ -704,36 +698,77 @@ def _dataset_reads(
     return out
 
 
-def _filter_cycle(
-    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None,
-) -> tuple[list[str], str | None] | None:
-    """The first chain of datasets from ``dataset``'s filters back to it, with the windowed column of ``dataset`` that
-    closes it, else ``None``."""
-    stack = [dataset.name]
-    done: set[tuple[str, frozenset[str]]] = set()
-    active: set[tuple[str, frozenset[str]]] = set()
+def _stage_leg(
+    dataset: SlayerDataset, *, reachable: dict[str, SlayerDataset], cache: dict[str, set[str]],
+) -> set[str]:
+    """The datasets of its own datasource query-backed ``dataset``'s stages read, cached by name."""
+    if dataset.name not in cache:
+        cache[dataset.name] = {n for ds, n in stages_read_by(dataset, datasets=list(reachable.values()))
+                               if ds == dataset.data_source}
+    return cache[dataset.name]
 
-    def visit(name: str, windowed: frozenset[str]) -> tuple[list[str], str | None] | None:
+
+def _row_read_chains(
+    start: str, *, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None, stages: bool,
+) -> Iterator[tuple[list[str], set[str], bool]]:
+    """Each chain of row reads from ``start``, depth-first, with the windowed columns read of its last dataset and
+    whether a filter or windowed column reads along it; with ``stages``, a query-backed dataset's rows also read what
+    its stages read. ``start`` is never re-entered."""
+    stack = [start]
+    done: set[tuple[str, frozenset[str], bool]] = set()
+    active: set[tuple[str, frozenset[str], bool]] = set()
+    stage_reads: dict[str, set[str]] = {}
+
+    def reads_of(name: str, windowed: frozenset[str]) -> dict[str, tuple[set[str], bool]]:
         current = reachable.get(name)
-        reads = (_dataset_reads(current, windowed=windowed, reachable=reachable, dialect=dialect)
-                 if current is not None else {})
-        for dep, columns in reads.items():
-            if dep == dataset.name:
-                return [*stack, dep], min(columns, default=None)
-            key = (dep, frozenset(columns))
-            if key in done or key in active:
+        if current is None:
+            return {}
+        reads = {dep: (columns, True) for dep, columns in
+                 _dataset_reads(current, windowed=windowed, reachable=reachable, dialect=dialect).items()}
+        if stages and current.source_queries:
+            for dep in sorted(_stage_leg(current, reachable=reachable, cache=stage_reads)):
+                reads.setdefault(dep, (set(), False))
+        return reads
+
+    def visit(name: str, windowed: frozenset[str], crossed: bool) -> Iterator[tuple[list[str], set[str], bool]]:
+        for dep, (columns, row) in reads_of(name, windowed).items():
+            through = crossed or row
+            yield [*stack, dep], columns, through
+            key = (dep, frozenset(columns), through)
+            if dep == start or key in done or key in active:
                 continue
             stack.append(dep)
             active.add(key)
-            found = visit(dep, frozenset(columns))
+            yield from visit(dep, frozenset(columns), through)
             stack.pop()
             active.discard(key)
-            if found is not None:
-                return found
             done.add(key)
-        return None
 
-    return visit(dataset.name, frozenset())
+    yield from visit(start, frozenset(), False)
+
+
+def row_read_closure(
+    seeds: Iterable[SlayerDataset], *, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None,
+) -> set[str]:
+    """Every dataset that reading ``seeds`` reads through their row definitions: what their filters and windowed
+    columns read, at any depth."""
+    out: set[str] = set()
+    for seed in seeds:
+        datasets = {**reachable, seed.name: seed}
+        out |= {chain[-1] for chain, _, _ in _row_read_chains(seed.name, reachable=datasets, dialect=dialect,
+                                                                 stages=False)}
+    return out
+
+
+def _filter_cycle(
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None,
+) -> tuple[list[str], str | None] | None:
+    """The first chain of row reads from ``dataset`` back to it through a filter or windowed column, with the windowed
+    column of ``dataset`` that closes it, else ``None``; stage reads alone are a query-backed cycle."""
+    for chain, columns, crossed in _row_read_chains(dataset.name, reachable=reachable, dialect=dialect, stages=True):
+        if chain[-1] == dataset.name and crossed:
+            return chain, min(columns, default=None)
+    return None
 
 
 def calls_agg(text: str) -> bool:
@@ -1000,9 +1035,9 @@ def check_dataset_filters(
     *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None = None,
 ) -> None:
     """Refuse ``dataset``'s filters naming a metric (``DatasetFilterError``) or reading its own dataset
-    (:class:`DatasetFilterCycleError`, only a cycle through ``dataset``); an unresolved field is windowed by its form
-    running on ``dialect`` (any form when ``None``)."""
-    if not dataset.filters:
+    (:class:`DatasetFilterCycleError`, only a cycle through ``dataset``, which a query-backed dataset's stages may
+    close); an unresolved field is windowed by its form running on ``dialect`` (any form when ``None``)."""
+    if not dataset.filters and not dataset.source_queries:
         return
     if any(holds_window(f, dialect=dialect.sqlglot_name if dialect else None) for f in dataset.filters):
         # A window reads every row of the dataset the filters define.
@@ -1013,6 +1048,13 @@ def check_dataset_filters(
             (owner, leaf) for owner, leaf, _path in filter_references(
                 fragment, host=dataset, reachable=datasets, dialect=dialect)
         ))
-    found = _filter_cycle(dataset=dataset, reachable=datasets, dialect=dialect)
+    refuse_filter_cycle(dataset=dataset, reachable=datasets, dialect=dialect)
+
+
+def refuse_filter_cycle(
+    *, dataset: SlayerDataset, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None = None,
+) -> None:
+    """Refuse ``dataset`` closing a filter cycle through itself (:class:`DatasetFilterCycleError`)."""
+    found = _filter_cycle(dataset=dataset, reachable={**reachable, dataset.name: dataset}, dialect=dialect)
     if found is not None:
         raise DatasetFilterCycleError(found[0], windowed=found[1])
