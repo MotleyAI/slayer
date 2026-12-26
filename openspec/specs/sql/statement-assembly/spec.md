@@ -51,7 +51,7 @@ during composition SHALL therefore reach the emitted SQL unchanged.
 - **AND** the tables recorded for cache invalidation are exactly the physical tables the
   executed (policy-scoped) statement reads
 
-#### Scenario: ClickHouse list refusal is decided from the statement
+#### Scenario: A list read beside a restriction runs on ClickHouse
 
 - **WHEN** a ClickHouse query that both unnests a list and filters through a correlated
   semi-join in the same SELECT runs on a server from 25.4 up to (excluding) 25.8
@@ -395,11 +395,6 @@ Scenarios use `orders(id, region, amount DECIMAL(10, 2), customer_id, status)` w
 #### Scenario: A spine of more than a thousand buckets
 - **WHEN** a spine query on MariaDB at day granularity spans 1,500 days
 - **THEN** it returns 1,500 rows
-
-#### Scenario: A filter that holds on a null-extended related row
-- **WHEN** a query on MariaDB rooted at `customers` filters on `tier = 'gold' or orders.status = 'ok'` and counts
-  customers
-- **THEN** it returns 2: the gold customer with no orders and the silver customer with an `ok` order
 
 #### Scenario: Set operations by server version
 - **WHEN** an `INTERSECT ALL` statement is planned for MariaDB servers reporting 10.4, 10.5 and an unreadable version

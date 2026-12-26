@@ -16,7 +16,7 @@ The default client's metadata reads SHALL resolve locations, defaults and sessio
 - **WHEN** a DuckDB datasource has an attached catalog holding a schema and table with the same names as ones in the main catalog, each with different columns and keys
 - **THEN** reflecting each location returns that location's own columns and keys
 
-#### Scenario: A ClickHouse server profile denying correlated subqueries is honoured
+#### Scenario: A ClickHouse server profile denying correlated subqueries is ignored
 - **WHEN** a ClickHouse server profile, the default client's or a custom client's, reports correlated subqueries disabled, and a query restricts rows across a to-many relationship
 - **THEN** the query is not refused: it needs no correlated subquery, and returns the restricted rows exactly as it does when the profile reports them enabled
 

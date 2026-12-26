@@ -150,7 +150,7 @@ during composition SHALL therefore reach the emitted SQL unchanged.
 - **AND** the tables recorded for cache invalidation are exactly the physical tables the
   executed (policy-scoped) statement reads
 
-#### Scenario: ClickHouse list refusal is decided from the statement
+#### Scenario: A list read beside a restriction runs on ClickHouse
 - **WHEN** a ClickHouse query both unnests a list and filters across a to-many relationship in the same SELECT, on a
   server from 25.4 up to (excluding) 25.8
 - **THEN** it is not refused: it runs and returns the restricted rows, its statement holding no correlated subquery

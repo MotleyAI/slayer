@@ -187,14 +187,14 @@ only in the filter.
   conjunct, naming the aggregate and the filter, with no Python-level warning and no
   error in any mode
 
-#### Scenario: ClickHouse below 25.4 fails closed
+#### Scenario: ClickHouse below 25.4 runs a semi-join pushdown
 - **WHEN** a semi-join pushdown query targets a ClickHouse server older than 25.4 or of
   undeterminable version
 - **THEN** the query executes and returns the association-restricted result: its SQL holds no correlated subquery
   and no `allow_experimental_correlated_subqueries` setting, and a query that also reads a list's elements runs
   before 25.8 too
 
-#### Scenario: ClickHouse readonly user who cannot enable correlated subqueries
+#### Scenario: ClickHouse readonly user with correlated subqueries off
 - **WHEN** a semi-join pushdown query (dry run, EXPLAIN, or execution) runs for a
   `readonly = 1` ClickHouse user whose effective
   `allow_experimental_correlated_subqueries` is 0
@@ -206,7 +206,7 @@ only in the filter.
 - **THEN** the query executes and returns the association-restricted result, by the same statement as for a user
   whose setting is 0
 
-#### Scenario: Undeterminable correlated-subquery setting fails closed
+#### Scenario: Undeterminable correlated-subquery setting does not matter
 - **WHEN** a semi-join pushdown query runs on ClickHouse and SLayer cannot read
   the user's read-only level or correlated-subquery setting
 - **THEN** the query executes and returns the association-restricted result: neither is read to decide it

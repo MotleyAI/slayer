@@ -34,14 +34,14 @@ None.
 ### Modified Capabilities
 
 - `sql/statement-assembly`: a requirement for the semi-join forms and the every-engine result is added; the ClickHouse
-  list refusal scenario now states the query runs. MariaDB's null-extended scenario stays where it is, still true.
+  list refusal scenario now states the query runs. MariaDB's null-extended scenario moves into the new requirement.
 - `database/client-contract`: the ClickHouse profile-denial scenario now states the query runs whatever the profile
   reports.
 - `queries/cross-model-aggregates`: the four ClickHouse gate scenarios of "Producer filter routing" now state the
   pushdown runs on any server and for a read-only user.
 
-A `MODIFIED` requirement cannot drop or rename a published scenario, so those scenarios keep their titles
-("… fails closed", "… is honoured") over bodies that state the new behaviour.
+A `MODIFIED` requirement cannot drop or rename a published scenario, so this change retitles those scenarios, and
+deletes MariaDB's moved one, directly in `openspec/specs/`; their bodies change through the deltas.
 - `sql/forced-filters`: "Join rules scope without changing server settings" names the database by the new fact.
 - `queries/semantics`: one scenario of "Filters restrict by association or fail loudly" stops naming the semi-join
   correlated.
