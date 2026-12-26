@@ -1,0 +1,287 @@
+"""Spec: queries/joined-relations › an aggregation counts the rows of the aliases it reads once, a field of an alias is
+determined by that alias, an aggregation over rows a join may have repeated is warned; queries/attribution-modes ›
+error mode refuses it (semantics Axiom 16)."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from fastapi.testclient import TestClient
+
+from slayer.api.server import create_app
+from slayer.core.errors import SlayerError
+from slayer.core.models import SlayerDataset
+from slayer.core.query import SlayerQuery
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.mcp.server import create_mcp_server
+from tests._dev1841_fixtures import associated_warnings
+from tests._dev2501_fixtures import error, join, joined, self_join
+from tests._mcp_results import text_blocks
+from tests._ossie_gate_fixtures import QUERY_DS
+from tests._repeated_rows import REPEATED_ROWS_ERROR, SELF_JOIN_ON, assert_names, assert_none, assert_one
+from tests._slayer_sql_fixtures import MODULE_LOOP, Backend, assert_rows, result_rows, scott_engine, scott_fixtures
+from tests._slayer_sql_unnest_fixtures import lists_only
+
+backend, scott = scott_fixtures()
+
+
+def _q(population: Any, **rest: Any) -> dict[str, Any]:
+    return {"population": population, **rest}
+
+
+def _asc(*fields: str) -> list[dict[str, str]]:
+    return [{"field": f, "direction": "asc"} for f in fields]
+
+
+def _rounded(rows: list[tuple[Any, ...]], places: int = 2) -> list[tuple[Any, ...]]:
+    return [tuple(round(float(v), places) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+                  for v in row) for row in rows]
+
+
+# --------------------------------------------------------------------------- #
+# An aggregation counts the rows of the aliases it reads once
+# --------------------------------------------------------------------------- #
+SELF_JOIN_TOTALS = [("inner", (13, 24025, 6, 19275)), ("left", (14, 29025, 6, 19275)),
+                    ("right", (13, 24025, 14, 29025)), ("full", (14, 29025, 14, 29025)),
+                    ("cross", (14, 29025, 14, 29025))]
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("kind", "row"), SELF_JOIN_TOTALS)
+async def test_a_plain_sum_beside_a_metric(scott: SlayerQueryEngine, backend: str, kind: str, row: tuple) -> None:
+    plain = await scott.execute(_q(self_join(kind), metrics=["count(e.empno)", "sum(e.sal)", "count(m.empno)",
+                                                             "sum(m.sal)"]))
+    metrics = await scott.execute(_q(self_join(kind), metrics=["e.emp_count", "e.sum_sal", "m.emp_count",
+                                                               "m.sum_sal"]))
+    assert_rows(plain, [row], backend=backend)
+    assert_rows(metrics, [row], backend=backend)
+    assert_none(plain.warnings)
+
+
+@MODULE_LOOP
+async def test_grouped_by_another_aliases_field(scott: SlayerQueryEngine) -> None:
+    response = await scott.execute(_q(self_join("inner"), dimensions=["e.job"], metrics=["sum(m.sal)", "avg(m.sal)"],
+                                      order=_asc("e.job")))
+    assert _rounded(result_rows(response)) == [("ANALYST", 2975, 2975), ("CLERK", 11300, 2825),
+                                               ("MANAGER", 5000, 5000), ("SALESMAN", 2850, 2850)]
+
+
+@MODULE_LOOP
+async def test_joint_rows(scott: SlayerQueryEngine, backend: str) -> None:
+    """The thirteen employee-manager pairs once each, the six managers once each, and the joined rows."""
+    population = joined("emp", "e", join("inner", "emp", "m", on=SELF_JOIN_ON), join("cross", "dept", "d"))
+    response = await scott.execute(_q(population, metrics=["sum(m.sal + 0 * e.sal)", "sum(m.sal)", "count(*)"]))
+    assert_rows(response, [(43650, 19275, 52)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_null_padded_combination(scott: SlayerQueryEngine, backend: str) -> None:
+    """KING's combination is null-padded on ``m``: its sum is NULL and is not counted."""
+    response = await scott.execute(_q(self_join("left"), metrics=["count(e.empno + m.empno)", "count(e.empno)"]))
+    assert_rows(response, [(13, 14)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_value_merged_from_two_aliases(scott: SlayerQueryEngine, backend: str) -> None:
+    """Fourteen employee-department pairs and department 40 alone."""
+    population = joined("emp", "e", join("full", "dept", "d", on="e.deptno = d.deptno"))
+    response = await scott.execute(_q(population, metrics=[
+        "count(coalesce(e.deptno, d.deptno))", "count_distinct(coalesce(e.deptno, d.deptno))", "count(e.empno)",
+        "count(d.deptno)"]))
+    assert_rows(response, [(15, 4, 14, 4)], backend=backend)
+
+
+async def test_a_stored_query_changes_its_figure(backend: Backend, tmp_path: Path) -> None:
+    stage = SlayerQuery.model_validate({"name": "mgr_pay", **_q(self_join("inner"), metrics=[
+        {"metric": "sum(m.sal)", "alias": "pay"}])})
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.storage.save_dataset(SlayerDataset(name="mgr_pay", data_source=QUERY_DS, source_queries=[stage]))
+        response = await engine.execute({"population": "mgr_pay", "dimensions": ["mgr_pay.pay"]})
+    assert_rows(response, [(19275,)], backend=backend)
+
+
+# --------------------------------------------------------------------------- #
+# A field of an alias is determined by that alias
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+@pytest.mark.parametrize("mode", [None, "error"])
+async def test_a_metric_by_its_own_aliases_field(scott: SlayerQueryEngine, backend: str, mode: str | None) -> None:
+    query = _q(self_join("inner"), dimensions=["m.job"], metrics=["m.sum_sal", "m.emp_count", "sum(m.sal)"],
+               order=_asc("m.job"), **({"to_many_handling": mode} if mode else {}))
+    response = await scott.execute(query)
+    assert_rows(response, [("ANALYST", 6000, 2, 6000), ("MANAGER", 8275, 3, 8275), ("PRESIDENT", 5000, 1, 5000)],
+                backend=backend)
+    assert response.warnings == []
+
+
+@MODULE_LOOP
+async def test_a_metric_by_another_aliases_field_associates(scott: SlayerQueryEngine) -> None:
+    response = await scott.execute(_q(self_join("inner"), dimensions=["e.job"], metrics=["m.sum_sal"]))
+    assert len(response.data) == 4
+    (warning,) = associated_warnings(response)
+    assert "e.job" in warning.dimensions
+
+
+@MODULE_LOOP
+async def test_a_metric_by_another_aliases_field_is_refused_under_error(scott: SlayerQueryEngine) -> None:
+    with pytest.raises(error("AssociationError")) as raised:
+        await scott.execute(_q(self_join("inner"), dimensions=["e.job"], metrics=["m.sum_sal"],
+                               to_many_handling="error"))
+    assert "e.job" in str(raised.value)
+
+
+# --------------------------------------------------------------------------- #
+# An aggregation over rows a join may have repeated is warned
+# --------------------------------------------------------------------------- #
+#: The thirteen employee-manager pairs as raw rows: ``ename`` and the manager's salary.
+PAIRS = {"name": "s", "population": self_join("inner"), "distinct_dimension_values": False,
+         "dimensions": ["e.ename", {"field": "m.sal", "alias": "m_sal"}]}
+
+
+@MODULE_LOOP
+async def test_a_plain_sum_over_a_joined_stage(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await scott.execute([PAIRS, _q("s", metrics=["sum(s.m_sal)", "s.m.sum_sal", "count(*)"])])
+    assert_rows(response, [(43650, 19275, 13)], backend=backend)
+    assert_one(response.warnings, alias="m", texts=("sum(s.m_sal)", SELF_JOIN_ON, "sum(m.sal)"))
+
+
+@MODULE_LOOP
+async def test_through_a_further_stage_a_limit_and_a_union(scott: SlayerQueryEngine, backend: str) -> None:
+    further = {"name": "t", "population": "s", "dimensions": ["s.m_sal"], "distinct_dimension_values": False,
+               "limit": 100}
+    union = {"name": "u", "operation": "union", "all": True, "inputs": ["t", "t"]}
+    for reader, total in ((_q("t", metrics=["sum(t.m_sal)"]), 43650), (_q("u", metrics=["sum(u.m_sal)"]), 87300)):
+        response = await scott.execute([PAIRS, further, union, reader])
+        assert_rows(response, [(total,)], backend=backend)
+        assert_one(response.warnings, alias="m", texts=(SELF_JOIN_ON,))
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("stage", [
+    {"name": "g", "population": "s", "dimensions": ["s.m_sal"], "metrics": [{"metric": "count(*)", "alias": "n"}]},
+    {"name": "g", "population": "s", "dimensions": ["s.m_sal"]},
+    [{"name": "a", "population": "s", "dimensions": ["s.m_sal"], "distinct_dimension_values": False},
+     {"name": "g", "operation": "union", "inputs": ["a", "a"]}],
+], ids=["grouped", "distinct", "union"])
+async def test_a_stage_that_forgets(scott: SlayerQueryEngine, backend: str, stage: Any) -> None:
+    """The five distinct manager salaries."""
+    stages = stage if isinstance(stage, list) else [stage]
+    response = await scott.execute([PAIRS, *stages, _q("g", metrics=["sum(g.m_sal)"])])
+    assert_rows(response, [(16275,)], backend=backend)
+    assert_none(response.warnings)
+
+
+@MODULE_LOOP
+async def test_a_join_that_repeats_nothing_the_aggregation_reads(scott: SlayerQueryEngine, backend: str) -> None:
+    """``deptno`` is ``dept``'s primary key, so the join repeats no row of ``e``."""
+    stage = {"name": "s", "population": joined("emp", "e", join("inner", "dept", "d", on="e.deptno = d.deptno")),
+             "distinct_dimension_values": False, "dimensions": ["e.sal", "d.deptno"]}
+    response = await scott.execute([stage, _q("s", metrics=["sum(s.sal)", "sum(s.deptno)"])])
+    assert_rows(response, [(29025, 310)], backend=backend)
+    assert_one(response.warnings, alias="d", texts=("sum(s.deptno)", "e.deptno = d.deptno"))
+
+
+#: The six managers' own rows, as ``m_sal``.
+MANAGERS = {"name": "own", "population": "emp", "distinct_dimension_values": False,
+            "dimensions": [{"field": "emp.sal", "alias": "m_sal"}],
+            "filter": ["emp.empno IN (7566, 7698, 7782, 7788, 7839, 7902)"]}
+SILENT = ["min({c})", "max({c})", "count_distinct({c})", "count_distinct_approx({c})", "sum_distinct({c})",
+          "avg_distinct({c})", "first({c}, {c})", "last({c}, {c})", "collect({c})"]
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("call", SILENT, ids=[c.split("(")[0] for c in SILENT])
+async def test_an_aggregation_a_repeated_row_cannot_change(scott: SlayerQueryEngine, backend: str, call: str) -> None:
+    if call.startswith("collect"):
+        lists_only(backend)
+    response = await scott.execute([PAIRS, _q("s", metrics=[call.format(c="s.m_sal")])])
+    own = await scott.execute([MANAGERS, _q("own", metrics=[call.format(c="own.m_sal")])])
+    assert result_rows(response) == result_rows(own)
+    assert_none(response.warnings)
+
+
+@MODULE_LOOP
+async def test_array_agg_keeps_the_repeated_rows_and_warns(scott: SlayerQueryEngine, backend: str) -> None:
+    lists_only(backend)
+    response = await scott.execute([PAIRS, _q("s", metrics=["array_agg(s.m_sal)"])])
+    ((values,),) = result_rows(response)
+    assert len(list(values)) == 13
+    assert_one(response.warnings, alias="m", texts=("array_agg(s.m_sal)",))
+
+
+async def test_a_stored_query_backed_dataset_forgets(backend: Backend, tmp_path: Path) -> None:
+    stage = SlayerQuery.model_validate({**PAIRS, "name": "pairs"})
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.storage.save_dataset(SlayerDataset(name="pairs", data_source=QUERY_DS, source_queries=[stage]))
+        response = await engine.execute(_q("pairs", metrics=["sum(pairs.m_sal)"]))
+    assert_rows(response, [(43650,)], backend=backend)
+    assert_none(response.warnings)
+
+
+@MODULE_LOOP
+async def test_count_star_over_a_joined_stage_is_silent(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await scott.execute([PAIRS, _q("s", metrics=["count(*)"])])
+    assert_rows(response, [(13,)], backend=backend)
+    assert_none(response.warnings)
+
+
+# --------------------------------------------------------------------------- #
+# Error mode refuses an aggregation over rows a join may have repeated
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_error_mode_refuses_a_query_object_over_a_joined_stage(scott: SlayerQueryEngine) -> None:
+    with pytest.raises(error(REPEATED_ROWS_ERROR)) as raised:
+        await scott.execute([PAIRS, _q("s", metrics=["sum(s.m_sal)"], to_many_handling="error")])
+    assert_names({"error": str(raised.value)}, texts=("sum(s.m_sal)", SELF_JOIN_ON))
+    assert re.search(r"\bm\b", str(raised.value).replace(SELF_JOIN_ON, "")), str(raised.value)
+
+
+@MODULE_LOOP
+async def test_error_mode_runs_an_aggregation_the_warning_skips(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await scott.execute([PAIRS, _q("s", metrics=["max(s.m_sal)", "count(*)"], to_many_handling="error")])
+    assert_rows(response, [(5000, 13)], backend=backend)
+
+
+def test_the_refusal_is_a_slayer_error() -> None:
+    assert issubclass(error(REPEATED_ROWS_ERROR), SlayerError)
+
+
+# --------------------------------------------------------------------------- #
+# The warning on every surface
+# --------------------------------------------------------------------------- #
+STAGED = [PAIRS, _q("s", metrics=["sum(s.m_sal)"])]
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def store(backend: Backend, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[Any]:
+    async with scott_engine(backend, tmp_path_factory.mktemp(f"surfaces_{backend}")) as engine:
+        yield engine.storage
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("fmt", ["json", "markdown"])
+async def test_the_mcp_query_tool_carries_the_warning(store: Any, fmt: str) -> None:
+    server = create_mcp_server(storage=store, _seed_help=False)
+    reply = await server.call_tool(name="query", arguments={"query": STAGED, "format": fmt})
+    text = "\n".join(block.text for block in text_blocks(reply))
+    assert "43650" in text.replace(",", "")
+    if fmt == "json":
+        payload = json.loads(text)
+        assert isinstance(payload, dict), text
+        assert_one(payload.get("warnings"), alias="m", texts=("sum(s.m_sal)", SELF_JOIN_ON))
+    else:
+        assert_names({"reply": text}, texts=("sum(s.m_sal)", SELF_JOIN_ON))
+
+
+@MODULE_LOOP
+async def test_rest_carries_the_warning(store: Any) -> None:
+    with TestClient(create_app(storage=store)) as client:
+        response = client.post("/query", json={"queries": STAGED})
+    assert response.status_code == 200, response.text
+    assert_one(response.json().get("warnings"), alias="m", texts=("sum(s.m_sal)", SELF_JOIN_ON))

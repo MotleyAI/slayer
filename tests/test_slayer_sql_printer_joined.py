@@ -34,6 +34,9 @@ WINDOW_ROWS = {"population": "emp", "dimensions": ["emp.ename"],
                "filters": ["emp.deptno = 10", "rank() OVER (ORDER BY emp.sal DESC) <= 2"]}
 WINDOW_GROUPS = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["sum(emp.sal)"],
                  "filters": ["sum(emp.sal) < 10000", "rank() OVER (ORDER BY sum(emp.sal) DESC) = 2"]}
+JOINED_AGGREGATIONS = {"population": self_join("inner"), "dimensions": ["e.job"],
+                       "metrics": ["sum(m.sal)", "m.sum_sal", "sum(m.sal) / count(m.empno)", "count(*)",
+                                   "sum(sum(m.sal)) OVER ()"], "filters": ["sum(m.sal) > 1000"]}
 
 
 def _count(population: dict[str, Any]) -> dict[str, Any]:
@@ -50,22 +53,22 @@ GOLDENS: dict[str, tuple[Any, str]] = {
         "SELECT d.dname, AGG(e.emp_count) FROM emp AS e JOIN dept AS d ON e.deptno = d.deptno "
         "CROSS JOIN UNNEST(e.tags) AS u(tag) GROUP BY 1"),
     "using, the alias left out": (_count(joined("emp", None, join("left", "dept", using=["deptno"]))),
-                                  "SELECT count(*) FROM emp LEFT JOIN dept USING (deptno)"),
+                                  "SELECT AGG(count(*)) FROM emp LEFT JOIN dept USING (deptno)"),
     "natural": (_count(joined("emp", "e", join("inner", "dept", "d", natural=True))),
-                "SELECT count(*) FROM emp AS e NATURAL JOIN dept AS d"),
+                "SELECT AGG(count(*)) FROM emp AS e NATURAL JOIN dept AS d"),
     "right and full": (_count(joined("emp", "e", join("right", "emp", "m", on="e.mgr = m.empno"),
                                      join("full", "dept", "d", on="e.deptno = d.deptno"))),
-                       "SELECT count(*) FROM emp AS e RIGHT JOIN emp AS m ON e.mgr = m.empno "
+                       "SELECT AGG(count(*)) FROM emp AS e RIGHT JOIN emp AS m ON e.mgr = m.empno "
                        "FULL JOIN dept AS d ON e.deptno = d.deptno"),
-    "a nested relation": (_count(NESTED), "SELECT count(*) FROM emp AS e LEFT JOIN (pet AS p JOIN emp AS o "
+    "a nested relation": (_count(NESTED), "SELECT AGG(count(*)) FROM emp AS e LEFT JOIN (pet AS p JOIN emp AS o "
                                           "ON p.empno = o.empno) ON e.empno = o.empno"),
     "an unnest relationship path": (
         _count(joined("customers", "c", {"type": "cross", "unnest": "c.orders", "alias": "o"})),
-        "SELECT count(*) FROM customers AS c CROSS JOIN UNNEST(c.orders) AS o"),
+        "SELECT AGG(count(*)) FROM customers AS c CROSS JOIN UNNEST(c.orders) AS o"),
     "a left unnest with on": (
         _count(joined("customers", "c", {"type": "left", "unnest": "c.tags", "alias": "u", "column": "tag",
                                          "on": "true"})),
-        "SELECT count(*) FROM customers AS c LEFT JOIN UNNEST(c.tags) AS u(tag) ON true"),
+        "SELECT AGG(count(*)) FROM customers AS c LEFT JOIN UNNEST(c.tags) AS u(tag) ON true"),
     "a filter reading a row-level window": (
         WINDOW_ROWS,
         "SELECT DISTINCT emp.ename FROM emp WHERE emp.deptno = 10 QUALIFY rank() OVER (ORDER BY emp.sal DESC) <= 2"),
@@ -73,6 +76,11 @@ GOLDENS: dict[str, tuple[Any, str]] = {
         WINDOW_GROUPS,
         "SELECT emp.deptno, sum(emp.sal) FROM emp GROUP BY 1 "
         "QUALIFY sum(emp.sal) < 10000 AND rank() OVER (ORDER BY sum(emp.sal) DESC) = 2"),
+    "an aggregation over a joined population": (
+        JOINED_AGGREGATIONS,
+        "SELECT e.job, AGG(sum(m.sal)), AGG(m.sum_sal), AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), "
+        "sum(AGG(sum(m.sal))) OVER () FROM emp AS e JOIN emp AS m ON e.mgr = m.empno GROUP BY 1 "
+        "HAVING AGG(sum(m.sal)) > 1000"),
 }
 
 
@@ -88,7 +96,7 @@ def test_a_joined_stage_prints_before_the_stage_reading_it() -> None:
     stage = {"name": "s1", "population": joined("emp", "e", join("left", "pet", "p", on="e.empno = p.empno")),
              "dimensions": ["e.deptno"], "metrics": [{"metric": "count(*)", "alias": "n"}]}
     assert_prints([reader, stage, {"population": "s2", "dimensions": ["s2.deptno", "s2.t"]}], (
-        "WITH s1 AS (SELECT e.deptno, count(*) AS n FROM emp AS e LEFT JOIN pet AS p ON e.empno = p.empno GROUP BY 1 "
+        "WITH s1 AS (SELECT e.deptno, AGG(count(*)) AS n FROM emp AS e LEFT JOIN pet AS p ON e.empno = p.empno GROUP BY 1 "
         "WITH (native_names = TRUE)), s2 AS (SELECT s1.deptno, sum(s1.n) AS t FROM s1 GROUP BY 1 "
         "WITH (native_names = TRUE)) SELECT DISTINCT s2.deptno, s2.t FROM s2 WITH (native_names = TRUE)"))
 
@@ -101,7 +109,7 @@ def test_a_stage_read_in_a_nested_relation_prints_first() -> None:
     stage = {"name": "s1", "population": "emp", "dimensions": ["emp.empno"]}
     assert_prints([reader, stage, {"population": "s2", "dimensions": ["s2.deptno", "s2.t"]}], (
         "WITH s1 AS (SELECT DISTINCT emp.empno FROM emp WITH (native_names = TRUE)), s2 AS (SELECT e.deptno, "
-        "count(*) AS t FROM emp AS e LEFT JOIN (pet AS p JOIN s1 AS x ON p.empno = x.empno) ON e.empno = x.empno "
+        "AGG(count(*)) AS t FROM emp AS e LEFT JOIN (pet AS p JOIN s1 AS x ON p.empno = x.empno) ON e.empno = x.empno "
         "GROUP BY 1 WITH (native_names = TRUE)) SELECT DISTINCT s2.deptno, s2.t FROM s2 WITH (native_names = TRUE)"))
 
 
@@ -134,6 +142,10 @@ SCOTT_QUERIES = {
                             "metrics": ["a.n", "b.n"]},
     "a filter reading a row-level window": WINDOW_ROWS,
     "aggregate filters beside a window over aggregates": WINDOW_GROUPS,
+    "an aggregation over a joined population": JOINED_AGGREGATIONS,
+    "a plain aggregate by another alias": {"population": self_join("left"), "dimensions": ["e.job"],
+                                           "metrics": ["sum(m.sal)", "count(m.empno)"],
+                                           "order": [{"field": "sum(m.sal)", "direction": "desc"}]},
 }
 
 
