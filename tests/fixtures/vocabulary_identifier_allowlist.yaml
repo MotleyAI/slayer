@@ -1054,3 +1054,8 @@ carve_outs:
   - {name: _column, file: slayer/engine/relationship_conditions.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _column_side, file: slayer/sql/conditioned_joins.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/conditioned_joins.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: NoResultColumnError, file: slayer/core/errors.py, reason: "physical database or result-set column"}
+  - {name: _dataset_dimension_shows_no_column, file: slayer/core/query.py, reason: "physical database or result-set column"}
+  - {name: check_result_has_a_column, file: slayer/engine/elaborate_env.py, reason: "physical database or result-set column"}
+  - {name: has_column, file: slayer/engine/elaborate_env.py, reason: "physical database or result-set column"}
+  - {name: _stage_key_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}

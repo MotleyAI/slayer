@@ -2194,6 +2194,13 @@ class SlayerDataset(DatasetPart):
         return [*([list(self.primary_key)] if self.primary_key else []), *(list(k) for k in self.unique_keys)]
 
     @property
+    def row_identity_key(self) -> list[str]:
+        """The fields identifying a row: the primary key, else the first key unique by construction; empty if none."""
+        if self.primary_key:
+            return list(self.primary_key)
+        return list(self._constructed_keys[0]) if self._constructed_keys else []
+
+    @property
     def cell_keys(self) -> list[list[str]]:
         """The keys no cell holds two rows of: the primary key, each constructed key, and each unique key whose
         members all have non-null evidence or which holds the whole primary key."""

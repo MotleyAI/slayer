@@ -14,7 +14,9 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.sqlite_conn import transaction
+from tests._dataset_dimension_fixtures import TWINS, twins_engine
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
+from tests._query_namespace_fixtures import tpch_engine
 from tests._wire_engine import wire_of
 
 REVENUE = "sum(orders.order_total)"
@@ -404,3 +406,50 @@ class TestFacades:
         async with wire_of(engine, data_source="test") as wire:
             table = await wire.flight(self.SQL)
         assert table.column(0).to_pylist() == ["a", "b", "c", "d", None]
+
+
+class TestDatasetDimensions:
+    """A dataset dimension's row identity follows the shown columns in the default order."""
+
+    @pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])
+    async def test_rows_alike_in_every_shown_column_page_deterministically(self, dialect: str) -> None:
+        async with twins_engine(dialect) as twins:
+            first = await twins.execute({**TWINS, "limit": 1})
+            second = await twins.execute({**TWINS, "limit": 1, "offset": 1})
+        assert [(r["orders.customers.name"], r["orders.amount_sum"]) for r in first.data] == [("Ann", 30.0)]
+        assert [(r["orders.customers.name"], r["orders.amount_sum"]) for r in second.data] == [("Ann", 5.0)]
+        assert first.sql is not None
+        order = _outer_order(first.sql, dialect=dialect)
+        assert order is not None
+        assert len(order.expressions) == 2
+
+    @pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])
+    async def test_a_composite_row_identity_orders_by_each_of_its_fields(self, dialect: str) -> None:
+        query: dict[str, Any] = {"population": "lineitem", "dimensions": ["lineitem.partsupp.*"],
+                                 "metrics": ["sum(lineitem.quantity)"]}
+        fields = {**query, "dimensions": ["lineitem.partsupp.part_key", "lineitem.partsupp.supp_key"]}
+        async with tpch_engine(dialect) as tpch:
+            star = await tpch.execute(query)
+            twin = await tpch.execute(fields)
+        key = "lineitem.quantity_sum"
+        assert _column(star, key) == _column(twin, key)
+        assert star.sql is not None
+        order = _outer_order(star.sql, dialect=dialect)
+        assert order is not None
+        assert len(order.expressions) == 2
+
+    async def test_a_stage_grain_identity_holding_null_sorts_as_an_ascending_order(self, engine) -> None:
+        stage = {"name": "s1", "population": "orders", "dimensions": ["orders.status"],
+                 "metrics": [{"metric": REVENUE, "alias": "rev"}]}
+        final = {"population": "s1", "metrics": [{"metric": "sum(s1.rev)", "alias": "total"}]}
+        star = await engine.execute([stage, {**final, "dimensions": ["s1.*"]}])
+        twin = await engine.execute([stage, {**final, "dimensions": ["s1.status"]}])
+        assert _column(star, "total") == _column(twin, "total") == [25.0, 30.0, 10.0, 135.0, 70.0]
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    async def test_an_explicit_order_appends_no_row_identity(self, dialect: str) -> None:
+        sql = await _sql({"population": "orders", "dimensions": ["orders.customers.*"], "metrics": [REVENUE],
+                          "order": [{"field": REVENUE, "direction": "desc"}]}, dialect=dialect)
+        order = _outer_order(sql, dialect=dialect)
+        assert order is not None
+        assert len(order.expressions) == 1

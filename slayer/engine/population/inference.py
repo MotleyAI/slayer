@@ -33,10 +33,13 @@ from slayer.core.relationship_search import (
     HopFilter, UnaddressablePair, blocking_pairs, reachable, routes, shortest_route, unaddressable_pairs,
 )
 from slayer.core.relationship_walker import (
-    OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
+    OrientedRelationship, canonical_path, provably_to_one, resolved_terminal, reverse_token, terminal_dataset, walk,
+    with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
+from slayer.core.query import (
+    JoinedRelation, SlayerQuery, extension_dataset_names, population_operands,
+)
 from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
@@ -271,8 +274,11 @@ def _dimension_refs(query: SlayerQuery) -> list[list[str]]:
     root = query.population_name
     refs: list[list[str]] = []
     for dim in query.dimensions or []:
-        ref = dim.ref
-        if dim.is_computed or ref is None:
+        ref, star = dim.ref, dim.dataset_star
+        if star is not None:
+            *path, _star = drop_root_qualifier(star.parts, root, quoted=star.quoted_parts)
+            refs.append([f"{qualified_reference(*path)}.*"])
+        elif dim.is_computed or ref is None:
             refs.append(_computed_dimension_refs(dim.field, root=root))
         else:
             refs.append([qualified_reference(*drop_root_qualifier(ref.parts, root, quoted=ref.quoted_parts))])
@@ -302,7 +308,7 @@ def determination_items(
 ) -> list[str]:
     """The dimension + time dimension refs the anchor must determine; filters, metrics and order entries never
     participate. Deduped, preserving first occurrence."""
-    del datasets_by_name, dataset_scopes
+    del dataset_scopes
     items: list[str] = []
     seen: set[str] = set()
 
@@ -314,9 +320,25 @@ def determination_items(
             items.append(ref)
 
     for ref in _query_dimension_refs(query):
-        if not names_spine(ref):
-            _add(ref)
+        for item in _row_identity_items(ref, datasets_by_name=datasets_by_name):
+            if not names_spine(item):
+                _add(item)
     return items
+
+
+def _row_identity_items(ref: str, *, datasets_by_name: Mapping[str, SlayerDataset]) -> list[str]:
+    """``ref``, a dataset star ``D.*`` as ``D``'s row-identity fields (any one of its fields when it has none)."""
+    if not ref.endswith(".*"):
+        return [ref]
+    path = ref[:-2]
+    parts = name_segments(path)
+    head = find_anchor(parts[0], quoted=False, reader=None, datasets_by_name=dict(datasets_by_name))
+    found = None if head is None else resolved_terminal(root=head, path=tuple(parts[1:]),
+                                                        datasets_by_name=dict(datasets_by_name))
+    if found is None:
+        return [path]
+    keys = found.row_identity_key or [f.name for f in found.fields[:1]]
+    return [f"{path}.{spelled_name(k)}" for k in keys] or [path]
 
 
 # --------------------------------------------------------------------------- #
@@ -778,11 +800,12 @@ def _spelled_paths(verdict: CandidateVerdict, *, datasets_by_name: dict[str, Sla
 # --------------------------------------------------------------------------- #
 def _entry_trees(query: SlayerQuery, *, metrics: bool) -> list[Any]:
     """The parse trees of the query's dimensions, time dimensions and filters (and metrics), unparseable ones skipped."""
-    texts = [d.field for d in query.dimensions or []] + [td.field for td in query.time_dimensions or []]
+    out: list[Any] = [star for d in query.dimensions or [] if (star := d.dataset_star) is not None]
+    texts = [d.field for d in query.dimensions or [] if d.dataset_star is None]
+    texts += [td.field for td in query.time_dimensions or []]
     texts += list(query.filter_conditions)
     if metrics:
         texts += [m.metric for m in query.metrics or []]
-    out: list[Any] = []
     for text in texts:
         try:
             out.append(parse_template(text))
@@ -806,7 +829,7 @@ async def _anchor_spellings(
 ) -> SlayerQuery:
     """``query`` with each first segment spelled as the dataset or sibling stage it anchors at; a bare name, ``count(*)``
     or a first segment naming no dataset is refused as binding refuses it."""
-    aliases = declared_names(query)
+    aliases = [*declared_names(query), *_bare_dataset_dimensions(query)]
     anchors = await _anchor_table(storage=storage, data_source=data_source, siblings=siblings)
     respell: dict[str, str] = {}
     respell_quoted: dict[str, str] = {}
@@ -820,6 +843,12 @@ async def _anchor_spellings(
             if name is not None and name != node.parts[0]:
                 (respell_quoted if node.quoted_at(0) else respell)[node.parts[0]] = name
     return _respelled_heads(query, respell=respell, respell_quoted=respell_quoted)
+
+
+def _bare_dataset_dimensions(query: SlayerQuery) -> list[str]:
+    """The bare one-segment dimensions binding may read as a dataset's star form: binding judges them."""
+    return [ref.name for d in query.dimensions or []
+            if (ref := d.ref) is not None and len(ref.parts) == 1 and d.alias is None and d.label is None]
 
 
 async def _anchor_table(

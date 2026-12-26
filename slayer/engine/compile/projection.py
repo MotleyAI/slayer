@@ -88,6 +88,12 @@ def _as_read(key: ValueKey, *, position: ReadPosition, dims: AbstractSet[ValueKe
 # ValueRegistry
 
 
+def _raised_flags(slot: ValueSlot, *, is_dimension: bool, preserve_native_type: bool) -> Dict[str, bool]:
+    """The flags a re-intern raises on ``slot`` (a flag is never lowered)."""
+    flags = (("is_dimension", is_dimension), ("preserve_native_type", preserve_native_type))
+    return {name: True for name, on in flags if on and not getattr(slot, name)}
+
+
 def _fill_missing_metadata(
     *,
     slot: ValueSlot,
@@ -169,6 +175,7 @@ class ValueRegistry:
                 type_is_explicit=type_is_explicit,
                 preserve_native_type=preserve_native_type,
                 format=format,
+                is_dimension=is_dimension,
             )
 
         # Fresh slot. Check declared_name collision against a different key.
@@ -231,6 +238,7 @@ class ValueRegistry:
         type_is_explicit: bool = False,
         preserve_native_type: bool = False,
         format: Optional[NumberFormat] = None,
+        is_dimension: bool = False,
     ) -> SlotId:
         slot = self._slots[existing_sid]
         updates: Dict = {}
@@ -248,8 +256,7 @@ class ValueRegistry:
             updates["type"] = type
             updates["type_is_explicit"] = True
             updates["element_type"] = (element_type or slot.element_type) if type is DataType.ARRAY else None
-        if preserve_native_type and not slot.preserve_native_type:
-            updates["preserve_native_type"] = True
+        updates.update(_raised_flags(slot, is_dimension=is_dimension, preserve_native_type=preserve_native_type))
         if updates:
             new_slot = slot.model_copy(update=updates)
             self._slots[existing_sid] = new_slot
@@ -303,6 +310,8 @@ class ProjectionPlan(BaseModel):
 
     registry: "ValueRegistry"
     public_projection: List[SlotId] = Field(default_factory=list)
+    #: The hidden slots of the grain members no column shows, in their order.
+    unshown_grain: List[SlotId] = Field(default_factory=list)
     columns: List[ProjectionColumn] = Field(default_factory=list)
     filters: List[BoundFilter] = Field(default_factory=list)
     order: List["OrderSpec"] = Field(default_factory=list)
@@ -374,9 +383,12 @@ class ProjectionPlanner:
         order: List[OrderSpec],
         typing: SlotTyping,
         filter_positions: Sequence[ReadPosition],
+        unshown: Sequence[ValueKey] = (),
     ) -> ProjectionPlan:
-        """``filter_positions``: each filter's read position, aligned with ``filters``."""
-        registry = ValueRegistry(typing=typing, dims=frozenset(m.bound.value_key for m in metrics if m.is_dimension))
+        """``filter_positions``: each filter's read position, aligned with ``filters``; ``unshown``: the grain
+        members no column shows."""
+        registry = ValueRegistry(typing=typing, dims=frozenset(
+            [*(m.bound.value_key for m in metrics if m.is_dimension), *unshown]))
         # Claim every declared name before interning so hidden-name uniquification
         # is order-independent.
         registry.reserve_public_names(
@@ -384,6 +396,11 @@ class ProjectionPlanner:
             for m in metrics
             for name in (m.declared_name, m.public_name)
         )
+        # Interned first, under the one allocation a row supply also reads.
+        unshown_grain = [
+            registry.intern(key=k, declared_name=name, hidden=True, position=ReadPosition.PER_ROW, is_dimension=True)
+            for k, name in unshown_grain_names(unshown, metrics=metrics).items()
+        ]
         public_projection: List[SlotId] = []
         for m in metrics:
             position = ReadPosition.PER_ROW if m.is_dimension else ReadPosition.AFTER_AGGREGATION
@@ -407,7 +424,6 @@ class ProjectionPlanner:
             for dep, at in _slot_reads(m.bound.value_key, position=position):
                 if dep != m.bound.value_key:
                     self.intern_hidden(registry, dep, position=at)
-
         # Filter and order: intern each slot-worthy dep as a hidden slot.
         for f, position in zip(filters, filter_positions, strict=True):
             for dep, at in _slot_reads(f.value_key, position=position):
@@ -435,10 +451,26 @@ class ProjectionPlanner:
         return ProjectionPlan(
             registry=registry,
             public_projection=public_projection,
+            unshown_grain=unshown_grain,
             columns=columns,
             filters=filters,
             order=order,
         )
+
+
+def unshown_grain_names(unshown: Sequence[ValueKey], *, metrics: Sequence[DeclaredMetric]) -> Dict[ValueKey, str]:
+    """Each grain member no column shows, its hidden slot's name: its canonical name, suffixed off every entry's
+    name and each earlier member's."""
+    taken = {n for m in metrics for n in (m.declared_name, m.public_name) if n}
+    names: Dict[ValueKey, str] = {}
+    for k in dict.fromkeys(unshown):
+        base = name = _canonical_name(k)
+        n = 2
+        while name in taken:
+            name, n = f"{base}_{n}", n + 1
+        taken.add(name)
+        names[k] = name
+    return names
 
 
 def _canonical_name(key: ValueKey) -> str:  # NOSONAR(S3776) — sequential isinstance dispatch over the closed ValueKey union; each branch is the per-type canonical-name contract. Extracting per-type helpers would scatter the contract.

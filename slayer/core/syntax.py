@@ -821,6 +821,16 @@ def _star_path_node(words: List[_Word]) -> DottedRef:
 
 
 _PATH_STAR = pp.Group(_PATH + DOT + pp.Suppress(STAR))
+_DATASET_STAR = _on(_PATH_STAR.copy(), lambda toks: _star_path_node(toks[0][0]))
+
+
+def dataset_star_of(text: str) -> Optional[DottedRef]:
+    """``text`` read as one dataset star ``<path>.*``, else ``None``."""
+    try:
+        found = _DATASET_STAR.parse_string(text.strip(), parse_all=True)[0]
+    except pp.ParseException:
+        return None
+    return found if isinstance(found, DottedRef) else None
 
 
 class _Distinct:
@@ -5530,6 +5540,13 @@ class _StatementParser:
             return GroupingElement(kind="empty")
         if self.at_sym("(") and self.composite_follows(self.matching(self.pos)):
             return GroupingElement(kind="composite", members=self.grouping_list())
+        start = self.here()
+        star = self.star_qualifier()
+        if star:
+            text = ".".join(sql_name_text(n.name, quoted=n.quoted) for n in star) + ".*"
+            tree = DottedRef(parts=(*(n.name for n in star), "*"), quoted=any(n.quoted for n in star),
+                             quoted_parts=(*(n.quoted for n in star), False))
+            return GroupingElement(kind="key", expr=SqlExpr(tree=tree, text=text, start=start))
         return GroupingElement(kind="key", expr=self.expression("a grouping key"))
 
     def grouping_list(self) -> Tuple[GroupingElement, ...]:
@@ -6746,7 +6763,7 @@ __all__ = [
     "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
     "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
-    "bare_literal_text", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling", "leaf_quoted",
+    "bare_literal_text", "dataset_star_of", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling", "leaf_quoted",
     "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
     "quote_blind_metric_text", "rebased_ref", "statement_text",
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",

@@ -50,6 +50,7 @@ from slayer.core.errors import (
     ListTypeError,
     DatasetFilterError,
     NameCollisionError,
+    NoResultColumnError,
     ParameterGrainError,
     PartitionKeyError,
     PartitionKeyWithoutPrimaryKeyError,
@@ -445,9 +446,7 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
     """Every row-level ref of a declared metric outside aggregations is a dimension value."""
     if prebound.distinct_dimension_values is False:
         return
-    dim_keys = position_classes(
-        prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
-    ).dim_keys
+    dim_keys = position_classes(prebound.declared_metrics, grain=prebound.grain_keys).dim_keys
     for dm in prebound.declared_metrics:
         if dm.is_dimension:
             continue
@@ -608,10 +607,10 @@ class PositionClasses(BaseModel):
 
 
 def position_classes(
-    declared_metrics: Sequence[DeclaredMetric], *, n_grain: int, attached_filters: Sequence[ValueKey] = (),
+    declared_metrics: Sequence[DeclaredMetric], *, grain: Sequence[ValueKey], attached_filters: Sequence[ValueKey] = (),
 ) -> PositionClasses:
-    """The row-role keys of the computed dimensions and of the ``attached_filters`` (field-typed filter conjuncts
-    over attached constituents)."""
+    """The row-role keys of the ``grain`` members, the computed dimensions and the ``attached_filters`` (field-typed
+    filter conjuncts over attached constituents)."""
     aggs: set = set()
     troots: set = set()
     for dm in declared_metrics:
@@ -620,7 +619,7 @@ def position_classes(
         nodes = dimension_nodes(dm.bound.value_key)
         aggs.update(k for k in nodes if is_grained_aggregate(k))
         troots.update(k for k in nodes if is_dimension_transform_root(k))
-    dim_keys = frozenset(dm.bound.value_key for dm in declared_metrics[:n_grain])
+    dim_keys = frozenset(grain)
     return PositionClasses(
         dim_keys=dim_keys,
         row_aggregates=frozenset(aggs), row_transform_roots=frozenset(troots),
@@ -639,9 +638,7 @@ def attached_filter_keys(
 
 def position_typing_context(prebound: PreboundQuery) -> Tuple[frozenset, frozenset]:
     """(dim_keys, row-attached set) for position typing."""
-    pc = position_classes(
-        prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
-    )
+    pc = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
     return pc.dim_keys, pc.row_attached
 
 
@@ -672,7 +669,7 @@ def check_combined_partition_keys(
     """Every partition key of a combined-consumed partitioned aggregate — plain,
     cross-dataset or re-aggregation — is determined by the query grain; judged after typing."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
-    classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    classes = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
     consumers = _combined_consumers(
         prebound, filter_typings=filter_typings, order_texts=order_texts,
     )
@@ -716,12 +713,10 @@ def type_and_split_filters(
     masks when its conjuncts route differently; a field over attached constituents has its ungrained ones grained at
     the query grain. Returns (rebuilt prebound, typings aligned with its filters)."""
     old = list(prebound.bound_filters)
-    n_grain = prebound.n_dims + prebound.n_time_dimensions
-    classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    classes = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
     dim_keys, row_agg_set = classes.dim_keys, classes.row_attached
     has_metric_position = prebound.distinct_dimension_values is not False
-    grain_keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
-    query_grain = Grain.of(grain_keys)
+    query_grain = Grain.of(prebound.grain_keys)
 
     def _typed(cj: ValueKey) -> Tuple[ValueKey, ConjunctTyping]:
         if not has_metric_position:
@@ -730,8 +725,8 @@ def type_and_split_filters(
             )
         grounded = ground_filter_constituents(cj, dim_keys=dim_keys, query_grain=query_grain)
         typing = type_filter_conjunct(
-            grounded, classes=classes, projected_dim_keys=grain_keys[:prebound.n_dims],
-            projected_td_keys=grain_keys[prebound.n_dims:], active_bucket=prebound.main_time_key,
+            grounded, classes=classes, projected_dim_keys=prebound.dimension_keys,
+            projected_td_keys=prebound.time_dimension_keys, active_bucket=prebound.main_time_key,
             witness=witness, unrelated_read=unrelated_read,
         )
         return (grounded, typing) if typing.constituents else (cj, typing)
@@ -2577,14 +2572,16 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
             )
 
 
-def check_partition_rows_keyed(*, label: QueryPart, pk: ValueKey, dataset: Optional[str]) -> None:
-    """A dataset named as a partition key stands for its primary key: a keyless one's rows are refused."""
+def check_partition_rows_keyed(
+    *, label: QueryPart, pk: ValueKey, dataset: Optional[str], what: str = "The partition_by key",
+) -> None:
+    """A dataset named as a partition key or a dimension stands for its row identity: a keyless one's is refused."""
     if isinstance(pk, StarKey):
         raise PartitionKeyWithoutPrimaryKeyError(
-            summary=f"The partition_by key names the rows of {dataset!r}, which declares no primary key.",
+            summary=f"{what} names the rows of {dataset!r}, which declares no primary key.",
             part=label,
-            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or partition by "
-            f"those fields.",
+            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or name those "
+            f"fields.",
         )
 
 
@@ -2982,6 +2979,27 @@ def check_raw_rows_filter_metric_ref(*, offending: Optional[str]) -> None:
             "but the filter contains one.",
             part=QueryPart(kind=PartKind.FILTERS, name=offending),
             remedies=[_RAW_ROW_FIX_HINT],
+        )
+
+
+def check_raw_rows_dataset_dimension(*, entry: Optional[str], dataset: Optional[str]) -> None:
+    """Raw rows group nothing: a dataset dimension ``entry`` (over ``dataset``) is refused under them."""
+    if entry is not None:
+        raise DistinctDimensionValuesError(
+            summary=f"distinct_dimension_values=False lists rows ungrouped, but the dimension {entry!r} groups by "
+            f"the rows of {dataset!r}.",
+            part=QueryPart(kind=PartKind.DIMENSIONS, name=entry),
+            remedies=[Remedy(kind=RemedyKind.RAW_ROWS_DATASET)],
+        )
+
+
+def check_result_has_a_column(*, has_column: bool) -> None:
+    """An outermost result holds a column: dataset dimensions alone, with no metric, show none."""
+    if not has_column:
+        raise NoResultColumnError(
+            summary="The result would hold no column: every dimension is a dataset dimension and there is no "
+            "metric.",
+            suggestion="Add a dimension or a metric.",
         )
 
 

@@ -1297,6 +1297,8 @@ class SQLGenerator:
         self._gen_stage_reads: FrozenSet[str] = frozenset()
         self._gen_splice_chain: Tuple[str, ...] = ()
         self._gen_splice_failures: Dict[str, Exception] = {}
+        # Rendering a stage a later stage reads: its hidden grain columns stay in its relation.
+        self._gen_keep_stage_keys = False
 
     def install_generation(self, *, reserve: "Iterable[str]" = ()) -> None:
         """Open one generation scope spanning SEVERAL ``reuse_allocator=True``"""
@@ -2278,6 +2280,7 @@ class SQLGenerator:
                 available_alias_by_slot_id=available_alias_by_slot_id,
             ),
             planned_query=planned_query,
+            stage_keys=self._stage_key_columns(planned_query, aliases_by_slot_id=aliases_by_slot_id),
         )
 
 
@@ -8035,7 +8038,16 @@ class SQLGenerator:
                 aliases_by_slot_id=aliases_by_slot_id,
             ),
             planned_query=planned_query,
+            stage_keys=self._stage_key_columns(planned_query, aliases_by_slot_id=aliases_by_slot_id),
         )
+
+    def _stage_key_columns(
+        self, planned_query, *, aliases_by_slot_id: Mapping[str, List[str]],
+    ) -> List[Tuple[str, str]]:
+        """``(inner alias, stage column)`` of each hidden grain column a stage a later stage reads keeps."""
+        if not self._gen_keep_stage_keys:
+            return []
+        return [(aliases_by_slot_id[sid][0], name) for sid, name in planned_query.stage_keys]
 
     def _public_outer_wrap(
         self,
@@ -8044,14 +8056,19 @@ class SQLGenerator:
         public_aliases: Sequence[str],
         order_terms: Sequence[exp.Ordered],
         planned_query,
+        stage_keys: Sequence[Tuple[str, str]] = (),
     ) -> exp.Select:
-        """``SELECT <public> FROM (<inner>) AS _outer``: the inner's ``WITH`` hoisted, then ordered and paginated."""
+        """``SELECT <public> FROM (<inner>) AS _outer``: the inner's ``WITH`` hoisted, then ordered and paginated; a stage a
+        later stage reads keeps its hidden grain columns (``stage_keys``, each ``(inner alias, stage column)``)."""
         with_ = inner.args.get("with_")
         if with_ is not None:
             inner.set("with_", None)
         outer = exp.Select().select(*(
             exp.Column(this=exp.to_identifier(alias, quoted=True))
             for alias in public_aliases
+        ), *(
+            exp.alias_(exp.Column(this=exp.to_identifier(src, quoted=True)), exp.to_identifier(name, quoted=True))
+            for src, name in stage_keys
         )).from_(
             exp.Subquery(this=inner, alias=exp.to_identifier(OUTER_WRAP_ALIAS)),
         )
@@ -8182,7 +8199,9 @@ class SQLGenerator:
             if aliases_by_slot_id is not None
             else []
         )
-        if aliases and (isinstance(slot.key, _MATERIALISED_ORDER_KINDS) or is_slot_composite(slot.key)):
+        # A grain member no column shows is a ``_base`` column of its own.
+        if aliases and (isinstance(slot.key, _MATERIALISED_ORDER_KINDS) or is_slot_composite(slot.key)
+                        or slot.is_dimension):
             return exp.Column(this=exp.to_identifier(aliases[0], quoted=True))
 
         # A hidden ROW column ordered in an UNGROUPED query emits a split <relation>.<column> reference (the row is the
@@ -8588,15 +8607,17 @@ def build_planned_statement(
     dialect: "str | SqlDialect" = "postgres",
     projection_aliases: "Sequence[str]" = (),
     type_probe: bool = False,
+    keep_root_keys: bool = False,
 ) -> PlannedStatement:
     """Compose a multi-stage DAG (``plan_stages`` output) as one statement, its settings attached;
-    spliced stages nothing reaches are pruned. ``type_probe`` bounds it by the dialect's type probe."""
+    spliced stages nothing reaches are pruned. ``type_probe`` bounds it by the dialect's type probe;
+    ``keep_root_keys`` keeps the root's hidden grain columns (the root is a stage)."""
     kept: Set[str] = set()
 
     def build() -> exp.Select:
         kept.clear()
         return project_untrusted_hops(_build_planned_stages_ast(
-            planned_queries, bundle=bundle, dialect=dialect, kept_stages=kept,
+            planned_queries, bundle=bundle, dialect=dialect, kept_stages=kept, keep_root_keys=keep_root_keys,
         ))
 
     with collecting_minted() as minted:
@@ -8749,9 +8770,13 @@ def _non_root_stage_entries(
         with generator._stage_scope(relation), generator._in_zone(bundle):
             body = generator._joined_stage(planned, bundle=bundle)
         return [CteEntry(name=relation, query=body, depends_on=list(planned.stage_reads))]
-    with generator._stage_scope(relation), generator._in_zone(bundle):
-        statement = generator._build_from_planned(planned, bundle=bundle, reuse_allocator=True)
-        hoisted, body = generator._split_ast_ctes(statement)
+    generator._gen_keep_stage_keys = True
+    try:
+        with generator._stage_scope(relation), generator._in_zone(bundle):
+            statement = generator._build_from_planned(planned, bundle=bundle, reuse_allocator=True)
+            hoisted, body = generator._split_ast_ctes(statement)
+    finally:
+        generator._gen_keep_stage_keys = False
     if not is_spliced(planned):
         seeds.update([relation, *(h.name for h in hoisted)])
     return [
@@ -8766,12 +8791,14 @@ def _non_root_stage_entries(
 
 def _build_planned_stages_ast(
     planned_queries: List[PlannedQuery], *, bundle, dialect: "str | SqlDialect", kept_stages: "Optional[Set[str]]" = None,
+    keep_root_keys: bool = False,
 ) -> exp.Select:
     """Compose a multi-stage DAG (``plan_stages`` output) as one statement AST."""
     if not planned_queries:
         raise ValueError("generate_planned_stages requires at least one stage")
     if len(planned_queries) == 1:
-        return _build_single_stage_ast(planned_queries[0], bundle=bundle, dialect=dialect)
+        return _build_single_stage_ast(planned_queries[0], bundle=bundle, dialect=dialect,
+                                       keep_root_keys=keep_root_keys)
 
     schema_by_name = {
         p.stage_schema.relation_name: p.stage_schema
@@ -8810,10 +8837,14 @@ def _build_planned_stages_ast(
         generator._gen_splice_failures = stage_bundle.splice_failures
         if relation is None:
             _raise_failed_read(planned, unbuilt=unbuilt)
-            with generator._stage_scope(None), generator._in_zone(stage_bundle):
-                statement = generator._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
-                root_entries, root_final = generator._split_root_ctes(statement)
-                root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
+            generator._gen_keep_stage_keys = keep_root_keys
+            try:
+                with generator._stage_scope(None), generator._in_zone(stage_bundle):
+                    statement = generator._build_from_planned(planned, bundle=stage_bundle, reuse_allocator=True)
+                    root_entries, root_final = generator._split_root_ctes(statement)
+            finally:
+                generator._gen_keep_stage_keys = False
+            root_entries = _with_stage_reads(entries=root_entries, reads=planned.stage_reads)
             continue
         rendered = dict(generator._gen_rendered_producers or {})
         try:
@@ -8863,9 +8894,11 @@ def _statement_attached_types(planned_queries: Sequence[PlannedQuery]) -> Dict[s
     return table
 
 
-def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | SqlDialect") -> exp.Select:
+def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | SqlDialect",
+                            keep_root_keys: bool = False) -> exp.Select:
     """One-stage plan as one statement AST."""
     single = SQLGenerator(dialect=dialect)
+    single._gen_keep_stage_keys = keep_root_keys
     single.install_generation()
     single._gen_attached_types = planned.attached_types
     # The stage's own universe: its query extensions overlaid.

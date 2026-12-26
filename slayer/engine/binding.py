@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
+from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -120,7 +120,7 @@ from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
 from slayer.core.query import TimeDimension
 from slayer.core.scope import (
-    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_metric_read, record_stale_spelling,
+    DatasetScope, StaleSpelling, is_anchored, peek_dataset_field, peek_dataset_member, record_metric_read, record_stale_spelling,
     resolve_dataset_member, root_spelling,
 )
 from slayer.core.time_points import TIME_OF_DAY_FORMS, is_time_point, parse_temporal_value, parse_time_of_day
@@ -128,6 +128,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    name_segments,
     AsOf,
     sql_array_agg,
     wildcard_ref,
@@ -203,8 +204,10 @@ __all__ = [
     "bind_dataset_expression",
     "bind_filter",
     "bind_time_dimension",
+    "bind_dataset_dimension",
     "collect_bind_records",
-    "dataset_key_spellings",
+    "or_bare_dataset",
+    "dataset_star_spellings",
 ]
 
 
@@ -2039,9 +2042,9 @@ def _partition_key(
     elem: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
     metric_ctx: MetricResolutionCtx,
 ) -> List[ValueKey]:
-    """One ``partition_by`` key bound: a dataset's rows as its primary-key fields."""
+    """One ``partition_by`` key bound: a dataset's rows as its row identity."""
     if wildcard_ref(elem):
-        return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+        return _dataset_row_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     try:
         return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
@@ -2049,47 +2052,88 @@ def _partition_key(
             exc, UnresolvableDimensionRelationshipError) else None
         if anchored is not None:
             return [anchored]
-        star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
-        if star is None:
+        keys = _bare_dataset_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+        if keys is None:
             raise
+        return keys
+
+
+_BoundT = TypeVar("_BoundT")
+
+
+def bind_dataset_dimension(star: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> List[ValueKey]:
+    """A dataset dimension ``D.*``'s grain members: ``D``'s row-identity fields."""
+    return _dataset_row_keys(star, scope=scope, bundle=bundle, metric_ctx=_root_metric_ctx())
+
+
+def or_bare_dataset(
+    bind: Callable[[], _BoundT], parsed: Optional[ParsedExpr], *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> _BoundT | List[ValueKey]:
+    """``bind()``; when it binds ``parsed`` as no reference and ``parsed`` names a dataset, that dataset's row keys,
+    its star form recorded."""
+    try:
+        return bind()
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as err:
+        # A declared member failing on a reference of its own keeps its error.
+        own = isinstance(err, UnknownReferenceError) and parsed is not None and not _names_itself(err, parsed)
+        found = None if parsed is None or own else _bare_dataset_keys(parsed, scope=scope, bundle=bundle,
+                                                                       metric_ctx=_root_metric_ctx())
+        if found is None:
+            raise
+        return found
+
+
+def _names_itself(err: UnknownReferenceError, parsed: ParsedExpr) -> bool:
+    """``err`` is about ``parsed`` itself, not a reference inside a member it names."""
+    if isinstance(parsed, Ref):
+        parts: Tuple[str, ...] = (parsed.name,)
+    elif isinstance(parsed, DottedRef):
+        parts = tuple(parsed.parts)
+    else:
+        return False
+    return name_segments(err.name) == parts
+
+
+def _bare_dataset_keys(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
+) -> Optional[List[ValueKey]]:
+    """A bare dataset's row keys, its star form recorded; ``None`` when it names no dataset."""
+    star = _slack_dataset_key(parsed, scope=scope, bundle=bundle)
+    if star is None:
+        return None
     written = ".".join(star.parts[:-1])
     record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
-    return _dataset_partition_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    return _dataset_row_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
 
 
-def dataset_key_spellings(
-    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames] = None,
-) -> ParsedExpr:
-    """``parsed`` with each ``partition_by=`` key that binds as a dataset's star form spelled as that form."""
-    grain_scope, grain_bundle = scope.grain_scope, _grain_bundle(scope=scope, bundle=bundle)
-    return map_partition_keys(parsed, spell=lambda key: _dataset_key_spelling(
-        key, scope=grain_scope, bundle=grain_bundle, names=names))
+def dataset_star_spellings(parsed: ParsedExpr, *, recorded: Sequence[StaleSpelling]) -> ParsedExpr:
+    """``parsed`` with each ``partition_by=`` key ``recorded`` as a bare dataset spelled as its star form."""
+    stars = {s.original for s in recorded if s.rule_id == DATASET_PARTITION_KEY}
+
+    def spell(value: Any) -> Any:
+        if isinstance(value, tuple):
+            return tuple(spell(v) for v in value)
+        if not isinstance(value, (Ref, DottedRef)):
+            return value
+        parts, quoted = ((value.name,), (value.quoted,)) if isinstance(value, Ref) else (
+            value.parts, dotted_quoting(value))
+        if ".".join(parts) not in stars:
+            return value
+        return DottedRef(parts=(*parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
+
+    return map_partition_keys(parsed, spell=spell) if stars else parsed
 
 
-def _dataset_key_spelling(
-    value: Any, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
-) -> Any:
-    if isinstance(value, tuple):
-        return tuple(_dataset_key_spelling(v, scope=scope, bundle=bundle, names=names) for v in value)
-    if not isinstance(value, (Ref, DottedRef)):
-        return value
-    try:
-        _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
-    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
-    return value
-
-
-def _dataset_partition_keys(
+def _dataset_row_keys(
     star: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
 ) -> List[ValueKey]:
-    """``D.*`` as a partition key: ``D``'s primary-key fields, each reached by the star's path; a keyless ``D``'s row
-    identity, which the checker refuses (queries/partitioned-aggregates)."""
+    """``D.*``: ``D``'s row-identity fields, each reached by the star's path; a keyless ``D``'s rows, which the
+    checker refuses (queries/partitioned-aggregates)."""
     quoted = dotted_quoting(star)
     rows = _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=quoted)
     dataset = terminal_dataset(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
         if scope.population is not None else None
-    keys = list(dataset.primary_key) if dataset is not None else []
+    keys = dataset.row_identity_key if dataset is not None else []
     if not keys:
         return [rows]
     return [

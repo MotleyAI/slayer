@@ -96,6 +96,7 @@ from slayer.core.query import (
     SetQuery,
     SlayerQuery,
     broadcast_deprecations,
+    dataset_order_text,
     deprecated_inputs_of,
     extract_variable_refs,
     query_list_entry,
@@ -245,7 +246,9 @@ from slayer.engine.stage_ordering import (
 )
 from slayer.engine.statement_reads import StatementReads, statement_reads, time_of_day_construct
 from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
-from slayer.engine.elaborate_env import check_result_names_case, check_stage_flatten_collision, saved_date_only_notices
+from slayer.engine.elaborate_env import (
+    check_result_has_a_column, check_result_names_case, check_stage_flatten_collision, saved_date_only_notices,
+)
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
@@ -784,7 +787,9 @@ def _with_default_order(query: SlayerQuery) -> SlayerQuery:
     if query.order or query.distinct_dimension_values is False:
         return query
     dimensions = [
-        ref.spelling if (ref := d.ref) is not None and not d.is_computed else spelled_name(d.name) if d.name else d.field
+        dataset_order_text(d) or (
+            ref.spelling if (ref := d.ref) is not None and not d.is_computed else spelled_name(d.name) if d.name
+            else d.field)
         for d in query.dimensions or []
     ]
     time_dimensions = [
@@ -2097,10 +2102,12 @@ class SlayerQueryEngine:
         splice_chain: Tuple[str, ...] = (),
         result_order: bool = False,
         type_probe: bool = False,
+        definition: bool = False,
     ) -> _Rendered:
         """Plan one statement and compose its tree, splicing the stored query-backed datasets
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
-        request's result (default-ordered); ``type_probe`` bounds it as a type probe."""
+        request's result (default-ordered); ``type_probe`` bounds it as a type probe; ``definition``, a query-backed
+        dataset's definition, whose root is a stage."""
         # Stage names are query-local: mint identities before anything resolves a name.
         entries, stage_displays = localize_stages([*named_queries.values(), query],
                                                   taken=await self._stage_taken(named_queries.values())
@@ -2220,6 +2227,9 @@ class SlayerQueryEngine:
         queries = with_sets([*normed_named.values(), query], sets)
         planned_list, bundle = await self._measure_planned(
             queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
+        # Only dataset dimensions (``D.*`` or a bare ``D``) leave a dimensioned query without a column.
+        check_result_has_a_column(
+            has_column=definition or bool(planned_list[-1].projection) or not query.dimensions)
         render_dialect = await self._render_dialect(
             dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
         with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings, \
@@ -2229,7 +2239,7 @@ class SlayerQueryEngine:
                 # Plan-derived canonical projection keys drive the write-side length
                 # fit; the read side decodes against the same set.
                 projection_aliases=projection_result_keys(root_planned=planned_list[-1]),
-                type_probe=type_probe,
+                type_probe=type_probe, keep_root_keys=definition,
             )
         kept = built.kept_stages
         reads: Set[str] = {*bundle.splice_chain, *read_datasets(built.statement)}
@@ -4228,7 +4238,7 @@ class SlayerQueryEngine:
         # ``get_result_column_types`` recover from a stale persisted ``data_source``.
         rendered = await self._plan_and_render(
             query=main_query, named_queries=named_queries, runtime_kwarg=runtime_kwarg or {},
-            prefer_data_source=prefer_data_source, splice_chain=(dataset.name,),
+            prefer_data_source=prefer_data_source, splice_chain=(dataset.name,), definition=True,
         )
         schema = rendered.planned_list[-1].stage_schema
         assert schema is not None

@@ -82,9 +82,11 @@ def _rel(to: str, cols: list[str], to_cols: list[str] | None = None) -> DatasetR
 S, INT, F, T = DataType.STRING, DataType.INTEGER, DataType.FLOAT, DataType.DATETIME
 
 
-def datasets(*, orders_amount_sum_field: bool = False, orders_short_form_metrics: bool = False) -> list[SlayerDataset]:
+def datasets(*, orders_amount_sum_field: bool = False, orders_short_form_metrics: bool = False,
+             notes_unique_key: bool = False) -> list[SlayerDataset]:
     """The seed's datasets; ``orders_amount_sum_field`` declares the ``orders.amount_sum`` column as a field,
-    ``orders_short_form_metrics`` metrics named like derived keys: ``amount_sum`` (a count) and ``_count`` (a sum)."""
+    ``orders_short_form_metrics`` metrics named like derived keys: ``amount_sum`` (a count) and ``_count`` (a sum),
+    ``notes_unique_key`` the unique key ``note_id`` on ``notes``."""
     orders_fields = [_f("id", INT), _f("status", S), _f("amount", F), _f("quantity", INT), _f("ordered_at", T),
                      _f("shipped_at", T), _f("note_id", INT)]
     if orders_amount_sum_field:
@@ -97,6 +99,7 @@ def datasets(*, orders_amount_sum_field: bool = False, orders_short_form_metrics
                                   DatasetMetric(name="_count", expression="sum(amount)")]
                                  if orders_short_form_metrics else [])]),
         SlayerDataset(name="notes", data_source="test", source="notes",
+                      unique_keys=[["note_id"]] if notes_unique_key else [],
                       fields=[_f("note_id", INT), _f("body", S)]),
         SlayerDataset(name="returns", data_source="test", source="returns", primary_key=["id"],
                       fields=[_f("id", INT), _f("order_id", INT), _f("amount", F)],
@@ -117,13 +120,14 @@ def datasets(*, orders_amount_sum_field: bool = False, orders_short_form_metrics
 
 @asynccontextmanager
 async def tpch_engine(dialect: str, *, orders_amount_sum_field: bool = False, orders_short_form_metrics: bool = False,
-                      ) -> AsyncGenerator[SlayerQueryEngine]:
+                      notes_unique_key: bool = False) -> AsyncGenerator[SlayerQueryEngine]:
     """An executing engine over the seed."""
     if dialect == "duckdb":
         pytest.importorskip("duckdb")
     async with seeded_exec_engine(dialect=dialect, seed=_seed,
                                   datasets=datasets(orders_amount_sum_field=orders_amount_sum_field,
-                                                    orders_short_form_metrics=orders_short_form_metrics)) as (engine, _db):
+                                                    orders_short_form_metrics=orders_short_form_metrics,
+                                                    notes_unique_key=notes_unique_key)) as (engine, _db):
         yield engine
 
 

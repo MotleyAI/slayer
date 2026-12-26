@@ -781,6 +781,8 @@ class PlannedQuery(BaseModel):
     render_source_dataset: Optional[InstanceOf[SlayerDataset]] = None
     # Dimension / time-dimension position slots in order; ``None`` iff raw-row mode.
     grain: Optional[List[SlotId]] = Field(default_factory=list)
+    # Each grain member no column shows, with the hidden stage column a later stage reads it through.
+    stage_keys: List[Tuple[SlotId, str]] = Field(default_factory=list)
     # Hidden slots a producer joins back on that the grain determines (semantics Axiom 5), read at its cells.
     carried: List[SlotId] = Field(default_factory=list)
     # Time-dim fields where an explicit bound is a FRAME bound, not a population filter.
