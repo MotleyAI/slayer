@@ -162,6 +162,10 @@ class ScalarSpec(BaseModel, frozen=True):
         return argc in self.ossie_arg_counts
 
 
+#: ``as_of()``, the instant a join path carries.
+AS_OF = "as_of"
+
+
 def _spec(
     low: int, high: Optional[int], *, sql: bool = True, result: Optional[DataType] = None, numeric: bool = False,
     ossie: tuple[int, ...] = (),
@@ -456,10 +460,20 @@ class FieldKey(_LeafKey, frozen=True):
     leaf: str
     #: A query reference anchored off its reading dataset: the anchor's name and canonical route (Principle 1).
     anchor: Optional[KeyPath] = None
+    #: A joined relation's column as its query wrote it, ``(alias, field)``: shown in messages, outside identity.
+    written: Optional[Tuple[str, str]] = Field(default=None, exclude=True, repr=False)
 
     @property
     def phase(self) -> Phase:
         return Phase.ROW
+
+    def __hash__(self) -> int:
+        return hash(("FieldKey", self.path, self.leaf, self.anchor))
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not FieldKey:
+            return NotImplemented
+        return (self.path, self.leaf, self.anchor) == (other.path, other.leaf, other.anchor)
 
 
 class FieldSqlKey(_LeafKey, frozen=True):
@@ -640,6 +654,17 @@ def _sort_kwargs_tuple(v):
     if v is None:
         return ()
     return tuple(sorted(v, key=lambda kv: kv[0]))
+
+
+class AsOfKey(_LeafKey, frozen=True):
+    """``as_of()`` in a relationship's condition: the instant an earlier interval hop on the path binds, supplied
+    when the hop is joined; ``datatype`` that of the value it is compared with, once known. Phase ROW."""
+
+    datatype: Optional[DataType] = None
+
+    @property
+    def phase(self) -> Phase:
+        return Phase.ROW
 
 
 class AggregateKey(_FrozenKey, frozen=True):
@@ -1321,6 +1346,7 @@ ValueKey = Union[
     AttachedKey,
     RelativeGrainKey,
     FillMemberKey,
+    AsOfKey,
 ]
 
 
@@ -1454,7 +1480,7 @@ def spelled_key_field(name: str, value: Any) -> bool:
         return False
     return not (name in DEFAULTED_KEY_FIELDS and DEFAULTED_KEY_FIELDS[name] == value)
 #: Key fields outside identity (never spelled into a name).
-NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted"})
+NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted", "written"})
 
 
 class KindPolicy(BaseModel):
@@ -1491,6 +1517,7 @@ KIND_POLICY: dict[type, KindPolicy] = {
     AttachedKey: KindPolicy(slottable=True),
     RelativeGrainKey: KindPolicy(),
     FillMemberKey: KindPolicy(),
+    AsOfKey: KindPolicy(),
 }
 SLOT_COMPOSITE_KINDS: Tuple[type, ...] = tuple(k for k, p in KIND_POLICY.items() if p.slot_composite)
 
@@ -2007,9 +2034,10 @@ def _window_argument(key: object) -> Optional["ValueKey"]:
 
 def temporal_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataType]:
     """DATE / TIMESTAMP when ``key`` is provably temporal, else ``None``; field leaves type via ``field_type``."""
+    if isinstance(key, AsOfKey):
+        return _temporal_or_none(key.datatype)
     if isinstance(key, FIELD_TYPED_KINDS):
-        t = field_type(key)
-        return t if t in TEMPORAL_TYPES else None
+        return _temporal_or_none(field_type(key))
     if isinstance(key, TimeTruncKey):
         source = temporal_type(key.source, field_type=field_type)
         return None if source is None else bucket_type(source, key.granularity)
@@ -2020,8 +2048,12 @@ def temporal_type(key: object, *, field_type: FieldTypeFn) -> Optional[DataType]
     if isinstance(key, ScalarCallKey):
         return _scalar_temporal_type(key, field_type=field_type)
     if isinstance(key, CastKey):
-        return key.data_type if key.data_type in TEMPORAL_TYPES else None
+        return _temporal_or_none(key.data_type)
     return None
+
+
+def _temporal_or_none(datatype: Optional[DataType]) -> Optional[DataType]:
+    return datatype if datatype in TEMPORAL_TYPES else None
 
 
 def _derived_temporal_type(
@@ -2605,6 +2637,8 @@ def value_type(
     """``key``'s type; ``None`` only for NULL or an unresolvable field leaf."""
     if isinstance(key, LiteralKey):
         return literal_type(key.value)
+    if isinstance(key, AsOfKey):
+        return key.datatype
     if isinstance(key, FIELD_TYPED_KINDS):
         return field_type(key)
     if isinstance(key, CastKey):

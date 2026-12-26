@@ -40,7 +40,7 @@ from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.core.minting import mint
 from slayer.core.models import DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value
-from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name
+from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name, shown_field
 from slayer.engine.reference_closure import (
     aggregate_input_closure,
     field_default_key,
@@ -61,6 +61,7 @@ from slayer.core.relationship_walker import (
     dataset_field_type,
     product_token,
     reverse_token,
+    reversed_edge,
 )
 from slayer.engine.cardinality.relationship_safety import (
     UNREACHABLE_NO_PATH,
@@ -690,7 +691,7 @@ def _first_unattributable_arg_leaf(
             host_dataset=host_dataset, host_name=host_name,
         )
         if reason is not None:
-            leaf = field_leaf(arg)
+            leaf = shown_field(arg)
             return [(leaf if arg is value or name is None else name, reason)]
     return []
 
@@ -921,7 +922,7 @@ def _ranking_key_crossing(
     key is judged per leaf, naming the crossing one."""
     # An attached value is the row-attach's to judge; only the key's row leaves are read here.
     for leaf_key in source_row_leaves(key) or ([] if operand_constituents(key) else [key]):
-        leaf = field_leaf(leaf_key) if isinstance(leaf_key, (FieldKey, FieldSqlKey)) else key_display(leaf_key)
+        leaf = shown_field(leaf_key) if isinstance(leaf_key, (FieldKey, FieldSqlKey)) else key_display(leaf_key)
         closure = key_closure(
             key=leaf_key, anchor_dataset=root_dataset, anchor_relation=root_dataset.name, bundle=bundle,
         )
@@ -1589,7 +1590,7 @@ def _path_edges_exist(
 def _register_hop(
     nodes: Dict[KeyPath, SemiJoinHop], *, node_path: KeyPath,
     target_dataset: str, keys: List[Tuple[DatasetField, DatasetField]], declared_left: bool, lateral: Optional[str] = None,
-    untrusted: bool = False,
+    untrusted: bool = False, edge: Optional[OrientedRelationship] = None,
 ) -> None:
     nodes.setdefault(node_path, SemiJoinHop(
         to=target_dataset,
@@ -1598,6 +1599,7 @@ def _register_hop(
         declared_left=declared_left,
         lateral=lateral,
         untrusted=untrusted,
+        edge=edge if edge is not None and edge.condition is not None else None,
     ))
 
 
@@ -1634,6 +1636,7 @@ def _forward_hops(
             declared_left=edge.join_type == JoinType.LEFT and not _alias_rows_back(edge, datasets=datasets),
             lateral=_forward_lateral(edge),
             untrusted=is_untrusted_hop(edge=edge, target=datasets[edge.to]),
+            edge=edge,
         )
     return node_path
 
@@ -1683,6 +1686,7 @@ def _reverse_hops(
             nodes, node_path=node_path, target_dataset=edge.source_dataset,
             keys=[(tgt, src) for src, tgt in keys],
             declared_left=False,
+            edge=reversed_edge(edge),
         )
     return node_path
 
@@ -6203,7 +6207,7 @@ def _route_top_level(
         population=population,
         evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
-    check_metrics_at_query_grain(typed, population=scope.population)
+    check_metrics_at_query_grain(typed)
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes, inline=regrouped.inline)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.

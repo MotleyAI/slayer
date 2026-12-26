@@ -215,8 +215,10 @@ def unknown_metric(name: str, *, datasets: Iterable[SlayerDataset]) -> UnknownMe
     folded = name.casefold()
     hits: list[str] = []
     for dataset in sorted(datasets, key=lambda d: d.spelling):
-        owned = [f.name for f in dataset.fields] + [m.name for m in dataset.metrics if m.name]
-        hits.extend(f"{spelled_name(dataset.spelling)}.{spelled_name(n)}" for n in owned if n.casefold() == folded)
+        # A joined relation's field is offered as its query writes it, never by the relation's generated name.
+        owned = [(f.name, f.written or (dataset.spelling, f.name)) for f in dataset.fields]
+        owned += [(m.name, (dataset.spelling, m.name)) for m in dataset.metrics if m.name]
+        hits.extend(f"{spelled_name(q)}.{spelled_name(n)}" for name, (q, n) in owned if name.casefold() == folded)
     hits = list(dict.fromkeys(hits))
     return UnknownMetricError(
         name=name, scope_kind="query",

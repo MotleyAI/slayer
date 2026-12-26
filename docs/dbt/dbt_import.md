@@ -152,6 +152,11 @@ It returns rows like these. Your months and numbers depend on the day you built 
 | Foreign entity | A `many_to_one` relationship to the dataset that owns the entity, with an inner join. |
 | Two models with the same primary entity | One `one_to_one` relationship between them. |
 | An entity column no dimension reads | A new field for the column. It is hidden for a foreign entity. |
+| A natural entity on a model whose time dimensions set `validity_params` | A [range key](../concepts/datasets.md#range-keys): `key` the entity's field, `start` and `end` the `is_start` and `is_end` dimensions. |
+| A foreign entity naming that natural entity | A relationship whose [condition](../concepts/datasets.md#relationship-conditions) picks the version valid at the model's aggregation time dimension. |
+
+A model whose measures use no aggregation time dimension, or several, gets no versioned relationship. The import
+report says why. So does a validity window on a model with no natural entity.
 
 ### Measures
 

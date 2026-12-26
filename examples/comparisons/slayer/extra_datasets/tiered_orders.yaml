@@ -1,0 +1,20 @@
+# Orders joined to the tier valid at the sale and to the tier valid on 2026-06-01.
+name: tiered_orders
+data_source: probe
+sql_table: orders
+fields:
+  - {name: id, datatype: Float, primary_key: true}
+  - {name: customer_id, datatype: Float}
+  - {name: amount, datatype: Float}
+  - {name: order_date, datatype: Date}
+relationships:
+  - name: tier_at_sale
+    to: tier_history
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    condition: "order_date >= tier_at_sale.valid_from and (tier_at_sale.valid_to is null or order_date < tier_at_sale.valid_to)"
+  - name: tier_now
+    to: tier_history
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    condition: "date '2026-06-01' >= tier_now.valid_from and (tier_now.valid_to is null or date '2026-06-01' < tier_now.valid_to)"

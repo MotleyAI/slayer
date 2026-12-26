@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 import math
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -45,6 +45,7 @@ from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_rege
 from slayer.core.source_measures import MeasureRelation, MeasureRelationColumn, UnsupportedMeasureRelation
 from slayer.core.minting import mint
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.dialects.clock_calls import ClockCall, generic_clock_call
 from slayer.sql.minted_columns import identifiers_in
 from slayer.sql.dialects.connection import (
     CHECKED_WITH_URL,
@@ -336,6 +337,12 @@ def _exponent_shifted(text: Expression, *, convert: Callable[[Expression, exp.Da
                        exp.In(this=exponent.copy(), expressions=[lit(""), lit("+"), lit("-")]),
                        exp.GT(this=at(exponent, " "), expression=lit(0)))
     return case((malformed, text.copy()), default=concat(sign, shifted))
+
+
+@lru_cache(maxsize=None)
+def _parsed_literal(text: str, *, read: str) -> Expr:
+    """``text``, a literal in ``read``'s SQL, as a tree (copy before use)."""
+    return sqlglot.parse_one(text, read=read)
 
 
 def lit(value: int | str) -> Expression:
@@ -1309,6 +1316,22 @@ class SqlDialect(BaseModel):
     # Time zones (queries/time-zones): a stage renders through a copy carrying its zone and its "now".
     time_zone: Optional[str] = None
     zone_now: Optional[datetime] = None
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """The clock call ``node`` is in this database's SQL; ``None``: it reads no clock."""
+        return generic_clock_call(node)
+
+    def clock_reading(self, call: ClockCall) -> Expression:
+        """``call`` as this stage's one clock reading in its zone (``zone_now`` set)."""
+        now = self.zone_now
+        assert now is not None
+        day = now.date() + timedelta(days=call.days)
+        if call.reading == "time":
+            return self.build_time_literal(now.time())
+        if call.reading == "date":
+            return self.build_temporal_literal(value=day, dt=DataType.DATE)
+        value = now if call.name == "now" else datetime.combine(day, time())
+        return self.build_temporal_literal(value=value, dt=DataType.DATETIME)
 
     def zoned(self, *, zone: Optional[str], now: Optional[datetime]) -> Self:
         """This dialect rendering a stage in ``zone`` (``None``: no conversion) whose wall-clock "now" is ``now``."""
@@ -3282,6 +3305,36 @@ class SqlDialect(BaseModel):
     def attach_correlated_setting(self, statement: Expression) -> None:  # NOSONAR(S1172) — no-op hook default
         """Hook: enable correlated subqueries on ``statement`` in place."""
         return None
+
+    #: The greatest date and timestamp the database's types hold, as literals in its own SQL (sql/conditioned-joins).
+    greatest_date_sql: ClassVar[str] = "DATE '9999-12-31'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999'"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = None
+    #: How the database spells a native as-of join: ``join_type`` (``ASOF LEFT JOIN … ON``), ``match_condition``
+    #: (``ASOF JOIN … MATCH_CONDITION (…) ON …``), or ``None`` for none.
+    native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = None
+    #: A native as-of join needs at least one equality.
+    native_asof_needs_pairs: ClassVar[bool] = False
+
+    def greatest_value(self, datatype: DataType) -> Expr:
+        """The greatest value of the date or timestamp ``datatype`` the database holds."""
+        if datatype is DataType.DATE:
+            text = self.greatest_date_sql
+        elif datatype is DataType.DATETIME_TZ and self.greatest_timestamp_tz_sql is not None:
+            text = self.greatest_timestamp_tz_sql
+        else:
+            text = self.greatest_timestamp_sql
+        return _parsed_literal(text, read=self.sqlglot_name).copy()
+
+    def conditioned_join_refusal(
+        self, profile: ServerProfile, *, conditioned: Sequence[str], keyless: Sequence[str],  # NOSONAR(S1172)
+    ) -> str | None:
+        """Hook: why the database cannot run the conditioned hops ``conditioned`` (``keyless`` of them with no
+        equality pair), or ``None``."""
+        return None
+
+    #: The database needs its server version to run a conditioned hop.
+    conditioned_joins_gated: ClassVar[bool] = False
 
     def in_subquery_key(self, key: Expression) -> Expression:
         """Hook: the key an uncorrelated ``IN`` subquery projects; default unchanged."""

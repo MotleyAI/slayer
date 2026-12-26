@@ -42,8 +42,10 @@ from slayer.core.errors import (
     GranularityCallError,
     JoinedRelationError,
     RefinementConflictError,
+    RelationshipConditionError,
     UnknownKeyError,
 )
+from slayer.core.field_expression import dialect_tokens
 from slayer.core.granularity import GranularitySpec, granularity_key
 from slayer.core.query_scoped_metric import QueryScopedMetricSchema, QueryScopedRelationshipSchema
 from slayer.core.models import (
@@ -51,6 +53,7 @@ from slayer.core.models import (
     DatasetRelationship,
     MetricBase,
     SlayerDataset,
+    relationship_label,
 )
 from slayer.core.names import (
     check_name, match_name, name_taken, qualified_reference, quoted_name, spelled_name,
@@ -1360,6 +1363,19 @@ class DatasetExtension(QueryInput):
         if isinstance(data, dict) and "columns" in data:
             raise ValueError(_extension_fields_removed(data))
         return data
+
+    @model_validator(mode="after")
+    def _portable_conditions(self) -> "DatasetExtension":
+        """A query carries no datasource SQL: a condition it declares is portable only."""
+        for relationship in self.relationships or []:
+            if dialect_tokens(relationship.condition):
+                raise RelationshipConditionError(
+                    summary=f"extension of {self.dataset!r}: "
+                            f"{relationship_label(to=relationship.to, name=relationship.name)} carries a "
+                            f"{', '.join(dialect_tokens(relationship.condition))} entry in its condition, but a query "
+                            f"carries no datasource SQL",
+                    suggestion="write the condition as portable sql")
+        return self
 
     @property
     @deprecated("measures is deprecated; use metrics", category=None)

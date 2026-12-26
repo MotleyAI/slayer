@@ -76,6 +76,12 @@ from tests._dev2120_fixtures import server_table_statements as dev2120_table_sta
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._dev2457_fixtures import server_statements as window_statements
 from tests._dev2457_fixtures import window_datasets
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS
 from tests._dev2457_matrix import CASES as WINDOW_CASES
 from tests._dev2457_matrix import WindowCase
@@ -1337,3 +1343,25 @@ def non_null_ds(rs_schema: str, rs_seed: Callable[[list[str]], None]) -> Datasou
 
 class TestRedshiftNonNullIngestion(NonNullIngestionChecks):
     pass
+
+
+@pytest.fixture(scope="module")
+def rs_conditioned(rs_schema: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[SlayerQueryEngine]:
+    with _own_schema(rs_schema, "pit", conditioned_statements("redshift")) as schema:
+        engine = _matrix_engine(schema, conditioned_datasets(data_source=DS),
+                                str(tmp_path_factory.mktemp("rs_conditioned")))
+        try:
+            yield engine
+        finally:
+            engine.close()
+            engine_factory.invalidate_engine(_datasource(schema))
+
+
+def test_conditioned_tiers(rs_conditioned: SlayerQueryEngine) -> None:
+    """Spec: sql/conditioned-joins › Every Tier 1 database returns the same rows."""
+    run_sync(check_tiers(rs_conditioned))
+
+
+def test_conditioned_boundary_instant(rs_conditioned: SlayerQueryEngine) -> None:
+    """Spec: sql/conditioned-joins › The boundary instant."""
+    run_sync(check_boundary(rs_conditioned))

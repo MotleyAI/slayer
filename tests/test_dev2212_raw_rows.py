@@ -21,6 +21,8 @@ from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 
+from tests import _conditioned_fixtures as cf
+from tests._conditioned_audit_fixtures import expected_rows
 from tests._dev2212_fixtures import (
     BACKENDS,
     BASKETS_STATEMENTS,
@@ -281,3 +283,29 @@ async def test_an_inferred_list_child_is_refused_at_inference(raw: bool) -> None
                            datasets=seed_datasets(extra=(baskets_dataset(),))) as eng:
         with pytest.raises(PopulationInferenceError):
             await run(eng, distinct_dimension_values=not raw, dimensions=dims)
+
+
+# --------------------------------------------------------------------------- #
+# Raw rows across a conditioned hop (spec: models/relationship-conditions › Conditioned hops work wherever hops work)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_raw_rows_across_an_interval_hop_list_each_row_once(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await _raw(eng, "orders", dimensions=["orders.id", "orders.tier_at_sale.tier"])
+    assert cf.rows(resp, "orders.id", "orders.tier_at_sale.tier") == expected_rows(
+        (1, "silver"), (2, "gold"), (3, "gold"), (4, None), (5, "bronze"), (6, None))
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_raw_rows_across_a_band_hop_list_each_row_once(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await _raw(eng, "emp", dimensions=["emp.ename", "emp.grade.grade"])
+    assert cf.rows(resp, "emp.ename", "emp.grade.grade") == expected_rows(("A", 1), ("B", 3), ("C", 4), ("D", 5))
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_raw_rows_across_an_unproven_condition_are_refused(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        with pytest.raises(DistinctDimensionValuesError) as refused:
+            await _raw(eng, "orders", dimensions=["orders.id", "orders.later_returns.reason"])
+    assert "later_returns" in str(refused.value), str(refused.value)

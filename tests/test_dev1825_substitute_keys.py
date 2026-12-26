@@ -34,7 +34,7 @@ from slayer.core.keys import (
     substitute_value_keys,
     SqlFragmentKey,
 )
-from slayer.core.keys import AttachedKey, FillMemberKey, Grain, RelativeGrainKey
+from slayer.core.keys import AsOfKey, AttachedKey, FillMemberKey, Grain, RelativeGrainKey
 
 CITY = FieldKey(path=(), leaf="city")
 AMOUNT = FieldKey(path=(), leaf="amount")
@@ -129,6 +129,7 @@ class TestTotality:
             AttachedKey: AttachedKey(attach="a0", on=(("s0", CITY),)),
             RelativeGrainKey: RelativeGrainKey(op="plus", keys=(CITY,)),
             FillMemberKey: FillMemberKey(member=CITY, values=FieldKey(path=("cities",), leaf="name")),
+            AsOfKey: AsOfKey(datatype=DataType.DATE),
         }
         members = set(get_args(ValueKey))
         missing = members - set(samples)

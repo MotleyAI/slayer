@@ -98,6 +98,12 @@ from tests._dev2120_fixtures import (
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._non_null_ingestion import NonNullIngestionChecks, NonNullSeed
 from tests._dotted_schema import (
@@ -1583,6 +1589,27 @@ class WindowsChecks:
     @pytest.mark.parametrize("case", WINDOW_CASES, ids=WINDOW_CASE_IDS)
     async def test_the_matrix(self, windows: SlayerQueryEngine, case: WindowCase) -> None:
         await check_case(windows, case)
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def conditioned_storage(server: Server, tmp_path_factory) -> Iterator[YAMLStorage]:
+    with seeded_schema(server, conditioned_statements(server.family.name)) as schema:
+        yield _storage(str(tmp_path_factory.mktemp("pf_conditioned")), server.datasource(schema),
+                       conditioned_datasets(data_source=DS))
+
+
+class ConditionedRelationshipsChecks:
+    async def test_tier_at_sale_tier_now_and_as_of(self, conditioned_storage) -> None:
+        await check_tiers(SlayerQueryEngine(storage=conditioned_storage))
+
+    async def test_the_boundary_instant_joins_no_version(self, conditioned_storage) -> None:
+        await check_boundary(SlayerQueryEngine(storage=conditioned_storage))
 
 
 # ---------------------------------------------------------------------------

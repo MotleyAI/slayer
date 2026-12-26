@@ -53,6 +53,8 @@ from slayer.sql.render.joins import (
 )
 from slayer.sql.scope_check import assert_scope_closed
 
+from tests import _conditioned_fixtures as cf
+from tests._conditioned_audit_fixtures import expected_rows
 from tests._cross_dataset_chain import _gen
 from tests._dev1746_fixtures import (
     NULL_STATUS_FEB_WINDOW,
@@ -564,3 +566,27 @@ class TestDialectEmission:
         sql = await _gen(_cm_shared_grain_query(), dialect="mysql")
         on = _norm(joinback_on_predicate_for(sql, prefix="_cm_", dialect="mysql"))
         assert "<=>" in on, f"mysql join-back lost its null-safe operator:\n{on}"
+
+
+# --------------------------------------------------------------------------- #
+# A producer joins back on a grain read across a conditioned hop, NULL cell included (spec:
+# models/relationship-conditions › Conditioned hops work wherever hops work)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_target_measure_joins_back_on_an_interval_grain(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(dimensions=["orders.tier_at_sale.tier"], metrics=[
+            cf.REVENUE, {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))
+    # Orders 4 and 6 match no version: their NULL cell holds their revenue and no version.
+    assert cf.rows(resp, "orders.tier_at_sale.tier", "revenue", "versions") == expected_rows(
+        ("silver", 100, 1), ("gold", 500, 1), ("bronze", 50, 1), (None, 100, 0))
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_target_measure_joins_back_on_a_band_grain(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(dimensions=["emp.grade.grade"], metrics=[
+            {"metric": "count(emp.*)", "alias": "n"}, {"metric": "sum(salgrade.hisal)", "alias": "h"}]))
+    # Grade 2's band holds no salary: its row lands in the NULL cell.
+    assert cf.rows(resp, "emp.grade.grade", "n", "h") == expected_rows(
+        (1, 1, 1200), (3, 1, 2000), (4, 1, 3000), (5, 1, 9999), (None, 0, 1400))

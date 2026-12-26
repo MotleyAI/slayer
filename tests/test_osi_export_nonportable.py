@@ -53,7 +53,7 @@ async def test_slayer_payload_is_an_object_under_nonportable_extensions(env) -> 
         assert len(found) <= 1, entity["name"]
         for entry in found:
             assert isinstance(entry["data"], dict), entity["name"]
-            assert entry["data"]["version"] == ext.PAYLOAD_VERSION
+            assert entry["data"]["version"] == ext.KEYED_VERSION
     assert "custom_extensions" not in _keys(result.document)
     validate(result.document)
 

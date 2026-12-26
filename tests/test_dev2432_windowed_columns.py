@@ -42,6 +42,7 @@ from slayer.sql.generator import (
 )
 from slayer.sql.untrusted_projection import UNTRUSTED_HOP, mark_untrusted
 from slayer.storage.yaml_storage import YAMLStorage
+from tests import _conditioned_fixtures as cf
 from tests._dev2210_fixtures import DDL as FILTER_DDL
 from tests._dev2210_fixtures import seed, table_datasets
 from tests._engine_helpers import seeded_exec_engine
@@ -793,3 +794,28 @@ async def test_a_stored_own_windowed_filter_fails_the_query(filter_engine):
     await filter_engine.storage.save_dataset(_ranked("orders_win", filters=["orders_win.ranked > 1"]), _validate=False)
     with pytest.raises(DatasetFilterCycleError, match="ranked"):
         await _run(filter_engine, {"population": "orders_win", "dimensions": ["orders_win.id"]})
+
+
+# --------------------------------------------------------------------------- #
+# A windowed field a relationship condition reads is computed before the join (spec: models/range-keys › An end defined
+# as the next start makes an as-of key; models/relationship-conditions › A condition reads fields of its two datasets)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_condition_reads_the_targets_windowed_end(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        got = await cf.revenue_by(eng, "orders.tier_asof.tier")
+    assert got == cf.TIER_AT_SALE_REVENUE
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_keyless_condition_reads_the_targets_windowed_end(cond_backend: str) -> None:
+    steps = cf.salgrade_dataset(with_range_key=False)
+    steps = steps.model_copy(update={"fields": [*steps.fields, DatasetField(
+        name="next_losal", expression="lead(losal) over (order by losal)", datatype=DataType.INTEGER)]})
+    step = cf.rel("salgrade", condition="sal >= step.losal and (step.next_losal is null or sal < step.next_losal)",
+                  name="step")
+    datasets = cf.all_datasets(emp=cf.emp_dataset(relationships=[step]), salgrade=steps)
+    async with cf.engine(cond_backend, datasets) as eng:
+        resp = await eng.execute(cf.q(population="emp", dimensions=["emp.step.grade"],
+                                      metrics=[{"metric": "count(emp.*)", "alias": "n"}]))
+    assert cf.by(resp, "emp.step.grade", "n") == {1: 1, 3: 1, 4: 1, 5: 1}

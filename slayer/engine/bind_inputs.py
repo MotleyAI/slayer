@@ -740,7 +740,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             _td_ambiguous_sources.add(vk.source)
         _td_by_source[vk.source] = vk
         _td_key_set.add(vk)
-    _available_dims = [RemedyReference(native=dm.declared_name, entry=dm.origin) for dm in (*_dim_dms, *_td_dms)]
+    _available_dims = [RemedyReference(native=dm.listed_name, entry=dm.origin) for dm in (*_dim_dms, *_td_dms)]
 
     _query_grain = Grain.of([*_dim_key_set, *_td_key_set])
 
@@ -785,7 +785,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 label=label, pk=pk, is_query_dim=is_query_dim,
                 ambiguous=pk in _td_ambiguous_sources,
                 maps_to_bucket=bucket is not None, lenient=lenient,
-                available_dims=_available_dims, inner_level=key in _reagg_operand_keys, population=scope.population,
+                available_dims=_available_dims, inner_level=key in _reagg_operand_keys,
             )
             # td source col -> bucket; else the key itself (query dim / td bucket, or lenient finer-grain producer key)
             new_pks.append(bucket if not is_query_dim and bucket is not None else pk)
@@ -1484,6 +1484,7 @@ def _declared_computed_dimension(
         label=d.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
         description=_field_description(bound.value_key, scope=scope, bundle=bundle),
         name_is_explicit=d.alias is not None,
+        alias=d.alias,
         datatype=dim_type,
         element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
         is_dimension=True,
@@ -1629,6 +1630,7 @@ def _declared_time_dimensions(
             description=_field_description(bound.value_key, scope=scope, bundle=bundle),
             datatype=b.datatype,
             is_dimension=True,
+            alias=td.alias,
         )
         if td.alias is None and td._written is not None:
             dm = dm.model_copy(update=_written_names("time", written=td._written, declared=dm, scope=scope,
@@ -1958,7 +1960,8 @@ class _Respeller:
         for executed, parts in self.spellings.expressions.items():
             bound = bind_expr(parsed=parse_expr(executed), scope=scope, bundle=bundle).value_key
             anchor = None if parts[0] == self.spellings.relations.get(self.root) else (parts[0],)
-            self.expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1], anchor=anchor)
+            self.expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1], anchor=anchor,
+                                               written=bound.written if isinstance(bound, FieldKey) else None)
 
     def route(self, tokens: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
         """An engine-routed run of hops, as the relationships it walks."""
@@ -2008,7 +2011,8 @@ class _Respeller:
             return self.expressions[read]
         if isinstance(read, FieldKey):
             found = self.located(read.path, read.leaf, read.anchor)
-            return read if found is None else FieldKey(path=found[0], leaf=found[1], anchor=found[2])
+            return read if found is None else read.model_copy(
+                update={"path": found[0], "leaf": found[1], "anchor": found[2]})
         if isinstance(read, StarKey):
             found = self.located(read.path, "*", None)
             return read if found is None else StarKey(path=found[0])
@@ -2074,19 +2078,17 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
     saved = None if written_root is not None else _resolve_saved_metric_ref(
         scope=scope, bundle=bundle, expression=qualified_reference(*parsed.parts))
     if isinstance(key, (FieldKey, FieldSqlKey)) and saved is None:
-        leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
+        leaf = _operand_leaf(key) or field_leaf(key)
     else:
         leaf = saved[1].name if saved is not None else parsed.parts[-1]
     return qualified_reference(*map(display_token, found[0][1].parts), leaf)
 
 
-def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
+def _operand_leaf(key: FieldKey | FieldSqlKey) -> Optional[str]:
     """A joined population's own column, named as its alias's field (semantics Axiom 16)."""
-    host = scope.population
-    if host is None or key.path or not host.joined_aliases:
+    if key.path or not isinstance(key, FieldKey) or key.written is None:
         return None
-    owner = host.joined_column_owner(field_leaf(key))
-    return None if owner is None else owner[1]
+    return key.written[1]
 
 
 def _entry_parts(

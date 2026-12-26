@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar, Literal, Optional
 
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
@@ -168,6 +168,8 @@ _CORRELATED_MIN_VERSION = (25, 4, 0)
 _CORRELATED_DEFAULT_ON_VERSION = (25, 8, 0)
 _CH_TIME_SETTING = "enable_time_time64_type"
 _TIME_MIN_VERSION = (25, 6, 0)
+# A range test in a ``LEFT JOIN``'s ``ON`` runs from 24.12 (tasks.md of the conditioned-relationships change).
+_CONDITIONED_MIN_VERSION = (24, 12, 0)
 _TIME_DEFAULT_ON_VERSION = (25, 12, 0)
 _TIMEOUT_SETTING = "max_execution_time"
 # Reads, plus the settings SLayer sends with them.
@@ -277,7 +279,16 @@ def _decimal_type_text(value: Decimal) -> str:
     return f"DECIMAL({max(len(digits), scale, 1)}, {scale})"
 
 
+def _nullable(value: Expression) -> bool:
+    return isinstance(value, exp.Anonymous) and str(value.this).lower() == "tonullable"
+
+
 class ClickhouseDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "toDate32('2299-12-31')"
+    greatest_timestamp_sql: ClassVar[str] = "toDateTime64('2299-12-31 23:59:59.999999', 6)"
+    native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = "join_type"
+    native_asof_needs_pairs: ClassVar[bool] = True
+    conditioned_joins_gated: ClassVar[bool] = True
     enforces_unique_keys: ClassVar[bool] = False
     round_keeps_scale: ClassVar[bool] = True
     sqlglot_name: str = "clickhouse"
@@ -301,6 +312,14 @@ class ClickhouseDialect(SqlDialect):
         """An outer join pads a non-Nullable column with its type's default here, so each column is made Nullable; a
         compound one cannot be (nor need be, for a variant), and its pad reads as its empty value."""
         return value if compound else exp.Anonymous(this="toNullable", expressions=[value])
+
+    def window_call(self, key: WindowKey, args: list[Expression], *, input_type: Optional[DataType] = None) -> Expression:
+        """``lead`` / ``lag`` over a non-``Nullable`` scalar read its type's default past a partition's edge: read NULL. A
+        list or opaque value cannot be ``Nullable``, and reads its empty value there."""
+        if (key.function in ("lag", "lead") and args and not _nullable(args[0])
+                and input_type not in (DataType.ARRAY, DataType.OPAQUE)):
+            args = [anon("toNullable", args[0]), *args[1:]]
+        return super().window_call(key, args, input_type=input_type)
 
     def finish_window(
         self, key: WindowKey, window: exp.Window,
@@ -792,6 +811,20 @@ class ClickhouseDialect(SqlDialect):
     def timeout_permitted(self, profile: ServerProfile) -> bool:
         """``readonly = 1`` forbids every setting change; ``0`` and ``2`` allow it."""
         return profile.readonly != 1
+
+    def conditioned_join_refusal(
+        self, profile: ServerProfile, *, conditioned: Sequence[str], keyless: Sequence[str],
+    ) -> str | None:
+        if keyless:
+            return (f"ClickHouse cannot run a conditioned hop with no key pair ({', '.join(keyless)}): its joins need "
+                    f"at least one equality.")
+        version = profile.version
+        if version is None or version < _CONDITIONED_MIN_VERSION:
+            detected = ("the server version could not be determined" if version is None
+                        else f"the server reports version {version[0]}.{version[1]}")
+            return (f"A conditioned hop ({', '.join(conditioned)}) needs ClickHouse 24.12 or later; {detected}. "
+                    f"Upgrade the server.")
+        return None
 
     def correlated_subquery_refusal(self, profile: ServerProfile, *, statement: Expr) -> str | None:
         version = profile.version

@@ -97,8 +97,8 @@ NATIVE = {
         {"population": {"dataset": "dept", "alias": "d",
                         "joins": [{"type": "inner", "dataset": "emp", "alias": "e", "on": "e.deptno = d.deptno"}]},
          "dimensions": ["d.dname"], "metrics": [{"metric": "sum(e.sal, partition_by=e.job)", "alias": "x"}]},
-        "PartitionKeyError: The partition_by field 'e__job' is not a query dimension.\n  at metric 'x'\n  suggestion: "
-        "Add it to dimensions/time_dimensions, or choose one of: d__dname."),
+        "PartitionKeyError: The partition_by field 'e.job' is not a query dimension.\n  at metric 'x'\n  suggestion: "
+        "Add it to dimensions/time_dimensions, or choose one of: d.dname."),
 }
 OSSIE_L2_TEXT = ("OssieL2RefusalError: sum_sal: a bare measure is evaluated as AGG of it only under the slayer "
                  "conformance\n  at SELECT\n  suggestion: AGG(sum_sal)")

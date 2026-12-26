@@ -125,6 +125,12 @@ from tests._dev2120_fixtures import (
 )
 from tests._dev2015_fixtures import m as spine_metric, spine_query
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._dev2457_matrix import (
     CASE_IDS as WINDOW_CASE_IDS,
     CASES as WINDOW_CASES,
@@ -2941,3 +2947,42 @@ def non_null_ds(mysql_container) -> Iterator[DatasourceConfig]:
 @pytest.mark.integration
 class TestMySQLNonNullIngestion(NonNullIngestionChecks):
     pass
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _mysql_conditioned_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in conditioned_statements("mysql"):
+                    cur.execute(stmt)
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_conditioned")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        for model in conditioned_datasets(data_source="testmysql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.fixture
+def mysql_conditioned(_mysql_conditioned_storage) -> SlayerQueryEngine:
+    return SlayerQueryEngine(storage=_mysql_conditioned_storage)
+
+
+@pytest.mark.integration
+class TestMySQLConditionedRelationships:
+    async def test_tier_at_sale_tier_now_and_as_of(self, mysql_conditioned: SlayerQueryEngine) -> None:
+        await check_tiers(mysql_conditioned)
+
+    async def test_the_boundary_instant_joins_no_version(self, mysql_conditioned: SlayerQueryEngine) -> None:
+        await check_boundary(mysql_conditioned)

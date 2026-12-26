@@ -82,6 +82,15 @@ from tests._dev2018_fixtures import (
     with_granularities as logical_type_granularities,
 )
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, check_lists
+from tests.integration._conditioned_suite import (
+    TABLE_PREFIX as CONDITIONED_PREFIX,
+    check_boundary,
+    check_parity,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+    suite_tables as conditioned_tables,
+)
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests.integration._dollar_names import (
     DOLLAR_SCHEMA_ROWS,
@@ -1771,3 +1780,52 @@ def non_null_ds(sf_transient_schema: str):
 
 class TestSnowflakeNonNullIngestion(NonNullIngestionChecks):
     pass
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant, › Parity)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def _sf_conditioned_tables(sf_transient_schema: str):
+    """The conditioned-relationship tables, seeded once per module; tests only read them."""
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in conditioned_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield cur
+    finally:
+        try:
+            for table in conditioned_tables():
+                cur.execute(f"DROP TABLE IF EXISTS {CONDITIONED_PREFIX}{table.name}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.fixture
+def sf_conditioned(_sf_conditioned_tables, sf_datasource: DatasourceConfig, tmp_path) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for base in conditioned_datasets(data_source="sf_test"):
+        run_sync(storage.save_dataset(base.model_copy(update={"fields": [
+            c if c.expression is not None else c.model_copy(update={"expression": c.name}) for c in base.fields]})))
+    return SlayerQueryEngine(storage=storage)
+
+
+def test_conditioned_tiers(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_tiers(sf_conditioned))
+
+
+def test_conditioned_boundary_instant(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_boundary(sf_conditioned))
+
+
+def test_conditioned_native_and_generic_as_of_parity(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_parity(sf_conditioned, read="snowflake"))

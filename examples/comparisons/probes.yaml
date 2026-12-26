@@ -7203,6 +7203,12 @@ probes:
         SELECT tier_at_sale.tier AS tier_at_sale, tier_now.tier AS tier_now, AGG(revenue) AS revenue
         FROM orders GROUP BY ALL
       note: tier_history's primary key has an :as_of condition; tier_at_sale binds it to order_date
+    slayer:
+      extra_datasets: [tier_history.yaml, tiered_orders.yaml]
+      query: {dimensions: [{field: tiered_orders.tier_at_sale.tier, alias: tier_at_sale},
+                           {field: tiered_orders.tier_now.tier, alias: tier_now}],
+              metrics: [{metric: "sum(tiered_orders.amount)", alias: revenue}]}
+      note: tier_history's range key makes each conditioned relationship to-one
 
   - id: C22-range-join
     row: C22

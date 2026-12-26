@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from slayer.core.assignment import AtomicAssignment
 from slayer.core.field_expression import DialectEntry, ExpressionObject
+from slayer.core.range_keys import RangeKey
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import (
@@ -72,6 +73,7 @@ MINIMAL: dict[type[BaseModel], tuple[dict[str, Any], str]] = {
     NumberFormat: ({}, "precision"),
     ExpressionObject: ({"sql": "x"}, "sql"),
     DialectEntry: ({"dialect": "duckdb", "expression": "x"}, "expression"),
+    RangeKey: ({"start": "s", "end": "e"}, "contiguous"),
 }
 NON_FROZEN = sorted((c for c in reachable_models() if not _frozen(c)), key=lambda c: c.__name__)
 

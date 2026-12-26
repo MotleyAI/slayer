@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from functools import cached_property
 from typing import Any, Callable, Dict, Generator, Iterable, Literal, Mapping, Optional, Self, Sequence, TypeVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, InstanceOf
 
 from slayer.core.minting import mint
 from slayer.core.enums import DataType, RelationshipCardinality, JoinType, invert_cardinality
@@ -35,7 +35,10 @@ from slayer.core.keys import (
     SPINE_TOKEN, FieldElementFn, FieldKey, FieldSqlKey, FieldTypeFn, Hop, PathToken, ValueKey, anchor_token,
     display_token, source_anchor_path, token_anchor,
 )
+from slayer.core.errors import MissingInstantError
+from slayer.core.field_expression import Expression
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset, is_key_set_unique, relationship_key_error
+from slayer.core.relationship_condition import IntervalHop, condition_reading, in_condition_binding, interval_hop
 from slayer.core.names import match_name
 from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.time_spine import (
@@ -65,6 +68,10 @@ __all__ = [
     "list_child_name",
     "with_list_children",
     "dataset_field_element",
+    "edge_interval",
+    "instant_sources",
+    "is_conditioned",
+    "reversed_edge",
     "relationship_key_fields",
     "matching_edges",
     "neighbors",
@@ -106,7 +113,7 @@ class OrientedRelationship(BaseModel):
     diagnostics). Frozen so a resolved hop cannot be mutated in place.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     source_dataset: str
     to: str
@@ -130,6 +137,13 @@ class OrientedRelationship(BaseModel):
     spelling: Hop | None = None
     # A query stage's edge inherited from its population, under the name its population's own edge has.
     inherited: bool = False
+    # The relationship's condition, read in its declared orientation; ``forward`` when traversed that way.
+    condition: Expression | None = None
+    forward: bool = True
+    # The condition and an interval hop's instant as the datasource's SQL once resolved, or why it cannot run there.
+    native_condition: str | None = None
+    native_instant: str | None = None
+    condition_error: InstanceOf[Exception] | None = None
 
     @cached_property
     def spelling_tiers(self) -> tuple[tuple[str, ...], ...]:
@@ -308,6 +322,11 @@ def _orient(
         aliases=relationship.aliases,
         trusted=relationship.trusted,
         inherited=relationship.inherited_from is not None,
+        condition=relationship.condition,
+        forward=from_dataset == declaring,
+        native_condition=relationship.native_condition,
+        native_instant=relationship.native_instant,
+        condition_error=relationship.condition_error,
     )
 
 
@@ -340,11 +359,40 @@ def _to_one(*, cardinality: RelationshipCardinality | None, target_keys: list[st
     )
 
 
+def edge_interval(*, edge: OrientedLike, target_dataset: SlayerDataset) -> IntervalHop | None:
+    """The interval hop ``edge`` makes onto ``target_dataset``: traversed in its declared direction, its condition
+    testing one instant of the source row against a range key its pairs cover (semantics 3.5)."""
+    if edge.condition is None:
+        return None
+    if isinstance(edge, DatasetRelationship):
+        declaring, qualifier = None, edge.name or edge.to
+    elif not edge.forward:
+        return None
+    else:
+        declaring, qualifier = edge.declaring_dataset, edge.name or edge.to
+    return interval_hop(condition=edge.condition, declaring=declaring, qualifier=qualifier,
+                        target_keys=[p[1] for p in edge.column_pairs], target=target_dataset)
+
+
+def reversed_edge(edge: OrientedRelationship) -> OrientedRelationship:
+    """``edge`` traversed the other way."""
+    return edge.model_copy(update={
+        "source_dataset": edge.to, "to": edge.source_dataset, "column_pairs": [(b, a) for a, b in edge.column_pairs],
+        "cardinality": invert_cardinality(edge.cardinality), "source_spelling": edge.target_spelling,
+        "target_spelling": edge.source_spelling, "forward": not edge.forward,
+    })
+
+
+def is_conditioned(edge: OrientedLike) -> bool:
+    return edge.condition is not None
+
+
 def provably_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
     """Is ``edge`` provably many-to-one onto ``target_dataset`` in its orientation?
-    True iff the oriented cardinality is m:1/1:1, or the traversal-target fields
-    fully cover a unique key-set of ``target_dataset``."""
-    return _to_one(cardinality=edge.cardinality, target_keys=[p[1] for p in edge.column_pairs], target=target_dataset)
+    True iff the oriented cardinality is m:1/1:1, the traversal-target fields
+    fully cover a unique key-set of ``target_dataset``, or it is an interval hop."""
+    return _to_one(cardinality=edge.cardinality, target_keys=[p[1] for p in edge.column_pairs],
+                   target=target_dataset) or edge_interval(edge=edge, target_dataset=target_dataset) is not None
 
 
 def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
@@ -354,6 +402,9 @@ def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool
     if not provably_to_one(edge=edge, target_dataset=target_dataset):
         return False
     if edge.trusted or is_spine(target_dataset):
+        return True
+    interval = edge_interval(edge=edge, target_dataset=target_dataset)
+    if interval is not None and interval.as_of_key:
         return True
     if isinstance(edge, OrientedRelationship) and edge.lateral is not None:
         return True
@@ -367,7 +418,7 @@ def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, Slayer
     two distinct datasets (``slayer.core.ossie_steps``)?"""
     source, target = datasets_by_name.get(edge.source_dataset), datasets_by_name.get(edge.to)
     if (edge.product is not None or edge.lateral is not None or source is None or target is None
-            or source.name == target.name or is_spine(source) or is_spine(target)):
+            or source.name == target.name or is_spine(source) or is_spine(target) or is_conditioned(edge)):
         return False
     forward = edge.declaring_dataset == edge.source_dataset
     declaring, other = (source, target) if forward else (target, source)
@@ -397,7 +448,7 @@ def _find_detached(datasets_by_name: dict[str, SlayerDataset]) -> frozenset[str]
             t = datasets.get(j.to)
             if t is None:
                 continue
-            if _to_one(cardinality=j.cardinality, target_keys=[p[1] for p in j.column_pairs], target=t):
+            if provably_to_one(edge=j, target_dataset=t):
                 to_one_into.setdefault(t.name, set()).add(m.name)
             if _to_one(cardinality=invert_cardinality(j.cardinality), target_keys=[p[0] for p in j.column_pairs],
                        target=m):
@@ -818,7 +869,47 @@ def _walk(
         visited.add(edge.to)
         chain.append(edge)
         current = nxt
+    _check_instants(chain=chain, root=root, datasets_by_name=datasets_by_name)
     return chain, None
+
+
+def _check_instants(
+    *, chain: Sequence[OrientedRelationship], root: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
+) -> None:
+    """Refuse a walked ``chain`` with an ``as_of()`` hop that no earlier hop gives an instant (not while binding)."""
+    if not in_condition_binding():
+        instant_sources(chain=chain, root=root, datasets_by_name=datasets_by_name)
+
+
+def _reads_as_of(edge: OrientedRelationship) -> bool:
+    if edge.condition is None:
+        return False
+    reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset,
+                                qualifier=edge.name or (edge.to if edge.forward else edge.source_dataset))
+    return reading is not None and reading.uses_as_of
+
+
+def instant_sources(
+    *, chain: Sequence[OrientedRelationship], root: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
+) -> list[int | None]:
+    """Per hop of ``chain``, the position of the nearest earlier interval hop whose instant its ``as_of()`` reads
+    (``None`` for a hop reading none); raises ``MissingInstantError`` for a hop reading one on a path that has none."""
+    out: list[int | None] = []
+    nearest: int | None = None
+    for i, edge in enumerate(chain):
+        reads = _reads_as_of(edge)
+        if reads and nearest is None:
+            source = datasets_by_name.get(chain[0].source_dataset) if chain else None
+            raise MissingInstantError(
+                summary=f"relationship {(edge.name or edge.to)!r} reads as_of(), but its path from "
+                        f"{(source or root).name!r} carries no instant: no earlier hop on it is an interval hop "
+                        f"traversed in its declared direction",
+                suggestion="reach it through an interval hop, whose instant as_of() then reads")
+        out.append(nearest if reads else None)
+        target = datasets_by_name.get(edge.to)
+        if target is not None and edge_interval(edge=edge, target_dataset=target) is not None:
+            nearest = i
+    return out
 
 
 def walk(

@@ -19,14 +19,24 @@ import pytest
 import sqlalchemy.exc
 from sqlalchemy.engine.url import URL
 
+from slayer.async_utils import run_sync
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
 from slayer.database.errors import AuthenticationRefused, SqlClientError, StatementTimedOut
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.yaml_storage import YAMLStorage
 from tests._duckdb_family import MotherDuckFamily, host, motherduck_family
 from tests._duckdb_family_checks import family_tests
 from tests.integration._one_request import MARKERS, PATHS, run_three
 from tests.integration._tier2_smoke import assert_fails_cleanly
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_parity,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -164,3 +174,30 @@ def test_a_repeated_marked_statement_fails_the_one_request_check() -> None:
     assert_one_read_only_request_each(once)
     with pytest.raises(AssertionError):
         assert_one_read_only_request_each([*once, *once[-3:]])
+
+
+# --------------------------------------------------------------------------- #
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant, › Parity)
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def md_conditioned(family: MotherDuckFamily, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+    family.run("md_pit", conditioned_statements("motherduck"))
+    ds = family.datasource("md_pit", name="md_pit")
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("md_conditioned")))
+    run_sync(storage.save_datasource(ds))
+    for model in conditioned_datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+async def test_conditioned_tiers(md_conditioned: YAMLStorage) -> None:
+    await check_tiers(SlayerQueryEngine(storage=md_conditioned))
+
+
+async def test_conditioned_boundary_instant(md_conditioned: YAMLStorage) -> None:
+    await check_boundary(SlayerQueryEngine(storage=md_conditioned))
+
+
+async def test_conditioned_native_and_generic_as_of_parity(md_conditioned: YAMLStorage) -> None:
+    await check_parity(SlayerQueryEngine(storage=md_conditioned), read="duckdb")

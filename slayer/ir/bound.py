@@ -11,10 +11,14 @@ from slayer.core.errors import QueryPart
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import Granularity
 from slayer.core.keys import (
+    FieldKey,
+    FieldSqlKey,
     Phase,
+    TimeTruncKey,
     ValueKey,
     walk_value_keys,
 )
+from slayer.core.refs import key_display
 
 
 class BoundFilter(BaseModel):
@@ -87,6 +91,8 @@ class DeclaredMetric(BaseModel):
     public_name: Optional[str] = None
     label: Optional[str] = None
     name_is_explicit: bool = False
+    #: The alias its dimension entry gives it.
+    alias: Optional[str] = None
     datatype: Optional[DataType] = None
     element_type: Optional[DataType] = None
     type_is_explicit: bool = False
@@ -98,6 +104,20 @@ class DeclaredMetric(BaseModel):
     is_dimension: bool = False
     #: The native entry declaring it: its list, public name and index there.
     origin: Optional[QueryPart] = None
+
+    @property
+    def listed_name(self) -> str:
+        """The dimension as a fix lists it: its alias, else its field as written, else its derived name."""
+        key = self.bound.value_key
+        source = key.source if isinstance(key, TimeTruncKey) else key
+        if self.alias is not None:
+            return self.alias
+        if not isinstance(source, (FieldKey, FieldSqlKey)):
+            return self.declared_name
+        shown = key_display(source)
+        # A bucket sharing its field with another keeps its granularity suffix.
+        suffix = f".{key.granularity}" if isinstance(key, TimeTruncKey) else None
+        return f"{shown}{suffix}" if suffix is not None and self.declared_name.endswith(suffix) else shown
 
 
 class OrderSpec(BaseModel):

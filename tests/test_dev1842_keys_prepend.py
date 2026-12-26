@@ -42,7 +42,7 @@ from slayer.core.keys import (
     reroot_value_key,
     SqlFragmentKey,
 )
-from slayer.core.keys import AttachedKey, FillMemberKey, Grain, RelativeGrainKey
+from slayer.core.keys import AsOfKey, AttachedKey, FillMemberKey, Grain, RelativeGrainKey
 
 HOST = ("customers",)
 DEEP = ("customers", "regions")
@@ -94,6 +94,7 @@ def _samples() -> dict:
         RelativeGrainKey: RelativeGrainKey(op="plus", keys=(FieldKey(path=(), leaf="tier"),)),
         FillMemberKey: FillMemberKey(member=FieldKey(path=(), leaf="tier"),
                                      values=FieldKey(path=("tiers",), leaf="name")),
+        AsOfKey: AsOfKey(datatype=DataType.DATE),
     }
 
 

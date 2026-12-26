@@ -393,6 +393,7 @@ def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields:
         enforced_keys=[list(k) for k in dataset.enforced_keys], enforced_not_null=list(dataset.enforced_not_null),
         primary_key=list(keys[0]),
         unique_keys=[list(k) for k in keys[1]], document_index=dataset.document_index,
+        range_keys=list(dataset.range_keys),
     )
     if payload.holds_nothing():
         return None
@@ -402,9 +403,9 @@ def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields:
 def relationship_entity(*, owner: str, relationship: DatasetRelationship, rel_name: str,
                         held: dict[str, Any] | None) -> dict[str, Any] | None:
     """``relationship`` declared on ``owner`` as a core relationship in its declared direction (``held``: the entity it
-    replaces, whose other keys it keeps); ``None`` when Ossie cannot express its cardinality."""
+    replaces, whose other keys it keeps); ``None`` when Ossie cannot express its cardinality or its condition."""
     core = to_ossie_cardinality(relationship.cardinality)
-    if core is None:
+    if core is None or relationship.condition is not None:
         return None
     entity: dict[str, Any] = {**(held or {}), "name": rel_name, "from": owner, "to": relationship.to,
                               "from_columns": [a for a, _ in relationship.column_pairs],

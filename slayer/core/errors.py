@@ -460,12 +460,11 @@ class RemedyKind(StrEnum):
 
 
 class RemedyReference(BaseModel):
-    """A name a fix gives: its ``native`` spelling, and what it names where another language spells it otherwise —
-    a native ``entry``, or a joined population's ``field`` as ``(alias, field)``."""
+    """A name a fix gives: its ``native`` spelling, and the native ``entry`` it names where another language spells
+    that entry otherwise."""
 
     native: str
     entry: QueryPart | None = None
-    field: Tuple[str, str] | None = None
 
 
 class Remedy(BaseModel):
@@ -2212,6 +2211,38 @@ class DatasetKeyError(SlayerError, ValueError):
 
     def __reduce__(self) -> tuple[Any, ...]:
         return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason, self.suggestion)
+
+
+class _SummaryError(SlayerError):
+    """An error built from a summary and an optional suggestion."""
+
+    def __init__(self, *, summary: str, suggestion: str | None = None) -> None:
+        self.summary = summary
+        self.suggestion = suggestion
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=summary, suggestion=suggestion))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _rebuild_summary_error, (type(self), self.summary, self.suggestion)
+
+
+def _rebuild_summary_error(cls: type[_SummaryError], summary: str, suggestion: str | None) -> _SummaryError:
+    return cls(summary=summary, suggestion=suggestion)
+
+
+class RelationshipConditionError(_SummaryError):
+    """A relationship's ``condition`` that is malformed, reads what it may not, or cannot run where it is read."""
+
+
+class RangeKeyError(_SummaryError):
+    """A dataset's range key naming what it may not."""
+
+
+class MissingInstantError(_SummaryError):
+    """A path crossing a relationship whose condition reads ``as_of()`` with no earlier interval hop binding one."""
+
+
+class AsOfOutsideConditionError(_SummaryError):
+    """``as_of()`` written anywhere but a relationship's condition."""
 
 
 def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reason: str,

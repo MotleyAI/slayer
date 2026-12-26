@@ -38,6 +38,12 @@ from tests.integration._consecutive_periods_calendar import (
     streak_dataset,
 )
 from tests.integration import _dev2458_matrix as dev2458
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 
 pytest.importorskip("pytest_postgresql")
 
@@ -1700,3 +1706,45 @@ class TestPostgresWindows:
         self, pg_windows: SlayerQueryEngine, expression: str, function: str,
     ) -> None:
         await assert_typed_refusal(pg_windows, "orders", expression, function, "(?i)postgre")
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _pg_conditioned_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        cur = conn.cursor()
+        for stmt in conditioned_statements("postgres"):
+            cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_conditioned")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port,
+            database=db_name, username=info.user, password="",
+        )))
+        for model in conditioned_datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.fixture
+async def pg_conditioned(_pg_conditioned_storage) -> AsyncIterator[SlayerQueryEngine]:
+    async with owned_query_engine(storage=_pg_conditioned_storage) as engine:
+        yield engine
+
+
+@pytest.mark.integration
+class TestPostgresConditionedRelationships:
+    async def test_tier_at_sale_tier_now_and_as_of(self, pg_conditioned: SlayerQueryEngine) -> None:
+        await check_tiers(pg_conditioned)
+
+    async def test_the_boundary_instant_joins_no_version(self, pg_conditioned: SlayerQueryEngine) -> None:
+        await check_boundary(pg_conditioned)

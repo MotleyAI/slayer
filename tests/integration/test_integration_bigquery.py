@@ -50,6 +50,12 @@ from tests._dev2120_fixtures import (
     server_table_statements as dev2120_table_statements,
 )
 from tests._dev2137_fixtures import as_list, assignments_dataset, assignments_statements, check_lists, num
+from tests.integration._conditioned_suite import (
+    check_boundary,
+    check_tiers,
+    server_statements as conditioned_statements,
+    suite_datasets as conditioned_datasets,
+)
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._sql_mode_retype_fixtures import (
     check_query_carries_finding,
@@ -1084,3 +1090,30 @@ def non_null_ds(bq_dataset) -> DatasourceConfig:
 @pytest.mark.integration
 class TestBigQueryNonNullIngestion(NonNullIngestionChecks):
     seed = NonNullSeed(keys=False)
+
+
+# ---------------------------------------------------------------------------
+# Conditioned relationships (spec: sql/conditioned-joins › Every Tier 1 database returns the same rows, › The
+# boundary instant)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def bq_conditioned(bq_dataset, tmp_path_factory) -> YAMLStorage:
+    client, dataset_id = bq_dataset
+    for stmt in conditioned_statements("bigquery", prefix=f"{dataset_id}."):
+        client.query(stmt).result()
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_conditioned")))
+    run_sync(storage.save_datasource(ds))
+    for model in conditioned_datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+async def test_conditioned_tiers(bq_conditioned) -> None:
+    await check_tiers(SlayerQueryEngine(storage=bq_conditioned))
+
+
+async def test_conditioned_boundary_instant(bq_conditioned) -> None:
+    await check_boundary(SlayerQueryEngine(storage=bq_conditioned))

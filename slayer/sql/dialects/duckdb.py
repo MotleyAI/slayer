@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
 import sqlglot
 from sqlglot import exp
@@ -156,6 +156,10 @@ def _plain_index_columns(sql: str | None) -> list[str] | None:
 
 
 class DuckdbDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMPTZ 'infinity'"
+    native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = "join_type"
     enforces_unique_keys: ClassVar[bool] = True
     windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
     sqlglot_name: str = "duckdb"

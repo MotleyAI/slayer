@@ -82,11 +82,9 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
 
 
 def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None) -> str:
-    """``reference`` as the statement spells it: its entry's part as written, a joined field as ``alias.field``."""
+    """``reference`` as the statement spells it: its entry's part as written."""
     if reference.entry is not None:
         written = conversion.written(reference.entry.model_copy(update={"stage": stage}))
         if written is not None:
             return written
-    if reference.field is not None:
-        return ".".join(reference.field)
     return reference.native

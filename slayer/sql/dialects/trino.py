@@ -297,6 +297,8 @@ class PrestoFamilyDialect(SqlDialect):
 
 
 class TrinoDialect(PrestoFamilyDialect):
+    greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
+    greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '294247-01-10 04:00:54.775807'"
     enforces_unique_keys: ClassVar[bool] = False
     set_all_native: ClassVar[bool] = True
     sqlglot_name: str = "trino"

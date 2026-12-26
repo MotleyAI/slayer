@@ -340,6 +340,8 @@ _NEEDS_ORDER = frozenset({
 
 class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     """BigQuery dialect."""
+    greatest_timestamp_sql: ClassVar[str] = "DATETIME '9999-12-31 23:59:59.999999'"
+    greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMP '9999-12-31 23:59:59.999999+00'"
     enforces_unique_keys: ClassVar[bool] = False
 
     sqlglot_name: str = "bigquery"

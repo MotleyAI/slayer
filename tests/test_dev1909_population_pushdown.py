@@ -35,6 +35,7 @@ from slayer.engine.plan import plan_query
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.scope_check import assert_scope_closed
 
+from tests import _conditioned_fixtures as cf
 from tests._dev1892_fixtures import assert_ref_free
 from tests._dev1914_fixtures import WINDOW_BY_ORDER_MONTH, WINDOW_OK_BY_ORDER_MONTH
 from tests._engine_helpers import _join_aliases
@@ -509,3 +510,44 @@ class TestBoundaryAssociationArmUntouched:
         for status, spend in POP_FILTER_ASSOC_BY_STATUS.items():
             assert float(by[(status,)]["sp"]) == pytest.approx(spend), status
         assert _pop_infos(resp) == [], "no population semi-join on the association arm"
+
+
+# --------------------------------------------------------------------------- #
+# A filter across a conditioned hop restricts by association on its pairs and its condition (spec:
+# models/relationship-conditions › Conditioned hops work wherever hops work)
+# --------------------------------------------------------------------------- #
+_COUNT = {"metric": "count(*)", "alias": "n"}
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_filter_across_an_unproven_condition_restricts_by_it(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(population="orders", metrics=[cf.REVENUE],
+                                      filters=["orders.later_returns.reason = 'late'"]))
+    # Orders 1 and 2 precede a late return; order 3 is after it.
+    assert [cf.norm(r["revenue"]) for r in resp.data] == [300.0]
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_filter_across_an_unproven_band_restricts_by_it(cond_backend: str) -> None:
+    datasets = cf.all_datasets(salgrade=cf.salgrade_dataset(with_range_key=False))
+    async with cf.engine(cond_backend, datasets) as eng:
+        resp = await eng.execute(cf.q(population="emp", metrics=[_COUNT], filters=["emp.grade.grade = 3"]))
+    assert [cf.norm(r["n"]) for r in resp.data] == [1.0]
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_filter_across_a_reversed_band_hop_correlates_on_the_condition(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(population="salgrade", dimensions=["salgrade.grade"], metrics=[_COUNT],
+                                      filters=["salgrade.emp.ename = 'B'"]))
+    assert cf.rows(resp, "salgrade.grade", "n") == [(3.0, 1.0)]
+
+
+@pytest.mark.parametrize("cond_backend", cf.BACKENDS)
+async def test_a_filter_across_a_reversed_interval_hop_correlates_on_the_condition(cond_backend: str) -> None:
+    async with cf.engine(cond_backend) as eng:
+        resp = await eng.execute(cf.q(population="tier_history", dimensions=["tier_history.tier"], metrics=[_COUNT],
+                                      filters=["tier_history.tier_at_sale.amount > 250"]))
+    # Only order 3 (300, gold at its date) passes; customer 7's silver version is not associated with it.
+    assert cf.rows(resp, "tier_history.tier", "n") == [("gold", 1.0)]
