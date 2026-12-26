@@ -61,6 +61,7 @@ from slayer.sql.dialects.base import (
     zone_name,
 )
 from slayer.sql.column_sources import ColumnSource
+from slayer.sql.dialects.clock_calls import ClockCall
 from slayer.sql.dialects.patterns import PYTHON, RegexFlavour, like_text
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
@@ -964,7 +965,14 @@ _PLAIN_TIMESTAMP_CASTS = frozenset({
 })
 
 
+#: The date functions reading a ``'now'`` time value: as sqlglot types them, and as it leaves them anonymous.
+_NOW_FUNCTIONS = (exp.Date, exp.TsOrDsToDate, exp.TsOrDsToTimestamp, exp.TimeStrToTime)
+_NOW_CALLS = frozenset({"date", "time", "datetime", "julianday", "unixepoch", "strftime", "timediff"})
+
+
 class SqliteDialect(SqlDialect):
+    greatest_date_sql: ClassVar[str] = "'9999-12-31'"
+    greatest_timestamp_sql: ClassVar[str] = "'9999-12-31 23:59:59.999999'"
     enforces_unique_keys: ClassVar[bool] = True
     name_equality: ClassVar[NameEquality] = NameEquality.uniform("ascii")
     sqlglot_name: str = "sqlite"
@@ -1395,6 +1403,14 @@ class SqliteDialect(SqlDialect):
 
     def build_current_timestamp(self) -> Expression:
         return exp.CurrentTimestamp()
+
+    def database_clock(self, node: Expr) -> Optional[ClockCall]:
+        """A date function's ``'now'`` time value reads the clock in UTC."""
+        if isinstance(node, exp.Literal) and node.is_string and str(node.this).strip().lower() == "now" and (
+                isinstance(node.parent, _NOW_FUNCTIONS) or (isinstance(node.parent, exp.Anonymous)
+                                                            and str(node.parent.this).lower() in _NOW_CALLS)):
+            return ClockCall(name="now", local=False)
+        return super().database_clock(node)
 
     def build_temporal_comparison(
         self, *, op: TemporalComparisonOp, operand: Expression, value: date,

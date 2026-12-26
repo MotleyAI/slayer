@@ -89,6 +89,34 @@ relationships:
 {"dimensions": ["stores.name"], "metrics": ["sales.revenue"]}
 ```
 
+### A relationship that picks a version
+
+A versioned table holds several rows per customer, each valid over a range of dates. A `range_keys` entry says the
+ranges never overlap, and a `condition` joins each order to the version valid on its date.
+
+!!! note "Illustrative schema"
+
+```yaml
+name: tier_history
+range_keys:
+  - {key: [customer_id], start: valid_from, end: valid_to}
+```
+
+```yaml
+name: orders
+relationships:
+  - name: tier_at_sale
+    to: tier_history
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    condition: "order_date >= tier_at_sale.valid_from and (tier_at_sale.valid_to is null or order_date < tier_at_sale.valid_to)"
+```
+
+<!-- doc-check: needs-setup -->
+```json
+{"dimensions": ["orders.tier_at_sale.tier"], "metrics": ["sum(orders.amount)"]}
+```
+
 ### A filter that always applies
 
 Every query that reads `sales` now leaves out cancelled orders.
@@ -180,6 +208,7 @@ and foreign keys. Treat it as a draft. Add the metrics, descriptions and relatio
 | `composite` | object | Source: other datasets. See [Composite datasets](composite-datasets.md). |
 | `primary_key` | list | The fields that identify each row. See [Keys](#keys). |
 | `unique_keys` | list of lists | Other sets of fields that are unique on each row. See [Keys](#keys). |
+| `range_keys` | list | Ranges that never overlap, such as one per version. See [Range keys](#range-keys). |
 | `fields` | list | See [Fields](#fields). |
 | `metrics` | list | See [Metrics](#metrics). |
 | `relationships` | list | See [Relationships](#relationships). |
@@ -395,8 +424,9 @@ how queries use them.
 | Key | Type | What it does |
 |-----|------|--------------|
 | `to` | string | Required. The other dataset. |
-| `from_columns` | list | Required. Key fields on this dataset. |
-| `to_columns` | list | Required. Matching key fields on the other dataset. |
+| `from_columns` | list | Key fields on this dataset. Required unless there is a `condition`. |
+| `to_columns` | list | Matching key fields on the other dataset. Required unless there is a `condition`. |
+| `condition` | string or object | A condition the joined rows must also meet. See [Relationship conditions](#relationship-conditions). |
 | `cardinality` | string | `many_to_one`, `one_to_one`, `one_to_many` or `many_to_many`. See [below](#relationship-cardinality). |
 | `join_type` | string | `left` (default) or `inner`. |
 | `name` | string | A name to use in paths, when two relationships join the same pair. |
@@ -423,6 +453,56 @@ on every query. Set `trusted: true` when you know the keys are unique: queries r
 then give wrong numbers.
 
 Keys that the database enforces as unique are trusted already.
+
+### Relationship conditions
+
+A `condition` is SQL that the two rows must meet, beside the key fields. A bare name reads this dataset. A name after
+the relationship's name, such as `tier_at_sale.valid_from`, reads the other dataset. Without a `name`, use the other
+dataset's name.
+
+A condition reads one row of each dataset. It cannot aggregate or reach a third dataset. Like a field's
+[expression](#field-expressions), it can have an object form with SQL for one database.
+
+A row can match several rows of the other dataset. Totals still count it once, but it can appear in several groups.
+A condition matches at most one row when it tests one value against both the start and the end of a
+[range key](#range-keys), joined by `and`, and the key fields cover the range key's `key`. These spellings work:
+
+| Test | Example |
+|------|---------|
+| At or after the start | `order_date >= t.valid_from`, or `t.valid_from <= order_date` |
+| Before the end | `order_date < t.valid_to` |
+| Before the end, or the end is open | `(t.valid_to is null or order_date < t.valid_to)` |
+| On or before an inclusive end | `order_date <= t.valid_to`, with `end_inclusive: true` |
+
+The tested value can be a field, a fixed date, `current_date()` or an expression over the row. Any other condition
+still works, but it counts like a relationship of unknown cardinality.
+
+<a id="as-of"></a>`as_of()` in a condition is the value the previous versioned hop on the path tested. So
+`orders.plan_at_sale.plan.name` finds the plan valid at the order's date, through a plan history in between. A path
+with no earlier versioned hop is refused.
+
+### Range keys
+
+A range key says that rows with the same `key` fields have ranges that never overlap.
+
+| Key | Type | What it does |
+|-----|------|--------------|
+| `key` | list | The fields rows of one range share. Empty: all rows. |
+| `start` | string | The field where a row's range starts. |
+| `end` | string | The field where it ends. An empty end means the range never ends. |
+| `end_inclusive` | bool | The end belongs to the range. Default `false`. |
+| `contiguous` | bool | Each range starts where the one before ends. `validate-datasets` then reports gaps. Default `false`. |
+
+`start` and `end` can be dates, times, numbers or text. An empty end means the range never ends. Test it with
+`(t.valid_to is null or order_date < t.valid_to)`: a plain `order_date < t.valid_to` skips rows with an empty end.
+
+<a id="as-of-keys"></a>A change log stores only each row's start. Give it an `end` field defined as the next start of
+the same key: `lead(changed_at) over (partition by customer_id order by changed_at)`. The range key is then an
+**as-of key**. Its ranges can never overlap, so its joins need no checks. On DuckDB, MotherDuck, ClickHouse and
+Snowflake it runs as the database's own as-of join. Of two rows with the same start, the join picks one.
+
+`slayer validate-datasets` checks each range key against the data. It reports overlaps, repeated starts, ranges that
+end before they start and, with `contiguous`, gaps. It changes nothing.
 
 ### Dataset filters
 

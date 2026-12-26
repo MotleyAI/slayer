@@ -204,10 +204,11 @@ The parsers (`cube/parser.py`, `cube/js_parser.py`) and `CubeView` / `CubeViewCu
     refusing them, which drops a Looker explore whose always-applied filter takes a parameter. (user)
 42. A Cube view's dimension across a to-many join stays on its member, reported, because a composite field reads its
     members to-one. Weighed: a view field (refused by the save rule) and dropping the view. (default)
-43. Only a composite's payload is version 5; every other payload stays version 4, and this change leaves the dataset
-    schema version as it is. A payload's version names the oldest reader that reads its shape, so one model may hold both versions, as it
-    already holds released ones beside current ones. Weighed: bumping every payload and the dataset schema version,
-    which restamps unchanged shapes; and no bump, which changes the version-4 shape. (user)
+43. A composite's payload is version 5, the version that also first reads conditions and range keys; every other
+    payload stays version 4, and this change leaves the dataset schema version as it is. A payload's version names the
+    oldest reader that reads its shape, so one model may hold both versions, as it already holds released ones beside
+    current ones. Weighed: bumping every payload and the dataset schema version, which restamps unchanged shapes; no
+    bump, which changes the version-4 shape; and a version 6 of its own, though no release reads version 5 yet. (user)
 44. A query with no population that reads a member's field relies on DEV-2525's single bind of an inferred stage;
     its scenarios are strict expected failures here until DEV-2525 lands. Weighed: binding the second pass through the
     aggregate's frame here, in code DEV-2525 deletes. (user)

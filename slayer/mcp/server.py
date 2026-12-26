@@ -371,6 +371,7 @@ _COMPOSITE_DOC = ("A dataset built from other datasets, instead of source or que
 _PRIMARY_KEY_DOC = "The fields identifying each row, e.g. [\"order_id\", \"line_no\"]; [] clears it."
 _UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["first_name", "last_name"]]; [] clears them.'
 _EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."
+_RANGE_KEYS_DOC = "Disjoint ranges per key; see help:datasets. [] clears them."
 _QUERY_FORMATS: tuple[str, ...] = ("markdown", "json", "csv")
 _TextFormat = Annotated[str, Field(
     description='"markdown" (default) or "json".', json_schema_extra={"enum": list(VALID_FORMATS)},
@@ -1173,6 +1174,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         primary_key: Annotated[list[str] | None, Field(description=_PRIMARY_KEY_DOC)] = None,
         unique_keys: Annotated[list[list[str]] | None, Field(description=_UNIQUE_KEYS_DOC)] = None,
+        range_keys: Annotated[list[dict[str, Any]] | None, Field(description=_RANGE_KEYS_DOC)] = None,
         ai_context: Annotated[str | dict[str, Any] | None, Field(description=_AI_CONTEXT_DESCRIPTION)] = None,
         nonportable_extensions: Annotated[list[dict[str, Any]] | None, Field(description=_EXTENSIONS_DOC)] = None,
         meta: Annotated[dict[str, Any] | None, Field(description="JSON metadata of the dataset.")] = None,
@@ -1246,7 +1248,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     access_tags=access_tags,
                     warnings_out=notes,
                     attributes=_build_dict(
-                        primary_key=primary_key, unique_keys=unique_keys, ai_context=ai_context,
+                        primary_key=primary_key, unique_keys=unique_keys, range_keys=range_keys, ai_context=ai_context,
                         nonportable_extensions=nonportable_extensions, meta=meta, semantic_model=semantic_model,
                     ),
                 )
@@ -1269,6 +1271,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             fields=fields,
             primary_key=primary_key,
             unique_keys=unique_keys,
+            range_keys=range_keys,
             ai_context=ai_context,
             nonportable_extensions=nonportable_extensions,
             meta=meta,
@@ -1402,6 +1405,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         )] = None,
         primary_key: Annotated[list[str] | None, Field(description=_PRIMARY_KEY_DOC)] = None,
         unique_keys: Annotated[list[list[str]] | None, Field(description=_UNIQUE_KEYS_DOC)] = None,
+        range_keys: Annotated[list[dict[str, Any]] | None, Field(description=_RANGE_KEYS_DOC)] = None,
         ai_context: Annotated[str | dict[str, Any] | None, Field(
             default_factory=_unset, description=_AI_CONTEXT_DESCRIPTION + " null clears it.")],
         nonportable_extensions: Annotated[list[dict[str, Any]] | None, Field(description=_EXTENSIONS_DOC)] = None,
@@ -1444,8 +1448,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         relationships: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 'Relationships to upsert, {"to": "customers", "from_columns": ["customer_id"], "to_columns": ["id"], '
-                '"name", "cardinality": "many_to_one", "description", "ai_context", "meta"}, matched by name, else '
-                "target and key fields, else the sole relationship to the target; a second relationship to a target needs a name. "
+                '"name", "condition", "cardinality": "many_to_one", "description", "ai_context", "meta"}, matched by '
+                "name, else target and key fields, else the sole relationship to the target; a second relationship to a target needs a name. "
                 "Keys name fields by name; a composite key lists several fields on each side, in pair order. "
                 "cardinality (one_to_one / one_to_many / many_to_one / many_to_many, read "
                 "source->target) decides paths only; omit it when unknown. trusted: true assumes it holds and "
@@ -1676,7 +1680,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 dataset.assign(**_flagged_keys(dataset, flags=flags, spellings=spellings))
             except (ValidationError, SlayerError) as exc:
                 return f"Validation error: {exc}"
-        for key, value in (("primary_key", primary_key), ("unique_keys", unique_keys)):
+        for key, value in (("primary_key", primary_key), ("unique_keys", unique_keys), ("range_keys", range_keys)):
             if value is not None:
                 try:
                     dataset.assign(**{key: value})

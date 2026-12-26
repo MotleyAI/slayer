@@ -90,6 +90,7 @@ from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology
 from slayer.osi.importer import import_osi
 from slayer.ontology.documents import document_name
 from slayer.ontology.findings import OntologyFinding
+from slayer.live_schema.range_key_check import RangeKeyFinding
 from slayer.osi.yaml_writer import dump_yaml
 from slayer.storage.yaml_storage import YAMLStorage
 from slayer.pg_facade.cli import add_pg_serve_subparser
@@ -2593,13 +2594,15 @@ def _format_edit_entry_lines(entry: EditDatasetDelete) -> list[str]:
     return lines
 
 
-_FINDINGS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, CompleteMemberFinding)
+_FINDING_KINDS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding,
+                  CompleteMemberFinding)
 
 
 def _finding_line(
-    entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | CompleteMemberFinding,
+    entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | RangeKeyFinding
+    | CompleteMemberFinding,
 ) -> str:
-    """The one line a validation finding prints as."""
+    """A report-only finding's one line."""
     if isinstance(entry, NarrowedAccessFinding):
         return (f"NARROWED ACCESS: {entry.dataset_name} (datasource: {entry.data_source}) "
                 f"reads {', '.join(entry.narrowed_by)}")
@@ -2609,6 +2612,8 @@ def _finding_line(
         return f"UNTYPED: {entry.summary}"
     if isinstance(entry, OntologyFinding):
         return f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}"
+    if isinstance(entry, RangeKeyFinding):
+        return f"RANGE KEY {entry.kind.upper().replace('_', ' ')}: {entry.summary}"
     if entry.error is not None:
         return f"COMPLETE MEMBER NOT CHECKED: composite {entry.dataset_name}: {entry.error}"
     samples = ", ".join(str(s) for s in entry.samples)
@@ -2622,7 +2627,7 @@ def _format_validate_datasets_output(entries: Sequence[DriftReportEntry]) -> str
         return "No drift detected."
     lines: list[str] = []
     for entry in entries:
-        if isinstance(entry, _FINDINGS):
+        if isinstance(entry, _FINDING_KINDS):
             lines.append(_finding_line(entry))
             continue
         if entry.tool == "delete_dataset":

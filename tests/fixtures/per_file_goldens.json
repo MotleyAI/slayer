@@ -49,6 +49,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Customers\"",
      "source_kind": null,
@@ -75,6 +76,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": null,
      "source_kind": null,
@@ -115,6 +117,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "crm_seed",
      "source_kind": null,
@@ -225,6 +228,7 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "customers",
      "source_kind": null,
@@ -348,10 +352,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "id"
@@ -369,6 +375,7 @@
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "order_id"
@@ -518,10 +525,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "customer_id"
@@ -673,6 +682,7 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
@@ -756,10 +766,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "region"
@@ -875,6 +887,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Customers\"",
      "source_kind": null,
@@ -901,6 +914,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": null,
      "source_kind": null,
@@ -941,6 +955,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "crm_seed",
      "source_kind": null,
@@ -1051,6 +1066,7 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "customers",
      "source_kind": null,
@@ -1174,10 +1190,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "id"
@@ -1195,6 +1213,7 @@
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "order_id"
@@ -1344,10 +1363,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "customer_id"
@@ -1499,6 +1520,7 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
@@ -1582,10 +1604,12 @@
       "id"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [
       {
        "ai_context": null,
        "cardinality": null,
+       "condition": null,
        "description": null,
        "from_columns": [
         "region"
@@ -1673,6 +1697,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "bar",
      "source_kind": null,
@@ -1699,6 +1724,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
@@ -1753,6 +1779,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "seed",
      "source_kind": null,
@@ -1824,6 +1851,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "bar",
      "source_kind": null,
@@ -1850,6 +1878,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
@@ -1904,6 +1933,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "seed",
      "source_kind": null,
@@ -2003,6 +2033,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
@@ -2087,6 +2118,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
@@ -2171,6 +2203,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
@@ -2197,6 +2230,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
@@ -2251,6 +2285,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
@@ -2331,6 +2366,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
@@ -2357,6 +2393,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
@@ -2411,6 +2448,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "foo",
      "source_kind": null,
@@ -2491,6 +2529,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
@@ -2517,6 +2556,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
@@ -2654,6 +2694,7 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,
@@ -2732,6 +2773,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "\"Foo\"",
      "source_kind": null,
@@ -2758,6 +2800,7 @@
      "nonportable_extensions": null,
      "primary_key": [],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "a_seed",
      "source_kind": null,
@@ -2895,6 +2938,7 @@
       "name"
      ],
      "query_variables": {},
+     "range_keys": [],
      "relationships": [],
      "source": "regions",
      "source_kind": null,

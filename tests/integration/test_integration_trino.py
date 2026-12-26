@@ -26,6 +26,7 @@ import docker  # ALLOW(import-not-top): optional DB driver, gated by pytest.impo
 from testcontainers.trino import TrinoContainer  # ALLOW(import-not-top): optional DB driver, gated by pytest.importorskip above
 from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): imports the drivers gated above  # noqa: F401 — collected fixtures
     CATALOG,
+    ConditionedRelationshipsChecks,
     DOTTED_CATALOG_PROPERTIES,
     DS,
     SLOW_SQL,
@@ -61,6 +62,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     base_env,
     base_storage,
     comments_ds,
+    conditioned_storage,
     cross_dataset_env,
     dates,
     dates_storage,
@@ -229,6 +231,10 @@ class TestTrinoPortableLibrary(PortableLibraryChecks):
 
 
 class TestTrinoWindows(WindowsChecks):
+    pass
+
+
+class TestTrinoConditionedRelationships(ConditionedRelationshipsChecks):
     pass
 
 

@@ -139,6 +139,7 @@ key.
 | A call with `dry_run` or `explain` | It returns SQL or a plan, not rows. |
 | A query with `now()` or `current_time()` | Its result changes every time. |
 | A query with `current_date()` and no `time_zone` | It reads the database's clock. |
+| A query reading a field, filter or relationship whose SQL calls the database's clock, such as `CURRENT_DATE` in a dataset filter | Its result changes with the day. |
 
 `cache=True` on such a call is not an error. The query just runs.
 
