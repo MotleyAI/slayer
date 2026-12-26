@@ -139,7 +139,8 @@ def without_fences(text: str) -> str:
 def is_query_object(value: Any) -> bool:
     """Whether a decoded JSON value is a query object or a list of stages."""
     stages = value if isinstance(value, list) else [value]
-    return bool(stages) and all(isinstance(s, dict) and bool(_QUERY_KEYS & s.keys()) for s in stages)
+    return bool(stages) and all(isinstance(s, dict) and bool((_QUERY_KEYS | {"operation"}) & s.keys())
+                                for s in stages)
 
 
 def query_object_fences(text: str) -> list[Any]:

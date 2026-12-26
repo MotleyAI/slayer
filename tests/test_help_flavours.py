@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
-from slayer.core.markdown import section_anchors
+from slayer.core.markdown import section_anchors, section_subtree
 from slayer.help import HelpTopic, builtin_catalog, help_links
 from slayer.help.catalog import RETIRED_ANCHORS, RETIRED_TOPIC_IDS
 from slayer.mcp.server import create_mcp_server
@@ -174,10 +174,27 @@ class TestRenames:
 
     def test_a_host_overrides_an_old_id(self) -> None:
         override = HelpTopic(id="queries", description="Host shapes.", body="Host shapes body.")
+        served = catalog("json")
         with pytest.warns((DeprecationWarning, FutureWarning), match="json_queries"):
-            composed = catalog("json").compose(override={"queries": override})
+            composed = served.compose(override={"queries": override})
         assert composed.ids == list(NINE_TOPICS)
         assert topic(composed, "json_queries").body == "Host shapes body."
+
+    @pytest.mark.parametrize("keys", [("queries", "json_queries"), ("json_queries", "queries")])
+    def test_two_overrides_of_one_topic_are_refused(self, keys: tuple[str, str]) -> None:
+        override = {k: HelpTopic(id=k, description="Host shapes.", body="Host shapes body.") for k in keys}
+        served = catalog("json")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="json_queries"):
+                served.compose(override=override)
+
+    @pytest.mark.parametrize("link", ["help:queries", "help:sql#rows"])
+    def test_a_host_topic_linking_an_old_name_warns(self, link: str) -> None:
+        extra = HelpTopic(id="motley.x", description="Host topic.", body=f"See [shapes]({link}).")
+        served = catalog("sql")
+        with pytest.warns((DeprecationWarning, FutureWarning), match="_queries"):
+            served.compose(extra=[extra])
 
     def test_a_host_topic_linking_an_old_id_resolves(self) -> None:
         extra = HelpTopic(id="motley.x", description="Host topic.", body="See [shapes](help:sql#rows).")
@@ -216,7 +233,9 @@ class TestRenames:
                 new_topic, new_anchor = _destination(old_topic, anchor)
                 payload = json.loads(await call(server, "inspect", reference=f"help:{old_topic}#{anchor}",
                                                 entity_type="help", format="json"))
-                assert new_anchor in json.dumps(payload) or new_topic in json.dumps(payload), (old_topic, anchor)
+                section = section_subtree(topic(catalog("json"), new_topic).body, new_anchor)
+                assert section is not None, (new_topic, new_anchor)
+                assert payload["text"].strip() == section.strip(), (old_topic, anchor)
                 assert _deprecations(payload), (old_topic, anchor)
         finally:
             await getattr(server, "_slayer_engine").aclose()

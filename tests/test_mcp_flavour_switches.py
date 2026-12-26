@@ -194,7 +194,8 @@ class TestToolConfig:
         for name, value in env.items():
             monkeypatch.setenv(name, value)
         config = cli.tool_config(_shared_options(argv))
-        assert (_named(config["flavor"]), _named(config["toolset"])) == expected
+        actual = (_named(config["flavor"]), _named(config["toolset"]))
+        assert actual == expected
 
 
 # --------------------------------------------------------------------------- #

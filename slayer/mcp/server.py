@@ -312,19 +312,25 @@ def _tool_registrar(
             registered = server.tool(
                 description=text, title=title, annotations=hints, structured_output=False, **kwargs,
             )(_keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error))
-            sdk_tool = server._tool_manager.get_tool(name)  # pyright: ignore[reportPrivateUsage] -- the one place the SDK keeps the listed schema
-            if sdk_tool is None:
-                raise RuntimeError(f"The MCP SDK did not register the tool {name!r}.")
-            schema = compact_schema(sdk_tool.parameters)
-            accepted = getattr(server, "accepted_arguments", None)
-            if accepted is not None:
-                accepted[name] = frozenset(schema.get("properties", {}))
-            sdk_tool.parameters = schema if advertised is None else advertised_schema(schema, properties=advertised)
+            _list_schema(server, name=name, advertised=advertised)
             return registered
 
         return register
 
     return tool
+
+
+def _list_schema(server: "MCPServer", *, name: str, advertised: frozenset[str] | None) -> None:
+    """Tool ``name``'s listed schema compacted and narrowed to ``advertised``; every compacted parameter is
+    recorded as accepted."""
+    sdk_tool = server._tool_manager.get_tool(name)  # pyright: ignore[reportPrivateUsage] -- the one place the SDK keeps the listed schema
+    if sdk_tool is None:
+        raise RuntimeError(f"The MCP SDK did not register the tool {name!r}.")
+    schema = compact_schema(sdk_tool.parameters)
+    accepted = getattr(server, "accepted_arguments", None)
+    if accepted is not None:
+        accepted[name] = frozenset(schema.get("properties", {}))
+    sdk_tool.parameters = schema if advertised is None else advertised_schema(schema, properties=advertised)
 
 
 def _keeping_failure_text(

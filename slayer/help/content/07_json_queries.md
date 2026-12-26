@@ -48,7 +48,7 @@ is its own name. A stage keeps the relationships of the keys it outputs.
 
 ```json
 [
-  {"name": "per_customer", "population": "orders", "dimensions": ["customers.name"],
+  {"name": "per_customer", "population": "orders", "dimensions": ["customers.id"],
    "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]},
   {"population": "per_customer", "metrics": ["avg(per_customer.total)"]}
 ]

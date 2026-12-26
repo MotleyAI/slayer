@@ -44,14 +44,14 @@ QUALIFY RANK() OVER (ORDER BY SUM(orders.amount) DESC) <= 2
 
 ## PER and WITH FILL
 
-`AVG(SUM(orders.amount) PER (customers.name))` takes the sum per customer inside each group, then averages those
+`AVG(SUM(orders.amount) PER (customers.id))` takes the sum per customer inside each group, then averages those
 sums; a nested `PER` adds its keys to the outer one. A `PER` key `WITH FILL` counts values that have no rows, so
 they read as 0 or NULL: `customers.name WITH FILL` fills from the field's values,
 `date_trunc('month', time_spine.timestamp) WITH FILL` from the time spine within the statement's bounds on it. A
 fill never adds a result row.
 
 ```sql
-SELECT customers.regions.name, AVG(SUM(orders.amount) PER (customers.name)) AS avg_customer_total
+SELECT customers.regions.name, AVG(SUM(orders.amount) PER (customers.id)) AS avg_customer_total
 FROM orders GROUP BY 1
 ```
 
@@ -63,7 +63,7 @@ name AS <aggregate>, RELATIONSHIP name TO <dataset> ON (a) = (b))` adds metrics 
 one statement, like a query object's `extensions`. `UNION`, `INTERSECT` and `EXCEPT` combine statements.
 
 ```sql
-WITH per_customer AS (SELECT customers.name AS name, SUM(orders.amount) AS total FROM orders GROUP BY 1)
+WITH per_customer AS (SELECT customers.id AS id, SUM(orders.amount) AS total FROM orders GROUP BY 1)
 SELECT AVG(per_customer.total) AS avg_total FROM per_customer
 ```
 

@@ -293,3 +293,30 @@ async def test_a_dataset_statement_that_does_not_parse_is_refused(base: Path, mo
     outcome = await create_on(door, base, monkeypatch, body={"name": "broken", "source_queries": UNPARSED})
     assert not outcome.ok, outcome.text
     assert await open_store(base).get_dataset("broken") is None
+
+
+# DEV-2838 will store a statement's `{name}` binding with the query.
+BY_JOB = "SELECT emp.job AS job, SUM(emp.sal) AS total FROM emp WHERE emp.job = {job} GROUP BY 1"
+
+
+@pytest.mark.xfail(strict=True, reason="a stored statement binds a bare {name} as a number or boolean only")
+async def test_a_dataset_from_a_statement_binds_a_text_variable_as_a_direct_run_does(base: Path) -> None:
+    server = flavoured_server(open_store(base), flavor="sql")
+    try:
+        direct = await rows(server, sql=BY_JOB, variables={"job": "CLERK"})
+        created = await call(server, "create_dataset", name="by_job", query=BY_JOB, variables={"job": "CLERK"})
+        assert not created.startswith("Error"), created
+        stored = await rows(server, sql="SELECT by_job.job, by_job.total FROM by_job", variables={"job": "CLERK"})
+    finally:
+        await getattr(server, "_slayer_engine").aclose()
+    assert [list(r.values()) for r in stored] == [list(r.values()) for r in direct]
+
+
+@pytest.mark.parametrize(("path", "method"), [("/datasets", "post"), ("/datasets/{name}", "put")])
+def test_the_rest_dataset_schema_lists_a_statement_for_source_queries(base: Path, path: str, method: str) -> None:
+    with TestClient(create_app(storage=open_store(base))) as client:
+        schema = client.get("/openapi.json").json()
+    ref = schema["paths"][path][method]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    body = schema["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+    types = [branch.get("type") for branch in body["properties"]["source_queries"]["anyOf"]]
+    assert types == ["array", "null", "string"]

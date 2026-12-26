@@ -228,8 +228,7 @@ class TestCompaction:
     async def test_compaction_keeps_every_description(self, tmp_path: Path) -> None:
         server, tools = await _listed(tmp_path)
         for name, tool in tools.items():
-            assert _descriptions(tool.input_schema) == _descriptions(
-                _advertised(name, compact_schema(_argument_schema(server, name)))), name
+            assert _descriptions(tool.input_schema) == _descriptions(_advertised(name, _argument_schema(server, name))), name
 
     async def test_one_schema_per_tool(self, tmp_path: Path) -> None:
         server, tools = await _listed(tmp_path)

@@ -94,7 +94,7 @@ MySQL and SQL Server.
 
 ## Nesting
 
-`avg(sum(orders.amount, partition_by=[customers.regions.name, customers.name]), partition_by=[customers.regions.name])`
+`avg(sum(orders.amount, partition_by=[customers.regions.name, customers.id]), partition_by=[customers.regions.name])`
 averages the per-customer totals in each region: the outer aggregation runs over one row per
 inner group, never over the base rows. The top-level `partition_by` must be a subset of
 the query's dimensions; inner ones need not be. An outer aggregation's parameters must be

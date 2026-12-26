@@ -55,9 +55,21 @@ class ExampleCall(BaseModel):
 
 
 def _balanced(text: str, start: int) -> str | None:
-    depth = 0
+    depth, quote, escaped = 0, "", False
     for i in range(start, len(text)):
-        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        c = text[i]
+        if quote:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == quote:
+                quote = ""
+            continue
+        if c in "'\"":
+            quote = c
+            continue
+        depth += {"(": 1, ")": -1}.get(c, 0)
         if depth == 0:
             return text[: i + 1]
     return None
@@ -85,10 +97,13 @@ def _example_calls(where: str, text: str, tools: set[str]) -> Iterator[ExampleCa
             continue
         try:
             node = ast.parse(snippet, mode="eval").body
-            assert isinstance(node, ast.Call)
-            assert not node.args
+        except SyntaxError:
+            continue
+        if not isinstance(node, ast.Call) or node.args:
+            continue
+        try:
             arguments = {kw.arg: _literal(kw.value) for kw in node.keywords if kw.arg is not None}
-        except (SyntaxError, ValueError, AssertionError):
+        except ValueError:
             continue
         if arguments:
             yield ExampleCall(where=where, tool=match.group(1), arguments=arguments)
@@ -125,7 +140,8 @@ async def _run_example(engine: SlayerQueryEngine, example: Any) -> list[tuple[An
             response = await run(engine, example)
         else:
             stages = example if isinstance(example, list) else [example]
-            response = await engine.execute(query=[SlayerQuery.model_validate(s) for s in stages])
+            response = await engine.execute(
+                query=[s if "operation" in s else SlayerQuery.model_validate(s) for s in stages])
     assert not [w for w in caught if isinstance(w.message, DeprecatedInputFutureWarning)], example
     assert not [w for w in response.warnings or [] if getattr(w, "kind", None) == "deprecated_input"], example
     return sorted((tuple(round(v, 6) if isinstance(v, float) else v for v in row.values()) for row in response.data),
@@ -186,13 +202,10 @@ async def test_every_example_call_runs(engine: SlayerQueryEngine, flavour: str) 
     assert failures == []
 
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
-async def test_every_help_example_runs(engine: SlayerQueryEngine, flavour: str) -> None:
-    for where, example in _help_examples(flavour):
-        try:
-            await _run_example(engine, example)
-        except Exception as exc:  # noqa: BLE001 — reported with its source
-            pytest.fail(f"help:{where}: {exc}\n{example}")
+@pytest.mark.parametrize(("flavour", "where", "example"), [
+    pytest.param(f, w, e, id=f"{f}-{w}-{i}") for f in FLAVOURS for i, (w, e) in enumerate(_help_examples(f))])
+async def test_every_help_example_runs(engine: SlayerQueryEngine, flavour: str, where: str, example: Any) -> None:
+    await _run_example(engine, example)
 
 
 def test_the_json_help_holds_no_statement_and_the_sql_help_no_query_object_outside_the_shape_topics() -> None:
@@ -228,3 +241,13 @@ async def test_the_two_versions_of_a_pair_agree(engine: SlayerQueryEngine) -> No
         if not (is_query_object(query_object) and _STATEMENT.match(statement)):
             continue
         assert await _run_example(engine, query_object) == await _run_example(engine, statement), where
+
+
+def test_an_example_call_with_a_parenthesis_inside_a_string_is_collected() -> None:
+    text = """query(sql="SELECT orders.status FROM orders WHERE orders.status = 'paid)'")"""
+    assert [c.arguments for c in _example_calls("w", text, {"query"})] == [
+        {"sql": "SELECT orders.status FROM orders WHERE orders.status = 'paid)'"}]
+
+
+def test_named_stages_then_a_set_query_stage_are_a_query() -> None:
+    assert is_query_object([{"name": "a", "population": "orders"}, {"operation": "intersect", "inputs": ["a"]}])

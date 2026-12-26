@@ -32,7 +32,7 @@ range to feed them. Each month of 2025 with its change from the month before:
 
 ```sql flavor:sql
 SELECT date_trunc('month', orders.order_date) AS month, change(SUM(orders.amount)) AS change
-FROM orders WHERE orders.order_date >= DATE '2025-01-01' GROUP BY 1
+FROM orders WHERE orders.order_date >= DATE '2025-01-01' AND orders.order_date < DATE '2026-01-01' GROUP BY 1
 ```
 
 `cumsum` accumulates from the first returned bucket; a shifted running total reads the

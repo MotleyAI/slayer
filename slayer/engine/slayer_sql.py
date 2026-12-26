@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from slayer.core.enums import Conformance, DataType
 from slayer.core.errors import (
-    AmbiguousDatasetError, QueryTypeError, SlayerSqlError, SlayerSqlValueError, SubqueryCardinalityError,
+    AmbiguousDatasetError, QueryTypeError, SlayerSqlValueError, SubqueryCardinalityError,
     UnstorableStatementError,
 )
 from slayer.core.field_expression import portable_text
@@ -310,7 +310,7 @@ def printed_statement(query_or_stages: Any) -> Optional[str]:
     """A stored query or stage list as the one SLayer SQL statement it prints as; ``None`` when it does not print."""
     try:
         return to_slayer_sql(query_or_stages)
-    except (SlayerSqlError, ValueError):
+    except ValueError:  # a SlayerSqlError included
         return None
 
 

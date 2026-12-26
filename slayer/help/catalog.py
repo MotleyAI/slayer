@@ -145,6 +145,9 @@ class HelpCatalog(BaseModel):
                 problem = _link_problem(link.value, kind=link.kind, topic=t, topics=by_id)
                 if problem is not None:
                     raise ValueError(f"help topic '{t.id}' links '{link.destination}': {problem}.")
+                current = _current_link(link.value) if link.kind not in ("external", "anchor") else link.value
+                if current != link.value:
+                    deprecated_spelling(link.value, current)
         return self
 
     @property
@@ -191,12 +194,23 @@ def _current_overrides(override: Mapping[str, HelpTopic]) -> dict[str, HelpTopic
     out: dict[str, HelpTopic] = {}
     for key, t in override.items():
         new = RETIRED_TOPIC_IDS.get(key)
+        current = key if new is None else new
+        if current in out:
+            raise ValueError(f"two overrides target the help topic '{current}'; keep the one keyed '{current}'.")
         if new is None:
             out[key] = t
             continue
         deprecated_spelling(f"{HELP_PREFIX}{key}", f"{HELP_PREFIX}{new}")
         out[new] = t.model_copy(update={"id": new}) if t.id == key else t
     return out
+
+
+def _current_link(destination: str) -> str:
+    """Help link ``destination`` with a retired topic id or anchor read as its replacement."""
+    target, anchor = split_anchor(destination)
+    topic = current_topic_id(target)
+    current = f"{HELP_PREFIX}{topic}"
+    return current if anchor is None else f"{current}#{current_anchor(topic, anchor)}"
 
 
 def _link_problem(destination: str, *, kind: str, topic: HelpTopic, topics: Mapping[str, HelpTopic]) -> str | None:

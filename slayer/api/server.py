@@ -226,6 +226,35 @@ class DatasourcePriorityRequest(BaseModel):
     priority: list[str] = []
 
 
+_DATASET_WRITES = (("/datasets", "post"), ("/datasets/{name}", "put"))
+_DATASET_INPUT = "SlayerDatasetInput"
+
+
+def _advertise_dataset_statements(app: FastAPI) -> None:
+    """The OpenAPI document listing the dataset writes' ``source_queries`` as stages or a SLayer SQL statement."""
+    generate = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        schema = generate()
+        components = schema.get("components", {}).get("schemas", {})
+        if "SlayerDataset" not in components:
+            return schema
+        listed = json.loads(json.dumps(components["SlayerDataset"]))
+        queries = listed["properties"]["source_queries"]
+        queries["anyOf"] = [*queries.get("anyOf", []), {"type": "string", "description": "A SLayer SQL statement."}]
+        components[_DATASET_INPUT] = listed
+        for path, method in _DATASET_WRITES:
+            operation = schema["paths"].get(path, {}).get(method)
+            if operation is not None:
+                operation["requestBody"]["content"]["application/json"]["schema"] = {
+                    "$ref": f"#/components/schemas/{_DATASET_INPUT}"}
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
+
+
 def _statement_dataset_route(engine: SlayerQueryEngine) -> type[APIRoute]:
     """A route whose JSON body's ``source_queries`` may be a SLayer SQL statement, read as its stages before the
     body is validated; a statement refused is a 400."""
@@ -1362,4 +1391,5 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     _add_old_routes(app, declared=declared)
     _check_declared(app, declared=declared)
+    _advertise_dataset_statements(app)
     return app

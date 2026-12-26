@@ -165,7 +165,8 @@ statement becomes.
 
 - A saved statement cannot hold `$1` or `?`: write the value in, or use a `{name}` variable.
 - A memory holds one query: a `SELECT` without CTEs or `UNION`. A dataset takes CTEs as its stages.
-- An MCP server started with `--flavor sql` shows saved queries as statements in `inspect` and `search`.
+- An MCP server started with `--flavor sql` shows saved queries as statements in `inspect` and `search`. A query
+  that has no statement form, such as a set query, stays JSON.
 
 ### Values for placeholders
 
