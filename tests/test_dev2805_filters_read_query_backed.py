@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pytest
@@ -252,6 +252,21 @@ class TestFilterCyclesThroughQueryBacked:
         assert exc.value.cycle == ["probe_loop", "loop_qb", "probe_loop"]
         assert await _filters(engine, "probe_loop") == []
 
+    async def test_a_filterless_query_backed_dataset_closing_a_cycle_is_refused(self, engine, door):
+        await engine.save_dataset(SlayerDataset(name="loop_qb", data_source="test", source_queries=[
+            SlayerQuery.model_validate({"population": "returns", "dimensions": ["returns.order_id"],
+                                        "metrics": [{"metric": "count(returns.id)", "alias": "n"}]})]))
+        before = await engine.storage.get_dataset("loop_qb", data_source="test")
+        assert before is not None
+        probe_loop, loop_qb = loop_datasets()
+        await engine.save_dataset(probe_loop)
+        if door == "storage":  # the storage door takes a query-backed dataset with its fields inferred
+            loop_qb = loop_qb.model_copy(update={"fields": before.fields})
+        with pytest.raises(DatasetFilterCycleError) as exc:
+            await _save(engine, loop_qb, door=door)
+        assert exc.value.cycle == ["loop_qb", "probe_loop", "loop_qb"]
+        assert await engine.storage.get_dataset("loop_qb", data_source="test") == before
+
     async def test_a_query_backed_dataset_not_reading_back_is_accepted(self, engine, door):
         (probe,) = [d for d in probe_datasets() if d.name == "probe"]
         await _save(engine, probe, door=door)
@@ -268,9 +283,20 @@ async def test_a_stored_cycle_through_a_query_backed_dataset_fails_the_query(eng
         await _run(engine, {"population": source, "dimensions": [f"{source}.{column}"]})
 
 
+def _cyc(name: str, other: str, *, filters: Sequence[str] = ()) -> SlayerDataset:
+    return SlayerDataset(name=name, data_source="test", filters=list(filters), source_queries=[
+        SlayerQuery.model_validate({"population": other, "dimensions": [f"{other}.id"]})])
+
+
 async def test_a_cycle_of_stage_reads_alone_keeps_the_query_backed_cycle_error(sqlite_engine):
     for name, other in (("cyc_a", "cyc_b"), ("cyc_b", "cyc_a")):
-        await sqlite_engine.storage.save_dataset(SlayerDataset(name=name, data_source="test", source_queries=[
-            SlayerQuery.model_validate({"population": other, "dimensions": [f"{other}.id"]})]), _validate=False)
+        await sqlite_engine.storage.save_dataset(_cyc(name, other), _validate=False)
+    with pytest.raises(QueryBackedCycleError):
+        await _ids(sqlite_engine, "cyc_a")
+
+
+async def test_a_local_filter_on_a_cycle_of_stage_reads_keeps_the_query_backed_cycle_error(sqlite_engine):
+    await sqlite_engine.storage.save_dataset(_cyc("cyc_b", "cyc_a"), _validate=False)
+    await sqlite_engine.storage.save_dataset(_cyc("cyc_a", "cyc_b", filters=["id > 0"]))
     with pytest.raises(QueryBackedCycleError):
         await _ids(sqlite_engine, "cyc_a")
