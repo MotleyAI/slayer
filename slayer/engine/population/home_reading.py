@@ -4,7 +4,7 @@ route."""
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, cast
@@ -414,30 +414,43 @@ def lowered_read(
         return _lowered_reference(r, home=home, host=host, datasets_by_name=datasets_by_name, frame=frame)
 
     mapping: Dict[ValueKey, ValueKey] = {}
-    star_anchors: Dict[WindowKey, KeyPath] = {}
     for r in outside_aggregates(key):
-        if isinstance(r, WindowKey) and r.row_level and r.anchor is not None and _reads_a_star(r):
-            # A star's key does not keep the spelling its window is anchored by: the bound anchor is read instead.
-            anchor = read(StarKey(path=r.anchor))
+        if r not in mapping and isinstance(r, (AggregateKey, FieldKey, FieldSqlKey, StarKey)):
+            found = read(r)
+            if found is None:
+                return None
+            mapping[r] = found
+    star_anchors = _star_window_anchors(key, read=read)
+    if star_anchors is None:
+        return None
+    read_key = substitute_value_keys(key, mapping) if mapping else key
+    return _reanchored(read_key, star_anchors={substitute_value_keys(w, mapping): a for w, a in star_anchors.items()})
+
+
+def _star_window_anchors(
+    key: ValueKey, *, read: Callable[[StarKey], Optional[ValueKey]],
+) -> Optional[Dict[WindowKey, KeyPath]]:
+    """Each row-level window of ``key`` reading a star, with its bound anchor read at the home: a star's key does not
+    keep the spelling its window is anchored by; ``None`` when the home cannot read one."""
+    anchors: Dict[WindowKey, KeyPath] = {}
+    for w in outside_aggregates(key):
+        if isinstance(w, WindowKey) and w.row_level and w.anchor is not None and _reads_a_star(w):
+            anchor = read(StarKey(path=w.anchor))
             if not isinstance(anchor, StarKey):
                 return None
-            star_anchors[r] = anchor.path
-        if r in mapping or not isinstance(r, (AggregateKey, FieldKey, FieldSqlKey, StarKey)):
-            continue
-        found = read(r)
-        if found is None:
-            return None
-        mapping[r] = found
-    read_key = substitute_value_keys(key, mapping) if mapping else key
-    by_read = {substitute_value_keys(w, mapping): anchor for w, anchor in star_anchors.items()}
+            anchors[w] = anchor.path
+    return anchors
+
+
+def _reanchored(key: _KeyT, *, star_anchors: Dict[ValueKey, KeyPath]) -> _KeyT:
+    """``key`` with each row-level window anchored where its references, read at the home, meet."""
     windows: Dict[ValueKey, ValueKey] = {}
-    for w in outside_aggregates(read_key):
-        if not isinstance(w, WindowKey) or not w.row_level or w in windows:
-            continue
-        anchor = by_read[w] if w in by_read else _window_anchor(w)
-        if anchor != w.anchor:
-            windows[w] = w.model_copy(update={"anchor": anchor})
-    return substitute_value_keys(read_key, windows) if windows else read_key
+    for w in outside_aggregates(key):
+        if isinstance(w, WindowKey) and w.row_level and w not in windows:
+            anchor = star_anchors[w] if w in star_anchors else _window_anchor(w)
+            if anchor != w.anchor:
+                windows[w] = w.model_copy(update={"anchor": anchor})
+    return substitute_value_keys(key, windows) if windows else key
 
 
 def _reads_a_star(window: WindowKey) -> bool:
