@@ -179,6 +179,7 @@ from slayer.engine.compile.projection import (
     ValueRegistry,
     _canonical_name,
     _iter_slot_deps,
+    unshown_grain_names,
 )
 from slayer.engine.compile.spine import (
     check_axis_rebucket, check_off_spine_order_keys, host_mask, is_spine_bound, plan_spine, spine_field,
@@ -4566,8 +4567,8 @@ def _stage_supply(
     names: Dict[ValueKey, str] = {}
     for dm in prebound.grain_declared_metrics:
         names.setdefault(dm.bound.value_key, dm.public_name or dm.declared_name)
-    for k in prebound.unshown_dimensions:
-        names.setdefault(k, _canonical_name(k))  # its hidden projection slot's name
+    for k, name in unshown_grain_names(prebound.unshown_dimensions, metrics=prebound.declared_metrics).items():
+        names.setdefault(k, name)
     return rows_on(prebound.grain_keys, functools.partial(_cell_name, names=names)), plan
 
 

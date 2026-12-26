@@ -293,14 +293,30 @@ class TestSpellingsAndPaths:
                                           "metrics": ["sum(orders.amount)", "count(customers.*)"]})
         assert rows(resp) == [("Ann", 30.0, 1), ("Ann", 5.0, 1), ("Bob", 7.0, 1)]
 
-    async def test_a_broken_member_keeps_its_error(self) -> None:
+    @pytest.mark.parametrize(("body", "missing"), [("sum(nonexistent)", "nonexistent"),
+                                                   ("sum(notes.customers)", "notes.customers")],
+                             ids=["other-name", "same-leaf"])
+    async def test_a_broken_member_keeps_its_error(self, body: str, missing: str) -> None:
         datasets = twins_datasets()
-        datasets[1] = datasets[1].model_copy(update={
-            "metrics": [DatasetMetric(name="customers", expression="sum(nonexistent)")]})
+        datasets[1] = datasets[1].model_copy(update={"metrics": [DatasetMetric(name="customers", expression=body)]})
         async with seeded_exec_engine(dialect="duckdb", seed=twins_seed, datasets=datasets, cache=False) as (e, _):
-            with pytest.raises(UnknownReferenceError, match="nonexistent"):
+            with pytest.raises(UnknownReferenceError, match=missing):
                 await execute(e, {"population": "orders", "dimensions": ["orders.customers"],
                                   "metrics": ["sum(orders.amount)"]})
+
+    async def test_a_supplied_hidden_key_survives_an_alias_taking_its_name(self) -> None:
+        async with twins_engine("duckdb", hidden_key=True) as engine:
+            resp = await execute(engine, {"dimensions": ["customers.*", "customers.name"], "metrics": [
+                {"metric": "sum(orders.amount)", "alias": "id"}, "count(customers.*)"]})
+        assert rows(resp) == [("Ann", 30.0, 1), ("Ann", 5.0, 1), ("Bob", 7.0, 1)]
+
+    async def test_a_transform_reads_a_dataset_dimensions_key(self, twins: SlayerQueryEngine) -> None:
+        metrics = ["sum(orders.amount)", "percent_rank(orders.customers.id)"]
+        star = await execute(twins, {"population": "orders", "metrics": metrics,
+                                     "dimensions": ["orders.customers.*", "orders.customers.name"]})
+        keyed = await outcome(twins, {"population": "orders", "metrics": metrics,
+                                      "dimensions": ["orders.customers.id", "orders.customers.name"]})
+        assert rows(star) == shown(keyed, star.columns)
 
     async def test_a_stages_null_group_counts_across_a_fanning_hop(self, twins: SlayerQueryEngine) -> None:
         by_note = {"name": "s1", "population": "orders", "dimensions": ["orders.note_id"],

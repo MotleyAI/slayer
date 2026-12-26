@@ -722,7 +722,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     _proj_dim_dms, _proj_td_dms, _ = partition_declared_metrics(
         declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
     )
-    projected_grain_keys = frozenset(dm.bound.value_key for dm in (*_proj_dim_dms, *_proj_td_dms))
+    projected_grain_keys = frozenset([*(dm.bound.value_key for dm in (*_proj_dim_dms, *_proj_td_dms)), *unshown])
     for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
                                       filter_texts=bound_filter_texts, order_specs=order_specs):
         with located(entry):

@@ -396,6 +396,11 @@ class ProjectionPlanner:
             for m in metrics
             for name in (m.declared_name, m.public_name)
         )
+        # Interned first, under the one allocation a row supply also reads.
+        unshown_grain = [
+            registry.intern(key=k, declared_name=name, hidden=True, position=ReadPosition.PER_ROW, is_dimension=True)
+            for k, name in unshown_grain_names(unshown, metrics=metrics).items()
+        ]
         public_projection: List[SlotId] = []
         for m in metrics:
             position = ReadPosition.PER_ROW if m.is_dimension else ReadPosition.AFTER_AGGREGATION
@@ -419,12 +424,6 @@ class ProjectionPlanner:
             for dep, at in _slot_reads(m.bound.value_key, position=position):
                 if dep != m.bound.value_key:
                     self.intern_hidden(registry, dep, position=at)
-        unshown_grain = [
-            registry.intern(key=k, declared_name=_canonical_name(k), hidden=True, position=ReadPosition.PER_ROW,
-                            is_dimension=True)
-            for k in unshown
-        ]
-
         # Filter and order: intern each slot-worthy dep as a hidden slot.
         for f, position in zip(filters, filter_positions, strict=True):
             for dep, at in _slot_reads(f.value_key, position=position):
@@ -457,6 +456,21 @@ class ProjectionPlanner:
             filters=filters,
             order=order,
         )
+
+
+def unshown_grain_names(unshown: Sequence[ValueKey], *, metrics: Sequence[DeclaredMetric]) -> Dict[ValueKey, str]:
+    """Each grain member no column shows, its hidden slot's name: its canonical name, suffixed off every entry's
+    name and each earlier member's."""
+    taken = {n for m in metrics for n in (m.declared_name, m.public_name) if n}
+    names: Dict[ValueKey, str] = {}
+    for k in dict.fromkeys(unshown):
+        base = name = _canonical_name(k)
+        n = 2
+        while name in taken:
+            name, n = f"{base}_{n}", n + 1
+        taken.add(name)
+        names[k] = name
+    return names
 
 
 def _canonical_name(key: ValueKey) -> str:  # NOSONAR(S3776) — sequential isinstance dispatch over the closed ValueKey union; each branch is the per-type canonical-name contract. Extracting per-type helpers would scatter the contract.
