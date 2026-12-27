@@ -97,4 +97,4 @@ stages.
 
 - [x] 6.1 `poetry run ruff check slayer/ tests/` is clean.
 - [x] 6.2 `poetry run basedpyright` shows no new errors against the baseline.
-- [ ] 6.3 The local test scope (`la-affected-tests --base main` plus the new tests) passes.
+- [x] 6.3 The local test scope (`la-affected-tests --base main` plus the new tests) passes.
