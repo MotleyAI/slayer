@@ -25,6 +25,7 @@ from slayer.osi.importer import import_osi
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
+from tests._composite_shop import SHOP_DS, customer_def, shop_engine
 from tests._mcp_flavours import call, flavoured_server, statement_fences
 from tests._ossie_l3_binding_fixtures import routed
 from tests._slayer_sql_fixtures import converted
@@ -470,6 +471,25 @@ async def test_a_stale_memory_search_hit_is_shown_with_a_warning(base: Path) -> 
     assert "runs" in warning
     assert "again" in warning
     assert snapshot(store_dir(base)) == files
+
+
+async def test_a_composites_stale_linked_memory_is_shown_with_a_warning(tmp_path: Path) -> None:
+    async with shop_engine(backend="sqlite", base=tmp_path, composites=[customer_def()]) as engine:
+        storage = engine.storage
+        saved = await call(flavoured_server(storage), "save_memory", id=MEMORY,
+                           learning=f"{LEARNING}, from [customer]({SHOP_DS}.customer)",
+                           linked_entities={"population": "customer", "dimensions": ["customer.plan"]})
+        assert not saved.startswith("Error"), saved
+        row = await storage.get_memory_row(MEMORY)
+        assert row is not None
+        await storage.save_memory(id=MEMORY, learning=row.learning, entities=row.entities, query=row.query,
+                                  query_statement="SELECT customer.channel FROM customer GROUP BY 1")
+        payload = json.loads(await call(flavoured_server(storage, flavor="sql"), "inspect", reference="customer",
+                                        entity_type="dataset", compact=False, format="json"))
+    (learning,) = payload["learnings"]
+    (warning,) = statement_warnings(learning.get("warnings"))
+    assert MEMORY in warning
+    assert learning["stored_query"]["dimensions"] == ["customer.plan"]
 
 
 async def test_a_dataset_saved_as_json_is_printed(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -992,6 +992,7 @@ class InspectService:
             shown=shown,
             storage=self._storage,
             engine=self._engine if composite is None else None,
+            statement_engine=self._engine,
             num_rows=num_rows,
             show_sql=show_sql,
             format=fmt,

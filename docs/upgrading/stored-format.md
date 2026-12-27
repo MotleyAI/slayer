@@ -194,4 +194,4 @@ An upgraded store needs SLayer 2.4 or later. SLayer 2.3 and earlier cannot read 
 copy of the store you made before the upgrade.
 
 A dataset saved from a SLayer SQL statement is read without its query by a release older than the one that keeps the
-statement. Before you roll back to one, save its query again as JSON stages.
+statement. Before you roll back to one, save its query again as JSON stages alone, leaving `source_statement` out.

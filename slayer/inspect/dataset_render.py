@@ -456,12 +456,16 @@ def _render_stage(i: int, stage: dict, total: int) -> list[str]:
     return out
 
 
-def _backing_query_markdown_section(info: dict) -> str:
-    """Format the ``backing_query`` info as a markdown section."""
+def _backing_query_markdown_section(info: dict, *, flavor: McpFlavor = McpFlavor.JSON) -> str:
+    """Format the ``backing_query`` info as a markdown section; in the ``sql`` flavour stages it carries are its JSON
+    query."""
     lines: list[str] = ["## Backing Query"]
     if info.get("sql"):
         lines.append(f"\n```sql\n{info['sql']}\n```")
     stages = info.get("stages") or []
+    if stages and flavor is McpFlavor.SQL:
+        lines.append(f"\n```json\n{json.dumps(stages, indent=2)}\n```")
+        stages = []
     for i, stage in enumerate(stages, start=1):
         lines.extend(_render_stage(i, stage, len(stages)))
     variables = info.get("variables") or {}
@@ -671,11 +675,13 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     model_context: ModelContext | None = None,
     flavor: McpFlavor = McpFlavor.JSON,
     shown: ShownStatement | None = None,
+    statement_engine: SlayerQueryEngine | None = None,
 ) -> str:
     """Render a complete-yet-compact view of an already-resolved dataset; stored queries print in ``flavor``, its
     backing query as its ``shown`` statement when given.
 
-    ``engine=None`` skips the DB-hitting blocks (row count, profiling, sample data).
+    ``engine=None`` skips the DB-hitting blocks (row count, profiling, sample data); ``statement_engine`` (default
+    ``engine``) checks the linked memories' stored statements.
     """
     fmt = format.lower().strip()
     if fmt not in ("markdown", "json"):
@@ -746,7 +752,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     # Backing-query structure is always on; only its SQL is gated by show_sql.
     backing_info = _build_backing_query_info(dataset, flavor=flavor, shown=shown)
     if backing_info is not None:
-        out_sections.append(_backing_query_markdown_section(backing_info))
+        out_sections.append(_backing_query_markdown_section(backing_info, flavor=flavor))
 
     # Rendered samples come only from the profiling owner's returned fields.
     sampled_by_name: dict[str, DatasetField] = {}
@@ -977,7 +983,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     if "learnings" in included_set:
         learnings = await find_learnings(storage, wanted=dataset_ids(dataset), compact=False,
                                          max_chars=descriptions_max_chars, failures=failures, flavor=flavor,
-                                         engine=engine)
+                                         engine=statement_engine or engine)
         if learnings.memories:
             out_sections.append(learnings.markdown())
 
