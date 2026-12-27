@@ -1,0 +1,161 @@
+## Context
+
+See proposal.md — Why. Two references were read before planning:
+
+- **MetricFlow v2** (`dbt-metricflow-sql` 0.9.0; `evals/` is byte-identical to 0.8.0). Agents are external coding
+  agents over ACP (`claude_code` through `@agentclientprotocol/claude-agent-acp`, and dbt Wizard); the final message
+  is JSON `{answer, sql}`; the harness re-runs the SQL, materialises it in the warehouse and runs data tests there;
+  trial status is pass / fail / error; output is `target/eval_trials.jsonl`. Weak points this change avoids: the
+  agent can read the eval file, `columns` are prompt text only, the data test needs create-table rights, an empty
+  selection exits 0, nested JSON is double-encoded.
+- **Malloy Publisher** (commit `4b48bf9`). A headless `eval.py` spawns a fresh `claude -p` per answer and per judge
+  vote; the answerer gets three MCP tools; the harness re-executes the final query and the judge sees only those
+  rows; void attempts are kept apart from failures. Its deny-list fence went stale whenever the CLI added a tool, and
+  it moved to an allowlist.
+
+Constraints in SLayer:
+
+- The MCP `query` tool owns input handling the engine does not have (the three query forms, deprecated spellings,
+  conformance, ignored-argument warnings, the 20-row response cap), all inside `slayer/mcp/server.py`.
+- A read-only server is `slayer mcp --read-only-storage`; DuckDB files open read-only at file level, so several
+  processes can read one file.
+- The query tool's JSON carries decimals as JSON numbers, dates and timestamps as ISO strings, non-finite numbers as
+  null (`slayer/core/value_codec.py`). Its `result_columns` carry names, not data types.
+- Architecture principles that bind this change (`architecture/system.arc42.md` §3): 1 and 2 (the package is claimed
+  and the arrows match the imports), 4 (SQL SLayer builds is a sqlglot AST), 5 (async-first), 6 (Pydantic, no
+  dataclasses), 9 (result values are written by the one codec).
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- One harness for every agent type, so an eval file means the same thing for each.
+- The grader and the agent use the same door into SLayer.
+- `slayer.evals` imports nothing of SLayer but `slayer.core`.
+- The whole suite runs with no live model.
+
+**Non-Goals:**
+
+- Classifier assertions; dbt generic tests; Jinja or any templating; column-level assertions.
+- `tags`, `meta`, `group`, `enabled` on evals and cases, and tag selectors.
+- Goldens with stored truth rows, confirming agents, multi-vote judging, diagnose and improve loops.
+- An agent harness that is not ACP; a sandbox for `acp` agents.
+- The generated SQL in the trial record.
+- Storing evals in the SLayer store.
+- A live Claude Code run in the test suite.
+
+## Decisions
+
+1. **Agents are external coding agents over ACP, Claude Code first.** Weighed: SLayer's own tool-calling loop through
+   litellm (any provider, hard token budget, no file access by construction, but measures a bare model, not the agent
+   users run); the Claude Agent SDK as slayer-evals uses it; both by `type`. Taken: ACP. (user)
+2. **One ACP path; Claude goes through `claude-agent-acp`, not the Python Claude SDK.** One harness with one set of
+   guarantees. Cost: no in-process tools, a Node dependency, Claude options in the adapter's `_meta`. (user)
+3. **The agent ends with JSON `{answer, query}` and the harness re-runs the declared query; a message without the
+   object fails the trial.** Weighed: picking the final query from the tool-call trace (Publisher), a heuristic its
+   own source says keeps needing fixes. (user)
+4. **The judge is one direct litellm call.** Weighed: a tool-less ACP agent session as judge (one credential route,
+   but the agent's own system prompt sits between rubric and verdict, no temperature control); both. (user)
+5. **A generic `type: acp` is declared in the file**, speaking standard ACP only; a declared model or effort the agent
+   does not offer refuses the agent; its trials are marked `unfenced`. Weighed: a code-level interface only. (user)
+6. **A data test names the result as the fixed table `result`; DuckDB SQL, in memory.** Weighed: MetricFlow's
+   `{{ this }}`; both spellings. (user)
+7. **A new precise node `evals` owns `slayer.evals` and the spec group `evals`.** Weighed: the `surfaces` bucket with
+   the spec under `cli`. (user)
+8. **The declared query is re-run through the MCP `query` tool, not the engine**; the 20-row cap applies. Weighed: a
+   direct engine call (all rows, native types, but a second door that must agree with the tool's input handling by
+   hand, or an import of the MCP module's internals). (user)
+9. **`architecture/model.c4` edit** (user, approved wording):
+
+   ```
+       evals = node 'Agent evals' {
+         metadata {
+           package 'slayer.evals'
+           specs ['evals']
+         }
+       }
+       ...
+       evals -> core
+       surfaces -> evals
+   ```
+
+   plus the landscape diagram in `architecture/system.arc42.md` regenerated by `la-arch-diagrams`. No arc42 file is
+   added and no principle changes.
+10. **Additions to the issue:** `--concurrency` (default 4); `--output` with lines written as trials finish; declared
+    `columns` are enforced; a selection matching nothing is an error; a third status `error` for what could not be
+    graded; comparison matrix row C31 updated for SLayer and corrected for Malloy (Publisher has a headless
+    `eval.py`). (user)
+11. **Extra columns in the answer are accepted**; only a missing declared column fails the trial. (user)
+12. **Cuts:** the Non-Goals above. (user)
+13. **Token budget: an exact check when the trial ends, plus cancellation when one call's context alone exceeds it.**
+    ACP's mid-turn `usage_update.used` is the context size of the current call; cumulative tokens arrive only at turn
+    end (`claude-agent-acp` `src/session-usage.ts`). The context of one call is a lower bound on the total, so the
+    early cancel never stops a run that was within budget. (default)
+14. **Eval files are positional arguments, not stored in the SLayer store.** The stored format is Ossie-bound. (default)
+15. **The official ACP Python SDK (`agent-client-protocol`) and litellm go in a new extra `evals`**, also added to
+    `all`. (default)
+16. **Field names follow MetricFlow** (`ai_model`, `reasoning_effort`, `timeout`, `max_tokens`, `instructions`,
+    `trials`, `min_pass_count`), so files port with few edits. (default)
+17. **Unknown keys are problems everywhere.** MetricFlow is strict for agents only. (default)
+18. **Contamination is judged from the session's reported tool calls**, for both agent types: any call outside the
+    SLayer server makes the trial an error. (default)
+19. **The trial line carries no case status**, because lines are written before the case is complete; the console
+    reports it. (default)
+20. **Column matching ignores case**, as DuckDB does for the test SQL. (default)
+21. **Eval and case names take no dots**, so `eval.case` reads one way. (default)
+22. **A result with no rows passes the columns check and loads as an empty `result` with the declared columns as
+    text.** The query tool's JSON names no columns for an empty result. (default)
+23. **Trial statuses, case statuses and eval statuses follow MetricFlow's rules**, including "every trial runs". (default)
+24. **`result` is typed by DuckDB's inference over the tool's JSON values.** (codex) The first draft took types from
+    `result_columns`, which carry none.
+25. **A result with repeated column names fails each data test.** (codex) Codex proposed minted internal names; the
+    agent chose the binding that repeats names and a test could not name those columns.
+26. **One writer for the output file**: whole lines, flushed, never interleaved. (codex)
+27. **Bounded process clean-up on every ending**, child processes included, with a test. (codex)
+28. **The answer is the last qualifying JSON object in the final message**, not the first. (codex) Requiring the
+    message to be exactly one JSON object is not taken: agents commonly add a code fence or a sentence.
+29. **The `cli:eval` usage token is assigned in the CLI**, so `slayer.evals` imports nothing of usage reporting. (codex)
+30. **The scenario list names each failure rule explicitly** (duplicate names, empty selection, `--agents` emptying
+    an eval, problems reported together, status classification, malformed answers, value types, repeated columns,
+    concurrent writes, clean-up, exit codes). (codex)
+31. rejected (codex): **sandbox or disallow `type: acp` agents.** Decided in decision 5 with the limit known; the
+    store and database cannot be changed either way, because the server is read-only.
+32. rejected (codex): **bind the declared query to a recorded tool call.** The declared arguments are not trusted:
+    the harness runs them itself through the read-only tool.
+33. rejected (codex): **the `evals` extra and `openspec/specs/evals` do not exist.** This change creates both.
+
+## Approach
+
+- **Package layout** (`slayer/evals/`): declaration models and loader; selection; the ACP client and the two agent
+  types behind one small interface (launch command, session settings, isolation label); the grader (re-run, columns,
+  data test, judge); statuses; the trial record and its writer; the runner. `slayer/cli.py` adds the subcommand and
+  calls the runner; nothing else in SLayer imports `slayer.evals`.
+- **SLayer servers.** Both the agent's server and the grader's are `[sys.executable, "-m", "slayer", "mcp",
+  "--read-only-storage", "--storage", <store>]`. The agent's is named in the ACP session's `mcpServers`; the grader's
+  is one stdio MCP client for the run. `slayer.evals` therefore imports neither `slayer.mcp`, `slayer.engine` nor
+  `slayer.storage`; the "store opens read-only" check is the grader's server starting.
+- **Loading `result`.** The tool's JSON rows are handed to DuckDB's JSON reader, which infers the types; the
+  statement creating the table is built as a sqlglot AST and the rows are bound, never spliced into SQL text
+  (principle 4). The user's test SQL runs as written. An empty result with no declared columns still needs a table:
+  give it one placeholder text column.
+- **Declared query arguments.** `format` and `show_sql` are dropped, `format: json` is set, and everything else is
+  passed to the tool untouched, so the tool's own input handling and warnings apply.
+- **Output.** Records are Pydantic models; lines are written with `encode_json` from `slayer.core.format`
+  (principle 9) by a single writer task.
+- **Pinned adapter.** `@agentclientprotocol/claude-agent-acp` is pinned in one constant; 0.120.1 is current at
+  planning time.
+
+## Risks / Trade-offs
+
+- [The 20-row cap limits what a data test sees] → It is the agent's limit too, stated in the tool description; the
+  record carries `result_truncated`; the docs say a case needing more rows needs the agent to set a limit.
+- [An `acp` agent may hold tools SLayer cannot remove] → Its trials are marked `unfenced`, any reported foreign tool
+  call voids the trial, and the working directory is empty. An agent that uses a tool without reporting it is not
+  caught; the docs say so.
+- [The adapter's `_meta` options and the ACP protocol move between releases] → The adapter version is pinned, both
+  protocol versions are supported, and the session request is asserted in tests.
+- [The Claude adapter needs Node] → Only `claude_code` agents need it; the pre-run check names the missing command.
+- [DuckDB's type inference may type a column differently from the warehouse] → The docs say a test may need a cast;
+  the scenarios pin numbers, dates, timestamps, booleans, nulls and non-finite values.
+- [No live-model test in the suite] → A scripted ACP agent exercises the whole path against a real `slayer mcp`
+  subprocess; a live run is a manual check listed in tasks.md.
