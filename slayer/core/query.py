@@ -726,6 +726,33 @@ def field_ref_of(text: str) -> FieldRef | None:
     return None if reading is None else FieldRef.of_parts(reading.parts, quoted=reading.quoted)
 
 
+def relation_names(population: Any) -> tuple[str, ...]:
+    """The relation names a stage's column key drops: the population's name, or every alias of a joined one."""
+    if isinstance(population, JoinedRelation):
+        return tuple(population.aliases())
+    return (population,) if isinstance(population, str) else ()
+
+
+def flat_field_name(key: Sequence[str], *, relations: Sequence[str], head_quoted: bool = False) -> str:
+    """A result key's field name: a leading hop naming one of ``relations`` dropped, flattened."""
+    key = tuple(key)
+    if len(key) > 1 and match_name(name=key[0], declared=relations, quoted=head_quoted) is not None:
+        key = key[1:]
+    return "__".join(key)
+
+
+def reference_field_name(
+    text: str, *, relations: Sequence[str], respell: Callable[[FieldRef], tuple[str, ...]] | None = None,
+) -> str | None:
+    """The field name an unaliased reference entry ``text`` outputs (``respell``: its declared spelling); ``None``
+    when ``text`` is no single reference."""
+    ref = field_ref_of(text)
+    if ref is None:
+        return None
+    return flat_field_name(respell(ref) if respell is not None else ref.parts, relations=relations,
+                           head_quoted=bool(ref.quoted and ref.quoted[0]))
+
+
 @functools.cache
 def _advertised_keys(model: type[BaseModel]) -> str:
     """The keys ``model``'s input schema advertises, as a backticked list; a recursive model's schema is a ``$ref``

@@ -26,7 +26,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name, qualified_reference
 from slayer.core.query import (
     DatasetExtension, FieldRef, JoinedRelation, QueryDimension, QueryMetric, SlayerQuery, TimeDimension,
-    declared_aliases, extension_dataset_names, field_ref_of,
+    declared_aliases, extension_dataset_names, field_ref_of, flat_field_name, reference_field_name, relation_names,
 )
 from slayer.core.syntax import DateTrunc, drop_root_hop, name_segments, parse_template, text_paths, text_references
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -647,7 +647,7 @@ def stage_entry_names(
     their anchors wherever ``datasets`` holds the stage's population, ``respell`` giving them their declared
     spelling."""
     root = query.population_name
-    relations = _relation_names(query.population)
+    relations = relation_names(query.population)
     by_name: Mapping[str, SlayerDataset] = datasets or {}
     reader = by_name.get(root) if root is not None else None
     aliases: Dict[str, object] = {}
@@ -658,7 +658,7 @@ def stage_entry_names(
 
     names: List[str] = []
     for d in query.dimensions or []:
-        name = d.alias or _reference_field_name(d.field, relations=relations, respell=respell) or derived(d.template)
+        name = d.alias or reference_field_name(d.field, relations=relations, respell=respell) or derived(d.template)
         _named_alias(aliases, name=name, text=_alias_text(d.template) if d.is_computed else None)
         names.append(name)
     td_names = _time_dimension_field_names(query.time_dimensions or [], relations=relations, derived=derived,
@@ -667,16 +667,9 @@ def stage_entry_names(
         named = td.alias is not None or td.field_ref is None
         _named_alias(aliases, name=name, text=_alias_text(td.template, str(td.granularity)) if named else None)
     names.extend(td_names)
-    names.extend(m.alias or _reference_field_name(m.metric, relations=relations, respell=respell) or derived(m.template)
+    names.extend(m.alias or reference_field_name(m.metric, relations=relations, respell=respell) or derived(m.template)
                  for m in query.metrics or [])
     return names
-
-
-def _relation_names(population: Any) -> Tuple[str, ...]:
-    """The relation names a stage's column key drops: the population's name, or every alias of a joined one."""
-    if isinstance(population, JoinedRelation):
-        return tuple(population.aliases())
-    return (population,) if isinstance(population, str) else ()
 
 
 def declared_names(*sources: Any, datasets: Optional[Mapping[str, SlayerDataset]] = None) -> List[str]:
@@ -731,7 +724,7 @@ def _derived_field_name(
                                               aliases=aliases)
     except ValueError:  # an unparseable text is reported where it binds
         prefix, name = (), name_of_text(template)
-    return _flat_name(list(name_segments(derived_key(prefix=prefix, name=name))), relations=relations)
+    return flat_field_name(list(name_segments(derived_key(prefix=prefix, name=name))), relations=relations)
 
 
 def _alias_text(template: str, granularity: Optional[str] = None) -> Optional[object]:
@@ -747,7 +740,7 @@ def _time_dimension_field_names(
     tds: Sequence[TimeDimension], *, relations: Sequence[str], derived: Callable[[str], str], respell: Respell,
 ) -> List[str]:
     """Time-dimension field names; an unaliased one whose source another one shares takes its granularity suffix."""
-    sources = [("ref", f) if (f := _reference_field_name(td.field, relations=relations, respell=respell))
+    sources = [("ref", f) if (f := reference_field_name(td.field, relations=relations, respell=respell))
                else ("expr", td.template)
                for td in tds]
     shared = Counter(sources)
@@ -756,22 +749,6 @@ def _time_dimension_field_names(
         base = td.alias or (source[1] if source[0] == "ref" else derived(td.template))
         out.append(f"{base}__{td.granularity}" if td.alias is None and shared[source] > 1 else base)
     return out
-
-
-def _flat_name(key: Sequence[str], *, relations: Sequence[str], head_quoted: bool = False) -> str:
-    """A result key's field name: a leading hop naming one of ``relations`` dropped, flattened."""
-    key = tuple(key)
-    if len(key) > 1 and match_name(name=key[0], declared=relations, quoted=head_quoted) is not None:
-        key = key[1:]
-    return "__".join(key)
-
-
-def _reference_field_name(text: str, *, relations: Sequence[str], respell: Respell) -> Optional[str]:
-    ref = field_ref_of(text)
-    if ref is None:
-        return None
-    return _flat_name(respell(ref) if respell is not None else ref.parts, relations=relations,
-                      head_quoted=bool(ref.quoted and ref.quoted[0]))
 
 
 def _extended(
