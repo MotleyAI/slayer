@@ -15,6 +15,7 @@ from pydantic import ValidationError
 import slayer.core.composite as composite_core
 from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
+from slayer.engine.dataset_reads import datasets_read_by, stages_read_by
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
     INVALID_ERROR, ORDERS, SHOP_DS, SOURCE_MODE_ERROR, Backend, composite, customer_def, edited, member, order_desk_def,
@@ -530,6 +531,14 @@ def test_nested_composites_resolve_each_member_once(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(composite_core._Resolver, "run", counted)
     assert not composite_core.resolve(peers["k4"], peers=peers).problems
     assert sorted(runs) == ["k1", "k2", "k3", "k4"], runs
+
+
+def test_a_composites_stages_read_its_members_not_its_shared_targets() -> None:
+    sales = composite(sales_def())
+    datasets = [*plain_datasets(), sales]
+    stages = {n for _, n in stages_read_by(sales, datasets=datasets)}
+    reads = {n for _, n in datasets_read_by(sales, datasets=datasets)}
+    assert (stages, reads - stages) == ({"orders", "returns", "events"}, {"customers"})
 
 
 def test_a_composite_is_placed_after_its_own_datasources_member() -> None:

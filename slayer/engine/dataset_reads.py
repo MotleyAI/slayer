@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TypeVar
 
-from slayer.core.composite import datasets_read
+from slayer.core.composite import datasets_read, row_inputs
 from slayer.core.errors import AmbiguousReferenceError, AmbiguousRelationshipPathError, CircularRelationshipPathError
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
@@ -148,15 +148,20 @@ class _Reads:
             self.out.add((scope.data_source, name))
 
     def dataset(self, dataset: SlayerDataset) -> None:
+        if dataset.composite is not None:
+            self.names(datasets_read(dataset), host=dataset)
+            return
         self.stage_list(dataset)
-        if dataset.composite is None:
-            self.definitions(dataset, scope=self.stored_scope(dataset))
+        self.definitions(dataset, scope=self.stored_scope(dataset))
+
+    def names(self, names: list[str], *, host: SlayerDataset) -> None:
+        scope = self.stored_scope(host)
+        for name in names:
+            self.read(name, scope=scope)
 
     def stage_list(self, dataset: SlayerDataset) -> None:
-        if dataset.composite is not None:  # a composite's reading reads the datasets it names
-            scope = self.stored_scope(dataset)
-            for name in datasets_read(dataset):
-                self.read(name, scope=scope)
+        if dataset.composite is not None:  # a composite's reading reads its row inputs
+            self.names(row_inputs(dataset), host=dataset)
         elif dataset.source_queries:
             # A set query reads only its inputs, siblings of its list: its stand-in keeps its name shadowing.
             self.stages(set_stand_ins(list(dataset.source_queries))[0], data_source=dataset.data_source or None)
