@@ -38,6 +38,7 @@ from slayer.core.keys import (
     VALUE_KEY_TYPES,
     WindowFrameSpec,
     WindowKey,
+    field_leaf,
     ValueKey,
 )
 
@@ -274,8 +275,16 @@ def field_display(path: KeyPath, leaf: str) -> str:
     return ".".join((*map(display_token, path), leaf))
 
 
+def shown_field(key: FieldKey | FieldSqlKey) -> str:
+    """A field's name in a message: ``alias.field`` where its query wrote a joined relation's field, else its leaf."""
+    return key_display(key) if isinstance(key, FieldKey) and key.written is not None else field_leaf(key)
+
+
 def _leaf_display(key: ValueKey) -> str | None:
     if isinstance(key, FieldKey):
+        if key.written is not None:
+            alias, field = key.written
+            return field_display((*key.path, alias), field)
         return field_display(key.path, key.leaf)
     if isinstance(key, FieldSqlKey):
         return field_display(key.path, key.field_name)

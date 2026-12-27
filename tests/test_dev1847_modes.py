@@ -58,7 +58,7 @@ class TestBroadcast:
         for value in vals.values():
             assert float(value) == pytest.approx(BROADCAST_GLOBAL_AVG_CITY)
         (w,) = broadcast_warnings(resp)
-        region_dims = [d for d in w.dimensions if d.dimension == "region"]
+        region_dims = [d for d in w.dimensions if d.dimension == "sales.region"]
         assert region_dims
         assert region_dims[0].reason
         assert "associate" in w.hint.lower()
@@ -146,7 +146,7 @@ class TestExpressionGrainNonTransitivity:
             assert float(cell["abt"]) == pytest.approx(
                 SHAPE_B_BAND_TOTAL[bandv])
         (w,) = broadcast_warnings(resp)
-        assert any(d.dimension == "region" for d in w.dimensions)
+        assert any(d.dimension == "sales.region" for d in w.dimensions)
 
 
 class TestJoinedDimensionSeeding:

@@ -1,0 +1,54 @@
+{
+  "duckdb": {
+    "attributes": {
+      "dimensions": {},
+      "metrics": {}
+    },
+    "column_types": {
+      "d.dname": "String",
+      "e.emp_to_dept.loc": "String",
+      "e.hiredate": "Date",
+      "x": "Decimal"
+    },
+    "columns": [
+      "d.dname",
+      "e.emp_to_dept.loc",
+      "e.hiredate",
+      "x"
+    ],
+    "measure_columns": [],
+    "population": null,
+    "population_inferred": false,
+    "result_columns": [],
+    "row_sources": [],
+    "sql": "WITH __slayer_joined_0 AS (\n  SELECT\n    _j_d.\"d__deptno\" AS \"d__deptno\",\n    _j_d.\"d__dname\" AS \"d__dname\",\n    _j_d.\"d__loc\" AS \"d__loc\",\n    _j_d.\"d___id\" AS \"d___id\",\n    _j_e.\"e__empno\" AS \"e__empno\",\n    _j_e.\"e__ename\" AS \"e__ename\",\n    _j_e.\"e__job\" AS \"e__job\",\n    _j_e.\"e__mgr\" AS \"e__mgr\",\n    _j_e.\"e__hiredate\" AS \"e__hiredate\",\n    _j_e.\"e__sal\" AS \"e__sal\",\n    _j_e.\"e__comm\" AS \"e__comm\",\n    _j_e.\"e__deptno\" AS \"e__deptno\",\n    _j_e.\"e___id\" AS \"e___id\"\n  FROM (\n    SELECT\n      _j_rows.deptno AS \"d__deptno\",\n      _j_rows.dname AS \"d__dname\",\n      _j_rows.loc AS \"d__loc\",\n      DENSE_RANK() OVER (ORDER BY _j_rows.deptno) AS \"d___id\"\n    FROM scott.dept AS _j_rows\n  ) AS _j_d\n  JOIN (\n    SELECT\n      _j_rows_2.empno AS \"e__empno\",\n      _j_rows_2.ename AS \"e__ename\",\n      _j_rows_2.job AS \"e__job\",\n      _j_rows_2.mgr AS \"e__mgr\",\n      _j_rows_2.hiredate AS \"e__hiredate\",\n      _j_rows_2.sal AS \"e__sal\",\n      _j_rows_2.comm AS \"e__comm\",\n      _j_rows_2.deptno AS \"e__deptno\",\n      DENSE_RANK() OVER (ORDER BY _j_rows_2.empno) AS \"e___id\"\n    FROM scott.emp AS _j_rows_2\n  ) AS _j_e\n    ON _j_e.\"e__deptno\" = _j_d.\"d__deptno\"\n), __slayer_joined_0__d AS (\n  SELECT DISTINCT\n    _rows.\"d___id\" AS \"_id\",\n    _rows.\"d__deptno\" AS \"deptno\",\n    _rows.\"d__dname\" AS \"dname\",\n    _rows.\"d__loc\" AS \"loc\"\n  FROM __slayer_joined_0 AS _rows\n  WHERE\n    NOT _rows.\"d___id\" IS NULL\n), __slayer_joined_0__e AS (\n  SELECT DISTINCT\n    _rows.\"e___id\" AS \"_id\",\n    _rows.\"e__empno\" AS \"empno\",\n    _rows.\"e__ename\" AS \"ename\",\n    _rows.\"e__job\" AS \"job\",\n    _rows.\"e__mgr\" AS \"mgr\",\n    _rows.\"e__hiredate\" AS \"hiredate\",\n    _rows.\"e__sal\" AS \"sal\",\n    _rows.\"e__comm\" AS \"comm\",\n    _rows.\"e__deptno\" AS \"deptno\"\n  FROM __slayer_joined_0 AS _rows\n  WHERE\n    NOT _rows.\"e___id\" IS NULL\n)\nSELECT\n  __slayer_joined_0.\"d__dname\" AS \"d.dname\",\n  e__emp_to_dept.loc AS \"e.emp_to_dept.loc\",\n  CAST(DATE_TRUNC('YEAR', CAST(__slayer_joined_0.\"e__hiredate\" AS TIMESTAMP)) AS DATE) AS \"e.hiredate\",\n  SUM(__slayer_joined_0.\"e__sal\") AS \"x\"\nFROM __slayer_joined_0 AS __slayer_joined_0\nLEFT JOIN __slayer_joined_0__e AS e\n  ON __slayer_joined_0.\"e___id\" = e.\"_id\"\nLEFT JOIN (\n  SELECT DISTINCT\n    e__emp_to_dept.deptno AS deptno,\n    e__emp_to_dept.loc AS loc\n  FROM scott.dept AS e__emp_to_dept\n) AS e__emp_to_dept\n  ON e.\"deptno\" = e__emp_to_dept.deptno\nGROUP BY\n  __slayer_joined_0.\"d__dname\",\n  e__emp_to_dept.loc,\n  CAST(DATE_TRUNC('YEAR', CAST(__slayer_joined_0.\"e__hiredate\" AS TIMESTAMP)) AS DATE)\nORDER BY\n  \"d.dname\" ASC,\n  \"e.emp_to_dept.loc\" ASC,\n  \"e.hiredate\" ASC",
+    "time_zone": null,
+    "warnings": []
+  },
+  "sqlite": {
+    "attributes": {
+      "dimensions": {},
+      "metrics": {}
+    },
+    "column_types": {
+      "d.dname": "String",
+      "e.emp_to_dept.loc": "String",
+      "e.hiredate": "Date",
+      "x": "Decimal"
+    },
+    "columns": [
+      "d.dname",
+      "e.emp_to_dept.loc",
+      "e.hiredate",
+      "x"
+    ],
+    "measure_columns": [],
+    "population": null,
+    "population_inferred": false,
+    "result_columns": [],
+    "row_sources": [],
+    "sql": "WITH __slayer_joined_0 AS (\n  SELECT\n    _j_d.\"d__deptno\" AS \"d__deptno\",\n    _j_d.\"d__dname\" AS \"d__dname\",\n    _j_d.\"d__loc\" AS \"d__loc\",\n    _j_d.\"d___id\" AS \"d___id\",\n    _j_e.\"e__empno\" AS \"e__empno\",\n    _j_e.\"e__ename\" AS \"e__ename\",\n    _j_e.\"e__job\" AS \"e__job\",\n    _j_e.\"e__mgr\" AS \"e__mgr\",\n    _j_e.\"e__hiredate\" AS \"e__hiredate\",\n    _j_e.\"e__sal\" AS \"e__sal\",\n    _j_e.\"e__comm\" AS \"e__comm\",\n    _j_e.\"e__deptno\" AS \"e__deptno\",\n    _j_e.\"e___id\" AS \"e___id\"\n  FROM (\n    SELECT\n      _j_rows.deptno AS \"d__deptno\",\n      _j_rows.dname AS \"d__dname\",\n      _j_rows.loc AS \"d__loc\",\n      DENSE_RANK() OVER (ORDER BY _j_rows.deptno NULLS LAST) AS \"d___id\"\n    FROM scott__dept AS _j_rows\n  ) AS _j_d\n  JOIN (\n    SELECT\n      _j_rows_2.empno AS \"e__empno\",\n      _j_rows_2.ename AS \"e__ename\",\n      _j_rows_2.job AS \"e__job\",\n      _j_rows_2.mgr AS \"e__mgr\",\n      _j_rows_2.hiredate AS \"e__hiredate\",\n      SLAYER_DEC(_j_rows_2.sal) COLLATE SLAYER_DECIMAL AS \"e__sal\",\n      SLAYER_DEC(_j_rows_2.comm) COLLATE SLAYER_DECIMAL AS \"e__comm\",\n      _j_rows_2.deptno AS \"e__deptno\",\n      DENSE_RANK() OVER (ORDER BY _j_rows_2.empno NULLS LAST) AS \"e___id\"\n    FROM scott__emp AS _j_rows_2\n  ) AS _j_e\n    ON _j_e.\"e__deptno\" = _j_d.\"d__deptno\"\n), __slayer_joined_0__d AS (\n  SELECT DISTINCT\n    _rows.\"d___id\" AS \"_id\",\n    _rows.\"d__deptno\" AS \"deptno\",\n    _rows.\"d__dname\" AS \"dname\",\n    _rows.\"d__loc\" AS \"loc\"\n  FROM __slayer_joined_0 AS _rows\n  WHERE\n    NOT _rows.\"d___id\" IS NULL\n), __slayer_joined_0__e AS (\n  SELECT DISTINCT\n    _rows.\"e___id\" AS \"_id\",\n    _rows.\"e__empno\" AS \"empno\",\n    _rows.\"e__ename\" AS \"ename\",\n    _rows.\"e__job\" AS \"job\",\n    _rows.\"e__mgr\" AS \"mgr\",\n    _rows.\"e__hiredate\" AS \"hiredate\",\n    _rows.\"e__sal\" AS \"sal\",\n    _rows.\"e__comm\" AS \"comm\",\n    _rows.\"e__deptno\" AS \"deptno\"\n  FROM __slayer_joined_0 AS _rows\n  WHERE\n    NOT _rows.\"e___id\" IS NULL\n)\nSELECT\n  __slayer_joined_0.\"d__dname\" AS \"d.dname\",\n  e__emp_to_dept.loc AS \"e.emp_to_dept.loc\",\n  STRFTIME('%Y-01-01', __slayer_joined_0.\"e__hiredate\") AS \"e.hiredate\",\n  SLAYER_DEC_SUM(SLAYER_DEC(__slayer_joined_0.\"e__sal\") COLLATE SLAYER_DECIMAL) COLLATE SLAYER_DECIMAL AS \"x\"\nFROM __slayer_joined_0 AS __slayer_joined_0\nLEFT JOIN __slayer_joined_0__e AS e\n  ON __slayer_joined_0.\"e___id\" = e.\"_id\"\nLEFT JOIN (\n  SELECT DISTINCT\n    e__emp_to_dept.deptno AS deptno,\n    e__emp_to_dept.loc AS loc\n  FROM scott__dept AS e__emp_to_dept\n) AS e__emp_to_dept\n  ON e.\"deptno\" = e__emp_to_dept.deptno\nGROUP BY\n  __slayer_joined_0.\"d__dname\",\n  e__emp_to_dept.loc,\n  STRFTIME('%Y-01-01', __slayer_joined_0.\"e__hiredate\")\nORDER BY\n  \"d.dname\" ASC NULLS LAST,\n  \"e.emp_to_dept.loc\" ASC NULLS LAST,\n  \"e.hiredate\" ASC NULLS LAST",
+    "time_zone": null,
+    "warnings": []
+  }
+}

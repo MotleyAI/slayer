@@ -16,7 +16,6 @@ from slayer.core.errors import (
     SlayerError,
     AmbiguousRelationshipPathError,
     AmbiguousReferenceError,
-    CircularRelationshipPathError,
     DatasetNotFoundError,
     QueryExtensionError,
     TimeSpineError,
@@ -271,14 +270,15 @@ def resolve_path(
     quoted = tuple(quoted[len(written) - len(own):])
     path: KeyPath = tuple(own)
     try:
-        chain = walk(root=root, path=own, datasets_by_name=datasets_by_name, quoted=quoted)
+        chain = walk(root=root, path=own, datasets_by_name=datasets_by_name, quoted=quoted, judge_revisits=False)
         if chain is None and len(own) == 1 and resolve_hop(
                 current=root, token=own[0], datasets_by_name=datasets_by_name, quoted=_flag(quoted, 0)) is None:
             route = dimension_routing.short_form_route_or_none(
                 root=root, target_dataset=own[0], datasets_by_name=datasets_by_name)
             path = tuple(route or ())
-            chain = walk(root=root, path=(), via=path, datasets_by_name=datasets_by_name) if route else None
-    except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
+            chain = walk(root=root, path=(), via=path, datasets_by_name=datasets_by_name,
+                         judge_revisits=False) if route else None
+    except AmbiguousRelationshipPathError:
         return None
     return (path, chain) if chain is not None else None
 
@@ -300,7 +300,7 @@ def resolve_anchored_path(
         route = anchor_route(reader=reader, anchor=anchor, datasets_by_name=universe, rest=hops[1:]).route
         path = (*route, *hops[1:])
         chain = walk(root=reader, path=hops[1:], via=route, datasets_by_name=universe,
-                     quoted=tuple(_flag(quoted, i) for i in range(1, len(hops))))
+                     quoted=tuple(_flag(quoted, i) for i in range(1, len(hops))), judge_revisits=False)
     except SlayerError:
         return None
     return (path, chain) if chain is not None else None

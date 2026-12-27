@@ -40,7 +40,7 @@ from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.core.minting import mint
 from slayer.core.models import DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value
-from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name
+from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name, shown_field
 from slayer.engine.reference_closure import (
     aggregate_input_closure,
     field_default_key,
@@ -691,7 +691,7 @@ def _first_unattributable_arg_leaf(
             host_dataset=host_dataset, host_name=host_name,
         )
         if reason is not None:
-            leaf = field_leaf(arg)
+            leaf = shown_field(arg)
             return [(leaf if arg is value or name is None else name, reason)]
     return []
 
@@ -922,7 +922,7 @@ def _ranking_key_crossing(
     key is judged per leaf, naming the crossing one."""
     # An attached value is the row-attach's to judge; only the key's row leaves are read here.
     for leaf_key in source_row_leaves(key) or ([] if operand_constituents(key) else [key]):
-        leaf = field_leaf(leaf_key) if isinstance(leaf_key, (FieldKey, FieldSqlKey)) else key_display(leaf_key)
+        leaf = shown_field(leaf_key) if isinstance(leaf_key, (FieldKey, FieldSqlKey)) else key_display(leaf_key)
         closure = key_closure(
             key=leaf_key, anchor_dataset=root_dataset, anchor_relation=root_dataset.name, bundle=bundle,
         )
@@ -2338,11 +2338,14 @@ class _ProducerSynthesisContext(BaseModel):
 
 
 def _query_dim_display(prebound: PreboundQuery, key: ValueKey) -> str:
-    """A key's query name: its first explicitly declared dimension name, else its expression text."""
-    for dm in prebound.declared_metrics[: prebound.n_dims + prebound.n_time_dimensions]:
+    """A key's query name: its first declared dimension's name as the query writes it, else its expression text (a
+    synthesized dimension's minted name is no written one)."""
+    grain = prebound.declared_metrics[: prebound.n_dims + prebound.n_time_dimensions]
+    for dm in grain:
         if dm.name_is_explicit and dm.bound.value_key == key:
             return dm.declared_name
-    return key_display(key)
+    return next((dm.public_name for dm in grain if dm.bound.value_key == key and dm.public_name
+                 and dm.public_name != dm.declared_name), key_display(key))
 
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
@@ -4652,6 +4655,11 @@ def _evaluation_at_home(
     return _EvaluationRows(rows_on=rows_on)
 
 
+#: An inferred stage whose rows are one home's own cells is emitted from that home (semantics Law 6); off, its rows are
+#: the general row supply.
+LOWER_SINGLE_HOME = True
+
+
 def _stage_rows(
     context: _ProducerSynthesisContext, *, producer_registry: Optional[Dict[Hashable, PlannedQuery]],
 ) -> Tuple[Optional[RowPlan], Optional[_RowsOn]]:
@@ -4663,7 +4671,10 @@ def _stage_rows(
     grain = context.prebound.grain_declared_metrics
     keys = [dm.bound.value_key for dm in grain]
     metrics = [dm.bound.value_key for dm in context.prebound.declared_metrics[len(grain):]]
-    plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor)
+    plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor, lower=LOWER_SINGLE_HOME)
+    if not plan.supplied and plan.base != typing.host.name:
+        # Emitted from its host, not its base: the general row supply (semantics Law 6).
+        plan = row_supply_rule.row_plan(metrics=metrics, keys=keys, typing=typing, anchor=anchor, lower=False)
     if not plan.supplied:
         return plan, None
 
@@ -6207,7 +6218,7 @@ def _route_top_level(
         population=population,
         evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
-    check_metrics_at_query_grain(typed, population=scope.population)
+    check_metrics_at_query_grain(typed)
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes, inline=regrouped.inline)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.

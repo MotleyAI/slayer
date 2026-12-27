@@ -479,8 +479,8 @@ def _host_dataset(*, name: str, operands: Dict[str, SlayerDataset], columns: Dic
     relationships: List[DatasetRelationship] = []
     for alias, operand in operands.items():
         held = columns[alias]
-        fields.extend(_plain_field(f, name=held.fields[f.name]) for f in _readable(operand))
-        fields.append(_identity_field(held.identity))
+        fields.extend(_plain_field(f, name=held.fields[f.name]).written_as(alias, f.name) for f in _readable(operand))
+        fields.append(_identity_field(held.identity).written_as(alias, identity_token(held.fields)))
         relationships.append(DatasetRelationship(
             to="_alias", from_columns=["_identity"], to_columns=["_identity"], join_type=JoinType.LEFT,
             cardinality=RelationshipCardinality.MANY_TO_ONE, trusted=True,

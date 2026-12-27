@@ -160,7 +160,7 @@ All code, old and new, MUST obey these.
 14. **Carriers hold, never re-check**: a model that carries an already-valid dataset or query object holds it as is; only input is validated. [enforced: test:tests/test_law_carriers_hold_domain_objects.py]
 15. **One schema identity**: a schema travels as its catalog and name, never as text joining them; every schema spelling a user types or SLayer prints is read and written by SLayer's identifier rule; live names are compared only by the database's own name equality. [enforced: test:tests/test_law_one_schema_identity.py]
 16. **Internal names are minted, never reserved**: a name SLayer mints is distinct from every declared name it can meet, and its role is data, never read from its spelling. [enforced: test:tests/test_law_minted_names.py]
-17. **Errors speak the query's language**: a refusal names its place and its fix in the language its query was written in. [enforced: test:tests/test_law_errors_speak_query_language.py]
+17. **Errors speak the query's language**: a refusal names its place and its fix in the language its query was written in, and each field as the query wrote it, never by a name SLayer generated. [enforced: test:tests/test_law_errors_speak_query_language.py] [enforced: test:tests/test_law_refusals_name_fields_as_written.py]
 
 ## 4. Enforcement
 

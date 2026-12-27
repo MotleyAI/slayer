@@ -460,12 +460,11 @@ class RemedyKind(StrEnum):
 
 
 class RemedyReference(BaseModel):
-    """A name a fix gives: its ``native`` spelling, and what it names where another language spells it otherwise —
-    a native ``entry``, or a joined population's ``field`` as ``(alias, field)``."""
+    """A name a fix gives: its ``native`` spelling, and the native ``entry`` it names where another language spells
+    that entry otherwise."""
 
     native: str
     entry: QueryPart | None = None
-    field: Tuple[str, str] | None = None
 
 
 class Remedy(BaseModel):

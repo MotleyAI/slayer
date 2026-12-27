@@ -122,7 +122,7 @@ class TestFreshRun:
         assert_broadcast_deprecation(w)
         assert {r["orders.status"]: r["cm"] for r in response.data} == {"new": 515.0, "ok": 515.0}
         [bw] = broadcasts(response)
-        assert (bw.metric, bw.location, [d.dimension for d in bw.dimensions]) == ("cm", "stages[0]", ["status"])
+        assert (bw.metric, bw.location, [d.dimension for d in bw.dimensions]) == ("cm", "stages[0]", ["orders.status"])
 
     async def test_rest(self, engine: SlayerQueryEngine) -> None:
         with recorded():

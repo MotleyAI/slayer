@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import date, datetime
 from functools import partial
 from collections.abc import Mapping, Sequence
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, cast
 
 from slayer.core.enums import BUILTIN_AGGREGATIONS, DataType, TimeGranularity, normalize_aggregation_name
 from pydantic import BaseModel
@@ -24,7 +24,6 @@ from slayer.core.errors import (
     SlayerError,
     UnresolvableDimensionRelationshipError,
     AmbiguousReferenceError,
-    CircularRelationshipPathError,
     GranularityCallError,
     UnknownReferenceError,
 )
@@ -33,6 +32,7 @@ from slayer.core.names import match_name, match_path, qualified_reference
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
 from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
 from slayer.core.keys import (
+    FillMemberKey,
     PathToken,
     display_token,
     KeyPath,
@@ -97,7 +97,7 @@ from slayer.engine.population.anchors import (
     AnchoredSpelling, anchor_route, derived_template_parts, find_anchor, reference_spellings,
 )
 from slayer.engine.binding import (
-    QueryNames, bind_expr, bind_filter, bind_time_dimension, dataset_key_spellings,
+    QueryNames, bind_expr, bind_filter, bind_time_dimension, dataset_key_spellings, deferring_routes,
 )
 from slayer.engine.extensions import EntryNames, entry_naming_aliases, query_names
 from slayer.engine.elaborate_env import (
@@ -439,8 +439,15 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     bundle: ResolvedSourceBundle,
     scope: Optional[DatasetScope] = None,
     checks: bool = True,
+    defer_routes: bool = False,
 ) -> PreboundQuery:
-    """Parse and bind every text surface of a ``SlayerQuery`` (the only door into the parser); returns fully-normalized keys. Dataset filters excluded (scope-owned). ``checks=False`` skips the operand-grain and ranking-key checks."""
+    """Parse and bind every text surface of a ``SlayerQuery`` (the only door into the parser); returns fully-normalized keys. Dataset filters excluded (scope-owned). ``checks=False`` skips the operand-grain and ranking-key checks; ``defer_routes`` binds a reference the host reaches by more than one path from its anchor's frame (``PreboundQuery.unrouted``)."""
+    if defer_routes:
+        with deferring_routes() as pending:
+            prebound = bind_query_inputs(query=query, bundle=bundle, scope=scope, checks=checks)
+        kept = _bound_keys(prebound) & set(pending) if pending else set()
+        return prebound.model_copy(update={"unrouted": {k: e for k, e in pending.items() if k in kept}}) if kept \
+            else prebound
     if scope is None:
         scope = resolve_scope(bundle=bundle)
     check_spine_clash(clash=bundle.spine_clash and is_spine_query(query))
@@ -740,7 +747,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             _td_ambiguous_sources.add(vk.source)
         _td_by_source[vk.source] = vk
         _td_key_set.add(vk)
-    _available_dims = [RemedyReference(native=dm.declared_name, entry=dm.origin) for dm in (*_dim_dms, *_td_dms)]
+    _available_dims = [RemedyReference(native=dm.listed_name, entry=dm.origin) for dm in (*_dim_dms, *_td_dms)]
 
     _query_grain = Grain.of([*_dim_key_set, *_td_key_set])
 
@@ -785,7 +792,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
                 label=label, pk=pk, is_query_dim=is_query_dim,
                 ambiguous=pk in _td_ambiguous_sources,
                 maps_to_bucket=bucket is not None, lenient=lenient,
-                available_dims=_available_dims, inner_level=key in _reagg_operand_keys, population=scope.population,
+                available_dims=_available_dims, inner_level=key in _reagg_operand_keys,
             )
             # td source col -> bucket; else the key itself (query dim / td bucket, or lenient finer-grain producer key)
             new_pks.append(bucket if not is_query_dim and bucket is not None else pk)
@@ -845,34 +852,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         for dm, s in zip(declared_metrics, settled_dims)
     ] + declared_metrics[n_grain:]
     if checks:
-        check_transform_partition_keys_in_operand_grain(
-            roots=[
-                *(dm.bound.value_key for dm in declared_metrics),
-                *(bf.value_key for bf in bound_filters),
-                *(spec.bound.value_key for spec in order_specs),
-            ],
-            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
-        )
-        check_window_keys_in_operand_grain(
-            roots=[
-                *(dm.bound.value_key for dm in declared_metrics),
-                *(bf.value_key for bf in bound_filters),
-                *(spec.bound.value_key for spec in order_specs),
-            ],
-            query_grain=_query_grain, active_bucket=active_td_key, witness=_witness,
-            root=scope.population.name if scope.population is not None else None,
-        )
-
-        check_temporal_axis(
-            declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
-            query_grain=_query_grain, active_bucket=active_td_key,
-        )
-        if scope.population is not None:
-            _check_ranking_keys_determined(
-                [*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
-                 *(sp.bound.value_key for sp in order_specs)],
-                query_grain=_query_grain, active_bucket=active_td_key, host=scope.population, bundle=bundle,
-            )
+        _check_bound_keys(declared_metrics, bound_filters=bound_filters, order_specs=order_specs,
+                          query_grain=_query_grain, active_bucket=active_td_key, scope=scope, bundle=bundle)
     declared_metrics, bound_filters, order_specs, main_time_key = _home_value_positions(
         declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
         n_date_range=n_date_range, active_td_key=active_td_key, scope=scope, bundle=bundle,
@@ -996,6 +977,51 @@ def _home_reading(key: ValueKey, *, scope: DatasetScope, bundle: ResolvedSourceB
         source = as_home_field(key.source, host_dataset=scope.population, bundle=bundle)
         return key if source == key.source else key.model_copy(update={"source": source})
     return as_home_field(key, host_dataset=scope.population, bundle=bundle)
+
+
+def _bound_keys(prebound: PreboundQuery) -> Set[ValueKey]:
+    """Every key ``prebound`` reads, a filled member's values included."""
+    roots = [*(dm.bound.value_key for dm in prebound.declared_metrics), *(bf.value_key for bf in prebound.bound_filters),
+             *(spec.bound.value_key for spec in prebound.order_specs), *prebound.ranking_candidates]
+    out: Set[ValueKey] = set()
+    while roots:
+        for k in walk_value_keys(roots.pop()):
+            out.add(k)
+            if isinstance(k, FillMemberKey) and k.values not in out:
+                roots.append(k.values)
+    return out
+
+
+def check_bound_inputs(prebound: PreboundQuery, *, bundle: ResolvedSourceBundle, scope: DatasetScope) -> None:
+    """The operand-grain, temporal-axis and ranking-key checks of a query bound without them, judged where its
+    statement is emitted (``scope``)."""
+    _check_bound_keys(prebound.declared_metrics, bound_filters=prebound.bound_filters,
+                      order_specs=prebound.order_specs,
+                      query_grain=Grain.of(dm.bound.value_key for dm in prebound.grain_declared_metrics),
+                      active_bucket=prebound.main_time_key, scope=scope, bundle=bundle)
+
+
+def _check_bound_keys(
+    declared_metrics: Sequence[DeclaredMetric], *, bound_filters: Sequence[BoundFilter],
+    order_specs: Sequence[OrderSpec], query_grain: Grain, active_bucket: Optional[TimeTruncKey],
+    scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> None:
+    roots = [*(dm.bound.value_key for dm in declared_metrics), *(bf.value_key for bf in bound_filters),
+             *(spec.bound.value_key for spec in order_specs)]
+    witness = query_grain_witness(scope=scope, bundle=bundle)
+    check_transform_partition_keys_in_operand_grain(
+        roots=roots, query_grain=query_grain, active_bucket=active_bucket, witness=witness)
+    check_window_keys_in_operand_grain(
+        roots=roots, query_grain=query_grain, active_bucket=active_bucket, witness=witness,
+        root=scope.population.name if scope.population is not None else None,
+    )
+    check_temporal_axis(
+        list(declared_metrics), bound_filters=list(bound_filters), order_specs=list(order_specs),
+        query_grain=query_grain, active_bucket=active_bucket,
+    )
+    if scope.population is not None:
+        _check_ranking_keys_determined(roots, query_grain=query_grain, active_bucket=active_bucket,
+                                       host=scope.population, bundle=bundle)
 
 
 def _home_value_positions(
@@ -1304,10 +1330,11 @@ def _walk_dotted(
     *, source_dataset: SlayerDataset, hops: Sequence[PathToken], bundle: ResolvedSourceBundle, via: KeyPath = (),
 ) -> Optional[Tuple[SlayerDataset, KeyPath]]:
     """``(terminal_dataset, canonical hops)`` of ``hops`` from ``source_dataset`` after its canonical route ``via``
-    (None on a missing/circular/ambiguous hop)."""
+    (None on a missing or ambiguous hop); a query path, taken as written."""
     try:
-        return walk_terminal(root=source_dataset, path=hops, via=via, datasets_by_name=bundle.datasets_by_name)
-    except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
+        return walk_terminal(root=source_dataset, path=hops, via=via, datasets_by_name=bundle.datasets_by_name,
+                             judge_revisits=False)
+    except AmbiguousRelationshipPathError:
         return None
 
 
@@ -1484,6 +1511,7 @@ def _declared_computed_dimension(
         label=d.label or _field_label(bound.value_key, scope=scope, bundle=bundle),
         description=_field_description(bound.value_key, scope=scope, bundle=bundle),
         name_is_explicit=d.alias is not None,
+        alias=d.alias,
         datatype=dim_type,
         element_type=key_element_type(bound.value_key, scope=scope, bundle=bundle),
         is_dimension=True,
@@ -1629,6 +1657,7 @@ def _declared_time_dimensions(
             description=_field_description(bound.value_key, scope=scope, bundle=bundle),
             datatype=b.datatype,
             is_dimension=True,
+            alias=td.alias,
         )
         if td.alias is None and td._written is not None:
             dm = dm.model_copy(update=_written_names("time", written=td._written, declared=dm, scope=scope,
@@ -1958,7 +1987,8 @@ class _Respeller:
         for executed, parts in self.spellings.expressions.items():
             bound = bind_expr(parsed=parse_expr(executed), scope=scope, bundle=bundle).value_key
             anchor = None if parts[0] == self.spellings.relations.get(self.root) else (parts[0],)
-            self.expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1], anchor=anchor)
+            self.expressions[bound] = FieldKey(path=tuple(parts[1:-1]), leaf=parts[-1], anchor=anchor,
+                                               written=bound.written if isinstance(bound, FieldKey) else None)
 
     def route(self, tokens: Tuple[str, ...]) -> Optional[Tuple[str, ...]]:
         """An engine-routed run of hops, as the relationships it walks."""
@@ -2008,7 +2038,8 @@ class _Respeller:
             return self.expressions[read]
         if isinstance(read, FieldKey):
             found = self.located(read.path, read.leaf, read.anchor)
-            return read if found is None else FieldKey(path=found[0], leaf=found[1], anchor=found[2])
+            return read if found is None else read.model_copy(
+                update={"path": found[0], "leaf": found[1], "anchor": found[2]})
         if isinstance(read, StarKey):
             found = self.located(read.path, "*", None)
             return read if found is None else StarKey(path=found[0])
@@ -2074,19 +2105,17 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
     saved = None if written_root is not None else _resolve_saved_metric_ref(
         scope=scope, bundle=bundle, expression=qualified_reference(*parsed.parts))
     if isinstance(key, (FieldKey, FieldSqlKey)) and saved is None:
-        leaf = _operand_leaf(key, scope=scope) or field_leaf(key)
+        leaf = _operand_leaf(key) or field_leaf(key)
     else:
         leaf = saved[1].name if saved is not None else parsed.parts[-1]
     return qualified_reference(*map(display_token, found[0][1].parts), leaf)
 
 
-def _operand_leaf(key: FieldKey | FieldSqlKey, *, scope: DatasetScope) -> Optional[str]:
+def _operand_leaf(key: FieldKey | FieldSqlKey) -> Optional[str]:
     """A joined population's own column, named as its alias's field (semantics Axiom 16)."""
-    host = scope.population
-    if host is None or key.path or not host.joined_aliases:
+    if key.path or not isinstance(key, FieldKey) or key.written is None:
         return None
-    owner = host.joined_column_owner(field_leaf(key))
-    return None if owner is None else owner[1]
+    return key.written[1]
 
 
 def _entry_parts(
