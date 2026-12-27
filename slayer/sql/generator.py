@@ -1261,7 +1261,9 @@ class _KeyedRestriction(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     relation: InstanceOf[exp.Select]
-    columns: List[Tuple[str, bool]]  # (name, quoted)
+    reads: List[Tuple[str, str, bool, str]]  # (outer alias, column, quoted, projected name)
+    #: Joined after the body's joins (a list child's rows are its parent's joined to its list), not to its FROM.
+    after_joins: bool = False
 
 
 def _root_columns(select: exp.Select, *, root: str) -> List[Tuple[str, bool]]:
@@ -1271,6 +1273,18 @@ def _root_columns(select: exp.Select, *, root: str) -> List[Tuple[str, bool]]:
         if column.table == root and not isinstance(column.this, exp.Star):
             seen.setdefault(column.name, (column.name, bool(column.this.args.get("quoted"))))
     return list(seen.values())
+
+
+def _unique_names(names: Sequence[str]) -> List[str]:
+    """``names``, each repeat suffixed ``_2``, ``_3``, …, never onto another of them."""
+    taken = {n.lower() for n in names}
+    out: List[str] = []
+    for name in names:
+        candidate, suffix = name, 2
+        while candidate.lower() in {o.lower() for o in out} or (candidate != name and candidate.lower() in taken):
+            candidate, suffix = f"{name}_{suffix}", suffix + 1
+        out.append(candidate)
+    return out
 
 
 def _realiased(relation: Expression, *, alias: str) -> Expression:
@@ -7070,7 +7084,7 @@ class SQLGenerator:
                 allocator=allocator, spine_always=True,
             )
             if isinstance(restriction, _KeyedRestriction):
-                select = self._join_keyed(select, alias=rows, keyed=restriction, allocator=allocator)
+                select = self._join_keyed(select, keyed=restriction, allocator=allocator)
             else:
                 conditions.append(restriction)
         joins = []
@@ -7150,12 +7164,13 @@ class SQLGenerator:
     def _restriction(
         self, *, parts_at: "Callable[[str, bool], _SemiJoinParts | Expression]", root: str,
         keyed_root: "Callable[[str, List[KeyPath]], Tuple[Expression, List[Any]]]", allocator: AliasAllocator,
-        spine_always: bool = False,
+        spine_always: bool = False, list_parent: "Callable[[str], str] | None" = None,
     ) -> "Expression | _KeyedRestriction":
         """A to-many restriction of ``root``'s rows in this dialect's form: a ``WHERE`` conjunct, or a keyed join.
 
         ``parts_at(alias, keyed)`` renders it at a root alias; ``keyed_root(alias, paths)`` is a second read of the
-        root's rows at ``alias`` with the to-one ``paths`` joined."""
+        root's rows at ``alias`` with the to-one ``paths`` joined; ``list_parent(alias)`` is a list child root's
+        parent alias."""
         parts = parts_at(root, False)
         if not isinstance(parts, _SemiJoinParts):
             return parts
@@ -7165,7 +7180,9 @@ class SQLGenerator:
         rows = allocator.allocate("_sj_rows")
         keyed = parts_at(rows, True)
         assert isinstance(keyed, _SemiJoinParts)
-        return self._keyed(keyed, root=rows, source=keyed_root(rows, keyed.root_paths))
+        outer = {rows: root} if list_parent is None else {list_parent(rows): list_parent(root), rows: root}
+        return self._keyed(keyed, outer=outer, source=keyed_root(rows, keyed.root_paths),
+                           after_joins=list_parent is not None)
 
     def _correlated(self, parts: _SemiJoinParts, *, form: SemiJoinForm, allocator: AliasAllocator) -> Expression:
         """``EXISTS`` correlated to the outer row: ``flat`` in its ``WHERE``; a ``spine`` through a derived table of
@@ -7189,10 +7206,11 @@ class SQLGenerator:
         return exp.Exists(this=inner)
 
     def _keyed(
-        self, parts: _SemiJoinParts, *, root: str, source: Tuple[Expression, List[Any]],
+        self, parts: _SemiJoinParts, *, outer: Dict[str, str], source: Tuple[Expression, List[Any]],
+        after_joins: bool = False,
     ) -> "Expression | _KeyedRestriction":
-        """``SELECT DISTINCT`` of the ``root`` columns ``parts`` reads, over ``source`` with every hop joined on its
-        parent; a non-correlated ``EXISTS`` when it reads none."""
+        """``SELECT DISTINCT`` of the columns ``parts`` reads of each relation ``outer`` maps to its outer alias, over
+        ``source`` with every hop joined on its parent; a non-correlated ``EXISTS`` when it reads none."""
         relation, root_joins = source
         inner = _apply_joins(select=exp.select(exp.Literal.number(1)).from_(relation), joins=root_joins)
         for hop in parts.hops:
@@ -7204,16 +7222,18 @@ class SQLGenerator:
             inner = inner.where(self._padded_reads(condition, parts=parts))
         if self._dialect.global_in_subqueries:
             inner = _globalized(inner)
-        columns = _root_columns(inner, root=root)
+        columns = [(table, name, quoted) for table in outer for name, quoted in _root_columns(inner, root=table)]
         if not columns:
             return exp.Exists(this=inner)
+        projected = _unique_names([name for _, name, _ in columns])
         inner.set("expressions", [
-            exp.alias_(exp.Column(this=exp.to_identifier(name, quoted=quoted), table=exp.to_identifier(root)),
-                       exp.to_identifier(name, quoted=quoted))
-            for name, quoted in columns
+            exp.alias_(exp.Column(this=exp.to_identifier(name, quoted=quoted), table=exp.to_identifier(table)),
+                       exp.to_identifier(out, quoted=quoted))
+            for (table, name, quoted), out in zip(columns, projected)
         ])
         inner.set("distinct", exp.Distinct())
-        return _KeyedRestriction(relation=inner, columns=columns)
+        return _KeyedRestriction(relation=inner, after_joins=after_joins, reads=[
+            (outer[table], name, quoted, out) for (table, name, quoted), out in zip(columns, projected)])
 
     def _padded_reads(self, condition: Expression, *, parts: _SemiJoinParts) -> Expression:
         """``condition`` reading each column of a null-extended hop as the dialect reads an outer join's pad."""
@@ -7231,17 +7251,15 @@ class SQLGenerator:
 
         return condition.transform(read, copy=True)
 
-    def _join_keyed(
-        self, select: exp.Select, *, alias: str, keyed: _KeyedRestriction, allocator: AliasAllocator,
-    ) -> exp.Select:
-        """``select`` (rooted at ``alias``) inner-joined to ``keyed`` on its columns, NULL matching NULL."""
+    def _join_keyed(self, select: exp.Select, *, keyed: _KeyedRestriction, allocator: AliasAllocator) -> exp.Select:
+        """``select`` inner-joined to ``keyed`` on its columns, NULL matching NULL."""
         name = allocator.allocate("_sj_keyed")
 
         def column(table: str, column_name: str, quoted: bool) -> exp.Column:
             return exp.Column(this=exp.to_identifier(column_name, quoted=quoted), table=exp.to_identifier(table))
 
         on = build_grain_joinback_condition(pairs=[
-            (column(alias, n, q), None, column(name, n, q), None) for n, q in keyed.columns
+            (column(table, n, q), None, column(name, out, q), None) for table, n, q, out in keyed.reads
         ], dialect=self._dialect)
         relation = exp.Subquery(this=keyed.relation, alias=exp.TableAlias(this=exp.to_identifier(name)))
         return select.join(exp.Join(this=relation, on=on, kind="INNER",
@@ -7251,13 +7269,18 @@ class SQLGenerator:
         self, select: exp.Select, *, alias: str, keyed: Sequence[_KeyedRestriction], allocator: AliasAllocator,
     ) -> exp.Select:
         """``select`` with its root relation ``alias`` restricted by each of ``keyed``."""
+        for restriction in (k for k in keyed if k.after_joins):
+            select = self._join_keyed(select, keyed=restriction, allocator=allocator)
+        keyed = [k for k in keyed if not k.after_joins]
+        if not keyed:
+            return select
         from_ = select.args.get("from_")
         relation = from_.this if from_ is not None else None
         if relation is None or relation.alias_or_name != alias:
             raise ValueError(f"A keyed restriction of {alias!r} needs it as the statement's FROM.")
         rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias))).from_(relation.copy())
         for restriction in keyed:
-            rows = self._join_keyed(rows, alias=alias, keyed=restriction, allocator=allocator)
+            rows = self._join_keyed(rows, keyed=restriction, allocator=allocator)
         relation.replace(exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias))))
         return select
 
@@ -7889,6 +7912,7 @@ class SQLGenerator:
         bundle: ResolvedSourceBundle, allocator,
     ) -> "Expression | _KeyedRestriction":
         """One semi-join group lowering its join product, in this dialect's form (``_restriction``)."""
+        list_of = source_dataset.list_of
         return self._restriction(
             parts_at=lambda root, keyed: self._pushed_parts(
                 group=group, source_dataset=source_dataset, root=root, keyed=keyed, bundle=bundle,
@@ -7897,6 +7921,7 @@ class SQLGenerator:
             keyed_root=lambda root, paths: self._build_from_and_joins(
                 source_dataset=source_dataset, source_relation=root, joined_paths=paths, bundle=bundle),
             allocator=allocator,
+            list_parent=None if list_of is None else (lambda root: self._join_alias(root=root, path=(list_of[1],))),
         )
 
     def _pushed_parts(

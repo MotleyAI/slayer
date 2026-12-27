@@ -177,6 +177,17 @@ KINDS: dict[str, Kind] = {
         query=_count("assignments", "assignments.id = 6 or contractors.skills.value = 'sql' or contractors.name = 'Eve'"),
         keys=("n",), engine=_lists, outer=("assignments",), backends=("duckdb",)),
     # The bodies a semi-join restricts, by the generator site reaching each.
+    "body-list-elements[_semi_join_restricted]": Kind(
+        query={"population": "contractors", "dimensions": ["contractors.team"],
+               "metrics": [{"metric": "count(contractors.skills.*)", "alias": "n"},
+                           {"metric": "count(contractors.*)", "alias": "m"}],
+               "filters": ["assignments.id IN (1, 4)"]},
+        keys=("contractors.team", "n", "m"), engine=_lists, outer=("contractors",), backends=("duckdb",)),
+    "body-list-elements-read[_semi_join_restricted]": Kind(
+        query={"population": "contractors", "dimensions": ["contractors.team"],
+               "metrics": [{"metric": "count(contractors.skills.*)", "alias": "n"}],
+               "filters": ["contractors.skills.value = 'go' or assignments.id = 1"]},
+        keys=("contractors.team", "n"), engine=_lists, outer=("contractors",), backends=("duckdb",)),
     "body-base[_generate_from_planned_body]": Kind(
         query=_spend(GOLD_OR_OK, dimensions=["customers.tier"]), keys=("customers.tier", "sp"), engine=_dev1900(),
         outer=("customers",)),
