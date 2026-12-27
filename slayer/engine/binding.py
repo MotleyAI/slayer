@@ -1960,19 +1960,9 @@ def _rerooted_bundle(
     })
 
 
-def _resolve_saved_metric(
-    *,
-    metric: DatasetMetric,
-    terminal_dataset: SlayerDataset,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    metric_ctx: MetricResolutionCtx,
-    host_path: KeyPath | Callable[[], KeyPath],
-) -> ValueKey:
-    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
-    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
-    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
-    through ``host_path``."""
+def _metric_descent(metric: DatasetMetric, *, terminal_dataset: SlayerDataset,
+                    metric_ctx: MetricResolutionCtx) -> MetricResolutionCtx:
+    """``metric_ctx`` one saved ``metric`` deeper, refusing a metric that cannot bind, a cycle or too deep a chain."""
     _check_evaluable(metric, dataset=terminal_dataset)
     if metric.binding_error is not None:
         raise metric.binding_error
@@ -1991,6 +1981,24 @@ def _resolve_saved_metric(
         raise MetricRecursionLimitError(
             chain=_fmt_metric_chain(child.chain), limit=metric_ctx.depth_limit,
         )
+    return child
+
+
+def _resolve_saved_metric(
+    *,
+    metric: DatasetMetric,
+    terminal_dataset: SlayerDataset,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    metric_ctx: MetricResolutionCtx,
+    host_path: KeyPath | Callable[[], KeyPath],
+) -> ValueKey:
+    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
+    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
+    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
+    through ``host_path``."""
+    child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
+    assert metric.name is not None  # a saved metric is named
     records = _bind_records.get()
     if records is not None:
         records.metrics[(terminal_dataset.name, metric.name)] = None
@@ -1998,10 +2006,11 @@ def _resolve_saved_metric(
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
+    stored = presence is None and metric.name not in terminal_dataset.query_local_names
     if presence is not None:
         # Read as the query reads its stage, anchored as written.
         parsed = _qualified(parsed, stage=terminal_dataset.spelling)
-    elif metric.name not in terminal_dataset.query_local_names:
+    elif stored:
         # A stored definition never sees a query's extensions.
         bundle = bundle.definition_view()
         terminal_dataset = terminal_dataset.definition_view()
@@ -2012,6 +2021,7 @@ def _resolve_saved_metric(
     if host_path == ():
         # Bare/local: metric lives on the host; bind inline at this scope.
         bound = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child)
+        bound = _stored_literals(bound) if stored else bound
         return bound if presence is None else _present_only(bound, presence=presence)
     # Cross-dataset: bind against the target, then read it from the host.
     target_scope = DatasetScope(population=terminal_dataset)
@@ -2021,7 +2031,14 @@ def _resolve_saved_metric(
         metric_ctx=child,
     )
     route = host_path if callable(host_path) else (lambda: cast(Tuple[str, ...], host_path))
-    return compose_frame(bound, frame=terminal_dataset.name, host_path=route)
+    return compose_frame(_stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host_path=route)
+
+
+def _stored_literals(key: ValueKey) -> ValueKey:
+    """``key`` with each literal (and time-point text) marked as a stored definition's."""
+    if isinstance(key, (LiteralKey, TimePointCmpKey)) and not key.stored:
+        key = key.model_copy(update={"stored": True})
+    return key if isinstance(key, LiteralKey) else cast(ValueKey, key.map_children(_stored_literals))
 
 
 def _resolve_dotted_star(
