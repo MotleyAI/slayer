@@ -14,6 +14,7 @@ from slayer.core.models import (
     CompositeBase, CompositeDefinition, CompositeMember, DatasetField, DatasetMetric, DatasetRelationship,
     RelationshipBinding, SharedRelationship, SlayerDataset,
 )
+from slayer.core.query import SlayerQuery
 from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
 
 #: The prefix of a member's private reading: no stored dataset's name starts with it.
@@ -444,6 +445,10 @@ class _Resolver:
 
     def check_base(self) -> None:
         aliases = [m.alias for m in self.members]
+        base = self.members[0] if self.members else None
+        if base is not None and base.dataset is not None and not row_key(base.dataset):
+            self.problems.append(f"base '{base.alias}' has no key no two of its rows share: a primary key, a grouping "
+                                 "grain, or a unique key whose fields cannot be NULL")
         for entry in self.definition.members:
             self.check_base_member(entry, aliases=aliases)
         if self.check_tree():
@@ -904,6 +909,25 @@ def resolve(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack
     """``dataset``, a composite, resolved against ``peers`` (its datasource's datasets, by name); ``cache`` holds the
     composite members resolved so far, by name and stack."""
     return _Resolver(dataset, peers=peers, stack=stack, cache={} if cache is None else cache).run()
+
+
+def row_key(dataset: SlayerDataset) -> list[str]:
+    """The fields telling ``dataset``'s rows apart: its primary key, else its grouping grain, else its first key no two
+    rows share; else none."""
+    if dataset.primary_key:
+        return list(dataset.primary_key)
+    return grain_key(dataset) or list(next(iter(dataset.cell_keys), []))
+
+
+def grain_key(dataset: SlayerDataset) -> list[str]:
+    """A query-backed dataset's grouping columns, NULL one value, when its last stage groups and a unique key is
+    exactly them; else none."""
+    last = dataset.source_queries[-1] if dataset.source_queries else None
+    if not isinstance(last, SlayerQuery) or not last.distinct_dimension_values:
+        return []
+    names = [d.name for d in last.dimensions or []] + [t.effective_name for t in last.time_dimensions or []]
+    named = {n for n in names if n is not None}  # an unnamed entry's name is derived at binding
+    return next((list(k) for k in dataset.unique_keys if len(k) == len(names) and named <= set(k)), []) if names else []
 
 
 def target_key(dataset: SlayerDataset) -> list[str]:

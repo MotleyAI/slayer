@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,7 +11,9 @@ import pytest_asyncio
 
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._composite_shop import SHOP_DS, Backend, shop_composites, shop_engine, shop_fixtures
+from tests._composite_shop import (
+    SHOP_DS, Backend, edited, member, sales_def, shop_composites, shop_engine, shop_fixtures,
+)
 from tests._dev2015_fixtures import by_bucket, m, spine_td
 from tests._query_input_fixtures import refusal
 from tests._slayer_sql_fixtures import MODULE_LOOP
@@ -69,6 +72,18 @@ async def test_two_composites_bind_one_dataset_on_two_axes(axes: SlayerQueryEngi
     assert by_bucket(response, ["through", "returned"]) == {
         "2025-01": (None, 30.0), "2025-02": (30.0, None), "2025-03": (None, None), "2025-04": (10.0, 10.0),
         "2025-05": (None, None)}
+
+
+async def test_a_time_binding_written_as_a_list_reads_as_its_one_field(backend: Backend, tmp_path: Path) -> None:
+    sql: dict[str, str | None] = {}
+    for form, binding in (("plain", "processed_at"), ("listed", ["processed_at"])):
+        definition = edited(sales_def())
+        member(definition, "returns")["on"]["date"] = binding
+        async with shop_engine(backend, tmp_path / form, composites=[definition]) as engine:
+            response = await engine.execute(_by_month(THROUGH_SALES))
+            sql[form] = response.sql
+        assert by_bucket(response, ["through"]) == PROCESSED
+    assert sql["listed"] == sql["plain"]
 
 
 def test_an_axis_from_outside_is_refused() -> None:
