@@ -17,9 +17,11 @@ from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
 from slayer.client.slayer_client import SlayerClient
+from slayer.core.enums import McpFlavor
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import printed_statement
+from slayer.inspect.service import InspectService
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
 from slayer.storage.access_filtered import AccessFilteredStorage
@@ -490,6 +492,12 @@ async def test_a_composites_stale_linked_memory_is_shown_with_a_warning(tmp_path
     (warning,) = statement_warnings(learning.get("warnings"))
     assert MEMORY in warning
     assert learning["stored_query"]["dimensions"] == ["customer.plan"]
+
+
+def test_a_sql_flavour_inspect_needs_an_engine(base: Path) -> None:
+    storage = open_store(base)
+    with pytest.raises(ValueError, match="engine"):
+        InspectService(storage=storage, flavor=McpFlavor.SQL)
 
 
 async def test_a_dataset_saved_as_json_is_printed(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -293,7 +293,9 @@ class InspectService:
         flavor: McpFlavor = McpFlavor.JSON,
     ) -> None:
         """``help_catalog`` defaults to the process default catalog; ``flavor`` is the language stored queries print
-        in."""
+        in; the ``sql`` flavour needs ``engine``, which checks the stored statements it shows."""
+        if flavor is McpFlavor.SQL and engine is None:
+            raise ValueError("an sql-flavour InspectService needs an engine to check the stored statements it shows")
         self._storage = storage
         self._engine = engine
         self._help_catalog = help_catalog
