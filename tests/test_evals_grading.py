@@ -97,7 +97,8 @@ def test_an_empty_response_has_no_columns() -> None:
 async def test_a_query_is_rerun_through_the_tool(tmp_path: Path) -> None:
     async with open_grader(storage=str(await shop_store(tmp_path))) as grader:
         rerun = await grader.rerun(REVENUE_QUERY)
-    assert rerun.error is None and rerun.reason is None
+    assert rerun.error is None
+    assert rerun.reason is None
     assert rerun.result is not None
     assert (rerun.result.columns, rerun.result.rows) == (["revenue"], [[35.0]])
 
@@ -121,15 +122,18 @@ async def test_a_declared_dry_run_or_explain_fails_the_trial(tmp_path: Path, fla
     async with open_grader(storage=str(await shop_store(tmp_path))) as grader:
         rerun = await grader.rerun({**REVENUE_QUERY, flag: True})
     assert rerun.result is None
-    assert rerun.reason is not None and "does not return rows" in rerun.reason
+    assert rerun.reason is not None
+    assert "does not return rows" in rerun.reason
 
 
 async def test_a_query_the_tool_refuses_fails_the_trial(tmp_path: Path) -> None:
     async with open_grader(storage=str(await shop_store(tmp_path))) as grader:
         rerun = await grader.rerun({"query": {"population": "no_such_dataset"}})
     assert rerun.result is None
-    assert rerun.error is not None and "no_such_dataset" in rerun.error
-    assert rerun.reason is not None and rerun.error in rerun.reason
+    assert rerun.error is not None
+    assert "no_such_dataset" in rerun.error
+    assert rerun.reason is not None
+    assert rerun.error in rerun.reason
 
 
 async def test_a_cut_response_is_graded_as_returned(tmp_path: Path) -> None:
@@ -197,7 +201,8 @@ async def test_a_missing_column_fails_the_trial_and_no_assertion_runs(
     assert result.returncode == 1
     line = trial_lines(tmp_path / "out.jsonl")[0]
     assert line["status"] == "fail"
-    assert "revenue" in line["reason"] and "region" in line["reason"]
+    assert "revenue" in line["reason"]
+    assert "region" in line["reason"]
     assert line["assertions"] == []
     assert fake.calls == []
 
@@ -236,14 +241,14 @@ def test_numbers_arrive_as_numbers() -> None:
 
 def test_dates_and_timestamps_arrive_as_dates_and_timestamps() -> None:
     result = _result([
-        {"day": dt.date(2024, 1, 2), "at": dt.datetime(2024, 1, 2, 3, 4, 5),
+        {"day": dt.date(2024, 1, 2), "stamp": dt.datetime(2024, 1, 2, 3, 4, 5),
          "zoned": dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)},
-        {"day": dt.date(2024, 2, 3), "at": dt.datetime(2024, 2, 3, 0, 0, 1, 120000),
+        {"day": dt.date(2024, 2, 3), "stamp": dt.datetime(2024, 2, 3, 0, 0, 1, 120000),
          "zoned": dt.datetime(2024, 2, 3, 0, 0, 1, 500000, tzinfo=dt.timezone.utc)},
-        {"day": None, "at": None, "zoned": None},
+        {"day": None, "stamp": None, "zoned": None},
     ])
-    sql = ("select 1 from result where typeof(day) <> 'DATE' or typeof(at) <> 'TIMESTAMP'"
-           " or typeof(zoned) <> 'TIMESTAMP WITH TIME ZONE' or at < timestamp '2024-01-01'")
+    sql = ("select 1 from result where typeof(day) <> 'DATE' or typeof(stamp) <> 'TIMESTAMP'"
+           " or typeof(zoned) <> 'TIMESTAMP WITH TIME ZONE' or stamp < timestamp '2024-01-01'")
     outcome = run_data_test(sql, result=result, declared_columns=[])
     assert outcome.status == "pass", outcome.message
 
@@ -346,7 +351,8 @@ async def test_the_judge_is_told_how_to_reply(monkeypatch: pytest.MonkeyPatch) -
     fake = FakeJudge(monkeypatch)
     await run_judge(judge=_judge(), judge_input=_input())
     told = "\n".join(m["content"] for m in fake.calls[0]["messages"])
-    assert '"verdict"' in told and '"rationale"' in told
+    assert '"verdict"' in told
+    assert '"rationale"' in told
 
 
 async def test_the_judge_sees_at_most_100_rows_and_32_kib_of_tool_calls(monkeypatch: pytest.MonkeyPatch) -> None:

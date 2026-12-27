@@ -52,16 +52,16 @@ existing fixture. CLI tests go through `tests/_cli_inprocess.py`. None is marked
 
 - [x] 3.1 `pyproject.toml`: add optional `agent-client-protocol`, the extra `evals = ["litellm",
   "agent-client-protocol"]`, and both to `all`; `poetry lock`. Verify `poetry install -E all` succeeds.
-- [ ] 3.2 `slayer/evals/`: declaration models (Pydantic) and loader with every pre-run check. Verify 2.1 passes.
-- [ ] 3.3 Selection (`--select`, `--agents`). Verify the selection tests of 2.2 pass.
-- [ ] 3.4 ACP client, the `claude_code` and `acp` agent types, limits, endings and clean-up. Verify 2.3 passes.
-- [ ] 3.5 Grader: re-run through the grader's own MCP client, columns check, `result` table (DDL as a sqlglot AST,
+- [x] 3.2 `slayer/evals/`: declaration models (Pydantic) and loader with every pre-run check. Verify 2.1 passes.
+- [x] 3.3 Selection (`--select`, `--agents`). Verify the selection tests of 2.2 pass.
+- [x] 3.4 ACP client, the `claude_code` and `acp` agent types, limits, endings and clean-up. Verify 2.3 passes.
+- [x] 3.5 Grader: re-run through the grader's own MCP client, columns check, `result` table (DDL as a sqlglot AST,
   rows bound), data tests, judge. Verify 2.4 passes and `tests/test_law_sql_built_as_ast.py` passes.
-- [ ] 3.6 Statuses, the trial record, the single writer (through `encode_json`), the runner with bounded
+- [x] 3.6 Statuses, the trial record, the single writer (through `encode_json`), the runner with bounded
   concurrency. Verify 2.2 and 2.6 pass.
-- [ ] 3.7 `slayer/cli.py`: the `eval` subcommand (not a server command), the missing-extra message, the `cli:eval`
+- [x] 3.7 `slayer/cli.py`: the `eval` subcommand (not a server command), the missing-extra message, the `cli:eval`
   token in `slayer/usage_reporting/payload.py`, assigned in the CLI. Verify 2.5 passes.
-- [ ] 3.8 Docstrings and comments concise; imports at the top of every new file; keyword arguments for functions
+- [x] 3.8 Docstrings and comments concise; imports at the top of every new file; keyword arguments for functions
   with more than one parameter. Verify by the conventions gate.
 
 ## 4. Architecture
@@ -69,22 +69,22 @@ existing fixture. CLI tests go through `tests/_cli_inprocess.py`. None is marked
 `la-arch-check` is red from the moment this change's `specs/evals` exists until 4.1 lands; that is expected between
 stages.
 
-- [ ] 4.1 Apply the `architecture/model.c4` edit exactly as approved in design.md decision 9 (the `evals` node; the
+- [x] 4.1 Apply the `architecture/model.c4` edit exactly as approved in design.md decision 9 (the `evals` node; the
   arrows `evals -> core` and `surfaces -> evals`). If the measured imports need any other arrow, STOP and bring the
   user the exact arrow. Verify `poetry run la-arch-check` passes.
-- [ ] 4.2 Run `poetry run la-arch-diagrams`; commit the regenerated landscape diagram in
+- [x] 4.2 Run `poetry run la-arch-diagrams`; commit the regenerated landscape diagram in
   `architecture/system.arc42.md`. Verify `la-arch-check`'s `diagrams-fresh` passes.
-- [ ] 4.3 Verify `npx -y likec4@1.47.0 validate architecture` passes.
+- [x] 4.3 Verify `npx -y likec4@1.47.0 validate architecture` passes.
 
 ## 5. Docs and examples
 
-- [ ] 5.1 A new page `docs/concepts/evals.md` (file format, both agent types and what `unfenced` means, the answer
+- [x] 5.1 A new page `docs/concepts/evals.md` (file format, both agent types and what `unfenced` means, the answer
   contract, the 20-row cap and when a test needs a cast, statuses, the output record, requirements: the `evals`
   extra, Node for `claude_code`, judge credentials), linked in `zensical.toml`. Verify the nav entry exists and the
   docs build.
-- [ ] 5.2 Add `eval` to `_GROUPS` in `scripts/gen_cli_reference.py` ("Query and explore") and regenerate
+- [x] 5.2 Add `eval` to `_GROUPS` in `scripts/gen_cli_reference.py` ("Query and explore") and regenerate
   `docs/reference/cli.md`. Verify the generator runs clean and its test passes.
-- [ ] 5.3 `examples/comparisons/slayer/evals.yaml` mirroring MetricFlow's `north_revenue` case; update
+- [x] 5.3 `examples/comparisons/slayer/evals.yaml` mirroring MetricFlow's `north_revenue` case; update
   `examples/comparisons/matrix.yaml` row C31 (SLayer: yes; Malloy: Publisher ships a headless `eval.py` that spawns
   an answerer and a judge per case, so drop the "no script-driven run" caveat wording that says otherwise),
   regenerate `matrix.json` with `export_matrix.py`, and update `examples/comparisons/README.md`. Verify the matrix
@@ -95,6 +95,6 @@ stages.
 
 ## 6. Gates
 
-- [ ] 6.1 `poetry run ruff check slayer/ tests/` is clean.
-- [ ] 6.2 `poetry run basedpyright` shows no new errors against the baseline.
+- [x] 6.1 `poetry run ruff check slayer/ tests/` is clean.
+- [x] 6.2 `poetry run basedpyright` shows no new errors against the baseline.
 - [ ] 6.3 The local test scope (`la-affected-tests --base main` plus the new tests) passes.

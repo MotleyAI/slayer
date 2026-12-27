@@ -84,12 +84,17 @@ def answering(text: str = "35", query: dict[str, Any] | None = None) -> list[dic
 
 
 def acp_agent(name: str, *, workdir: Path, script: dict[str, Any], **fields: Any) -> dict[str, Any]:
-    """A ``type: acp`` agent running the scripted agent; its events go to ``workdir / "agent.log"``."""
+    """A ``type: acp`` agent running the scripted agent; its events go to ``workdir / "agent.log"``.
+
+    Unless ``script`` names ``config_options``, the agent offers its own ``ai_model`` as its one model option.
+    """
+    ai_model = fields.pop("ai_model", "scripted/model")
+    script = {"config_options": [{"id": "model", "category": "model", "values": [ai_model]}], **script}
     script_path = workdir / f"{name}.script.json"
     script_path.write_text(json.dumps(script))
     extra_env = fields.pop("env", {})
     return {
-        "name": name, "type": "acp", "ai_model": fields.pop("ai_model", "scripted/model"),
+        "name": name, "type": "acp", "ai_model": ai_model,
         "command": [sys.executable, str(SCRIPTED_AGENT)],
         "env": {"EVAL_AGENT_SCRIPT": str(script_path), "EVAL_AGENT_LOG": str(workdir / "agent.log"), **extra_env},
         **fields,

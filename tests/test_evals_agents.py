@@ -265,6 +265,8 @@ async def test_the_claude_code_session_request_carries_the_fence(tmp_path: Path)
     assert options["tools"] == []
     assert options["settingSources"] == []
     assert options["settings"]["autoMemoryEnabled"] is False
+    assert options["strictMcpConfig"] is True
+    assert options["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
     assert len(session["mcp_servers"]) == 1
     assert session["system_prompt"]["mode"] == "append"
     assert (lines[0]["agent_type"], lines[0]["isolation"], lines[0]["ai_model"]) == (
@@ -360,8 +362,18 @@ async def test_a_trial_over_budget_fails(tmp_path: Path) -> None:
     code, lines, _ = await _run(tmp_path, agent, case("total"))
     assert code == 1
     assert lines[0]["status"] == "fail"
-    assert "1200" in lines[0]["reason"] and "1000" in lines[0]["reason"]
+    assert "1200" in lines[0]["reason"]
+    assert "1000" in lines[0]["reason"]
     assert (lines[0]["input_tokens"], lines[0]["output_tokens"]) == (800, 400)
+
+
+async def test_cached_input_counts_toward_the_budget(tmp_path: Path) -> None:
+    agent = _agent(tmp_path, max_tokens=1000, script={"usage": {"input": 600, "cached": 300, "output": 200}})
+    code, lines, _ = await _run(tmp_path, agent, case("total"))
+    assert code == 1
+    assert lines[0]["status"] == "fail"
+    assert "1100" in lines[0]["reason"]
+    assert (lines[0]["input_tokens"], lines[0]["cached_input_tokens"]) == (900, 300)
 
 
 async def test_a_trial_within_budget_is_graded(tmp_path: Path) -> None:

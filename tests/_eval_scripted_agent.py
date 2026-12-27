@@ -189,6 +189,11 @@ class Scripted:
     def _new_session(self, *, cwd: str, mcp_servers: list[Any] | None, **fields: Any) -> str:
         servers = [_plain(s) for s in mcp_servers or []]
         self.server = servers[0] if servers else None
+        # The SDK hands the request's ``_meta`` entries over as keyword arguments; log them as ``field_meta``.
+        request = v1.NewSessionRequest if self.version == 1 else v2.NewSessionRequest
+        meta = {k: fields.pop(k) for k in list(fields) if k not in request.model_fields}
+        if meta:
+            fields["field_meta"] = meta
         log("new_session", version=self.version, cwd=cwd, cwd_entries=sorted(os.listdir(cwd)), mcp_servers=servers,
             **fields)
         return uuid.uuid4().hex
@@ -357,7 +362,10 @@ def main() -> None:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     log("start", argv=sys.argv, cwd=os.getcwd())
     protocols = SCRIPT.get("protocols", [1, 2])
-    router = AgentProtocolRouter(v1=ScriptedV1 if 1 in protocols else None, v2=ScriptedV2 if 2 in protocols else None)
+    router = AgentProtocolRouter(
+        v1=ScriptedV1 if 1 in protocols else None,  # pyright: ignore[reportArgumentType]  # a deliberately partial agent
+        v2=ScriptedV2 if 2 in protocols else None,
+    )
     asyncio.run(router.run())
 
 

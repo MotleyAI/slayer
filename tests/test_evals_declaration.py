@@ -35,8 +35,9 @@ def _load(tmp_path: Path, **body: Any) -> Declaration:
 
 
 def _problems(*paths: Path) -> str:
+    files = list(paths)
     with pytest.raises(DeclarationProblems) as info:
-        load_declaration(list(paths))
+        load_declaration(files)
     return "\n".join(str(p) for p in info.value.problems)
 
 
@@ -73,7 +74,12 @@ def test_timeout_defaults_to_five_minutes(tmp_path: Path) -> None:
     assert _load(tmp_path, agents=[_agent()], evals=[an_eval("e")]).agents[0].timeout_seconds == 300
 
 
-@pytest.mark.parametrize(("written", "seconds"), [("1h 30m", 5400), ("90s", 90), ("5m", 300)])
+@pytest.mark.parametrize("written", ["5", "30m 1h", "5m 5m", "0s", "1x"])
+def test_a_malformed_duration_is_a_problem(tmp_path: Path, written: str) -> None:
+    assert repr(written) in _problems_of(tmp_path, agents=[_agent(timeout=written)], evals=[an_eval("e")])
+
+
+@pytest.mark.parametrize(("written", "seconds"), [("1h 30m", 5400), ("90s", 90), ("5m", 300), ("1h 5s", 3605)])
 def test_a_duration_is_read(tmp_path: Path, written: str, seconds: int) -> None:
     declaration = _load(tmp_path, agents=[_agent(timeout=written)], evals=[an_eval("e")])
     assert declaration.agents[0].timeout_seconds == seconds

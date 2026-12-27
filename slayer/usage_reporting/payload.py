@@ -25,7 +25,7 @@ UsageKey = Literal[
     "cli:datasources.list", "cli:datasources.show", "cli:datasources.create",
     "cli:datasources.delete", "cli:datasources.test",
     "cli:memory.save", "cli:memory.forget", "cli:storage.migrate-types", "cli:storage.upgrade",
-    "cli:datasources.refresh-samples", "cli:inspect", "cli:search",
+    "cli:datasources.refresh-samples", "cli:inspect", "cli:search", "cli:eval",
     "cli:otel.status", "cli:otel.test",
     "cli:ontologies.list", "cli:ontologies.show", "cli:ontologies.create", "cli:ontologies.replace",
     "cli:ontologies.delete", "cli:ontology-mappings.list", "cli:ontology-mappings.show",
@@ -112,7 +112,7 @@ ArchToken = Literal["x86_64", "arm64", "other"]
 ExtraToken = Literal[
     "client", "postgres", "mysql", "clickhouse", "sqlserver", "snowflake", "bigquery", "dbt",
     "flight", "advanced-search", "trino", "otel", "databricks", "oracle", "athena", "presto", "spark",
-    "redshift",
+    "redshift", "evals",
 ]
 
 USAGE_KEYS: frozenset[str] = frozenset(get_args(UsageKey))

@@ -119,6 +119,12 @@ model {
         package 'slayer.otel'
       }
     }
+    evals = node 'Agent evals' {
+      metadata {
+        package 'slayer.evals'
+        specs ['evals']
+      }
+    }
     surfaces = bucket 'User-facing surfaces' {
       metadata {
         packages ['slayer.api', 'slayer.graphql', 'slayer.mcp', 'slayer.cli', 'slayer.client', 'slayer.inspect', 'slayer.demo', 'slayer.__main__']
@@ -227,5 +233,7 @@ model {
     search -> help
     memories -> help
     help -> core
+    evals -> core
+    surfaces -> evals
   }
 }

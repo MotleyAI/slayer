@@ -89,6 +89,13 @@ def test_no_file_is_a_usage_error() -> None:
     assert run_eval().returncode == 2
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "two"])
+def test_concurrency_must_be_a_positive_integer(tmp_path: Path, value: str) -> None:
+    result = run_eval(tmp_path / "evals.yaml", "--concurrency", value)
+    assert result.returncode == 2
+    assert "positive integer" in result.stderr
+
+
 async def test_a_missing_file_is_a_problem(tmp_path: Path) -> None:
     store = await shop_store(tmp_path)
     result = run_eval(tmp_path / "missing.yaml", "--storage", store)
@@ -314,14 +321,17 @@ async def test_a_passing_trials_line(tmp_path: Path) -> None:
     (assertion,) = line["assertions"]
     assert {k: assertion[k] for k in ("name", "type", "status")} == {"name": "revenue_is_35", "type": "data_test",
                                                                       "status": "pass"}
-    assert "sql" in assertion and "message" in assertion
+    assert "sql" in assertion
+    assert "message" in assertion
     (call,) = line["tool_calls"]
     assert call["name"].endswith("__query")
     assert call["arguments"] == {**REVENUE_QUERY, "format": "json"}
     assert "35" in call["output"]
     assert (line["input_tokens"], line["output_tokens"]) == (10, 5)
-    assert isinstance(line["cached_input_tokens"], int) and isinstance(line["reasoning_output_tokens"], int)
-    assert isinstance(line["duration_ms"], int) and line["min_pass_count"] == 1
+    assert isinstance(line["cached_input_tokens"], int)
+    assert isinstance(line["reasoning_output_tokens"], int)
+    assert isinstance(line["duration_ms"], int)
+    assert line["min_pass_count"] == 1
     assert line["started_at"].endswith(("Z", "+00:00"))
 
 
@@ -425,7 +435,8 @@ async def test_an_interrupted_run_keeps_finished_trials_and_leaves_no_process(tm
     assert proc.returncode != 0
     assert len(trial_lines(out)) == 3
     pids = [e["pid"] for e in agent_events(slow_dir, "start")]
-    assert pids and not any(alive(pid) for pid in pids)
+    assert pids
+    assert not any(alive(pid) for pid in pids)
     assert wait_until(lambda: not [p for p in _all_pids() if str(store) in cmdline(p)], timeout=10)
 
 

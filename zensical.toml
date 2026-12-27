@@ -50,6 +50,7 @@ nav = [
     { "Memories" = "concepts/memories.md" },
     { "Search" = "concepts/search.md" },
     { "Search configuration" = "configuration/search.md" },
+    { "Agent evals" = "concepts/evals.md" },
   ]},
   { "Import and export" = [
     { "Import from dbt" = "dbt/dbt_import.md" },

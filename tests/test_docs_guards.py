@@ -207,7 +207,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
         "concepts/queries.md", "concepts/expressions.md", "concepts/time.md", "concepts/filters.md",
         "concepts/cross-dataset-queries.md", "concepts/saved-and-multistage-queries.md", "concepts/references.md",
     },
-    "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md"},
+    "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md", "concepts/evals.md"},
     "Import and export": {
         "dbt/dbt_import.md", "dbt/slayer_vs_dbt.md", "cube/cube_import.md", "osi/osi_import.md", "osi/osi_export.md",
     },
