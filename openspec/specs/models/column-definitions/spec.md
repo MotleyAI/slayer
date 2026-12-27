@@ -179,11 +179,11 @@ models SHALL be refused as unresolvable, never emitted verbatim.
 - **THEN** the query fails with the unresolvable-join error naming that model, never emitting the reference verbatim
 
 ### Requirement: Revisits are frame-local
-A revisit SHALL be judged within one spelled path alone: a query-typed path from the query root, and a
-definition — a derived column's `sql` or `filter`, a model filter, a saved measure's formula — from its
-declaring model. Composing a definition onto a path SHALL never be a revisit: each occurrence of a model on
+A revisit SHALL be judged within one definition alone — a derived column's `sql` or `filter`, a model
+filter, a saved measure's formula — from its declaring model. A path typed in a query SHALL never be judged:
+it is taken as written (`queries/references` › A written route is taken as written). Composing a definition onto a path SHALL never be a revisit: each occurrence of a model on
 a composed path is a dataset of its own, identified by its path from the query root, and SHALL keep its own
-join, type, format, home and time-dimension ownership. A path typed in one frame that revisits a model SHALL
+join, type, format, home and time-dimension ownership. A definition whose own path revisits a model SHALL
 still be refused with the circular error. A definition's references SHALL be read from its declaring model
 whatever the spelling of the path it is composed onto, including a path whose last hop is spelled like a
 relationship the definition names.
@@ -198,7 +198,7 @@ relationship the definition names.
 
 #### Scenario: The same chain typed in one frame is refused
 - **WHEN** the same query selects `customer.last_order.amount` instead
-- **THEN** it fails with the circular error naming the hop `last_order` and the revisited `orders`
+- **THEN** it runs and returns the same rows `(11, 20)`, `(12, 20)` and `(21, 5)` as `customer.last_amount`, the latest order joined as its own occurrence of `orders`
 
 #### Scenario: Aggregating a composed derived column keeps its home
 - **WHEN** the query aggregates `max(customer.last_amount)` grouped by `customer.name`
