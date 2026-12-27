@@ -4040,6 +4040,18 @@ type-rename-move = ">=0.14.0,<0.15"
 typing-extensions = ">=4.4"
 
 [[package]]
+name = "lkml"
+version = "1.3.7"
+description = "A speedy LookML parser implemented in pure Python."
+optional = false
+python-versions = "*"
+groups = ["main"]
+files = [
+    {file = "lkml-1.3.7-py2.py3-none-any.whl", hash = "sha256:ce54c517f81fbd21d452038be9e2504fa02951a5bc30f7d7f1eb552c1f3f2b39"},
+    {file = "lkml-1.3.7.tar.gz", hash = "sha256:51dc9f1b7e74cd7a00e0dbbf06fb573952015328f1f4a3a0730d444444a8ae7a"},
+]
+
+[[package]]
 name = "lxml"
 version = "6.2.1"
 description = "Powerful and Pythonic XML processing library combining libxml2/libxslt with the ElementTree API."
@@ -9588,4 +9600,4 @@ trino = ["trino"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "3ac662c71a0e29872ae2af4d33184258403b4dcdfe8931e9cdbbb3dd713c474b"
+content-hash = "40584066eaeab1dd51ab9c71f78183ca49f3c14750219b2ccf3b3c75bd355160"

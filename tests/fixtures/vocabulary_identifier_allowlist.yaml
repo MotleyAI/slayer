@@ -556,6 +556,45 @@ carve_outs:
   - {name: joins, file: slayer/live_schema/schema_drift.py, reason: "SQL JOIN as an operation"}
   - {name: live_columns, file: slayer/live_schema/schema_drift.py, reason: "physical database or result-set column"}
   - {name: live_columns, file: slayer/live_schema/type_refinement.py, reason: "physical database or result-set column"}
+  - {name: model, file: slayer/lookml/converter.py, reason: "LookML's own word (foreign format)"}
+  - {name: model_builds, file: slayer/lookml/converter.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/converter.py, reason: "LookML's own word (foreign format)"}
+  - {name: _derived_column, file: slayer/lookml/derived.py, reason: "LookML's own word (foreign format)"}
+  - {name: column, file: slayer/lookml/derived.py, reason: "LookML's own word (foreign format)"}
+  - {name: columns, file: slayer/lookml/derived.py, reason: "LookML's own word (foreign format)"}
+  - {name: _JOIN_TYPES, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _drop_join, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _join_field, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _join_marker, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _join_view, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _joins, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _readable_join, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: column, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: join, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: join_type, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: joins, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: measure, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/importer.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/importer.py, reason: "LookML's own word (foreign format)"}
+  - {name: models_by_datasource, file: slayer/lookml/importer.py, reason: "LookML's own word (foreign format)"}
+  - {name: LookmlModel, file: slayer/lookml/models.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/models.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/models.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/report.py, reason: "LookML's own word (foreign format)"}
+  - {name: _MODEL_SUFFIX, file: slayer/lookml/resolver.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/resolver.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/resolver.py, reason: "LookML's own word (foreign format)"}
+  - {name: _measure, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: _measure_expression, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: _measure_order, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: _single_measure, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: column, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: columns, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: derived_columns, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: measure, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: measures, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
   - {name: columns, file: slayer/mcp/server.py, reason: "physical database or result-set column"}
   - {name: _columns, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}

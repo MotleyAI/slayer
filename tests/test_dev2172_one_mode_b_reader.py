@@ -108,6 +108,7 @@ IDENTIFIER_REGEX_SITES = {
     ("engine/legacy_references.py", "_OLD_PLAIN_SOURCE_RE"): "spellings superseded before quoted names",
     ("engine/legacy_references.py", "_OLD_PLAIN_NAME_RE"): "spellings superseded before quoted names",
     ("facade/translator.py", "_COMMAND_SET_NAME_RE"): "PostgreSQL SET parameter names",
+    ("lookml/expressions.py", "IDENTIFIER"): "column names in LookML's SQL",
     ("ir/variables.py", "_BOUND_VARIABLE_RE"): "{variable} placeholders",
     ("otel/logs.py", "_IDENTIFIER"): "log attribute names",
     ("sql/dialects/snowflake.py", "_SAFE_SNOWFLAKE_IDENT"): "Snowflake identifiers",
