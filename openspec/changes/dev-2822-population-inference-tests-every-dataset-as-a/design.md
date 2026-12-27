@@ -27,7 +27,7 @@ no arc42 or `.c4` edit.
 ## Decisions
 
 1. **The candidates are the possible determiners (default).** New pure
-   `possible_determiners(items, *, candidates, datasets_by_name, associate) -> list[str]` in
+   `possible_determiners(*, items, candidates, datasets_by_name, associate) -> list[str]` in
    `slayer/engine/population/inference.py`, an order-preserving filter of `candidates`. A candidate is kept iff
    for every item one holds:
    - (a) it reaches the item's anchor (`find_anchor(head, quoted=False, reader=None, …)`) along oriented hops each
