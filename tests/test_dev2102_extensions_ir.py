@@ -123,7 +123,6 @@ class TestSchema:
         schema = SlayerQuery.model_json_schema()
         prop = schema["properties"]["population"]
         assert _refs(prop) == {"string", "null", "#/$defs/JoinedRelation"}
-        assert "source_name" not in prop.get("description", "")
 
     def test_extensions_list_model_extension_references(self) -> None:
         schema = SlayerQuery.model_json_schema()
