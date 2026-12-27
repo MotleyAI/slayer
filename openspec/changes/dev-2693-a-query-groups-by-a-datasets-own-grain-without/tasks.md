@@ -38,9 +38,9 @@
 
 - [x] 6.1 Apply the two approved arc42 clauses to `architecture/semantics.arc42.md` verbatim from design.md decisions 4 and 5; verify `poetry run la-arch-check` passes
 - [x] 6.2 Update `docs/concepts/queries.md`, `docs/concepts/expressions.md`, the queries and aggregations help topics, the SLayer SQL reference and the query tool's `dimensions` description (one short clause); state that a key must be a declared field and may be `hidden`; verify the help-topic and MCP surface budget tests pass
-- [ ] 6.3 Draft the GitHub issue 579 reply (what works, the two former limits and their answers) in the PR description; post it only with the user's go-ahead
+- [x] 6.3 Draft the GitHub issue 579 reply (what works, the two former limits and their answers) in the PR description; post it only with the user's go-ahead
 
 ## 7. Gates
 
-- [ ] 7.1 Run the local test scope (`la-affected-tests --base main` plus the goldens the association identity change reaches); re-bless only goldens whose values are unchanged and list them in the PR
+- [x] 7.1 Run the local test scope (`la-affected-tests --base main` plus the goldens the association identity change reaches); re-bless only goldens whose values are unchanged and list them in the PR
 - [x] 7.2 Run `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `npx -y likec4@1.47.0 validate architecture`; verify all pass with no new baseline entries
