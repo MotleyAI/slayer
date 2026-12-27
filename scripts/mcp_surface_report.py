@@ -1,6 +1,7 @@
 """Print the size of the MCP tool surface ``slayer mcp`` serves: chars and estimated tokens per tool, per group, total.
 
-    poetry run python scripts/mcp_surface_report.py [--read-only-storage] [--always-load-query]
+    poetry run python scripts/mcp_surface_report.py [--flavor json|sql] [--toolset all|query] [--read-only-storage]
+        [--always-load-query]
 """
 
 from __future__ import annotations
@@ -105,9 +106,16 @@ def render(result: SurfaceReport) -> str:
     return "\n".join([header, *lines]) + "\n"
 
 
+def configuration(args: argparse.Namespace) -> str:
+    """The flavour, toolset and storage mode ``args`` select, as one line."""
+    config = tool_config(args)
+    storage = "read-only storage" if config["read_only_storage"] else "writable storage"
+    return f"flavor {config['flavor']}, toolset {config['toolset']}, {storage}"
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    sys.stdout.write(render(report(tools=served_tools(args))))
+    sys.stdout.write(f"{configuration(args)}\n\n{render(report(tools=served_tools(args)))}")
 
 
 if __name__ == "__main__":
