@@ -87,6 +87,14 @@ class DataType(StrEnum, metaclass=_DataTypeType):
         return _KINDS[self] is TypeKind.TIME
 
 
+#: Each logical type as Mode B casts to it.
+CAST_TYPES: dict[DataType, str] = {
+    DataType.STRING: "VARCHAR", DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
+    DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.TIME: "TIME", DataType.DATETIME: "TIMESTAMP",
+    DataType.DATETIME_TZ: "TIMESTAMPTZ",
+}
+
+
 #: The one wire → kind table.
 _KINDS: dict[DataType, TypeKind] = {
     DataType.STRING: TypeKind.TEXT, DataType.INTEGER: TypeKind.INT, DataType.DECIMAL: TypeKind.DECIMAL,

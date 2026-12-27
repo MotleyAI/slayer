@@ -31,7 +31,7 @@ FROM orders GROUP BY 1
    metric), `customers.regions.name`: the engine routes each to the population. A bare name is an alias of the
    query, else a model-scoped metric of a semantic model ([help:datasets](help:datasets)).
 5. **Group by readable labels.** Group by a name (`customers.regions.name`), never by an id alone unless ids
-   are asked for; when a name may repeat (people, products), by the id and the name.
+   are asked for; when a name may repeat (people, products), by its dataset's rows (`customers.*`) and the name.
 6. **Return only the columns asked for.** Sort by a value without returning it. Add a limit for a top N, and
    for a list asked for in full, one covering it: without a limit a response stops at 20 rows.
 

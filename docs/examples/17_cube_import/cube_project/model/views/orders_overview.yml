@@ -1,7 +1,8 @@
-# A Cube view owns no table — it becomes a thin SLayer facade dataset over the
-# `orders` join path. Included dimensions become derived fields; included
-# measures become dataset metrics. No `prefix`, no `default_filters`, so the
-# included `region` stays named `region` and no WHERE is always applied.
+# A Cube view owns no table — it becomes a SLayer composite dataset with base
+# `orders` and member `customers`, joined as the `orders` cube joins them.
+# Included members are read from the cubes' datasets, never copied. No
+# `prefix`, no `default_filters`, so the included `region` stays named `region`
+# and no WHERE is always applied.
 views:
   - name: orders_overview
     cubes:

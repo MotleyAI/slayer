@@ -144,15 +144,14 @@ class _Walker:
     ) -> None:
         self.out: List[RootDisposition] = []
         self.homes = homes
-        n_grain = prebound.n_dims + prebound.n_time_dimensions
         self.classes = position_classes(
-            prebound.declared_metrics, n_grain=n_grain, attached_filters=attached_filters,
+            prebound.declared_metrics, grain=prebound.grain_keys, attached_filters=attached_filters,
         )
         self.row_attach_names: Dict[ValueKey, List[str]] = {}
         self.crossing = crossing_local_root_predicate(scope=scope, bundle=bundle, homes=homes)
         self.host = scope.population
         self.bundle = bundle
-        self.grain = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
+        self.grain = prebound.grain_keys
         self.active_td = prebound.main_time_key
         self.transforms = transforms
         self.host_cells = transforms.rows_are_host_cells and all(

@@ -403,10 +403,19 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + 'Define a derived field that extracts a comparable value instead, e.g. sql="payload->>\'status\'" with type TEXT.',
          category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_partition_rows_keyed", exc="PartitionKeyWithoutPrimaryKeyError",
-         message="The partition_by key names the rows of …, which declares no primary key."
+         message="… names the rows of …, which declares no primary key."
          + AT + "…"
-         + SUGGEST + "Declare `primary_key` on the fields that identify a row of …, or partition by those fields.",
+         + SUGGEST + "Declare `primary_key` on the fields that identify a row of …, or name those fields.",
          category="checker", family="local-partitioned", user=True, owner="checker"),
+    _row(module=_EE, function="check_raw_rows_dataset_dimension", exc="DistinctDimensionValuesError",
+         message="distinct_dimension_values=False lists rows ungrouped, but the dimension … groups by the rows of …."
+         + AT + "dimension …"
+         + SUGGEST + "Name the fields to list, or set distinct_dimension_values=True (the default) to group.",
+         category="checker", family="positions", user=True, owner="checker"),
+    _row(module=_EE, function="check_result_has_a_column", exc="NoResultColumnError",
+         message="The result would hold no column: every dimension is a dataset dimension and there is no metric."
+         + SUGGEST + "Add a dimension or a metric.",
+         category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dim_name_collision", exc="NameCollisionError",
          message="The computed dimension name collides with a query metric of the same name."
          + AT + "dimension …"
