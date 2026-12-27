@@ -387,7 +387,8 @@ async def statement_mismatch(engine: "SlayerQueryEngine", text: str, stored: Seq
 
 
 def statement_warning(*, entity: str, reason: str) -> str:
-    """The warning for a stored statement of ``entity`` that does not stand for its stored query."""
+    """The one-line warning for a stored statement of ``entity`` that does not stand for its stored query."""
+    reason = "; ".join(line.strip() for line in reason.splitlines() if line.strip())
     return (f"{entity}: its stored statement {reason}. The stored query is what runs; save the statement again to "
             "store the query it converts to.")
 
