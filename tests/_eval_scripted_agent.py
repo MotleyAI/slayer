@@ -29,7 +29,7 @@ from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from acp import schema as v1
 from acp.experimental import AgentProtocolRouter
@@ -81,6 +81,13 @@ def _children() -> list[int]:
             if int(fields[1]) == me:
                 out.append(int(entry.name))
     return out
+
+
+class _PromptResponse(v1.PromptResponse):
+    """A v1 prompt reply that keeps ``usage`` on the wire: ACP marks it unstable, and SDK 1.2 dropped it from the model
+    while the Claude adapter still sends it."""
+
+    model_config = ConfigDict(extra="allow")
 
 
 def _options(version: int, chosen: dict[str, str]) -> list[Any]:
@@ -261,7 +268,7 @@ class ScriptedV1(Scripted):
     async def prompt(self, session_id: str, prompt: list[Any], **_: Any) -> v1.PromptResponse:
         text = "".join(getattr(block, "text", "") for block in prompt)
         stop, _turn = await self._run_turn(session_id, text)
-        return v1.PromptResponse.model_validate({"stopReason": stop, "usage": self._usage()})
+        return _PromptResponse.model_validate({"stopReason": stop, "usage": self._usage()})
 
     async def cancel(self, session_id: str, **_: Any) -> None:
         self._cancel()
