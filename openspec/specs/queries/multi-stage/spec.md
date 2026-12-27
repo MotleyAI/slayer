@@ -161,7 +161,10 @@ through several upstream stages SHALL still be inherited once.
 
 An inherited edge SHALL keep the source edge's name and target dataset (never re-resolved
 to a same-named stage), keep a stored edge's join type, and be a LEFT edge when inherited
-from a query-declared relationship. Filters SHALL NOT affect inheritance: neither the
+from a query-declared relationship. A hop into a stage over an edge the stage inherits SHALL
+be spelled by the stage's name; that edge's name, which its population's edge also carries,
+SHALL spell the hop only where no other edge incident to the dataset the hop leaves does.
+Filters SHALL NOT affect inheritance: neither the
 stage's filters nor its population's model filters remove an edge, and the target's model
 filters apply on the inherited hop as on any hop. A stage that restricts its population — by a
 filter (a metric filter included), or by reading a restricted population or upstream stage —
@@ -197,6 +200,10 @@ model wherever it is consumed. They are derived on every read and never stored.
 #### Scenario: Onward traversal through an inherited edge
 - **WHEN** `customers` relates to `regions`, and a later stage over a stage grouped by `orders.customer_id` selects `customers.regions.name`
 - **THEN** it returns the hand-computed values
+
+#### Scenario: A hop into a stage over an inherited named edge is spelled by the stage
+- **WHEN** `orders` relates to `customers` by the relationship named `buyer`, a saved query-backed dataset `v1` over `orders` passes `orders.buyer.id` through as `id` and `orders.buyer.tier` as `tier` with the filter `orders.buyer.tier = 'gold'`, and a query over `orders` groups by `v1.tier` and counts `orders.*`
+- **THEN** it returns `(gold, 2)` and `(NULL, 2)`, `orders.buyer.tier` in the same query still reaches `customers`, and no hop is refused as ambiguous
 
 #### Scenario: An edge is inherited in the reverse direction
 - **WHEN** a stage over `customers` has dimensions `customer_id` and `region`, `orders` stores the relationship to `customers`, and the next stage over that stage measures `sum(orders.amount)` by `region`
