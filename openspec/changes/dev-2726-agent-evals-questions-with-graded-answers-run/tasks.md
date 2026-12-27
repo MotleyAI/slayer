@@ -8,16 +8,16 @@ change to the spec or design it needs; do not work around it.
   adapter's README and `src/` at the pinned version (`gh api repos/agentclientprotocol/claude-agent-acp/...`). Verify
   by listing, in the PR description, the exact `_meta` keys that give: no built-in tools, no settings sources, no
   memory, the model, the effort, the appended system prompt.
-- [ ] 1.2 Confirm the `agent-client-protocol` Python SDK's client side can speak both ACP protocol versions 1 and 2
+- [x] 1.2 Confirm the `agent-client-protocol` Python SDK's client side can speak both ACP protocol versions 1 and 2
   (config option id field `id` vs `configId`, `session/set_config_option`). Verify with a scripted agent for each
   version in the test helpers.
-- [ ] 1.3 Confirm how a session's system prompt is set for a generic `acp` agent in each protocol version (the SDK's
+- [x] 1.3 Confirm how a session's system prompt is set for a generic `acp` agent in each protocol version (the SDK's
   `new_session(system_prompt=...)`). If a version has no system-prompt field, STOP and ask: the spec says the
   contract is in the system prompt and the prompt is the question.
-- [ ] 1.4 Confirm DuckDB's JSON reader types ISO date and timestamp strings as DATE and TIMESTAMP, decimals written
+- [x] 1.4 Confirm DuckDB's JSON reader types ISO date and timestamp strings as DATE and TIMESTAMP, decimals written
   as JSON numbers as numeric, and null-only columns without error. Verify with the `evals/grading` "arrive as"
   scenarios; on a mismatch STOP and ask.
-- [ ] 1.5 Confirm what the query tool's JSON looks like for a positional result (`columns` / `rows`) with repeated
+- [x] 1.5 Confirm what the query tool's JSON looks like for a positional result (`columns` / `rows`) with repeated
   names and for an empty result, by calling the tool in a test. Verify the grader handles the bare list, the
   `{"data": ...}` and the `{"columns", "rows"}` shapes.
 - [ ] 1.6 Check whether a shared YAML reader for SLayer-owned text exists by then (a `slayer.core` loader); use it
@@ -30,27 +30,27 @@ script chosen per test through `env`) that calls the SLayer server it is given; 
 `litellm.acompletion`; a real `slayer mcp --read-only-storage` subprocess over a temporary SQLite store seeded by an
 existing fixture. CLI tests go through `tests/_cli_inprocess.py`. None is marked `integration`.
 
-- [ ] 2.1 `evals/declaration`: one test per scenario (loading, unknown keys, literal text, agent rules, eval and case
+- [x] 2.1 `evals/declaration`: one test per scenario (loading, unknown keys, literal text, agent rules, eval and case
   fallbacks, assertion rules, merged files, problems reported together, launch-command and credential checks).
   Verify each fails before implementation.
-- [ ] 2.2 `evals/command`: one test per scenario (files, concurrency bound, missing extra, `--select` forms and
+- [x] 2.2 `evals/command`: one test per scenario (files, concurrency bound, missing extra, `--select` forms and
   globs, empty selection, `--agents` rules, exit statuses, console lines, the output file's lifecycle, whole lines
   under concurrency, interruption, sample and tool-output caps, `isolation`). Verify each fails before implementation.
-- [ ] 2.3 `evals/agents`: one test per scenario (read-only server, unchanged store, environment, prompt and system
+- [x] 2.3 `evals/agents`: one test per scenario (read-only server, unchanged store, environment, prompt and system
   prompt, permissions, both protocol versions, answer parsing, the `claude_code` session request and launch command,
   `acp` model and effort options and refusals, foreign tool calls, timeout, token budget, refusal / empty / crash /
   failed start, no process left behind). Verify each fails before implementation.
-- [ ] 2.4 `evals/grading`: one test per scenario (re-run through the tool, ignored and refused arguments, tool error,
+- [x] 2.4 `evals/grading`: one test per scenario (re-run through the tool, ignored and refused arguments, tool error,
   cut and uncut responses, columns check, data test outcomes and value types, repeated names, judge verdicts and
   inputs, trial / case / eval statuses). Verify each fails before implementation.
-- [ ] 2.5 Usage reporting: `cli:eval` is a known usage key and `slayer eval` reports under it
+- [x] 2.5 Usage reporting: `cli:eval` is a known usage key and `slayer eval` reports under it
   (`tests/test_usage_reporting_payload.py` pattern). Verify the test fails before implementation.
-- [ ] 2.6 Status rules as pure-function tests over small tables of trial statuses, so the classification is pinned
+- [x] 2.6 Status rules as pure-function tests over small tables of trial statuses, so the classification is pinned
   without running agents. Verify they fail before implementation.
 
 ## 3. Implementation (pr-implement)
 
-- [ ] 3.1 `pyproject.toml`: add optional `agent-client-protocol`, the extra `evals = ["litellm",
+- [x] 3.1 `pyproject.toml`: add optional `agent-client-protocol`, the extra `evals = ["litellm",
   "agent-client-protocol"]`, and both to `all`; `poetry lock`. Verify `poetry install -E all` succeeds.
 - [ ] 3.2 `slayer/evals/`: declaration models (Pydantic) and loader with every pre-run check. Verify 2.1 passes.
 - [ ] 3.3 Selection (`--select`, `--agents`). Verify the selection tests of 2.2 pass.

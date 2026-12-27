@@ -107,7 +107,7 @@ Constraints in SLayer:
     text.** The query tool's JSON names no columns for an empty result. (default)
 23. **Trial statuses, case statuses and eval statuses follow MetricFlow's rules**, including "every trial runs". (default)
 24. **`result` is typed by DuckDB's inference over the tool's JSON values.** (codex) The first draft took types from
-    `result_columns`, which carry none.
+    `result_columns`, which carry none. A text column of ISO date-times is a timestamp (decision 36).
 25. **A result with repeated column names fails each data test.** (codex) Codex proposed minted internal names; the
     agent chose the binding that repeats names and a test could not name those columns.
 26. **One writer for the output file**: whole lines, flushed, never interleaved. (codex)
@@ -123,6 +123,13 @@ Constraints in SLayer:
 32. rejected (codex): **bind the declared query to a recorded tool call.** The declared arguments are not trusted:
     the harness runs them itself through the read-only tool.
 33. rejected (codex): **the `evals` extra and `openspec/specs/evals` do not exist.** This change creates both.
+34. **A session that cannot carry a system prompt gets the instructions and the contract at the head of its prompt.**
+    (user) ACP v1 sends `systemPrompt` only to an agent advertising it; `agent-client-protocol` 1.1 has no v2 field.
+    Weighed: refusing such an agent.
+35. **`agent-client-protocol` stays on its stable release; `claude_code` speaks ACP v1**, so its contract is always a
+    system prompt. (user) Weighed: requiring 1.2.0rc2; a hand-built v2 request.
+36. **A text column whose every non-null value is an ISO 8601 date-time is a timestamp in `result`.** (user) DuckDB's
+    JSON reader types the tool's `T`-separated date-times as text. Weighed: text with a documented cast.
 
 ## Approach
 
@@ -137,7 +144,7 @@ Constraints in SLayer:
 - **Loading `result`.** The tool's JSON rows are handed to DuckDB's JSON reader, which infers the types; the
   statement creating the table is built as a sqlglot AST and the rows are bound, never spliced into SQL text
   (principle 4). The user's test SQL runs as written. An empty result with no declared columns still needs a table:
-  give it one placeholder text column.
+  give it one placeholder text column. A text column whose values all cast to a timestamp is then cast (decision 36).
 - **Declared query arguments.** `format` and `show_sql` are dropped, `format: json` is set, and everything else is
   passed to the tool untouched, so the tool's own input handling and warnings apply.
 - **Output.** Records are Pydantic models; lines are written with `encode_json` from `slayer.core.format`

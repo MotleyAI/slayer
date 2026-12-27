@@ -30,19 +30,26 @@ The prompt SHALL be the case's question, followed, when the case declares column
 return these columns, named exactly so; it may return others:" and one line per column with its name and description.
 
 The session's system prompt SHALL end with the agent's `instructions`, if any, followed by the answer contract of this
-capability. The trial SHALL grant a permission request for a tool of the SLayer server and refuse every other.
+capability. When the session cannot carry a system prompt (the agent advertises no
+`sessionCapabilities.systemPrompt`, or its protocol version has no field the harness can send), the prompt SHALL be
+that text, a blank line, then the prompt described above. The trial SHALL grant a permission request for a tool of the SLayer server and refuse every other.
 
 #### Scenario: The prompt carries the question and the columns
 - **WHEN** a case asks "What is the total revenue?" and declares the column `revenue` described "The total"
 - **THEN** the agent's prompt holds the question, the columns sentence and a line with `revenue` and "The total"
 
 #### Scenario: A case without columns sends the question alone
-- **WHEN** a case declares no columns
+- **WHEN** a case declares no columns and the session carries a system prompt
 - **THEN** the agent's prompt is the question
 
 #### Scenario: Instructions precede the contract
 - **WHEN** an agent declares `instructions: Prefer saved metrics.`
 - **THEN** the session's system prompt holds that text and, after it, the answer contract
+
+#### Scenario: An agent without system-prompt support gets the contract in its prompt
+- **WHEN** an `acp` agent that advertises no system-prompt support declares `instructions: Prefer saved metrics.`
+- **THEN** the session request carries no system prompt, and the prompt is that text, the answer contract, a blank
+  line and the question
 
 #### Scenario: A SLayer tool is permitted
 - **WHEN** the agent asks permission to call the SLayer server's `query` tool
@@ -92,7 +99,7 @@ trial SHALL fail with the reason that the agent did not end with the answer obje
   end with the answer object
 
 ### Requirement: A claude_code agent is fenced to SLayer's tools
-A `claude_code` agent SHALL run Claude Code through its ACP adapter: the `claude-agent-acp` executable when one is on
+A `claude_code` agent SHALL run Claude Code through its ACP adapter over ACP version 1: the `claude-agent-acp` executable when one is on
 the path, else the adapter at the version SLayer pins, run through `npx`. Its session SHALL have none of Claude
 Code's built-in tools, no MCP server but SLayer's, no user or project settings, no memory, the model named after
 `anthropic/` in `ai_model`, and the agent's `reasoning_effort`.

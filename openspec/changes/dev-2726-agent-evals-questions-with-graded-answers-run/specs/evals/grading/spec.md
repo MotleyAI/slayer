@@ -67,7 +67,9 @@ columns, so the check SHALL pass for it.
 
 ### Requirement: A data test runs over the result as a table
 A `data_test` SHALL run its SQL in a new in-memory DuckDB database holding one table, `result`, with the result's
-columns and rows; each column's type SHALL be the one DuckDB infers from the JSON values the query tool returned. For
+columns and rows; each column's type SHALL be the one DuckDB infers from the JSON values the query tool returned,
+except that a text column whose every non-null value is an ISO 8601 date-time SHALL be a timestamp (with time zone
+when the values carry an offset). For
 a result with no rows, `result` SHALL be an empty table whose columns are the case's declared columns, as text. The
 assertion SHALL pass when the SQL returns no row and fail when it returns any, its message giving the number of rows
 returned and the first of them, at most 10. Nothing SHALL be written to the datasource.
