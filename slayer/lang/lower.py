@@ -736,7 +736,7 @@ class Lowering:
         if len(found) > 1:
             raise SlayerSqlRelationError(name=written, candidates=candidates, ambiguous=True)
         if not found:
-            raise self.unknown_relation(parts, ctes=ctes)
+            raise await self.unknown_relation(parts, ctes=ctes)
         model, name = found[0]
         dataset = await self.resolver.dataset(model=model, name=name)
         self.anchor = self.anchor or dataset.name
@@ -746,16 +746,18 @@ class Lowering:
         """Refuse ``name`` when no callable of the statement's datasource has it."""
         await self.resolver.check_call(name, data_source=self.data_source or self.prefer)
 
-    def unknown_relation(self, parts: Sequence[SqlName], *, ctes: Sequence[str]) -> SlayerSqlRelationError:
+    async def unknown_relation(self, parts: Sequence[SqlName], *, ctes: Sequence[str]) -> SlayerSqlRelationError:
         """``parts`` naming no relation: its guess, and the datasets it lists (a ``<model>.<dataset>`` name its model's,
-        a bare name those in scope when few)."""
+        a bare name those in scope when few), all of the statement's datasource once it has one."""
         assert self._models is not None
+        models = [m for m in self._models if self.data_source in (None, m.data_source)]
+        aliases = [m for m in self._aliases if self.data_source in (None, m.data_source)]
         if len(parts) == 2:
-            owners = [m for m in (*self._models, *self._aliases) if same_name(parts[0], m.name)]
-            listed = listed_datasets(owners)
+            owners = [m for m in (*models, *aliases) if same_name(parts[0], m.name)]
+            listed = await listed_datasets(owners, resolver=self.resolver)
         else:
-            listed = bare_listing(self._models) if len(parts) == 1 else []
-        guess = relation_guess(parts, models=[*self._models, *self._aliases], ctes=ctes)
+            listed = await bare_listing(models, resolver=self.resolver) if len(parts) == 1 else []
+        guess = relation_guess(parts, models=[*models, *aliases], ctes=ctes)
         return SlayerSqlRelationError(name=written_name(parts), candidates=listed, suggestion=guess)
 
     def is_stage(self, population: Any) -> bool:

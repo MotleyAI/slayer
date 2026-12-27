@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+import yaml
 
 from slayer.core.errors import SlayerSqlSyntaxError, UnknownFunctionError
 from slayer.core.syntax import parse_statement
@@ -21,6 +22,7 @@ from tests._slayer_sql_fixtures import (
     COLUMN_ERROR, MODULE_LOOP, RELATION_ERROR, SYNTAX_ERROR, Backend, assert_rows, refused, run, seal_database,
 )
 from tests._slayer_sql_suggestion_fixtures import MANY, OTHER_DS, Shop, caller, shop_engine
+from tests._slayer_sql_surfaces import store_dir
 
 SCOTT = {"emp", "dept", "salgrade", "pet", "bonus"}
 
@@ -204,6 +206,27 @@ async def test_a_dataset_of_another_datasource_is_never_suggested(variant: Any) 
     assert "orders" not in last_segments(error)
     assert re.search(r"\borders\b", listed_text(error)) is None, str(error)
     assert SCOTT <= last_segments(error)
+
+
+@MODULE_LOOP
+async def test_a_join_miss_is_guessed_in_the_statements_datasource(variant: Any) -> None:
+    engine = await variant(Shop(data_source=OTHER_DS))
+    error = await refused(engine, "SELECT 1 AS x FROM scott_model.emp JOIN ordrs ON TRUE", RELATION_ERROR)
+    unguessed(error)
+    assert "orders" not in last_segments(error)
+    assert SCOTT <= last_segments(error)
+
+
+async def test_a_dataset_that_does_not_load_is_never_listed(tmp_path: Path) -> None:
+    async with shop_engine("duckdb", tmp_path) as engine:
+        broken = store_dir(tmp_path) / "models" / QUERY_DS / "broken.yaml"
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_text(yaml.safe_dump({"version": 14, "name": "broken", "data_source": QUERY_DS,
+                                          "columns": [{"name": "id"}]}), encoding="utf-8")  # no source: never loads
+        error = await refused(engine, "SELECT 1 AS x FROM ordrs", RELATION_ERROR)
+    guessed(error, "orders")
+    assert "broken" not in last_segments(error)
+    assert {"orders", "customers"} <= last_segments(error)
 
 
 @MODULE_LOOP

@@ -37,14 +37,18 @@ def relation_guess(written: Sequence[SqlName], *, models: Sequence[CatalogModel]
     return guess_text(_path(by_text[guess]) if guess is not None else None)
 
 
-def listed_datasets(models: Sequence[CatalogModel]) -> List[str]:
-    """The ``<model>.<dataset>`` names of ``models``' datasets an error lists: none hidden."""
-    return list(dict.fromkeys(f"{m.name}.{d}" for m in models for d in m.datasets if d not in m.hidden))
+async def listed_datasets(models: Sequence[CatalogModel], *, resolver: CatalogResolver) -> List[str]:
+    """The ``<model>.<dataset>`` names of ``models``' datasets an error lists: none ``resolver`` leaves unlisted."""
+    out: List[str] = []
+    for model in models:
+        unlisted = set(await resolver.unlisted(model))
+        out += [f"{model.name}.{d}" for d in model.datasets if d not in unlisted]
+    return list(dict.fromkeys(out))
 
 
-def bare_listing(models: Sequence[CatalogModel]) -> List[str]:
+async def bare_listing(models: Sequence[CatalogModel], *, resolver: CatalogResolver) -> List[str]:
     """The datasets in scope an unknown bare relation name lists: at most ``MAX_LISTED``, else none."""
-    listed = listed_datasets(models)
+    listed = await listed_datasets(models, resolver=resolver)
     return listed if len(listed) <= MAX_LISTED else []
 
 

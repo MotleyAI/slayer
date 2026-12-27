@@ -65,8 +65,7 @@ class StorageCatalog:
             out += held
             every = [d for m in held for d in m.datasets]
             if every or data_source in registered:
-                out.append(CatalogModel(name=data_source, data_source=data_source, datasets=every, alias=True,
-                                        hidden=[d for m in held for d in m.hidden]))
+                out.append(CatalogModel(name=data_source, data_source=data_source, datasets=every, alias=True))
         return out
 
     async def _datasource_catalog(self, data_source: str, *, documents: List[str],
@@ -87,10 +86,7 @@ class StorageCatalog:
                 members[owner].append(dataset)
         if standalone:
             members.setdefault(data_source, []).extend(standalone)
-        loaded = await self._source_datasets(data_source) if datasets else {}
-        hidden = {name for name, dataset in loaded.items() if dataset.hidden}
-        return [CatalogModel(name=name, data_source=data_source, datasets=held, hidden=[d for d in held if d in hidden])
-                for name, held in members.items()]
+        return [CatalogModel(name=name, data_source=data_source, datasets=held) for name, held in members.items()]
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         if model.alias:  # the same relation as through the model holding it
@@ -176,6 +172,10 @@ class StorageCatalog:
             if target is not None and not target.hidden:
                 relationships.append(edge)
         return dataset.model_copy(update={"measures": measures, "relationships": relationships})
+
+    async def unlisted(self, model: CatalogModel) -> List[str]:
+        loaded = await self._source_datasets(model.data_source)
+        return [d for d in model.datasets if d not in loaded or loaded[d].hidden]
 
     async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
         sources = [data_source] if data_source is not None else await self.storage.list_datasources()
