@@ -1,7 +1,8 @@
 # Upgrading queries over a joined population
 
 Read this page if you have JSON queries from SLayer 2.3 to 2.6 whose `population` has `joins` and whose metrics are
-plain aggregations, such as `sum(o.order_total)`. You can skip it if your queries only use saved metrics, or SQL.
+plain aggregations, such as `sum(o.order_total)`. You can skip it if your queries only use saved metrics. If you
+only send SQL, read [SLayer SQL](#slayer-sql) alone.
 
 An aggregation over a joined population now counts each row of the aliases it reads once. Before, it counted a row
 once for every row the join matched it with, so a one-to-many join inflated the total.
@@ -54,6 +55,7 @@ The response has a `repeated_rows` warning, because the sum runs over rows the j
 
 ## SLayer SQL
 
-A statement is not affected. `SUM(o.order_total)` over a written join keeps SQL's meaning, and now carries the
-`repeated_rows` warning. `AGG(SUM(o.order_total))` counts each order once. See
+A statement returns the same rows as before. `SUM(o.order_total)` over a written join keeps SQL's meaning, and now
+carries the `repeated_rows` warning. With `to_many_handling = 'error'` the statement is now refused instead.
+`AGG(SUM(o.order_total))` counts each order once. See
 [SLayer SQL](../interfaces/slayer-sql.md#count-each-row-once-over-a-join).

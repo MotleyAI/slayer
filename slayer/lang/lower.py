@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Collection
 from decimal import Decimal
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -37,7 +37,7 @@ from slayer.lang.native import Native, WrittenPart
 from slayer.lang.options import ITEM_KEYS, read_extensions, read_options, read_settings
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
-from slayer.lang.staged_joins import naked_aggregates, staged_join
+from slayer.lang.staged_joins import naked_aggregates, staged_join, unwrapped_query
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
@@ -457,6 +457,8 @@ class Lowering:
         self._staged_aggregates: Dict[int, List[str]] = {}
         self._staged_shown: Dict[int, str] = {}
         self.respelled: Dict[str, str] = {}
+        #: The ``native_names`` queries whose ``AGG(<aggregate>)`` calls were read as their aggregates.
+        self._unwrapped: List[SqlQuery] = []
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
         #: pinned to; minted against the statement's names.
         self.unit = mint("unit", taken=())
@@ -503,11 +505,23 @@ class Lowering:
         return f"_sql_{self._relationships}"
 
     # ---- a naked aggregate over a written join -------------------------------
-    def staged(self, query: SqlQuery) -> SqlQuery:
-        """``query`` read over its join's raw rows when it holds a naked duplicate-sensitive aggregate over it."""
-        staged = staged_join(query, mint=self._rows_name)
+    def unwrapped(self, query: SqlQuery) -> SqlQuery:
+        """``query`` with each ``AGG(<aggregate>)`` read as its aggregate, under ``native_names`` where it does not
+        read its join's raw rows."""
+        staged = unwrapped_query(query)
         if staged is None:
             return query
+        self._unwrapped.append(staged.query)
+        return staged.query
+
+    def staged(self, query: SqlQuery, *, column_of: Callable[[Any], Optional[int]]) -> Optional[SqlQuery]:
+        """``query`` read over its join's raw rows when it holds a naked duplicate-sensitive aggregate over it
+        (``column_of``: the join's column a reference names); else ``None``."""
+        if any(query is q for q in self._unwrapped):  # its aggregates were written inside AGG
+            return None
+        staged = staged_join(query, mint=self._rows_name, column_of=column_of)
+        if staged is None:
+            return None
         for i, item in enumerate(staged.query.body.items):
             if i in staged.aggregates:
                 self._staged_aggregates[id(item.expr)] = staged.aggregates[i]
@@ -613,7 +627,7 @@ class Lowering:
         """``query`` lowered; ``outermost`` reads its select list as the outermost statement's (an input of its set
         operation); a ``SELECT`` that is no composed subquery is a stage named ``stage``."""
         if outer is None:
-            query = self.staged(query)
+            query = self.unwrapped(query)
         scope = await self.ctes(query, scope=scope)
         if isinstance(query.body, SqlSelect):
             return await _SelectLowering(self, query, scope=scope, top=top, outer=outer, outermost=outermost,
@@ -1120,6 +1134,11 @@ class _SelectLowering:
             self.owner.extension_reading(_QUALIFY, _QUALIFY)
         mark = self.owner.mark()
         await self.read_source()
+        over_rows = self.owner.staged(self.query, column_of=self.column_of) if self.outer is None else None
+        if over_rows is not None:  # a naked aggregate over a written join: read over the join's raw rows
+            self.owner.rollback(mark)
+            return await self.owner.query(over_rows, scope=self.scope, top=self.top, outermost=self.outermost,
+                                          stage=self.stage_name)
         restated = restaged(self.query, is_column=self.is_column) if not self.native_names_setting() else None
         if restated is not None:
             return await self.restaged_lowering(restated, mark=mark)
@@ -1593,6 +1612,14 @@ class _SelectLowering:
             return find_column(self.source, name, written=name.name) is not None
         except SlayerSqlColumnError:
             return True
+
+    def column_of(self, node: Ref | DottedRef) -> Optional[int]:
+        """Which column of this query's relation ``node`` names, if one."""
+        try:
+            column = resolve(self.source, node).column
+        except SlayerSqlColumnError:
+            return None  # left to its refusal
+        return next((i for i, c in enumerate(self.source.columns) if c is column), None)
 
     def native_names_setting(self) -> bool:
         """Whether the query reads names natively: its expressions are native filters as written."""

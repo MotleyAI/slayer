@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import re
 from typing import Any, Optional
 
 from slayer.core.errors import QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
-from slayer.core.syntax import parse_expr
+from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr
 from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload
 from slayer.lang.lower import Conversion
 from slayer.lang.native import WrittenPart
 from slayer.lang.staged_joins import naked_aggregates
 
-#: A raw-row column the lowering added, with the relation it is read through.
-_ADDED = re.compile(r"(?:\b(?:sql_stage_\d+|_rows\d*)\.|(?<![\w.]))(_r\d+)\b")
+#: The relations a raw-row column the lowering added is read through.
+_ADDED_RELATIONS = ("sql_stage_", "_rows")
 _BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
 _SPLIT = "split the condition into AND-ed conditions that each resolve in one typing"
 _RAW_ROWS = "aggregate the statement with GROUP BY"
@@ -89,7 +88,7 @@ def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -
     native = conversion.native_entry(entry) if part is not None and part.stage == entry.stage else None
     aggregation = _written_aggregate(warning.aggregation, part=part, entry=native) if part is not None \
         else warning.aggregation
-    staged = part.staged if part is not None and part.aggregates else _ADDED.search(warning.aggregation) is not None
+    staged = part.staged if part is not None and part.aggregates else _respelled(warning.aggregation, conversion) != warning.aggregation
     aggregation = _respelled(aggregation, conversion) or aggregation
     shown = part.text if part is not None else entry.name
     if conversion.strict:
@@ -156,6 +155,9 @@ def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
     """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written."""
     if not conversion.respelled:
         return error
+    spelled = error.spelled(lambda reference: _respelled(reference, conversion) or reference)
+    if spelled is not error:
+        return spelled
     error.args = tuple(_respelled(a, conversion) if isinstance(a, str) else a for a in error.args)
     for key, value in vars(error).items():
         if isinstance(value, str):
@@ -164,10 +166,30 @@ def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
 
 
 def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:
-    """``text`` naming each raw-row column the lowering added by the reference it holds, as written."""
+    """``text``, an expression, naming each raw-row column the lowering added by the reference it holds, as written;
+    any other text unchanged."""
     if not text or not conversion.respelled:
         return text
-    return _ADDED.sub(lambda m: conversion.respelled.get(m.group(1), m.group(0)), text)
+    try:
+        tree = parse_expr(text)
+    except ValueError:
+        return text
+    changed = False
+
+    def written(ref: Any) -> Any:
+        nonlocal changed
+        added = conversion.respelled.get(ref.name if isinstance(ref, Ref) else ref.parts[-1])
+        if added is None or isinstance(ref, DottedRef) and not (len(ref.parts) == 2 and _added_relation(ref.parts[0])):
+            return ref
+        changed = True
+        return parse_expr(added)
+    respelt = map_refs(tree, written)
+    return canonical_metric_text(respelt) if changed else text
+
+
+def _added_relation(name: str) -> bool:
+    """Whether ``name`` is a relation the lowering added: ``_rows``, ``_rows<n>`` or ``sql_stage_<n>``."""
+    return any(name.startswith(p) and (name[len(p):].isdigit() or name == "_rows") for p in _ADDED_RELATIONS)
 
 
 def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None) -> str:

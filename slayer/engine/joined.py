@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import Callable, Container, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
@@ -354,26 +355,45 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
     owner: Dict[str, Tuple[str, Optional[str]]] = {c: (a, f) for a, held in columns.items()
                                                    for f, c in held.fields.items()}
     owner.update({held.identity: (a, None) for a, held in columns.items()})
-    rules: List[Tuple[str, FrozenSet[str]]] = []
-    equated: Dict[str, Dict[str, Set[str]]] = {}
+    rules: List[Tuple[str, FrozenSet[str]]] = [(a, frozenset()) for a in columns if operands[a].singleton]
+    equated: Dict[str, Dict[str, List[FrozenSet[str]]]] = {}
+    padded = _padded(tree)
     for step in _steps(tree):
         if isinstance(step.right, JoinedOperand) and step.right.unnest is not None:
             parent = owner.get(step.right.unnest.parent)
             if parent is not None:
                 rules.append((parent[0], frozenset({step.right.alias})))
         for conjunct in split_top_level_and(step.condition) if step.condition is not None else []:
-            _equated(conjunct, owner=owner, operands=operands, into=equated)
+            _equated(conjunct, owner=owner, operands=operands, padded=padded, into=equated)
     for alias, fields in equated.items():
         rules.extend((alias, by) for by in _keyed_by(operands[alias], fields=fields))
     return RowRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_steps(relation, {}))
 
 
-def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, Set[str]]) -> List[FrozenSet[str]]:
-    """For each key of ``operand`` whose every field is equated (``fields``: field to the aliases it is equated
-    with), the aliases that pin it."""
-    return [frozenset(a for f in key for a in fields[f])
-            for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]
-            if key and all(f in fields for f in key)]
+def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, List[FrozenSet[str]]]) -> List[FrozenSet[str]]:
+    """For each key of ``operand`` whose every field is equated (``fields``: field to each alias set it is equated
+    with), each alias set that pins it: one equation per field."""
+    out: List[FrozenSet[str]] = []
+    for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]:
+        if key and all(f in fields for f in key):
+            out.extend(frozenset().union(*pick) for pick in itertools.product(*(fields[f] for f in key)))
+    return list(dict.fromkeys(out))
+
+
+def _padded(tree: JoinedTree) -> Set[str]:
+    """The aliases an outer join of ``tree`` may null-pad."""
+    out: Set[str] = set()
+    seen = [tree.first.alias]
+    for step in tree.steps:
+        right = [o.alias for o in step.right.operands()] if isinstance(step.right, JoinedTree) else [step.right.alias]
+        if isinstance(step.right, JoinedTree):
+            out |= _padded(step.right)
+        if step.type in ("left", "full"):
+            out.update(right)
+        if step.type in ("right", "full"):
+            out.update(seen)
+        seen.extend(right)
+    return out
 
 
 def _steps(tree: JoinedTree) -> List[JoinedStep]:
@@ -386,9 +406,10 @@ def _steps(tree: JoinedTree) -> List[JoinedStep]:
 
 
 def _equated(conjunct: ValueKey, *, owner: Mapping[str, Tuple[str, Optional[str]]],
-             operands: Mapping[str, SlayerDataset], into: Dict[str, Dict[str, Set[str]]]) -> None:
+             operands: Mapping[str, SlayerDataset], padded: Set[str],
+             into: Dict[str, Dict[str, List[FrozenSet[str]]]]) -> None:
     """Record ``conjunct``, an equality of an alias's field with values of other aliases (or a constant); a
-    NULL-safe one only for a field that holds no NULL."""
+    NULL-safe one only for a field that holds no NULL, of an alias no outer join null-pads."""
     if not isinstance(conjunct, ArithmeticKey) or len(conjunct.operands) != 2:
         return
     null_safe = conjunct.op == "is not distinct from"
@@ -397,14 +418,21 @@ def _equated(conjunct: ValueKey, *, owner: Mapping[str, Tuple[str, Optional[str]
     reads = [{owner[k.leaf][0] for k in walk_value_keys(o) if isinstance(k, FieldKey) and not k.path and k.leaf in owner}
              for o in conjunct.operands]
     for side, other in ((0, 1), (1, 0)):
-        column = conjunct.operands[side]
-        if not isinstance(column, FieldKey) or column.path or column.leaf not in owner:
+        pinned = _own_field(conjunct.operands[side], owner=owner)
+        if pinned is None or pinned[0] in reads[other]:
             continue
-        alias, field = owner[column.leaf]
-        if null_safe and field is not None and not _holds_no_null(operands[alias], field=field):
+        alias, field = pinned
+        if null_safe and (alias in padded or not _holds_no_null(operands[alias], field=field)):
             continue
-        if field is not None and alias not in reads[other]:
-            into.setdefault(alias, {}).setdefault(field, set()).update(reads[other])
+        into.setdefault(alias, {}).setdefault(field, []).append(frozenset(reads[other]))
+
+
+def _own_field(key: ValueKey, *, owner: Mapping[str, Tuple[str, Optional[str]]]) -> Optional[Tuple[str, str]]:
+    """The alias and field ``key`` reads as itself, if it is one alias's field."""
+    if not isinstance(key, FieldKey) or key.path or key.leaf not in owner:
+        return None
+    alias, field = owner[key.leaf]
+    return None if field is None else (alias, field)
 
 
 def _holds_no_null(operand: SlayerDataset, *, field: str) -> bool:

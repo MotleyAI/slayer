@@ -7103,15 +7103,15 @@ def _emit_stage_schema(
 def _population_aggregations(root: Optional[SlayerDataset], *,
                              datasets_by_name: Mapping[str, SlayerDataset]) -> Tuple[Aggregation, ...]:
     """The custom aggregations a raw-row stage over ``root`` reads its rows with: ``root``'s, a joined population's
-    aliases'."""
+    aliases'; a name its aliases define differently is no one aggregation of the stage's rows, and is not carried."""
     if root is None:
         return ()
-    found: Dict[str, Aggregation] = {}
+    found: Dict[str, List[Aggregation]] = {}
     rows = [datasets_by_name.get(j.to) for j in root.relationships if j.name in root.joined_aliases]
     for dataset in [root, *(r for r in rows if r is not None)]:
         for a in dataset.aggregations:
-            found.setdefault(a.name.casefold(), a)
-    return tuple(found.values())
+            found.setdefault(a.name.casefold(), []).append(a)
+    return tuple(same[0] for same in found.values() if all(a == same[0] for a in same))
 
 
 def _stage_restricts(

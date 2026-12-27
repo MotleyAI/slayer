@@ -47,7 +47,7 @@ from slayer.engine.joined import (
     carried_aliases, carried_fields, carried_stages, free_name, host_field, joint_alias_sets, joined_population,
 )
 from slayer.engine.normalization import normalize_query
-from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, union_repeated
+from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, set_repeated
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
     localize_stages,
@@ -433,9 +433,8 @@ class _StagePlanner:
             c[i].granularity == f.granularity for c in public) else None}) for i, (f, t) in enumerate(zip(public[0], types))]
         display = self._set_display(query)
         self.state.displays[relation] = display
-        # ``union all`` keeps each branch's repeated rows; every other set operation keeps distinct rows.
-        repeated = union_repeated([(s.repeated, [f.name for f in c]) for s, c in zip(schemas, public)],
-                                  fields=[f.name for f in fields]) if query.operation == "union" and query.all else {}
+        repeated = set_repeated([(s.repeated, [f.name for f in c]) for s, c in zip(schemas, public)],
+                                fields=[f.name for f in fields], operation=query.operation, keeps_all=bool(query.all))
         self.state.schemas[relation] = StageSchema(relation_name=relation, fields=fields, grain=None, display=display,
                                                    repeated=repeated)
         wrapper = SlayerQuery(

@@ -162,6 +162,27 @@ async def test_through_a_further_stage_a_limit_and_a_union(scott: SlayerQueryEng
         assert_one(response.warnings, alias="m", texts=(SELF_JOIN_ON,))
 
 
+_ROWS = {"name": "t", "population": "s", "dimensions": ["s.m_sal"], "distinct_dimension_values": False}
+_NONE = {**_ROWS, "name": "z", "filters": ["s.m_sal < 0"]}
+_DISTINCT = {"name": "d", "population": "s", "dimensions": ["s.m_sal"]}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("operation", "inputs", "total", "warned"), [
+    ("intersect", ["t", "t"], 43650, True), ("except", ["t", "z"], 43650, True),
+    ("intersect", ["t", "d"], 16275, False), ("except", ["d", "t"], None, False),
+], ids=["intersect all", "except all", "intersect all with distinct rows", "except all from distinct rows"])
+async def test_a_set_operation_keeping_duplicates_remembers(scott: SlayerQueryEngine, backend: str, operation: str,
+                                                            inputs: list, total: Any, warned: bool) -> None:
+    combined = {"name": "u", "operation": operation, "all": True, "inputs": inputs}
+    response = await scott.execute([PAIRS, _ROWS, _NONE, _DISTINCT, combined, _q("u", metrics=["sum(u.m_sal)"])])
+    assert_rows(response, [(total,)], backend=backend)
+    if warned:
+        assert_one(response.warnings, alias="m", texts=(SELF_JOIN_ON,))
+    else:
+        assert_none(response.warnings)
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize("stage", [
     {"name": "g", "population": "s", "dimensions": ["s.m_sal"], "metrics": [{"metric": "count(*)", "alias": "n"}]},
@@ -185,6 +206,57 @@ async def test_a_join_that_repeats_nothing_the_aggregation_reads(scott: SlayerQu
     response = await scott.execute([stage, _q("s", metrics=["sum(s.sal)", "sum(s.deptno)"])])
     assert_rows(response, [(29025, 310)], backend=backend)
     assert_one(response.warnings, alias="d", texts=("sum(s.deptno)", "e.deptno = d.deptno"))
+
+
+def _raw(population: Any, *dimensions: Any, name: str = "s") -> dict[str, Any]:
+    return {"name": name, "population": population, "distinct_dimension_values": False,
+            "dimensions": list(dimensions)}
+
+
+@MODULE_LOOP
+async def test_either_of_two_joins_on_a_key_pins_its_row(scott: SlayerQueryEngine, backend: str) -> None:
+    """``b`` and ``c`` each equal ``a``'s primary key: either alone matches one row of ``a``."""
+    stage = _raw(joined("emp", "a", join("inner", "emp", "b", on="a.empno = b.empno"),
+                        join("inner", "emp", "c", on="a.empno = c.empno")), "b.sal")
+    response = await scott.execute([stage, _q("s", metrics=["sum(s.sal)"])])
+    assert_rows(response, [(29025,)], backend=backend)
+    assert_none(response.warnings)
+
+
+@MODULE_LOOP
+async def test_a_one_row_stage_repeats_no_row_of_the_other_alias(scott: SlayerQueryEngine, backend: str) -> None:
+    stage = _raw(joined("emp", "e", join("cross", "t", "t")), "e.sal", "t.lo")
+    quiet = await scott.execute([LOWEST, stage, _q("s", metrics=["sum(s.sal)"])])
+    assert_rows(quiet, [(29025,)], backend=backend)
+    assert_none(quiet.warnings)
+    warned = await scott.execute([LOWEST, stage, _q("s", metrics=["sum(s.lo)"])])
+    assert_rows(warned, [(11200,)], backend=backend)
+    assert_one(warned.warnings, alias="t", texts=("sum(s.lo)",))
+
+
+@MODULE_LOOP
+async def test_a_null_safe_join_on_a_null_padded_key_may_repeat(scott: SlayerQueryEngine, backend: str) -> None:
+    """Every department is null-padded on ``b``, so ``KING`` (no manager) matches all four."""
+    stage = _raw(joined("dept", "x", join("left", "emp", "b", on="x.deptno = b.empno"),
+                        join("inner", "emp", "c", on="b.empno is not distinct from c.mgr")), "c.sal")
+    response = await scott.execute([stage, _q("s", metrics=["sum(s.sal)", "count(*)"])])
+    assert_rows(response, [(20000, 4)], backend=backend)
+    assert_one(response.warnings, alias="c", texts=("sum(s.sal)",))
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("stages", "metric", "total", "wrong"), [
+    ([PAIRS, _raw("s", {"field": "2 * s.m_sal", "alias": "twice"}, name="k")], "sum(k.twice)", 87300, "sum(m.sal)"),
+    ([_raw(joined("emp", "e", join("inner", "dept", "d", on="e.deptno = d.deptno")), "e.sal", "d.deptno", name="k")],
+     "sum(k.sal + k.deptno)", 29335, "d.deptno)"),
+], ids=["a column computed over a stage", "beside a column the join does not repeat"])
+async def test_the_fix_spells_only_an_aggregation_the_relation_can_read(
+        scott: SlayerQueryEngine, backend: str, stages: list, metric: str, total: int, wrong: str) -> None:
+    response = await scott.execute([*stages, _q("k", metrics=[metric])])
+    assert_rows(response, [(total,)], backend=backend)
+    fix = assert_one(response.warnings, texts=(metric,)).fix
+    assert wrong not in fix, fix
+    assert "the same aggregation" in fix, fix
 
 
 #: The six managers' own rows, as ``m_sal``.

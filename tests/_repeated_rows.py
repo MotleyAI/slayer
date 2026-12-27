@@ -28,16 +28,6 @@ def repeated(warnings: Any) -> list[Any]:
     return [w for w in warnings or () if _kind(w) == REPEATED_ROWS]
 
 
-def _strings(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [s for v in value.values() for s in _strings(v)]
-    if isinstance(value, (list, tuple)):
-        return [s for v in value for s in _strings(v)]
-    return []
-
-
 def assert_names(warning: Any, *, alias: str | None = None, texts: tuple[str, ...] = ()) -> None:
     """``warning`` holds ``alias`` as a value of its own and contains each of ``texts``."""
     text = warning_text(warning)
@@ -45,7 +35,10 @@ def assert_names(warning: Any, *, alias: str | None = None, texts: tuple[str, ..
         assert wanted in text, f"{wanted!r} not in {text}"
     if alias is not None:
         payload = warning if isinstance(warning, dict) else warning.model_dump(mode="json")
-        assert alias in _strings(payload) or re.search(rf"\balias '?{re.escape(alias)}'?\b", text), text
+        if "alias" in payload:
+            assert payload["alias"] == alias, text
+        else:
+            assert re.search(rf"\balias '?{re.escape(alias)}'?\b", text), text
 
 
 def assert_one(warnings: Any, *, alias: str | None = None, texts: tuple[str, ...] = ()) -> Any:

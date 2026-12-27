@@ -100,6 +100,12 @@ def _xemp(backend: str) -> SlayerDataset:
                          aggregations=[Aggregation(name="total", expression="SUM({value})")])
 
 
+def _xmax(backend: str) -> SlayerDataset:
+    """``total`` defined differently from ``xemp``'s."""
+    return _xemp(backend).model_copy(update={
+        "name": "xmax", "aggregations": [Aggregation(name="total", expression="MAX({value})")]})
+
+
 NOTES = Table(name="notes", columns=(("id", "INT"), ("n", "INT")), rows=((1, 10), (2, 20)))
 
 
@@ -113,7 +119,7 @@ def _notes() -> SlayerDataset:
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def wide(backend: Backend, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
     async with scott_engine(backend, tmp_path_factory.mktemp(f"wide_{backend}"), tables=[NOTES],
-                            datasets=[_xemp(backend), _notes()]) as engine:
+                            datasets=[_xemp(backend), _xmax(backend), _notes()]) as engine:
         yield engine
 
 
@@ -235,6 +241,53 @@ async def test_a_custom_aggregation_is_duplicate_sensitive(wide: SlayerQueryEngi
     response = await run(wide, f"SELECT total(m.sal) AS t FROM xemp e JOIN xemp m ON {SELF_JOIN_ON}")
     assert_rows(response, [(43650,)], backend=backend)
     assert_one(response.warnings, alias="m", texts=("total(m.sal)",))
+
+
+@MODULE_LOOP
+async def test_a_custom_aggregation_two_relations_define_differently_is_refused(wide: SlayerQueryEngine) -> None:
+    with pytest.raises(error("SlayerError")):
+        await run(wide, f"SELECT total(m.sal) AS t FROM xemp e JOIN xmax m ON {SELF_JOIN_ON}")
+
+
+DEPT = "scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
+BY_JOB = [("ANALYST", 40), ("CLERK", 80), ("MANAGER", 60), ("PRESIDENT", 10), ("SALESMAN", 120)]
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_a_grouping_key_names_its_column_bare_or_qualified(scott: SlayerQueryEngine, backend: str,
+                                                                  conformance: str) -> None:
+    response = await run(scott, f"SELECT e.job, SUM(d.deptno) AS s FROM {DEPT} GROUP BY job",
+                         conformance=conformance)
+    assert_rows(response, BY_JOB, backend=backend, ordered=False)
+
+
+@MODULE_LOOP
+async def test_a_grouping_key_names_the_joins_column_before_a_select_alias(scott: SlayerQueryEngine) -> None:
+    """Grouped by ``e.sal``'s twelve values, not by the item ``sal``'s one."""
+    response = await run(scott, f"SELECT e.sal * 0 AS sal, SUM(d.deptno) AS total FROM {DEPT} GROUP BY sal")
+    assert len(result_rows(response)) == 12
+
+
+@MODULE_LOOP
+async def test_a_subquery_reads_the_joins_column_by_its_bare_name(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT e.deptno, SUM(d.deptno) AS s, (SELECT x.dname FROM scott_model.dept x "
+                                f"WHERE x.deptno = empno - empno + 10) AS dn FROM {DEPT} "
+                                "WHERE e.job = 'PRESIDENT' GROUP BY e.deptno, e.empno")
+    assert_rows(response, [(10, 10, "ACCOUNTING")], backend=backend)
+
+
+@MODULE_LOOP
+async def test_agg_of_no_aggregate_beside_a_naked_aggregate_is_refused_under_native_names(
+        scott: SlayerQueryEngine) -> None:
+    with pytest.raises(error("AggArgumentError")):
+        await run(scott, f"SELECT SUM(d.deptno) AS s, AGG(e.sal + 1) AS a FROM {DEPT} {NATIVE}")
+
+
+@MODULE_LOOP
+async def test_a_warning_keeps_a_string_that_spells_an_added_column(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, f"SELECT SUM(m.sal) FILTER (WHERE m.job = '_r1') AS s FROM {J}")
+    assert_one(response.warnings, alias="m", texts=("m.job = '_r1'",))
 
 
 R = f"(SELECT e.job AS ejob, e.ename AS ename, m.sal AS msal, m.job AS mjob FROM {J}) j"

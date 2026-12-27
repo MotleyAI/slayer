@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel
 
 from slayer.core.enums import duplicate_sensitive
+from slayer.core.errors import AggArgumentError
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, Cte, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable, Ref,
     SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlQuery, SqlSelect, StarSource, TableName, UnnestTable,
@@ -81,22 +82,34 @@ class Staged(BaseModel):
     columns: Dict[str, str] = {}
 
 
-def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
+def reads_raw_rows(query: SqlQuery) -> bool:
+    """Whether ``query`` is a ``SELECT`` over a written join holding a naked duplicate-sensitive aggregate."""
+    select = query.body
+    return isinstance(select, SqlSelect) and isinstance(select.source, JoinedTable) and _stageable(query) \
+        and any(naked_aggregates(t) for t in _trees(query))
+
+
+def unwrapped_query(query: SqlQuery) -> Optional[Staged]:
+    """A ``native_names`` ``SELECT`` that does not read its join's raw rows, each ``AGG(<aggregate>)`` read as its
+    aggregate; ``None`` when it holds none."""
+    if not isinstance(query.body, SqlSelect) or not _native_names(query) or reads_raw_rows(query):
+        return None
+    return _unwrapped_query(query)
+
+
+def staged_join(query: SqlQuery, *, mint: Any, column_of: Callable[[Any], Optional[int]]) -> Optional[Staged]:
     """``query``, a ``SELECT`` over a written join holding a naked duplicate-sensitive aggregate, as the same
     ``SELECT`` over the join's raw rows — ``FROM`` and ``WHERE`` in a subquery projecting every column the rest reads,
     each measure and ``AGG(<aggregate>)`` counted once through it; ``None`` when it holds none (``mint`` names the
-    subquery). Under ``native_names`` the raw rows are a CTE read natively, and an ``AGG(<aggregate>)`` of a query
-    that is not restaged reads as its aggregate."""
-    select = query.body
-    if not isinstance(select, SqlSelect):
+    subquery, ``column_of`` gives the join's column a reference names). Under ``native_names`` the raw rows are a
+    CTE read natively."""
+    if not reads_raw_rows(query):
         return None
+    select = query.body
     native = _native_names(query)
-    if not isinstance(select.source, JoinedTable) or not _stageable(query) \
-            or not any(naked_aggregates(t) for t in _trees(query)):
-        return _unwrapped_query(query) if native else None
     name = mint(_relation_names(select.source) | {c.name.name.casefold() for c in query.ctes})
     rewriter = _Rewriter(relation=name, aliases={i.alias.name.casefold() for i in select.items if i.alias},
-                         native=native, relations=_relation_names(select.source))
+                         native=native, relations=_relation_names(select.source), column_of=column_of)
     items = []
     aggregates: Dict[int, List[str]] = {}
     shown: Dict[int, str] = {}
@@ -112,13 +125,14 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
     qualify = rewriter.expr(select.qualify, outer=True) if select.qualify is not None else None
     order = tuple(o.model_copy(update={"expr": rewriter.expr(o.expr, outer=True)}) for o in query.order_by)
     inner = SqlQuery(extensions=query.extensions, settings=_NATIVE if native else None,
-                     body=SqlSelect(items=tuple(rewriter.projected), source=select.source, where=select.where))
+                     body=SqlSelect(items=(*rewriter.projected, *rewriter.exposed.values()), source=select.source,
+                                    where=select.where))
     rows = TableName(parts=(SqlName(name=name),)) if native else DerivedTable(query=inner, alias=SqlName(name=name))
     outer = select.model_copy(update={"items": tuple(items), "where": None, "source": rows, "group_by": group_by,
                                       "having": having, "qualify": qualify})
     ctes = (*query.ctes, Cte(name=SqlName(name=name), query=inner)) if native else query.ctes
     return Staged(query=query.model_copy(update={"body": outer, "order_by": order, "extensions": (), "ctes": ctes}),
-                  aggregates=aggregates, shown=shown, columns={c: w for w, c in rewriter.columns.items()})
+                  aggregates=aggregates, shown=shown, columns=rewriter.written)
 
 
 def _staged_item(item: SelectItem, *, rewriter: "_Rewriter", native: bool) -> Tuple[SelectItem, Optional[str]]:
@@ -244,24 +258,37 @@ def _default_name(expr: SqlExpr) -> str:
 class _Rewriter:
     """Each column a ``SELECT`` reads, projected by its raw-row subquery ``relation`` and read as that subquery's."""
 
-    def __init__(self, *, relation: str, aliases: Set[str], relations: Set[str], native: bool = False) -> None:
+    def __init__(self, *, relation: str, aliases: Set[str], relations: Set[str],
+                 column_of: Callable[[Any], Optional[int]], native: bool = False) -> None:
         self.relation = relation
+        #: The join's column a reference names: two spellings of one column are projected once.
+        self.column_of = column_of
+        #: Each column of the join a subquery reads by its bare name, projected under that name.
+        self.exposed: Dict[str, SelectItem] = {}
         self.aliases = aliases
         #: The names the join's relations are read by: a subquery's reference qualified by one is a correlation.
         self.relations = relations
         #: Read under ``native_names``: a bare name is no column, and a reference through the raw rows counts once.
         self.native = native
         self.projected: List[SelectItem] = []
-        self.columns: Dict[str, str] = {}
+        self.columns: Dict[Any, str] = {}
+        #: Each projected column's reference as first written.
+        self.written: Dict[str, str] = {}
+
+    def is_column(self, ref: Ref) -> bool:
+        return self.column_of(ref.model_copy(update={"evaluated": False})) is not None
 
     def column(self, tree: Any, *, metric: bool = False) -> str:
         """The subquery's column projecting ``tree`` (as ``METRIC`` when ``metric``)."""
         written = canonical_metric_text(tree)
-        if written not in self.columns:
-            self.columns[written] = f"_r{len(self.columns) + 1}"
+        named = self.column_of(tree) if isinstance(tree, (Ref, DottedRef)) and not metric and not self.native else None
+        key = written if named is None else named
+        if key not in self.columns:
+            self.columns[key] = f"_r{len(self.columns) + 1}"
+            self.written[self.columns[key]] = written
             self.projected.append(SelectItem(expr=SqlExpr(tree=tree, text=written, start=0),
-                                             alias=SqlName(name=self.columns[written]), metric=metric))
-        return self.columns[written]
+                                             alias=SqlName(name=self.columns[key]), metric=metric))
+        return self.columns[key]
 
     def through(self, ref: Any) -> Any:
         """A dotted reference read through the raw rows, which carry the join's aliases."""
@@ -273,9 +300,10 @@ class _Rewriter:
     def read(self, name: str, *, evaluated: bool = False) -> DottedRef:
         return DottedRef(parts=(self.relation, name), quoted_parts=(False, False), evaluated=evaluated)
 
-    def expr(self, expr: SqlExpr, *, outer: bool) -> SqlExpr:
-        """``expr`` reading the subquery; ``outer`` (``HAVING``, ``QUALIFY``, ``ORDER BY``) reads select aliases too."""
-        tree = self.node(expr.tree, outer=outer)
+    def expr(self, expr: SqlExpr, *, outer: bool, grouping: bool = False) -> SqlExpr:
+        """``expr`` reading the subquery; ``outer`` (``GROUP BY``, ``HAVING``, ``QUALIFY``, ``ORDER BY``) reads select
+        aliases too, a ``grouping`` key only where the join has no column of that name."""
+        tree = self.node(expr.tree, outer=outer, grouping=grouping)
         if expr.subqueries:  # its text holds them: kept as written
             return expr.model_copy(update={"tree": tree, "subqueries": tuple(
                 self.correlated(q, shadowed=set()) for q in expr.subqueries)})
@@ -290,6 +318,8 @@ class _Rewriter:
             def read(ref: Any) -> Any:
                 if isinstance(ref, DottedRef) and not _star(ref) and ref.parts[0].casefold() in self.relations - shadowed:
                     return self.read(self.column(ref.model_copy(update={"evaluated": False})), evaluated=ref.evaluated)
+                if isinstance(ref, Ref) and not ref.evaluated and not self.native:
+                    self.expose(ref)
                 return ref
             return node.model_copy(update={"tree": map_refs(node.tree, read), "subqueries": tuple(
                 self.correlated(q, shadowed=shadowed) for q in node.subqueries)})
@@ -300,6 +330,13 @@ class _Rewriter:
                                            for f in type(node).model_fields})
         return node
 
+    def expose(self, ref: Ref) -> None:
+        """Project the join's column a subquery reads by bare name ``ref`` under that name: where the subquery's own
+        ``FROM`` has no such column, the name still reads the join's."""
+        if ref.name not in self.exposed and self.is_column(ref):
+            self.exposed[ref.name] = SelectItem(expr=SqlExpr(tree=ref, text=canonical_metric_text(ref), start=0),
+                                                alias=SqlName(name=ref.name, quoted=ref.quoted))
+
     def group_by(self, group_by: Optional[GroupBy]) -> Optional[GroupBy]:
         if group_by is None:
             return None
@@ -307,30 +344,33 @@ class _Rewriter:
 
     def element(self, element: GroupingElement) -> GroupingElement:
         return element.model_copy(update={
-            "expr": self.expr(element.expr, outer=True) if element.expr is not None else None,
+            "expr": self.expr(element.expr, outer=True, grouping=True) if element.expr is not None else None,
             "members": tuple(self.element(m) for m in element.members)})
 
-    def node(self, node: Any, *, outer: bool) -> Any:
+    def node(self, node: Any, *, outer: bool, grouping: bool = False) -> Any:
         if isinstance(node, AggOf):
-            if self.native:
+            if self.native and aggregate_expression(node.argument):
                 return map_refs(_unwrapped(node), self.through)
+            if self.native:
+                raise AggArgumentError(expression=f"AGG({canonical_metric_text(node.argument)})")
             return self.read(self.column(node.argument, metric=True), evaluated=True)
         if isinstance(node, (Ref, DottedRef)):
-            return self.reference(node, outer=outer)
+            return self.reference(node, outer=outer, grouping=grouping)
         if isinstance(node, StarSource):
             return DottedRef(parts=(self.relation, "*")) if self.native else node
         if isinstance(node, (tuple, list)):
-            return type(node)(self.node(n, outer=outer) for n in node)
+            return type(node)(self.node(n, outer=outer, grouping=grouping) for n in node)
         if isinstance(node, (AggCall, WindowCall)) or isinstance(node, BaseModel) and not isinstance(node, SqlName):
-            return node.model_copy(update={f: self.node(getattr(node, f), outer=outer)
+            return node.model_copy(update={f: self.node(getattr(node, f), outer=outer, grouping=grouping)
                                            for f in type(node).model_fields if f != "written_args"})
         return node
 
-    def reference(self, node: Ref | DottedRef, *, outer: bool) -> Any:
+    def reference(self, node: Ref | DottedRef, *, outer: bool, grouping: bool = False) -> Any:
         if _star(node):
             return DottedRef(parts=(self.relation, "*"))
-        if outer and isinstance(node, Ref) and node.name.casefold() in self.aliases:
-            return node  # a select alias
+        if outer and isinstance(node, Ref) and node.name.casefold() in self.aliases and not (
+                grouping and not self.native and self.is_column(node)):
+            return node  # a select alias; a grouping key names the join's column first
         if self.native and (isinstance(node, Ref) or node.evaluated):
             return self.through(node)  # a metric or an entry's name; a metric of an alias the raw rows carry
         return self.read(self.column(node.model_copy(update={"evaluated": False})), evaluated=node.evaluated)

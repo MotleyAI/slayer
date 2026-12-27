@@ -507,6 +507,7 @@ carve_outs:
   - {name: from_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: to_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_of, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
@@ -528,6 +529,8 @@ carve_outs:
   - {name: _reads_a_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: is_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
