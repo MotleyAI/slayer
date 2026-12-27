@@ -5,7 +5,6 @@ form returns the same rows)."""
 from __future__ import annotations
 
 import contextlib
-import sqlite3
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, cast
@@ -17,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.sqlite_conn import transaction
 from slayer.sql.dialects import dialect_for_ds_type
 from tests._dev1737_fixtures import seed_backend
 from tests._dev1900_fixtures import _seed_duckdb as seed_dev1900_duckdb
@@ -133,10 +133,13 @@ def _seed_with_sibling(backend: str) -> Callable[[str], None]:
     """dev1900's rows plus a non-``ok`` order of customer 3 (South, no region event reaching 50)."""
     def seed(db_path: str) -> None:
         _DEV1900_SEEDS[backend](db_path)
-        con = duckdb.connect(db_path) if backend == "duckdb" else sqlite3.connect(db_path)
+        if backend != "duckdb":
+            with transaction(db_path) as con:
+                con.execute(_SIBLING_ORDER)
+            return
+        con = duckdb.connect(db_path)
         try:
             con.execute(_SIBLING_ORDER)
-            con.commit()
         finally:
             con.close()
     return seed
