@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -14,10 +15,13 @@ from typing import Any
 
 import pytest
 
+from slayer.evals import runner
 from slayer.evals.declaration import DeclarationProblems, load_declaration
-from slayer.evals.selection import select_trials
+from slayer.evals.runner import run_evals
+from slayer.evals.selection import PlannedTrial, select_trials
 from tests._eval_fixtures import (
     REVENUE_QUERY,
+    FakeJudge,
     acp_agent,
     agent_events,
     alive,
@@ -28,6 +32,7 @@ from tests._eval_fixtures import (
     cmdline,
     eval_file,
     events_store,
+    judge,
     live_descendants,
     run_eval,
     say,
@@ -275,6 +280,40 @@ async def test_a_failing_eval_names_what_did_not_pass(tmp_path: Path) -> None:
     (line,) = [x for x in result.stdout.splitlines() if "revenue.north.claude" in x]
     assert "1 of 3 trials" in line
     assert "min 2" in line
+
+
+async def test_a_multi_line_reason_stays_on_its_evals_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeJudge(monkeypatch, reply=json.dumps({"verdict": "fail", "rationale": "Wrong total.\nMissing scope."}))
+    store = await shop_store(tmp_path)
+    agent = acp_agent("a", workdir=tmp_path, script={"turns": [answering()]})
+    path = eval_file(tmp_path / "evals.yaml", agents=[agent], evals=[an_eval("revenue", case("north", judge()))])
+    result = run_eval(path, "--storage", store, "--output", tmp_path / "out.jsonl")
+    assert result.returncode == 1
+    (line,) = [x for x in result.stdout.splitlines() if "revenue.north.a" in x]
+    assert "Wrong total. Missing scope." in line
+
+
+async def test_a_trial_that_raises_stops_its_siblings_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = await shop_store(tmp_path)
+    agent = acp_agent("a", workdir=tmp_path, script={"turns": [answering()]})
+    path = eval_file(tmp_path / "evals.yaml", agents=[agent], evals=[an_eval("revenue", config={"trials": 2})])
+    stopped: list[int] = []
+
+    async def trial(planned: PlannedTrial, **_: Any) -> Any:
+        if planned.trial_index == 0:
+            raise RuntimeError("boom")
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append(planned.trial_index)
+            raise
+
+    monkeypatch.setattr(runner, "_trial", trial)
+    storage, output = str(store), tmp_path / "out.jsonl"
+    with pytest.raises(ExceptionGroup) as info:
+        await run_evals(files=[path], storage=storage, selectors=None, agents=None, concurrency=2, output=output)
+    assert info.group_contains(RuntimeError, match="boom")
+    assert stopped == [1]
 
 
 async def test_an_eval_that_could_not_be_graded_exits_non_zero(tmp_path: Path) -> None:

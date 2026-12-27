@@ -33,6 +33,8 @@ ANSWER_CONTRACT = (
     '{"query": {...}} or {"sql": "..."}, not the query object inside it.'
 )
 _GRACE_SECONDS = 2.0
+_START_SECONDS = 120.0
+_POLL_SECONDS = 0.05
 _STDERR_CHARS = 2000
 _STREAM_LIMIT = 50 * 1024 * 1024
 _STOPS = {
@@ -71,11 +73,11 @@ def launch_command(agent: Agent) -> list[str] | None:
     if isinstance(agent, ClaudeCodeAgent):
         adapter = shutil.which(CLAUDE_ADAPTER)
         if adapter is not None:
-            return [adapter]
+            return [os.path.abspath(adapter)]
         npx = shutil.which("npx")
-        return None if npx is None else [npx, "-y", CLAUDE_ADAPTER_PACKAGE]
+        return None if npx is None else [os.path.abspath(npx), "-y", CLAUDE_ADAPTER_PACKAGE]
     found = shutil.which(agent.command[0])
-    return None if found is None else [found, *agent.command[1:]]
+    return None if found is None else [os.path.abspath(found), *agent.command[1:]]
 
 
 def case_prompt(case: Case) -> str:
@@ -139,6 +141,8 @@ class _Session:
         self.calls: dict[str, ToolCall] = {}
         self.text: list[str] = []
         self.idle: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self.prompted = False  # an idle state ends the turn only after a busy state reported since the prompt
+        self.busy = False
         self.over_budget = asyncio.Event()
         self.context_used = 0
 
@@ -170,7 +174,9 @@ class _Session:
             if isinstance(used, int) and self.agent.max_tokens is not None and used > self.agent.max_tokens:
                 self.context_used = used
                 self.over_budget.set()
-        elif kind == "state_update" and update.get("state") == "idle" and not self.idle.done():
+        elif kind == "state_update" and update.get("state") in ("running", "requires_action") and self.prompted:
+            self.busy = True
+        elif kind == "state_update" and update.get("state") == "idle" and self.busy and not self.idle.done():
             self.idle.set_result(update)
 
     def _tool_call(self, update: dict[str, Any]) -> None:
@@ -322,6 +328,7 @@ class _Trial:
         if self.version == 1:
             reply = await self._request("session/prompt", prompt)
             return str(reply.get("stopReason")), _usage(reply.get("usage"))
+        self.session.prompted = True
         await self._request("session/prompt", prompt)
         idle = await self.session.idle
         return str(idle.get("stopReason")), _usage(idle.get("usage"))
@@ -351,13 +358,19 @@ class _Trial:
             await self._clean_up(stderr=stderr)
             shutil.rmtree(cwd, ignore_errors=True)
 
+    async def _exit(self) -> int:
+        """The agent's exit status, once it exits; unlike ``wait()``, not held back by a child keeping its pipes."""
+        assert self.process is not None
+        while (code := self.process.returncode) is None:
+            await asyncio.sleep(_POLL_SECONDS)
+        return code
+
     async def _drive(self, *, prompt: str, cwd: str, stderr: asyncio.Task[None]) -> SessionOutcome:
         assert self.process is not None
-        exited = asyncio.ensure_future(self.process.wait())
+        exited = asyncio.ensure_future(self._exit())
         try:
             started = asyncio.ensure_future(self._start(cwd=cwd))
-            done, _ = await asyncio.wait({started, exited}, timeout=self.agent.timeout_seconds,
-                                         return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait({started, exited}, timeout=_START_SECONDS, return_when=asyncio.FIRST_COMPLETED)
             if started not in done or started.exception() is not None:
                 started.cancel()
                 error = started.exception() if started in done else None
@@ -380,16 +393,18 @@ class _Trial:
         try:
             done, _ = await asyncio.wait({turn, exited, budget}, timeout=self.agent.timeout_seconds,
                                          return_when=asyncio.FIRST_COMPLETED)
-            if turn in done and turn.exception() is None:
+            over = self.session.over_budget.is_set()
+            if turn in done and turn.exception() is None and not over:
                 stop, usage = turn.result()
                 return self._ended(stop=stop, usage=usage)
-            if exited in done or turn in done:
+            if (exited in done or turn in done) and not over:
                 await self._settle(stderr)
                 return self.session.outcome(error=self._exited(when="while working"))
-            await self._cancel()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(asyncio.shield(turn), timeout=_GRACE_SECONDS)
-            if budget in done:
+            if turn not in done:
+                await self._cancel()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(turn), timeout=_GRACE_SECONDS)
+            if over:
                 return self.session.outcome(failure=(
                     f"the agent's context reached {self.session.context_used} tokens, over its budget of "
                     f"{self.agent.max_tokens} tokens"))

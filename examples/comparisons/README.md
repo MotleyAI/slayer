@@ -117,9 +117,10 @@ PATH=../.venv/bin:$PATH dbtsl eval --project-dir . --profiles-dir . --target eva
 The `eval` target attaches the database read-only; every trial is written to `target/eval_trials.jsonl`.
 
 SLayer's C31 eval is checked the same way, with a store holding the probe datasets (`slayer/models/`) over the
-`probe` DuckDB datasource:
+`probe` DuckDB datasource. Run it from `examples/comparisons`, two levels up from the dbt project:
 
 ```bash
+cd ../..  # from metricflow_v2/dbt_project
 slayer eval slayer/evals.yaml --storage <store>
 ```
 

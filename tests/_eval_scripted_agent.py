@@ -2,7 +2,9 @@
 
 ``EVAL_AGENT_SCRIPT`` names a JSON script; ``EVAL_AGENT_LOG`` a file it appends one JSON event per line to. Script keys:
 ``protocols`` (``[1, 2]``), ``system_prompt_capability`` (``true``), ``config_options`` (``[{"id", "category",
-"values"}]``), ``exit_at`` (``"initialize"``), ``ignore_cancel``, ``ignore_sigterm``, ``stop_reason`` (``end_turn``),
+"values"}]``), ``exit_at`` (``"initialize"``), ``start_delay`` (seconds before ``initialize`` replies),
+``idle_before_prompt`` (a version-2 idle state snapshot after ``session/new``), ``ignore_cancel``, ``ignore_sigterm``,
+``stop_reason`` (``end_turn``),
 ``usage`` (``{"input", "output", "cached", "thought"}``) and ``turns``: a list of step lists, the n-th prompt any
 process of this script gets taking ``turns[n % len(turns)]``. Steps: ``{"say": text}``, ``{"call": tool,
 "arguments"}``, ``{"report": name, "arguments", "output", "slayer": bool}``, ``{"permission": name, "slayer": bool}``,
@@ -237,6 +239,7 @@ class ScriptedV1(Scripted):
 
     async def initialize(self, protocol_version: int, **fields: Any) -> v1.InitializeResponse:
         log("initialize", version=1, protocol_version=protocol_version, **fields)
+        await asyncio.sleep(SCRIPT.get("start_delay", 0))
         if SCRIPT.get("exit_at") == "initialize":
             sys.stderr.write("startup failed\n")
             sys.stderr.flush()
@@ -298,6 +301,7 @@ class ScriptedV2(Scripted):
 
     async def initialize(self, protocol_version: int, info: Any = None, **fields: Any) -> v2.InitializeResponse:
         log("initialize", version=2, protocol_version=protocol_version, info=info, **fields)
+        await asyncio.sleep(SCRIPT.get("start_delay", 0))
         if SCRIPT.get("exit_at") == "initialize":
             sys.stderr.write("startup failed\n")
             sys.stderr.flush()
@@ -308,6 +312,10 @@ class ScriptedV2(Scripted):
 
     async def new_session(self, cwd: str, mcp_servers: list[Any] | None = None, **fields: Any) -> v2.NewSessionResponse:
         session_id = self._new_session(cwd=cwd, mcp_servers=mcp_servers, **fields)
+        if SCRIPT.get("idle_before_prompt"):
+            asyncio.ensure_future(self.conn.session_update(
+                session_id=session_id, update=v2.IdleSessionStateUpdate.model_validate(
+                    {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"})))
         return v2.NewSessionResponse(session_id=session_id, config_options=_options(2, self.chosen) or None)
 
     async def set_config_option(self, config_id: str, session_id: str, value: Any, **_: Any) -> Any:

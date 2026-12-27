@@ -7,13 +7,17 @@ import decimal
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from mcp import ClientSession
+from mcp.shared.exceptions import MCPError
 
 from slayer.core.format import encode_json
-from slayer.evals.declaration import LlmJudge
+from slayer.evals.agents import SessionOutcome
+from slayer.evals.declaration import Case, DataTest, LlmJudge
 from slayer.evals.grading import (
+    Grader,
     JudgeInput,
     ResultSet,
     missing_columns,
@@ -22,6 +26,7 @@ from slayer.evals.grading import (
     run_data_test,
     run_judge,
 )
+from slayer.evals.runner import _grade
 from tests._eval_fixtures import (
     JUDGE_MODEL,
     REVENUE_QUERY,
@@ -57,6 +62,12 @@ def _input(**fields: Any) -> JudgeInput:
     return JudgeInput.model_validate({**base, **fields})
 
 
+def _case() -> Case:
+    test = DataTest(name="revenue_is_35", type="data_test", sql="select 1 from result where false")
+    return Case(name="total", question="What is the total revenue?", columns=[], assertions=[test], trials=1,
+                min_pass_count=1)
+
+
 def _object_and_rubric(text: str) -> tuple[dict[str, Any], str]:
     start = text.index("{")
     obj, end = json.JSONDecoder().raw_decode(text, start)
@@ -89,6 +100,30 @@ def test_a_positional_response_keeps_repeated_names() -> None:
 def test_an_empty_response_has_no_columns() -> None:
     result = read_tool_response("[]")
     assert (result.columns, result.rows, result.row_count) == ([], [], 0)
+
+
+def test_repeated_names_keep_every_cell_as_objects() -> None:
+    result = read_tool_response(encode_json({"columns": ["id", "id", "id_1"], "rows": [[1, 2, 3]]}))
+    assert result.records() == [{"id": 1, "id_2": 2, "id_1": 3}]
+
+
+def test_a_decimal_keeps_its_digits() -> None:
+    result = read_tool_response('[{"amount": 9007199254740993.10}]')
+    assert result.rows == [[decimal.Decimal("9007199254740993.10")]]
+    assert encode_json(result.records()) == '[{"amount": 9007199254740993.10}]'
+
+
+class _BrokenSession:
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        raise MCPError(code=-32000, message="Connection closed")
+
+
+async def test_a_broken_grader_leaves_the_trial_ungraded() -> None:
+    grader = Grader(session=cast(ClientSession, _BrokenSession()), tools=["query"])
+    outcome = SessionOutcome(message=answer("35", REVENUE_QUERY))
+    graded, _, _ = await _grade(_case(), outcome=outcome, grader=grader)
+    assert graded.status == "error"
+    assert "Connection closed" in (graded.reason or "")
 
 
 # --- the re-run ---

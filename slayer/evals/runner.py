@@ -129,7 +129,8 @@ async def _grade(case: Case, *, outcome: SessionOutcome, grader: Grader) -> tupl
     if parsed.query is not None:
         rerun = await grader.rerun(parsed.query)
         if rerun.reason is not None:
-            return _Graded(status="fail", reason=rerun.reason, result_error=rerun.error), parsed.answer, parsed.query
+            graded = _Graded(status=rerun.status, reason=rerun.reason, result_error=rerun.error)
+            return graded, parsed.answer, parsed.query
         result = rerun.result
         missing = missing_columns(declared=[c.name for c in case.columns], result=result) if result else []
         if missing:
@@ -177,7 +178,7 @@ class _Progress:
             return f"{evaluation.name}: passed, {len(rows)} case results"
         shown = [
             f"{name}: {sum(s == 'pass' for s, _ in ordered)} of {len(ordered)} trials passed, min {minimum}"
-            + (f" ({reason})" if reason else "")
+            + (f" ({' '.join(reason.split())})" if reason else "")
             for name, case_result, ordered, minimum, reason in rows if case_result != "pass"
         ]
         more = f"; and {len(shown) - _SHOWN_RESULTS} more" if len(shown) > _SHOWN_RESULTS else ""
@@ -239,7 +240,9 @@ async def run_evals(*, files: Sequence[Path], storage: str, selectors: Sequence[
                 progress.add(trial, status=record.status, reason=record.reason)
 
             try:
-                await asyncio.gather(*(run_one(t) for t in planned))
+                async with asyncio.TaskGroup() as group:  # one trial raising cancels the rest before the writer closes
+                    for trial in planned:
+                        group.create_task(run_one(trial))
             finally:
                 writer.close()
             print(progress.summary(output), flush=True)

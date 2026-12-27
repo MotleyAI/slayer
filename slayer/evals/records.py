@@ -72,7 +72,7 @@ class TrialWriter:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._file = path.open("w", encoding="utf-8")
+        self._file = path.open("w", encoding="utf-8")  # NOSONAR(S8707) — writing the --output file the CLI user names is the feature
 
     def write(self, record: TrialRecord) -> None:
         self._file.write(encode_json(record.model_dump()) + "\n")

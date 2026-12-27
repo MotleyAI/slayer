@@ -276,6 +276,17 @@ def test_a_file_that_is_not_a_mapping_is_a_problem(tmp_path: Path) -> None:
     assert "evals.yaml" in _problems(path)
 
 
+def test_an_eval_naming_an_agent_twice_is_a_problem(tmp_path: Path) -> None:
+    text = _problems_of(tmp_path, agents=[_agent("a")], evals=[an_eval("revenue", config={"agents": ["a", "a"]})])
+    assert "'a' more than once" in text
+
+
+def test_a_repeated_key_is_a_problem(tmp_path: Path) -> None:
+    path = eval_file(tmp_path / "evals.yaml", agents=[_agent()], evals=[an_eval("revenue")])
+    path.write_text(path.read_text().replace("    assertions:\n", "    assertions: []\n    assertions:\n", 1))
+    assert "duplicate key 'assertions'" in _problems(path)
+
+
 # --- checks of the environment, made by the command before any agent starts ---
 
 

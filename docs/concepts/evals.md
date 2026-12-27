@@ -3,7 +3,8 @@
 An eval checks how well an agent answers questions over your datasets. You write the questions, and a test for each
 answer. SLayer puts each question to a coding agent and grades what it returns.
 
-You run `slayer eval` on a file of evals. Each agent gets a read-only SLayer MCP server and nothing else. The command
+You run `slayer eval` on a file of evals. Each agent gets a read-only SLayer MCP server, and a `claude_code` agent gets
+no other tools. The command
 prints a line per eval, writes one JSON line per answer, and exits non-zero when an eval fails.
 
 !!! example "How it works"
@@ -26,7 +27,7 @@ prints a line per eval, writes one JSON line per answer, and exits non-zero when
             assertions:
               - name: one_positive_row
                 type: data_test
-                sql: select 1 from result having count(*) <> 1 or min(revenue) <= 0
+                sql: select 1 from result having count(*) <> 1 or min(revenue) <= 0 or min(revenue) is null
     ```
 
     ```bash

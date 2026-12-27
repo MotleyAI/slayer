@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import duckdb
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError, field_validator, model_validator
+
+from slayer.core.document_text import parse_document_text
+from slayer.core.errors import UnreadableDocumentError
 
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _SECONDS = {"h": 3600, "m": 60, "s": 1}
@@ -344,13 +346,15 @@ def _problem(*, file: str, raw: Any, error: Any) -> Problem:
 def _read_file(path: Path) -> tuple[_EvalFile | None, list[Problem]]:
     file = str(path)
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")  # NOSONAR(S8707) — reading the eval file the CLI user names is the feature
     except FileNotFoundError:
         return None, [Problem(message="no such eval file", file=file)]
     except OSError as exc:
         return None, [Problem(message=f"cannot be read: {exc.strerror or exc}", file=file)]
-    except yaml.YAMLError as exc:
-        return None, [Problem(message=f"is not valid YAML: {' '.join(str(exc).split())}", file=file)]
+    try:
+        raw = parse_document_text(text)
+    except UnreadableDocumentError as exc:
+        return None, [Problem(message=" ".join(reason.split()), file=file) for reason in exc.reasons]
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
         return None, [Problem(message="an eval file is a mapping with the keys agents and evals", file=file)]
@@ -373,7 +377,8 @@ def _resolved(spec: _EvalSpec, *, file: str, declared: Sequence[str]) -> tuple[E
     names = spec.config.agents if spec.config.agents is not None else list(declared)
     unknown = [n for n in names if n not in declared]
     where = [f"eval {spec.name!r}"]
-    problems = []
+    problems = [Problem(message=f"names the agent {name!r} more than once", file=file, where=where)
+                for name in _repeated(names)]
     if unknown:
         problems.append(Problem(message=f"names agents no file declares: {', '.join(map(repr, unknown))}",
                                 file=file, where=where))

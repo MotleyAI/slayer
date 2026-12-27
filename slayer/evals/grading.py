@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import decimal
 import json
 import os
 import re
@@ -51,13 +52,30 @@ class ResultSet(BaseModel):
     truncated: bool = False
 
     def records(self, limit: int | None = None) -> list[dict[str, Any]]:
-        return [dict(zip(self.columns, row)) for row in self.rows[:limit]]
+        """The rows as objects; a repeated column name gets the first free ``<name>_<n>``."""
+        keys = _distinct_names(self.columns)
+        return [dict(zip(keys, row)) for row in self.rows[:limit]]
+
+
+def _distinct_names(columns: Sequence[str]) -> list[str]:
+    taken, seen, out = set(columns), set(), []
+    for name in columns:
+        if name in seen:
+            n = 1
+            while f"{name}_{n}" in taken:
+                n += 1
+            name = f"{name}_{n}"
+            taken.add(name)
+        seen.add(name)
+        out.append(name)
+    return out
 
 
 def read_tool_response(text: str) -> ResultSet:
-    """The rows of the query tool's JSON response: a list, ``{"data": ...}`` or ``{"columns", "rows"}``."""
+    """The rows of the query tool's JSON response: a list, ``{"data": ...}`` or ``{"columns", "rows"}``; non-integer
+    numbers are read as decimals, keeping their digits."""
     try:
-        payload = json.loads(text)
+        payload = json.loads(text, parse_float=decimal.Decimal)
     except ValueError as exc:
         raise ValueError(f"the query tool's response is not JSON: {text[:200]}") from exc
     warnings = payload.get("warnings", []) if isinstance(payload, dict) else []
@@ -74,11 +92,13 @@ def read_tool_response(text: str) -> ResultSet:
 
 
 class Rerun(BaseModel):
-    """The declared query's result, or why the trial has none."""
+    """The declared query's result, or why the trial has none and the status that gives it (``error`` when the
+    grader itself failed)."""
 
     result: ResultSet | None = None
     error: str | None = None
     reason: str | None = None
+    status: Status = "fail"
 
 
 class GraderUnavailable(Exception):
@@ -98,7 +118,12 @@ class Grader:
         for flag in ("dry_run", "explain"):
             if args.get(flag) is True:
                 return Rerun(reason=f"the declared query does not return rows: it sets {flag}")
-        response = await self._session.call_tool("query", {**args, "format": "json"})
+        try:
+            response = await self._session.call_tool("query", {**args, "format": "json"})
+        except Exception as exc:  # noqa: BLE001  # a broken grader connection ends this trial, not the run
+            message = " ".join(str(exc).split()) or type(exc).__name__
+            return Rerun(error=message, reason=f"the grader could not re-run the declared query: {message}",
+                         status="error")
         content = response.content if isinstance(response, CallToolResult) else []
         text = "".join(getattr(block, "text", "") for block in content)
         if not isinstance(response, CallToolResult) or response.is_error:

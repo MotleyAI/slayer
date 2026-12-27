@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from slayer.evals.agents import Usage, _Trial
 from slayer.evals.answer import parse_answer
+from slayer.evals.declaration import AcpAgent
+from slayer.evals import processes
 from tests._eval_fixtures import (
     REVENUE_QUERY,
     SCRIPTED_AGENT,
@@ -226,6 +233,21 @@ async def test_an_agent_of_either_protocol_version_runs(tmp_path: Path, version:
     assert [e["version"] for e in agent_events(tmp_path, "new_session")] == [version]
 
 
+async def test_a_version_2_idle_snapshot_before_the_prompt_does_not_end_the_turn(tmp_path: Path) -> None:
+    agent = _agent(tmp_path, [{"sleep": 0.5}, *answering()], script={"protocols": [2], "idle_before_prompt": True})
+    code, lines, out = await _run(tmp_path, agent, case("total"))
+    assert code == 0, out
+    assert lines[0]["status"] == "pass"
+
+
+async def test_a_relative_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _shim(tmp_path, "agent")
+    monkeypatch.chdir(tmp_path)
+    code, lines, out = await _run(tmp_path, {**_agent(tmp_path), "command": ["./agent"]}, case("total"))
+    assert code == 0, out
+    assert lines[0]["status"] == "pass"
+
+
 async def test_a_version_2_session_gets_the_contract_in_its_prompt(tmp_path: Path) -> None:
     await _run(tmp_path, _agent(tmp_path, script={"protocols": [2]}), case("total"))
     (prompt,) = agent_events(tmp_path, "prompt")
@@ -357,6 +379,27 @@ async def test_a_slow_agent_times_out(tmp_path: Path) -> None:
     assert agent_events(tmp_path, "cancel_received")
 
 
+async def test_a_slow_start_does_not_count_toward_the_timeout(tmp_path: Path) -> None:
+    code, lines, out = await _run(tmp_path, _agent(tmp_path, timeout="1s", script={"start_delay": 3}), case("total"))
+    assert code == 0, out
+    assert lines[0]["status"] == "pass"
+
+
+async def test_a_context_over_budget_fails_a_finished_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = AcpAgent(name="a", type="acp", ai_model="scripted/model", command=["true"], max_tokens=1000)
+    trial = _Trial(agent=agent, command=["true"], server=["true"], tools=["query"])
+    trial.session.context_used = 1500
+    trial.session.over_budget.set()
+
+    async def turn(_text: str) -> tuple[str, Usage]:
+        return "end_turn", Usage(input_tokens=400, output_tokens=400)
+
+    monkeypatch.setattr(trial, "_turn", turn)
+    never = asyncio.get_running_loop().create_future()
+    outcome = await trial._answer(prompt="q", exited=never, stderr=asyncio.ensure_future(asyncio.sleep(0)))
+    assert "1500" in (outcome.failure or "")
+
+
 async def test_a_trial_over_budget_fails(tmp_path: Path) -> None:
     agent = _agent(tmp_path, max_tokens=1000, script={"usage": {"input": 800, "output": 400}})
     code, lines, _ = await _run(tmp_path, agent, case("total"))
@@ -443,7 +486,8 @@ async def test_a_finished_trials_processes_are_gone(tmp_path: Path) -> None:
 async def test_a_timed_out_trials_processes_are_killed(tmp_path: Path) -> None:
     started = time.monotonic()
     turn = [QUERY_CALL, {"spawn_child": True}, {"sleep": 120}]
-    agent = _agent(tmp_path, turn, timeout="2s", script={"ignore_cancel": True, "ignore_sigterm": True})
+    # The timeout leaves the turn's own server start room under load.
+    agent = _agent(tmp_path, turn, timeout="20s", script={"ignore_cancel": True, "ignore_sigterm": True})
     await _run(tmp_path, agent, case("total"))
     assert time.monotonic() - started < 60
     (start,) = agent_events(tmp_path, "start")
@@ -452,6 +496,55 @@ async def test_a_timed_out_trials_processes_are_killed(tmp_path: Path) -> None:
     assert not any(alive(pid) for pid in [start["pid"], child["child"], *server["children"]])
     assert live_slayer_servers() == []
     assert [pid for pid in live_descendants() if str(SCRIPTED_AGENT) in cmdline(pid)] == []
+
+
+async def test_a_child_left_by_an_exited_agent_is_killed(tmp_path: Path) -> None:
+    started = time.monotonic()
+    agent = _agent(tmp_path, [{"spawn_child": True}, {"crash": "boom"}], timeout="60s")
+    _, lines, _ = await _run(tmp_path, agent, case("total"))
+    (child,) = agent_events(tmp_path, "child")
+    try:
+        assert time.monotonic() - started < 30  # the child holds the agent's pipes; the exit is still seen at once
+        assert lines[0]["status"] == "error"
+        assert not alive(child["child"])
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child["child"], signal.SIGKILL)
+
+
+class _ExitedLeader:
+    """An agent process that exited, whose pid now names another live process."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.returncode = 0
+
+
+async def test_a_reused_pid_s_group_is_left_alone() -> None:
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        await processes.end_tree(cast(asyncio.subprocess.Process, _ExitedLeader(other.pid)), grace=0.2)
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+async def test_a_reused_descendant_pid_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    leader = await asyncio.create_subprocess_exec("sleep", "30", start_new_session=True)
+
+    async def seen(_pid: int) -> dict[int, str]:  # ``other`` holds the pid of a descendant that has since exited
+        return {other.pid: "the exited descendant's start time"}
+
+    monkeypatch.setattr(processes, "descendants", seen)
+    try:
+        await processes.end_tree(leader, grace=0.2)
+        assert leader.returncode is not None
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
 
 
 async def test_a_data_test_still_runs_after_an_ignored_argument(tmp_path: Path) -> None:
