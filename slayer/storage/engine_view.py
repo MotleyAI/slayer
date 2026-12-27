@@ -309,9 +309,11 @@ class EngineStorage(StorageBackend):
         query: SlayerQuery | None = None,
         id: str | None = None,  # noqa: A002 — mirrors the base signature
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         return await self._sourced(self._inner.save_memory(
             learning=learning, entities=entities, query=query, id=id, description=description,
+            query_statement=query_statement,
         ))
 
     async def strip_dangling_entities_from_memories(self, *, canonical_id: str) -> int:

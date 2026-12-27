@@ -1,0 +1,19 @@
+version: 0.3.0.dev0
+name: query
+datasets:
+- name: payroll
+  iri: payroll.dataset.yaml
+- name: job_top
+  iri: job_top.dataset.yaml
+- name: jobs_union
+  iri: jobs_union.dataset.yaml
+- name: monthly
+  iri: monthly.dataset.yaml
+- name: halves
+  iri: halves.dataset.yaml
+- name: late_hires
+  iri: late_hires.dataset.yaml
+- name: bare
+  iri: bare.dataset.yaml
+- name: top_sal
+  iri: top_sal.dataset.yaml

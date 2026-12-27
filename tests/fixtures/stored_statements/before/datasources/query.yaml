@@ -1,0 +1,10 @@
+version: 6
+name: query
+type: duckdb
+database: scott.duckdb
+transaction_pooler: false
+granularities:
+- name: half
+  base: month
+  multiple: 6
+  origin: '2000-01-01T00:00:00'

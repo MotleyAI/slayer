@@ -1095,7 +1095,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         # "fail loud if content differs" rule covers the actually-lossy
         # case (different learning / entities / attached query).
         # ``description`` is part of the persisted content too.
-        keys = ("learning", "description", "entities", "query")
+        keys = ("learning", "description", "entities", "query", "query_statement")
         return all(a.get(k) == b.get(k) for k in keys)
 
     async def save_memory(  # noqa: A002 — mirrors the base signature
@@ -1106,6 +1106,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         query: Any = None,
         id: str | None = None,  # noqa: A002
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         # Hold the reentrant memories lock across the whole
         # allocate-and-write transaction. base.save_memory does
@@ -1117,7 +1118,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         with self._memories_file_lock():
             return await super().save_memory(
                 learning=learning, entities=entities, query=query,
-                id=id, description=description,
+                id=id, description=description, query_statement=query_statement,
             )
 
     async def _save_memory_row(self, memory: Memory) -> None:
