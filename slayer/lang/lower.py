@@ -1629,11 +1629,8 @@ class _SelectLowering:
             return True
 
     def column_of(self, node: Ref | DottedRef) -> Optional[int]:
-        """Which column of this query's relation ``node`` names, if one."""
-        try:
-            column = resolve(self.source, node).column
-        except SlayerSqlColumnError:
-            return None  # left to its refusal
+        """Which column of this query's relation ``node`` names, if one; an ambiguous name raises."""
+        column = resolve(self.source, node).column
         return next((i for i, c in enumerate(self.source.columns) if c is column), None)
 
     def native_names_setting(self) -> bool:

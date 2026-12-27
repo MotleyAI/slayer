@@ -165,17 +165,23 @@ async def test_through_a_further_stage_a_limit_and_a_union(scott: SlayerQueryEng
 _ROWS = {"name": "t", "population": "s", "dimensions": ["s.m_sal"], "distinct_dimension_values": False}
 _NONE = {**_ROWS, "name": "z", "filters": ["s.m_sal < 0"]}
 _DISTINCT = {"name": "d", "population": "s", "dimensions": ["s.m_sal"]}
+#: Every employee's salary, no join behind it: ``3000`` twice.
+_PLAIN = {"name": "p", "population": "emp", "dimensions": [{"field": "emp.sal", "alias": "m_sal"}],
+          "distinct_dimension_values": False}
 
 
 @MODULE_LOOP
 @pytest.mark.parametrize(("operation", "inputs", "total", "warned"), [
     ("intersect", ["t", "t"], 43650, True), ("except", ["t", "z"], 43650, True),
     ("intersect", ["t", "d"], 16275, False), ("except", ["d", "t"], None, False),
-], ids=["intersect all", "except all", "intersect all with distinct rows", "except all from distinct rows"])
+    ("intersect", ["t", "p"], 19275, True), ("intersect", ["p", "t"], 19275, True),
+], ids=["intersect all", "except all", "intersect all with distinct rows", "except all from distinct rows",
+        "intersect all with unmarked duplicates", "intersect all, the unmarked input first"])
 async def test_a_set_operation_keeping_duplicates_remembers(scott: SlayerQueryEngine, backend: str, operation: str,
                                                             inputs: list, total: Any, warned: bool) -> None:
     combined = {"name": "u", "operation": operation, "all": True, "inputs": inputs}
-    response = await scott.execute([PAIRS, _ROWS, _NONE, _DISTINCT, combined, _q("u", metrics=["sum(u.m_sal)"])])
+    response = await scott.execute([PAIRS, _ROWS, _NONE, _DISTINCT, _PLAIN, combined,
+                                    _q("u", metrics=["sum(u.m_sal)"])])
     assert_rows(response, [(total,)], backend=backend)
     if warned:
         assert_one(response.warnings, alias="m", texts=(SELF_JOIN_ON,))

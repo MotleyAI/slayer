@@ -48,21 +48,19 @@ def stage_repeated(fields: Mapping[str, ValueKey], *, root: Optional[SlayerDatas
     return {name: rows for name, key in fields.items() if (rows := read_repeated(key, root=root)) is not None}
 
 
-def set_repeated(branches: Sequence[Tuple[Mapping[str, RepeatedRows], Sequence[str]]], *, fields: Sequence[str],
+def set_repeated(branches: Sequence[Tuple[Mapping[str, RepeatedRows], Sequence[str], bool]], *, fields: Sequence[str],
                  operation: str, keeps_all: bool) -> Dict[str, RepeatedRows]:
     """The fields of set operation ``operation`` that remember repeated rows, by position in each branch (``(its
-    fields remembering them, its field names)``): a ``union all``'s where any branch does, an ``intersect all``'s
-    where every one does, an ``except all``'s where its first does; none when it keeps distinct rows."""
-    if not keeps_all or not branches:
+    fields remembering them, its field names, whether its rows are distinct)``): a ``union all``'s where any branch
+    does, an ``intersect all``'s where any does and no branch's rows are distinct, an ``except all``'s where its
+    first does; none when it keeps distinct rows."""
+    if not keeps_all or (operation == "intersect" and any(distinct for _, _, distinct in branches)):
         return {}
     out: Dict[str, RepeatedRows] = {}
-    for position, field in enumerate(fields):
-        held = [own.get(names[position]) if position < len(names) else None for own, names in branches]
-        if operation == "except":
-            held = held[:1]
-        found = next((h for h in held if h is not None), None)
-        if found is not None and (operation == "union" or all(h is not None for h in held)):
-            out[field] = found
+    for own, names, _ in branches[:1] if operation == "except" else branches:
+        for field, name in zip(fields, names):
+            if name in own:
+                out.setdefault(field, own[name])
     return out
 
 
@@ -158,16 +156,15 @@ def _stage_field(ref: DottedRef, *, population: str, fields: Mapping[str, Repeat
 def _over_the_relation(node: AggCall, *, population: str, fields: Mapping[str, RepeatedRows]) -> Optional[AggCall]:
     """``node`` with each field of ``population`` read as the joined relation writes it; ``None`` when one of them
     has no such reading."""
-    unread = False
+    unread: List[DottedRef] = []
 
     def respell(ref):
-        nonlocal unread
         if not isinstance(ref, DottedRef) or match_name(name=ref.parts[0], declared=[population],
                                                         quoted=ref.quoted_at(0)) is None:
             return ref
         found = _stage_field(ref, population=population, fields=fields)
         if found is None or not fields[found].read:
-            unread = True
+            unread.append(ref)
             return ref
         return parse_expr(fields[found].read)
     over = node.model_copy(update={"source": map_refs(node.source, respell)})

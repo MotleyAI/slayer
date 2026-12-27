@@ -57,5 +57,6 @@ The response has a `repeated_rows` warning, because the sum runs over rows the j
 
 A statement returns the same rows as before. `SUM(o.order_total)` over a written join keeps SQL's meaning, and now
 carries the `repeated_rows` warning. With `to_many_handling = 'error'` the statement is now refused instead.
-`AGG(SUM(o.order_total))` counts each order once. See
+`AGG(SUM(o.order_total))` counts each order once. Under `ossie`, define the sum as `METRIC(...)` in a subquery
+on `orders` and read it with `AGG(<name>)`. See
 [SLayer SQL](../interfaces/slayer-sql.md#count-each-row-once-over-a-join).

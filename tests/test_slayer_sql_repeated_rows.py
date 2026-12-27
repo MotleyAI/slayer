@@ -271,6 +271,13 @@ async def test_a_grouping_key_names_the_joins_column_before_a_select_alias(scott
 
 
 @MODULE_LOOP
+async def test_a_grouping_key_naming_two_of_the_joins_columns_is_refused(scott: SlayerQueryEngine) -> None:
+    """``deptno`` is a column of both relations: no select alias of that name stands in for it."""
+    await refused(scott, f"SELECT e.sal * 0 AS deptno, SUM(d.deptno) AS total FROM {DEPT} GROUP BY deptno",
+                  "SlayerSqlColumnError")
+
+
+@MODULE_LOOP
 async def test_a_subquery_reads_the_joins_column_by_its_bare_name(scott: SlayerQueryEngine, backend: str) -> None:
     response = await run(scott, "SELECT e.deptno, SUM(d.deptno) AS s, (SELECT x.dname FROM scott_model.dept x "
                                 f"WHERE x.deptno = empno - EMPNO + 10) AS dn FROM {DEPT} "

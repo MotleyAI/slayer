@@ -433,7 +433,7 @@ class _StagePlanner:
             c[i].granularity == f.granularity for c in public) else None}) for i, (f, t) in enumerate(zip(public[0], types))]
         display = self._set_display(query)
         self.state.displays[relation] = display
-        repeated = set_repeated([(s.repeated, [f.name for f in c]) for s, c in zip(schemas, public)],
+        repeated = set_repeated([(s.repeated, [f.name for f in c], s.grain is not None) for s, c in zip(schemas, public)],
                                 fields=[f.name for f in fields], operation=query.operation, keeps_all=bool(query.all))
         self.state.schemas[relation] = StageSchema(relation_name=relation, fields=fields, grain=None, display=display,
                                                    repeated=repeated)

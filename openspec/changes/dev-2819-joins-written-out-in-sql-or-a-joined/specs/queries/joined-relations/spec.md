@@ -69,8 +69,9 @@ relation whose joins may repeat that alias's rows: when the other aliases are no
 that provably matches at most one of their rows — a join whose condition equates, for every field of a primary key or
 unique key of the other operand, that field with a value of the aliases already joined. A column of a stage reading
 such a column unchanged SHALL remember the same, through any number of raw-row stages, a row limit or offset, a
-`union all` any of whose branches remembers it, an `intersect all` every one of whose inputs remembers it, and an
-`except all` whose first input remembers it; a grouped stage, a stage keeping distinct rows, and a `union`,
+`union all` any of whose branches remembers it, an `intersect all` any of whose inputs remembers it and none of
+whose inputs is a grouped stage or a stage keeping distinct rows, and an `except all` whose first input remembers
+it; a grouped stage, a stage keeping distinct rows, and a `union`,
 `intersect` or `except` without `all` SHALL forget it, and so SHALL a stored query-backed dataset. A duplicate-sensitive
 aggregation whose source reads such a column SHALL keep its value over the stage's rows and SHALL put one
 `repeated_rows` warning on the response, naming the aggregation as the query wrote it, its place, the alias and the

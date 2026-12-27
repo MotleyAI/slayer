@@ -108,8 +108,9 @@ See proposal.md › Why. The symptom is one instance of a structural cause.
     `collect` returns the distinct sorted list (`aggregations/collect`), the `_distinct` pair aggregate distinct values,
     and `first` / `last` pick the row with the least or greatest key, a repeated copy of which carries the same value.
     `array_agg` keeps duplicates and warns. Folded: one test per function.
-28. **Provenance rules.** Kept through a raw-row stage, a limit or offset, `union all`, `intersect all` (when every
-    input keeps it) and `except all` (when its first input keeps it); reset by a grouped stage, a distinct stage and
+28. **Provenance rules.** Kept through a raw-row stage, a limit or offset, `union all`, `intersect all` (when any
+    input keeps it and none holds distinct rows) and `except all` (when its first input keeps it); reset by a
+    grouped stage, a distinct stage and
     `union` / `intersect` / `except` without `all`; computed when a query is planned, never stored; it stops at a
     stored query-backed dataset. (codex, finding 6; the last clause user; the `all` forms CodeRabbit)
 29. The tests pinning today's figures are named in tasks 1.1. (codex, finding 7)

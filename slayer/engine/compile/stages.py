@@ -7018,9 +7018,11 @@ def _hidden_key_field(
 def _public_field(
     *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
-    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,
+    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect, added_name: bool = False,
 ) -> StageField:
-    """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``."""
+    """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``; under ``added_name``
+    (a name its query's author did not write) it keeps how a joined relation's field it passes through is written."""
+    written = slot.key.written if added_name and isinstance(slot.key, FieldKey) else None
     state = _slot_time_zone(slot, root=root, datasets_by_name=datasets_by_name, originals=originals, zone=zone,
                             datasource_zone=datasource_zone, stages=stages, dialect=dialect)
     return _stage_field(
@@ -7032,7 +7034,7 @@ def _public_field(
         ),
         passes=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name)
         if slot.phase == Phase.ROW else None,
-    )
+    ).model_copy(update={"written": written})
 
 
 def _emit_stage_schema(
@@ -7078,9 +7080,8 @@ def _emit_stage_schema(
             slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, root=root,
             datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=bundle.time_zone,
             datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
+            added_name=added_names,
         ))
-        if added_names and isinstance(slot.key, FieldKey) and slot.key.written is not None:
-            fields[-1] = fields[-1].model_copy(update={"written": slot.key.written})
         flat_by_sid.setdefault(sid, flat)
         value_by_flat[flat] = slot.key
     stage_keys: List[Tuple[SlotId, str]] = []

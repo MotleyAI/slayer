@@ -530,7 +530,6 @@ carve_outs:
   - {name: column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
-  - {name: is_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}

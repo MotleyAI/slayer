@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from pydantic import BaseModel
 
 from slayer.core.enums import duplicate_sensitive
-from slayer.core.errors import AggArgumentError
+from slayer.core.errors import AggArgumentError, SlayerSqlColumnError
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, Cte, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable, Ref,
     SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlQuery, SqlSelect, StarSource, TableName, UnnestTable,
@@ -277,13 +277,17 @@ class _Rewriter:
         #: Each projected column's reference as first written.
         self.written: Dict[str, str] = {}
 
-    def is_column(self, ref: Ref) -> bool:
-        return self.column_of(ref.model_copy(update={"evaluated": False})) is not None
+    def named(self, ref: Any) -> Optional[int]:
+        """The join's column ``ref`` names, if one; an ambiguous name is left to where it is read."""
+        try:
+            return self.column_of(ref.model_copy(update={"evaluated": False}))
+        except SlayerSqlColumnError:
+            return None
 
     def column(self, tree: Any, *, metric: bool = False) -> str:
         """The subquery's column projecting ``tree`` (as ``METRIC`` when ``metric``)."""
         written = canonical_metric_text(tree)
-        named = self.column_of(tree) if isinstance(tree, (Ref, DottedRef)) and not metric and not self.native else None
+        named = self.named(tree) if isinstance(tree, (Ref, DottedRef)) and not metric and not self.native else None
         key = written if named is None else named
         if key not in self.columns:
             self.columns[key] = f"_r{len(self.columns) + 1}"
@@ -335,7 +339,7 @@ class _Rewriter:
     def expose(self, ref: Ref) -> None:
         """Project the join's column a subquery reads by bare name ``ref`` under that name: where the subquery's own
         ``FROM`` has no such column, the name still reads the join's."""
-        named = self.column_of(ref.model_copy(update={"evaluated": False}))
+        named = self.named(ref)
         if named is not None and named not in self.exposed:  # one column, however its name is cased
             self.exposed[named] = SelectItem(expr=SqlExpr(tree=ref, text=canonical_metric_text(ref), start=0),
                                              alias=SqlName(name=ref.name, quoted=ref.quoted))
@@ -372,8 +376,8 @@ class _Rewriter:
         if _star(node):
             return DottedRef(parts=(self.relation, "*"))
         if outer and isinstance(node, Ref) and node.name.casefold() in self.aliases and not (
-                grouping and not self.native and self.is_column(node)):
-            return node  # a select alias; a grouping key names the join's column first
+                grouping and not self.native and self.column_of(node) is not None):
+            return node  # a select alias; a grouping key names the join's column first, an ambiguous one refused
         if self.native and (isinstance(node, Ref) or node.evaluated):
             return self.through(node)  # a metric or an entry's name; a metric of an alias the raw rows carry
         return self.read(self.column(node.model_copy(update={"evaluated": False})), evaluated=node.evaluated)
