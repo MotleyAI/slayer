@@ -1,0 +1,7 @@
+version: 0.3.0.dev0
+name: query
+datasets:
+- name: payroll
+  iri: payroll.dataset.yaml
+- name: job_top
+  iri: job_top.dataset.yaml

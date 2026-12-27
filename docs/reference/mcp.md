@@ -291,7 +291,8 @@ The **Add custom MCP server** dialog in the desktop app works the same way: it t
 
 `--flavor json` (the default) describes queries to your agent as JSON query objects. `--flavor sql` describes them
 as [SLayer SQL](../interfaces/slayer-sql.md) statements and sends a much smaller `query` tool. Either way the server
-accepts both. On a `sql` server, `inspect` and `search` show a saved example query as a statement.
+accepts both. On a `sql` server, `inspect` and `search` show a saved query as a statement: one saved as a statement
+exactly as written.
 
 ### Serve only the query tools
 

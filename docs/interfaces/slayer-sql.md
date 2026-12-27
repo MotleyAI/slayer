@@ -161,12 +161,17 @@ SLayer SQL.
 
 A statement also works wherever a query is saved or searched by: a memory's example query, the `query` of a search,
 and the backing query of a dataset. This holds in MCP, REST, the CLI and Python. SLayer stores the JSON query the
-statement becomes.
+statement becomes, and the statement as you wrote it beside it.
 
 - A saved statement cannot hold `$1` or `?`: write the value in, or use a `{name}` variable.
 - A memory holds one query: a `SELECT` without CTEs or `UNION`. A dataset takes CTEs as its stages.
-- An MCP server started with `--flavor sql` shows saved queries as statements in `inspect` and `search`. A query
-  that has no statement form, such as a set query, stays JSON.
+- An MCP server started with `--flavor sql` shows a saved statement in `inspect` and `search` exactly as written.
+  A query saved as JSON is shown as the statement it reads as, or as JSON when it has no statement form.
+- The JSON query is what runs. When the statement no longer converts to it, for example after a dataset it reads
+  changed, `inspect` and `search` add a warning. Save the statement again to fix it.
+- Saving JSON stages alone drops the stored statement. Giving both is refused unless the statement converts to them.
+- REST, the CLI and Python return the statement as `source_statement` on a dataset and `query_statement` on a memory
+  search hit.
 
 ### Values for placeholders
 

@@ -304,8 +304,8 @@ dataset file that no model lists is ignored, with a warning.
 
 ### SLAYER entries
 
-Some settings have no place in Ossie, such as dataset filters, access tags and many-to-many relationships. SLayer keeps
-them in a `nonportable_extensions` entry with `vendor_name: SLAYER`. A document without one loads as plain Ossie.
+Some settings have no place in Ossie, such as dataset filters, access tags, many-to-many relationships and the
+statement a saved query was written as. SLayer keeps them in a `nonportable_extensions` entry with `vendor_name: SLAYER`. A document without one loads as plain Ossie.
 
 If you edit the Ossie part by hand, it wins over the entry, and `inspect` shows a warning.
 
