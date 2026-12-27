@@ -16,7 +16,7 @@ import os
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from slayer.core.deprecation import deprecated_input
 from slayer.core.document_text import parse_document_text
@@ -192,10 +192,20 @@ class SearchHit(BaseModel):
     instructions: str | None = None
     matched_entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
+    #: The SLayer SQL statement a memory hit's ``query`` was saved from, as written.
+    query_statement: str | None = None
     #: A memory or help hit's best section, ``<id>#<anchor>``; ``None`` when that section has no anchor.
     section: str | None = None
     #: The headings above and including the hit's best section.
     heading_trail: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _statement_when_held(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A hit without a stored statement dumps without ``query_statement``."""
+        out = handler(self)
+        if out.get("query_statement") is None:
+            out.pop("query_statement", None)
+        return out
 
 
 # --- Named-entity lookup results ---
@@ -340,6 +350,7 @@ def _build_memory_hit(
         description=description,
         matched_entities=matched,
         query=mem.query,
+        query_statement=mem.query_statement,
         section=best.section,
         heading_trail=best.heading_trail,
     )
@@ -816,7 +827,7 @@ class SearchService:
         """The one JSON query ``statement`` converts to; a statement of several stages is refused."""
         if self._statement_queries is None:
             raise ValueError("this surface takes no SLayer SQL statement as query; pass a query object.")
-        entries = await self._statement_queries(statement)
+        entries = (await self._statement_queries(statement)).queries
         if len(entries) != 1 or "operation" in entries[0]:
             raise ValueError(f"a search takes one query, and this statement converts to {len(entries)} stages; "
                              "search by one SELECT without CTEs or set operations.")
