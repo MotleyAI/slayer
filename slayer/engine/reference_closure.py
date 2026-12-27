@@ -306,7 +306,7 @@ def _definition_ref(
     hops = quals[1:] if quals[:1] == (owner.name,) else quals
     datasets = {**bundle.datasets_by_name, owner.name: owner}
     try:
-        chain = walk(root=owner, path=hops, datasets_by_name=datasets)
+        chain = walk(judge_revisits=True, root=owner, path=hops, datasets_by_name=datasets)
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
         return None
     if chain is None:

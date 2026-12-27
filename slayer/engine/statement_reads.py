@@ -44,10 +44,11 @@ class StatementReads(BaseModel):
 def statement_reads(
     *, plans: list[PlannedQuery], bundle: ResolvedSourceBundle, metrics: Iterable[tuple[str, str]] = (),
 ) -> StatementReads:
-    """The reads of the emitted ``plans`` (each against its own stage bundle, else ``bundle``)."""
+    """The reads of the emitted ``plans`` (each against the universe its statement renders against, else
+    ``bundle``)."""
     reads = StatementReads(metrics=set(metrics))
     for plan in plans:
-        own = plan.stage_bundle or bundle
+        own = plan.statement_bundle or bundle
         root = own.population
         if root is None:
             continue
@@ -88,7 +89,7 @@ def time_of_day_construct(*, plans: list[PlannedQuery], bundle: ResolvedSourceBu
 def _time_field_read(*, plans: list[PlannedQuery], bundle: ResolvedSourceBundle) -> str | None:
     """Each plan's reads, against that plan's own universe."""
     for plan in plans:
-        datasets = _universe(plan.stage_bundle or bundle)
+        datasets = _universe(plan.statement_bundle or bundle)
         for dataset_name, field_name in sorted(statement_reads(plans=[plan], bundle=bundle).fields):
             host = datasets.get(dataset_name)
             field = host.get_field(field_name, exact=True) if host is not None else None

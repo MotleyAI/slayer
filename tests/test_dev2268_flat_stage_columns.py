@@ -92,9 +92,12 @@ async def test_a_routable_target_does_not_override_the_flat_column() -> None:
     assert "'customers.name'" not in str(err)
 
 
-async def test_a_hop_back_to_the_root_is_not_a_circular_join() -> None:
-    err = await _refused(_joined("customers", "s.customers.name", stage=_KEYED, pairs=_CUSTOMER_PAIRS))
-    assert "s.customers__name" in err.suggestion
+async def test_a_hop_back_to_the_root_runs_as_written() -> None:
+    async with shop("sqlite") as engine:
+        resp = await engine.execute(_joined("customers", "s.customers.name", stage=_KEYED, pairs=_CUSTOMER_PAIRS))
+    assert rows(resp, "customers.id", "s.customers.name") == [(1, "Ann"), (2, "Bob"), (3, "Cid"), (4, "Dee"),
+                                                             (5, "Eve")]
+    assert [w.spelling for w in resp.warnings if w.kind == "returning_reference"] == ["customers.name"]
 
 
 def _authored(name: str, flat: str, *relationships: DatasetRelationship) -> SlayerDataset:
