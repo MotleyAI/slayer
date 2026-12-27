@@ -557,13 +557,14 @@ def read_at_base(prebound: PreboundQuery, *, base: SlayerDataset, host: SlayerDa
                for bf in prebound.bound_filters]
     order = [spec.model_copy(update={"bound": bound(spec.bound)}) for spec in prebound.order_specs]
     candidates = tuple(read(k) for k in prebound.ranking_candidates)
+    unshown = [read(k) for k in prebound.unshown_dimensions]
     main = prebound.main_time_key
     time_key = None if main is None else read(main)
     if failed or not isinstance(time_key, (TimeTruncKey, type(None))):
         return None
     return prebound.model_copy(update={
         "declared_metrics": declared, "bound_filters": filters, "order_specs": order, "ranking_candidates": candidates,
-        "main_time_key": time_key, "unrouted": {}})
+        "unshown_dimensions": unshown, "main_time_key": time_key, "unrouted": {}})
 
 
 def stage_reads_host_rows(prebound: PreboundQuery, *, plan: RowPlan, homes: AggregateHomes, host: SlayerDataset,
@@ -573,18 +574,18 @@ def stage_reads_host_rows(prebound: PreboundQuery, *, plan: RowPlan, homes: Aggr
         return True
     n_grain = prebound.n_dims + prebound.n_time_dimensions
     return reads_host_rows(metrics=[dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]],
-                           keys=[dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]],
+                           keys=prebound.grain_keys,
                            typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor)
 
 
 def stage_typing(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,
                  bundle: ResolvedSourceBundle) -> SupplyTyping:
     """The supply rule's reading of a bound stage hosted at ``host``."""
-    grain = [dm.bound.value_key for dm in prebound.grain_declared_metrics]
+    grain = prebound.grain_keys
     spine = spine_field(host, bundle=bundle) is not None
     return SupplyTyping(
-        host=host, bundle=bundle, homes=homes, projected_dim_keys=grain[:prebound.n_dims],
-        projected_td_keys=grain[prebound.n_dims:], active_bucket=prebound.main_time_key,
+        host=host, bundle=bundle, homes=homes, projected_dim_keys=prebound.dimension_keys,
+        projected_td_keys=prebound.time_dimension_keys, active_bucket=prebound.main_time_key,
         associates=prebound.mode_policy.associates,
         buckets=spine_buckets(grain, host=host, datasets_by_name=bundle.datasets_by_name) if spine else (),
     )
@@ -595,7 +596,7 @@ def stage_cells_frame(prebound: PreboundQuery, *, homes: AggregateHomes, host: S
     """A bound inferred stage whose rows are one home's own cells: their home path from ``host``, the frame the home
     reads the stage's references by."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
-    keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
+    keys = prebound.grain_keys
     if not keys:
         return None
     branches = stage_branches([dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]], keys=keys,
@@ -608,7 +609,7 @@ def stage_row_plan(prebound: PreboundQuery, *, homes: AggregateHomes, host: Slay
     """A bound inferred stage's row plan."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
     return row_plan(metrics=[dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]],
-                    keys=[dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]],
+                    keys=prebound.grain_keys,
                     typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor, lower=lower)
 
 
