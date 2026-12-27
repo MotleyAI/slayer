@@ -19,7 +19,7 @@ from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.sql.dialects.reflection import TableLocation
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dotted_schema import sql_client
-from tests._duckdb_family import FamilyProvider
+from tests._duckdb_family import FamilyProvider, fresh_namespace
 from tests._engine_helpers import owned_query_engine
 
 
@@ -97,8 +97,9 @@ class NonNullFamilyChecks:
 
     async def test_not_null_unique_column_is_recorded(self, family: FamilyProvider, tmp_path: Path) -> None:
         """Scenario: A NOT NULL unique column is recorded."""
-        family.run("non_null", [non_null_ddl("nn_people", text="VARCHAR")])
-        ds = family.datasource("non_null", name="non_null")
+        namespace = fresh_namespace("non_null")
+        family.run(namespace, [non_null_ddl("nn_people", text="VARCHAR")])
+        ds = family.datasource(namespace, name="non_null")
         seed = NonNullSeed(schema_name=ds.schema_name)
         await check_reflected(ds, seed=seed)
         await check_ingested(ds, storage_dir=str(tmp_path), seed=seed)

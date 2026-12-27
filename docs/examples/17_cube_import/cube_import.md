@@ -32,14 +32,15 @@ slayer import-cube cube_project --datasource shop_cube
 Imported dataset: customers (3 fields, 0 metrics)
 Imported dataset: orders (5 fields, 2 metrics)
 Imported dataset: order_facts (5 fields, 2 metrics)
-Imported dataset: orders_overview (view) (4 fields, 2 metrics)
+Imported dataset: orders_overview (view) (2 fields, 2 metrics)
   INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'region' → optional variable(s) ['region'].
   INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'category' → required variable(s) ['category'].
 
 Done: 4 of 4 datasets saved (0 hidden, 1 views), 2 report issues. Report: ...
 ```
 
-Each cube and the view became a dataset. The last two lines say that `order_facts` takes two variables.
+Each cube became a dataset, and the view a [composite dataset](../../concepts/composite-datasets.md) over them. The
+last two lines say that `order_facts` takes two variables.
 
 ## 4. Query the view
 
@@ -60,7 +61,7 @@ Each cube and the view became a dataset. The last two lines say that `order_fact
 | North | $750 |
 | South | $650 |
 
-The view reads `region` from `customers`, through the join in the `orders` cube.
+The view reads `region` from its member `customers`, joined as the `orders` cube joins it.
 
 ## 5. See the variables
 

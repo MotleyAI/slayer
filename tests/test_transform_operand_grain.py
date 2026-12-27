@@ -1049,7 +1049,7 @@ TRANSFORM_FREE = [
                  SHOP_SPEND_INNER, False, id="partitioned-outer"),
     pytest.param("orders.spend_peak", SHOP_SPEND, SHOP_SPEND_BROADCAST, SHOP_SPEND_INNER, True, id="dataset-metric"),
 ]
-QUERY_DIMENSION_ORDER = ["region", "date_trunc('month', ordered_at)"]
+QUERY_DIMENSION_ORDER = ["orders.region", "orders.ordered_at"]
 
 
 @MODULE_LOOP

@@ -308,6 +308,27 @@ def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: C
         for other in (slot_of(f.column).key for f in fills if f is not fill))
 
 
+def _supply_union(branches: Sequence[Expression], *, keyed: bool) -> Expression:
+    """A row supply's keys: its branches' distinct union; a dimensionless stage's, the unit's one row (semantics
+    Axiom 12.4)."""
+    if not branches:
+        if keyed:
+            raise ValueError("a row supply with dimensions has no branch")
+        return exp.select(exp.alias_("1", "__unit", quoted=True))
+    union = branches[0]
+    for b in branches[1:]:
+        union = exp.union(union, b, distinct=True)
+    return union
+
+
+def _keys_joined_to_host(wrapped: exp.Select, *, host: str, on: Optional[Expression]) -> exp.Select:
+    """The keys left-joined to the host's base; the unit's one row survives a host base with none."""
+    if not wrapped.expressions:
+        wrapped = wrapped.select(exp.alias_(exp.Literal.number(1), "_placeholder"))
+    return wrapped.join(host, on=on if on is not None else exp.EQ(
+        this=exp.Literal.number(1), expression=exp.Literal.number(1)), join_type="LEFT")
+
+
 def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
     """A bucket of the spine field, as a spine stage's host reads it."""
     return isinstance(key, TimeTruncKey) and isinstance(key.source, FieldKey) \
@@ -1295,6 +1316,8 @@ class SQLGenerator:
         self._gen_window_rows: Optional[_WindowRows] = None
         self._gen_stage_relations: FrozenSet[str] = frozenset()
         self._gen_stage_reads: FrozenSet[str] = frozenset()
+        #: Each stage relation named like a stored table the statement reads, to the datasets reading that table.
+        self._gen_shadowed_tables: Dict[str, FrozenSet[str]] = {}
         self._gen_splice_chain: Tuple[str, ...] = ()
         self._gen_splice_failures: Dict[str, Exception] = {}
 
@@ -4768,9 +4791,7 @@ class SQLGenerator:
             ]
         finally:
             self._gen_split_consumers.pop()
-        union: Expression = branches[0]
-        for b in branches[1:]:
-            union = exp.union(union, b, distinct=True)
+        union = _supply_union(branches, keyed=bool(dims))
         series_mark = len(self._gen_spine_ctes)
         if spine_sids:
             union = self._spine_crossed(union=union, tuple_names=[key_names[sid] for sid in tuple_sids],
@@ -4800,8 +4821,7 @@ class SQLGenerator:
                 cell=key_values, bundle=bundle,
             ).as_(alias, quoted=True) for sid, alias in local),
         ).from_(keys)
-        wrapped = wrapped.join(host, on=on, join_type="LEFT") if on is not None else wrapped.join(host,
-                                                                                                    join_type="CROSS")
+        wrapped = _keys_joined_to_host(wrapped, host=host, on=on)
         ctes = [
             *hoisted,
             CteEntry(name=host, query=base_select, depends_on=list(base_deps)),
@@ -6912,6 +6932,10 @@ class SQLGenerator:
             raise ValueError(f"List child {dataset.name!r} is read inside its parent's rows, never as a relation.")
         table = dataset.source_table(self._dialect)
         if table is not None:
+            if dataset.name in self._gen_shadowed_tables.get(table, ()):
+                physical = self._to_table(table, alias=alias)
+                physical.meta[_PHYSICAL_TABLE] = True
+                return physical
             if table in self._gen_stage_relations and table not in self._gen_stage_reads:
                 raise ValueError(
                     f"stage relation {table!r} is emitted by a statement that "
@@ -6948,7 +6972,8 @@ class SQLGenerator:
         association: List[Expression] = []
         for text in filters:
             frame = self._scope_frame(dataset=dataset, relation=rows, bundle=bundle, allocator=allocator)
-            predicate = frame.enter_predicate(text, location=f"dataset filter {text!r} on dataset {dataset.name!r}")
+            predicate = self._dialect.typed_comparisons(
+                frame.enter_predicate(text, location=f"dataset filter {text!r} on dataset {dataset.name!r}"))
             paths = _prefix_closed(frame.relationship_paths.as_list())
             chains = {p: self._oriented_hop_chain(source_dataset=dataset, path=p, bundle=bundle) for p in paths}
             proven = all(
@@ -8675,8 +8700,8 @@ def _statement_datasets(planned_queries, *, bundle) -> Dict[str, SlayerDataset]:
     """Every dataset a statement's stages resolve, by name."""
     out = dict(bundle.datasets_by_name)
     for planned in planned_queries:
-        if planned.stage_bundle is not None:
-            out.update(planned.stage_bundle.datasets_by_name)
+        if planned.statement_bundle is not None:
+            out.update(planned.statement_bundle.datasets_by_name)
     return out
 
 
@@ -8725,12 +8750,13 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
 
 def _stamped_stage_bundle(planned: PlannedQuery):
     """A multi-stage plan's per-stage bundle."""
-    if planned.stage_bundle is None:
+    bundle = planned.statement_bundle
+    if bundle is None:
         raise ValueError(
             f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
             "multi-stage plans come from plan_stages",
         )
-    return planned.stage_bundle
+    return bundle
 
 
 def _raise_failed_read(planned: PlannedQuery, *, unbuilt: Dict[str, VariableError]) -> None:
@@ -8795,6 +8821,9 @@ def _build_planned_stages_ast(
     generator._gen_stage_relations = frozenset(
         p.stage_schema.relation_name for p in planned_queries[:-1] if p.stage_schema is not None
     ) | {r.name for r in set_relations}
+    generator._gen_shadowed_tables = _shadowed_tables(
+        _statement_datasets(planned_queries, bundle=bundle), relations=generator._gen_stage_relations,
+        dialect=generator._dialect)
     stage_entries: List[CteEntry] = []
     root_entries: List[CteEntry] = []
     root_final: Optional[exp.Select] = None
@@ -8845,6 +8874,7 @@ def _build_planned_stages_ast(
         entries=entries, final=root_final,
         external_names=generator._external_cte_names(),
     )
+    _unshadow(combined, relations=generator._gen_shadowed_tables)
     _fit_overlimit_identifiers(
         combined, dialect=dialect, exempt=_user_authored_exemptions(bundle=bundle, dialect=dialect),
         stage_fields={
@@ -8853,6 +8883,47 @@ def _build_planned_stages_ast(
         },
     )
     return combined
+
+
+#: Marks a table reference reading a stored table that a stage relation of the statement is named like.
+_PHYSICAL_TABLE = "slayer_physical_table"
+
+
+def _shadowed_tables(datasets: Mapping[str, SlayerDataset], *, relations: AbstractSet[str],
+                     dialect: SqlDialect) -> Dict[str, FrozenSet[str]]:
+    """Each stage relation named like a table a stored dataset of the statement reads, to those datasets' names."""
+    out: Dict[str, Set[str]] = {}
+    for dataset in datasets.values():
+        if dataset.source_queries or dataset.name in relations:
+            continue
+        table = dataset.source_table(dialect)
+        if table is not None and table in relations:
+            out.setdefault(table, set()).add(dataset.name)
+    return {table: frozenset(names) for table, names in out.items()}
+
+
+def _unshadow(statement: Expression, *, relations: Mapping[str, FrozenSet[str]]) -> None:
+    """Rename in ``statement`` each stage relation named like a table it reads, so the table stays readable."""
+    if not relations:
+        return
+    taken = {t.name for t in statement.find_all(exp.Table)} | {c.alias for c in statement.find_all(exp.CTE)}
+    renamed: Dict[str, str] = {}
+    for name in sorted(relations):
+        fresh, n = f"{name}_stage", 1
+        while fresh in taken:
+            n += 1
+            fresh = f"{name}_stage_{n}"
+        taken.add(fresh)
+        renamed[name] = fresh
+    for cte in statement.find_all(exp.CTE):
+        if cte.alias in renamed:
+            cte.set("alias", exp.TableAlias(this=exp.to_identifier(renamed[cte.alias])))
+    for table in statement.find_all(exp.Table):
+        if table.name in renamed and not table.meta.get(_PHYSICAL_TABLE) and not table.args.get("db"):
+            alias = table.alias or table.name
+            table.set("this", exp.to_identifier(renamed[table.name]))
+            if not table.alias:
+                table.set("alias", exp.TableAlias(this=exp.to_identifier(alias)))
 
 
 def _statement_attached_types(planned_queries: Sequence[PlannedQuery]) -> Dict[str, AttachedType]:
@@ -8869,7 +8940,7 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
     single.install_generation()
     single._gen_attached_types = planned.attached_types
     # The stage's own universe: its query extensions overlaid.
-    stage_bundle = planned.stage_bundle or bundle
+    stage_bundle = planned.statement_bundle or bundle
     single._gen_splice_chain = getattr(stage_bundle, "splice_chain", ())
     single._gen_splice_failures = getattr(stage_bundle, "splice_failures", {})
     with single._stage_scope(None), single._in_zone(stage_bundle):

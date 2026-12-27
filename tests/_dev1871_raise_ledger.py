@@ -387,7 +387,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="compiler", family="population", user=True, owner="compiler"),
     _row(module=_RS, function="_unit_plan", exc="NoRowSourceError", message="",
          category="compiler", family="population", user=True, owner="compiler"),
-    _row(module=_RS, function="_supplied_host", exc="ValueError", message="an inferred stage with metrics names no dataset",
+    _row(module=_RS, function="_supplied_base", exc="ValueError", message="an inferred stage with metrics names no dataset",
          category="internal", family="internal", user=False, owner="compiler"),
     _row(module=_EE, function="check_raw_rows_no_aggregate_slots", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False rejects metric references, but this query references the aggregation … in its filters or order."

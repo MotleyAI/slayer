@@ -1203,6 +1203,8 @@ class _SelectLowering:
                 written_name(q) for q in named], reason="the star names no relation of FROM")
         written = f"{written_name(qualifier)}.*" if qualifier else "*"
         columns = self._starred(match)
+        if not columns:
+            raise self._empty_star(written)
         for column in sorted(columns, key=lambda c: c.measure is not None or c.metric):
             if column.measure is None:
                 self.items.append(_Item(name=column.name, text=column.name, output=column.name, tree=column.value,
@@ -1215,6 +1217,15 @@ class _SelectLowering:
                     tree=self._column_ref(column, qualifier=match), text=column.name, start=item.start))))
             else:
                 self.items.append(_Item(name=column.name, text=column.name, kind="measure", measure=column.measure))
+
+    def _empty_star(self, written: str) -> SlayerSqlColumnError:
+        """A star over a relation with no fields of its own; a composite's names a field its members expose."""
+        dataset = self.source.dataset
+        name = dataset.name if dataset is not None else "the relation"
+        members = dataset.member_fields if dataset is not None else []
+        hint = f"; select a field its members expose, such as {members[0]}, or flatten a member" if members else ""
+        return SlayerSqlColumnError(name=written, candidates=members,
+                                    reason=f"the star reads no column: {name!r} has no fields of its own{hint}")
 
     def _column_ref(self, column: Column, *, qualifier: Optional[Tuple[SqlName, ...]]) -> Ref | DottedRef:
         """A reference reading ``column`` as a star does: through its relation's qualifier in a join."""

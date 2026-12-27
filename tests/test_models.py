@@ -645,7 +645,7 @@ class TestSourceModeExclusivity:
         assert len(m.source_queries) == 1
 
     def test_rejects_no_source(self) -> None:
-        with pytest.raises(ValueError, match="exactly one source.*none specified"):
+        with pytest.raises(ValueError, match="exactly one of source, source_queries and composite; got none of"):
             SlayerDataset(name="orders", data_source="ds")
 
     def test_rejects_sql_table_plus_sql(self) -> None:
@@ -654,7 +654,7 @@ class TestSourceModeExclusivity:
 
     def test_rejects_sql_table_plus_source_queries(self) -> None:
         source_queries = [SlayerQuery(population="orders")]
-        with pytest.raises(ValueError, match="exactly one source"):
+        with pytest.raises(ValueError, match="exactly one of source, source_queries and composite"):
             SlayerDataset(
                 name="orders",
                 source="t",
@@ -664,7 +664,7 @@ class TestSourceModeExclusivity:
 
     def test_rejects_sql_plus_source_queries(self) -> None:
         source_queries = [SlayerQuery(population="orders")]
-        with pytest.raises(ValueError, match="exactly one source"):
+        with pytest.raises(ValueError, match="exactly one of source, source_queries and composite"):
             SlayerDataset(
                 name="orders",
                 source="SELECT 1",
@@ -700,7 +700,7 @@ class TestSelfRelationshipAccepted:
         assert staff.relationships[0].to == "staff"
         with pytest.raises(getattr(core_errors, "SelfRelationshipTraversalError"),
                            match="(?i)self-relationships are not traversable"):
-            walk(root=staff, path=("manager",), datasets_by_name={"staff": staff})
+            walk(root=staff, path=("manager",), datasets_by_name={"staff": staff}, judge_revisits=True)
 
     def test_distinct_target_still_accepted(self) -> None:
         m = SlayerDataset(
@@ -1767,10 +1767,12 @@ class TestRootQualifier:
             got, expected = _unaliased(got), _unaliased(expected)
         assert got == expected
 
-    async def test_an_inner_hop_named_like_the_root_is_still_refused(self) -> None:
-        query = {"metrics": ["count(orders.*)"], "filter": ["customers.orders.status = 'paid'"]}
-        with pytest.raises(Exception, match="customers"):
-            await _prefix_sql({"population": "orders", **query})
+    async def test_an_inner_hop_named_like_the_root_is_taken_as_written(self) -> None:
+        routed = await _prefix_sql({"population": "orders", "metrics": ["count(orders.*)"],
+                                    "filter": ["customers.orders.status = 'paid'"]})
+        own = await _prefix_sql({"population": "orders", "metrics": ["count(orders.*)"],
+                                 "filter": ["orders.status = 'paid'"]})
+        assert routed != own
 
     async def test_an_aggregation_reads_an_inner_hop_named_like_the_root_from_its_own_frame(self) -> None:
         assert await _prefix_sql({"population": "orders", "metrics": ["count(customers.orders.id)"]})

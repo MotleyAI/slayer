@@ -53,7 +53,7 @@ from slayer.core.enums import (
     type_display,
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
-from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
@@ -199,24 +199,38 @@ class DatasetPart(AtomicAssignment):
 
     #: Nested dataset-side lists, by key.
     _PARTS: ClassVar[dict[str, type["DatasetPart"]]] = {}
+    #: Nested dataset-side objects, by key.
+    _OBJECTS: ClassVar[dict[str, type["DatasetPart"]]] = {}
+
+    @classmethod
+    def _read_keys(cls) -> set[str]:
+        return {*cls.model_fields, *(f.alias for f in cls.model_fields.values() if f.alias)}
 
     @classmethod
     def stray_paths(cls, data: dict[str, Any], prefix: str = "") -> list[tuple[str, str]]:
         """``(key, path)`` of every key ``data`` and its nested parts carry that the model does not read."""
-        out = [(key, f"{prefix}{key}") for key in data if key not in cls.model_fields]
+        read = cls._read_keys()
+        out = [(key, f"{prefix}{key}") for key in data if key not in read]
         for key, part in cls._PARTS.items():
             items = data.get(key)
             for i, item in enumerate(items if isinstance(items, list) else []):
                 if isinstance(item, dict):
                     out += part.stray_paths(item, f"{prefix}{key}[{i}].")
+        for key, part in cls._OBJECTS.items():
+            if isinstance(data.get(key), dict):
+                out += part.stray_paths(data[key], f"{prefix}{key}.")
         return out
 
     @classmethod
     def without_strays(cls, data: dict[str, Any]) -> dict[str, Any]:
-        kept = {k: v for k, v in data.items() if k in cls.model_fields}
+        read = cls._read_keys()
+        kept = {k: v for k, v in data.items() if k in read}
         for key, part in cls._PARTS.items():
             if isinstance(kept.get(key), list):
                 kept[key] = [part.without_strays(i) if isinstance(i, dict) else i for i in kept[key]]
+        for key, part in cls._OBJECTS.items():
+            if isinstance(kept.get(key), dict):
+                kept[key] = part.without_strays(kept[key])
         return kept
 
     @classmethod
@@ -1348,22 +1362,35 @@ def rendered_expression(*, agg: str, definition: Aggregation | None) -> str | No
     return (definition.expression if definition else None) or BUILTIN_AGGREGATION_EXPRESSIONS.get(agg)
 
 
+def _query_module() -> Any:
+    """``slayer.core.query``, imported on first use."""
+    import slayer.core.query as query  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
+    return query
+
+
 def _coerce_source_queries(v: Any) -> Any:
-    """Parse source_queries dicts → SlayerQuery or SetQuery (lazy import breaks a cycle; raises ValueError for Pydantic)."""
+    """Parse source_queries dicts → SlayerQuery or SetQuery (raises ValueError for Pydantic)."""
     if v is None:
         return v
     if not isinstance(v, list):
         raise ValueError(f"source_queries must be a list, got {type(v).__name__}")
-    from slayer.core.query import SetQuery, SlayerQuery, query_list_entry  # ALLOW(import-not-top): circular — slayer.core.query imports SlayerDataset/DatasetMetric from this module
+    query = _query_module()
     result = []
     for i, item in enumerate(v):
-        if not isinstance(item, (SlayerQuery, SetQuery, dict)):
+        if not isinstance(item, (query.SlayerQuery, query.SetQuery, dict)):
             raise ValueError(
                 f"source_queries[{i}] must be a SlayerQuery, a SetQuery or a dict, "
                 f"got {type(item).__name__}"
             )
-        result.append(query_list_entry(item))
+        result.append(query.query_list_entry(item))
     return result
+
+
+def _coerce_relation(v: Any) -> Any:
+    """A composite's ``relation`` as the joined relation a query's population takes."""
+    if v is None:
+        return v
+    return _query_module().JoinedRelation.model_validate(v)
 
 
 class ExtensionNote(AtomicAssignment):
@@ -1734,6 +1761,125 @@ def _check_field_metric_namespace(
         )
 
 
+class SharedRelationship(DatasetPart):
+    """A relationship every member of a ``shared`` composite may fill from its own columns: to dataset ``to``, else a
+    value; ``time``: the composite's time axis."""
+
+    name: str
+    to: str | None = None
+    time: bool = False
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        return check_name(v, label="Shared relationship name")
+
+
+class RelationshipBinding(DatasetPart):
+    """A shared relationship bound by one of the member's own stored relationships to its target."""
+
+    relationship: str
+
+
+class Flatten(DatasetPart):
+    """A member's exposed names also named on the composite, each prefixed with ``prefix``."""
+
+    prefix: str = ""
+
+
+#: A member's binding: an expression over its fields, one per target key part, or one of its relationships.
+Binding = str | list[str] | RelationshipBinding
+
+
+class CompositeMember(DatasetPart):
+    """A dataset read through a composite, under ``alias``, with what it binds (``on``) and what it exposes."""
+
+    model_config = ConfigDict(validate_assignment=True, populate_by_name=True)
+
+    dataset: str | None = Field(default=None, description="The member dataset; a relation's alias names its own.")
+    alias: str | None = Field(default=None, description="The member's name in the composite; defaults to dataset.")
+    on: dict[str, Binding] = Field(default_factory=dict, description=(
+        "Each key part, shared relationship or `from`-side field, to the member's expression for it."))
+    complete: bool = Field(default=False, description="A key member holding every key the composite has.")
+    from_: str | None = Field(default=None, alias="from", description="A base member's parent; defaults to the base.")
+    type: str | None = Field(default=None, description="A base member's join: left (default) or inner.")
+    cardinality: RelationshipCardinality | None = None
+    trusted: bool | None = None
+    fields: list[str] | None = Field(default=None, description="Exposed fields: names, '*', '!name'; default ['*'].")
+    metrics: list[str] | None = Field(default=None, description="Exposed metrics: names, '*', '!name'; default ['*'].")
+    flatten: bool | Flatten = Field(default=False, description="Also name each exposed item on the composite.")
+
+    @property
+    def name(self) -> str:
+        """The member's alias, else its dataset's name."""
+        return self.alias or self.dataset or ""
+
+    @property
+    def prefix(self) -> str | None:
+        """The prefix its flattened names take; ``None`` when it flattens nothing."""
+        if isinstance(self.flatten, Flatten):
+            return self.flatten.prefix
+        return "" if self.flatten else None
+
+
+class CompositeBase(DatasetPart):
+    """A ``base`` composite's base member: its rows are the composite's."""
+
+    dataset: str
+    alias: str | None = None
+    fields: list[str] | None = None
+    metrics: list[str] | None = None
+    flatten: bool | Flatten = False
+
+
+_ROW_DEFINITIONS = ("key", "shared", "base", "relation")
+
+
+class CompositeDefinition(DatasetPart):
+    """A composite dataset's members and its one row definition: ``key``, ``shared``, ``base`` or ``relation``."""
+
+    _PARTS: ClassVar[dict[str, type[DatasetPart]]] = {"members": CompositeMember, "shared": SharedRelationship}
+
+    members: list[CompositeMember] = Field(description="The datasets the composite reads.")
+    key: list[str] | None = Field(default=None, description="Key parts: the composite's rows are their tuples.")
+    shared: list[SharedRelationship] | None = Field(default=None, description="Its members' rows, stacked.")
+    base: str | CompositeBase | None = Field(default=None, description="The base member, whose rows it has.")
+    relation: Annotated[Any, BeforeValidator(_coerce_relation)] = Field(
+        default=None, description="A joined relation, whose rows it has.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _has_members(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "members" not in data:
+            raise ValueError("A composite takes 'members': the datasets it reads.")
+        return data
+
+    @model_validator(mode="after")
+    def _one_row_definition(self) -> "CompositeDefinition":
+        given = [k for k in _ROW_DEFINITIONS if getattr(self, k) is not None]
+        if len(given) != 1:
+            named = ", ".join(f"'{k}'" for k in (given or _ROW_DEFINITIONS))
+            raise ValueError(f"A composite takes exactly one of 'key', 'shared', 'base' and 'relation'; got "
+                             f"{'none of ' if not given else ''}{named}.")
+        return self
+
+    @property
+    def row_definition(self) -> str:
+        return next(k for k in _ROW_DEFINITIONS if getattr(self, k) is not None)
+
+    @property
+    def base_member(self) -> CompositeBase | None:
+        """The base member of a ``base`` composite."""
+        return CompositeBase(dataset=self.base) if isinstance(self.base, str) else self.base
+
+    @property
+    def time(self) -> SharedRelationship | None:
+        """The shared relationship marked ``time``, when exactly one is."""
+        marked = [s for s in self.shared or [] if s.time]
+        return marked[0] if len(marked) == 1 else None
+
+
 class DatasetDocumentIndex(BaseModel):
     """The fields of a dataset whose rows are documents holding each document's content, title, link and id."""
 
@@ -1750,18 +1896,21 @@ class SlayerDataset(DatasetPart):
         "fields": DatasetField, "metrics": DatasetMetric, "relationships": DatasetRelationship,
         "aggregations": Aggregation,
     }
+    _OBJECTS: ClassVar[dict[str, type[DatasetPart]]] = {"composite": CompositeDefinition}
     version: int = CURRENT_VERSIONS["SlayerModel"]
     name: str
     source: str | None = Field(
         default=None,
         description=(
             "The table or query the dataset reads: a table name, as Ossie's identifier rule reads it (quote a part to "
-            "read it exactly), or a SQL query. Exclusive with source_queries."
+            "read it exactly), or a SQL query. Exclusive with source_queries and composite."
         ),
     )
     # Kind of DB object a table ``source`` names; only auto-ingestion sets it. ``None`` = unknown.
     source_kind: Optional[ObjectKind] = None
     source_queries: Annotated[_SourceQueries, BeforeValidator(_coerce_source_queries)] = None
+    composite: CompositeDefinition | None = Field(
+        default=None, description="The member datasets it is composed of, and its rows. Exclusive with source.")
     primary_key: list[str] = Field(
         default_factory=list,
         description="The fields whose values identify each row, in order; empty: no primary key.")
@@ -2026,8 +2175,8 @@ class SlayerDataset(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_relationship_keys(self) -> "SlayerDataset":
-        # An unexpanded query-backed dataset has no fields yet; checked once populated.
-        if not self.awaits_fields:
+        # An unexpanded query-backed dataset has no fields yet, a composite's keys are its own names: checked at save.
+        if not self.awaits_fields and self.composite is None:
             _check_relationship_keys(dataset_name=self.name, fields=self.fields, relationships=self.relationships)
         return self
 
@@ -2094,7 +2243,7 @@ class SlayerDataset(DatasetPart):
 
     @model_validator(mode="after")
     def _validate_source_mode_exclusivity(self) -> "SlayerDataset":
-        """Exactly one of source, source_queries must be populated."""
+        """Exactly one of source, source_queries and composite is populated."""
         if self.source_queries is not None and len(self.source_queries) == 0:
             raise ValueError(
                 f"Dataset '{self.name}': source_queries cannot be an empty list. "
@@ -2102,18 +2251,16 @@ class SlayerDataset(DatasetPart):
             )
         if self.source is not None and not self.source.strip():
             raise ValueError(f"Dataset '{self.name}': source must name a table or hold a query; got {self.source!r}.")
-        populated = [k for k, v in (("source", self.source), ("source_queries", self.source_queries)) if v]
+        modes = (("source", self.source), ("source_queries", self.source_queries), ("composite", self.composite))
+        populated = [k for k, v in modes if v]
         if len(populated) != 1:
-            raise ValueError(
-                f"Dataset '{self.name}' must specify exactly one source: source or source_queries "
-                f"({'none specified' if not populated else 'got both'})."
-            )
+            raise DatasetSourceModeError(dataset=self.name, given=populated)
         return self
 
     @model_validator(mode="after")
     def _check_keys(self) -> "SlayerDataset":
         """Each key names declared fields (Ossie's name resolution), each once; members take their field's spelling."""
-        if self.awaits_fields:
+        if self.awaits_fields or self.composite is not None:
             return self
         names = [f.name for f in self.fields]
         primary = _key_members(self.primary_key, names=names, dataset=self.name, key="primary_key")

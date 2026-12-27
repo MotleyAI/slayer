@@ -109,14 +109,14 @@ def linkage_sources(datasets: Iterable[str], linkages: Sequence[LinkageAnchor]) 
 
 class StageAnchor(BaseModel):
     """An inferred stage's dimension anchor (semantics 12.2), its error raised only where it is needed, and the host it
-    is first typed under. A linkage factor is listed by its reader."""
+    is bound under. A linkage factor is listed by its reader."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     datasets: Tuple[str, ...] = ()
     linkages: Tuple[LinkageAnchor, ...] = ()
     error: Optional[Exception] = None
-    provisional: Optional[str] = None
+    host: Optional[str] = None
 
     def required(self) -> Tuple[str, ...]:
         if self.error is not None:
@@ -358,8 +358,8 @@ def _absorb_into(
         hit = next((d for d in declared if d.to == j.to and _absorbs(d, j, reverse=False)), None)
         if hit is not None and j.name is not None and hit.name is None:
             aliases.setdefault(id(hit), []).append(j.name)
-        if hit is not None or _declared_back(j, name=name, datasets=datasets) or (
-                j.name is not None and any(d.name == j.name for d in declared)):
+        if hit is not None or _declared_back(j, name=name, datasets=datasets) or any(
+                d.name is not None and d.name == (j.name or j.to) for d in declared):
             dropped.add(id(j))
     if not dropped:
         return None
