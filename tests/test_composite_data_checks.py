@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from slayer.async_utils import run_sync
+from slayer.engine.composite_checks import complete_member_queries
 from slayer.live_schema.schema_drift import REPORT_ONLY_FINDINGS
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._composite_shop import (
-    ACQUISITION, DELIVERY, SHOP_DS, Backend, customer_def, edited, member, shop_engine, shop_fixtures, shop_provider,
+    ACQUISITION, DELIVERY, SHOP_DS, Backend, composite, customer_def, edited, member, plain_datasets,
+    plain_definitions, shop_engine, shop_fixtures, shop_provider,
 )
 from tests._ossie_gate_fixtures import Table
 
@@ -70,6 +72,22 @@ async def test_a_member_holding_keys_the_complete_member_lacks_is_reported(backe
     assert 2 in [v for v in finding.values() if isinstance(v, int) and not isinstance(v, bool)], finding
     samples = [v for v in finding.values() if isinstance(v, list) and v]
     assert [4, 5] in [sorted(_key(s) for s in v) for v in samples], finding
+
+
+def test_the_complete_member_checks_names_take_no_members_name() -> None:
+    definitions = plain_definitions()
+    acquisition = definitions["acquisition"]
+    acquisition = {**acquisition, "fields": [*acquisition["fields"], {"name": "__slayer_missing", "datatype": "Integer"},
+                                             {"name": "__slayer_complete", "datatype": "Integer"}]}
+    peers = {d.name: d for d in plain_datasets(acquisition=acquisition)}
+    peers["customer"] = composite(_complete_customer())
+    queries = complete_member_queries(peers["customer"], peers=peers)
+    assert queries is not None
+    generated = {q["name"] for q in queries if q.get("name")} | {
+        r["name"] for q in queries for e in q.get("extensions", []) for r in e["relationships"]}
+    declared = {n for m in ("profiles", "acquisition", "delivery") for n in
+                [*(f.name for f in peers[m].fields), *(r.name or r.to for r in peers[m].relationships)]}
+    assert not generated & declared, generated & declared
 
 
 async def test_the_complete_member_finding_changes_no_model(backend: Backend, tmp_path: Path) -> None:

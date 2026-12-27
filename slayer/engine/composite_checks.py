@@ -30,6 +30,12 @@ def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str],
     return [v for v in values if v is not None]
 
 
+def _declared(dataset: SlayerDataset) -> list[str]:
+    """``dataset``'s field, metric and relationship names."""
+    return [*(f.name for f in dataset.fields), *(m.name for m in dataset.metrics if m.name),
+            *(r.name or r.to for r in dataset.relationships)]
+
+
 def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDataset]) -> list[dict[str, Any]] | None:
     """The query list whose rows are the key tuples ``dataset``'s other members hold and its complete member lacks;
     ``None`` when it has no complete member, or a binding is no field."""
@@ -43,16 +49,15 @@ def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDa
     held = _plain_key(peers[complete.dataset], entry=complete, parts=parts, peers=peers)
     if held is None:
         return None
-    taken = {*peers, *parts}
+    taken = {*peers, *parts, *(n for m in definition.members if m.dataset in peers for n in _declared(peers[m.dataset]))}
     stages: list[dict[str, Any]] = []
     for entry in (m for m in definition.members if not m.complete):
         member = peers.get(entry.dataset or "")
         fields = _plain_key(member, entry=entry, parts=parts, peers=peers) if member is not None else None
         if member is None or fields is None:
             return None
-        edge = mint("complete", taken={*taken, *(f.name for f in member.fields),
-                                       *(r.name or r.to for r in member.relationships)})
-        name = mint("missing", taken=taken)
+        edge = mint("complete", taken=taken)
+        name = mint("missing", taken={*taken, edge})
         taken |= {edge, name}
         stages.append({
             "name": name, "population": member.name,
