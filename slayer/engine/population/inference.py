@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
@@ -524,6 +524,13 @@ def possible_determiners(
     """``candidates`` that may determine every item: reaching its anchor along hops ``_walk_to_one`` admits, or reading
     its first segment as their own; every viable or ambiguity-blocked candidate is among them."""
     universe = with_list_children(datasets_by_name)
+    incident: dict[str, list[OrientedRelationship]] = {}
+
+    def hops(name: str) -> list[OrientedRelationship]:
+        if name not in incident:
+            incident[name] = neighbors(dataset=universe[name], datasets_by_name=universe)
+        return incident[name]
+
     reach: dict[str, set[str]] = {}
     allowed: list[Optional[set[str]]] = []
     for item in items:
@@ -533,7 +540,7 @@ def possible_determiners(
             allowed.append(None)
             continue
         if anchor is not None and anchor.name not in reach:
-            reach[anchor.name] = _reaching_to_one(anchor.name, universe=universe, associate=associate)
+            reach[anchor.name] = _reaching_to_one(anchor.name, universe=universe, hops=hops, associate=associate)
         allowed.append(set() if anchor is None else reach[anchor.name])
 
     def kept(name: str) -> bool:
@@ -556,8 +563,12 @@ def _route_ambiguous(anchor: SlayerDataset, *, parts: list[str], datasets_by_nam
     return False
 
 
-def _reaching_to_one(target: str, *, universe: dict[str, SlayerDataset], associate: bool) -> set[str]:
-    """Every dataset reaching ``target`` along hops each provably to-one, or with ``associate`` associating."""
+def _reaching_to_one(
+    target: str, *, universe: dict[str, SlayerDataset], hops: Callable[[str], list[OrientedRelationship]],
+    associate: bool,
+) -> set[str]:
+    """Every dataset reaching ``target`` along hops (``hops``: a dataset's incident edges) each provably to-one, or with
+    ``associate`` associating."""
     def admits(edge: OrientedRelationship) -> bool:
         return edge.to in universe and (provably_to_one(edge=edge, target_dataset=universe[edge.to])
                                         or (associate and _associates(edge, datasets_by_name=universe)))
@@ -566,11 +577,11 @@ def _reaching_to_one(target: str, *, universe: dict[str, SlayerDataset], associa
     frontier = deque([target])
     while frontier:
         node = frontier.popleft()
-        for back in neighbors(dataset=universe[node], datasets_by_name=universe):
+        for back in hops(node):
             source = back.to
             if source in seen or source not in universe:
                 continue
-            if any(e.to == node and admits(e) for e in neighbors(dataset=universe[source], datasets_by_name=universe)):
+            if any(e.to == node and admits(e) for e in hops(source)):
                 seen.add(source)
                 frontier.append(source)
     return seen
