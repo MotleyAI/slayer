@@ -1,15 +1,15 @@
 ## 1. Probes (before tests)
 
-- [ ] 1.1 Snowflake (credentials) and Oracle (testcontainers): create columns unquoted `A$B`, `FOO`, quoted `"foo"`, `"c$d"`, `"Unit Price"`; record what SQLAlchemy reports (name, quoted flag) and which spellings read each column; verify by recording the outcomes in a tracker handoff comment
-- [ ] 1.2 BigQuery (`motley-test` via ADC): a table with `addr STRUCT<city STRING>` (and a dotted column if BigQuery allows one); record how reflection reports the subfield; verify the outcome is recorded in the handoff comment
+- [x] 1.1 Snowflake (credentials) and Oracle (testcontainers): create columns unquoted `A$B`, `FOO`, quoted `"foo"`, `"c$d"`, `"Unit Price"`; record what SQLAlchemy reports (name, quoted flag) and which spellings read each column; verify by recording the outcomes in a tracker handoff comment
+- [x] 1.2 BigQuery (`motley-test` via ADC): a table with `addr STRUCT<city STRING>` (and a dotted column if BigQuery allows one); record how reflection reports the subfield; verify the outcome is recorded in the handoff comment
 
 ## 2. Failing tests (pr-tests)
 
 - [ ] 2.1 Unit tests for every scenario of `specs/models/field-expressions` on DuckDB, SQLite and Postgres (pytest-postgresql), SQL-generation tests for MySQL, SQL Server and BigQuery; verify each fails on main for the reason the scenario names
 - [ ] 2.2 Integration tests for the Snowflake/Oracle dollar, twin and lone-quoted scenarios and the BigQuery STRUCT scenario; verify they fail on main
 - [ ] 2.3 Tests for `specs/models/stored-format` (spelling, round trip byte-identical, earlier-release files) and `specs/models/schema-drift` (dropped twin, non-plain names); verify they fail on main
-- [ ] 2.4 Guard test: no production code under `slayer/` falls back from a field's definition text to its name as SQL (`definition_sql or …`); verify it fails on main naming the current sites
-- [ ] 2.5 Ask approval to align `tests/test_table_names.py::test_ingested_quoted_column_reads_itself_exactly` (expects `("bar", "bar", …)`; the plan gives `bar` no expression); verify the approval is recorded before editing it
+- [x] 2.4 Guard test: no production code under `slayer/` falls back from a field's definition text to its name as SQL (`definition_sql or …`); verify it fails on main naming the current sites
+- [x] 2.5 Ask approval to align `tests/test_table_names.py::test_ingested_quoted_column_reads_itself_exactly` (expects `("bar", "bar", …)`; the plan gives `bar` no expression); verify the approval is recorded before editing it
 
 ## 3. One column spelling
 

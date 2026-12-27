@@ -228,6 +228,11 @@ class TestBigQueryCommentIngestion:
         # Flattened RECORD subfields (dotted names) never become fields.
         assert not any("." in name for name in cols)
 
+    def test_a_struct_subfield_is_not_a_field(self, bq_datasets: tuple[dict[str, SlayerDataset], str]) -> None:
+        """Spec: models/field-expressions › A BigQuery STRUCT subfield is not a field."""
+        models, _ = bq_datasets
+        assert [c.name for c in models["orders"].fields] == ["id", "amount", "status", "payload"]
+
     def test_types_sanity(self, bq_datasets: tuple[dict[str, SlayerDataset], str]) -> None:
         models, _ = bq_datasets
         cols = {c.name: c for c in models["orders"].fields}
