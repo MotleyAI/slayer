@@ -50,34 +50,34 @@
 
 ## 3. Implementation
 
-- [ ] 3.1 `pyproject.toml`: add `lkml`; `poetry lock`. Verified by `poetry install -E all` succeeding.
-- [ ] 3.2 `slayer/ingest_report.py`: the `adapted` marking, in the model, `render_report` and the counts. Verified
+- [x] 3.1 `pyproject.toml`: add `lkml`; `poetry lock`. Verified by `poetry install -E all` succeeding.
+- [x] 3.2 `slayer/ingest_report.py`: the `adapted` marking, in the model, `render_report` and the counts. Verified
       by the report tests of 2.5 and the existing importer tests passing.
-- [ ] 3.3 `slayer/lookml/`: the `lkml` adapter (the only importer of `lkml`). Verified by the adapter tests of 2.2.
-- [ ] 3.4 The resolved project model and the resolver: constants, includes, refinements, `extends`, the reference
+- [x] 3.3 `slayer/lookml/`: the `lkml` adapter (the only importer of `lkml`). Verified by the adapter tests of 2.2.
+- [x] 3.4 The resolved project model and the resolver: constants, includes, refinements, `extends`, the reference
       resolver with its four namespaces. Verified by the resolution tests of 2.2.
-- [ ] 3.5 The view converter: sources, dimensions, time groups, measures, filters, Liquid, on the shared helpers of
+- [x] 3.5 The view converter: sources, dimensions, time groups, measures, filters, Liquid, on the shared helpers of
       `slayer/importers/`. Verified by the tests of 2.3.
 - [ ] 3.6 The explore converter: base and join tree, composite kind, exposure, flat names, filters, cross-view
       fields. Verified by the explore tests of 2.4.
-- [ ] 3.6a Saving a composite through the engine's save check and sorting each refusal into an own item, a member or
+- [x] 3.6a Saving a composite through the engine's save check and sorting each refusal into an own item, a member or
       the explore (design decision 45). Verified by the refusal tests of 2.4.
 - [ ] 3.6b Native derived tables: the query over the explore's composite; the dependency analysis of a view joined
       back into its explore; the hidden composite; the drop where a filter or an `always_join` member depends on the
       view (design decision 46). Verified by the derived-table tests of 2.4.
-- [ ] 3.7 The name allocator and the writer (views and composites saved together). Verified by the tests of 2.5.
-- [ ] 3.8 `slayer/cli.py`: `import-lookml` with `--datasource`, `--connection`, `--project-path`, `--storage`,
+- [x] 3.7 The name allocator and the writer (views and composites saved together). Verified by the tests of 2.5.
+- [x] 3.8 `slayer/cli.py`: `import-lookml` with `--datasource`, `--connection`, `--project-path`, `--storage`,
       `--report`. Verified by the CLI test of 2.5.
-- [ ] 3.9 Pin the real-project reports and read each one: any `dropped` entry for a construct this spec says imports
+- [x] 3.9 Pin the real-project reports and read each one: any `dropped` entry for a construct this spec says imports
       is a bug to fix here. Verified by 2.8 passing.
 
 ## 4. Architecture and docs
 
-- [ ] 4.1 `architecture/model.c4`: the importers bucket's `packages`, exactly as design decision 9. Verified by
+- [x] 4.1 `architecture/model.c4`: the importers bucket's `packages`, exactly as design decision 9. Verified by
       `poetry run la-arch-check` passing; if it reports a new arrow, stop and ask.
-- [ ] 4.2 `architecture/python.importers.arc42.md`: principle 1 and the purpose line, exactly as design decisions 7
+- [x] 4.2 `architecture/python.importers.arc42.md`: principle 1 and the purpose line, exactly as design decisions 7
       and 8. Verified by `poetry run la-arch-check` passing.
-- [ ] 4.3 `docs/lookml/lookml_import.md`, in the page shape of `docs/CLAUDE.md`: what imports, the adapted forms,
+- [x] 4.3 `docs/lookml/lookml_import.md`, in the page shape of `docs/CLAUDE.md`: what imports, the adapted forms,
       what is reported; a `nav` entry in `zensical.toml`; the CLI reference regenerated with
       `scripts/gen_cli_reference.py` from the command's help text, never edited by hand; a line in `docs/index.md`,
       the README and `docs/concepts/composite-datasets.md` where the other importers are listed. Verified by

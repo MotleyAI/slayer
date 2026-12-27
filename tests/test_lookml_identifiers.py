@@ -76,4 +76,4 @@ def test_a_quoted_name_is_kept(tmp_path: Path) -> None:
     finally:
         engine_factory.invalidate_engine(datasource)
     assert result.returncode == 0, result.stderr
-    assert _stored(store).source_table() == '"Sales"."OrderItems"'
+    assert _stored(store).source == '"Sales"."OrderItems"'

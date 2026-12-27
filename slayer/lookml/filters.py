@@ -1,0 +1,229 @@
+"""Looker filter expressions as SLayer conditions over one field, form by form; a form with no condition of the same
+meaning is refused."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+FilterKind = Literal["number", "string", "yesno", "date"]
+
+_NUMBER = r"-?\d+(?:\.\d+)?"
+_INTERVAL = re.compile(rf"^(NOT\s+)?([\[(])\s*({_NUMBER}|-?inf)\s*,\s*({_NUMBER}|inf)\s*([\])])$", re.I)
+_COMPARISON = re.compile(rf"^(>=|<=|<>|!=|>|<|=)?\s*({_NUMBER})$")
+_RANGE = re.compile(rf"^({_NUMBER})\s+to\s+({_NUMBER})$", re.I)
+_UNITS = {"second": "seconds", "minute": "minutes", "hour": "hours", "day": "days", "week": "weeks",
+          "month": "months", "quarter": "quarters", "year": "years"}
+_UNIT = r"(seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?)"
+_POINT = re.compile(r"^\d{4}(?:[-/]\d{2}(?:[-/]\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)?)?$")
+
+
+class FilterRefused(Exception):
+    """A filter value with no SLayer condition of the same meaning."""
+
+
+def condition(value: str, *, field: str, kind: FilterKind) -> str:
+    """Looker filter expression ``value`` on ``field`` (a SLayer reference) as a SLayer condition."""
+    text = value.strip()
+    if kind == "yesno":
+        return _yesno(text, field=field)
+    if kind == "number":
+        return _number(text, field=field)
+    if kind == "date":
+        return _date(text, field=field)
+    return _string(value, field=field)
+
+
+def _literal(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _either(parts: list[str], *, joiner: str) -> str:
+    return parts[0] if len(parts) == 1 else "(" + f" {joiner} ".join(parts) + ")"
+
+
+# -- yes / no ------------------------------------------------------------------------------------------------------
+def _yesno(text: str, *, field: str) -> str:
+    if text.lower() == "yes":
+        return field
+    if text.lower() == "no":
+        return f"NOT coalesce({field}, FALSE)"
+    raise FilterRefused(f"{text!r} is neither yes nor no")
+
+
+# -- numbers -------------------------------------------------------------------------------------------------------
+def _split_top(text: str) -> list[str]:
+    """``text`` split on the commas outside brackets."""
+    parts, depth, current = [], 0, ""
+    for ch in text:
+        if ch in "[(":
+            depth += 1
+        elif ch in "])":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += ch
+    return [p.strip() for p in [*parts, current] if p.strip()]
+
+
+def _number(text: str, *, field: str) -> str:
+    positive: list[str] = []
+    negative: list[str] = []
+    for item in _split_top(text):
+        negated, found = _number_item(item, field=field)
+        (negative if negated else positive).append(found)
+    if not positive and not negative:
+        raise FilterRefused(f"{text!r} names no number")
+    parts = ([_either(positive, joiner="OR")] if positive else []) + negative
+    return _either(parts, joiner="AND")
+
+
+def _number_item(item: str, *, field: str) -> tuple[bool, str]:
+    upper = item.upper()
+    if upper == "NULL":
+        return False, f"{field} IS NULL"
+    if upper == "NOT NULL":
+        return True, f"{field} IS NOT NULL"
+    if " AND " in upper or " OR " in upper:
+        joiner = "AND" if " AND " in upper else "OR"
+        pieces = re.split(rf"\s+{joiner}\s+", item, flags=re.I)
+        found = [_number_item(p, field=field)[1] for p in pieces]
+        return False, _either(found, joiner=joiner)
+    if (interval := _INTERVAL.match(item)) is not None:
+        negated, low_open, low, high, high_close = interval.groups()
+        bounds = []
+        if low.lower() != "-inf":
+            bounds.append(f"{field} {'>=' if low_open == '[' else '>'} {low}")
+        if high.lower() != "inf":
+            bounds.append(f"{field} {'<=' if high_close == ']' else '<'} {high}")
+        inside = _either(bounds or [f"{field} IS NOT NULL"], joiner="AND")
+        return (True, f"(NOT {inside} OR {field} IS NULL)") if negated else (False, inside)
+    if (span := _RANGE.match(item)) is not None:
+        return False, f"({field} >= {span.group(1)} AND {field} <= {span.group(2)})"
+    negated = upper.startswith("NOT ")
+    body = item[4:].strip() if negated else item
+    found = _COMPARISON.match(body)
+    if found is None:
+        raise FilterRefused(f"{item!r} is no number expression")
+    operator, number = found.group(1) or "=", found.group(2)
+    if operator in ("<>", "!="):
+        negated, operator = not negated, "="
+    if negated:
+        if operator != "=":
+            raise FilterRefused(f"{item!r} negates a comparison")
+        return True, f"({field} != {number} OR {field} IS NULL)"
+    return False, f"{field} {operator} {number}"
+
+
+# -- strings -------------------------------------------------------------------------------------------------------
+def _string_items(text: str) -> list[str]:
+    """``text`` split on its unescaped commas, ``^`` escapes resolved."""
+    items, current, escaped = [], "", False
+    for ch in text:
+        if escaped:
+            current += ch
+            escaped = False
+        elif ch == "^":
+            escaped = True
+        elif ch == ",":
+            items.append(current)
+            current = ""
+        else:
+            current += ch
+    return [i.strip() for i in [*items, current]]
+
+
+def _string(text: str, *, field: str) -> str:
+    positive_values: list[str] = []
+    positive: list[str] = []
+    negative: list[str] = []
+    for item in _string_items(text):
+        negated = item.startswith("-")
+        body = item[1:] if negated else item
+        if body == "EMPTY":
+            (negative if negated else positive).append(
+                f"({field} IS NOT NULL AND {field} != '')" if negated else f"({field} IS NULL OR {field} = '')")
+        elif body == "NULL":
+            (negative if negated else positive).append(f"{field} IS NOT NULL" if negated else f"{field} IS NULL")
+        elif "%" in body or "_" in body:
+            like = f"{field} LIKE {_literal(body)}"
+            (negative if negated else positive).append(f"(NOT {like} OR {field} IS NULL)" if negated else like)
+        elif negated:
+            negative.append(f"({field} != {_literal(body)} OR {field} IS NULL)")
+        else:
+            positive_values.append(body)
+    if positive_values:
+        positive.insert(0, f"{field} = {_literal(positive_values[0])}" if len(positive_values) == 1
+                        else f"{field} IN ({', '.join(_literal(v) for v in positive_values)})")
+    parts = ([_either(positive, joiner="OR")] if positive else []) + negative
+    if not parts:
+        raise FilterRefused(f"{text!r} names no value")
+    return _either(parts, joiner="AND")
+
+
+# -- dates ---------------------------------------------------------------------------------------------------------
+def _date(text: str, *, field: str) -> str:
+    upper = text.upper()
+    if upper == "NULL":
+        return f"{field} IS NULL"
+    if upper in ("NOT NULL", "-NULL"):
+        return f"{field} IS NOT NULL"
+    lower = text.lower()
+    for word, operator in (("before ", "<"), ("after ", ">=")):
+        if lower.startswith(word):
+            return f"{field} {operator} {_literal(_start(text[len(word):]))}"
+    if (span := re.fullmatch(r"(.+?)\s+to\s+(.+)", text, flags=re.I)) is not None:
+        return (f"({field} >= {_literal(_start(span.group(1)))} AND "
+                f"{field} < {_literal(_start(span.group(2)))})")
+    return _period(text, field=field)
+
+
+def _start(text: str) -> str:
+    """A point whose start a comparison reads: an absolute moment or a relative token."""
+    text = text.strip()
+    if _POINT.match(text):
+        return text.replace("/", "-")
+    lower = text.lower()
+    if lower in ("today", "yesterday", "tomorrow", "now"):
+        return lower
+    if (ago := re.fullmatch(rf"(\d+)\s+{_UNIT}\s+ago", lower)) is not None:
+        return f"{ago.group(1)} {_unit(ago.group(2))} ago"
+    if (this := re.fullmatch(rf"(this|last|next)\s+{_UNIT}", lower)) is not None:
+        return f"{this.group(1)} {_unit(this.group(2))[:-1]}"
+    raise FilterRefused(f"{text!r} is no date Looker and SLayer read alike")
+
+
+def _unit(word: str) -> str:
+    return _UNITS[word.rstrip("s")]
+
+
+def _period(text: str, *, field: str) -> str:
+    lower = text.strip().lower()
+    if _POINT.match(text.strip()) or lower in ("today", "yesterday", "tomorrow"):
+        return f"{field} in {_literal(_start(text))}"
+    if re.fullmatch(rf"(this|last|next)\s+{_UNIT}", lower) or re.fullmatch(rf"\d+\s+{_UNIT}\s+ago", lower):
+        return f"{field} in {_literal(_start(lower))}"
+    if (window := re.fullmatch(rf"(\d+)\s+{_UNIT}\s+ago\s+for\s+(\d+)\s+{_UNIT}", lower)) is not None:
+        back, unit, length, length_unit = int(window.group(1)), _unit(window.group(2)), int(window.group(3)), \
+            _unit(window.group(4))
+        if unit != length_unit:
+            raise FilterRefused(f"{text!r} counts in two units")
+        return f"({field} >= {_literal(f'{back} {unit} ago')} AND {field} < {_literal(_offset(back - length, unit))})"
+    if (last := re.fullmatch(rf"(?:last\s+)?(\d+)\s+{_UNIT}", lower)) is not None:
+        count, unit = int(last.group(1)), _unit(last.group(2))
+        if count < 1:
+            raise FilterRefused(f"{text!r} counts no period")
+        first = f"this {unit[:-1]}" if count == 1 else f"{count - 1} {unit} ago"
+        return f"({field} >= {_literal(first)} AND {field} < {_literal(f'next {unit[:-1]}')})"
+    raise FilterRefused(f"{text!r} is no date Looker and SLayer read alike")
+
+
+def _offset(periods: int, unit: str) -> str:
+    """The start of the period ``periods`` back (ahead when negative) from the current one."""
+    if periods == 0:
+        return f"this {unit[:-1]}"
+    if periods > 0:
+        return f"{periods} {unit} ago"
+    return f"{-periods} {unit} from now"

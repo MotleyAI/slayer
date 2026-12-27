@@ -76,6 +76,21 @@ def test_two_connections_both_mapped(tmp_path: Path) -> None:
     assert not imported.entries("warehouse")
 
 
+NATIVE_TOTALS = ("view: customer_totals {\n  derived_table: {\n    explore_source: orders {\n"
+                 "      column: customer_id { field: orders.customer_id }\n"
+                 "      column: total { field: orders.total_amount }\n    }\n  }\n}\n")
+
+
+def test_an_explore_imports_with_its_datasource_not_configured(tmp_path: Path) -> None:
+    """With no datasource to run a query on, an explore is stored as storage checks it; a derived table of an explore,
+    whose fields come from running its query, is reported."""
+    project = shop_project(tmp_path / "project", files={"views/customer_totals.view.lkml": NATIVE_TOTALS})
+    imported = run_import(project, tmp_path, datasources=())
+    assert "composite" in imported.dump("orders")
+    assert "customer_totals_view" not in imported.names()
+    assert imported.entries("customer_totals", "not configured", severity="dropped")
+
+
 # --------------------------------------------------------------------------- #
 # › The project is resolved as Looker resolves it
 # --------------------------------------------------------------------------- #

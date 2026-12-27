@@ -84,7 +84,8 @@ written as the field. A reference to another view moves the field to the explore
 
 **A6. Views.** A dataset `<view>_view`, hidden. Time groups become one field; a reference to a bucket timeframe is
 inlined as the expression giving Looker's value for it. Measures go through the shared measure and metric helpers;
-filtered measures use the filtered helper of the existing rule.
+a measure's `filters` become a condition inside its aggregate, `agg(CASE WHEN <condition> THEN <value> END)`, the
+condition a SLayer expression over the view's fields, so relative dates read SLayer's clock.
 
 **A7. Explores.** For each explore: find the base, order the joins into a tree by the member each condition names,
 and choose the composite kind. A join is a `base` member when its condition is a conjunction of equalities between

@@ -21,7 +21,6 @@ from slayer.facade.catalog import read_store
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_gate import Approx
 from tests._ossie_gate_fixtures import Table, file_provider
 from tests._slayer_sql_fixtures import assert_rows
 from tests._time_points_fixtures import PinnedClock
@@ -32,7 +31,6 @@ SHOP_PROJECT = FIXTURES / "shop"
 REPORT_NAME = "lookml_import_report.json"
 SEVERITIES = ("dropped", "adapted", "unconverted", "info")
 
-__all__ = ["Approx"]
 
 
 def ts(text: str) -> datetime.datetime:

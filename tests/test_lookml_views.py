@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._lookml_fixtures import BANDS, ORDER_ITEMS, ORDERS, Approx, dim, import_shop, ts, view, with_rows
+from tests._lookml_fixtures import BANDS, ORDER_ITEMS, ORDERS, dim, import_shop, ts, view, with_rows
 
 PAID_ORDERS = view("paid_orders", "derived_table: { sql: SELECT id, amount FROM orders WHERE status = 'paid' ;; }",
                    dim("id"), dim("amount"), table="")
@@ -185,8 +185,8 @@ def test_the_plain_types(tmp_path: Path) -> None:
     got = {name: imported.value(f"orders_view.{name}", population="orders_view")
            for name in ("count", "total_amount", "buyers", "mean", "least", "most", "middle", "p75")}
     # a percentile interpolates, as the databases' own percentile does: 75% of 5, 50, 70, 100 is 77.5
-    assert got == {"count": 4, "total_amount": 225, "buyers": 2, "mean": Approx(value=56.25), "least": 5, "most": 100,
-                   "middle": Approx(value=60), "p75": Approx(value=77.5)}
+    assert got == {"count": 4, "total_amount": 225, "buyers": 2, "mean": pytest.approx(56.25), "least": 5, "most": 100,
+                   "middle": pytest.approx(60), "p75": pytest.approx(77.5)}
     assert not imported.marked("dropped")
 
 
@@ -238,7 +238,8 @@ def test_a_measures_presentation(tmp_path: Path) -> None:
                                  'description: "All amounts" hidden: yes value_format_name: usd }')
     [revenue] = [m for m in imported.dump("orders_view")["metrics"] if m["name"] == "revenue"]
     assert (revenue["label"], revenue["description"], revenue["hidden"]) == ("Revenue", "All amounts", True)
-    assert revenue["format"]["type"] == "currency"
+    assert imported.dump("orders_view")["meta"]["lookml"]["revenue"]["value_format_name"] == "usd"
+    assert imported.entries("revenue", "value_format_name", severity="info")
 
 
 # --------------------------------------------------------------------------- #
