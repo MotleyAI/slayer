@@ -48,6 +48,8 @@ deletes MariaDB's moved one, directly in `openspec/specs/`; their bodies change 
 
 ## Impact
 
+- `pyproject.toml` / `poetry.lock`: sqlglot `>=30.20,<30.21`, the first `sqlglot[c]` that parses consecutive ClickHouse
+  `GLOBAL` joins.
 - `slayer/sql/generator.py` (both semi-join builders, the seven places a semi-join restricts a body, association
   stamping), `slayer/sql/dialects/` (`base`, `clickhouse`, `mysql`, `oracle`, `trino`, `presto`, `spark`,
   `snowflake`, `redshift`), `slayer/sql/session_policy.py`, `slayer/engine/query_engine.py`,

@@ -215,7 +215,9 @@ async def test_clickhouse_under_a_join_based_session_policy_holds_no_correlated_
     name: str, tmp_path: Path,
 ) -> None:
     sql = await _policy_sql(SCENARIOS[name].query, tmp_path=tmp_path)
-    assert sql is not None and "tier" in sql and "silver" in sql
+    assert sql is not None
+    assert "tier" in sql
+    assert "silver" in sql
     _assert_uncorrelated(sql)
 
 

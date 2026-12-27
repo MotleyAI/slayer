@@ -26,6 +26,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.errors import ServerVersionError
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     AngleFn,
     DecimalArithmeticOp,
     NativeFn,
@@ -163,9 +164,6 @@ def _based_log(node: Expression) -> Expression:
     return exp.Div(this=anon("log2", node.expression), expression=anon("log2", base))
 
 
-_CH_CORRELATED_SETTING = "allow_experimental_correlated_subqueries"
-_CORRELATED_MIN_VERSION = (25, 4, 0)
-_CORRELATED_DEFAULT_ON_VERSION = (25, 8, 0)
 _CH_TIME_SETTING = "enable_time_time64_type"
 _TIME_MIN_VERSION = (25, 6, 0)
 # A range test in a ``LEFT JOIN``'s ``ON`` runs from 24.12 (tasks.md of the conditioned-relationships change).
@@ -209,15 +207,6 @@ def _parse_bool_setting(raw: Any) -> bool | None:
     return None
 
 
-def _exists_beside_array_join(statement: Expr) -> bool:
-    """Whether a SELECT of ``statement`` both ``ARRAY JOIN``s and filters by ``EXISTS`` (ClickHouse < 25.8 cannot plan it)."""
-    return any(
-        any(j.args.get("kind") == "ARRAY" for j in select.args.get("joins") or [])
-        and select.args.get("where") is not None and select.args["where"].find(exp.Exists) is not None
-        for select in statement.find_all(exp.Select)
-    )
-
-
 def _attach_ch_setting(ast: Expression, name: str) -> None:
     """Force ``name = 1``, preserving other settings.
 
@@ -227,10 +216,6 @@ def _attach_ch_setting(ast: Expression, name: str) -> None:
     holder = _settings_holder(ast)
     kept = [s for s in (holder.args.get("settings") or []) if getattr(s.this, "name", None) != name]
     holder.set("settings", [*kept, exp.var(name).eq(1)])
-
-
-def _attach_ch_correlated_setting(ast: Expression) -> None:
-    _attach_ch_setting(ast, _CH_CORRELATED_SETTING)
 
 
 def _settings_holder(ast: Expression) -> Expression:
@@ -319,6 +304,9 @@ class ClickhouseDialect(SqlDialect):
         if (key.function in ("lag", "lead") and args and not _nullable(args[0])
                 and input_type not in (DataType.ARRAY, DataType.OPAQUE)):
             args = [anon("toNullable", args[0]), *args[1:]]
+        if key.function in ("lag", "lead"):
+            # The in-frame forms read the frame ``finish_window`` sets.
+            return anon(f"{key.function}InFrame", *args)
         return super().window_call(key, args, input_type=input_type)
 
     def finish_window(
@@ -660,9 +648,7 @@ class ClickhouseDialect(SqlDialect):
     log2_native: bool = True
     max_identifier_bytes: int | None = None  # unbounded
     approx_count_distinct_native: bool = True
-    correlated_subqueries_gated: bool = True
-    # A correlated subquery cannot read a joined relation's numbered rows here.
-    joined_membership: bool = True
+    correlated_reads: CorrelatedReads = CorrelatedReads.NOWHERE
     timeout_reads_profile: bool = True
     global_in_subqueries: bool = True
     url_scheme: str | None = "clickhouse+http"
@@ -790,21 +776,13 @@ class ClickhouseDialect(SqlDialect):
     def server_profile_sql(self) -> str | None:
         return "SELECT version(), getSetting('readonly')"
 
-    def correlated_setting_probe(self, profile: ServerProfile) -> Expression | None:
-        """``getSetting`` of a setting the server lacks errors, so ask only where it exists."""
-        if profile.version is None or profile.version < _CORRELATED_MIN_VERSION:
-            return None
-        return exp.select(anon("getSetting", exp.Literal.string(_CH_CORRELATED_SETTING)))
-
     def parse_server_profile(
-        self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
-        time_row: Sequence[Any] | None = None,
+        self, *, base_row: Sequence[Any] | None, time_row: Sequence[Any] | None = None,
     ) -> ServerProfile:
         base = tuple(base_row or ())
         return ServerProfile(
             version=_parse_clickhouse_version(base[0]) if len(base) > 0 else None,
             readonly=_parse_readonly(base[1]) if len(base) > 1 else None,
-            correlated_subqueries=_parse_bool_setting(correlated_row[0]) if correlated_row else None,
             time_types=bool(_parse_bool_setting(time_row[0])) if time_row else False,
         )
 
@@ -825,42 +803,6 @@ class ClickhouseDialect(SqlDialect):
             return (f"A conditioned hop ({', '.join(conditioned)}) needs ClickHouse 24.12 or later; {detected}. "
                     f"Upgrade the server.")
         return None
-
-    def correlated_subquery_refusal(self, profile: ServerProfile, *, statement: Expr) -> str | None:
-        version = profile.version
-        if version is None or version < _CORRELATED_MIN_VERSION:
-            detected = (
-                "the server version could not be determined." if version is None
-                else f"detected {version[0]}.{version[1]}. Upgrade the server."
-            )
-            return f"ClickHouse supports correlated subqueries only from server 25.4, but {detected}"
-        if version < _CORRELATED_DEFAULT_ON_VERSION and _exists_beside_array_join(statement):
-            return (
-                "ClickHouse runs a correlated subquery beside a list's ARRAY JOIN only from server 25.8, "
-                f"but detected {version[0]}.{version[1]}. Upgrade the server."
-            )
-        if profile.correlated_subqueries or profile.readonly not in (None, 1):
-            return None
-        setting_state = (
-            "could not be read" if profile.correlated_subqueries is None else "is 0"
-        )
-        level = (
-            "the user's read-only level could not be determined" if profile.readonly is None
-            else "the user is readonly = 1, which may not change it"
-        )
-        remedies = [
-            f"enable {_CH_CORRELATED_SETTING} in the user's settings profile",
-            "use readonly = 2",
-        ]
-        if version < _CORRELATED_DEFAULT_ON_VERSION:
-            remedies.append("upgrade the server to 25.8 or later, where it is on by default")
-        return (
-            f"The user's {_CH_CORRELATED_SETTING} setting {setting_state}, and {level}. "
-            f"Remedies: {'; or '.join(remedies)}."
-        )
-
-    def attach_correlated_setting(self, statement: Expression) -> None:
-        _attach_ch_correlated_setting(statement)
 
     def rewrite_statement(self, statement: Expression) -> Expression:
         """ORDER BY a projection's expression, not its alias: a dotted alias such as

@@ -1,4 +1,5 @@
-"""A dataset filter read by association needs ClickHouse 25.4+, gated like a pushed-down query filter."""
+"""A dataset filter read by association runs on any ClickHouse server (spec: sql/statement-assembly › ClickHouse needs
+no server version, setting or privilege)."""
 
 from __future__ import annotations
 
@@ -6,9 +7,7 @@ import contextlib
 from collections.abc import AsyncIterator, Callable, Iterator
 
 import pytest
-import sqlglot
 
-from slayer.core.errors import SlayerError
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -16,6 +15,7 @@ from slayer.database.client import ExecutionResult, SlayerSQLClient
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._ch_fake_http import CORRELATED_SETTING, FakeClickHouse, fake_ch_engine, route_engine
 from tests._dev2210_fixtures import table_datasets
+from tests._to_many_restrictions import outer_reads
 
 UPS = SlayerQuery.model_validate({"population": "ups_orders", "dimensions": ["ups_orders.id"]})
 DONE = SlayerQuery.model_validate({"population": "returns", "dimensions": ["returns.id", "done_orders.status"]})
@@ -51,18 +51,14 @@ async def engine(tmp_path) -> AsyncIterator[SlayerQueryEngine]:
         eng.close()
 
 
-async def test_below_min_version_fails_closed(serve, engine):
-    serve("25.3.1.100")
-    with pytest.raises(SlayerError, match="25.4"):
-        await engine.execute(UPS, dry_run=True)
-
-
-async def test_supported_version_attaches_the_setting(serve, engine):
-    serve("25.4.1.100")
+@pytest.mark.parametrize("version", ["25.3.1.100", "25.4.1.100"])
+async def test_an_associated_filter_runs_uncorrelated_on_any_version(serve, engine, version: str):
+    fake = serve(version)
     sql = (await engine.execute(UPS, dry_run=True)).sql
     assert sql is not None
-    settings = sqlglot.parse_one(sql, dialect="clickhouse").args.get("settings") or []
-    assert any(CORRELATED_SETTING in s.sql() for s in settings), sql
+    assert not outer_reads(sql, read="clickhouse"), sql
+    assert CORRELATED_SETTING not in sql
+    assert fake.correlated_checks() == 0
 
 
 async def test_inlined_filter_needs_no_probe(serve, engine):

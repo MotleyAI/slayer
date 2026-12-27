@@ -31,6 +31,7 @@ from slayer.core.regex_pattern import RegexGroupRef, RegexPattern, RegexReplacem
 from slayer.core.time_points import parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import from_zone
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     COMPARISON_NODES,
     DecimalAggregateName,
     DecimalArithmeticOp,
@@ -971,6 +972,7 @@ _NOW_CALLS = frozenset({"date", "time", "datetime", "julianday", "unixepoch", "s
 
 
 class SqliteDialect(SqlDialect):
+    correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "'9999-12-31'"
     greatest_timestamp_sql: ClassVar[str] = "'9999-12-31 23:59:59.999999'"
     enforces_unique_keys: ClassVar[bool] = True

@@ -89,6 +89,8 @@ class Kind(BaseModel):
     engine: Callable[[str], AbstractAsyncContextManager[SlayerQueryEngine]]
     outer: tuple[str, ...]
     backends: tuple[str, ...] = ("sqlite", "duckdb")
+    #: Whether the restriction keeps any row.
+    rows: bool = True
 
 
 _DEV1900_SEEDS = {"sqlite": seed_dev1900_sqlite, "duckdb": seed_dev1900_duckdb}
@@ -148,7 +150,7 @@ KINDS: dict[str, Kind] = {
                                     keys=("ups_or_big_orders.id",), engine=_dev2210, outer=("ups_or_big_orders",)),
     "dataset-filter-split-entries": Kind(
         query={"population": "split_entry_orders", "dimensions": ["split_entry_orders.id"]},
-        keys=("split_entry_orders.id",), engine=_dev2210, outer=("split_entry_orders",)),
+        keys=("split_entry_orders.id",), engine=_dev2210, outer=("split_entry_orders",), rows=False),
     "null-rejecting": Kind(query=_spend("orders.status = 'ok'"), keys=("sp",), engine=_dev1900(), outer=("customers",)),
     "null-extended": Kind(query=_spend(GOLD_OR_OK), keys=("sp",), engine=_dev1900(), outer=("customers",)),
     "absence": Kind(query=_spend(NO_ORDERS), keys=("sp",), engine=_dev1900(), outer=("customers",)),
@@ -210,6 +212,6 @@ async def test_every_form_returns_the_same_rows(name: str, backend: str, form: s
         force(monkeypatch, backend=backend, form=form)
         engine.clear_cache()
         forced = await engine.execute(q(**kind.query))
-    assert native.data
+    assert bool(native.data) == kind.rows
     assert table(forced, *kind.keys) == table(native, *kind.keys)
     assert_form(forced.sql, backend=backend, form=form, native=native.sql, outer=kind.outer)

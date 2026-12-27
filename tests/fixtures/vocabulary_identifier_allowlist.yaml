@@ -365,7 +365,6 @@ carve_outs:
   - {name: _column_present, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _has_column, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _live_column_types, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
-  - {name: _semi_join_filter_texts, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _source_column_types, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
@@ -479,7 +478,6 @@ carve_outs:
   - {name: SemiJoinFilter, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: SemiJoinHop, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: join_pairs, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
-  - {name: plan_has_semi_join_filters, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: population_semi_join_metrics, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_filters, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: semi_join_metric, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
@@ -607,6 +605,7 @@ carve_outs:
   - {name: columns, file: slayer/sql/dialects/redshift.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/athena.py, reason: "physical database or result-set column"}
   - {name: columns_from_inspector, file: slayer/sql/dialects/athena.py, reason: "physical database or result-set column"}
+  - {name: JOIN_ON, file: slayer/sql/dialects/base.py, reason: "SQL JOIN as an operation"}
   - {name: _column_comments, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
@@ -698,6 +697,14 @@ carve_outs:
   - {name: reads_source_column, file: slayer/sql/field_expansion.py, reason: "physical database or result-set column"}
   - {name: windowed_column_ast, file: slayer/sql/field_expansion.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _SemiJoinOps, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: SemiJoinForm, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _SemiJoinParts, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _join_keyed, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _semi_join_form, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _semi_join_restricted, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: root_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: _root_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: column_name, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _apply_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _build_from_and_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _build_semi_join_exists, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
@@ -711,7 +718,6 @@ carve_outs:
   - {name: _list_join, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _prune_window_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _prune_window_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
-  - {name: _semi_join_exists_conditions, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_flat, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_only_attaches, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_spine, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
@@ -732,7 +738,6 @@ carve_outs:
   - {name: select_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: semi_join_only, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: src_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
-  - {name: _semi_join_exists, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: measure, file: slayer/sql/generator.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: _append_path_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _conditioned_join, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}

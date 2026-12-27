@@ -100,6 +100,10 @@ builder), 9 (fail closed), 10–11 (relations rooted where their rows live; each
     base, windowed, ranked, association producer, gated one-row base, and the two producer paths). `(codex)`
 21. **One shared live scenario module**, with exact expected rows, is consumed by every Tier-1 server suite, beside
     emission assertions per form. `(codex)`
+22. **sqlglot is raised to `>=30.20,<30.21`, and every join inside a ClickHouse keyed relation is `GLOBAL`**: under
+    `distributed_product_mode = 'deny'` each of them must be (probed live: Code 288 without), and `sqlglot[c]` before
+    30.20 cannot parse a second `GLOBAL` join after an `ON`. Weighed: `GLOBAL` on the first inner join only, leaving a
+    restriction joining several relations on Distributed tables to DEV-1991. `(user)`
 
 ### Shape of the keyed join
 

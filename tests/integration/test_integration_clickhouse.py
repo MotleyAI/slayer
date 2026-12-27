@@ -3155,7 +3155,8 @@ class TestClickHouseToManyRestrictions:
         container, db_name = to_many_clickhouse
         with _user_datasource(container, db_name, settings="readonly = 1") as ds:
             resp = await run_scenario(_to_many_engine(ds), name)
-        assert resp.sql is not None and _CORRELATED_SETTING not in resp.sql
+        assert resp.sql is not None
+        assert _CORRELATED_SETTING not in resp.sql
 
     @pytest.mark.parametrize("name", _TO_MANY_GATED)
     async def test_distributed_tables_under_deny(self, clickhouse_container, to_many_sharded_db, name: str) -> None:

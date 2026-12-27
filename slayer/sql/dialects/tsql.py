@@ -32,6 +32,7 @@ from slayer.core.errors import TimeZoneError, WindowFunctionError
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, predicate_number
 from slayer.sql.dialects._windows_zones import WINDOWS_ZONES
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     AngleFn,
     PORTABLE_LIBRARY,
     NativeFn,
@@ -358,6 +359,7 @@ def _nth_value(key: WindowKey) -> ValueKey:
 
 
 class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
+    correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "CAST('9999-12-31' AS DATE)"
     greatest_timestamp_sql: ClassVar[str] = "CAST('9999-12-31 23:59:59.9999999' AS DATETIME2)"
     enforces_unique_keys: ClassVar[bool] = True
@@ -472,7 +474,7 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
         return "SELECT SERVERPROPERTY('ProductMajorVersion')"
 
     def parse_server_profile(
-        self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
+        self, *, base_row: Sequence[Any] | None,
         time_row: Sequence[Any] | None = None,
     ) -> ServerProfile:
         major = base_row[0] if base_row else None

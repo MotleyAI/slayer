@@ -8217,56 +8217,56 @@ tests = ["alembic", "psycopg2-binary", "psycopg2cffi", "pytest"]
 
 [[package]]
 name = "sqlglot"
-version = "30.17.0"
+version = "30.20.0"
 description = "An easily customizable SQL parser and transpiler"
 optional = false
 python-versions = ">=3.9"
 groups = ["main"]
 files = [
-    {file = "sqlglot-30.17.0-py3-none-any.whl", hash = "sha256:84435ac283a60173da31b5fd7d11a725037a1c3fd6ed1e21fb065de74ddb579f"},
-    {file = "sqlglot-30.17.0.tar.gz", hash = "sha256:2d6b8def93304fa300f4d20f48e3909e7f436fda56ca1fafd8975f6c561ef62c"},
+    {file = "sqlglot-30.20.0-py3-none-any.whl", hash = "sha256:886fd92eba9bf944dee97164b16760f21576a7f55ef4a9211337903442e8aded"},
+    {file = "sqlglot-30.20.0.tar.gz", hash = "sha256:8210b49131ac80cb3d4135edd3f64a50c95f2046305f4e6978fca59b39c82407"},
 ]
 
 [package.dependencies]
-sqlglotc = {version = "30.17.0", optional = true, markers = "python_version >= \"3.10\" and extra == \"c\""}
+sqlglotc = {version = "30.20.0", optional = true, markers = "python_version >= \"3.10\" and extra == \"c\""}
 
 [package.extras]
-c = ["sqlglotc (==30.17.0) ; python_version >= \"3.10\""]
-dev = ["duckdb (>=0.6)", "mypy ; python_version < \"3.10\"", "pandas", "pandas-stubs", "pdoc", "pre-commit", "pyperf", "python-dateutil", "pytz", "ruff (==0.15.6)", "setuptools_scm", "sqlglot-mypy (>=2.3.0.post1) ; python_version >= \"3.10\"", "types-python-dateutil", "types-pytz", "typing_extensions"]
-rs = ["sqlglotc (==30.17.0) ; python_version >= \"3.10\"", "sqlglotrs (==0.13.0)"]
+c = ["sqlglotc (==30.20.0) ; python_version >= \"3.10\""]
+dev = ["duckdb (>=0.6)", "mypy ; python_version < \"3.10\"", "pandas", "pandas-stubs", "pdoc", "pre-commit", "pyperf", "python-dateutil", "pytz", "ruff (==0.15.6)", "setuptools_scm", "sqlglot-mypy (>=2.3.0.post2) ; python_version >= \"3.10\"", "types-python-dateutil", "types-pytz", "typing_extensions"]
+rs = ["sqlglotc (==30.20.0) ; python_version >= \"3.10\"", "sqlglotrs (==0.13.0)"]
 
 [[package]]
 name = "sqlglotc"
-version = "30.17.0"
+version = "30.20.0"
 description = "mypyc-compiled extensions for sqlglot"
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "sqlglotc-30.17.0-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:08b052ba08d13cc888e7d911110f22752a4a8c44647417679d4cd6dc5f9d8573"},
-    {file = "sqlglotc-30.17.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1f86a27ca12c4a931359aa0073b5ea1c4fe570da0aa9ed577855bec063556f5d"},
-    {file = "sqlglotc-30.17.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e2b740cf36af60c97b57e9941e877d55b4761832a032c5b31bd637afa375eff7"},
-    {file = "sqlglotc-30.17.0-cp311-cp311-win_amd64.whl", hash = "sha256:9f5396e8c81c59e1a18d5fa0a78e9c91754e893dcb50f7902f61c835db24121f"},
-    {file = "sqlglotc-30.17.0-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:cc37a0d9b78e73e187a1caee7d01d966107a0fef77d35294acb4ae69f400342c"},
-    {file = "sqlglotc-30.17.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5d02c86e516509ef971fe0d290140818f9ecd471a2d86b43de573f5c778f467b"},
-    {file = "sqlglotc-30.17.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:24c0df324d3b8cb1ab65b4139b52dc4de2291ba0e3ce4086ef7fcd0b96555ba3"},
-    {file = "sqlglotc-30.17.0-cp312-cp312-win_amd64.whl", hash = "sha256:98386f93556e1c3075f58aab85be6f919b5af3ade4cc0609996f7fb68cb85bab"},
-    {file = "sqlglotc-30.17.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:486bb9652a11fd8d97005dbbd37aebe33a93fd74903c21c88f25b2e4cdc8d769"},
-    {file = "sqlglotc-30.17.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1c34c1c99121dd510553a1cdaa3ea1c597fafc58a60d794a81bdb09a1d45eef2"},
-    {file = "sqlglotc-30.17.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c397302b4739e134e0062d48809dbe841a85b704bf5d0291336f057d74784a35"},
-    {file = "sqlglotc-30.17.0-cp313-cp313-win_amd64.whl", hash = "sha256:a5a5cb708a9d96e08b5fa6d31a3817d94d615d7b536ade2cb1e88b6f1ec10917"},
-    {file = "sqlglotc-30.17.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:a79ca1259d89194b1ae3d50509aebb2727e74de0190dc57568917d27b2f70baf"},
-    {file = "sqlglotc-30.17.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:86b84c58b563d9762724a503398604c25553a5e637501c48dc27cf9fef466332"},
-    {file = "sqlglotc-30.17.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:599ec9e4c7450175df0c4f844d95e7732c4890077a997352f62af25203633970"},
-    {file = "sqlglotc-30.17.0-cp314-cp314-win_amd64.whl", hash = "sha256:3396b2e596049cb185b9980b6b59453ff7b5d400b2c6c335cb854cf93458b0a8"},
-    {file = "sqlglotc-30.17.0.tar.gz", hash = "sha256:8f83229edbeebb5c02602257a59b596d0c26e63e9827c5dfe9976681e2fb51a7"},
+    {file = "sqlglotc-30.20.0-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:597d52f4f92bb43c5e2854519de4c8b9554e53aba07b942fbbbb69193dbf7dae"},
+    {file = "sqlglotc-30.20.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:28193b56bbbc8309067aeebc1b85e901d43512ba1588c7176e9df55c9ccbc12a"},
+    {file = "sqlglotc-30.20.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:14eed6d79608dcf438e3505bc0474a41a1102d51dbca40ef4c2b34e6c33f474c"},
+    {file = "sqlglotc-30.20.0-cp311-cp311-win_amd64.whl", hash = "sha256:17257752fa9a8bf3c10968e93b1368103960e4cc05f9de104d46adc539659562"},
+    {file = "sqlglotc-30.20.0-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:d08ab10290af9a01834a89165ed91b27dd0c2165bbc3124f3a066fd2c55ce47f"},
+    {file = "sqlglotc-30.20.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a36541cb4e13ffcb4588959917210374d067977a6d716bf627f4c8bc92074f90"},
+    {file = "sqlglotc-30.20.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6fba0e274f25f910bf2bf0c82f8cb821e61498d74467c1033ed35447e08d6cba"},
+    {file = "sqlglotc-30.20.0-cp312-cp312-win_amd64.whl", hash = "sha256:5cf23599a74a0287b920a1d909694f36b2b4f42f448dd4947db64eaf6ae0859d"},
+    {file = "sqlglotc-30.20.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:68d6298e3a8b76a3134e50781fa45ebe4ab904369121387e5e899f9ccd51b68c"},
+    {file = "sqlglotc-30.20.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4da7919e8ed7ba8558c169d83072b4dcf8506040fb8ed717bfff7e3f9fba5a27"},
+    {file = "sqlglotc-30.20.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:744c4d2012da3dbcb9309d784c0b44299d3ea334d356329c414f54613e416560"},
+    {file = "sqlglotc-30.20.0-cp313-cp313-win_amd64.whl", hash = "sha256:78c670ff9948b101be388bcb07393a5e04aecec0f46d179c86cbf954a2378a8b"},
+    {file = "sqlglotc-30.20.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:c9da5833314d5d4fd6dbf94b52568506eddc1be66e1bb691255f943deecdbd4d"},
+    {file = "sqlglotc-30.20.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5d4eb042eb9d7d5d3d1213f5b0a28405e922eb7bf511195466b66f3cc4600187"},
+    {file = "sqlglotc-30.20.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:51b1c80dc272797994bbdb4c29bd9b5940c2dbc98933df5a8155c2e7d5edaed0"},
+    {file = "sqlglotc-30.20.0-cp314-cp314-win_amd64.whl", hash = "sha256:b18f3cd807f805b4fd8372abb3413062c1c18f26cb32c399a844d530e4fa7245"},
+    {file = "sqlglotc-30.20.0.tar.gz", hash = "sha256:b6a3af3ba07c58d106552e2acb025d18afca840babb4a71246189f9fe915e911"},
 ]
 
 [package.dependencies]
-sqlglot = "30.17.0"
+sqlglot = "30.20.0"
 
 [package.extras]
-dev = ["setuptools (>=61.0)", "setuptools_scm", "sqlglot-mypy (>=2.3.0.post1)"]
+dev = ["setuptools (>=61.0)", "setuptools_scm", "sqlglot-mypy (>=2.3.0.post2)"]
 
 [[package]]
 name = "sqlparse"
@@ -9588,4 +9588,4 @@ trino = ["trino"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "0c192d7bafa07ee47a9d7bf5b3def3e3fc6f0206e99840cba7a6a2261af97f26"
+content-hash = "3ac662c71a0e29872ae2af4d33184258403b4dcdfe8931e9cdbbb3dd713c474b"

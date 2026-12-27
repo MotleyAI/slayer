@@ -26,6 +26,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     QUOTIENT_GUARD_DIGITS,
     ArrayAggOrder,
     fresh_name,
@@ -156,6 +157,7 @@ def _plain_index_columns(sql: str | None) -> list[str] | None:
 
 
 class DuckdbDialect(SqlDialect):
+    correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
     greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMPTZ 'infinity'"

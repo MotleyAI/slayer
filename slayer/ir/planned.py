@@ -86,7 +86,6 @@ __all__ = [
     "ValueSlot",
     "emitted_plans",
     "is_spliced",
-    "plan_has_semi_join_filters",
     "slots_in_phase",
     "validate_grain_determination",
 ]
@@ -375,11 +374,6 @@ class SemiJoinFilter(BaseModel):
     hops: List[SemiJoinHop]
     conjuncts: List[ValueKey]
     filter_texts: List[Optional[str]] = Field(default_factory=list)
-
-    @property
-    def outer_list_only(self) -> bool:
-        """A filter on the outer row's own list elements: it needs no correlated subquery of its own."""
-        return len(self.hops) == 1 and self.hops[0].lateral is not None
 
 
 class RegroupSubstitution(BaseModel):
@@ -1201,15 +1195,6 @@ def plans_read_clock(planned_list) -> bool:
         for planned in planned_list
         for root in plan_value_keys(planned)
         for k in walk_value_keys(root)
-    )
-
-
-def plan_has_semi_join_filters(planned) -> bool:
-    """Whether any (nested) plan carries a pushed semi-join filter needing a correlated subquery."""
-    return any(
-        not group.outer_list_only
-        for plan in _iter_plans_with_producers([planned])
-        for group in getattr(plan, "semi_join_filters", None) or ()
     )
 
 

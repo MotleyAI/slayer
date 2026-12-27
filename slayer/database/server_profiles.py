@@ -55,8 +55,7 @@ def _setting_probe_failed(exc: Exception) -> None:
 
 def _setting_probes(dialect: SqlDialect, profile: ServerProfile) -> list[tuple[str, Expression]]:
     """The follow-up setting probes of ``profile``'s server, each under the ``parse_server_profile`` row it fills."""
-    probes = (("correlated_row", dialect.correlated_setting_probe(profile)),
-              ("time_row", dialect.time_setting_probe(profile)))
+    probes = (("time_row", dialect.time_setting_probe(profile)),)
     return [(name, probe) for name, probe in probes if probe is not None]
 
 
