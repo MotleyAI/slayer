@@ -20,8 +20,8 @@ Live probes (2026-12-25/26; filter `tier = 'gold' or orders.status = 'ok'`, NULL
 
 | Shape | Runs | Fails / wrong |
 |---|---|---|
-| spine | Postgres 16, MySQL 8.0, SQL Server 2022, SQLite, DuckDB, BigQuery, Spark 4.3 | Trino 483, Presto 0.300, ClickHouse 25.4/25.8/26.12, Spark 3.5.10, MariaDB 10.6/11.8, Snowflake, Redshift (errors); Oracle 18 and 23 return 1 row of 3 |
-| correlated `ON` | Postgres, MySQL, MariaDB, SQL Server, Oracle 18/23, SQLite, BigQuery, Spark 4.3 | DuckDB, Trino, Presto, ClickHouse, Spark 3.5.10, Snowflake, Redshift |
+| spine | Postgres 16, MySQL 8.0, SQL Server 2022, SQLite, DuckDB, Spark 4.3 | Trino 483, Presto 0.300, ClickHouse 25.4/25.8/26.12, Spark 3.5.10, MariaDB 10.6/11.8, Snowflake, Redshift (errors); BigQuery (errors when the filter holds on a row with no related row); Oracle 18 and 23 return 1 row of 3 |
+| correlated `ON` | Postgres, MySQL, MariaDB, SQL Server, Oracle 18/23, SQLite, Spark 4.3 | DuckDB, Trino, Presto, ClickHouse, Spark 3.5.10, Snowflake, Redshift, BigQuery |
 | flat (`WHERE`-only correlation) | every engine above | ClickHouse without the setting or below 25.4 |
 | keyed join | every engine above, and ClickHouse 24.8 | — |
 | copy of the source, null-safe correlation in `WHERE` | most | ClickHouse 25.4/25.8 (`isNotDistinctFrom` only in `ON`; the `OR … IS NULL` spelling returns a wrong count on 25.8) |
@@ -29,6 +29,10 @@ Live probes (2026-12-25/26; filter `tier = 'gold' or orders.status = 'ok'`, NULL
 | tuple `IN` | — | SQL Server, Presto (syntax); loses NULL keys elsewhere |
 
 Oracle 21 and the Oracle result through SLayer end to end were not probed; the live suite covers both.
+
+BigQuery, re-probed live 2026-12-27 on this change's shared scenarios: the spine and correlated `ON` fail the
+null-extended, absence and NULL-key scenarios ("Correlated subqueries that reference other tables are not supported
+unless they can be de-correlated"); the `WHERE`-only selection runs all five.
 
 Principles that apply: `python.sql` 2 (dialect quirks only in `dialects/`), 7 (null-safe join-backs through the one
 builder), 9 (fail closed), 10–11 (relations rooted where their rows live; each distinct relation emitted once), 13
@@ -42,7 +46,7 @@ builder), 9 (fail closed), 10–11 (relations rooted where their rows live; each
 - One builder for both; the form chosen by one declared dialect fact; a dialect that declares nothing gets a form
   that runs everywhere.
 - ClickHouse needs no correlated subquery at all.
-- Emitted SQL on Postgres, MySQL, SQL Server, SQLite, DuckDB and BigQuery does not change.
+- Emitted SQL on Postgres, MySQL, SQL Server, SQLite and DuckDB does not change.
 
 **Non-Goals:**
 
@@ -60,13 +64,14 @@ builder), 9 (fail closed), 10–11 (relations rooted where their rows live; each
 2. **ClickHouse takes the keyed join for every to-many restriction and loses the gate.** Weighed: keep the gated
    flat `EXISTS` and use the keyed join only for null-extended filters. The keyed join runs on any server and for
    `readonly = 1`; ClickHouse decorrelates a correlated `EXISTS` into a join anyway. `(user)`
-3. **Today's spine stays on Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck and BigQuery; correlated `ON` on
-   MariaDB and Oracle.** Weighed: one correlated shape (correlated `ON`) with DuckDB on the keyed join. Postgres and
-   BigQuery are the cases whose SQL must not move. `(user)`
+3. **Today's spine stays on Postgres, MySQL, SQL Server, SQLite, DuckDB and MotherDuck; correlated `ON` on MariaDB
+   and Oracle.** Weighed: one correlated shape (correlated `ON`) with DuckDB on the keyed join. Postgres is the case
+   whose SQL must not move. `(user)`
 4. **Query-filter semi-joins are in scope with dataset filters**: they emit the same shape and share the builder.
    `(default)`
 5. **Spark takes the keyed join on 3.5 and 4.x alike**: one form per dialect, no version read. `(default)`
-6. **Snowflake and Redshift are `WHERE`-only**: both rejected the two spine shapes live. `(default)`
+6. **Snowflake, Redshift and BigQuery are `WHERE`-only**: each rejected both spine shapes live (BigQuery on a
+   restriction that holds on a row with no related row, 2026-12-27). `(user)`
 7. **Oracle moves to correlated `ON`**: today's spine returned 1 row of 3 on 18 and 23. `(default)`
 8. **A dialect that declares nothing is `WHERE`-only**: the keyed join runs everywhere, the spine does not.
    `(default)`

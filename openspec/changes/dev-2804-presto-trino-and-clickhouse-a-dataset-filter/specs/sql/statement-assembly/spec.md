@@ -13,14 +13,14 @@ subquery read the outer row:
 
 - **Nowhere** (ClickHouse): every such restriction SHALL be a keyed join, and the statement SHALL hold no correlated
   subquery.
-- **A subquery's `WHERE` only** (Trino, Presto, Spark, Snowflake, Redshift, and every database that declares
-  nothing): the restriction SHALL be a correlated `EXISTS` whose outer references all sit in its `WHERE` when the
+- **A subquery's `WHERE` only** (Trino, Presto, Spark, Snowflake, Redshift, BigQuery, and every database that
+  declares nothing): the restriction SHALL be a correlated `EXISTS` whose outer references all sit in its `WHERE` when the
   filter rejects a row with no related row and reads no value joined to the outer row inside the subquery; every
   other restriction SHALL be a keyed join.
 - **A join's `ON`** (MariaDB, Oracle): the restriction SHALL be a correlated `EXISTS` whose outer references sit in
   its `WHERE` or in the `ON` of its joins, never inside a derived table.
-- **A derived table** (Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck, BigQuery): the statement SHALL be the
-  one emitted before this change.
+- **A derived table** (Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck): the statement SHALL be the one
+  emitted before this change.
 
 A **keyed join** SHALL be a relation over a second read of the restricted rows' source joined to the related rows,
 holding the distinct values of every source column the restriction reads for which the filter holds, joined to the
@@ -66,7 +66,7 @@ SQL Server, Oracle, ClickHouse, Trino, Presto, Spark 3.5 and 4.3, BigQuery, Snow
 
 #### Scenario: A database that reads the outer row only in a subquery's WHERE
 - **WHEN** the null-extended filter above, and a filter comparing a related row's value with a value attached to the
-  outer row, are rendered for Trino, Presto, Spark, Snowflake and Redshift
+  outer row, are rendered for Trino, Presto, Spark, Snowflake, Redshift and BigQuery
 - **THEN** each statement holds no reference to an outer row outside a subquery's `WHERE`
 - **AND** the filter `orders.status = 'ok'` on the same query is still a correlated `EXISTS`
 
@@ -97,7 +97,7 @@ SQL Server, Oracle, ClickHouse, Trino, Presto, Spark 3.5 and 4.3, BigQuery, Snow
 
 #### Scenario: Statements that ran before are unchanged
 - **WHEN** a restriction of each kind listed under "Every form returns the same rows" is rendered for Postgres,
-  MySQL, SQL Server, SQLite, DuckDB and BigQuery
+  MySQL, SQL Server, SQLite and DuckDB
 - **THEN** each statement is identical to the one emitted before this change
 
 #### Scenario: Oracle keeps the rows with no related row

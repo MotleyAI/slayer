@@ -14,10 +14,10 @@ that declares nothing gets the shape most engines reject.
   subquery and runs on every engine.
 - Each dialect declares one fact — where a correlated subquery may read the outer row — which selects the form:
   - nowhere (ClickHouse): the keyed join for every to-many restriction;
-  - a subquery's `WHERE` only (the default; Trino, Presto, Spark, Snowflake, Redshift): the flat `EXISTS` where it is
+  - a subquery's `WHERE` only (the default; Trino, Presto, Spark, Snowflake, Redshift, BigQuery): the flat `EXISTS` where it is
     valid today, the keyed join otherwise;
   - a join's `ON` (MariaDB, Oracle): the flat `EXISTS`, else MariaDB's present form;
-  - a derived table (Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck, BigQuery): unchanged SQL.
+  - a derived table (Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck): unchanged SQL.
 - Dataset filters and query-filter semi-joins are emitted by one builder.
 - **BREAKING** (ClickHouse): the correlated-subquery gate is removed. A filter across a to-many relationship no
   longer needs server 25.4, `allow_experimental_correlated_subqueries`, or a user who may set it; SLayer sends no
@@ -52,9 +52,9 @@ deletes MariaDB's moved one, directly in `openspec/specs/`; their bodies change 
   `GLOBAL` joins.
 - `slayer/sql/generator.py` (both semi-join builders, the seven places a semi-join restricts a body, association
   stamping), `slayer/sql/dialects/` (`base`, `clickhouse`, `mysql`, `oracle`, `trino`, `presto`, `spark`,
-  `snowflake`, `redshift`), `slayer/sql/session_policy.py`, `slayer/engine/query_engine.py`,
+  `snowflake`, `redshift`, `bigquery`), `slayer/sql/session_policy.py`, `slayer/engine/query_engine.py`,
   `slayer/database/server_profiles.py`.
 - Emitted SQL changes on ClickHouse (every to-many restriction), and for null-extended restrictions on Trino, Presto,
-  Spark, Snowflake, Redshift and Oracle. It is unchanged on Postgres, MySQL, SQL Server, SQLite, DuckDB and BigQuery.
+  Spark, Snowflake, Redshift, BigQuery and Oracle. It is unchanged on Postgres, MySQL, SQL Server, SQLite and DuckDB.
 - Docs: `docs/database-support.md` (ClickHouse requirements), `docs/configuration/sql-clients.md` (`ServerProfile`).
 - Fixes DEV-1993 as a consequence.

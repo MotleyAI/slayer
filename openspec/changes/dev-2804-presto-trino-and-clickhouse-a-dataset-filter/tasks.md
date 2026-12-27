@@ -20,8 +20,8 @@ unit tests by setting the dialect fact on a dialect copy (design › The dialect
   `slayer/sql/generator.py`: find a query reaching each and name it in the test id). Verify: keyed-join cases fail
   today.
   Calibration: no query in the suite reaches the gated one-row base (generator.py, the `host_gated` placeholder) with a semi-join; it has no parity case.
-- [x] 1.4 `tests/dialects/test_to_many_restriction_emission.py` (new): for Trino, Presto, Spark, Snowflake and
-  Redshift, the null-extended filter and an attached-value filter hold no outer reference outside a subquery's
+- [x] 1.4 `tests/dialects/test_to_many_restriction_emission.py` (new): for Trino, Presto, Spark, Snowflake,
+  Redshift and BigQuery, the null-extended filter and an attached-value filter hold no outer reference outside a subquery's
   `WHERE`, and `orders.status = 'ok'` is still a correlated `EXISTS`; a dialect declaring nothing gets the
   `WHERE`-only statement; Oracle's statement holds no outer reference inside a derived table. Verify: fails today
   on each (the spine).
@@ -29,7 +29,7 @@ unit tests by setting the dialect fact on a dialect copy (design › The dialect
   query under a join-based session policy, a pushdown inside an expanded query-backed stage — holds a correlated
   subquery or the `allow_experimental_correlated_subqueries` setting. Verify: fails today.
 - [x] 1.6 Same file, "Statements that ran before are unchanged": capture today's statements for Postgres, MySQL,
-  SQL Server, SQLite, DuckDB and BigQuery for each shape (spine, flat, attached value, list hop, multi-hop, two
+  SQL Server, SQLite and DuckDB for each shape (spine, flat, attached value, list hop, multi-hop, two
   first-level hops, dataset-filter association) into a golden under `tests/fixtures/` generated from this branch's
   base commit, and assert equality. Verify: passes today and must still pass after section 2.
 - [x] 1.7 ClickHouse without the gate: a server profile reporting correlated subqueries disabled, an unreadable
@@ -67,8 +67,8 @@ unit tests by setting the dialect fact on a dialect copy (design › The dialect
 - [x] 2.1 `slayer/sql/dialects/base.py`: one field naming where a correlated subquery may read the outer row
   (nowhere / `WHERE` only — the default / join `ON` / derived table) replaces `spine_carries_outer_keys`,
   `joined_membership` and `correlated_subqueries_gated`. Set it: ClickHouse nowhere; MariaDB and Oracle join `ON`;
-  Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck, BigQuery derived table; Trino, Presto, Spark, Snowflake,
-  Redshift left at the default. Verify: 1.4's "declares nothing" case and `git grep` for the three old names is
+  Postgres, MySQL, SQL Server, SQLite, DuckDB, MotherDuck derived table; Trino, Presto, Spark, Snowflake, Redshift,
+  BigQuery left at the default. Verify: 1.4's "declares nothing" case and `git grep` for the three old names is
   empty in `slayer/`.
 - [x] 2.2 `slayer/sql/generator.py`: one semi-join builder taking the hops and a predicate renderer bound to a
   row-source alias (design decision 14); `_association_exists` and `_build_semi_join_exists` both call it and keep

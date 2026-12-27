@@ -137,7 +137,7 @@ LIST_SHAPES: dict[str, Shape] = {
         outer="assignments", first_level=("contractors",), keys=("n",)),
 }
 #: The dialects whose spine projects the outer row's keys.
-DERIVED_TABLE_DIALECTS = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck", "bigquery")
+DERIVED_TABLE_DIALECTS = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck")
 
 
 # --------------------------------------------------------------------------- #
