@@ -450,7 +450,7 @@ class Lowering:
         #: Each select item expression of a ``SELECT`` read over its join's raw rows: its naked aggregates as written;
         #: those given an alias for their output name; each raw-row column's reference as written.
         self._staged_aggregates: Dict[int, List[str]] = {}
-        self._staged_named: Set[int] = set()
+        self._staged_shown: Dict[int, str] = {}
         self.respelled: Dict[str, str] = {}
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
         #: pinned to; minted against the statement's names.
@@ -504,9 +504,10 @@ class Lowering:
         if staged is None:
             return query
         for i, item in enumerate(staged.query.body.items):
-            self._staged_aggregates[id(item.expr)] = staged.aggregates[i]
-            if i in staged.named:
-                self._staged_named.add(id(item.expr))
+            if i in staged.aggregates:
+                self._staged_aggregates[id(item.expr)] = staged.aggregates[i]
+            if i in staged.shown:
+                self._staged_shown[id(item.expr)] = staged.shown[i]
         self.respelled.update(staged.columns)
         return staged.query
 
@@ -525,8 +526,8 @@ class Lowering:
         return id(expr) in self._staged_aggregates
 
     def shown_as(self, expr: SqlExpr) -> Optional[str]:
-        """How a staged item whose alias only keeps its output name is shown: as written."""
-        return expr.text if id(expr) in self._staged_named else None
+        """How a staged item whose text or alias the staging changed is shown: as written."""
+        return self._staged_shown.get(id(expr))
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
@@ -606,6 +607,8 @@ class Lowering:
                     outermost: bool = False, stage: Optional[str] = None) -> Lowered:
         """``query`` lowered; ``outermost`` reads its select list as the outermost statement's (an input of its set
         operation); a ``SELECT`` that is no composed subquery is a stage named ``stage``."""
+        if outer is None:
+            query = self.staged(query)
         scope = await self.ctes(query, scope=scope)
         if isinstance(query.body, SqlSelect):
             return await _SelectLowering(self, query, scope=scope, top=top, outer=outer, outermost=outermost,
@@ -936,8 +939,6 @@ class _SelectLowering:
                  group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = (),
                  keyed: Sequence[Tuple[Any, OuterRef]] = (), decorrelated: FrozenSet[str] = frozenset(),
                  joined: bool = False, stage: Optional[str] = None) -> None:
-        if outer is None and not keyed and not decorrelated and not joined and group_by is None:
-            query = owner.staged(query)
         self._args = _SelectArgs(owner=owner, query=query, scope=scope, top=top, outer=outer, outermost=outermost,
                                  empty=empty, group_by=group_by, absent=absent, keyed=keyed, stage=stage)
         #: The subqueries lowered over the distinct tuples of this query's columns they read (``SubqueryLowering``).
@@ -2220,7 +2221,8 @@ class _SelectLowering:
         aggregate = looks_aggregate(item.expr.tree, model_metrics=model_metrics)
         return _Item(name=alias or self.default_name(item.expr), text=item.expr.text, alias=alias,
                      tree=item.expr.tree, kind="aggregate" if aggregate else "value", options=item.options,
-                     written=True, aggregates=self.owner.aggregates_of(item.expr), staged=self.owner.is_staged(item.expr))
+                     written=True, aggregates=self.owner.aggregates_of(item.expr),
+                     staged=self.owner.is_staged(item.expr), shown_as=self.owner.shown_as(item.expr))
 
     def native_key(self, expr: SqlExpr) -> _Item:
         """The select item ``GROUP BY`` key ``expr`` names: by ordinal, alias or text."""

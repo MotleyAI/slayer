@@ -2876,7 +2876,7 @@ def _validated_agg_source(source: Any, *, func_name: str, original: str) -> Any:
     """Validate a functional aggregation's first argument as its source; an attached
     (re-aggregation) or mixed source is accepted."""
     leaves = list(_source_leaves(source))
-    if any(isinstance(leaf, (AggCall, TransformCall, Filtered)) for leaf in leaves):
+    if any(isinstance(leaf, (AggCall, AggOf, TransformCall, Filtered)) for leaf in leaves):
         return source
     if not isinstance(source, _AGG_SOURCE_KINDS):
         raise ValueError(

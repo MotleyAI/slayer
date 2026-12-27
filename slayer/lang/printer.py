@@ -104,8 +104,6 @@ class _Printed:
 
     def __init__(self, dump: Dict[str, Any]) -> None:
         self.dump = dump
-        #: The query prints under ``native_names``.
-        self.native = False
         self.dimensions = [_entry(d, "field") for d in dump.get("dimensions") or []]
         self.time_dimensions = list(dump.get("time_dimensions") or [])
         self.metrics = [_entry(m, "metric") for m in dump.get("metrics") or []]
@@ -140,9 +138,7 @@ class _Printed:
         return isinstance(self.dump.get("population"), dict)
 
     def counted(self, text: str) -> str:
-        """``text`` as the statement spells it: read natively, an aggregation over a joined population already counts
-        once."""
-        return _counted_once(text) if self.joined and not self.native else text
+        return _counted_once(text) if self.joined else text
 
     def items(self) -> List[SelectItem]:
         items = [self.item(d["field"], d, [("label", d.get("label")),
@@ -306,7 +302,6 @@ def _metric_text(text: str) -> str:
 def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
     printed = _Printed(dump)
     native_names = staged or printed.native_names()
-    printed.native = native_names
     where, having, qualify = printed.clauses()
     population = dump.get("population")
     select = SqlSelect(

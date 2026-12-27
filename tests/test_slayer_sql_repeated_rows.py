@@ -273,6 +273,47 @@ async def test_every_clause_keeps_sqls_rows(scott: SlayerQueryEngine, backend: s
 
 
 # --------------------------------------------------------------------------- #
+# native_names changes no aggregate's value over a written join
+# --------------------------------------------------------------------------- #
+NATIVE = "WITH (native_names = TRUE)"
+
+
+@MODULE_LOOP
+async def test_a_naked_aggregate_keeps_sqls_rows_under_native_names(scott: SlayerQueryEngine, backend: str) -> None:
+    text = f"SELECT e.job, sum(m.sal) AS n FROM {J} GROUP BY 1 ORDER BY 1"
+    flagged, plain = await run(scott, f"{text} {NATIVE}"), await run(scott, text)
+    assert_rows(flagged, result_rows(plain), backend=backend)
+    assert_rows(flagged, [("ANALYST", 5950), ("CLERK", 11300), ("MANAGER", 15000), ("SALESMAN", 11400)],
+                backend=backend)
+    assert_one(flagged.warnings, alias="m", texts=("sum(m.sal)", "n", SELF_JOIN_ON, "AGG(sum(m.sal))"))
+
+
+@MODULE_LOOP
+async def test_agg_of_an_aggregate_counts_once_under_native_names(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, "SELECT sum(m.sal) AS naive, AGG(sum(m.sal)) AS once, AGG(m.sum_sal) AS m_sal, "
+                                f"AGG(count(*)) AS n FROM {J} {NATIVE}")
+    assert_rows(response, [(43650, 19275, 19275, 13)], backend=backend)
+    assert_one(response.warnings, alias="m", texts=("sum(m.sal)", "naive"))
+
+
+@MODULE_LOOP
+async def test_agg_of_an_aggregate_alone_under_native_names(scott: SlayerQueryEngine, backend: str) -> None:
+    response = await run(scott, f"SELECT e.job, AGG(sum(m.sal)) AS s FROM {J} GROUP BY 1 "
+                                f"HAVING AGG(count(m.empno)) > 1 ORDER BY 1 {NATIVE}")
+    assert_rows(response, [("CLERK", 11300)], backend=backend)
+    assert_none(response.warnings)
+
+
+@MODULE_LOOP
+async def test_error_mode_refuses_a_naked_sum_under_native_names(scott: SlayerQueryEngine) -> None:
+    text = f"SELECT sum(m.sal) AS naive FROM {J} WITH (native_names = TRUE, to_many_handling = 'error')"
+    with pytest.raises(error(REPEATED_ROWS_ERROR)) as raised:
+        await run(scott, text)
+    assert_names({"error": str(raised.value)}, texts=("sum(m.sal)", "naive", "AGG(sum(m.sal))"))
+    assert "_rows" not in str(raised.value) and "_r1" not in str(raised.value)
+
+
+# --------------------------------------------------------------------------- #
 # Error mode refuses an aggregate over rows a join may have repeated
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
