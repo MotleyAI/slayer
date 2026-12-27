@@ -1,0 +1,35 @@
+version: 0.3.0.dev0
+dataset:
+  name: late_hires
+  source: late_hires
+  description: ''
+  fields:
+  - name: job
+    expression:
+      sql: job
+    datatype: String
+  - name: total
+    expression:
+      sql: total
+    datatype: Decimal
+  unique_keys:
+  - - job
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: late_hires
+      fingerprint: fef324dae5a18d5b1574e1e4f2f923d805b7f2bf75646c6f447975ce702e82a2
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          dimensions:
+          - emp.job
+          filters:
+          - emp.hiredate > DATE '1981-06-01'
+        source_statement: SELECT emp.job, SUM(emp.sal) AS total FROM emp WHERE emp.hiredate > DATE '1981-06-01' GROUP BY 1

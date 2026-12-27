@@ -1,4 +1,4 @@
-"""A SLayer SQL statement wherever a query is saved or searched by, on every surface, stored as its JSON query.
+"""A SLayer SQL statement wherever a query is saved or searched by, on every surface, stored as its JSON query and text.
 
 Spec: lang/statement-inputs › A statement is accepted where a query is saved or searched by; › A statement that
 cannot be stored is refused.

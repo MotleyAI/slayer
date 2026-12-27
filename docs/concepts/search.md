@@ -322,6 +322,7 @@ A name that SLayer cannot find is dropped with a warning. The search runs on the
 | `text` | The full entry when `compact` is `false`. For a memory or help topic, the best section. Otherwise empty. |
 | `matched_entities` | For a memory, the names it was found by. |
 | `query` | For a memory that holds an example query, that query. |
+| `query_statement` | For a memory saved from a [SLayer SQL](../interfaces/slayer-sql.md#where-a-query-is-saved) statement, that statement as written. Not on an MCP hit: a `sql` server shows it as `query`. |
 | `section` | For a memory or help topic, its best section, such as `memory:kb.orders#refunds`. |
 | `heading_trail` | The headings above and including that section. |
 

@@ -204,7 +204,8 @@ def _apply_source(update: dict[str, Any], *, name: str, entry: Entry, notes: lis
         return ()
     update.update(source=None, filters=list(source.filters or []),
                   query_variables=dict(source.query_variables),
-                  source_queries=[query_list_entry(q) for q in source.source_queries])
+                  source_queries=[query_list_entry(q) for q in source.source_queries],
+                  source_statement=source.source_statement)
     return tuple(q.get("version") if isinstance(q, dict) else None for q in source.source_queries)
 
 

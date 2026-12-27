@@ -1,0 +1,49 @@
+version: 0.3.0.dev0
+dataset:
+  name: job_top
+  source: job_top
+  description: ''
+  fields:
+  - name: top
+    expression:
+      sql: '"top"'
+    datatype: Decimal
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: top
+        fingerprint: acc94d203c22233b18f48055acb966f59bd41aebb3457144832e3f2da9045fb7
+        kind: field
+        field:
+          expression: top
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: job_top
+      fingerprint: d096fc4403fcb232505b8d15258a8f92f6d04aae4b3e223336cdac26dabf61d9
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          name: per_job
+          population: emp
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          dimensions:
+          - field: emp.job
+            alias: job
+        - version: 26
+          name: tops
+          population: per_job
+          metrics:
+          - metric: MAX(per_job.total)
+            alias: top
+        - version: 26
+          population: tops
+          dimensions:
+          - tops.top
+          distinct_dimension_values: false
+        source_statement: "WITH per_job AS (SELECT emp.job AS job, SUM(emp.sal) AS total FROM emp GROUP BY 1),\n     tops AS (SELECT MAX(per_job.total) AS top FROM per_job)\nSELECT tops.top FROM tops"
