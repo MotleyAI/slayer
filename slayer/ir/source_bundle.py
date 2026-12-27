@@ -385,7 +385,7 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
 
 
 def _dataset_field_of(c: StageField) -> DatasetField:
-    return DatasetField(
+    field = DatasetField(
         name=c.name,
         datatype=c.datatype,
         time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
@@ -397,6 +397,7 @@ def _dataset_field_of(c: StageField) -> DatasetField:
         description=c.description,
         hidden=c.hidden,
     ).with_respellings(c.respellings).exactly_spelled()
+    return field if c.written is None else field.written_as(*c.written)
 
 
 def dataset_from_stage_schema(

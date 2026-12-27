@@ -5,6 +5,7 @@ AGG refusals; queries/attribution-modes › error mode refuses such an aggregate
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -282,6 +283,20 @@ async def test_agg_of_no_aggregate_beside_a_naked_aggregate_is_refused_under_nat
         scott: SlayerQueryEngine) -> None:
     with pytest.raises(error("AggArgumentError")):
         await run(scott, f"SELECT SUM(d.deptno) AS s, AGG(e.sal + 1) AS a FROM {DEPT} {NATIVE}")
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("item", "written"), [
+    ("SUM(d.dname) AS s", "d.dname"), ("sum(e.sal, partition_by=d.loc) AS s", "d.loc"),
+    ("SUM(e.sal) + e.comm AS s", "e.comm"),
+], ids=["an aggregation not allowed", "a partition key", "a row-level field"])
+async def test_a_refusal_names_a_raw_row_column_as_written(scott: SlayerQueryEngine, item: str,
+                                                           written: str) -> None:
+    with pytest.raises(error("SlayerError")) as raised:
+        await run(scott, f"SELECT e.job, SUM(d.deptno) AS n, {item} FROM {DEPT} GROUP BY e.job")
+    text = str(raised.value)
+    assert written in text, text
+    assert re.search(r"\b_r\d+\b", text) is None, text
 
 
 @MODULE_LOOP

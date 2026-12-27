@@ -155,9 +155,6 @@ def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
     """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written."""
     if not conversion.respelled:
         return error
-    spelled = error.spelled(lambda reference: _respelled(reference, conversion) or reference)
-    if spelled is not error:
-        return spelled
     error.args = tuple(_respelled(a, conversion) if isinstance(a, str) else a for a in error.args)
     for key, value in vars(error).items():
         if isinstance(value, str):

@@ -899,6 +899,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         whole_list_reads=list_reads,
         date_only_notices=notices,
         written_population=written_population,
+        added_names=query.added_names,
     )
 
 

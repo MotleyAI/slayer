@@ -3110,8 +3110,7 @@ def _validate_agg_eligibility(
     if gate is None:
         return effective
     shown = shown_field(source) if isinstance(source, (FieldKey, FieldSqlKey)) else leaf
-    range_read = _RANGE_READ.get()
-    reason = eligibility.refusal(field=leaf, agg=effective, range_read=range_read, shown=shown)
+    reason = eligibility.refusal(field=leaf, agg=effective, range_read=_RANGE_READ.get(), shown=shown)
     if reason is not None and gate.datatype is DataType.ARRAY:
         raise ListTypeError(
             summary=f"`{shown}` is a list: an aggregation over a list is only count or count_distinct; {effective}() "
@@ -3119,8 +3118,7 @@ def _validate_agg_eligibility(
             suggestion=f"Aggregate its elements: {effective}({shown}.value).",
         )
     if reason is not None:
-        raise AggregationNotAllowedError(field=shown, agg=effective, reason=lambda name: eligibility.refusal(
-            field=leaf, agg=effective, range_read=range_read, shown=name) or reason)
+        raise AggregationNotAllowedError(field=shown, agg=effective, reason=reason)
     return effective
 
 

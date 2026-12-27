@@ -94,6 +94,8 @@ class Conversion(BaseModel):
     warnings: List[Any] = []
     rows: Optional[List[Dict[str, Any]]] = None
     native_named: List[str] = []
+    #: The stages whose column names the lowering added: the raw rows of a written join.
+    added_named: List[str] = []
     native_final: bool = False
     #: The statement part behind each native entry, filter and order entry.
     parts: List[WrittenPart] = []
@@ -125,6 +127,10 @@ class Conversion(BaseModel):
             return None
         entry = entries[part.index]
         return entry if isinstance(entry, dict) else {"metric": entry}
+
+    def added_names(self, entry: Dict[str, Any]) -> bool:
+        """Whether native query ``entry`` is a stage whose column names the lowering added."""
+        return entry.get("name") in self.added_named
 
     def statement_values(self, entry: Dict[str, Any]) -> bool:
         """Whether native query ``entry`` reads its ``{name}`` placeholders as statement values."""
@@ -435,6 +441,9 @@ class Lowering:
         #: The queries being lowered, innermost last.
         self.open_queries: List[_SelectLowering] = []
         self.native_named: Set[str] = set()
+        self.added_named: Set[str] = set()
+        #: Each raw-row subquery a ``SELECT`` over a written join was restated over.
+        self._raw_rows: List[SqlQuery] = []
         self.native_final = False
         self.written: List[WrittenPart] = []
         self.strict = conformance is Conformance.OSSIE
@@ -466,10 +475,11 @@ class Lowering:
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
         return (len(self.stages), len(self.guards), len(self.warnings), set(self._warned), self.anchor, self.data_source,
-                dict(self._ctes), set(self.native_named), len(self.written))
+                dict(self._ctes), set(self.native_named), len(self.written), set(self.added_named))
 
     def rollback(self, mark: Tuple[Any, ...]) -> None:
-        stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written = mark
+        (stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written,
+         self.added_named) = mark
         del self.stages[stages:], self.guards[guards:], self.warnings[warnings:], self.written[written:]
         self._warned, self._ctes = warned, ctes
 
@@ -528,7 +538,12 @@ class Lowering:
             if i in staged.shown:
                 self._staged_shown[id(item.expr)] = staged.shown[i]
         self.respelled.update(staged.columns)
+        self._raw_rows.append(staged.rows)
         return staged.query
+
+    def raw_rows(self, query: SqlQuery) -> bool:
+        """Whether ``query`` is a raw-row subquery the lowering wrote."""
+        return any(query is q for q in self._raw_rows)
 
     def _rows_name(self, taken: Set[str]) -> str:
         name, n = "_rows", 0
@@ -601,7 +616,7 @@ class Lowering:
         guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
-                          native_named=sorted(self.native_named), native_final=self.native_final,
+                          native_named=sorted(self.native_named), added_named=sorted(self.added_named), native_final=self.native_final,
                           parts=self.written, strict=self.strict, respelled=self.respelled)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1885,6 +1900,8 @@ class _SelectLowering:
         """``native`` as a stage, and its column names in order."""
         before = list(self.owner.stages)
         stage = self.owner.stage(native, name=name)
+        if self.owner.raw_rows(self.query):
+            self.owner.added_named.add(stage)
         return stage, self.owner.resolver.stage_columns(native.dump(stage), stages=before)
 
     # ---- lowering ------------------------------------------------------------------

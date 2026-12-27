@@ -78,6 +78,8 @@ class Staged(BaseModel):
 
     query: Any
     aggregates: Dict[int, List[str]]
+    #: The raw-row subquery, when the ``SELECT`` was restated over one.
+    rows: Any = None
     shown: Dict[int, str] = {}
     columns: Dict[str, str] = {}
 
@@ -132,7 +134,7 @@ def staged_join(query: SqlQuery, *, mint: Any, column_of: Callable[[Any], Option
                                       "having": having, "qualify": qualify})
     ctes = (*query.ctes, Cte(name=SqlName(name=name), query=inner)) if native else query.ctes
     return Staged(query=query.model_copy(update={"body": outer, "order_by": order, "extensions": (), "ctes": ctes}),
-                  aggregates=aggregates, shown=shown, columns=rewriter.written)
+                  aggregates=aggregates, shown=shown, columns=rewriter.written, rows=inner)
 
 
 def _staged_item(item: SelectItem, *, rewriter: "_Rewriter", native: bool) -> Tuple[SelectItem, Optional[str]]:

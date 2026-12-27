@@ -30,7 +30,7 @@ from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, respelled, warning_in_sql, with_defaults,
+    ADDED_NAMES_KEY, STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, respelled, warning_in_sql, with_defaults,
 )
 
 if TYPE_CHECKING:
@@ -440,11 +440,13 @@ def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -
     out: List[SlayerQuery | dict] = []
     with one_document():
         for entry in entries:
-            if "operation" in entry or not conversion.statement_values(entry):
+            values, added = conversion.statement_values(entry), conversion.added_names(entry)
+            if "operation" in entry or not (values or added):
                 out.append(entry)
                 continue
             query = SlayerQuery.model_validate(entry)
-            setattr(query, STATEMENT_VALUES_KEY, True)
+            setattr(query, STATEMENT_VALUES_KEY, values)
+            setattr(query, ADDED_NAMES_KEY, added)
             out.append(query)
     return out
 

@@ -6621,7 +6621,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
                    for attach in regroup_attach_plans for sub in attach.substitutions},
         upstream=_upstream_respellings(scope),
         restricted=_stage_restricts(prebound=typed_prebound, population=render_source_dataset, bundle=bundle),
-        bundle=bundle,
+        bundle=bundle, added_names=prebound.added_names,
     )
 
     frame_bound_fields = _frame_bound_fields(grain=grain, registry=projection.registry)
@@ -7047,10 +7047,12 @@ def _emit_stage_schema(
     upstream: Mapping[str, Tuple[str, ...]],
     restricted: bool = False,
     bundle: ResolvedSourceBundle,
+    added_names: bool = False,
 ) -> Tuple[StageSchema, List[Tuple[SlotId, str]]]:
     """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode; a grain member no column
     shows is a hidden pass-through field under a minted name, returned with its slot. Under ``bundle``'s zone each
-    timestamp output carries its zone state."""
+    timestamp output carries its zone state. Under ``added_names`` a field passing a joined relation's field through
+    keeps how that field is written."""
     datasets_by_name, dialect = bundle.datasets_by_name, bundle_dialect(bundle)
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
@@ -7077,6 +7079,8 @@ def _emit_stage_schema(
             datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=bundle.time_zone,
             datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
         ))
+        if added_names and isinstance(slot.key, FieldKey) and slot.key.written is not None:
+            fields[-1] = fields[-1].model_copy(update={"written": slot.key.written})
         flat_by_sid.setdefault(sid, flat)
         value_by_flat[flat] = slot.key
     stage_keys: List[Tuple[SlotId, str]] = []

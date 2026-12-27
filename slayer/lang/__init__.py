@@ -18,6 +18,8 @@ from slayer.lang.remedies import in_sql, remedy_sql, respelled, warning_in_sql
 #: The private state marking a native query a statement lowered as reading its ``{name}`` placeholders as statement
 #: values; never a key of a query object.
 STATEMENT_VALUES_KEY = "_statement_values"
+#: The private state marking a native stage whose column names the lowering added; never a key of a query object.
+ADDED_NAMES_KEY = "_added_names"
 
 
 async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: CatalogResolver,
@@ -33,7 +35,7 @@ async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: Cata
 
 __all__ = [
     "CatalogDataset", "CatalogField", "CatalogMeasure", "CatalogModel", "CatalogRelationship", "CatalogResolver",
-    "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "SESSION_SETTINGS", "STATEMENT_VALUES_KEY", "convert_statement",
+    "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "SESSION_SETTINGS", "STATEMENT_VALUES_KEY", "ADDED_NAMES_KEY", "convert_statement",
     "in_sql", "remedy_sql", "respelled", "session_option", "warning_in_sql",
     "to_slayer_sql", "with_defaults",
 ]

@@ -26,10 +26,6 @@ class SlayerError(ValueError):
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
 
-    def spelled(self, spell: Callable[[str], str]) -> "SlayerError":
-        """This error with each reference it names spelled by ``spell``; itself where it holds none as a part."""
-        return self
-
 
 class AmbiguousDatasetError(SlayerError):
     """A bare dataset name resolves to ≥2 datasources with no priority winner; the surface-neutral message lets each surface append its own remediation."""
@@ -1547,23 +1543,15 @@ class IllegalWindowInFilterError(SlayerError, ValueError):
 class AggregationNotAllowedError(SlayerError, ValueError):
     """An aggregation can't apply to a field: type-bucket (``sum`` on TEXT), primary-key, or ``allowed_aggregations`` whitelist violation."""
 
-    def __init__(self, field: str, agg: str, reason: str | Callable[[str], str]) -> None:
-        """``reason`` is the reason, or how to state it for the field's name."""
+    def __init__(self, field: str, agg: str, reason: str) -> None:
         self.field = field
         self.agg = agg
-        self._reason_for = reason if callable(reason) else None
-        self.reason = reason(field) if callable(reason) else reason
+        self.reason = reason
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=f"Aggregation {agg!r} is not allowed on field {field!r}.",
-            extras=[("reason", self.reason)],
+            extras=[("reason", reason)],
         ))
-
-    def spelled(self, spell: Callable[[str], str]) -> "AggregationNotAllowedError":
-        field = spell(self.field)
-        if field == self.field:
-            return self
-        return type(self)(field=field, agg=self.agg, reason=self._reason_for or self.reason)
 
 
 class AggregationArgumentError(SlayerError, ValueError):
