@@ -450,6 +450,7 @@ class RemedyKind(StrEnum):
     RAW_ROWS_NO_METRICS = "raw_rows_no_metrics"
     RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
     RAW_ROWS_FINER = "raw_rows_finer"
+    RAW_ROWS_DATASET = "raw_rows_dataset"
     SPINE_USE = "spine_use"
     SPINE_BUCKET = "spine_bucket"
     SPINE_FILTER = "spine_filter"
@@ -523,6 +524,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: ("Either remove the metric reference, or set "
                                                  "distinct_dimension_values=True (the default) to keep the "
                                                  "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_DATASET: lambda r: ("Name the fields to list, or set distinct_dimension_values=True (the "
+                                            "default) to group."),
     RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
                                           "covering unique key, or set distinct_dimension_values=True (the default)."),
     RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "
@@ -863,7 +866,7 @@ class PartitionKeyError(_NonCellKeyRefusal):
 
 
 class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
-    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
+    """A dataset named as a ``partition_by=`` key or a dimension whose rows have no row identity."""
 
 
 class UnsafeRelationshipInputError(QueryTypeError):
@@ -937,6 +940,10 @@ class TimeLiteralError(QueryTypeError):
 class DistinctDimensionValuesError(QueryTypeError):
     """``distinct_dimension_values=False`` (raw rows) conflicts with an aggregation, an empty projection, or a
     dimension the population does not determine."""
+
+
+class NoResultColumnError(QueryTypeError):
+    """An outermost query whose result would hold no column: only dataset dimensions, no metric."""
 
 
 class UnknownGranularityError(QueryTypeError):
@@ -2584,7 +2591,7 @@ class BrokenDependent(BaseModel):
     ``entries`` are the ``concept_mappings`` entries the problems sit in (``None`` for the document level); a metric's
     ``reads`` are the datasets and metrics it reads, transitively, case-folded."""
 
-    kind: Literal["mapping", "metric"] = "mapping"
+    kind: Literal["mapping", "metric", "composite"] = "mapping"
     data_source: str
     name: str
     problems: list[str]
@@ -2596,7 +2603,59 @@ class BrokenDependent(BaseModel):
     def label(self) -> str:
         if self.kind == "metric":
             return f"model-scoped metric {self.name!r} of semantic model {self.semantic_model!r}"
+        if self.kind == "composite":
+            return f"composite dataset {self.name!r} of datasource {self.data_source!r}"
         return f"mapping {self.name!r} of datasource {self.data_source!r}"
+
+
+class DatasetSourceModeError(SlayerError):
+    """A dataset with none, or more than one, of ``source``, ``source_queries`` and ``composite``."""
+
+    def __init__(self, *, dataset: str, given: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.given = list(given)
+        named = " and ".join(f"'{m}'" for m in given) if given else "none of 'source', 'source_queries' and 'composite'"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Dataset '{dataset}' must have exactly one of source, source_queries and composite; got {named}."))
+
+
+class CompositeDatasetInvalidError(SlayerError):
+    """A composite dataset refused when saved; ``reasons`` lists every problem."""
+
+    def __init__(self, *, dataset: str, reasons: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{dataset}' cannot be saved:\n{_listed(self.reasons)}"))
+
+
+class CompositeBoundaryError(SlayerError):
+    """A reference past a composite's boundary: ``segment`` is not reachable at ``place``, which reaches
+    ``reachable``."""
+
+    def __init__(self, *, composite: str, place: str, segment: str, reachable: Sequence[str]) -> None:
+        self.composite = composite
+        self.place = place
+        self.segment = segment
+        self.reachable = list(reachable)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"'{place}.{segment}': composite '{composite}' does not reach '{segment}' at '{place}'.",
+            suggestion=f"Reachable at '{place}': {', '.join(self.reachable) or 'nothing'}."))
+
+
+class UnresolvedCompositeError(SlayerError):
+    """A read through composite ``composite``, left unresolved by a change that follows the database."""
+
+    def __init__(self, *, composite: str, problems: Sequence[str]) -> None:
+        self.composite = composite
+        self.problems = list(problems)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{composite}' is unresolved:\n{_listed(self.problems)}",
+            suggestion="Save it again once its members are fixed."))
 
 
 class StoredDependentBreakError(SlayerError):

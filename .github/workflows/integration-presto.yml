@@ -36,3 +36,12 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_presto.py \
             -v -m integration --timeout=300
+
+      - name: Run the composite datasets on Presto
+        timeout-minutes: 20
+        env:
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: presto
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=300

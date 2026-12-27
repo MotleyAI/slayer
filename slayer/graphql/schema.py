@@ -11,6 +11,7 @@ from typing import Final
 
 from pydantic import BaseModel, Field, InstanceOf
 
+from slayer.core.composite import as_tables
 from slayer.core.errors import StoredDocumentLoadError
 from slayer.core.granularity import CustomGranularity
 from slayer.core.models import DatasourceConfig, SlayerDataset
@@ -61,7 +62,8 @@ async def load_stored(storage: StorageBackend) -> StoredDatasets:
             logger.warning("GraphQL schema: datasource %r failed to load", datasource, exc_info=True)
             stored.failed.append(SkippedName(datasource=datasource, kind="datasource", reason=_FAILED_TO_LOAD))
             continue
-        stored.datasets[datasource], failed = await storage.load_datasets(data_source=datasource)
+        loaded, failed = await storage.load_datasets(data_source=datasource)
+        stored.datasets[datasource] = as_tables(loaded)
         errors += failed
         stored.granularities[datasource] = [] if config is None else list(config.granularities)
         stored.model_scoped[datasource] = await storage.list_model_scoped_metrics(datasource)

@@ -131,6 +131,14 @@ class TestPassThrough:
         resp = await engine.execute([stage, over("s", dimensions=["customers.regions.name"])])
         assert by(resp, key="customers.regions.name", value="total") == REVENUE_BY_REGION
 
+    async def test_a_dataset_dimensions_key_is_inherited(self, engine) -> None:
+        def stages(dim: str) -> list[SlayerQuery]:
+            return [per_customer(dimensions=[dim]), over("per_customer", dimensions=["customers.region"])]
+
+        star = by(await engine.execute(stages("orders.customers.*")), key="customers.region", value="total")
+        key = by(await engine.execute(stages("orders.customers.id")), key="customers.region", value="total")
+        assert star == key == REVENUE_BY_REGION
+
     async def test_onward_traversal_through_an_inherited_edge(self, engine) -> None:
         resp = await engine.execute([per_customer(), over("per_customer", dimensions=["customers.regions.name"])])
         assert by(resp, key="customers.regions.name", value="total") == REVENUE_BY_REGION

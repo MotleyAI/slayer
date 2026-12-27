@@ -442,7 +442,12 @@ def redshift_provider() -> Generator[ServerProvider]:
             cursor.close()
 
     try:
-        execute([f"CREATE SCHEMA {schema}"])
+        # Redshift refuses a search_path naming a schema that does not exist yet.
+        creating = connection.cursor()
+        try:
+            creating.execute(f"CREATE SCHEMA {schema}")
+        finally:
+            creating.close()
         yield _seeded(ServerProvider(placement=placement, fields=creds.fields(schema_name=schema), executor=execute))
     finally:
         engine_factory.reset_cache()

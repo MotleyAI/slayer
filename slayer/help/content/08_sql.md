@@ -33,7 +33,7 @@ grain. `DESCRIBE <model>.<dataset>` returns one row per field, metric and relati
 ## Conformance
 
 - `conformance="slayer"` (the default) reads SLayer's whole superset: bare metrics, `{name}` placeholders, native
-  expressions, `WITH (…)` settings and extensions.
+  expressions, `WITH (…)` settings, extensions, and `GROUP BY customers.*` (each customer's row, no column).
 - `conformance="ossie"` reads Ossie Layer 2 only: a metric only under `AGG(…)`, every expression Ossie's, and no
   `{name}` placeholders — pass values as `parameters`.
 
