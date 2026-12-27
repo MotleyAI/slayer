@@ -15,7 +15,14 @@ _RANGE = re.compile(rf"^({_NUMBER})\s+to\s+({_NUMBER})$", re.I)
 _UNITS = {"second": "seconds", "minute": "minutes", "hour": "hours", "day": "days", "week": "weeks",
           "month": "months", "quarter": "quarters", "year": "years"}
 _UNIT = r"(seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?)"
-_POINT = re.compile(r"^\d{4}(?:[-/]\d{2}(?:[-/]\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)?)?$")
+_PERIOD = re.compile(r"^\d{4}([-/]\d{2}){0,2}$")
+_MOMENT = re.compile(r"^\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}(:\d{2})?$")
+_SPAN = re.compile(r"\sto\s", re.I)
+
+
+def _is_point(text: str) -> bool:
+    """Whether ``text`` is an absolute date, month, year or moment."""
+    return bool(_PERIOD.match(text) or _MOMENT.match(text))
 
 
 class FilterRefused(Exception):
@@ -81,6 +88,7 @@ def _number(text: str, *, field: str) -> str:
 
 
 def _number_item(item: str, *, field: str) -> tuple[bool, str]:
+    """``(negated, condition)`` of one comma-separated number expression."""
     upper = item.upper()
     if upper == "NULL":
         return False, f"{field} IS NULL"
@@ -89,32 +97,38 @@ def _number_item(item: str, *, field: str) -> tuple[bool, str]:
     if " AND " in upper or " OR " in upper:
         joiner = "AND" if " AND " in upper else "OR"
         pieces = re.split(rf"\s+{joiner}\s+", item, flags=re.I)
-        found = [_number_item(p, field=field)[1] for p in pieces]
-        return False, _either(found, joiner=joiner)
+        return False, _either([_number_item(p, field=field)[1] for p in pieces], joiner=joiner)
     if (interval := _INTERVAL.match(item)) is not None:
-        negated, low_open, low, high, high_close = interval.groups()
-        bounds = []
-        if low.lower() != "-inf":
-            bounds.append(f"{field} {'>=' if low_open == '[' else '>'} {low}")
-        if high.lower() != "inf":
-            bounds.append(f"{field} {'<=' if high_close == ']' else '<'} {high}")
-        inside = _either(bounds or [f"{field} IS NOT NULL"], joiner="AND")
-        return (True, f"(NOT {inside} OR {field} IS NULL)") if negated else (False, inside)
+        return _interval(interval, field=field)
     if (span := _RANGE.match(item)) is not None:
         return False, f"({field} >= {span.group(1)} AND {field} <= {span.group(2)})"
-    negated = upper.startswith("NOT ")
-    body = item[4:].strip() if negated else item
-    found = _COMPARISON.match(body)
+    return _comparison(item, field=field)
+
+
+def _interval(found: re.Match[str], *, field: str) -> tuple[bool, str]:
+    negated, low_open, low, high, high_close = found.groups()
+    bounds = []
+    if low.lower() != "-inf":
+        bounds.append(f"{field} {'>=' if low_open == '[' else '>'} {low}")
+    if high.lower() != "inf":
+        bounds.append(f"{field} {'<=' if high_close == ']' else '<'} {high}")
+    inside = _either(bounds or [f"{field} IS NOT NULL"], joiner="AND")
+    return (True, f"(NOT {inside} OR {field} IS NULL)") if negated else (False, inside)
+
+
+def _comparison(item: str, *, field: str) -> tuple[bool, str]:
+    negated = item.upper().startswith("NOT ")
+    found = _COMPARISON.match(item[4:].strip() if negated else item)
     if found is None:
         raise FilterRefused(f"{item!r} is no number expression")
     operator, number = found.group(1) or "=", found.group(2)
     if operator in ("<>", "!="):
         negated, operator = not negated, "="
-    if negated:
-        if operator != "=":
-            raise FilterRefused(f"{item!r} negates a comparison")
-        return True, f"({field} != {number} OR {field} IS NULL)"
-    return False, f"{field} {operator} {number}"
+    if not negated:
+        return False, f"{field} {operator} {number}"
+    if operator != "=":
+        raise FilterRefused(f"{item!r} negates a comparison")
+    return True, f"({field} != {number} OR {field} IS NULL)"
 
 
 # -- strings -------------------------------------------------------------------------------------------------------
@@ -135,28 +149,34 @@ def _string_items(text: str) -> list[str]:
     return [i.strip() for i in [*items, current]]
 
 
+def _string_item(body: str, *, field: str, negated: bool) -> str | None:
+    """The condition of one string item; ``None`` for a plain value, which joins the item list."""
+    if body == "EMPTY":
+        return f"({field} IS NOT NULL AND {field} != '')" if negated else f"({field} IS NULL OR {field} = '')"
+    if body == "NULL":
+        return f"{field} IS NOT NULL" if negated else f"{field} IS NULL"
+    if "%" in body or "_" in body:
+        like = f"{field} LIKE {_literal(body)}"
+        return f"(NOT {like} OR {field} IS NULL)" if negated else like
+    return f"({field} != {_literal(body)} OR {field} IS NULL)" if negated else None
+
+
 def _string(text: str, *, field: str) -> str:
-    positive_values: list[str] = []
+    values: list[str] = []
     positive: list[str] = []
     negative: list[str] = []
     for item in _string_items(text):
         negated = item.startswith("-")
         body = item[1:] if negated else item
-        if body == "EMPTY":
-            (negative if negated else positive).append(
-                f"({field} IS NOT NULL AND {field} != '')" if negated else f"({field} IS NULL OR {field} = '')")
-        elif body == "NULL":
-            (negative if negated else positive).append(f"{field} IS NOT NULL" if negated else f"{field} IS NULL")
-        elif "%" in body or "_" in body:
-            like = f"{field} LIKE {_literal(body)}"
-            (negative if negated else positive).append(f"(NOT {like} OR {field} IS NULL)" if negated else like)
-        elif negated:
-            negative.append(f"({field} != {_literal(body)} OR {field} IS NULL)")
+        found = _string_item(body, field=field, negated=negated)
+        if found is None:
+            values.append(body)
         else:
-            positive_values.append(body)
-    if positive_values:
-        positive.insert(0, f"{field} = {_literal(positive_values[0])}" if len(positive_values) == 1
-                        else f"{field} IN ({', '.join(_literal(v) for v in positive_values)})")
+            (negative if negated else positive).append(found)
+    if len(values) == 1:
+        positive.insert(0, f"{field} = {_literal(values[0])}")
+    elif values:
+        positive.insert(0, f"{field} IN ({', '.join(_literal(v) for v in values)})")
     parts = ([_either(positive, joiner="OR")] if positive else []) + negative
     if not parts:
         raise FilterRefused(f"{text!r} names no value")
@@ -174,16 +194,16 @@ def _date(text: str, *, field: str) -> str:
     for word, operator in (("before ", "<"), ("after ", ">=")):
         if lower.startswith(word):
             return f"{field} {operator} {_literal(_start(text[len(word):]))}"
-    if (span := re.fullmatch(r"(.+?)\s+to\s+(.+)", text, flags=re.I)) is not None:
-        return (f"({field} >= {_literal(_start(span.group(1)))} AND "
-                f"{field} < {_literal(_start(span.group(2)))})")
+    parts = _SPAN.split(text, maxsplit=1)
+    if len(parts) == 2:
+        return f"({field} >= {_literal(_start(parts[0].strip()))} AND {field} < {_literal(_start(parts[1].strip()))})"
     return _period(text, field=field)
 
 
 def _start(text: str) -> str:
     """A point whose start a comparison reads: an absolute moment or a relative token."""
     text = text.strip()
-    if _POINT.match(text):
+    if _is_point(text):
         return text.replace("/", "-")
     lower = text.lower()
     if lower in ("today", "yesterday", "tomorrow", "now"):
@@ -201,7 +221,7 @@ def _unit(word: str) -> str:
 
 def _period(text: str, *, field: str) -> str:
     lower = text.strip().lower()
-    if _POINT.match(text.strip()) or lower in ("today", "yesterday", "tomorrow"):
+    if _is_point(text.strip()) or lower in ("today", "yesterday", "tomorrow"):
         return f"{field} in {_literal(_start(text))}"
     if re.fullmatch(rf"(this|last|next)\s+{_UNIT}", lower) or re.fullmatch(rf"\d+\s+{_UNIT}\s+ago", lower):
         return f"{field} in {_literal(_start(lower))}"

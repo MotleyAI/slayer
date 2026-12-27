@@ -33,6 +33,7 @@ from slayer.lookml.refs import Ref, find_refs, replace_refs
 from slayer.lookml.report import LookmlImportReport, fragment
 from slayer.sql.dialects import SqlDialect
 from slayer.sql.ossie_source import ossie_source
+from slayer.sql.render.parse import is_read_only_query
 
 _TABLE = "__lkml_table__"
 _DECLARED: dict[str, DataType] = {
@@ -339,9 +340,11 @@ class ViewBuild:
                 self.variables[variable.name] = variable.default
         text = replace_refs(self.ctx.folder.fold(translated.text), table)
         try:
-            sqlglot.parse_one(render_probe_text(text), read=self.ctx.sqlglot)
+            statements = [t for t in sqlglot.parse(render_probe_text(text), read=self.ctx.sqlglot) if t is not None]
         except (SqlglotError, ValueError) as exc:
             raise Refused(f"its derived table's SQL does not parse ({type(exc).__name__})") from exc
+        if len(statements) != 1 or not is_read_only_query(statements[0]):
+            raise Refused("its derived table's SQL is not one read-only query")
         return text
 
     def _live(self, *, sql_table: str | None = None, sql: str | None = None) -> LiveSource | None:
@@ -390,27 +393,32 @@ class ViewBuild:
                                                                                           "string"))
             self.used.add(name)
         for name, group in self.groups.items():
-            kind = group.get("type", "time")
-            if kind == "duration":
-                for interval in group.get("intervals") or ["day"]:
-                    field = f"{interval}s_{name}"
-                    self.interval_of[field] = (name, interval)
-                    self.names[field] = Name(kind="field", name=field, filter_kind="number")
-                    self.used.add(field)
-                continue
-            self.used.add(name)
-            for timeframe in group.get("timeframes") or ["raw", "time", "date", "week", "month", "quarter", "year"]:
-                looker = f"{name}_{timeframe}"
-                self.timeframe_of[looker] = (name, timeframe)
-                if timeframes.is_bucket(timeframe):
-                    self.names[looker] = Name(kind="bucket", name=name, filter_kind="date",
-                                              granularity=timeframes.BUCKETS.get(timeframe))
-                else:
-                    self.names[looker] = Name(kind="field", name=looker, filter_kind="string")
-                    self.used.add(looker)
+            if group.get("type", "time") == "duration":
+                self._plan_intervals(name, group)
+            else:
+                self._plan_timeframes(name, group)
         for name in self.measures:
             self.names[name] = Name(kind="metric", name=name)
             self.used.add(name)
+
+    def _plan_intervals(self, name: str, group: dict[str, Any]) -> None:
+        for interval in group.get("intervals") or ["day"]:
+            field = f"{interval}s_{name}"
+            self.interval_of[field] = (name, interval)
+            self.names[field] = Name(kind="field", name=field, filter_kind="number")
+            self.used.add(field)
+
+    def _plan_timeframes(self, name: str, group: dict[str, Any]) -> None:
+        self.used.add(name)
+        for timeframe in group.get("timeframes") or ["raw", "time", "date", "week", "month", "quarter", "year"]:
+            looker = f"{name}_{timeframe}"
+            self.timeframe_of[looker] = (name, timeframe)
+            if timeframes.is_bucket(timeframe):
+                self.names[looker] = Name(kind="bucket", name=name, filter_kind="date",
+                                          granularity=timeframes.BUCKETS.get(timeframe))
+            else:
+                self.names[looker] = Name(kind="field", name=looker, filter_kind="string")
+                self.used.add(looker)
 
     def _reads(self, entry: dict[str, Any]) -> list[Ref]:
         texts = [entry.get("sql"), entry.get("sql_start"), entry.get("sql_end"), entry.get("sql_distinct_key")]
@@ -425,26 +433,10 @@ class ViewBuild:
 
     def _mark_cross(self) -> None:
         """Move each field reading another view, directly or through the view's own fields, to the explores."""
-        entries = {**self.dims, **{n: g for n, g in self.groups.items()}, **self.measures}
+        entries = {**self.dims, **self.groups, **self.measures}
         reads: dict[str, set[str]] = {}
-
-        def others(name: str, stack: tuple[str, ...]) -> set[str]:
-            if name in reads:
-                return reads[name]
-            entry = entries.get(self._owner(name))
-            if entry is None or name in stack:
-                return set()
-            found: set[str] = set()
-            for ref in self._reads(entry):
-                if (other := ref.other_view(self.view.name)) is not None:
-                    found.add(other)
-                elif ref.kind == "field":
-                    found |= others(ref.name, (*stack, name))
-            reads[name] = found
-            return found
-
         for name, entry in entries.items():
-            found = others(name, ())
+            found = self._other_views(name, entries=entries, reads=reads, stack=())
             if found and name not in self.groups:
                 kind: Literal["dimension", "measure"] = "measure" if name in self.measures else "dimension"
                 self.cross.append(CrossItem(kind=kind, name=name, entry=entry, reads=sorted(found)))
@@ -452,6 +444,23 @@ class ViewBuild:
         crossed = {c.name for c in self.cross}
         self.dims = {n: d for n, d in self.dims.items() if n not in crossed}
         self.measures = {n: m for n, m in self.measures.items() if n not in crossed}
+
+    def _other_views(self, name: str, *, entries: dict[str, dict[str, Any]], reads: dict[str, set[str]],
+                     stack: tuple[str, ...]) -> set[str]:
+        """The other views field ``name`` reads, through this view's fields too."""
+        if name in reads:
+            return reads[name]
+        entry = entries.get(self._owner(name))
+        if entry is None or name in stack:
+            return set()
+        found: set[str] = set()
+        for ref in self._reads(entry):
+            if (other := ref.other_view(self.view.name)) is not None:
+                found.add(other)
+            elif ref.kind == "field":
+                found |= self._other_views(ref.name, entries=entries, reads=reads, stack=(*stack, name))
+        reads[name] = found
+        return found
 
     def _timeframe(self, name: str) -> tuple[str, str] | None:
         """``(group, timeframe)`` a ``<group>_<timeframe>`` name reads, declared or not."""
@@ -597,7 +606,8 @@ class ViewBuild:
         try:
             field = DatasetField.model_validate({
                 "name": name, "expression": None if sql == name else sql, **_presentation(entry), **extra})
-        except Exception as exc:  # noqa: BLE001 — one field the dataset cannot hold drops that field alone
+        except Exception as exc:  # noqa: BLE001
+            # One field the dataset cannot hold drops that field alone.
             self.names.pop(name, None)
             self.drop_field(name, f"SLayer cannot hold it ({exc.__class__.__name__}: {str(exc).splitlines()[0]})",
                             entry=entry, kind=kind)
@@ -607,17 +617,7 @@ class ViewBuild:
 
     def _group(self, name: str, group: dict[str, Any]) -> None:
         if group.get("type", "time") == "duration":
-            for field_name, (owner, interval) in self.interval_of.items():
-                if owner != name:
-                    continue
-                try:
-                    sql = self.native(field_name)
-                except Refused as exc:
-                    self.names.pop(field_name, None)
-                    self.drop_field(field_name, str(exc), entry=group, kind="dimension_group")
-                    continue
-                if (field := self._field(field_name, sql, entry=group, kind="dimension_group")) is not None:
-                    self.declared[field.name] = ((DataType.INTEGER, None), False)
+            self._duration_group(name, group)
             return
         try:
             self._group_value(name, stack=(name,))
@@ -626,6 +626,28 @@ class ViewBuild:
                 self.names.pop(looker, None)
             self.drop_field(name, str(exc), entry=group, kind="dimension_group")
             return
+        if self._time_field(name, group) is None:
+            return
+        mapping = [self._timeframe_field(name, looker, timeframe, group=group)
+                   for looker, (owner, timeframe) in self.timeframe_of.items() if owner == name]
+        self.report("info", "timeframes", f"Dimension group {self.view.name}.{name} imports as one time field: "
+                    + "; ".join(m for m in mapping if m) + ".", field=name, entry=group, kind="dimension_group")
+
+    def _duration_group(self, name: str, group: dict[str, Any]) -> None:
+        for field_name, (owner, _) in self.interval_of.items():
+            if owner != name:
+                continue
+            try:
+                sql = self.native(field_name)
+            except Refused as exc:
+                self.names.pop(field_name, None)
+                self.drop_field(field_name, str(exc), entry=group, kind="dimension_group")
+                continue
+            if (field := self._field(field_name, sql, entry=group, kind="dimension_group")) is not None:
+                self.declared[field.name] = ((DataType.INTEGER, None), False)
+
+    def _time_field(self, name: str, group: dict[str, Any]) -> DatasetField | None:
+        """The one time field a time group imports as."""
         extra: dict[str, Any] = {}
         datatype = DataType.DATE if str(group.get("datatype", "")).lower() == "date" else DataType.DATETIME
         sql = self.group_values[name]
@@ -637,31 +659,29 @@ class ViewBuild:
                             f"SLayer marks only a plain timestamp column as never converted, so its values follow "
                             f"the datasource's time zone.", field=name, entry=group, kind="dimension_group")
         field = self._field(name, sql, entry=group, kind="dimension_group", datatype=datatype, **extra)
-        if field is None:
-            return
-        self.declared[field.name] = ((datatype, None), False)
-        mapping: list[str] = []
-        for looker, (owner, timeframe) in self.timeframe_of.items():
-            if owner != name:
-                continue
-            if timeframes.is_bucket(timeframe):
-                granularity = timeframes.BUCKETS.get(timeframe)
-                mapping.append(f"{self.view.name}.{looker} as {self.dataset_name}.{name}"
-                               + (f" at {granularity}" if granularity else ""))
-                continue
-            found = timeframes.extraction(timeframe, self._group_value(name, stack=(name,)),
-                                          week_start=self.ctx.week_start, fiscal_offset=self.ctx.fiscal_offset)
-            if found is None:
-                self.names.pop(looker, None)
-                self.drop_field(looker, f"timeframe {timeframe!r} of dimension group {name!r} has no SLayer form",
-                                entry=group, kind="dimension_group")
-                continue
-            if (made := self._field(looker, found[0].sql(dialect=self.ctx.sqlglot), entry={}, kind="dimension_group",
-                                    hidden=_yes(group.get("hidden")))) is not None:
-                self.declared[made.name] = ((found[1], None), False)
-                mapping.append(f"{self.view.name}.{looker} as {self.dataset_name}.{looker}")
-        self.report("info", "timeframes", f"Dimension group {self.view.name}.{name} imports as one time field: "
-                    + "; ".join(mapping) + ".", field=name, entry=group, kind="dimension_group")
+        if field is not None:
+            self.declared[field.name] = ((datatype, None), False)
+        return field
+
+    def _timeframe_field(self, name: str, looker: str, timeframe: str, *, group: dict[str, Any]) -> str | None:
+        """How a group's timeframe imports, as the report states it; ``None`` when it does not."""
+        if timeframes.is_bucket(timeframe):
+            granularity = timeframes.BUCKETS.get(timeframe)
+            return f"{self.view.name}.{looker} as {self.dataset_name}.{name}" + (f" at {granularity}" if granularity
+                                                                                 else "")
+        found = timeframes.extraction(timeframe, self._group_value(name, stack=(name,)),
+                                      week_start=self.ctx.week_start, fiscal_offset=self.ctx.fiscal_offset)
+        if found is None:
+            self.names.pop(looker, None)
+            self.drop_field(looker, f"timeframe {timeframe!r} of dimension group {name!r} has no SLayer form",
+                            entry=group, kind="dimension_group")
+            return None
+        made = self._field(looker, found[0].sql(dialect=self.ctx.sqlglot), entry={}, kind="dimension_group",
+                           hidden=_yes(group.get("hidden")))
+        if made is None:
+            return None
+        self.declared[made.name] = ((found[1], None), False)
+        return f"{self.view.name}.{looker} as {self.dataset_name}.{looker}"
 
     # -- measures ------------------------------------------------------------------------------------------------
     def _measure_order(self) -> list[str]:
@@ -693,7 +713,8 @@ class ViewBuild:
         try:
             metric = DatasetMetric.model_validate({"name": name, "expression": expression,
                                                    **_presentation(measure, metric=True)})
-        except Exception as exc:  # noqa: BLE001 — reported, the rest of the view imports
+        except Exception as exc:  # noqa: BLE001
+            # Reported, the rest of the view imports.
             self.names.pop(name, None)
             self.drop_field(name, f"SLayer cannot hold it ({exc.__class__.__name__})", entry=measure, kind="measure")
             return
@@ -710,23 +731,10 @@ class ViewBuild:
 
     def _measure_expression(self, name: str, measure: dict[str, Any], *, kind: str) -> tuple[str, list[tuple[str, str]]]:
         cond = self._conditions(measure)
-        if kind == "count":
-            if measure.get("sql"):
-                field = self.operand(name, str(measure["sql"]))
-                return self._agg("count", field, cond), [(field, "count")]
-            return ("count(CASE WHEN " + cond + " THEN 1 END)" if cond else "count(*)"), []
-        if kind in _AGGREGATIONS:
-            field = self.operand(name, self._sql(measure, name))
-            agg = _AGGREGATIONS[kind]
-            args = f"p={_fraction(measure)}" if kind == "percentile" else ""
-            return self._agg(agg, field, cond, args=args), [(field, agg)]
+        if kind in ("count", "list", *_AGGREGATIONS):
+            return self._aggregate(name, measure, kind=kind, cond=cond)
         if kind in _DISTINCT:
             return self._distinct(name, measure, agg=_DISTINCT[kind], cond=cond)
-        if kind == "list":
-            target = self.names.get(str(measure.get("list_field", "")))
-            if target is None or target.kind != "field":
-                raise Refused(f"its list_field {measure.get('list_field')!r} is no dimension of the view")
-            return self._agg("collect", target.name, cond), [(target.name, "collect")]
         if kind in _EXPRESSION_TYPES:
             if measure.get("filters"):
                 raise Refused(f"a {kind} measure takes no filters")
@@ -739,6 +747,21 @@ class ViewBuild:
         if kind == "period_over_period":
             return self._period_over_period(measure), []
         raise Refused(f"its type {kind!r} has no rule")
+
+    def _aggregate(self, name: str, measure: dict[str, Any], *, kind: str,
+                   cond: str | None) -> tuple[str, list[tuple[str, str]]]:
+        """A count, a plain aggregation or a list, over its operand."""
+        if kind == "count" and not measure.get("sql"):
+            return ("count(CASE WHEN " + cond + " THEN 1 END)" if cond else "count(*)"), []
+        if kind == "list":
+            target = self.names.get(str(measure.get("list_field", "")))
+            if target is None or target.kind != "field":
+                raise Refused(f"its list_field {measure.get('list_field')!r} is no dimension of the view")
+            return self._agg("collect", target.name, cond), [(target.name, "collect")]
+        field = self.operand(name, self._sql(measure, name))
+        agg = _AGGREGATIONS.get(kind, "count")
+        args = f"p={_fraction(measure)}" if kind == "percentile" else ""
+        return self._agg(agg, field, cond, args=args), [(field, agg)]
 
     def _sql(self, measure: dict[str, Any], name: str) -> str:
         if not measure.get("sql"):
@@ -908,7 +931,8 @@ class ViewBuild:
                 "fields": fields, "metrics": self.metrics,
                 "primary_key": [self.primary_key] if self.primary_key in {f.name for f in fields} else [],
                 "query_variables": self.variables})
-        except Exception as exc:  # noqa: BLE001 — the view is reported, the rest of the import goes on
+        except Exception as exc:  # noqa: BLE001
+            # The view is reported, the rest of the import goes on.
             self.dropped = True
             self.report("dropped", "view_dropped", f"View {self.view.name!r} was not imported: SLayer cannot hold it "
                         f"({exc.__class__.__name__}: {str(exc).splitlines()[0]}).", kind="view")
@@ -947,19 +971,10 @@ class ViewBuild:
         for sources in self.sources.values():
             for field, agg in sources:
                 aggs[field].append(agg)
-        untyped: set[str] = set()
         index = PhysicalIndex(self.fields, dialect=self.ctx.sqlglot)
+        untyped: set[str] = set()
         for field in self.fields:
-            live = self._live_type(field)
-            declared, explicit = self.declared.get(field.name, (None, False))
-            if declared is None and field.is_physical_reader:
-                reader = index.reader(exp.to_identifier(field.physical_name))
-                found = self.declared.get(reader.name) if reader is not None and reader.name != field.name else None
-                declared = found[0] if found is not None else None
-            if live is not None and declared is not None and explicit and contradicts(declared, live):
-                self.report("info", "typing", contradiction_note(field.name, declared=declared, live=live),
-                            field=field.name)
-            typed = live or declared or _implied(aggs.get(field.name, []))
+            typed = self._type_of(field, index=index) or _implied(aggs.get(field.name, []))
             if typed is None:
                 untyped.add(field.name)
                 continue
@@ -967,6 +982,19 @@ class ViewBuild:
             if field.datatype not in NUMERIC_DATATYPES:
                 field.format = None
         return untyped
+
+    def _type_of(self, field: DatasetField, *, index: PhysicalIndex) -> Typed | None:
+        """``field``'s live type, else its declared one (a reader takes its column's dimension's)."""
+        live = self._live_type(field)
+        declared, explicit = self.declared.get(field.name, (None, False))
+        if declared is None and field.is_physical_reader:
+            reader = index.reader(exp.to_identifier(field.physical_name))
+            found = self.declared.get(reader.name) if reader is not None and reader.name != field.name else None
+            declared = found[0] if found is not None else None
+        if live is not None and declared is not None and explicit and contradicts(declared, live):
+            self.report("info", "typing", contradiction_note(field.name, declared=declared, live=live),
+                        field=field.name)
+        return live or declared
 
     def _live_type(self, field: DatasetField) -> Typed | None:
         if self.live is None:
@@ -1033,6 +1061,23 @@ def _number(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
+def _tier_label(style: str, shown: list[str], bounds: list[float], i: int) -> str:
+    """The label of the tier from bound ``i`` (``-1``: below the first) to the next, in Looker's ``style``."""
+    low = shown[i] if i >= 0 else "-inf"
+    high = shown[i + 1] if i + 1 < len(shown) else "inf"
+    top = i + 1 >= len(shown)
+    if style == "integer":
+        if i < 0:
+            return f"Below {shown[0]}"
+        return f"{low} or Above" if top else f"{low} to {_number(bounds[i + 1] - 1)}"
+    if style == "relational":
+        if i < 0:
+            return f"<{shown[0]}"
+        return f">={low}" if top else f">={low} and < {high}"
+    interval = f"[{low},{high})" if i >= 0 else f"(-inf,{high})"
+    return interval if style == "interval" else f"T{i + 1:02d} {interval}"
+
+
 def _tier_sql(sql: str, dim: dict[str, Any]) -> str:
     try:
         bounds = [float(t) for t in dim.get("tiers") or []]
@@ -1041,28 +1086,11 @@ def _tier_sql(sql: str, dim: dict[str, Any]) -> str:
     if not bounds:
         raise Refused("its tier lists no bounds")
     style = str(dim.get("style", "classic")).lower()
-    shown = [_number(b) for b in bounds]
-
-    def label(i: int) -> str:
-        """The label of the tier from bound ``i`` (``-1``: below the first) to the next."""
-        low = shown[i] if i >= 0 else "-inf"
-        high = shown[i + 1] if i + 1 < len(shown) else "inf"
-        if style == "integer":
-            if i < 0:
-                return f"Below {shown[0]}"
-            if i + 1 >= len(shown):
-                return f"{low} or Above"
-            return f"{low} to {_number(bounds[i + 1] - 1)}"
-        if style == "relational":
-            if i < 0:
-                return f"<{shown[0]}"
-            return f">={low}" if i + 1 >= len(shown) else f">={low} and < {high}"
-        interval = f"[{low},{high})" if i >= 0 else f"(-inf,{high})"
-        return interval if style == "interval" else f"T{i + 1:02d} {interval}"
-
     if style not in ("classic", "interval", "integer", "relational"):
         raise Refused(f"its tier style {style!r} has no rule")
+    shown = [_number(b) for b in bounds]
     value = wrapped(sql)
-    whens = [f"WHEN {value} IS NULL THEN NULL", f"WHEN {value} < {shown[0]} THEN {_literal(label(-1))}"]
-    whens += [f"WHEN {value} < {shown[i + 1]} THEN {_literal(label(i))}" for i in range(len(shown) - 1)]
-    return f"CASE {' '.join(whens)} ELSE {_literal(label(len(shown) - 1))} END"
+    labels = [_literal(_tier_label(style, shown, bounds, i)) for i in range(-1, len(shown))]
+    whens = [f"WHEN {value} IS NULL THEN NULL", f"WHEN {value} < {shown[0]} THEN {labels[0]}"]
+    whens += [f"WHEN {value} < {shown[i + 1]} THEN {labels[i + 1]}" for i in range(len(shown) - 1)]
+    return f"CASE {' '.join(whens)} ELSE {labels[-1]} END"

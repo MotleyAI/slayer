@@ -205,6 +205,23 @@ def test_an_explore_extends_another(tmp_path: Path) -> None:
         "gold": 150, "silver": 70, None: 5}
 
 
+def test_an_include_reaching_outside_the_project_reads_nothing_there(tmp_path: Path) -> None:
+    outside = write_project(tmp_path / "outside", {"views/stray.view.lkml": view("stray", dim("id"), table="orders")})
+    model = (f'connection: "shop"\n\ninclude: "/views/*.view"\ninclude: "/../{outside.name}/views/*.view"\n\n'
+             + explore())
+    imported = run_import(shop_project(tmp_path / "project", files={"shop.model.lkml": model}), tmp_path)
+    assert "stray_view" not in imported.names()
+    assert imported.entries("outside its project", severity="unconverted")
+    assert SHOP_VIEWS | {"orders"} <= imported.names()
+
+
+def test_an_extends_naming_no_view_is_reported(tmp_path: Path) -> None:
+    orders = view("odd", "extends: { name: base }", dim("id"), table="orders")
+    imported = import_shop(tmp_path, files={"views/odd.view.lkml": orders})
+    assert "odd_view" in imported.names()
+    assert imported.entries("odd", "extends", severity="unconverted")
+
+
 LOCAL = 'local_dependency: {\n  project: "common"\n}\n'
 REMOTE = ('remote_dependency: common {\n  url: "https://example.invalid/common.git"\n  ref: "main"\n}\n')
 DEPENDENCIES = pytest.mark.parametrize("dependency", [LOCAL, REMOTE], ids=["local", "remote"])

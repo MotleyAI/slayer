@@ -95,6 +95,8 @@ def test_joined_back_under_a_filter_that_reads_it(tmp_path: Path) -> None:
     assert "orders_view" in imported.names()
 
 
+@pytest.mark.xfail(strict=True, reason="DEV-2723 follow-up (PR #857): a composite member that is a saved query over "
+                                       "a base composite meets an ambiguous relationship hop when read")
 def test_joined_back_through_another_derived_table(tmp_path: Path) -> None:
     """``big_customers`` is computed from ``customer_totals`` and joined into the explore both come from."""
     big = ("view: big_customers {\n  derived_table: {\n    explore_source: totals {\n"

@@ -48,8 +48,8 @@ def models_by_datasource(project: LookmlProject, *, datasource: str | None, conn
     return out
 
 
-async def import_project(project: LookmlProject, *, engine: SlayerQueryEngine,
-                         groups: Mapping[str, list[LookmlModel]], result: LookmlImportResult) -> None:
+async def import_project(*, engine: SlayerQueryEngine, groups: Mapping[str, list[LookmlModel]],
+                         result: LookmlImportResult) -> None:
     """Convert and save each datasource's models; raises ``UndecidableIdentifierCaseError`` before saving any."""
     plans: list[tuple[LookmlPlan, bool]] = []
     for data_source, models in groups.items():
@@ -67,7 +67,8 @@ async def import_project(project: LookmlProject, *, engine: SlayerQueryEngine,
 async def _datasource(engine: SlayerQueryEngine, name: str) -> DatasourceConfig | None:
     try:
         return await engine.storage.get_datasource(name)
-    except Exception:  # noqa: BLE001 — the import goes on without the datasource
+    except Exception:  # noqa: BLE001
+        # The import goes on without the datasource.
         return None
 
 
@@ -87,15 +88,7 @@ class _Writer:
         self.result.report.add(severity, category, message, **where)
 
     async def run(self) -> None:
-        failures = await self.engine.storage.save_datasets(self.plan.views)
-        refused = {f.name: f.error for f in failures}
-        for dataset in self.plan.views:
-            if dataset.name in refused:
-                self.failed.add(dataset.name)
-                self.report("dropped", "save_failed", f"Dataset {dataset.name!r} was not stored: "
-                            f"{_first_line(refused[dataset.name])}.", dataset_name=dataset.name)
-            else:
-                self._keep(dataset)
+        await self._save_views()
         pending: list[ExplorePlan | DerivedPlan] = [*self.plan.explores, *self.plan.derived]
         planned = {d.name for d in self.plan.views} | {_name(p) for p in pending}
         self.failed |= {d for p in pending for d in self._needs(p) if d not in planned}
@@ -105,13 +98,21 @@ class _Writer:
                 for item in pending:
                     self.report("dropped", "cycle", f"{_name(item)!r} was not imported: what it reads forms a "
                                 f"cycle.", dataset_name=_name(item))
-                break
+                return
             for item in ready:
                 pending.remove(item)
-                if isinstance(item, ExplorePlan):
-                    await self._composite(item)
-                else:
-                    await self._derived(item)
+                await (self._composite(item) if isinstance(item, ExplorePlan) else self._derived(item))
+
+    async def _save_views(self) -> None:
+        failures = await self.engine.storage.save_datasets(self.plan.views)
+        refused = {f.name: f.error for f in failures}
+        for dataset in self.plan.views:
+            if dataset.name not in refused:
+                self._keep(dataset)
+                continue
+            self.failed.add(dataset.name)
+            self.report("dropped", "save_failed", f"Dataset {dataset.name!r} was not stored: "
+                        f"{_first_line(refused[dataset.name])}.", dataset_name=dataset.name)
 
     def _keep(self, dataset: SlayerDataset) -> None:
         self.stored[dataset.name] = dataset
@@ -129,35 +130,40 @@ class _Writer:
                     **extra}
 
         for _ in range(len(plan.own) + len(plan.members) + 2):
-            try:
-                dataset = build_composite(plan, stored=self.stored, data_source=self.plan.data_source,
-                                          report=lambda *a, **k: self.report(*a, **where(**k)))
-            except Exception as exc:  # noqa: BLE001 — reported, the rest of the import goes on
-                reasons = [_first_line(exc)]
-            else:
-                if dataset is None:
-                    self.failed.add(plan.name)
-                    self.report("dropped", "explore_dropped", f"Explore {plan.explore!r} was not imported: its base "
-                                f"view did not import.", **where())
-                    return
-                try:
-                    if self.configured:
-                        await self.engine.save_dataset(dataset)
-                    else:  # no datasource to plan a read against: storage's checks alone
-                        await self.engine.storage.save_dataset(dataset)
-                except CompositeDatasetInvalidError as exc:
-                    reasons = list(exc.reasons)
-                except Exception as exc:  # noqa: BLE001 — sorted below like a refusal
-                    reasons = [_first_line(exc)]
-                else:
-                    self._keep(await self.engine.storage.get_dataset(dataset.name,
-                                                                      data_source=dataset.data_source) or dataset)
-                    return
+            reasons = await self._attempt(plan, where=where)
+            if reasons is None:
+                return
             found = self._without_refused(plan, reasons, where=where)
             if found is None:
                 return
             plan = found
         self.failed.add(plan.name)
+
+    async def _attempt(self, plan: ExplorePlan, *, where: Any) -> list[str] | None:
+        """Why the composite was refused; ``None`` once it is stored, or (reported) its base is missing."""
+        try:
+            dataset = build_composite(plan, stored=self.stored, data_source=self.plan.data_source,
+                                      report=lambda *a, **k: self.report(*a, **where(**k)))
+        except Exception as exc:  # noqa: BLE001
+            # Sorted like a refusal.
+            return [_first_line(exc)]
+        if dataset is None:
+            self.failed.add(plan.name)
+            self.report("dropped", "explore_dropped", f"Explore {plan.explore!r} was not imported: its base view did "
+                        f"not import.", **where())
+            return None
+        try:
+            if self.configured:
+                await self.engine.save_dataset(dataset)
+            else:  # no datasource to plan a read against: storage's checks alone
+                await self.engine.storage.save_dataset(dataset)
+        except CompositeDatasetInvalidError as exc:
+            return list(exc.reasons)
+        except Exception as exc:  # noqa: BLE001
+            # Sorted like a refusal.
+            return [_first_line(exc)]
+        self._keep(await self.engine.storage.get_dataset(dataset.name, data_source=dataset.data_source) or dataset)
+        return None
 
     def _without_refused(self, plan: ExplorePlan, reasons: list[str], *, where: Any) -> ExplorePlan | None:
         """``plan`` without what ``reasons`` refuse; ``None`` (reported) when one names nothing it can drop."""
@@ -211,7 +217,8 @@ class _Writer:
             self.failed.add(item.dataset)
             self.report("dropped", "view_dropped", f"View {item.view!r} was not imported: {exc}.", **where)
             return
-        except Exception as exc:  # noqa: BLE001 — reported, the rest of the import goes on
+        except Exception as exc:  # noqa: BLE001
+            # Reported, the rest of the import goes on.
             self.failed.add(item.dataset)
             self.report("dropped", "view_dropped", f"View {item.view!r} was not imported: its query over "
                         f"{item.explore!r} does not run ({_first_line(exc)}).", **where)

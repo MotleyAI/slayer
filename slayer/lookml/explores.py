@@ -23,6 +23,8 @@ from slayer.lookml.report import LookmlImportReport, fragment
 from slayer.lookml.views import CrossItem, Name, ViewBuild
 
 _TO_ONE = ("many_to_one", "one_to_one")
+_JOIN_TYPES: dict[str, Literal["left", "inner", "full", "cross"]] = {
+    "left_outer": "left", "inner": "inner", "full_outer": "full", "cross": "cross"}
 _CARDINALITIES = ("many_to_one", "one_to_one", "one_to_many", "many_to_many")
 _REPORTED_KEYS = {
     "always_filter": ("unconverted", "it is a filter users can change, which SLayer does not apply by default; it "
@@ -194,45 +196,53 @@ class ExplorePlanner:
     def _joins(self, always: list[str]) -> bool:
         """Every join that imports placed as a member; whether the explore is a ``relation`` composite."""
         joins = self.explore.named("joins")
-        pending: dict[str, tuple[dict[str, Any], _Condition]] = {}
-        dropped: dict[str, str] = {}
-        aliases = {next(iter(self.members))} | {str(j["name"]) for j in joins}
         self.unusable = {str(j["name"]) for j in joins
                          if (b := self.views.get(str(j.get("from") or j["name"]))) is None or b.dropped}
+        aliases = {next(iter(self.members))} | {str(j["name"]) for j in joins}
+        pending: dict[str, tuple[dict[str, Any], _Condition]] = {}
+        dropped: set[str] = set()
         for join in joins:
-            alias = str(join["name"])
-            view = str(join.get("from") or alias)
-            build = self.views.get(view)
             try:
-                if build is None or build.dropped:
-                    raise Refused(f"its view {view!r} did not import")
-                if join.get("sql_where"):
-                    raise Refused(f"its sql_where {join['sql_where']} filters the explore only when it is read")
-                pending[alias] = (join, self._condition(join, alias=alias, view=view, aliases=aliases))
+                pending[str(join["name"])] = (join, self._readable_join(join, aliases=aliases))
             except Refused as exc:
-                dropped[alias] = str(exc)
+                dropped.add(str(join["name"]))
                 self._drop_join(join, str(exc))
         relation = any(c.relation or str(j.get("type", "")) in ("full_outer", "cross") for j, c in pending.values())
+        self._place_in_order(pending, dropped=dropped, always=always, relation=relation)
+        return relation
+
+    def _readable_join(self, join: dict[str, Any], *, aliases: set[str]) -> "_Condition":
+        alias = str(join["name"])
+        view = str(join.get("from") or alias)
+        build = self.views.get(view)
+        if build is None or build.dropped:
+            raise Refused(f"its view {view!r} did not import")
+        if join.get("sql_where"):
+            raise Refused(f"its sql_where {join['sql_where']} filters the explore only when it is read")
+        return self._condition(join, alias=alias, view=view, aliases=aliases)
+
+    def _place_in_order(self, pending: dict[str, tuple[dict[str, Any], "_Condition"]], *, dropped: set[str],
+                        always: list[str], relation: bool) -> None:
+        """Each pending join placed once what it reads is; one behind a dropped join, or in a cycle, dropped."""
         placed = set(self.members)
         while pending:
-            ready = [a for a, (_, c) in pending.items() if set(c.reads) <= placed]
-            blocked = {a for a, (_, c) in pending.items() if set(c.reads) & set(dropped)}
-            for alias in sorted(blocked, key=list(pending).index):
+            blocked = [a for a, (_, c) in pending.items() if set(c.reads) & dropped]
+            for alias in blocked:
                 join, cond = pending.pop(alias)
-                behind = sorted(set(cond.reads) & set(dropped))
-                dropped[alias] = f"it is joined from {', '.join(behind)}, which did not import"
-                self._drop_join(join, dropped[alias])
+                dropped.add(alias)
+                self._drop_join(join, f"it is joined from {', '.join(sorted(set(cond.reads) & dropped))}, which did "
+                                      f"not import")
             if blocked:
                 continue
+            ready = [a for a, (_, c) in pending.items() if set(c.reads) <= placed]
             if not ready:
-                for alias, (join, _) in pending.items():
+                for join, _ in pending.values():
                     self._drop_join(join, "its condition reads joins that form a cycle")
-                break
+                return
             for alias in ready:
                 join, cond = pending.pop(alias)
                 self._place(join, alias=alias, cond=cond, always=alias in always, relation=relation)
                 placed.add(alias)
-        return relation
 
     def _drop_join(self, join: dict[str, Any], reason: str) -> None:
         self.report("dropped", "join_dropped", f"Join {join['name']!r} of explore {self.explore.name!r} was not "
@@ -246,9 +256,9 @@ class ExplorePlanner:
             cardinality = "many_to_one"
         parents = [self.members[r] for r in cond.reads]
         to_one = cardinality in _TO_ONE and all(p.to_one for p in parents)
-        join_type: Literal["left", "inner", "full", "cross"] = (
-            "full" if kind == "full_outer" else "cross" if kind == "cross" else
-            "inner" if kind == "inner" and always else "left")
+        join_type = _JOIN_TYPES.get(kind, "left")
+        if join_type == "inner" and not always:
+            join_type = "left"
         self.members[alias] = Member(alias=alias, view=view, dataset=self.views[view].dataset_name,
                                      parent=cond.parent, on=cond.pairs,
                                      condition=cond.text if relation else None, join_type=join_type,
@@ -274,7 +284,7 @@ class ExplorePlanner:
 
     def _condition(self, join: dict[str, Any], *, alias: str, view: str, aliases: set[str]) -> "_Condition":
         if join.get("foreign_key"):
-            return self._foreign_key(join, alias=alias, view=view)
+            return self._foreign_key(join, view=view)
         if str(join.get("type", "")) == "cross":
             base = next(iter(self.members))
             return _Condition(parent=base, reads=[base], relation=True)
@@ -282,31 +292,13 @@ class ExplorePlanner:
         if not sql:
             raise Refused("it has no sql_on and no foreign_key")
         markers: dict[str, tuple[str, str]] = {}
-
-        def ref(found: Ref) -> str:
-            if found.kind != "field" or found.view is None:
-                raise Refused(f"its condition reads {found.text}, which is no field of a joined view")
-            if found.view not in aliases:
-                raise Refused(f"its condition reads {found.text}, a view the explore does not join")
-            marker = f"lkml_join_{len(markers)}__"
-            markers[marker] = (found.view, found.name)
-            return marker
-
-        text = replace_refs(str(sql), ref)
+        text = replace_refs(str(sql), lambda found: _join_marker(found, aliases=aliases, markers=markers))
         try:
             tree = sqlglot.parse_one(render_probe_text(text))
         except (SqlglotError, ValueError) as exc:
             raise Refused(f"its condition {sql} does not parse ({type(exc).__name__})") from exc
-        fields: dict[str, tuple[str, str]] = {}
-        for marker, (owner, name) in markers.items():
-            if owner != alias and owner in self.unusable:
-                raise Refused(f"it is joined from {owner!r}, which did not import")
-            member_view = view if owner == alias else (self.members[owner].view if owner in self.members else
-                                                       self._join_view(owner))
-            found = (self.views[member_view].names if member_view in self.views else {}).get(name)
-            if found is None or found.kind != "field":
-                raise Refused(f"its condition reads {owner}.{name}, which is no dimension of view {member_view!r}")
-            fields[marker] = (owner, found.name)
+        fields = {marker: self._join_field(owner, name, alias=alias, view=view)
+                  for marker, (owner, name) in markers.items()}
         reads = sorted({owner for owner, _ in fields.values() if owner != alias})
         pairs = _equalities(tree, fields=fields, alias=alias)
         if pairs is not None and len(reads) == 1:
@@ -318,14 +310,27 @@ class ExplorePlanner:
         rendered = tree.sql()
         if (problem := portable(rendered)) is not None:
             raise Refused(f"its condition {sql} does not read as SQL every database runs ({problem})")
-        return _Condition(parent=reads[0] if reads else next(iter(self.members)), reads=reads or
-                          [next(iter(self.members))], relation=True, text=rendered)
+        base = next(iter(self.members))
+        return _Condition(parent=reads[0] if reads else base, reads=reads or [base], relation=True, text=rendered)
+
+    def _join_field(self, owner: str, name: str, *, alias: str, view: str) -> tuple[str, str]:
+        """``(member, field)`` a join condition's ``${owner.name}`` reads."""
+        if owner != alias and owner in self.unusable:
+            raise Refused(f"it is joined from {owner!r}, which did not import")
+        if owner == alias:
+            member_view = view
+        else:
+            member_view = self.members[owner].view if owner in self.members else self._join_view(owner)
+        found = (self.views[member_view].names if member_view in self.views else {}).get(name)
+        if found is None or found.kind != "field":
+            raise Refused(f"its condition reads {owner}.{name}, which is no dimension of view {member_view!r}")
+        return owner, found.name
 
     def _join_view(self, alias: str) -> str:
         join = next((j for j in self.explore.named("joins") if j["name"] == alias), {})
         return str(join.get("from") or alias)
 
-    def _foreign_key(self, join: dict[str, Any], *, alias: str, view: str) -> "_Condition":
+    def _foreign_key(self, join: dict[str, Any], *, view: str) -> "_Condition":
         owner, _, key = str(join["foreign_key"]).rpartition(".")
         parent = owner or next(iter(self.members))
         parent_member = self.members.get(parent)
@@ -464,19 +469,7 @@ class ExplorePlanner:
         except LiquidRefused as exc:
             raise Refused(f"holds Liquid with no SLayer form ({exc})") from exc
         reads: set[str] = set()
-
-        def ref(found: Ref) -> str:
-            owner = found.view or base
-            member = plan.member(owner)
-            if found.kind != "field" or member is None:
-                raise Refused(f"reads {found.text}, which is no field of a joined view")
-            name = self.views[member.view].names.get(found.name)
-            if name is None or name.kind != "field":
-                raise Refused(f"reads {found.text}, which is no dimension of view {member.view!r}")
-            reads.add(owner)
-            return f"{owner}.{name.name}"
-
-        text = replace_refs(translated.text, ref)
+        text = replace_refs(translated.text, lambda found: self._filter_ref(found, plan=plan, reads=reads))
         for variable in translated.variables:
             if variable.default is not None:
                 plan.variables[variable.name] = variable.default
@@ -494,6 +487,18 @@ class ExplorePlanner:
         member.fields.append(carrier)
         plan.filters.append((f"{owner}.{carrier}", [owner]))
 
+    def _filter_ref(self, found: Ref, *, plan: ExplorePlan, reads: set[str]) -> str:
+        """An always-applied filter's ``${view.field}`` as the member path it reads."""
+        owner = found.view or plan.members[0].alias
+        member = plan.member(owner)
+        if found.kind != "field" or member is None:
+            raise Refused(f"reads {found.text}, which is no field of a joined view")
+        name = self.views[member.view].names.get(found.name)
+        if name is None or name.kind != "field":
+            raise Refused(f"reads {found.text}, which is no dimension of view {member.view!r}")
+        reads.add(owner)
+        return f"{owner}.{name.name}"
+
 
 class _Condition(BaseModel):
     parent: str
@@ -503,10 +508,20 @@ class _Condition(BaseModel):
     text: str | None = None
 
 
-def _equalities(tree: exp.Expr, *, fields: Mapping[str, tuple[str, str]],
-                alias: str) -> list[tuple[str, str]] | None:
-    """The ``(parent field, member field)`` pairs of a conjunction of equalities, else ``None``."""
-    conjuncts: list[exp.Expr] = []
+def _join_marker(found: Ref, *, aliases: set[str], markers: dict[str, tuple[str, str]]) -> str:
+    """A join condition's ``${view.field}`` as a marker column, recorded in ``markers``."""
+    if found.kind != "field" or found.view is None:
+        raise Refused(f"its condition reads {found.text}, which is no field of a joined view")
+    if found.view not in aliases:
+        raise Refused(f"its condition reads {found.text}, a view the explore does not join")
+    marker = f"lkml_join_{len(markers)}__"
+    markers[marker] = (found.view, found.name)
+    return marker
+
+
+def _conjuncts(tree: exp.Expr) -> list[exp.Expr]:
+    """The terms ``tree`` joins with ``AND``, parentheses unwrapped."""
+    out: list[exp.Expr] = []
     stack = [tree]
     while stack:
         node = stack.pop()
@@ -515,21 +530,27 @@ def _equalities(tree: exp.Expr, *, fields: Mapping[str, tuple[str, str]],
         elif isinstance(node, exp.Paren):
             stack.append(node.this)
         else:
-            conjuncts.append(node)
-    pairs: list[tuple[str, str]] = []
-    for node in conjuncts:
-        if not (isinstance(node, exp.EQ) and isinstance(node.this, exp.Column) and
-                isinstance(node.expression, exp.Column)):
-            return None
-        sides = [fields.get(node.this.name), fields.get(node.expression.name)]
-        if None in sides:
-            return None
-        mine = [s for s in sides if s is not None and s[0] == alias]
-        other = [s for s in sides if s is not None and s[0] != alias]
-        if len(mine) != 1 or len(other) != 1:
-            return None
-        pairs.append((other[0][1], mine[0][1]))
-    return pairs
+            out.append(node)
+    return out
+
+
+def _equality(node: exp.Expr, *, fields: Mapping[str, tuple[str, str]], alias: str) -> tuple[str, str] | None:
+    """``(parent field, member field)`` of one equality between ``alias`` and one other member, else ``None``."""
+    if not (isinstance(node, exp.EQ) and isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Column)):
+        return None
+    sides = [fields.get(node.this.name), fields.get(node.expression.name)]
+    mine = [s for s in sides if s is not None and s[0] == alias]
+    other = [s for s in sides if s is not None and s[0] != alias]
+    if None in sides or len(mine) != 1 or len(other) != 1:
+        return None
+    return other[0][1], mine[0][1]
+
+
+def _equalities(tree: exp.Expr, *, fields: Mapping[str, tuple[str, str]],
+                alias: str) -> list[tuple[str, str]] | None:
+    """The ``(parent field, member field)`` pairs of a conjunction of equalities, else ``None``."""
+    pairs = [_equality(node, fields=fields, alias=alias) for node in _conjuncts(tree)]
+    return None if any(p is None for p in pairs) else [p for p in pairs if p is not None]
 
 
 def _set_fields(view: ViewBuild, name: str, *, stack: tuple[str, ...] = ()) -> set[str] | None:
@@ -582,12 +603,7 @@ class _Translator:
         crossed = next((c for c in self.build.cross if c.name == found.name), None) \
             if found.view in (None, self.own.view) else None
         if crossed is not None:
-            if crossed.name in stack:
-                raise Refused(f"its references form a cycle through {crossed.name!r}")
-            inner = (*stack, crossed.name)
-            if crossed.kind == "dimension":
-                return f"({self.expression(str(crossed.entry.get('sql') or ''), stack=inner)})"
-            return f"({self.measure(crossed.entry, stack=inner)})"
+            return self._inlined(crossed, stack=stack)
         member = self.aliases.get(found.view) if found.view not in (None, self.own.view) else self.own
         if member is None:
             raise Refused(f"it reads {found.text}, a view the explore does not join")
@@ -597,9 +613,19 @@ class _Translator:
         if name.kind == "bucket":
             raise Refused(f"it reads the timeframe {found.text}, which has no form every database runs")
         if metric is not None and (name.kind == "metric") != metric:
-            raise Refused(f"it reads {found.text}, a {'measure' if name.kind == 'metric' else 'dimension'}, where "
-                          f"Looker reads a {'measure' if metric else 'dimension'}")
+            found_kind, wanted = ("measure" if name.kind == "metric" else "dimension"), ("measure" if metric else
+                                                                                          "dimension")
+            raise Refused(f"it reads {found.text}, a {found_kind}, where Looker reads a {wanted}")
         return f"{member.alias}.{name.name}"
+
+    def _inlined(self, crossed: CrossItem, *, stack: tuple[str, ...]) -> str:
+        """Another field of the own view that reads other views, inlined."""
+        if crossed.name in stack:
+            raise Refused(f"its references form a cycle through {crossed.name!r}")
+        inner = (*stack, crossed.name)
+        if crossed.kind == "dimension":
+            return f"({self.expression(str(crossed.entry.get('sql') or ''), stack=inner)})"
+        return f"({self.measure(crossed.entry, stack=inner)})"
 
     def expression(self, sql: str, *, metric: bool | None = False, stack: tuple[str, ...] = ()) -> str:
         if not sql.strip():
@@ -617,16 +643,20 @@ class _Translator:
             return self.expression(str(entry.get("sql") or ""), metric=None, stack=stack)
         cond = self._conditions(entry)
         if kind == "count":
-            key = self.build.primary_key
-            value = f"{self.own.alias}.{key}" if key else "1"
-            agg = "count_distinct" if key else "count"
-            return f"{agg}(CASE WHEN {cond} THEN {value} END)" if cond else \
-                (f"count_distinct({value})" if key else f"count({self.own.alias}.*)")
+            return self._count(cond)
         if kind not in aggregations:
             raise Refused(f"a {kind} measure reading another view has no form on an explore")
         operand = self.expression(str(entry.get("sql") or ""), metric=False, stack=stack)
         return f"{aggregations[kind]}(CASE WHEN {cond} THEN {operand} END)" if cond else \
             f"{aggregations[kind]}({operand})"
+
+    def _count(self, cond: str | None) -> str:
+        """A count of the own view's rows (its distinct keys, as Looker counts) where ``cond`` holds."""
+        key = self.build.primary_key
+        if key is None:
+            return f"count(CASE WHEN {cond} THEN 1 END)" if cond else f"count({self.own.alias}.*)"
+        value = f"{self.own.alias}.{key}"
+        return f"count_distinct(CASE WHEN {cond} THEN {value} END)" if cond else f"count_distinct({value})"
 
     def _conditions(self, entry: dict[str, Any]) -> str | None:
         parts = []
@@ -656,6 +686,22 @@ def build_composite(plan: ExplorePlan, *, stored: Mapping[str, SlayerDataset], d
         report("dropped", "join_dropped", f"Join {alias!r} of explore {plan.explore!r} was not imported: its view or "
                f"a join it is joined from did not import.", field=alias)
     plan = plan.without(missing)
+    entries = _member_entries(plan, stored=stored, report=report)
+    composite = _base_definition(plan, entries) if plan.kind == "base" else _relation_definition(plan, entries)
+    meta = {"label": plan.label} if plan.label else None
+    return SlayerDataset.model_validate({
+        "name": plan.name, "data_source": data_source, "composite": composite,
+        "hidden": plan.hidden if hidden is None else hidden, "description": plan.description, "meta": meta,
+        "fields": [{"name": o.name, "expression": o.expression, **o.presentation} for o in plan.own
+                   if o.kind == "field"],
+        "metrics": [{"name": o.name, "expression": o.expression, **o.presentation} for o in plan.own
+                    if o.kind == "metric"],
+        "filters": [text for text, _ in plan.filters], "query_variables": dict(plan.variables)})
+
+
+def _member_entries(plan: ExplorePlan, *, stored: Mapping[str, SlayerDataset],
+                    report: Callable[..., None]) -> list[dict[str, Any]]:
+    """Each member's dataset, alias, what it exposes of what its dataset holds, and its flat names' prefix."""
     taken = {o.name for o in plan.own}
     entries: list[dict[str, Any]] = []
     for member in plan.members:
@@ -668,37 +714,32 @@ def build_composite(plan: ExplorePlan, *, stored: Mapping[str, SlayerDataset], d
             entry["flatten"] = {"prefix": prefix}
             taken |= {prefix + n for n in [*fields, *metrics]}
         entries.append(entry)
-    composite: dict[str, Any]
-    if plan.kind == "base":
-        base, *rest = entries
-        for member, entry in zip(plan.members[1:], rest):
-            entry["on"] = dict(member.on)
-            if member.parent is not None and member.parent != plan.members[0].alias:
-                entry["from"] = member.parent
-            if member.join_type == "inner":
-                entry["type"] = "inner"
-            entry["cardinality"] = member.cardinality
-        composite = {"base": base, "members": rest}
-    else:
-        joins = []
-        for member in plan.members[1:]:
-            join: dict[str, Any] = {"type": member.join_type, "dataset": member.dataset, "alias": member.alias}
-            if member.join_type != "cross":
-                join["on"] = member.condition or " AND ".join(f"{member.parent}.{p} = {member.alias}.{m}"
-                                                              for p, m in member.on)
-            joins.append(join)
-        first = plan.members[0]
-        composite = {"relation": {"dataset": first.dataset, "alias": first.alias, "joins": joins},
-                     "members": [{k: v for k, v in e.items() if k != "dataset"} for e in entries]}
-    meta = {"label": plan.label} if plan.label else None
-    return SlayerDataset.model_validate({
-        "name": plan.name, "data_source": data_source, "composite": composite,
-        "hidden": plan.hidden if hidden is None else hidden, "description": plan.description, "meta": meta,
-        "fields": [{"name": o.name, "expression": o.expression, **o.presentation} for o in plan.own
-                   if o.kind == "field"],
-        "metrics": [{"name": o.name, "expression": o.expression, **o.presentation} for o in plan.own
-                    if o.kind == "metric"],
-        "filters": [text for text, _ in plan.filters], "query_variables": dict(plan.variables)})
+    return entries
+
+
+def _base_definition(plan: ExplorePlan, entries: list[dict[str, Any]]) -> dict[str, Any]:
+    base, *rest = entries
+    for member, entry in zip(plan.members[1:], rest):
+        entry["on"] = dict(member.on)
+        if member.parent is not None and member.parent != plan.members[0].alias:
+            entry["from"] = member.parent
+        if member.join_type == "inner":
+            entry["type"] = "inner"
+        entry["cardinality"] = member.cardinality
+    return {"base": base, "members": rest}
+
+
+def _relation_definition(plan: ExplorePlan, entries: list[dict[str, Any]]) -> dict[str, Any]:
+    joins = []
+    for member in plan.members[1:]:
+        join: dict[str, Any] = {"type": member.join_type, "dataset": member.dataset, "alias": member.alias}
+        if member.join_type != "cross":
+            join["on"] = member.condition or " AND ".join(f"{member.parent}.{p} = {member.alias}.{m}"
+                                                          for p, m in member.on)
+        joins.append(join)
+    first = plan.members[0]
+    return {"relation": {"dataset": first.dataset, "alias": first.alias, "joins": joins},
+            "members": [{k: v for k, v in e.items() if k != "dataset"} for e in entries]}
 
 
 def _prefix(alias: str, names: list[str], *, taken: set[str], report: Callable[..., None], plan: ExplorePlan) -> str:

@@ -49,6 +49,16 @@ def test_a_derived_table_reading_another_views_table(tmp_path: Path, reads: str,
     assert _count(imported, "big_view") == want
 
 
+@pytest.mark.parametrize("sql", ["DELETE FROM orders", "SELECT id FROM orders; DELETE FROM orders"],
+                         ids=["a_write", "a_write_after_a_query"])
+def test_a_derived_table_that_writes_is_not_imported(tmp_path: Path, sql: str) -> None:
+    writes = view("purge", f"derived_table: {{ sql: {sql} ;; }}", dim("id"), table="")
+    imported = import_shop(tmp_path, files={"views/purge.view.lkml": writes})
+    assert "purge_view" not in imported.names()
+    assert imported.entries("purge", "read-only", severity="dropped")
+    assert _count(imported) == 4
+
+
 @pytest.mark.parametrize(("key", "line"), [
     ("persist_for", 'persist_for: "24 hours"'),
     ("datagroup_trigger", "datagroup_trigger: nightly"),

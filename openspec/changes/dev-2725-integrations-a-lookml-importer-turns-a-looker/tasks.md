@@ -82,6 +82,6 @@
       `scripts/gen_cli_reference.py` from the command's help text, never edited by hand; a line in `docs/index.md`,
       the README and `docs/concepts/composite-datasets.md` where the other importers are listed. Verified by
       `tests/test_doc_examples.py` and `tests/test_docs_guards.py` passing.
-- [ ] 4.4 Run the enforcement bundle and the linters: `poetry run la-arch-check`,
+- [x] 4.4 Run the enforcement bundle and the linters: `poetry run la-arch-check`,
       `npx -y likec4@1.47.0 validate architecture`, `poetry run basedpyright`, `poetry run ruff check slayer/ tests/`.
       Verified by all four passing.

@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-_TAG = re.compile(r"\{%-?\s*(.*?)\s*-?%\}|\{\{-?\s*(.*?)\s*-?\}\}", re.S)
+_TAG = re.compile(r"\{%(.*?)%\}|\{\{(.*?)\}\}", re.S)
 _USER_ATTRIBUTE = re.compile(r"""^_user_attributes\[\s*['"](\w+)['"]\s*\]$""")
 _QUOTED_KINDS = ("string", "date", "date_time")
 _BARE_KINDS = ("number", "yesno")
@@ -69,44 +69,50 @@ def default_value(kind: str, raw: Any) -> Any:
     return text
 
 
+def _body(text: str | None) -> str | None:
+    """A tag's body, its whitespace-control dashes and spaces trimmed."""
+    if text is None:
+        return None
+    return text.removeprefix("-").removesuffix("-").strip()
+
+
 def translate(text: str, *, place: Place, lookup: Callable[[str | None, str], Templated | None]) -> Translated:
     """``text`` with its Liquid as SLayer variables; ``lookup(view, name)`` finds a parameter or filter field."""
     out: list[str] = []
     variables: dict[str, Variable] = {}
-    pos = 0
     matches = list(_TAG.finditer(text))
-    i = 0
+    pos, i = 0, 0
     while i < len(matches):
-        match = matches[i]
-        out.append(text[pos:match.start()])
-        tag, expression = match.group(1), match.group(2)
-        if expression is not None:
-            out.append(_output(expression, place=place, variables=variables))
-            pos, i = match.end(), i + 1
-            continue
-        words = tag.split()
-        head = words[0] if words else ""
-        if head == "parameter" and len(words) == 2:
-            out.append(_parameter(words[1], place=place, lookup=lookup, variables=variables))
-        elif head in ("date_start", "date_end") and len(words) == 2:
-            out.append(_date_bound(words[1], end=head == "date_end", place=place, lookup=lookup,
-                                   variables=variables))
-        elif head == "condition" and len(words) == 2:
-            close = next((j for j in range(i + 1, len(matches)) if (matches[j].group(1) or "").strip() == "endcondition"),
-                         None)
-            if close is None:
-                raise LiquidRefused("a {% condition %} block is never closed")
-            out.append(_condition(words[1], text[match.end():matches[close].start()], place=place, lookup=lookup,
-                                  variables=variables))
-            pos, i = matches[close].end(), close + 1
-            continue
-        elif head == "if":
-            raise LiquidRefused(f"{{% {tag} %}} chooses SQL by a value", branches=_branches(text, matches, i))
-        else:
-            raise LiquidRefused(f"{{% {tag} %}} has no SLayer form")
-        pos, i = match.end(), i + 1
+        out.append(text[pos:matches[i].start()])
+        replacement, last = _translated_tag(text, matches, i, place=place, lookup=lookup, variables=variables)
+        out.append(replacement)
+        pos, i = matches[last].end(), last + 1
     out.append(text[pos:])
     return Translated(text="".join(out), variables=list(variables.values()))
+
+
+def _translated_tag(text: str, matches: list[re.Match[str]], i: int, *, place: Place,
+                    lookup: Callable[[str | None, str], Templated | None],
+                    variables: dict[str, Variable]) -> tuple[str, int]:
+    """The SLayer text of the tag at ``matches[i]``, and the index of the last tag it consumes."""
+    tag, expression = _body(matches[i].group(1)), _body(matches[i].group(2))
+    if expression is not None:
+        return _output(expression, place=place, variables=variables), i
+    words = (tag or "").split()
+    head = words[0] if words else ""
+    if head == "parameter" and len(words) == 2:
+        return _parameter(words[1], place=place, lookup=lookup, variables=variables), i
+    if head in ("date_start", "date_end") and len(words) == 2:
+        return _date_bound(words[1], end=head == "date_end", place=place, lookup=lookup, variables=variables), i
+    if head == "condition" and len(words) == 2:
+        close = next((j for j in range(i + 1, len(matches)) if _body(matches[j].group(1)) == "endcondition"), None)
+        if close is None:
+            raise LiquidRefused("a {% condition %} block is never closed")
+        body = text[matches[i].end():matches[close].start()]
+        return _condition(words[1], body, place=place, lookup=lookup, variables=variables), close
+    if head == "if":
+        raise LiquidRefused(f"{{% {tag} %}} chooses SQL by a value", branches=_branches(text, matches, i))
+    raise LiquidRefused(f"{{% {tag} %}} has no SLayer form")
 
 
 def _output(expression: str, *, place: Place, variables: dict[str, Variable]) -> str:
@@ -170,7 +176,7 @@ def _branches(text: str, matches: list[re.Match[str]], start: int) -> tuple[str,
     branches: list[str] = []
     depth, begin = 0, matches[start].end()
     for match in matches[start + 1:]:
-        head = ((match.group(1) or "").split() or [""])[0]
+        head = ((_body(match.group(1)) or "").split() or [""])[0]
         if head == "if":
             depth += 1
         elif head == "endif" and depth:

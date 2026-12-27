@@ -3128,7 +3128,7 @@ def _run_import_lookml(args):
         result.report.add_notice(notice)
     groups = models_by_datasource(project, datasource=args.datasource, connections=connections, report=result.report)
     try:
-        engine.run_sync(import_lookml_project(project, engine=engine, groups=groups, result=result))
+        engine.run_sync(import_lookml_project(engine=engine, groups=groups, result=result))
     except UndecidableIdentifierCaseError as exc:
         _fail(str(exc))
     finally:

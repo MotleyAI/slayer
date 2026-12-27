@@ -73,7 +73,8 @@ def parse_text(text: str) -> dict[str, Any]:
         raw = DictVisitor().visit(tree)
     except LookmlSyntaxError:
         raise
-    except Exception as exc:  # noqa: BLE001 — lkml raises whatever its parser meets
+    except Exception as exc:  # noqa: BLE001
+        # Lkml raises whatever its parser meets.
         raise LookmlSyntaxError(f"it does not parse as LookML ({type(exc).__name__}: {exc})") from exc
     if not isinstance(raw, dict):
         raise LookmlSyntaxError("it does not parse as LookML")
@@ -87,18 +88,25 @@ def _normalised(value: Any, *, path: tuple[str, ...]) -> Any:
         return value
     out: dict[str, Any] = {}
     for key, item in value.items():
-        base = key[:-5] if key.endswith("__all") else key
-        item = _normalised(item, path=(*path, base))
-        if key.endswith("__all") and base in _ADDITIVE_LISTS:
-            item = [part for occurrence in item for part in (occurrence if isinstance(occurrence, list) else [occurrence])]
-        elif key.endswith("__all"):
-            item = item[-1] if item else None  # a repeated scalar: the last one wins
-        if base == "filters" and _is_filter_expression_list(path):
-            item = filter_pairs(item)
+        base, item = _entry(key, item, path=path)
         out[base] = _merged(out.get(base), item) if base in out else item
     if path and path[-1] == "views" and "filters" in out:
         out["filter_fields"] = out.pop("filters")
     return out
+
+
+def _entry(key: str, item: Any, *, path: tuple[str, ...]) -> tuple[str, Any]:
+    """``(key, value)`` with a repeated key's values gathered and filter expressions as pairs."""
+    repeated = key.endswith("__all")
+    base = key[:-5] if repeated else key
+    item = _normalised(item, path=(*path, base))
+    if repeated and base in _ADDITIVE_LISTS:
+        item = [part for occurrence in item for part in (occurrence if isinstance(occurrence, list) else [occurrence])]
+    elif repeated:
+        item = item[-1] if item else None  # a repeated scalar: the last one wins
+    if base == "filters" and _is_filter_expression_list(path):
+        item = filter_pairs(item)
+    return base, item
 
 
 def _is_filter_expression_list(path: tuple[str, ...]) -> bool:

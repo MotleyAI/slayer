@@ -69,7 +69,7 @@ def _derived_column(sql: str, *, columns: list[str], name: str) -> str:
         tree = sqlglot.parse_one(sql)
     except (SqlglotError, ValueError) as exc:
         raise Refused(f"its derived_column {name!r} does not parse ({type(exc).__name__})") from exc
-    for column in list(tree.find_all(exp.Column)):
+    for column in [*tree.find_all(exp.Column)]:
         if column.table or column.name not in columns:
             raise Refused(f"its derived_column {name!r} reads {column.sql()!r}, no column of the derived table")
         column.replace(exp.column(column.name, table=_STAGE))

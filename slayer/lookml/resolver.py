@@ -16,7 +16,8 @@ _CONSTANT = re.compile(r"@\{\s*(\w+)\s*\}")
 #: Lists a refinement or ``extends`` appends to; every other unnamed list is replaced.
 _ADDITIVE = frozenset({"filters", "links", "link", "actions", "action", "allowed_values", "bind_filters", "sorts",
                        "extends", "access_filters", "queries"})
-_MODEL_SUFFIX = ".model.lkml"
+_LKML = ".lkml"
+_MODEL_SUFFIX = ".model" + _LKML
 _MANIFEST = "manifest.lkml"
 
 
@@ -99,12 +100,7 @@ class _Resolver:
         for constant in manifest.get("constants") or []:
             if isinstance(constant, dict) and "name" in constant:
                 project.constants[constant["name"]] = str(constant.get("value", ""))
-        for key in ("local_dependencies", "remote_dependencies", "local_dependency", "remote_dependency"):
-            for dependency in _as_list(manifest.get(key)):
-                if isinstance(dependency, dict):
-                    name = dependency.get("project") or dependency.get("name")
-                    if name:
-                        project.dependencies.append(str(name))
+        project.dependencies += _dependencies(manifest)
 
     def _parse(self, path: Path, project: _Project) -> dict[str, Any] | None:
         if path in self.parsed:
@@ -142,9 +138,9 @@ class _Resolver:
             owner, base, rest = project, file.parent, pattern
         prefix = glob.escape(str(base)) + "/"
         found = set(glob.glob(prefix + rest, recursive=True))
-        if not rest.endswith(".lkml"):
-            found |= set(glob.glob(prefix + rest + ".lkml", recursive=True))
-        return sorted({Path(p).resolve() for p in found if p.endswith(".lkml") and Path(p).is_file()}), owner
+        if not rest.endswith(_LKML):
+            found |= set(glob.glob(prefix + rest + _LKML, recursive=True))
+        return sorted({Path(p).resolve() for p in found if p.endswith(_LKML) and Path(p).is_file()}), owner
 
     # -- models ------------------------------------------------------------------------------------------------
     def model(self, path: Path) -> LookmlModel | None:
@@ -180,7 +176,14 @@ class _Resolver:
             if not isinstance(pattern, str):
                 continue
             matches, owner = self._matches(pattern, file=path, project=project)
-            if not matches:
+            outside = [m for m in matches if not m.is_relative_to(owner.root)]
+            if outside:
+                self.notices.append(Notice(severity="unconverted", category="include", model=model,
+                                           file=project.shown(path),
+                                           message=f"include {pattern!r} of {project.shown(path)} reaches outside its "
+                                                   f"project; the files it matches there are not read."))
+                matches = [m for m in matches if m not in outside]
+            elif not matches:
                 self.notices.append(Notice(severity="info", category="include", model=model,
                                            file=project.shown(path),
                                            message=f"include {pattern!r} of {project.shown(path)} matches no file."))
@@ -195,20 +198,8 @@ class _Resolver:
         for path in order:
             shown = self.owners[path].shown(path)
             for entry in (self.parsed.get(path) or {}).get(key) or []:
-                if not isinstance(entry, dict) or not entry.get("name"):
-                    continue
-                name = str(entry["name"])
-                if name.startswith("+"):
-                    refinements.append((entry, shown))
-                elif name in base:
-                    if base[name].file != shown:
-                        self.notices.append(Notice(
-                            severity="info", category="duplicate", model=model, file=shown,
-                            **{key[:-1]: name}, message=f"{key[:-1]} {name!r} is defined again in {shown}; the "
-                                                        f"definition in {base[name].file} is used."))
-                else:
-                    base[name] = LookmlObject(name=name, data={k: v for k, v in entry.items() if k != "name"},
-                                              file=shown)
+                if isinstance(entry, dict) and entry.get("name"):
+                    self._define(entry, shown=shown, base=base, refinements=refinements, key=key, model=model)
         for entry, shown in refinements:
             name = str(entry["name"])[1:]
             target = base.get(name)
@@ -221,6 +212,20 @@ class _Resolver:
             target.data = merged(target.data, {k: v for k, v in entry.items() if k != "name"})
         return list(base.values())
 
+    def _define(self, entry: dict[str, Any], *, shown: str, base: dict[str, LookmlObject],
+                refinements: list[tuple[dict[str, Any], str]], key: str, model: str) -> None:
+        """One definition or refinement of ``entry``, the first definition of a name kept."""
+        name = str(entry["name"])
+        if name.startswith("+"):
+            refinements.append((entry, shown))
+        elif name not in base:
+            base[name] = LookmlObject(name=name, data={k: v for k, v in entry.items() if k != "name"}, file=shown)
+        elif base[name].file != shown:
+            self.notices.append(Notice(
+                severity="info", category="duplicate", model=model, file=shown, **{key[:-1]: name},
+                message=f"{key[:-1]} {name!r} is defined again in {shown}; the definition in {base[name].file} is "
+                        f"used."))
+
     def _extended(self, objects: list[LookmlObject], *, model: str, kind: str) -> list[LookmlObject]:
         """``objects`` with each ``extends`` merged in, those with ``extension: required`` left out."""
         by_name = {o.name: o for o in objects}
@@ -232,7 +237,12 @@ class _Resolver:
             obj = by_name[name]
             acc: dict[str, Any] = {}
             for parent in _as_list(obj.get("extends")):
-                if parent in stack or parent == name:
+                if not isinstance(parent, str):
+                    self.notices.append(Notice(severity="unconverted", category="extends", model=model,
+                                               file=obj.file, **{kind: name},
+                                               message=f"{kind} {name!r} extends {parent!r}, which names no "
+                                                       f"{kind}; that extends is ignored."))
+                elif parent in stack or parent == name:
                     self.notices.append(Notice(severity="unconverted", category="extends", model=model,
                                                file=obj.file, **{kind: name},
                                                message=f"{kind} {name!r} extends {parent!r} in a cycle; that "
@@ -252,6 +262,13 @@ class _Resolver:
                 if o.get("extension") != "required"]
 
 
+def _dependencies(manifest: dict[str, Any]) -> list[str]:
+    """The projects a manifest's ``local_dependency`` and ``remote_dependency`` entries name."""
+    entries = [d for key in ("local_dependencies", "remote_dependencies", "local_dependency", "remote_dependency")
+               for d in _as_list(manifest.get(key)) if isinstance(d, dict)]
+    return [str(name) for d in entries if (name := d.get("project") or d.get("name"))]
+
+
 def _as_list(value: Any) -> list[Any]:
     if value is None:
         return []
@@ -262,7 +279,7 @@ def resolve_project(root: Path | str, *, project_paths: Mapping[str, Path] | Non
     """The LookML project under ``root``, each other project it imports read from ``project_paths`` or beside it."""
     base = Path(root).resolve()
     resolver = _Resolver(base, project_paths=project_paths or {})
-    files = sorted(p for p in base.rglob("*.lkml") if p.is_file())
+    files = sorted(p for p in base.rglob("*" + _LKML) if p.is_file())
     models = [m for path in files if path.name.endswith(_MODEL_SUFFIX)
               if (m := resolver.model(path.resolve())) is not None]
     return LookmlProject(root=str(base), models=models, notices=resolver.notices, lookml_files=len(files))
