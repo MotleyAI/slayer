@@ -245,7 +245,7 @@ def _advertise_dataset_statements(app: FastAPI) -> None:
         queries = listed["properties"]["source_queries"]
         queries["anyOf"] = [*queries.get("anyOf", []), {"type": "string", "description": "A SLayer SQL statement."}]
         components[_DATASET_INPUT] = listed
-        for path, method in _DATASET_WRITES:
+        for path, method in [*_DATASET_WRITES, *((_OLD_ROUTES[p], m) for p, m in _DATASET_WRITES)]:
             operation = schema["paths"].get(path, {}).get(method)
             if operation is not None:
                 operation["requestBody"]["content"]["application/json"]["schema"] = {
@@ -522,7 +522,7 @@ def _add_old_routes(app: FastAPI, *, declared: _Declared) -> None:
         old = _OLD_ROUTES[route.path]
         for method in sorted(route.methods):
             declared[(method, old)] = declared[(method, route.path)]
-            app.add_api_route(
+            app.router.add_api_route(
                 old,
                 _route_twin(route.endpoint, old=f"{method} {old}", new=f"{method} {route.path}"),
                 methods=[method],
@@ -530,6 +530,7 @@ def _add_old_routes(app: FastAPI, *, declared: _Declared) -> None:
                 responses=route.responses,
                 deprecated=True,
                 name=f"{route.name}_pre_2_0",
+                route_class_override=type(route),
             )
 
 

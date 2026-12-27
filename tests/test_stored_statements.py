@@ -354,6 +354,19 @@ async def test_a_text_alone_is_saved_as_its_statement(base: Path, monkeypatch: p
     assert stages(await stored(base)) == kept
 
 
+@pytest.mark.parametrize("method,path", [("post", "/models"), ("put", f"/models/{DATASET}")])
+async def test_the_pre_2_0_dataset_writes_take_a_statement(base: Path, method: str, path: str) -> None:
+    def write() -> tuple[Any, dict[str, Any]]:
+        with TestClient(create_app(storage=open_store(base))) as client:
+            response = client.request(method, path, json={"name": DATASET, "source_queries": SPACED})
+            return response, client.get("/openapi.json").json()
+    response, schema = await asyncio.to_thread(write)
+    assert response.status_code == 200, response.text
+    assert (await stored(base)).source_statement == SPACED
+    body = schema["paths"][path.replace(DATASET, "{name}")][method]["requestBody"]["content"]["application/json"]
+    assert body["schema"] == {"$ref": "#/components/schemas/SlayerDatasetInput"}
+
+
 async def test_a_statement_with_a_different_text_is_refused(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     outcome = await save_back("rest", base, monkeypatch,
                               {"name": DATASET, "source_queries": SPACED, "source_statement": OTHER})

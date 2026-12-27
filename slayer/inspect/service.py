@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any, NamedTuple, TypeVar
 
 from slayer.core.document_text import parse_document_text
@@ -707,13 +708,8 @@ class InspectService:
             return self._section_result(text=mem.learning, reference=f"{canonical}#{anchor}", anchor=anchor,
                                         entity_type="memory", fmt=fmt, max_chars=descriptions_max_chars,
                                         warnings=warnings)
-        description = (
-            mem.description
-            if mem.description
-            else compact_description_from_learning(mem.learning)
-        )
         description = truncate_description(
-            text=description, max_chars=descriptions_max_chars,
+            text=mem.description or compact_description_from_learning(mem.learning), max_chars=descriptions_max_chars,
         )
         full_text = "" if compact else _memory_full_text(mem, descriptions_max_chars=descriptions_max_chars)
         query = None if compact else mem.query
@@ -721,10 +717,8 @@ class InspectService:
                                        help_catalog=self.help_catalog)
         learnings = await self._learnings([canonical], compact=compact, max_chars=descriptions_max_chars,
                                           exclude=mem.id)
-        shown = None if query is None else await shown_statement(
-            self._engine, mem.query_statement, [query], entity=canonical, flavor=self._flavor)
-        if shown is not None and shown.warning is not None:
-            warnings = [*warnings, shown.warning]
+        shown, warnings = await self._shown(mem.query_statement, [query] if query is not None else None,
+                                            warnings=warnings, entity=canonical)
 
         if fmt == "json":
             payload: dict[str, Any] = {
@@ -744,6 +738,14 @@ class InspectService:
         text = description if compact else _with_query(full_text, query, flavor=self._flavor, shown=shown)
         body = learnings.with_markdown(_with_linked_entities(text or "", linked))
         return _OneResult(canonical, False, self._markdown_with_warnings(body, warnings))
+
+    async def _shown(self, text: str | None, stored: Sequence[Any] | None, *, warnings: list[str], entity: str,
+                     dataset: str | None = None,
+                     data_source: str | None = None) -> tuple[ShownStatement | None, list[str]]:
+        """The statement shown for ``stored``, and ``warnings`` plus its mismatch warning."""
+        shown = await shown_statement(self._engine, text, stored, entity=entity, flavor=self._flavor, dataset=dataset,
+                                      data_source=data_source)
+        return shown, warnings if shown is None or shown.warning is None else [*warnings, shown.warning]
 
     async def _learnings(self, wanted: list[str], *, compact: bool, max_chars: int | None,
                          exclude: str | None = None) -> Learnings:
@@ -981,11 +983,9 @@ class InspectService:
                                                  fmt=fmt, descriptions_max_chars=descriptions_max_chars,
                                                  warnings=warnings, model_context=model_context, sections=sections)
             return _with_composite(result, composite=composite, fmt=fmt)
-        shown = await shown_statement(self._engine, dataset.source_statement, dataset.source_queries,
-                                      entity=f"dataset {dataset.name!r}", flavor=self._flavor, dataset=dataset.name,
-                                      data_source=dataset.data_source)
-        if shown is not None and shown.warning is not None:
-            warnings = [*warnings, shown.warning]
+        shown, warnings = await self._shown(dataset.source_statement, dataset.source_queries, warnings=warnings,
+                                            entity=f"dataset {dataset.name!r}", dataset=dataset.name,
+                                            data_source=dataset.data_source)
         rendered = await render_dataset_inspection(
             model_context=model_context,
             dataset=dataset,
