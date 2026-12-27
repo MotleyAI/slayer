@@ -29,7 +29,7 @@
   `evaluate_candidates` on the full component (design decision 2). Verify: 1.1, 1.3, 1.4 and the existing
   population suite (`test_dev1866_*`, `test_closest_dimension_anchor`, `test_linked_dimension_anchor`,
   `test_extension_population_inference`, `test_dev2476_rootless_stages`, …) pass.
-- [ ] 2.3 Rerun the scratch star benchmark (20/60/200 datasets, 3 dimensions per fact, `items_anchor(["dim3.name"])`
+- [x] 2.3 Rerun the scratch star benchmark (20/60/200 datasets, 3 dimensions per fact, `items_anchor(["dim3.name"])`
   inside `relationship_graph_memo`) before and after; record the numbers in the PR description.
 - [x] 2.4 Enforcement bundle and lint green: `poetry run la-arch-check`, LikeC4 validation,
   `poetry run basedpyright` (no new errors vs baseline), `poetry run ruff check slayer/ tests/`.

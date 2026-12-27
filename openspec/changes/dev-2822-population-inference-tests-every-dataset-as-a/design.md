@@ -93,4 +93,6 @@ no arc42 or `.c4` edit.
   `evaluate_candidates` verdicts over every fixture shape; the existing population suite pins outcomes end to end.
 - [A refusal on a large catalog stays slow] → Accepted (decision 2); unchanged from today.
 - [A dense component where every dataset determines the items (each fact joined to the dimension) keeps every
-  candidate] → Those are all related to the query and viable; their probes are the cheap ones.
+  candidate] → Those are all related to the query and viable. Each probe still costs route counting over the whole
+  component (about 50 ms per candidate at 200 datasets); that cost belongs to binding, not inference, and is left to
+  its own issue.
