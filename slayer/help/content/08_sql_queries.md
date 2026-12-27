@@ -96,7 +96,8 @@ each, or a relationship's rows (`UNNEST(c.orders) AS o`), with `CROSS JOIN`, `JO
 ## Conformance
 
 - `conformance="slayer"` (the default) reads {{product}}'s whole superset: bare metrics, paths, `{name}`
-  placeholders, query functions, `WITH (…)` settings and the extensions above.
+  placeholders, query functions, `WITH (…)` settings, the extensions above, and `GROUP BY customers.*` (each
+  customer's row, no column).
 - `conformance="ossie"` reads Ossie Layer 2 only: a metric only under `AGG(…)`, every expression Ossie's, no
   `{name}` placeholders (pass values as `parameters`), with Ossie's error codes. On a query object it selects
   the strict Ossie Layer 3 binding, and `result_binding` names its columns: `json` (the default) by alias, else

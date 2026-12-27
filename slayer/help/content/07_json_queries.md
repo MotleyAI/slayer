@@ -96,6 +96,10 @@ condition, a right or full join). The population `{"dataset": "orders", "alias":
 
 ## Rows
 
+A dimension `customers.*` groups by each customer's primary key (hidden fields included) and shows no
+column: `"dimensions": ["customers.*", "customers.name"]` keeps two customers of one name apart. It
+takes no alias or label, and a query needs another dimension or a metric to show.
+
 A query with dimensions only returns distinct combinations; `distinct_dimension_values: false` returns one row
 per record (no metrics; a dimension the population reaches over a fanning hop raises
 `DistinctDimensionValuesError`). For rows plus a count, keep the default and add `count(<dataset>.*)`. Without a
