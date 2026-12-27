@@ -3,7 +3,7 @@
 Each item checks a premise the plan could not verify. If one turns out false, STOP and bring the user the exact
 change to the spec or design it needs; do not work around it.
 
-- [ ] 1.1 Read how MetricFlow fences Claude Code: `pip download --no-deps dbt-metricflow-sql==0.9.0`, unzip, read
+- [x] 1.1 Read how MetricFlow fences Claude Code: `pip download --no-deps dbt-metricflow-sql==0.9.0`, unzip, read
   `dbt_metricflow_sql/evals/claude_code.py` (session `_meta`, around lines 140-210) and `evals/acp.py`. Read the
   adapter's README and `src/` at the pinned version (`gh api repos/agentclientprotocol/claude-agent-acp/...`). Verify
   by listing, in the PR description, the exact `_meta` keys that give: no built-in tools, no settings sources, no
@@ -20,7 +20,7 @@ change to the spec or design it needs; do not work around it.
 - [x] 1.5 Confirm what the query tool's JSON looks like for a positional result (`columns` / `rows`) with repeated
   names and for an empty result, by calling the tool in a test. Verify the grader handles the bare list, the
   `{"data": ...}` and the `{"columns", "rows"}` shapes.
-- [ ] 1.6 Check whether a shared YAML reader for SLayer-owned text exists by then (a `slayer.core` loader); use it
+- [x] 1.6 Check whether a shared YAML reader for SLayer-owned text exists by then (a `slayer.core` loader); use it
   for eval files if so, else `yaml.safe_load` as `slayer/cli.py` does. Verify by grep and note the choice in the PR.
 
 ## 2. Tests (pr-tests)
@@ -89,7 +89,7 @@ stages.
   an answerer and a judge per case, so drop the "no script-driven run" caveat wording that says otherwise),
   regenerate `matrix.json` with `export_matrix.py`, and update `examples/comparisons/README.md`. Verify the matrix
   export runs and its tests pass.
-- [ ] 5.4 One live run by hand: `slayer eval examples/comparisons/slayer/evals.yaml` with a `claude_code` agent on the
+- [x] 5.4 One live run by hand: `slayer eval examples/comparisons/slayer/evals.yaml` with a `claude_code` agent on the
   comparison store. If Node, the adapter or a Claude sign-in is missing on the machine, say so to the user and ask
   how to proceed. Verify the output file has one passing line, and paste it in the PR description.
 
