@@ -224,9 +224,12 @@ class ResolvedSourceBundle(BaseModel):
         return child if child is not None and child.list_of is not None else None
 
     def factor_free(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` as stored: a population without its product hops."""
+        """``dataset`` as stored: a population without its product hops; a singleton it meets is a to-one read, never a
+        product, and stays (semantics Axiom 3.1)."""
         if dataset.unrelated_datasets:
-            dataset = dataset.with_unrelated(frozenset())
+            universe = self.datasets_by_name
+            dataset = dataset.with_unrelated(frozenset(
+                n for n in dataset.unrelated_datasets if n in universe and universe[n].singleton))
         return dataset.as_population_factor(False) if dataset.population_spine else dataset
 
     def rerooted(self, new_source: SlayerDataset, *, replacing: Sequence[SlayerDataset] = ()) -> "ResolvedSourceBundle":

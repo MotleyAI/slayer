@@ -1060,7 +1060,8 @@ class _SemiJoinOps:
         relation, kind = self.table(hop, False)
         if hop.lateral is not None:
             return _apply_joins(select=inner, joins=[(relation, None, kind)])
-        on = exp.and_(*eqs) if len(eqs) > 1 else eqs[0]
+        # A keyless hop (a singleton's) meets every row.
+        on = exp.and_(*eqs) if eqs else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
         return inner.join(relation, on=on, join_type="left" if hop.null_extended else "inner")
 
 

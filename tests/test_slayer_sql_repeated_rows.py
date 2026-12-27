@@ -273,6 +273,45 @@ async def test_every_clause_keeps_sqls_rows(scott: SlayerQueryEngine, backend: s
 
 
 # --------------------------------------------------------------------------- #
+# Subqueries beside an aggregate over a written join
+# --------------------------------------------------------------------------- #
+LOWEST = "(SELECT MIN(sal) FROM scott_model.emp)"
+
+
+@MODULE_LOOP
+async def test_having_compares_a_count_once_aggregate_with_a_scalar_subquery(scott: SlayerQueryEngine,
+                                                                            backend: str) -> None:
+    response = await run(scott, f"SELECT e.job, MAX(m.sal) AS s FROM {J} GROUP BY e.job HAVING MAX(m.sal) > {LOWEST} "
+                                "ORDER BY 1")
+    assert_rows(response, [("ANALYST", 2975), ("CLERK", 3000), ("MANAGER", 5000), ("SALESMAN", 2850)],
+                backend=backend)
+    text = " ".join(warning_text(w) for w in response.warnings)
+    assert "sql_stage" not in text and "__slayer" not in text, text
+    assert_none(response.warnings)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("text", "rows"), [
+    (f"SELECT e.job, SUM(m.sal) AS s, (SELECT COUNT(*) FROM scott_model.dept) AS n FROM {J} GROUP BY e.job",
+     [("ANALYST", 5950, 4), ("CLERK", 11300, 4), ("MANAGER", 15000, 4), ("SALESMAN", 11400, 4)]),
+    (f"SELECT e.job, SUM(m.sal) AS s FROM {J} GROUP BY e.job HAVING SUM(m.sal) > {LOWEST}",
+     [("ANALYST", 5950), ("CLERK", 11300), ("MANAGER", 15000), ("SALESMAN", 11400)]),
+    (f"SELECT e.deptno, SUM(m.sal) AS s, (SELECT d.dname FROM scott_model.dept d WHERE d.deptno = e.deptno) AS dn "
+     f"FROM {J} GROUP BY e.deptno",
+     [(10, 7450, "ACCOUNTING"), (20, 16950, "RESEARCH"), (30, 19250, "SALES")]),
+    (f"SELECT e.job, SUM(m.sal) AS s FROM {J} WHERE EXISTS (SELECT 1 FROM scott_model.dept d "
+     "WHERE d.deptno = e.deptno) GROUP BY e.job",
+     [("ANALYST", 5950), ("CLERK", 11300), ("MANAGER", 15000), ("SALESMAN", 11400)]),
+], ids=["a scalar subquery beside it", "a scalar subquery in having", "a correlated subquery beside it",
+        "a subquery in where"])
+async def test_a_naked_aggregate_beside_a_subquery_keeps_sqls_rows(scott: SlayerQueryEngine, backend: str,
+                                                                  text: str, rows: list) -> None:
+    response = await run(scott, text)
+    assert_rows(response, rows, backend=backend, ordered=False)
+    assert_one(response.warnings, alias="m", texts=("SUM(m.sal)", "'s'", "AGG(SUM(m.sal))"))
+
+
+# --------------------------------------------------------------------------- #
 # native_names changes no aggregate's value over a written join
 # --------------------------------------------------------------------------- #
 NATIVE = "WITH (native_names = TRUE)"

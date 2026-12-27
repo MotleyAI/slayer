@@ -96,7 +96,7 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
         return _unwrapped_query(query) if native else None
     name = mint(_relation_names(select.source) | {c.name.name.casefold() for c in query.ctes})
     rewriter = _Rewriter(relation=name, aliases={i.alias.name.casefold() for i in select.items if i.alias},
-                         native=native)
+                         native=native, relations=_relation_names(select.source))
     items = []
     aggregates: Dict[int, List[str]] = {}
     shown: Dict[int, str] = {}
@@ -182,11 +182,9 @@ def _native_names(query: SqlQuery) -> bool:
 
 
 def _stageable(query: SqlQuery) -> bool:
-    """A select list of expressions, none holding a subquery."""
+    """A select list of expressions."""
     select: SqlSelect = query.body
-    if any(i.star is not None or i.expr is None or i.metric or i.to_measure for i in select.items):
-        return False
-    return not any(isinstance(n, SUBQUERY_NODES) for t in _trees(query) for n in _walk(t))
+    return not any(i.star is not None or i.expr is None or i.metric or i.to_measure for i in select.items)
 
 
 def _trees(query: SqlQuery) -> List[Any]:
@@ -204,7 +202,11 @@ def _grouping_exprs(elements: Tuple[GroupingElement, ...]) -> List[Optional[SqlE
 
 
 def _relation_names(source: Any) -> Set[str]:
-    """The names ``source``'s relations are read by."""
+    """The names ``source``'s relations are read by (a query's: its ``FROM``'s)."""
+    if isinstance(source, SqlQuery):
+        return _relation_names(source.body)
+    if isinstance(source, SqlSelect):
+        return _relation_names(source.source)
     if isinstance(source, JoinedTable):
         return _relation_names(source.left) | _relation_names(source.right)
     if isinstance(source, TableName):
@@ -227,9 +229,11 @@ def _default_name(expr: SqlExpr) -> str:
 class _Rewriter:
     """Each column a ``SELECT`` reads, projected by its raw-row subquery ``relation`` and read as that subquery's."""
 
-    def __init__(self, *, relation: str, aliases: Set[str], native: bool = False) -> None:
+    def __init__(self, *, relation: str, aliases: Set[str], relations: Set[str], native: bool = False) -> None:
         self.relation = relation
         self.aliases = aliases
+        #: The names the join's relations are read by: a subquery's reference qualified by one is a correlation.
+        self.relations = relations
         #: Read under ``native_names``: a bare name is no column, and a reference through the raw rows counts once.
         self.native = native
         self.projected: List[SelectItem] = []
@@ -257,7 +261,29 @@ class _Rewriter:
     def expr(self, expr: SqlExpr, *, outer: bool) -> SqlExpr:
         """``expr`` reading the subquery; ``outer`` (``HAVING``, ``QUALIFY``, ``ORDER BY``) reads select aliases too."""
         tree = self.node(expr.tree, outer=outer)
+        if expr.subqueries:  # its text holds them: kept as written
+            return expr.model_copy(update={"tree": tree, "subqueries": tuple(
+                self.correlated(q, shadowed=set()) for q in expr.subqueries)})
         return expr.model_copy(update={"tree": tree, "text": canonical_metric_text(tree), "unbound": None})
+
+    def correlated(self, node: Any, *, shadowed: Set[str]) -> Any:
+        """A subquery with each column of the join it reads by its relation's name read from the raw rows; a relation
+        of its own ``FROM`` shadows that name."""
+        if isinstance(node, (SqlQuery, SqlSelect)):
+            shadowed = shadowed | _relation_names(getattr(node, "source", None) or getattr(node, "body", None))
+        if isinstance(node, SqlExpr):
+            def read(ref: Any) -> Any:
+                if isinstance(ref, DottedRef) and not _star(ref) and ref.parts[0].casefold() in self.relations - shadowed:
+                    return self.read(self.column(ref.model_copy(update={"evaluated": False})), evaluated=ref.evaluated)
+                return ref
+            return node.model_copy(update={"tree": map_refs(node.tree, read), "subqueries": tuple(
+                self.correlated(q, shadowed=shadowed) for q in node.subqueries)})
+        if isinstance(node, (tuple, list)):
+            return type(node)(self.correlated(n, shadowed=shadowed) for n in node)
+        if isinstance(node, BaseModel) and not isinstance(node, SqlName):
+            return node.model_copy(update={f: self.correlated(getattr(node, f), shadowed=shadowed)
+                                           for f in type(node).model_fields})
+        return node
 
     def group_by(self, group_by: Optional[GroupBy]) -> Optional[GroupBy]:
         if group_by is None:

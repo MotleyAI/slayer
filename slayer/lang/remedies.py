@@ -5,15 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
-from slayer.core.errors import QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
+from slayer.core.errors import QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
 from slayer.core.syntax import parse_expr
-from slayer.core.warnings import RepeatedRowsWarning
+from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload
 from slayer.lang.lower import Conversion
 from slayer.lang.native import WrittenPart
 from slayer.lang.staged_joins import naked_aggregates
 
+#: A raw-row column the lowering added, with the relation it is read through.
+_ADDED = re.compile(r"(?:\b\w+\.)?\b(_r\d+)\b")
 _BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
 _SPLIT = "split the condition into AND-ed conditions that each resolve in one typing"
 _RAW_ROWS = "aggregate the statement with GROUP BY"
@@ -80,19 +82,44 @@ def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -
     """``warning``, on a native query of ``conversion``, naming the aggregate as the statement writes it, its select
     item, and the statement's fix (lang/measures)."""
     entry = warning.entry
-    part = conversion.written_part(entry) if entry is not None else None
-    if entry is None or part is None:
+    if entry is None:
         return warning
-    aggregation = _written_aggregate(warning.aggregation, part=part, entry=conversion.native_entry(entry))
+    part = conversion.written_part(entry) or _named_part(entry, conversion)
+    native = conversion.native_entry(entry) if part is not None and part.stage == entry.stage else None
+    aggregation = _written_aggregate(warning.aggregation, part=part, entry=native) if part is not None \
+        else warning.aggregation
+    staged = part.staged if part is not None and part.aggregates else _ADDED.search(warning.aggregation) is not None
+    aggregation = _respelled(aggregation, conversion) or aggregation
+    shown = part.text if part is not None else entry.name
     if conversion.strict:
         fix = (f"Define it as METRIC({aggregation}) AS <name> in a subquery on the relation it reads, and read it "
                f"with AGG(<name>): it then counts each row of that relation once.")
-    elif part.staged:
+    elif staged:
         fix = f"Write AGG({aggregation}) to count each row of the relations it reads once."
     else:
         fix = (f"Move it into the subquery or CTE that joins, as AGG({aggregation}), to count each row of the "
                f"relations it reads once.")
-    return warning.model_copy(update={"aggregation": aggregation, "location": f"select item {part.text!r}", "fix": fix})
+    location = f"select item {shown!r}" if shown is not None else "the statement"
+    return warning.model_copy(update={"aggregation": aggregation, "location": location, "fix": fix})
+
+
+def _named_part(entry: QueryPart, conversion: Conversion) -> Optional[WrittenPart]:
+    """The statement's select item a stage's entry is returned as: the one of its name."""
+    found = [p for p in conversion.parts if p.stage is None and entry.name is not None and p.native == entry.name
+             and p.kind != "filters"]
+    return found[0] if len(found) == 1 else None
+
+
+def warning_in_sql(warning: Any, conversion: Conversion) -> Any:
+    """``warning``, on a native query of ``conversion``, in the statement's terms: a repeated-rows warning restated,
+    a pushed filter named as written."""
+    if isinstance(warning, RepeatedRowsWarning):
+        return repeated_rows_in_sql(warning, conversion)
+    if isinstance(warning, SemiJoinPushedWarningPayload):
+        written = {p.text for p in conversion.parts if p.kind == "filters" and p.native == warning.filter_text}
+        if len(written) == 1:
+            return warning.model_copy(update={"filter_text": written.pop()})
+    return warning
 
 
 def _written_aggregate(native: str, *, part: WrittenPart, entry: Optional[dict]) -> str:
@@ -139,7 +166,7 @@ def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:
     """``text`` naming each raw-row column the lowering added by the reference it holds, as written."""
     if not text or not conversion.respelled:
         return text
-    return re.sub(r"\b_r\d+\b", lambda m: conversion.respelled.get(m.group(0), m.group(0)), text)
+    return _ADDED.sub(lambda m: conversion.respelled.get(m.group(1), m.group(0)), text)
 
 
 def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None) -> str:

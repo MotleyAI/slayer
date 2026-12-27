@@ -53,4 +53,4 @@ string literal, or a `{name}`, `{{` or `}}` inside one.
 
 #### Scenario: An aggregation over a joined population
 - **WHEN** `{"population": {"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "emp", "alias": "m", "on": "e.mgr = m.empno"}]}, "dimensions": ["e.job"], "metrics": ["sum(m.sal)", "m.sum_sal", "sum(m.sal) / count(m.empno)", "count(*)", "sum(sum(m.sal)) OVER ()"], "filters": ["sum(m.sal) > 1000"]}` is printed
-- **THEN** up to whitespace it is `SELECT e.job, AGG(sum(m.sal)), AGG(m.sum_sal), AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), sum(AGG(sum(m.sal))) OVER () FROM emp AS e JOIN emp AS m ON e.mgr = m.empno GROUP BY 1 HAVING AGG(sum(m.sal)) > 1000`, and it converts back to a query generating the same SQL
+- **THEN** up to whitespace it is `SELECT e.job, AGG(sum(m.sal)), AGG(m.sum_sal), AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), sum(AGG(sum(m.sal))) OVER () FROM emp AS e JOIN emp AS m ON e.mgr = m.empno GROUP BY 1 QUALIFY AGG(sum(m.sal)) > 1000`, and it converts back to a query generating the same SQL

@@ -80,7 +80,7 @@ GOLDENS: dict[str, tuple[Any, str]] = {
         JOINED_AGGREGATIONS,
         "SELECT e.job, AGG(sum(m.sal)), AGG(m.sum_sal), AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), "
         "sum(AGG(sum(m.sal))) OVER () FROM emp AS e JOIN emp AS m ON e.mgr = m.empno GROUP BY 1 "
-        "HAVING AGG(sum(m.sal)) > 1000"),
+        "QUALIFY AGG(sum(m.sal)) > 1000"),
 }
 
 

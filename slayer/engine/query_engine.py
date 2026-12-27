@@ -921,6 +921,21 @@ def _collect_associated_warnings(
     ]
 
 
+def _metrics_as_written(warnings: List[SlayerWarning], *, plans: List[PlannedQuery]) -> List[SlayerWarning]:
+    """``warnings`` with each metric a hidden aggregate names by a generated dataset name spelled as its query spells
+    that dataset (a joined population's alias), one warning per text."""
+    spelled = {d.name: d.spelling for p in plans if p.stage_bundle is not None
+               for d in p.stage_bundle.referenced_datasets if d.spelling != d.name}
+    out: Dict[str, SlayerWarning] = {}
+    for w in warnings:
+        metric = getattr(w, "metric", None)
+        head = next((n for n in spelled if isinstance(metric, str) and metric.startswith(f"{n}.")), None)
+        if head is not None and isinstance(metric, str):
+            w = w.model_copy(update={"metric": f"{spelled[head]}{metric[len(head):]}"})
+        out.setdefault(f"{type(w).__name__} {w.model_dump_json()}", w)
+    return list(out.values())
+
+
 def _collect_unrelated_warnings(*, planned_list, labels) -> List[UnrelatedDatasetWarningPayload]:
     """One unrelated-dataset payload per ``(stage location, dataset)``; metrics unioned."""
     found: "dict[tuple[str, str], tuple[str, list[str]]]" = {}
@@ -2259,6 +2274,7 @@ class SlayerQueryEngine:
                         for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
         warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
         warnings.extend(w for p in plans for w in p.repeated_rows)
+        warnings[:] = _metrics_as_written(warnings, plans=plans)
         warnings.extend(zone_warnings)
         warnings.extend(stale_spelling_warnings(list(dict.fromkeys([
             *(s for p in plans for s in p.stale_spellings), *render_stale_spellings,

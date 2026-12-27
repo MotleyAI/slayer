@@ -232,6 +232,55 @@ async def test_count_star_over_a_joined_stage_is_silent(scott: SlayerQueryEngine
 
 
 # --------------------------------------------------------------------------- #
+# A filter comparing an aggregation counted on another dataset's rows with a one-row stage's value
+# --------------------------------------------------------------------------- #
+#: The lowest salary, as a one-row stage.
+LOWEST = {"name": "t", "population": "emp", "metrics": [{"metric": "min(emp.sal)", "alias": "lo"}]}
+OVER_A_ONE_ROW_STAGE = {
+    "a related dataset's sum, grouped": (
+        _q("dept", dimensions=["dept.dname"], metrics=[{"metric": "sum(emp.sal)", "alias": "s"}],
+           filters=["sum(emp.sal) > t.lo"], order=_asc("dept.dname")),
+        [("ACCOUNTING", 8750), ("RESEARCH", 10875), ("SALES", 9400)]),
+    "a related dataset's sum, ungrouped": (
+        _q("dept", metrics=[{"metric": "sum(emp.sal)", "alias": "s"}], filters=["sum(emp.sal) > t.lo"]),
+        [(29025,)]),
+    "an alias's aggregation by another alias": (
+        _q(self_join("inner"), dimensions=["e.job"], metrics=[{"metric": "max(m.sal)", "alias": "s"}],
+           filters=["max(m.sal) > t.lo"], order=_asc("e.job")),
+        [("ANALYST", 2975), ("CLERK", 3000), ("MANAGER", 5000), ("SALESMAN", 2850)]),
+    "an alias's aggregation by its own field": (
+        _q(self_join("inner"), dimensions=["m.job"], metrics=[{"metric": "max(m.sal)", "alias": "s"}],
+           filters=["max(m.sal) > t.lo"], order=_asc("m.job")),
+        [("ANALYST", 3000), ("MANAGER", 2975), ("PRESIDENT", 5000)]),
+    "an alias's metric": (
+        _q(self_join("inner"), dimensions=["e.job"], metrics=[{"metric": "m.sum_sal", "alias": "s"}],
+           filters=["m.sum_sal > t.lo"], order=_asc("e.job")),
+        [("ANALYST", 2975), ("CLERK", 11300), ("MANAGER", 5000), ("SALESMAN", 2850)]),
+    "an alias's field": (
+        _q(self_join("inner"), metrics=[{"metric": "count(*)", "alias": "n"}], filters=["m.sal > t.lo + 2200"]),
+        [(3,)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(OVER_A_ONE_ROW_STAGE))
+async def test_a_filter_reads_a_one_row_stage_beside_an_aggregation_counted_elsewhere(
+        scott: SlayerQueryEngine, backend: str, name: str) -> None:
+    query, rows = OVER_A_ONE_ROW_STAGE[name]
+    assert_rows(await scott.execute([LOWEST, query]), rows, backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_warning_names_a_hidden_aggregation_by_its_alias(scott: SlayerQueryEngine) -> None:
+    """The filter's own aggregation is hidden: its warning names it as the query wrote it."""
+    response = await scott.execute(_q(self_join("inner"), dimensions=["e.job"],
+                                      metrics=[{"metric": "max(m.sal)", "alias": "s"}], filters=["max(m.sal) > e.sal"]))
+    text = " ".join(w.human_message() for w in response.warnings)
+    assert "__slayer" not in text, text
+    assert "m.sal_max" in text, text
+
+
+# --------------------------------------------------------------------------- #
 # Error mode refuses an aggregation over rows a join may have repeated
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
