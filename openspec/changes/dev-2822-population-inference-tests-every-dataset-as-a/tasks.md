@@ -21,15 +21,15 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Add `possible_determiners` to `slayer/engine/population/inference.py` per design decision 1 (reverse BFS
+- [x] 2.1 Add `possible_determiners` to `slayer/engine/population/inference.py` per design decision 1 (reverse BFS
   over `neighbors` of `with_list_children`, hop rule of `_walk_to_one`, reader-specific heads, ambiguous explicit
   routes filter nothing). Verify: 1.2 passes.
-- [ ] 2.2 `_choose_anchor` evaluates only the possible determiners; with none viable, decide `AMBIGUOUS_PATH`
+- [x] 2.2 `_choose_anchor` evaluates only the possible determiners; with none viable, decide `AMBIGUOUS_PATH`
   from them, else let `_group_anchor` try `_linkage` first, and build a raised refusal with today's code over
   `evaluate_candidates` on the full component (design decision 2). Verify: 1.1, 1.3, 1.4 and the existing
   population suite (`test_dev1866_*`, `test_closest_dimension_anchor`, `test_linked_dimension_anchor`,
   `test_extension_population_inference`, `test_dev2476_rootless_stages`, …) pass.
 - [ ] 2.3 Rerun the scratch star benchmark (20/60/200 datasets, 3 dimensions per fact, `items_anchor(["dim3.name"])`
   inside `relationship_graph_memo`) before and after; record the numbers in the PR description.
-- [ ] 2.4 Enforcement bundle and lint green: `poetry run la-arch-check`, LikeC4 validation,
+- [x] 2.4 Enforcement bundle and lint green: `poetry run la-arch-check`, LikeC4 validation,
   `poetry run basedpyright` (no new errors vs baseline), `poetry run ruff check slayer/ tests/`.
