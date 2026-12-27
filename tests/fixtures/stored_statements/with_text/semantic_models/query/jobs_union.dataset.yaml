@@ -1,0 +1,47 @@
+version: 0.3.0.dev0
+dataset:
+  name: jobs_union
+  source: jobs_union
+  description: ''
+  fields:
+  - name: _2
+    expression:
+      sql: _2
+    datatype: String
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: jobs_union
+      fingerprint: 4e2473457041f286d2321c7c443614c281db9e8e003da56663e40ae0295ccc9d
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          name: sql_stage_1
+          population: emp
+          dimensions:
+          - field: emp.job
+            alias: _2
+          filters:
+          - emp.deptno = 10
+          distinct_dimension_values: false
+        - version: 26
+          name: sql_stage_2
+          population: emp
+          dimensions:
+          - field: emp.job
+            alias: _4
+          filters:
+          - emp.deptno = 20
+          distinct_dimension_values: false
+        - operation: union
+          all: false
+          inputs:
+          - sql_stage_1
+          - sql_stage_2
+        source_statement: 'SELECT emp.job FROM emp WHERE emp.deptno = 10
+
+          UNION
+
+          SELECT emp.job FROM emp WHERE emp.deptno = 20'

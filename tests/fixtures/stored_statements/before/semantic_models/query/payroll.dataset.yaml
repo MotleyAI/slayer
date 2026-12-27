@@ -1,0 +1,35 @@
+version: 0.3.0.dev0
+dataset:
+  name: payroll
+  source: payroll
+  description: ''
+  fields:
+  - name: job
+    expression:
+      sql: job
+    datatype: String
+  - name: total
+    expression:
+      sql: total
+    datatype: Decimal
+  unique_keys:
+  - - job
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: payroll
+      fingerprint: f25b6e30eab42503417203b1017e2f38dc1e2781d8291805aa7fd79cd6e9d185
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          population_inferred: false
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          dimensions:
+          - emp.job
+          whole_periods_only: false
+          distinct_dimension_values: true

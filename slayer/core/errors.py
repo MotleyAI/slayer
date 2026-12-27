@@ -1981,6 +1981,15 @@ class UnstorableStatementError(SlayerSqlError):
         super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
 
 
+class StatementMismatchError(SlayerSqlError):
+    """A dataset save whose ``source_statement`` does not stand for its ``source_queries``."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"dataset {dataset!r}: {reason}"))
+
+
 class JoinedRelationError(SlayerError):
     """A joined population refused before any database is read; ``name`` is the join or alias it names."""
 
