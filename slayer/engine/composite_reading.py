@@ -567,10 +567,11 @@ class _Reduction:
             return {"fields": [*dataset.fields, *(f.model_copy(update={"expression": copy.fields[f.name]})
                                                   for f in added)]}
         *stages, last = dataset.source_queries
-        head = last.name or f"{copy.name}__keyed_rows"
+        taken = {*self.taken, copy.name, *(q.name for q in dataset.source_queries if q.name)}
+        head = last.name or mint("keyed_rows", taken=taken)
         dimensions = [{"field": qualified_reference(head, f.name), "alias": f.name} for f in dataset.fields]
         dimensions += [{"field": under(e, head), "alias": n} for n, e in copy.fields.items()]
-        keyed = SlayerQuery.model_validate({"name": f"{copy.name}__keyed", "population": head,
+        keyed = SlayerQuery.model_validate({"name": mint("keyed", taken={*taken, head}), "population": head,
                                             "dimensions": dimensions, "distinct_dimension_values": False})
         return {"source_queries": [*stages, last.model_copy(update={"name": head}), keyed],
                 "fields": [*dataset.fields, *added]}

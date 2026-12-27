@@ -16,6 +16,7 @@ import slayer.core.composite as composite_core
 from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.engine.composite_queries import CompositeReadView
+from slayer.engine.composite_reading import reduced
 from slayer.engine.dataset_reads import datasets_read_by, stages_read_by
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
@@ -570,6 +571,23 @@ async def test_a_grouped_datasets_grain_is_its_derived_key(backend: Backend, tmp
     assert saved is not None
     assert composite_core.grain_key(saved) == grain
     assert composite_core.row_key(saved) == grain
+
+
+def test_a_keyed_copys_added_stage_takes_no_stage_name_of_its_member() -> None:
+    peers = {d.name: d for d in plain_datasets()}
+    copy = composite_core.copy_name("k", "m", taken=peers)
+    member = SlayerDataset.model_validate({"name": "m", "data_source": SHOP_DS, "fields": [
+        {"name": "customer_id", "datatype": "Integer"}], "source_queries": [
+        {"name": f"{copy}__keyed", "population": "orders", "dimensions": ["orders.customer_id"]},
+        {"population": f"{copy}__keyed", "dimensions": [f"{copy}__keyed.customer_id"]}]})
+    keyed = composite({"name": "k", "data_source": SHOP_DS,
+                       "composite": {"key": ["id"], "members": [{"dataset": "m", "on": {"id": "customer_id + 0"}}]}})
+    peers |= {"m": member, "k": keyed}
+    resolution = composite_core.resolve(keyed, peers=peers)
+    assert resolution.problems == []
+    read = next(d for d in reduced(resolution, peers=peers) if d.name == copy)
+    names = [q.name for q in read.source_queries or []]
+    assert len(names) == len(set(names)), names
 
 
 def test_a_dataset_whose_last_stage_does_not_group_has_no_grain() -> None:
