@@ -75,7 +75,8 @@ class _Project:
         self.root = root
         self.label = label
         self.constants: dict[str, str] = {}
-        self.dependencies: list[str] = []
+        self.exports: dict[str, str] = {}
+        self.overrides: dict[str, dict[str, str]] = {}
 
     def shown(self, path: Path) -> str:
         relative = path.relative_to(self.root).as_posix()
@@ -100,7 +101,28 @@ class _Resolver:
         for constant in manifest.get("constants") or []:
             if isinstance(constant, dict) and "name" in constant:
                 project.constants[constant["name"]] = str(constant.get("value", ""))
-        project.dependencies += _dependencies(manifest)
+                project.exports[constant["name"]] = str(constant.get("export", "none"))
+        project.overrides.update(_dependencies(manifest))
+
+    def _override(self, project: _Project) -> None:
+        """The constants of imported ``project`` that its importers' ``override_constant`` set, where it allows."""
+        given: dict[str, str] = {}
+        for importer in (self.root, *self.projects.values()):
+            given.update(importer.overrides.get(project.label, {}))
+        for name, value in given.items():
+            if project.exports.get(name) in ("override_optional", "override_required"):
+                project.constants[name] = value
+            else:
+                self._notice(project, f"Constant {name!r} of project {project.label!r} is not exported for "
+                                      f"override, so its override_constant was not applied.")
+        for name, export in project.exports.items():
+            if export == "override_required" and name not in given:
+                self._notice(project, f"Constant {name!r} of project {project.label!r} must be overridden, and "
+                                      f"no importer overrides it; its own value is used.")
+
+    def _notice(self, project: _Project, message: str) -> None:
+        self.notices.append(Notice(severity="unconverted", category="constants",
+                                   file=project.shown(project.root / _MANIFEST), message=message))
 
     def _parse(self, path: Path, project: _Project) -> dict[str, Any] | None:
         if path in self.parsed:
@@ -112,8 +134,7 @@ class _Resolver:
             self.notices.append(Notice(severity="unconverted", category="parse_error", file=project.shown(path),
                                        message=f"{project.shown(path)} was not read: {exc}"))
             raw = None
-        constants = {**project.constants, **self.root.constants}
-        self.parsed[path] = _substituted(raw, constants) if raw is not None else None
+        self.parsed[path] = _substituted(raw, project.constants) if raw is not None else None
         return self.parsed[path]
 
     def _other(self, name: str) -> _Project:
@@ -125,6 +146,7 @@ class _Resolver:
             project = _Project(base.resolve(), label=name)
             self.projects[name] = project
             self._read_manifest(project)
+            self._override(project)
         return self.projects[name]
 
     def _matches(self, pattern: str, *, file: Path, project: _Project) -> tuple[list[Path], _Project]:
@@ -262,11 +284,14 @@ class _Resolver:
                 if o.get("extension") != "required"]
 
 
-def _dependencies(manifest: dict[str, Any]) -> list[str]:
-    """The projects a manifest's ``local_dependency`` and ``remote_dependency`` entries name."""
+def _dependencies(manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Each project a manifest's ``local_dependency`` and ``remote_dependency`` entries name, with the constants its
+    ``override_constant`` entries set."""
     entries = [d for key in ("local_dependencies", "remote_dependencies", "local_dependency", "remote_dependency")
                for d in _as_list(manifest.get(key)) if isinstance(d, dict)]
-    return [str(name) for d in entries if (name := d.get("project") or d.get("name"))]
+    return {str(name): {str(o["name"]): str(o.get("value", "")) for o in _as_list(d.get("override_constants"))
+                        if isinstance(o, dict) and "name" in o}
+            for d in entries if (name := d.get("project") or d.get("name"))}
 
 
 def _as_list(value: Any) -> list[Any]:

@@ -18,6 +18,7 @@ _UNIT = r"(seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?)"
 _PERIOD = re.compile(r"^\d{4}([-/]\d{2}){0,2}$")
 _MOMENT = re.compile(r"^\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}(:\d{2})?$")
 _SPAN = re.compile(r"\sto\s", re.I)
+_NOT_NULL = "NOT NULL"
 
 
 def _is_point(text: str) -> bool:
@@ -78,7 +79,11 @@ def _split_top(text: str) -> list[str]:
 def _number(text: str, *, field: str) -> str:
     positive: list[str] = []
     negative: list[str] = []
-    for item in _split_top(text):
+    items = _split_top(text)
+    if items and items[0].upper().startswith("NOT ") and items[0].upper() != _NOT_NULL:
+        # A leading NOT negates the whole list.
+        items = [items[0], *(i if i.upper().startswith("NOT ") else f"NOT {i}" for i in items[1:])]
+    for item in items:
         negated, found = _number_item(item, field=field)
         (negative if negated else positive).append(found)
     if not positive and not negative:
@@ -92,10 +97,10 @@ def _number_item(item: str, *, field: str) -> tuple[bool, str]:
     upper = item.upper()
     if upper == "NULL":
         return False, f"{field} IS NULL"
-    if upper == "NOT NULL":
+    if upper == _NOT_NULL:
         return True, f"{field} IS NOT NULL"
     if " AND " in upper or " OR " in upper:
-        joiner = "AND" if " AND " in upper else "OR"
+        joiner = "OR" if " OR " in upper else "AND"
         pieces = re.split(rf"\s+{joiner}\s+", item, flags=re.I)
         return False, _either([_number_item(p, field=field)[1] for p in pieces], joiner=joiner)
     if (interval := _INTERVAL.match(item)) is not None:
@@ -188,7 +193,7 @@ def _date(text: str, *, field: str) -> str:
     upper = text.upper()
     if upper == "NULL":
         return f"{field} IS NULL"
-    if upper in ("NOT NULL", "-NULL"):
+    if upper in (_NOT_NULL, "-NULL"):
         return f"{field} IS NOT NULL"
     lower = text.lower()
     for word, operator in (("before ", "<"), ("after ", ">=")):

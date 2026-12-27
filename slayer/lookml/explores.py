@@ -15,7 +15,7 @@ from slayer.core.models import SlayerDataset
 from slayer.core.names import name_taken
 from slayer.core.query import render_probe_text
 from slayer.lookml.expressions import Refused, portable
-from slayer.lookml.filters import FilterRefused, condition
+from slayer.lookml.filters import FilterRefused
 from slayer.lookml.liquid import LiquidRefused, Templated, translate
 from slayer.lookml.models import LookmlExplore
 from slayer.lookml.refs import Ref, replace_refs
@@ -90,6 +90,17 @@ class ExplorePlan(BaseModel):
     def member(self, alias: str) -> Member | None:
         return next((m for m in self.members if m.alias == alias), None)
 
+    def _own_of(self, member: Member, local: str) -> OwnItem | None:
+        return next((o for o in self.own if o.view == member.view and o.item == local and member.alias in o.reads),
+                    None)
+
+    def reads_of(self, field: str) -> set[str]:
+        """The members LookML ``<alias>.<field>`` reads through the composite: its alias, and an own item's reads."""
+        alias, _, local = field.rpartition(".")
+        member = self.member(alias)
+        own = self._own_of(member, local) if member is not None else None
+        return {alias, *(own.reads if own is not None else ())}
+
     def dependents(self, aliases: set[str]) -> set[str]:
         """``aliases`` and every member joined from them, or reading them in its condition, transitively."""
         out = set(aliases)
@@ -116,8 +127,7 @@ class ExplorePlan(BaseModel):
         member = self.member(alias)
         if member is None:
             raise Refused(f"{field!r} reads {alias!r}, which explore {self.explore!r} does not join")
-        own = next((o for o in self.own if o.view == member.view and o.item == local and member.alias in o.reads),
-                   None)
+        own = self._own_of(member, local)
         if own is not None:
             return ("metric" if own.kind == "metric" else "field"), f"{self.name}.{own.name}", None
         found = (names(member.dataset) or {}).get(local)
@@ -670,7 +680,7 @@ class _Translator:
             if name is None or name.kind == "metric":
                 raise Refused(f"it filters on {field!r}, no dimension of view {member.view!r}")
             try:
-                parts.append(condition(value, field=f"{member.alias}.{name.name}", kind=name.filter_kind or "string"))
+                parts.append(name.condition(value, path=f"{member.alias}.{name.name}"))
             except FilterRefused as exc:
                 raise Refused(f"its filter value {value!r} on {field} has no SLayer form: {exc}") from exc
         return " AND ".join(parts) if parts else None

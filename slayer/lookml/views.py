@@ -92,6 +92,15 @@ class Name(BaseModel):
     name: str
     granularity: str | None = None
     filter_kind: FilterKind | None = None
+    #: The period a filter on this bucket matches whole; ``""`` when SLayer has none.
+    filter_period: str | None = None
+
+    def condition(self, value: str, *, path: str) -> str:
+        """Looker filter ``value`` on this name, read at ``path``, as a SLayer condition."""
+        if self.filter_period == "":
+            raise FilterRefused("SLayer has no period for this bucket")
+        operand = f"date_trunc('{self.filter_period}', {path})" if self.filter_period else path
+        return condition(value, field=operand, kind=self.filter_kind or "string")
 
 
 class CrossItem(BaseModel):
@@ -126,7 +135,7 @@ class Context(BaseModel):
     report: LookmlImportReport
     folder: Folder
     templated: Callable[[str, str | None, str], Templated | None]
-    table_of: Callable[[str], str | None]
+    table_of: Callable[[str], tuple[str, dict[str, Any]] | None]
     offline_noted: set[str] = Field(default_factory=set)
 
     @property
@@ -163,11 +172,11 @@ class _Policy(OperandPolicy):
         self.used: list[tuple[str, str]] = []
 
     def operand(self, operand: exp.Expr, *, mask: exp.Expr | None, agg: str) -> str:
-        name = self._operand(operand, mask=mask, agg=agg)
+        name = self._operand(operand, mask=mask)
         self.used.append((name, agg))
         return name
 
-    def _operand(self, operand: exp.Expr, *, mask: exp.Expr | None, agg: str) -> str:
+    def _operand(self, operand: exp.Expr, *, mask: exp.Expr | None) -> str:
         if isinstance(operand, exp.Column) and mask is None and not operand.table:
             marker = self.markers.get(operand.name)
             if marker is None:
@@ -280,6 +289,11 @@ class ViewBuild:
     def _report_unmapped(self) -> None:
         for kind, key in (("dimension", "dimensions"), ("dimension_group", "dimension_groups"), ("measure", "measures")):
             for entry in self.view.named(key):
+                if entry.get("required_access_grants"):
+                    self.report("unconverted", "required_access_grants", f"{kind.replace('_', ' ').capitalize()} "
+                                f"{self.view.name}.{entry['name']} declares required_access_grants: a security rule, "
+                                f"which was not converted; every user who can read the datasource reads it.",
+                                field=entry["name"], entry=entry, kind=kind)
                 extra = {k: v for k, v in entry.items() if k not in _FIELD_KEYS}
                 if entry.get("value_format_name") and (kind == "measure" or
                                                        str(entry["value_format_name"]) not in _FORMATS):
@@ -328,7 +342,10 @@ class ViewBuild:
             found = self.ctx.table_of(str(ref.view))
             if found is None:
                 raise Refused(f"its derived table reads {ref.text}, a view that did not import")
-            return found
+            text, defaults = found
+            for name, default in defaults.items():
+                self.variables.setdefault(name, default)
+            return text
 
         try:
             translated = translate(sql, place="source", lookup=lambda view, name: self.ctx.templated(
@@ -415,9 +432,12 @@ class ViewBuild:
             self.timeframe_of[looker] = (name, timeframe)
             if timeframes.is_bucket(timeframe):
                 self.names[looker] = Name(kind="bucket", name=name, filter_kind="date",
-                                          granularity=timeframes.BUCKETS.get(timeframe))
+                                          granularity=timeframes.BUCKETS.get(timeframe),
+                                          filter_period=timeframes.filter_period(timeframe,
+                                                                                 week_start=self.ctx.week_start))
             else:
-                self.names[looker] = Name(kind="field", name=looker, filter_kind="string")
+                kind: FilterKind = "number" if timeframes.extraction_type(timeframe) in NUMERIC_DATATYPES else "string"
+                self.names[looker] = Name(kind="field", name=looker, filter_kind=kind)
                 self.used.add(looker)
 
     def _reads(self, entry: dict[str, Any]) -> list[Ref]:
@@ -781,7 +801,7 @@ class ViewBuild:
             if target is None or target.kind == "metric":
                 raise Refused(f"it filters on {field!r}, no dimension of the view")
             try:
-                parts.append(condition(value, field=target.name, kind=target.filter_kind or "string"))
+                parts.append(target.condition(value, path=target.name))
             except FilterRefused as exc:
                 raise Refused(f"its filter value {value!r} on {field} has no SLayer form: {exc}") from exc
         return " AND ".join(parts) if parts else None

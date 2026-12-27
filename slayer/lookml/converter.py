@@ -111,7 +111,7 @@ class LookmlConverter:
                      variables: dict[tuple[str, str], str]) -> dict[str, ViewBuild]:
         """Each view of ``model`` read, its dataset named once per datasource."""
         ctx = Context(model=model, data_source=self.data_source, dialect=self.dialect, live=self.live, report=report,
-                      folder=folder, table_of=lambda _view: None,
+                      folder=folder, table_of=lambda _: None,
                       templated=lambda own, view, name: _templated(model, own, view, name, variables=variables))
         builds = {v.name: ViewBuild(v, ctx=ctx, dataset_name="") for v in model.views}
         for build in builds.values():
@@ -164,11 +164,18 @@ class LookmlConverter:
             if view.name not in owners.setdefault(name, []):
                 owners[name].append(view.name)
         out: dict[tuple[str, str], str] = {}
+        taken = set(owners)
         for name, views in owners.items():
+            if len(views) == 1:
+                out[(views[0], name)] = name
+                continue
             for view in views:
-                out[(view, name)] = name if len(views) == 1 else f"{view}_{name}"
-            for view in views if len(views) > 1 else []:
-                report.add("info", "variables", f"Parameter {name!r} of view {view!r} is the variable {view}_{name}, "
+                variable, n = f"{view}_{name}", 2
+                while variable in taken:
+                    variable, n = f"{view}_{name}_{n}", n + 1
+                taken.add(variable)
+                out[(view, name)] = variable
+                report.add("info", "variables", f"Parameter {name!r} of view {view!r} is the variable {variable}, "
                            f"as {', '.join(v for v in views if v != view)} declares {name!r} too.", view=view,
                            field=name)
         return out
@@ -191,8 +198,8 @@ class _DerivedTables:
         source = self.explores.get(derived.explore) if derived is not None else None
         if source is None or derived is None:
             return []
-        wanted = {f.rpartition(".")[0] for _, f in derived.columns} | \
-            {str(p.get("field", "")).rpartition(".")[0] for p in derived.filters}
+        fields = [f for _, f in derived.columns] + [str(p.get("field", "")) for p in derived.filters]
+        wanted = {alias for f in fields for alias in source.reads_of(f)}
         wanted |= set(source.always) | {a for _, reads in source.filters for a in reads}
         reached: set[str] = set()
         while wanted - reached:
@@ -212,6 +219,13 @@ class _DerivedTables:
         for view, build in self.sources.items():
             derived = build.derived
             assert derived is not None
+            first = next((d for d in self.plan_out.derived if d.dataset == build.dataset_name), None)
+            if first is not None:
+                if first.source != derived:
+                    self.plan_out.report.add("info", "views", f"View {view!r} reads differently in models "
+                                             f"{first.model!r} and {self.model.name!r}; model {first.model!r}'s "
+                                             f"imports.", model=self.model.name, view=view)
+                continue
             population, reason = self._population(view, derived)
             if reason is not None:
                 build.report("dropped", "view_dropped", f"View {view!r} was not imported: {reason}.", kind="view",
@@ -228,7 +242,7 @@ class _DerivedTables:
             return "", derived.refused
         if explore is None:
             return "", f"its explore_source {derived.explore!r} did not import"
-        gone = {m.alias for m in explore.members if self.depends(m.view, view)}
+        gone = explore.dependents({m.alias for m in explore.members if self.depends(m.view, view)})
         if gone & set(explore.always):
             return "", (f"explore {explore.explore!r} lists {', '.join(sorted(gone & set(explore.always)))} under "
                         f"always_join, so Looker's own query for it would need it")
@@ -243,15 +257,16 @@ class _DerivedTables:
         return hidden.name, None
 
 
-def _table_of(builds: dict[str, ViewBuild], name: str) -> str | None:
-    """What ``${name.SQL_TABLE_NAME}`` reads: the view's table, or its query in parentheses."""
+def _table_of(builds: dict[str, ViewBuild], name: str) -> tuple[str, dict[str, Any]] | None:
+    """What ``${name.SQL_TABLE_NAME}`` reads, the view's table or its query in parentheses, with its variable
+    defaults."""
     build = builds.get(name)
     if build is None:
         return None
     build.prepare()
-    if build.dropped or build.source is None:
+    if build.dropped or build.source is None or build.table_text is None:
         return None
-    return build.table_text
+    return build.table_text, dict(build.variables)
 
 
 def _templated(model: LookmlModel, own: str, view: str | None, name: str, *,

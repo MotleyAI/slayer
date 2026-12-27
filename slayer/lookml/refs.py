@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-_REF = re.compile(r"\$\{\s*([^{}]*?)\s*\}")
+_REF = re.compile(r"\$\{([^{}]*)\}")
 RefKind = Literal["table", "field", "sql_table_name"]
 
 
@@ -36,7 +36,7 @@ class Ref(BaseModel):
 
 
 def _ref(match: re.Match[str]) -> Ref:
-    body = match.group(1)
+    body = match.group(1).strip()
     view, _, name = body.rpartition(".")
     return Ref(text=match.group(0), view=view or None, name=name)
 

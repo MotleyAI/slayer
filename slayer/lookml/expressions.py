@@ -24,7 +24,7 @@ _STRUCTURAL = (exp.Case, exp.If, exp.Cast, exp.TryCast, exp.Coalesce, exp.Paren,
                exp.Connector)
 _KNOWN = frozenset({*SCALAR_SPECS, *BUILTIN_AGGREGATIONS, *ALL_TRANSFORMS, "coalesce", "case", "if", "cast",
                     "try_cast", "nullif", "concat", "concat_ws"})
-IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$", re.ASCII)
 
 
 class Refused(Exception):

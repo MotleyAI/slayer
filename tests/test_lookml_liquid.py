@@ -40,7 +40,8 @@ def test_a_parameter_of_each_type(tmp_path: Path, kind: str, default: str, where
                                   want: tuple[int, int]) -> None:
     picked = _derived("picked", where, f'parameter: pick {{ type: {kind} default_value: "{default}" }}')
     imported = import_shop(tmp_path, files={"views/picked.view.lkml": picked})
-    assert (_count(imported, "picked"), _count(imported, "picked", pick=value)) == want
+    got = (_count(imported, "picked"), _count(imported, "picked", pick=value))
+    assert got == want
 
 
 def test_a_templated_filter(tmp_path: Path) -> None:
@@ -109,3 +110,32 @@ def test_liquid_with_no_form_drops_its_field(tmp_path: Path, sql: str) -> None:
     assert "shifty_total" not in imported.own("orders_view", "metrics")
     assert imported.entries("orders", "shifty", severity="dropped")
     assert imported.value("orders_view.total_amount", population="orders_view") == 225
+
+
+def test_a_prefixed_variable_never_takes_another_parameters_name(tmp_path: Path) -> None:
+    other = FLOOR.replace("floor_orders", "ceiling_orders").replace(">=", "<=").replace('"0"', '"1000"')
+    named = _derived("capped", "amount <= {% parameter floor_orders_min_amount %}",
+                     'parameter: floor_orders_min_amount { type: number default_value: "1000" }')
+    imported = import_shop(tmp_path, files={"views/floor_orders.view.lkml": FLOOR,
+                                            "views/ceiling_orders.view.lkml": other,
+                                            "views/capped.view.lkml": named})
+    assert _count(imported, "floor_orders", floor_orders_min_amount_2=60) == 2
+    assert _count(imported, "capped", floor_orders_min_amount=60) == 2
+    assert imported.entries("min_amount", "floor_orders_min_amount_2")
+
+
+def test_a_derived_table_reading_another_keeps_its_defaults(tmp_path: Path) -> None:
+    outer = view("floor_copy", "derived_table: { sql: SELECT id, amount FROM ${floor_orders.SQL_TABLE_NAME} AS f ;; }",
+                 dim("id"), dim("amount"), table="")
+    imported = import_shop(tmp_path, files={"views/floor_orders.view.lkml": FLOOR,
+                                            "views/floor_copy.view.lkml": outer})
+    assert _count(imported, "floor_copy") == 4
+    assert _count(imported, "floor_copy", min_amount=60) == 2
+
+
+def test_a_parameter_and_a_user_attribute_of_one_name(tmp_path: Path) -> None:
+    both = _derived("both", "status = {% parameter order_status %} OR status = '{{ _user_attributes['order_status'] }}'",
+                    'parameter: order_status { type: string default_value: "paid" }')
+    imported = import_shop(tmp_path, files={"views/both.view.lkml": both})
+    assert "both_view" not in imported.names()
+    assert imported.entries("both", "order_status", "user attribute", severity="dropped")

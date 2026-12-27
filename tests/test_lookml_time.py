@@ -154,3 +154,25 @@ def test_a_duration_group(tmp_path: Path) -> None:
     assert got == {"second": (4917600, 172800), "minute": (81960, 2880), "hour": (1366, 48), "week": (8, 0),
                    "month": (1, 0), "quarter": (0, 0), "year": (0, 0)}
     assert "age" not in imported.own("orders_view", "fields")
+
+
+def test_a_numeric_extraction_filters_as_a_number(tmp_path: Path) -> None:
+    imported = _orders(tmp_path, _group("date, day_of_month"),
+                       'measure: late { type: count filters: [made_day_of_month: ">10"] }')
+    assert imported.value("orders_view.late", population="orders_view") == 1
+
+
+@pytest.mark.parametrize(("head", "week"), [("", "2025-02-10"), ("week_start_day: sunday", "2025-02-09")],
+                         ids=["monday", "sunday"])
+def test_a_week_filter_matches_the_whole_week(tmp_path: Path, head: str, week: str) -> None:
+    imported = _orders(tmp_path, _group("date, week"), f'measure: that_week {{ type: count filters: [made_week: "{week}"] }}',
+                       model_head=head)
+    assert imported.value("orders_view.that_week", population="orders_view") == 2
+
+
+def test_a_week_filter_with_no_slayer_week_is_dropped(tmp_path: Path) -> None:
+    imported = _orders(tmp_path, _group("date, week"),
+                       'measure: that_week { type: count filters: [made_week: "2025-02-11"] }',
+                       model_head="week_start_day: tuesday")
+    assert "that_week" not in imported.own("orders_view", "metrics")
+    assert imported.entries("that_week", severity="dropped")

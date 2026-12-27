@@ -59,7 +59,7 @@ def _filter(pair: Mapping[str, str], *, explore: ExplorePlan, names: Mapping[str
     member = explore.member(alias)
     found = names.get(member.dataset, {}).get(local) if member is not None else None
     try:
-        return condition(value, field=path, kind=(found.filter_kind if found is not None else None) or "string")
+        return found.condition(value, path=path) if found is not None else condition(value, field=path, kind="string")
     except FilterRefused as exc:
         raise Refused(f"its filter value {value!r} on {field} has no SLayer form: {exc}") from exc
 

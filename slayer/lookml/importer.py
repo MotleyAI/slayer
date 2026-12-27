@@ -243,4 +243,5 @@ def _first_line(exc: BaseException | str) -> str:
 def write_report(report: LookmlImportReport, path: Path) -> None:
     """The report as JSON at ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(report.model_dump_json(indent=2, exclude_none=True) + "\n", encoding="utf-8")
+    path.write_text(report.model_dump_json(indent=2, exclude_none=True) + "\n",  # NOSONAR(S8707) — user's --report path
+                    encoding="utf-8")

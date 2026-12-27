@@ -255,6 +255,33 @@ def test_another_project_beside_this_one(tmp_path: Path, dependency: str) -> Non
     assert "regions_view" in imported.names()
 
 
+def _with_common_constant(root: Path, *, own: str, common: str, dependency: str = LOCAL):
+    """The shop project with manifest constants ``own``, reading ``regions`` from a project whose manifest is
+    ``common`` and whose view reads ``@{prefix}regions``."""
+    project, other = _with_common(root, dependency)
+    (project / "manifest.lkml").write_text('project_name: "shop"\n\n' + own + dependency, encoding="utf-8")
+    regions = other / "views" / "regions.view.lkml"
+    regions.write_text(regions.read_text(encoding="utf-8").replace("sql_table_name: regions ;;",
+                                                                   "sql_table_name: @{prefix}regions ;;"))
+    (other / "manifest.lkml").write_text('project_name: "common"\n\n' + common, encoding="utf-8")
+    return run_import(project, root, args=["--datasource", SHOP_DS, "--project-path", f"common={other}"])
+
+
+def test_a_constant_belongs_to_its_own_project(tmp_path: Path) -> None:
+    imported = _with_common_constant(tmp_path, own='constant: prefix { value: "nowhere." }\n',
+                                     common='constant: prefix { value: "main." }\n')
+    assert imported.stored("regions_view").source == "main.regions"
+
+
+@pytest.mark.parametrize(("export", "want"), [("override_optional", "main.regions"), ("none", "regions")])
+def test_an_override_constant(tmp_path: Path, export: str, want: str) -> None:
+    dependency = 'local_dependency: {\n  project: "common"\n  override_constant: prefix { value: "main." }\n}\n'
+    imported = _with_common_constant(tmp_path, own="", dependency=dependency,
+                                     common=f'constant: prefix {{ value: "" export: {export} }}\n')
+    assert imported.stored("regions_view").source == want
+    assert bool(imported.entries("prefix", "override_constant", severity="unconverted")) == (export == "none")
+
+
 @DEPENDENCIES
 def test_a_project_that_is_not_found(tmp_path: Path, dependency: str) -> None:
     project, _ = _with_common(tmp_path, dependency)

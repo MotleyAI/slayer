@@ -23,6 +23,15 @@ def is_bucket(timeframe: str) -> bool:
     return timeframe in BUCKETS or bool(_BUCKET_N.match(timeframe))
 
 
+def filter_period(timeframe: str, *, week_start: int) -> str | None:
+    """The SLayer period a filter on bucket ``timeframe`` matches whole: ``None`` for a moment, ``""`` for none."""
+    if timeframe == "week":
+        return {0: "week", 6: "week_sunday"}.get(week_start, "")
+    if _BUCKET_N.match(timeframe):
+        return ""
+    return BUCKETS.get(timeframe)
+
+
 def _fmt(value: exp.Expr, pattern: str) -> exp.Expr:
     return exp.TimeToStr(this=value.copy(), format=exp.Literal.string(pattern))
 
@@ -113,6 +122,12 @@ def extraction(timeframe: str, value: exp.Expr, *, week_start: int,
         "fiscal_year": (_concat(exp.Literal.string("FY"), _fiscal_year(value, offset=fiscal_offset)), DataType.STRING),
     }
     return forms.get(timeframe)
+
+
+def extraction_type(timeframe: str) -> DataType | None:
+    """The type extraction ``timeframe`` imports as; ``None`` when SLayer has no such form."""
+    found = extraction(timeframe, exp.column("t"), week_start=0, fiscal_offset=0)
+    return found[1] if found is not None else None
 
 
 def duration(interval: str, start: exp.Expr, end: exp.Expr) -> exp.Expr | None:

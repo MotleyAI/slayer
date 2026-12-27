@@ -117,6 +117,7 @@ _DATASOURCE_NAME_HELP = "Datasource name"
 _FORMAT_HELP = "Output format (default: text)."
 _ABORTED = "Aborted; storage unchanged."
 _JSON_SUFFIX = ".json"
+_HIDDEN_SUFFIX = " [hidden]"
 _JSON_OR_FILE = "JSON|@file"
 _STORAGE_HELP = (
     "Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage "
@@ -3075,7 +3076,7 @@ async def _save_imported_dbt_datasets(*, storage: StorageBackend, datasets: list
     for dataset in datasets:
         if failed and dataset.name == failed[0].name:
             raise failed[0].error
-        suffix = " [hidden]" if dataset.hidden else ""
+        suffix = _HIDDEN_SUFFIX if dataset.hidden else ""
         if dataset.hidden:
             hidden_count += 1
         print(
@@ -3129,7 +3130,7 @@ def _print_cube_import_summary(result: CubeConversionResult, *, include_hidden: 
     for dataset in result.datasets:
         if dataset.hidden and not include_hidden:
             continue
-        suffix = " [hidden]" if dataset.hidden else ""
+        suffix = _HIDDEN_SUFFIX if dataset.hidden else ""
         kind = " (view)" if (dataset.meta or {}).get("cube_kind") == "view" else ""
         print(
             f"Imported dataset: {dataset.name}{kind}{suffix} "
@@ -3140,11 +3141,16 @@ def _print_cube_import_summary(result: CubeConversionResult, *, include_hidden: 
             print(f"  {severity.upper()} [{issue.category.value}/{issue.context}]: {issue.message}")
 
 
-def _write_cube_report(result, args) -> str:
+def _import_report_path(args, *, default_name: str) -> str:
+    """``--report``, else ``default_name`` beside the storage."""
     storage_base = _storage_path(args)
     if storage_base.endswith(".db"):
         storage_base = os.path.dirname(storage_base) or "."
-    report_path = args.report or os.path.join(storage_base, "cube_import_report.json")
+    return args.report or os.path.join(storage_base, default_name)
+
+
+def _write_cube_report(result, args) -> str:
+    report_path = _import_report_path(args, default_name="cube_import_report.json")
     # Report path is an intended, user-specified CLI output location.
     os.makedirs(os.path.dirname(report_path) or ".", exist_ok=True)  # NOSONAR(S8707)
     with open(report_path, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
@@ -3187,16 +3193,17 @@ def _run_import_lookml(args):
         _fail(str(exc))
     finally:
         engine.close()
+    report_path = Path(_import_report_path(args, default_name="lookml_import_report.json"))
+    write_lookml_report(result.report, report_path)
+    _print_lookml_import_summary(result, report_path=report_path)
+
+
+def _print_lookml_import_summary(result: LookmlImportResult, *, report_path: Path) -> None:
     for dataset in result.saved:
         kind = " (explore)" if dataset.composite is not None else ""
-        hidden = " [hidden]" if dataset.hidden else ""
+        hidden = _HIDDEN_SUFFIX if dataset.hidden else ""
         print(f"Imported dataset: {dataset.name}{kind}{hidden} "
               f"({len(dataset.fields)} fields, {len(dataset.metrics)} metrics)")
-    storage_base = _storage_path(args)
-    if storage_base.endswith(".db"):
-        storage_base = os.path.dirname(storage_base) or "."
-    report_path = Path(args.report or os.path.join(storage_base, "lookml_import_report.json"))
-    write_lookml_report(result.report, report_path)
     counts = result.report.counts()
     print(f"\nDone: {len(result.saved)} datasets saved; report: {counts['dropped']} dropped, "
           f"{counts['adapted']} adapted, {counts['unconverted']} unconverted, {counts['info']} info "

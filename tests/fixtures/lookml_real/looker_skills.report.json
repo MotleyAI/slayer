@@ -1087,6 +1087,28 @@
     "view": "inventory_items"
   },
   {
+    "category": "required_access_grants",
+    "dataset_name": "order_items_view",
+    "field": "phone",
+    "file": "views/raw/order_items.view.lkml",
+    "fragment": "dimension: phone { type: string sql: ${TABLE}.phone ;; label: Phone description: Phone number associated with the order item. ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension order_items.phone declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "enterprise_analytics",
+    "severity": "unconverted",
+    "view": "order_items"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "order_items_view",
+    "field": "phones",
+    "file": "views/raw/order_items.view.lkml",
+    "fragment": "dimension: phones { type: string sql: ${TABLE}.phones ;; label: Phones description: Additional phone numbers associated with the order item. ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension order_items.phones declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "enterprise_analytics",
+    "severity": "unconverted",
+    "view": "order_items"
+  },
+  {
     "category": "presentation",
     "dataset_name": "order_items_view",
     "field": "order_items_count",
@@ -1263,6 +1285,39 @@
     "view": "products"
   },
   {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "first_name",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: first_name { type: string description: The first name of the user. ;; sql: ${TABLE}.first_name ;; label: First Name ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.first_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "enterprise_analytics",
+    "severity": "unconverted",
+    "view": "users"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "last_name",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: last_name { type: string description: The last name of the user. ;; sql: ${TABLE}.last_name ;; label: Last Name ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.last_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "enterprise_analytics",
+    "severity": "unconverted",
+    "view": "users"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "email",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: email { type: string description: The primary contact email address of the user. ;; sql: ${TABLE}.email ;; label: Email Address ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.email declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "enterprise_analytics",
+    "severity": "unconverted",
+    "view": "users"
+  },
+  {
     "category": "presentation",
     "dataset_name": "users_view",
     "field": "country",
@@ -1271,6 +1326,17 @@
     "message": "Dimension users.country keeps links in meta; SLayer has no such setting.",
     "model": "enterprise_analytics",
     "severity": "info",
+    "view": "users"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "full_name",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: full_name { type: string label: Full Name ;; description: Legal full name of the user. ;; sql: CONCAT(${TABLE}.first_name, ' ', ${TABLE}.last_name) ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.full_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "enterprise_analytics",
+    "severity": "unconverted",
     "view": "users"
   },
   {
@@ -1468,6 +1534,39 @@
     "view": "orders"
   },
   {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "first_name",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: first_name { type: string description: The first name of the user. ;; sql: ${TABLE}.first_name ;; label: First Name ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.first_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "app",
+    "severity": "unconverted",
+    "view": "users"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "last_name",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: last_name { type: string description: The last name of the user. ;; sql: ${TABLE}.last_name ;; label: Last Name ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.last_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "app",
+    "severity": "unconverted",
+    "view": "users"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "email",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: email { type: string description: The primary contact email address of the user. ;; sql: ${TABLE}.email ;; label: Email Address ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.email declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "app",
+    "severity": "unconverted",
+    "view": "users"
+  },
+  {
     "category": "presentation",
     "dataset_name": "users_view",
     "field": "country",
@@ -1476,6 +1575,17 @@
     "message": "Dimension users.country keeps links in meta; SLayer has no such setting.",
     "model": "app",
     "severity": "info",
+    "view": "users"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "users_view",
+    "field": "full_name",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: full_name { type: string label: Full Name ;; description: Legal full name of the user. ;; sql: CONCAT(${TABLE}.first_name, ' ', ${TABLE}.last_name) ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension users.full_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "app",
+    "severity": "unconverted",
     "view": "users"
   },
   {
@@ -1534,6 +1644,28 @@
     "view": "products"
   },
   {
+    "category": "required_access_grants",
+    "dataset_name": "order_items_view",
+    "field": "phone",
+    "file": "views/raw/order_items.view.lkml",
+    "fragment": "dimension: phone { type: string sql: ${TABLE}.phone ;; label: Phone description: Phone number associated with the order item. ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension order_items.phone declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "app",
+    "severity": "unconverted",
+    "view": "order_items"
+  },
+  {
+    "category": "required_access_grants",
+    "dataset_name": "order_items_view",
+    "field": "phones",
+    "file": "views/raw/order_items.view.lkml",
+    "fragment": "dimension: phones { type: string sql: ${TABLE}.phones ;; label: Phones description: Additional phone numbers associated with the order item. ;; required_access_grants: [can_view_pii] }",
+    "message": "Dimension order_items.phones declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
+    "model": "app",
+    "severity": "unconverted",
+    "view": "order_items"
+  },
+  {
     "category": "presentation",
     "dataset_name": "order_items_view",
     "field": "order_items_count",
@@ -1560,14 +1692,6 @@
     "dataset_name": "user_order_facts_view",
     "message": "View 'user_order_facts' was not imported: 'orders.total_revenue' is no field of view 'orders'.",
     "model": "enterprise_analytics",
-    "severity": "dropped",
-    "view": "user_order_facts"
-  },
-  {
-    "category": "view_dropped",
-    "dataset_name": "user_order_facts_view",
-    "message": "View 'user_order_facts' was not imported: 'orders.total_revenue' is no field of view 'orders'.",
-    "model": "app",
     "severity": "dropped",
     "view": "user_order_facts"
   },

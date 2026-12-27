@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tests._lookml_fixtures import JOIN_CUSTOMERS, explore, import_shop
+from tests._lookml_fixtures import BANDS, JOIN_CUSTOMERS, MODEL_HEAD, dim, explore, import_shop, view
 
 TOTALS = {1: 150, 2: 70, None: 5}
 JOIN_TOTALS = ("join: customer_totals { relationship: many_to_one "
@@ -25,9 +25,11 @@ def _totals(*extra: str, source: str = "orders", name: str = "customer_totals") 
             "  dimension: customer_id { type: number }\n  dimension: total { type: number }\n" + double + "}\n")
 
 
-def _import(tmp_path: Path, *explore_lines: str, totals: str | None = None, **files: str):
+def _import(tmp_path: Path, *explore_lines: str, totals: str | None = None, views_orders: str | None = None,
+            **files: str):
     model = explore("orders", *explore_lines, JOIN_CUSTOMERS)
-    return import_shop(tmp_path, model=model, files={"views/customer_totals.view.lkml": totals or _totals(), **files})
+    return import_shop(tmp_path, model=model, views={"orders": views_orders} if views_orders else None,
+                       files={"views/customer_totals.view.lkml": totals or _totals(), **files})
 
 
 def _rows(imported, field: str = "total", name: str = "customer_totals_view") -> dict[Any, Any]:
@@ -110,6 +112,38 @@ def test_joined_back_through_another_derived_table(tmp_path: Path) -> None:
     assert _rows(imported) == TOTALS
     assert _rows(imported, name="big_customers_view") == {1: 150}
     assert imported.by("orders.big_customers.total", "orders.orders.count", population="orders") == {150: 2, None: 2}
+
+
+def test_joined_back_behind_an_always_joined_join(tmp_path: Path) -> None:
+    """``bands`` is joined from ``customer_totals`` and always joined, so Looker's own query needs the derived table."""
+    bands = view("bands", dim("name", "string"), dim("lo"), dim("hi"))
+    join = ("join: bands { relationship: many_to_one "
+            "sql_on: ${customer_totals.total} >= ${bands.lo} AND ${customer_totals.total} < ${bands.hi} ;; }")
+    model = explore("orders", JOIN_TOTALS, join, "always_join: [bands]", JOIN_CUSTOMERS)
+    imported = import_shop(tmp_path, model=model, tables=[BANDS],
+                           files={"views/customer_totals.view.lkml": _totals(), "views/bands.view.lkml": bands})
+    assert "customer_totals_view" not in imported.names()
+    assert imported.entries("customer_totals", "always_join", severity="dropped")
+
+
+def test_a_derived_table_reading_an_explore_field_that_reads_another(tmp_path: Path) -> None:
+    """``tagged`` reads ``orders.big``, which reads ``customer_totals``: ``tagged`` depends on it, not the reverse."""
+    tagged = ("view: tagged {\n  derived_table: {\n    explore_source: orders {\n"
+              "      column: id { field: orders.id }\n      column: big { field: orders.big }\n    }\n  }\n"
+              "  dimension: id { type: number }\n  dimension: big { type: yesno }\n}\n")
+    join = "join: tagged { relationship: one_to_one sql_on: ${orders.id} = ${tagged.id} ;; }"
+    imported = _import(tmp_path, JOIN_TOTALS, join, **{"views/tagged.view.lkml": tagged},
+                       views_orders="dimension: big { type: yesno sql: ${customer_totals.total} >= 100 ;; }")
+    assert _rows(imported) == TOTALS
+    response = imported.execute({"population": "tagged_view", "dimensions": [
+        {"field": "tagged_view.id", "alias": "k"}, {"field": "tagged_view.big", "alias": "v"}]})
+    assert {row["k"]: row["v"] for row in response.data} == {10: True, 11: True, 12: False, 13: False}
+
+
+def test_two_models_sharing_a_derived_table_keep_the_first_ones(tmp_path: Path) -> None:
+    second = MODEL_HEAD + "\n" + explore("orders", JOIN_CUSTOMERS, "sql_always_where: ${orders.status} = 'paid' ;;")
+    imported = _import(tmp_path, **{"zz.model.lkml": second})
+    assert _rows(imported) == TOTALS
 
 
 @pytest.mark.parametrize(("line", "names"), [

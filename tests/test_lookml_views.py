@@ -176,6 +176,12 @@ def test_a_location(tmp_path: Path, line: str) -> None:
     assert {"id", "status", "amount", "created"} <= imported.own("orders_view", "fields")
 
 
+def test_a_fields_access_grant_is_reported_as_a_security_rule(tmp_path: Path) -> None:
+    imported = _orders(tmp_path, dim("secret_amount", "number", "${TABLE}.amount", "required_access_grants: [payroll]"))
+    assert "secret_amount" in imported.own("orders_view", "fields")
+    assert imported.entries("secret_amount", "required_access_grants", severity="unconverted")
+
+
 def test_unmapped_presentation_goes_to_the_report(tmp_path: Path) -> None:
     imported = _orders(tmp_path, 'dimension: net { type: number sql: ${TABLE}.amount ;; value_format: "0.0,\\"K\\"" '
                                  'tags: ["money"] }')
@@ -349,6 +355,7 @@ FORMS = [
     ('amount: ">=50"', 3), ('amount: "<50"', 2), ('amount: "50"', 1), ('amount: "50, 70"', 2),
     ('amount: "NOT 50"', 4), ('amount: "<>50"', 4), ('amount: "[50,100]"', 3), ('amount: "(50,100)"', 1),
     ('amount: "[50,100)"', 2), ('amount: ">=50 AND <100"', 2), ('amount: "50 to 100"', 3),
+    ('amount: "NOT 50, 70"', 3), ('amount: ">=50 AND <100 OR 5"', 3),
     ('customer_id: "NULL"', 2), ('customer_id: "NOT NULL"', 3),
     ('status: "paid"', 3), ('status: "paid,open"', 4), ('status: "-paid"', 2), ('status: "p%"', 3),
     ('status: "%pen"', 1), ('status: "%a%"', 3), ('status: "-p%"', 2), ('status: "EMPTY"', 1),
