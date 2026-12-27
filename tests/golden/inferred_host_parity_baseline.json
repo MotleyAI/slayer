@@ -1,0 +1,3646 @@
+{
+  "own_home": {
+    "rows": [
+      [
+        "EAST",
+        2.0
+      ],
+      [
+        "NORTH",
+        1.0
+      ],
+      [
+        "WEST",
+        1.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "customers.customer_count"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "customers"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "customer_count",
+            "sql_alias": "customer_count",
+            "public_alias": "customer_count",
+            "datatype": "Integer",
+            "format": {
+              "type": "integer"
+            }
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  COUNT(*) AS \"customers.customer_count\"",
+        "FROM customers AS customers",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  COUNT(*) AS \"customers.customer_count\"",
+        "FROM customers AS customers",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "joined_home": {
+    "rows": [
+      [
+        "EAST",
+        350.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "own_home_finer_anchor": {
+    "rows": [
+      [
+        "completed",
+        150.0
+      ],
+      [
+        "open",
+        500.0
+      ]
+    ],
+    "columns": [
+      "orders.status",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "orders",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "status",
+            "sql_alias": "status",
+            "public_alias": "status",
+            "datatype": "String",
+            "pass_through": {
+              "field": "status"
+            }
+          },
+          {
+            "name": "total_revenue",
+            "sql_alias": "total_revenue",
+            "public_alias": "total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "status"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  orders.status AS \"orders.status\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "GROUP BY",
+        "  orders.status",
+        "ORDER BY",
+        "  \"orders.status\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  orders.status AS \"orders.status\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "GROUP BY",
+        "  orders.status",
+        "ORDER BY",
+        "  \"orders.status\" ASC"
+      ]
+    }
+  },
+  "several_homes": {
+    "rows": [
+      [
+        "EAST",
+        350.0,
+        25.0
+      ],
+      [
+        "NORTH",
+        null,
+        10.0
+      ],
+      [
+        "WEST",
+        300.0,
+        null
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue",
+      "returns.total_returns"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders",
+      "returns"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          },
+          {
+            "name": "returns__total_returns",
+            "sql_alias": "returns__total_returns",
+            "public_alias": "returns.total_returns",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "product_hop": {
+    "rows": [
+      [
+        "EAST",
+        "high",
+        1.0
+      ],
+      [
+        "EAST",
+        "low",
+        2.0
+      ],
+      [
+        "NORTH",
+        "high",
+        1.0
+      ],
+      [
+        "NORTH",
+        "low",
+        2.0
+      ],
+      [
+        "WEST",
+        "high",
+        1.0
+      ],
+      [
+        "WEST",
+        "low",
+        2.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "tickets.priority",
+      "tickets.ticket_count"
+    ],
+    "warnings": [
+      {
+        "kind": "associated",
+        "metric": "tickets.ticket_count",
+        "location": "stages[0]",
+        "dimensions": [
+          "customers.region"
+        ],
+        "non_cell_keys": []
+      },
+      {
+        "kind": "unrelated_dataset",
+        "dataset": "tickets",
+        "population": "customers \u00d7 tickets",
+        "metrics": [
+          "tickets.ticket_count"
+        ],
+        "location": "stages[0]"
+      }
+    ],
+    "population": "customers \u00d7 tickets",
+    "population_inferred": true,
+    "row_sources": [
+      "customers",
+      "tickets"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "customers__region",
+            "sql_alias": "customers__region",
+            "public_alias": "customers.region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "tickets__priority",
+            "sql_alias": "tickets__priority",
+            "public_alias": "tickets.priority",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "customers",
+                  "to": "tickets",
+                  "column_pairs": [],
+                  "join_type": "inner",
+                  "cardinality": "many_to_many",
+                  "declaring_dataset": "customers",
+                  "product": "unrelated"
+                }
+              ],
+              "field": "priority"
+            }
+          },
+          {
+            "name": "tickets__ticket_count",
+            "sql_alias": "tickets__ticket_count",
+            "public_alias": "tickets.ticket_count",
+            "datatype": "Integer",
+            "format": {
+              "type": "integer"
+            }
+          }
+        ],
+        "grain": [
+          "customers__region",
+          "tickets__priority"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "extended_operand": {
+    "rows": [
+      [
+        "EAST",
+        "corporate",
+        26.0
+      ],
+      [
+        "EAST",
+        "retail",
+        28.0
+      ],
+      [
+        "NORTH",
+        "retail",
+        13.0
+      ],
+      [
+        "WEST",
+        "retail",
+        3.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "customers.segment",
+      "v"
+    ],
+    "warnings": [
+      {
+        "kind": "degenerate_reaggregation",
+        "metric": "v",
+        "location": "stages[0]",
+        "operand_grain": [
+          "customers.region",
+          "customers.segment"
+        ],
+        "outer_grain": [
+          "customers.region",
+          "customers.segment"
+        ],
+        "hint": "add a finer partition_by= to the inner aggregate so the outer aggregation combines across distinct cells"
+      }
+    ],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "customers"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "segment",
+            "sql_alias": "segment",
+            "public_alias": "segment",
+            "datatype": "String",
+            "pass_through": {
+              "field": "segment"
+            }
+          },
+          {
+            "name": "v",
+            "sql_alias": "v",
+            "public_alias": "v",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region",
+          "segment"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "unit": {
+    "rows": [
+      [
+        3.0,
+        650.0
+      ]
+    ],
+    "columns": [
+      "tickets.ticket_count",
+      "orders.total_revenue"
+    ],
+    "warnings": [
+      {
+        "kind": "unrelated_dataset",
+        "dataset": "orders",
+        "population": null,
+        "metrics": [
+          "orders.total_revenue"
+        ],
+        "location": "stages[0]"
+      },
+      {
+        "kind": "unrelated_dataset",
+        "dataset": "tickets",
+        "population": null,
+        "metrics": [
+          "tickets.ticket_count"
+        ],
+        "location": "stages[0]"
+      }
+    ],
+    "population": null,
+    "population_inferred": true,
+    "row_sources": [
+      "unit"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "tickets__ticket_count",
+            "sql_alias": "tickets__ticket_count",
+            "public_alias": "tickets.ticket_count",
+            "datatype": "Integer",
+            "format": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "), _cm_orders__tickets___count AS (",
+        "  SELECT",
+        "    COUNT(*) AS \"_count\"",
+        "  FROM tickets AS tickets",
+        ")",
+        "SELECT",
+        "  COALESCE(_cm_orders__tickets___count.\"_count\", 0) AS \"tickets.ticket_count\",",
+        "  _base.\"orders.total_revenue\"",
+        "FROM _base",
+        "CROSS JOIN _cm_orders__tickets___count"
+      ],
+      "duckdb": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "), _cm_orders__tickets___count AS (",
+        "  SELECT",
+        "    COUNT(*) AS \"_count\"",
+        "  FROM tickets AS tickets",
+        ")",
+        "SELECT",
+        "  COALESCE(_cm_orders__tickets___count.\"_count\", 0) AS \"tickets.ticket_count\",",
+        "  _base.\"orders.total_revenue\"",
+        "FROM _base",
+        "CROSS JOIN _cm_orders__tickets___count"
+      ]
+    }
+  },
+  "unit_one_home": {
+    "rows": [
+      [
+        650.0
+      ]
+    ],
+    "columns": [
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": null,
+    "population_inferred": true,
+    "row_sources": [
+      "unit"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders"
+      ]
+    }
+  },
+  "unit_filter_named": {
+    "rows": [
+      [
+        3.0
+      ]
+    ],
+    "columns": [
+      "n"
+    ],
+    "warnings": [],
+    "population": null,
+    "population_inferred": true,
+    "row_sources": [
+      "unit"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "n",
+            "sql_alias": "n",
+            "public_alias": "n",
+            "datatype": "Integer",
+            "format": {
+              "type": "integer"
+            }
+          }
+        ],
+        "grain": [],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  COUNT(*) AS \"n\"",
+        "FROM orders AS orders",
+        "JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id",
+        "  FROM customers AS customers",
+        "  WHERE",
+        "    customers.region = 'EAST'",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  COUNT(*) AS \"n\"",
+        "FROM orders AS orders",
+        "JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id",
+        "  FROM customers AS customers",
+        "  WHERE",
+        "    customers.region = 'EAST'",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id"
+      ]
+    }
+  },
+  "computed_dimension_alias_filter": {
+    "rows": [
+      [
+        "EAST",
+        "EAST",
+        350.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "u",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "u",
+            "sql_alias": "u",
+            "public_alias": "u",
+            "datatype": "String"
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region",
+          "u"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CASE",
+        "    WHEN customers.__slayer_m IS NULL",
+        "    THEN UPPER(customers.region)",
+        "    ELSE customers.__slayer_d1",
+        "  END AS \"u\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    1 AS __slayer_m,",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region,",
+        "    UPPER(customers.region) AS __slayer_d1,",
+        "    CASE WHEN UPPER(customers.region) = 'EAST' THEN 1 END AS __slayer_p",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  customers.__slayer_p = 1",
+        "  OR (",
+        "    customers.__slayer_m IS NULL AND UPPER(customers.region) = 'EAST'",
+        "  )",
+        "GROUP BY",
+        "  customers.region,",
+        "  CASE",
+        "    WHEN customers.__slayer_m IS NULL",
+        "    THEN UPPER(customers.region)",
+        "    ELSE customers.__slayer_d1",
+        "  END",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST,",
+        "  \"u\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CASE",
+        "    WHEN customers.__slayer_m IS NULL",
+        "    THEN UPPER(customers.region)",
+        "    ELSE customers.__slayer_d1",
+        "  END AS \"u\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    1 AS __slayer_m,",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region,",
+        "    UPPER(customers.region) AS __slayer_d1,",
+        "    CASE WHEN UPPER(customers.region) = 'EAST' THEN 1 END AS __slayer_p",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  customers.__slayer_p = 1",
+        "  OR (",
+        "    customers.__slayer_m IS NULL AND UPPER(customers.region) = 'EAST'",
+        "  )",
+        "GROUP BY",
+        "  customers.region,",
+        "  CASE",
+        "    WHEN customers.__slayer_m IS NULL",
+        "    THEN UPPER(customers.region)",
+        "    ELSE customers.__slayer_d1",
+        "  END",
+        "ORDER BY",
+        "  \"customers.region\" ASC,",
+        "  \"u\" ASC"
+      ]
+    }
+  },
+  "field_filter": {
+    "rows": [
+      [
+        "EAST",
+        300.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  orders.amount > 60",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  orders.amount > 60",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "aggregate_filter_clause": {
+    "rows": [
+      [
+        "EAST",
+        200.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "v"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "v",
+            "sql_alias": "v",
+            "public_alias": "v",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(CASE WHEN orders.status = 'open' THEN orders.amount ELSE NULL END) AS REAL) AS \"v\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(CASE WHEN orders.status = 'open' THEN orders.amount ELSE NULL END) AS DOUBLE) AS \"v\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "measure_filter": {
+    "rows": [
+      [
+        "EAST",
+        350.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.region",
+        "HAVING",
+        "  SUM(orders.amount) > 320",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.region",
+        "HAVING",
+        "  SUM(orders.amount) > 320",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "partition_by": {
+    "rows": [
+      [
+        "EAST",
+        "corporate",
+        350.0
+      ],
+      [
+        "EAST",
+        "retail",
+        350.0
+      ],
+      [
+        "WEST",
+        "retail",
+        300.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "customers.segment",
+      "v"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "customers"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "segment",
+            "sql_alias": "segment",
+            "public_alias": "segment",
+            "datatype": "String",
+            "pass_through": {
+              "field": "segment"
+            }
+          },
+          {
+            "name": "v",
+            "sql_alias": "v",
+            "public_alias": "v",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region",
+          "segment"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "ranking_and_order": {
+    "rows": [
+      [
+        "EAST",
+        350.0,
+        1.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue",
+      "r"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          },
+          {
+            "name": "r",
+            "sql_alias": "r",
+            "public_alias": "r",
+            "datatype": "Integer"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\",",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), step1 AS (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    CASE",
+        "      WHEN \"orders.total_revenue\" IS NULL",
+        "      THEN NULL",
+        "      ELSE RANK() OVER (",
+        "        PARTITION BY CASE WHEN \"orders.total_revenue\" IS NULL THEN 1 ELSE 0 END",
+        "        ORDER BY \"orders.total_revenue\" DESC",
+        "      )",
+        "    END AS \"r\"",
+        "  FROM base",
+        ")",
+        "SELECT",
+        "  \"customers.region\",",
+        "  \"orders.total_revenue\",",
+        "  \"r\"",
+        "FROM (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    \"r\"",
+        "  FROM step1",
+        ") AS _outer",
+        "ORDER BY",
+        "  \"r\" ASC NULLS LAST",
+        "LIMIT 1"
+      ],
+      "duckdb": [
+        "WITH base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\",",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), step1 AS (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    CASE",
+        "      WHEN \"orders.total_revenue\" IS NULL",
+        "      THEN NULL",
+        "      ELSE RANK() OVER (",
+        "        PARTITION BY CASE WHEN \"orders.total_revenue\" IS NULL THEN 1 ELSE 0 END",
+        "        ORDER BY \"orders.total_revenue\" DESC",
+        "      )",
+        "    END AS \"r\"",
+        "  FROM base",
+        ")",
+        "SELECT",
+        "  \"customers.region\",",
+        "  \"orders.total_revenue\",",
+        "  \"r\"",
+        "FROM (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    \"r\"",
+        "  FROM step1",
+        ") AS _outer",
+        "ORDER BY",
+        "  \"r\" ASC",
+        "LIMIT 1"
+      ]
+    }
+  },
+  "query_window": {
+    "rows": [
+      [
+        "EAST",
+        350.0,
+        1.0
+      ],
+      [
+        "WEST",
+        300.0,
+        2.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue",
+      "w"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          },
+          {
+            "name": "w",
+            "sql_alias": "w",
+            "public_alias": "w",
+            "datatype": "Integer"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\",",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), step1 AS (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    RANK() OVER (ORDER BY \"orders.total_revenue\" DESC NULLS FIRST) AS \"w\"",
+        "  FROM base",
+        ")",
+        "SELECT",
+        "  \"customers.region\",",
+        "  \"orders.total_revenue\",",
+        "  \"w\"",
+        "FROM (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    \"w\"",
+        "  FROM step1",
+        ") AS _outer",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "WITH base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\",",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), step1 AS (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    RANK() OVER (ORDER BY \"orders.total_revenue\" DESC NULLS FIRST) AS \"w\"",
+        "  FROM base",
+        ")",
+        "SELECT",
+        "  \"customers.region\",",
+        "  \"orders.total_revenue\",",
+        "  \"w\"",
+        "FROM (",
+        "  SELECT",
+        "    \"customers.region\",",
+        "    \"orders.total_revenue\",",
+        "    \"w\"",
+        "  FROM step1",
+        ") AS _outer",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "windowed_under_a_zone": {
+    "rows": [
+      [
+        "2025-01-01",
+        150.0
+      ],
+      [
+        "2025-02-01",
+        650.0
+      ]
+    ],
+    "columns": [
+      "orders.ordered_at",
+      "v"
+    ],
+    "warnings": [],
+    "population": "orders",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "ordered_at",
+            "sql_alias": "ordered_at",
+            "public_alias": "ordered_at",
+            "datatype": "Date",
+            "granularity": "month"
+          },
+          {
+            "name": "v",
+            "sql_alias": "v",
+            "public_alias": "v",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "ordered_at"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    STRFTIME('%Y-%m-01', orders.ordered_at) AS \"orders.ordered_at\"",
+        "  FROM orders AS orders",
+        "  GROUP BY",
+        "    STRFTIME('%Y-%m-01', orders.ordered_at)",
+        "), _cm_orders__amount_sum_window_60d AS (",
+        "  SELECT",
+        "    _base.\"ordered_at\",",
+        "    CAST(SUM(_src._w_value) AS REAL) AS \"v\"",
+        "  FROM (",
+        "    SELECT",
+        "      STRFTIME('%Y-%m-01', orders.ordered_at) AS \"ordered_at\"",
+        "    FROM orders AS orders",
+        "    GROUP BY",
+        "      STRFTIME('%Y-%m-01', orders.ordered_at)",
+        "  ) AS _base",
+        "  LEFT JOIN (",
+        "    SELECT",
+        "      orders.ordered_at AS _w_time,",
+        "      orders.amount AS _w_value",
+        "    FROM orders AS orders",
+        "  ) AS _src",
+        "    ON SLAYER_TIMESTAMP_TEXT(DATETIME(_src._w_time)) >= SLAYER_TIMESTAMP_TEXT(SLAYER_DATE_ADD(SLAYER_DATE_ADD(_base.\"ordered_at\", 1, 'month'), -60, 'day'))",
+        "    AND SLAYER_TIMESTAMP_TEXT(DATETIME(_src._w_time)) < SLAYER_TIMESTAMP_TEXT(SLAYER_DATE_ADD(_base.\"ordered_at\", 1, 'month'))",
+        "  GROUP BY",
+        "    _base.\"ordered_at\"",
+        ")",
+        "SELECT",
+        "  _base.\"orders.ordered_at\",",
+        "  _cm_orders__amount_sum_window_60d.\"v\"",
+        "FROM _base",
+        "LEFT JOIN _cm_orders__amount_sum_window_60d",
+        "  ON SLAYER_TIMESTAMP_TEXT(_base.\"orders.ordered_at\") IS SLAYER_TIMESTAMP_TEXT(_cm_orders__amount_sum_window_60d.\"ordered_at\")",
+        "ORDER BY",
+        "  _base.\"orders.ordered_at\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS \"orders.ordered_at\"",
+        "  FROM orders AS orders",
+        "  GROUP BY",
+        "    CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)",
+        "), _cm_orders__amount_sum_window_60d AS (",
+        "  SELECT",
+        "    _base.\"ordered_at\",",
+        "    CAST(SUM(_src._w_value) AS DOUBLE) AS \"v\"",
+        "  FROM (",
+        "    SELECT",
+        "      CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS \"ordered_at\"",
+        "    FROM orders AS orders",
+        "    GROUP BY",
+        "      CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)",
+        "  ) AS _base",
+        "  LEFT JOIN (",
+        "    SELECT",
+        "      orders.ordered_at AS _w_time,",
+        "      orders.amount AS _w_value",
+        "    FROM orders AS orders",
+        "  ) AS _src",
+        "    ON _src._w_time >= CAST(CAST(_base.\"ordered_at\" + INTERVAL 1 MONTH AS DATE) - INTERVAL 60 DAY AS DATE)",
+        "    AND _src._w_time < CAST(_base.\"ordered_at\" + INTERVAL 1 MONTH AS DATE)",
+        "  GROUP BY",
+        "    _base.\"ordered_at\"",
+        ")",
+        "SELECT",
+        "  _base.\"orders.ordered_at\",",
+        "  _cm_orders__amount_sum_window_60d.\"v\"",
+        "FROM _base",
+        "LEFT JOIN _cm_orders__amount_sum_window_60d",
+        "  ON _base.\"orders.ordered_at\" IS NOT DISTINCT FROM _cm_orders__amount_sum_window_60d.\"ordered_at\"",
+        "ORDER BY",
+        "  _base.\"orders.ordered_at\" ASC"
+      ]
+    }
+  },
+  "transform": {
+    "rows": [
+      [
+        "2025-01-01",
+        150.0,
+        150.0
+      ],
+      [
+        "2025-02-01",
+        500.0,
+        650.0
+      ]
+    ],
+    "columns": [
+      "orders.ordered_at",
+      "orders.total_revenue",
+      "c"
+    ],
+    "warnings": [],
+    "population": "orders",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "ordered_at",
+            "sql_alias": "ordered_at",
+            "public_alias": "ordered_at",
+            "datatype": "Date",
+            "granularity": "month"
+          },
+          {
+            "name": "total_revenue",
+            "sql_alias": "total_revenue",
+            "public_alias": "total_revenue",
+            "datatype": "Float"
+          },
+          {
+            "name": "c",
+            "sql_alias": "c",
+            "public_alias": "c",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "ordered_at"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH base AS (",
+        "  SELECT",
+        "    STRFTIME('%Y-%m-01', orders.ordered_at) AS \"orders.ordered_at\",",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "  GROUP BY",
+        "    STRFTIME('%Y-%m-01', orders.ordered_at)",
+        "), step1 AS (",
+        "  SELECT",
+        "    \"orders.ordered_at\",",
+        "    \"orders.total_revenue\",",
+        "    CAST(SUM(\"orders.total_revenue\") OVER (",
+        "      PARTITION BY CASE WHEN \"orders.ordered_at\" IS NULL THEN 1 ELSE 0 END",
+        "      ORDER BY \"orders.ordered_at\"",
+        "    ) AS REAL) AS \"c\"",
+        "  FROM base",
+        ")",
+        "SELECT",
+        "  \"orders.ordered_at\",",
+        "  \"orders.total_revenue\",",
+        "  \"c\"",
+        "FROM (",
+        "  SELECT",
+        "    \"orders.ordered_at\",",
+        "    \"orders.total_revenue\",",
+        "    \"c\"",
+        "  FROM step1",
+        ") AS _outer",
+        "ORDER BY",
+        "  \"orders.ordered_at\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "WITH base AS (",
+        "  SELECT",
+        "    CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE) AS \"orders.ordered_at\",",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "  FROM orders AS orders",
+        "  GROUP BY",
+        "    CAST(DATE_TRUNC('MONTH', CAST(orders.ordered_at AS TIMESTAMP)) AS DATE)",
+        "), step1 AS (",
+        "  SELECT",
+        "    \"orders.ordered_at\",",
+        "    \"orders.total_revenue\",",
+        "    CAST(SUM(\"orders.total_revenue\") OVER (",
+        "      PARTITION BY CASE WHEN \"orders.ordered_at\" IS NULL THEN 1 ELSE 0 END",
+        "      ORDER BY \"orders.ordered_at\"",
+        "    ) AS DOUBLE) AS \"c\"",
+        "  FROM base",
+        ")",
+        "SELECT",
+        "  \"orders.ordered_at\",",
+        "  \"orders.total_revenue\",",
+        "  \"c\"",
+        "FROM (",
+        "  SELECT",
+        "    \"orders.ordered_at\",",
+        "    \"orders.total_revenue\",",
+        "    \"c\"",
+        "  FROM step1",
+        ") AS _outer",
+        "ORDER BY",
+        "  \"orders.ordered_at\" ASC"
+      ]
+    }
+  },
+  "fill": {
+    "rows": [
+      [
+        "EAST",
+        87.5
+      ],
+      [
+        "WEST",
+        75.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "f"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "f",
+            "sql_alias": "f",
+            "public_alias": "f",
+            "datatype": "Float",
+            "format": {}
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), _base_host AS (",
+        "  SELECT",
+        "    orders.customer_id AS \"customer_id\",",
+        "    customers.region AS \"customers__region\",",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    orders.customer_id,",
+        "    customers.region",
+        "), _keys AS (",
+        "  SELECT",
+        "    _cells0.\"customer_id\" AS \"customer_id\",",
+        "    _cells0.\"customers__region\" AS \"customers__region\"",
+        "  FROM (",
+        "    SELECT",
+        "      orders.customer_id AS \"customer_id\",",
+        "      customers.region AS \"customers__region\"",
+        "    FROM orders AS orders",
+        "    LEFT JOIN (",
+        "      SELECT DISTINCT",
+        "        customers.customer_id AS customer_id,",
+        "        customers.region AS region",
+        "      FROM customers AS customers",
+        "    ) AS customers",
+        "      ON orders.customer_id = customers.customer_id",
+        "    GROUP BY",
+        "      orders.customer_id,",
+        "      customers.region",
+        "  ) AS _cells0",
+        "  UNION",
+        "  SELECT DISTINCT",
+        "    _fill0.\"customer_id\" AS \"customer_id\",",
+        "    _tuples.\"customers__region\" AS \"customers__region\"",
+        "  FROM (",
+        "    SELECT",
+        "      _cells0.\"customer_id\" AS \"customer_id\",",
+        "      _cells0.\"customers__region\" AS \"customers__region\"",
+        "    FROM (",
+        "      SELECT",
+        "        orders.customer_id AS \"customer_id\",",
+        "        customers.region AS \"customers__region\"",
+        "      FROM orders AS orders",
+        "      LEFT JOIN (",
+        "        SELECT DISTINCT",
+        "          customers.customer_id AS customer_id,",
+        "          customers.region AS region",
+        "        FROM customers AS customers",
+        "      ) AS customers",
+        "        ON orders.customer_id = customers.customer_id",
+        "      GROUP BY",
+        "        orders.customer_id,",
+        "        customers.region",
+        "    ) AS _cells0",
+        "  ) AS _tuples",
+        "  CROSS JOIN (",
+        "    SELECT",
+        "      customers.customer_id AS \"customer_id\"",
+        "    FROM customers AS customers",
+        "    WHERE",
+        "      NOT customers.customer_id IS NULL",
+        "    GROUP BY",
+        "      customers.customer_id",
+        "  ) AS _fill0",
+        "), _base_2 AS (",
+        "  SELECT",
+        "    _keys.\"customer_id\" AS \"customer_id\",",
+        "    _keys.\"customers__region\" AS \"customers__region\",",
+        "    _base_host.\"amount_sum_partition_by_cust_b17b8949_s_region\" AS \"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "  FROM _keys",
+        "  LEFT JOIN _base_host",
+        "    ON _keys.\"customer_id\" IS _base_host.\"customer_id\"",
+        "    AND _keys.\"customers__region\" IS _base_host.\"customers__region\"",
+        "), _cm_amount_sum_partition_by_cust_b17b8949_s_region AS (",
+        "  SELECT",
+        "    _stage_inner.\"customer_id\" AS \"customer_id\",",
+        "    _stage_inner.\"customers__region\" AS \"customers__region\",",
+        "    _stage_inner.\"amount_sum_partition_by_cust_b17b8949_s_region\" AS \"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "  FROM (",
+        "    SELECT",
+        "      _base_2.\"customer_id\",",
+        "      _base_2.\"customers__region\",",
+        "      _base_2.\"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "    FROM _base_2",
+        "  ) AS _stage_inner",
+        "), _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg AS (",
+        "  SELECT",
+        "    _base.\"__slayer_cell_customers__region\" AS \"__slayer_cell_customers__region\",",
+        "    CAST(AVG(_base._v) AS REAL) AS \"f\"",
+        "  FROM (",
+        "    SELECT",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\" AS \"__slayer_cell_customers__region\",",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customer_id\" AS _ek0,",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\" AS _ek1,",
+        "      MAX(",
+        "        COALESCE(",
+        "          _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"amount_sum_partition_by_cust_b17b8949_s_region\",",
+        "          0",
+        "        )",
+        "      ) AS _v",
+        "    FROM _cm_amount_sum_partition_by_cust_b17b8949_s_region",
+        "    GROUP BY",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\",",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customer_id\",",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\"",
+        "  ) AS _base",
+        "  GROUP BY",
+        "    _base.\"__slayer_cell_customers__region\"",
+        ")",
+        "SELECT",
+        "  _base.\"customers.region\",",
+        "  _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg.\"f\"",
+        "FROM _base",
+        "LEFT JOIN _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg",
+        "  ON _base.\"customers.region\" IS _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg.\"__slayer_cell_customers__region\"",
+        "ORDER BY",
+        "  _base.\"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), _base_host AS (",
+        "  SELECT",
+        "    orders.customer_id AS \"customer_id\",",
+        "    customers.region AS \"customers__region\",",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    orders.customer_id,",
+        "    customers.region",
+        "), _keys AS (",
+        "  SELECT",
+        "    _cells0.\"customer_id\" AS \"customer_id\",",
+        "    _cells0.\"customers__region\" AS \"customers__region\"",
+        "  FROM (",
+        "    SELECT",
+        "      orders.customer_id AS \"customer_id\",",
+        "      customers.region AS \"customers__region\"",
+        "    FROM orders AS orders",
+        "    LEFT JOIN (",
+        "      SELECT DISTINCT",
+        "        customers.customer_id AS customer_id,",
+        "        customers.region AS region",
+        "      FROM customers AS customers",
+        "    ) AS customers",
+        "      ON orders.customer_id = customers.customer_id",
+        "    GROUP BY",
+        "      orders.customer_id,",
+        "      customers.region",
+        "  ) AS _cells0",
+        "  UNION",
+        "  SELECT DISTINCT",
+        "    _fill0.\"customer_id\" AS \"customer_id\",",
+        "    _tuples.\"customers__region\" AS \"customers__region\"",
+        "  FROM (",
+        "    SELECT",
+        "      _cells0.\"customer_id\" AS \"customer_id\",",
+        "      _cells0.\"customers__region\" AS \"customers__region\"",
+        "    FROM (",
+        "      SELECT",
+        "        orders.customer_id AS \"customer_id\",",
+        "        customers.region AS \"customers__region\"",
+        "      FROM orders AS orders",
+        "      LEFT JOIN (",
+        "        SELECT DISTINCT",
+        "          customers.customer_id AS customer_id,",
+        "          customers.region AS region",
+        "        FROM customers AS customers",
+        "      ) AS customers",
+        "        ON orders.customer_id = customers.customer_id",
+        "      GROUP BY",
+        "        orders.customer_id,",
+        "        customers.region",
+        "    ) AS _cells0",
+        "  ) AS _tuples",
+        "  CROSS JOIN (",
+        "    SELECT",
+        "      customers.customer_id AS \"customer_id\"",
+        "    FROM customers AS customers",
+        "    WHERE",
+        "      NOT customers.customer_id IS NULL",
+        "    GROUP BY",
+        "      customers.customer_id",
+        "  ) AS _fill0",
+        "), _base_2 AS (",
+        "  SELECT",
+        "    _keys.\"customer_id\" AS \"customer_id\",",
+        "    _keys.\"customers__region\" AS \"customers__region\",",
+        "    _base_host.\"amount_sum_partition_by_cust_b17b8949_s_region\" AS \"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "  FROM _keys",
+        "  LEFT JOIN _base_host",
+        "    ON _keys.\"customer_id\" IS NOT DISTINCT FROM _base_host.\"customer_id\"",
+        "    AND _keys.\"customers__region\" IS NOT DISTINCT FROM _base_host.\"customers__region\"",
+        "), _cm_amount_sum_partition_by_cust_b17b8949_s_region AS (",
+        "  SELECT",
+        "    _stage_inner.\"customer_id\" AS \"customer_id\",",
+        "    _stage_inner.\"customers__region\" AS \"customers__region\",",
+        "    _stage_inner.\"amount_sum_partition_by_cust_b17b8949_s_region\" AS \"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "  FROM (",
+        "    SELECT",
+        "      _base_2.\"customer_id\",",
+        "      _base_2.\"customers__region\",",
+        "      _base_2.\"amount_sum_partition_by_cust_b17b8949_s_region\"",
+        "    FROM _base_2",
+        "  ) AS _stage_inner",
+        "), _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg AS (",
+        "  SELECT",
+        "    _base.\"__slayer_cell_customers__region\" AS \"__slayer_cell_customers__region\",",
+        "    CAST(AVG(_base._v) AS DOUBLE) AS \"f\"",
+        "  FROM (",
+        "    SELECT",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\" AS \"__slayer_cell_customers__region\",",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customer_id\" AS _ek0,",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\" AS _ek1,",
+        "      MAX(",
+        "        COALESCE(",
+        "          _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"amount_sum_partition_by_cust_b17b8949_s_region\",",
+        "          0",
+        "        )",
+        "      ) AS _v",
+        "    FROM _cm_amount_sum_partition_by_cust_b17b8949_s_region",
+        "    GROUP BY",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\",",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customer_id\",",
+        "      _cm_amount_sum_partition_by_cust_b17b8949_s_region.\"customers__region\"",
+        "  ) AS _base",
+        "  GROUP BY",
+        "    _base.\"__slayer_cell_customers__region\"",
+        ")",
+        "SELECT",
+        "  _base.\"customers.region\",",
+        "  _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg.\"f\"",
+        "FROM _base",
+        "LEFT JOIN _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg",
+        "  ON _base.\"customers.region\" IS NOT DISTINCT FROM _cm_orders__coalesce_amount_sum_partitio_7fd7991a_on_0_avg.\"__slayer_cell_customers__region\"",
+        "ORDER BY",
+        "  _base.\"customers.region\" ASC"
+      ]
+    }
+  },
+  "re_aggregation": {
+    "rows": [
+      [
+        "EAST",
+        175.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "a"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "a",
+            "sql_alias": "a",
+            "public_alias": "a",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), _base_host AS (",
+        "  SELECT",
+        "    customers.customer_id AS \"customers__customer_id\",",
+        "    customers.region AS \"customers__region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.customer_id,",
+        "    customers.region",
+        "), _keys AS (",
+        "  SELECT",
+        "    _cells0.\"customers__customer_id\" AS \"customers__customer_id\",",
+        "    _cells0.\"customers__region\" AS \"customers__region\"",
+        "  FROM (",
+        "    SELECT",
+        "      customers.customer_id AS \"customers__customer_id\",",
+        "      customers.region AS \"customers__region\"",
+        "    FROM orders AS orders",
+        "    LEFT JOIN (",
+        "      SELECT DISTINCT",
+        "        customers.customer_id AS customer_id,",
+        "        customers.region AS region",
+        "      FROM customers AS customers",
+        "    ) AS customers",
+        "      ON orders.customer_id = customers.customer_id",
+        "    GROUP BY",
+        "      customers.customer_id,",
+        "      customers.region",
+        "  ) AS _cells0",
+        "), _base_2 AS (",
+        "  SELECT",
+        "    _keys.\"customers__customer_id\" AS \"customers__customer_id\",",
+        "    _keys.\"customers__region\" AS \"customers__region\"",
+        "  FROM _keys",
+        "  LEFT JOIN _base_host",
+        "    ON _keys.\"customers__customer_id\" IS _base_host.\"customers__customer_id\"",
+        "    AND _keys.\"customers__region\" IS _base_host.\"customers__region\"",
+        "), _cm_orders__amount_sum_partition_by_customers_customer_id AS (",
+        "  SELECT",
+        "    customers.customer_id AS \"customers__customer_id\",",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"amount_sum_partition_by_customers_customer_id\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.customer_id",
+        "), _cm_amount_sum_partition_by_customers_customer_id AS (",
+        "  SELECT",
+        "    _stage_inner.\"customers__customer_id\" AS \"customers__customer_id\",",
+        "    _stage_inner.\"customers__region\" AS \"customers__region\",",
+        "    _stage_inner.\"amount_sum_partition_by_customers_customer_id\" AS \"amount_sum_partition_by_customers_customer_id\"",
+        "  FROM (",
+        "    SELECT",
+        "      _base_2.\"customers__customer_id\",",
+        "      _base_2.\"customers__region\",",
+        "      _cm_orders__amount_sum_partition_by_customers_customer_id.\"amount_sum_partition_by_customers_customer_id\"",
+        "    FROM _base_2",
+        "    LEFT JOIN _cm_orders__amount_sum_partition_by_customers_customer_id",
+        "      ON _base_2.\"customers__customer_id\" IS _cm_orders__amount_sum_partition_by_customers_customer_id.\"customers__customer_id\"",
+        "  ) AS _stage_inner",
+        "), _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg AS (",
+        "  SELECT",
+        "    _base.\"__slayer_cell_customers__region\" AS \"__slayer_cell_customers__region\",",
+        "    CAST(AVG(_base._v) AS REAL) AS \"a\"",
+        "  FROM (",
+        "    SELECT",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__region\" AS \"__slayer_cell_customers__region\",",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__customer_id\" AS _ek0,",
+        "      MAX(",
+        "        _cm_amount_sum_partition_by_customers_customer_id.\"amount_sum_partition_by_customers_customer_id\"",
+        "      ) AS _v",
+        "    FROM _cm_amount_sum_partition_by_customers_customer_id",
+        "    GROUP BY",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__region\",",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__customer_id\"",
+        "  ) AS _base",
+        "  GROUP BY",
+        "    _base.\"__slayer_cell_customers__region\"",
+        ")",
+        "SELECT",
+        "  _base.\"customers.region\",",
+        "  _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg.\"a\"",
+        "FROM _base",
+        "LEFT JOIN _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg",
+        "  ON _base.\"customers.region\" IS _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg.\"__slayer_cell_customers__region\"",
+        "ORDER BY",
+        "  _base.\"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "WITH _base AS (",
+        "  SELECT",
+        "    customers.region AS \"customers.region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.region",
+        "), _base_host AS (",
+        "  SELECT",
+        "    customers.customer_id AS \"customers__customer_id\",",
+        "    customers.region AS \"customers__region\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id,",
+        "      customers.region AS region",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.customer_id,",
+        "    customers.region",
+        "), _keys AS (",
+        "  SELECT",
+        "    _cells0.\"customers__customer_id\" AS \"customers__customer_id\",",
+        "    _cells0.\"customers__region\" AS \"customers__region\"",
+        "  FROM (",
+        "    SELECT",
+        "      customers.customer_id AS \"customers__customer_id\",",
+        "      customers.region AS \"customers__region\"",
+        "    FROM orders AS orders",
+        "    LEFT JOIN (",
+        "      SELECT DISTINCT",
+        "        customers.customer_id AS customer_id,",
+        "        customers.region AS region",
+        "      FROM customers AS customers",
+        "    ) AS customers",
+        "      ON orders.customer_id = customers.customer_id",
+        "    GROUP BY",
+        "      customers.customer_id,",
+        "      customers.region",
+        "  ) AS _cells0",
+        "), _base_2 AS (",
+        "  SELECT",
+        "    _keys.\"customers__customer_id\" AS \"customers__customer_id\",",
+        "    _keys.\"customers__region\" AS \"customers__region\"",
+        "  FROM _keys",
+        "  LEFT JOIN _base_host",
+        "    ON _keys.\"customers__customer_id\" IS NOT DISTINCT FROM _base_host.\"customers__customer_id\"",
+        "    AND _keys.\"customers__region\" IS NOT DISTINCT FROM _base_host.\"customers__region\"",
+        "), _cm_orders__amount_sum_partition_by_customers_customer_id AS (",
+        "  SELECT",
+        "    customers.customer_id AS \"customers__customer_id\",",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"amount_sum_partition_by_customers_customer_id\"",
+        "  FROM orders AS orders",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers.customer_id AS customer_id",
+        "    FROM customers AS customers",
+        "  ) AS customers",
+        "    ON orders.customer_id = customers.customer_id",
+        "  GROUP BY",
+        "    customers.customer_id",
+        "), _cm_amount_sum_partition_by_customers_customer_id AS (",
+        "  SELECT",
+        "    _stage_inner.\"customers__customer_id\" AS \"customers__customer_id\",",
+        "    _stage_inner.\"customers__region\" AS \"customers__region\",",
+        "    _stage_inner.\"amount_sum_partition_by_customers_customer_id\" AS \"amount_sum_partition_by_customers_customer_id\"",
+        "  FROM (",
+        "    SELECT",
+        "      _base_2.\"customers__customer_id\",",
+        "      _base_2.\"customers__region\",",
+        "      _cm_orders__amount_sum_partition_by_customers_customer_id.\"amount_sum_partition_by_customers_customer_id\"",
+        "    FROM _base_2",
+        "    LEFT JOIN _cm_orders__amount_sum_partition_by_customers_customer_id",
+        "      ON _base_2.\"customers__customer_id\" IS NOT DISTINCT FROM _cm_orders__amount_sum_partition_by_customers_customer_id.\"customers__customer_id\"",
+        "  ) AS _stage_inner",
+        "), _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg AS (",
+        "  SELECT",
+        "    _base.\"__slayer_cell_customers__region\" AS \"__slayer_cell_customers__region\",",
+        "    CAST(AVG(_base._v) AS DOUBLE) AS \"a\"",
+        "  FROM (",
+        "    SELECT",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__region\" AS \"__slayer_cell_customers__region\",",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__customer_id\" AS _ek0,",
+        "      MAX(",
+        "        _cm_amount_sum_partition_by_customers_customer_id.\"amount_sum_partition_by_customers_customer_id\"",
+        "      ) AS _v",
+        "    FROM _cm_amount_sum_partition_by_customers_customer_id",
+        "    GROUP BY",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__region\",",
+        "      _cm_amount_sum_partition_by_customers_customer_id.\"customers__customer_id\"",
+        "  ) AS _base",
+        "  GROUP BY",
+        "    _base.\"__slayer_cell_customers__region\"",
+        ")",
+        "SELECT",
+        "  _base.\"customers.region\",",
+        "  _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg.\"a\"",
+        "FROM _base",
+        "LEFT JOIN _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg",
+        "  ON _base.\"customers.region\" IS NOT DISTINCT FROM _cm_orders__amount_sum_partition_by_cust_0f50a451_r_id_avg.\"__slayer_cell_customers__region\"",
+        "ORDER BY",
+        "  _base.\"customers.region\" ASC"
+      ]
+    }
+  },
+  "extension_and_variables": {
+    "rows": [
+      [
+        "EAST",
+        300.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.big"
+    ],
+    "warnings": [],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__big",
+            "sql_alias": "orders__big",
+            "public_alias": "orders.big",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(CASE WHEN orders.amount > 60 THEN orders.amount ELSE NULL END) AS REAL) AS \"orders.big\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  orders.amount > 10",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.region AS \"customers.region\",",
+        "  CAST(SUM(CASE WHEN orders.amount > 60 THEN orders.amount ELSE NULL END) AS DOUBLE) AS \"orders.big\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers.region AS region",
+        "  FROM customers AS customers",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  orders.amount > 10",
+        "GROUP BY",
+        "  customers.region",
+        "ORDER BY",
+        "  \"customers.region\" ASC"
+      ]
+    }
+  },
+  "sibling_unit": {
+    "rows": [
+      [
+        "T3",
+        650.0
+      ]
+    ],
+    "columns": [
+      "top",
+      "orders.total_revenue"
+    ],
+    "warnings": [
+      {
+        "kind": "unrelated_dataset",
+        "dataset": "__slayer_stage_isl",
+        "population": null,
+        "metrics": [
+          "top"
+        ],
+        "location": "stages[1]"
+      },
+      {
+        "kind": "unrelated_dataset",
+        "dataset": "orders",
+        "population": null,
+        "metrics": [
+          "orders.total_revenue"
+        ],
+        "location": "stages[1]"
+      }
+    ],
+    "population": null,
+    "population_inferred": true,
+    "row_sources": [
+      "unit"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "code",
+            "sql_alias": "code",
+            "public_alias": "code",
+            "datatype": "String"
+          }
+        ],
+        "grain": [
+          "code"
+        ],
+        "restricted": false
+      },
+      {
+        "fields": [
+          {
+            "name": "top",
+            "sql_alias": "top",
+            "public_alias": "top",
+            "datatype": "String"
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "WITH __slayer_stage_isl AS (",
+        "  SELECT",
+        "    _stage_inner.\"code\" AS \"code\"",
+        "  FROM (",
+        "    SELECT",
+        "      UPPER(tickets.ticket_id) AS \"code\"",
+        "    FROM tickets AS tickets",
+        "    GROUP BY",
+        "      UPPER(tickets.ticket_id)",
+        "  ) AS _stage_inner",
+        "), _base AS (",
+        "  SELECT",
+        "    MAX(isl.\"code\") AS \"top\"",
+        "  FROM __slayer_stage_isl AS isl",
+        "), _cm_isl__orders__amount_sum AS (",
+        "  SELECT",
+        "    CAST(SUM(orders.amount) AS REAL) AS \"amount_sum\"",
+        "  FROM orders AS orders",
+        ")",
+        "SELECT",
+        "  _base.\"top\",",
+        "  _cm_isl__orders__amount_sum.\"amount_sum\" AS \"orders.total_revenue\"",
+        "FROM _base",
+        "CROSS JOIN _cm_isl__orders__amount_sum"
+      ],
+      "duckdb": [
+        "WITH __slayer_stage_isl AS (",
+        "  SELECT",
+        "    _stage_inner.\"code\" AS \"code\"",
+        "  FROM (",
+        "    SELECT",
+        "      UPPER(tickets.ticket_id) AS \"code\"",
+        "    FROM tickets AS tickets",
+        "    GROUP BY",
+        "      UPPER(tickets.ticket_id)",
+        "  ) AS _stage_inner",
+        "), _base AS (",
+        "  SELECT",
+        "    MAX(isl.\"code\") AS \"top\"",
+        "  FROM __slayer_stage_isl AS isl",
+        "), _cm_isl__orders__amount_sum AS (",
+        "  SELECT",
+        "    CAST(SUM(orders.amount) AS DOUBLE) AS \"amount_sum\"",
+        "  FROM orders AS orders",
+        ")",
+        "SELECT",
+        "  _base.\"top\",",
+        "  _cm_isl__orders__amount_sum.\"amount_sum\" AS \"orders.total_revenue\"",
+        "FROM _base",
+        "CROSS JOIN _cm_isl__orders__amount_sum"
+      ]
+    }
+  },
+  "sibling_beside_a_home": {
+    "rows": [
+      [
+        "EAST",
+        350.0,
+        "T3"
+      ],
+      [
+        "NORTH",
+        null,
+        "T3"
+      ],
+      [
+        "WEST",
+        300.0,
+        "T3"
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "orders.total_revenue",
+      "top"
+    ],
+    "warnings": [
+      {
+        "kind": "associated",
+        "metric": "top",
+        "location": "stages[1]",
+        "dimensions": [
+          "customers.region"
+        ],
+        "non_cell_keys": []
+      },
+      {
+        "kind": "unrelated_dataset",
+        "dataset": "isl",
+        "population": "customers",
+        "metrics": [
+          "top"
+        ],
+        "location": "stages[1]"
+      }
+    ],
+    "population": "customers",
+    "population_inferred": true,
+    "row_sources": [
+      "customers",
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "code",
+            "sql_alias": "code",
+            "public_alias": "code",
+            "datatype": "String"
+          }
+        ],
+        "grain": [
+          "code"
+        ],
+        "restricted": false
+      },
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          },
+          {
+            "name": "top",
+            "sql_alias": "top",
+            "public_alias": "top",
+            "datatype": "String"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "stored_inferred_stage": {
+    "rows": [
+      [
+        "EAST",
+        350.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "by_region.region",
+      "by_region.orders__total_revenue"
+    ],
+    "warnings": [],
+    "population": "by_region",
+    "population_inferred": false,
+    "row_sources": [
+      "by_region"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region"
+        ],
+        "restricted": false
+      },
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders__total_revenue",
+            "datatype": "Float",
+            "pass_through": {
+              "field": "orders__total_revenue"
+            }
+          }
+        ],
+        "grain": [
+          "region",
+          "orders__total_revenue"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "raw_row_carry": {
+    "rows": [
+      [
+        "EAST",
+        350.0
+      ],
+      [
+        "WEST",
+        300.0
+      ]
+    ],
+    "columns": [
+      "s.customers.region",
+      "s.total_revenue"
+    ],
+    "warnings": [],
+    "population": "s",
+    "population_inferred": false,
+    "row_sources": [
+      "s"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "order_id",
+            "sql_alias": "order_id",
+            "public_alias": "order_id",
+            "datatype": "String",
+            "pass_through": {
+              "field": "order_id"
+            }
+          },
+          {
+            "name": "customers__region",
+            "sql_alias": "customers__region",
+            "public_alias": "customers.region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "customer_id",
+            "sql_alias": "customer_id",
+            "public_alias": "customer_id",
+            "datatype": "String",
+            "hidden": true,
+            "pass_through": {
+              "field": "customer_id"
+            }
+          },
+          {
+            "name": "amount",
+            "sql_alias": "amount",
+            "public_alias": "amount",
+            "datatype": "Float",
+            "hidden": true,
+            "pass_through": {
+              "field": "amount"
+            }
+          },
+          {
+            "name": "status",
+            "sql_alias": "status",
+            "public_alias": "status",
+            "datatype": "String",
+            "hidden": true,
+            "pass_through": {
+              "field": "status"
+            }
+          },
+          {
+            "name": "ordered_at",
+            "sql_alias": "ordered_at",
+            "public_alias": "ordered_at",
+            "datatype": "Date",
+            "hidden": true,
+            "pass_through": {
+              "field": "ordered_at"
+            }
+          }
+        ],
+        "grain": null,
+        "restricted": false
+      },
+      {
+        "fields": [
+          {
+            "name": "customers__region",
+            "sql_alias": "customers__region",
+            "public_alias": "customers.region",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "__slayer_stage_s",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "__slayer_stage_s",
+                  "source_spelling": "s",
+                  "inherited": true
+                }
+              ],
+              "field": "region"
+            }
+          },
+          {
+            "name": "total_revenue",
+            "sql_alias": "total_revenue",
+            "public_alias": "total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "customers__region"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "ambiguous_detour": {
+    "rows": [
+      [
+        "North",
+        150.0
+      ],
+      [
+        "South",
+        300.0
+      ]
+    ],
+    "columns": [
+      "regions.name",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "regions",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "name",
+            "sql_alias": "name",
+            "public_alias": "name",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                },
+                {
+                  "source_dataset": "customers",
+                  "to": "regions",
+                  "column_pairs": [
+                    [
+                      "region_id",
+                      "region_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "customers"
+                }
+              ],
+              "field": "name"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "name"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.__slayer_d0 AS \"regions.name\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers__regions.name AS __slayer_d0",
+        "  FROM customers AS customers",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers__regions.region_id AS region_id,",
+        "      customers__regions.name AS name",
+        "    FROM regions AS customers__regions",
+        "  ) AS customers__regions",
+        "    ON customers.region_id = customers__regions.region_id",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.__slayer_d0",
+        "ORDER BY",
+        "  \"regions.name\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.__slayer_d0 AS \"regions.name\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers__regions.name AS __slayer_d0",
+        "  FROM customers AS customers",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers__regions.region_id AS region_id,",
+        "      customers__regions.name AS name",
+        "    FROM regions AS customers__regions",
+        "  ) AS customers__regions",
+        "    ON customers.region_id = customers__regions.region_id",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "GROUP BY",
+        "  customers.__slayer_d0",
+        "ORDER BY",
+        "  \"regions.name\" ASC"
+      ]
+    }
+  },
+  "routed_filter": {
+    "rows": [
+      [
+        "North",
+        100.0
+      ],
+      [
+        "South",
+        300.0
+      ]
+    ],
+    "columns": [
+      "regions.name",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "regions",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "name",
+            "sql_alias": "name",
+            "public_alias": "name",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "customers",
+                  "column_pairs": [
+                    [
+                      "customer_id",
+                      "customer_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "orders"
+                },
+                {
+                  "source_dataset": "customers",
+                  "to": "regions",
+                  "column_pairs": [
+                    [
+                      "region_id",
+                      "region_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "customers"
+                }
+              ],
+              "field": "name"
+            }
+          },
+          {
+            "name": "orders__total_revenue",
+            "sql_alias": "orders__total_revenue",
+            "public_alias": "orders.total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "name"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  customers.__slayer_d0 AS \"regions.name\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers__regions.name AS __slayer_d0",
+        "  FROM customers AS customers",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers__regions.region_id AS region_id,",
+        "      customers__regions.name AS name",
+        "    FROM regions AS customers__regions",
+        "  ) AS customers__regions",
+        "    ON customers.region_id = customers__regions.region_id",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  orders.amount > 60",
+        "GROUP BY",
+        "  customers.__slayer_d0",
+        "ORDER BY",
+        "  \"regions.name\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  customers.__slayer_d0 AS \"regions.name\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "LEFT JOIN (",
+        "  SELECT DISTINCT",
+        "    customers.customer_id AS customer_id,",
+        "    customers__regions.name AS __slayer_d0",
+        "  FROM customers AS customers",
+        "  LEFT JOIN (",
+        "    SELECT DISTINCT",
+        "      customers__regions.region_id AS region_id,",
+        "      customers__regions.name AS name",
+        "    FROM regions AS customers__regions",
+        "  ) AS customers__regions",
+        "    ON customers.region_id = customers__regions.region_id",
+        ") AS customers",
+        "  ON orders.customer_id = customers.customer_id",
+        "WHERE",
+        "  orders.amount > 60",
+        "GROUP BY",
+        "  customers.__slayer_d0",
+        "ORDER BY",
+        "  \"regions.name\" ASC"
+      ]
+    }
+  },
+  "parallel_own_home": {
+    "rows": [
+      [
+        "O1",
+        100.0
+      ],
+      [
+        "O2",
+        200.0
+      ],
+      [
+        "O3",
+        50.0
+      ],
+      [
+        "O4",
+        300.0
+      ],
+      [
+        "O5",
+        70.0
+      ]
+    ],
+    "columns": [
+      "orders.order_id",
+      "orders.total_revenue"
+    ],
+    "warnings": [],
+    "population": "orders",
+    "population_inferred": true,
+    "row_sources": [
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "order_id",
+            "sql_alias": "order_id",
+            "public_alias": "order_id",
+            "datatype": "String",
+            "pass_through": {
+              "field": "order_id"
+            }
+          },
+          {
+            "name": "total_revenue",
+            "sql_alias": "total_revenue",
+            "public_alias": "total_revenue",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "order_id"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": [
+        "SELECT",
+        "  orders.order_id AS \"orders.order_id\",",
+        "  CAST(SUM(orders.amount) AS REAL) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "GROUP BY",
+        "  orders.order_id",
+        "ORDER BY",
+        "  \"orders.order_id\" ASC NULLS LAST"
+      ],
+      "duckdb": [
+        "SELECT",
+        "  orders.order_id AS \"orders.order_id\",",
+        "  CAST(SUM(orders.amount) AS DOUBLE) AS \"orders.total_revenue\"",
+        "FROM orders AS orders",
+        "GROUP BY",
+        "  orders.order_id",
+        "ORDER BY",
+        "  \"orders.order_id\" ASC"
+      ]
+    }
+  },
+  "parallel_two_homes": {
+    "rows": [
+      [
+        "O1",
+        100.0,
+        1.0
+      ],
+      [
+        "O2",
+        200.0,
+        1.0
+      ],
+      [
+        "O3",
+        50.0,
+        1.0
+      ],
+      [
+        "O4",
+        300.0,
+        1.0
+      ],
+      [
+        "O5",
+        70.0,
+        0.0
+      ],
+      [
+        null,
+        null,
+        1.0
+      ]
+    ],
+    "columns": [
+      "orders.order_id",
+      "orders.total_revenue",
+      "n"
+    ],
+    "warnings": [
+      {
+        "kind": "associated",
+        "metric": "n",
+        "location": "stages[0]",
+        "dimensions": [
+          "orders.order_id"
+        ],
+        "non_cell_keys": []
+      }
+    ],
+    "population": "orders",
+    "population_inferred": true,
+    "row_sources": [
+      "customers",
+      "orders"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "order_id",
+            "sql_alias": "order_id",
+            "public_alias": "order_id",
+            "datatype": "String",
+            "pass_through": {
+              "field": "order_id"
+            }
+          },
+          {
+            "name": "total_revenue",
+            "sql_alias": "total_revenue",
+            "public_alias": "total_revenue",
+            "datatype": "Float"
+          },
+          {
+            "name": "n",
+            "sql_alias": "n",
+            "public_alias": "n",
+            "datatype": "Integer",
+            "format": {
+              "type": "integer"
+            }
+          }
+        ],
+        "grain": [
+          "order_id"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "linkage": {
+    "rows": [
+      [
+        "O1",
+        "S1",
+        4.0
+      ],
+      [
+        "O1",
+        "S2",
+        6.0
+      ],
+      [
+        "O1",
+        "S3",
+        10.0
+      ],
+      [
+        "O2",
+        "S3",
+        5.0
+      ]
+    ],
+    "columns": [
+      "orders.id",
+      "supplies.id",
+      "v"
+    ],
+    "warnings": [],
+    "population": "items join orders join products join supplies",
+    "population_inferred": true,
+    "row_sources": [
+      "items",
+      "orders",
+      "products",
+      "supplies"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "orders__id",
+            "sql_alias": "orders__id",
+            "public_alias": "orders.id",
+            "datatype": "String",
+            "pass_through": {
+              "field": "id"
+            }
+          },
+          {
+            "name": "supplies__id",
+            "sql_alias": "supplies__id",
+            "public_alias": "supplies.id",
+            "datatype": "String",
+            "pass_through": {
+              "path": [
+                {
+                  "source_dataset": "orders",
+                  "to": "items",
+                  "column_pairs": [
+                    [
+                      "id",
+                      "order_id"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "one_to_many",
+                  "declaring_dataset": "items",
+                  "forward": false
+                },
+                {
+                  "source_dataset": "items",
+                  "to": "products",
+                  "column_pairs": [
+                    [
+                      "sku",
+                      "sku"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "many_to_one",
+                  "declaring_dataset": "items"
+                },
+                {
+                  "source_dataset": "products",
+                  "to": "supplies",
+                  "column_pairs": [
+                    [
+                      "sku",
+                      "sku"
+                    ]
+                  ],
+                  "join_type": "left",
+                  "cardinality": "one_to_many",
+                  "declaring_dataset": "supplies",
+                  "forward": false
+                }
+              ],
+              "field": "id"
+            }
+          },
+          {
+            "name": "v",
+            "sql_alias": "v",
+            "public_alias": "v",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "orders__id",
+          "supplies__id"
+        ],
+        "restricted": false
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  },
+  "spine": {
+    "rows": [
+      [
+        "N",
+        "2025-01-01 00:00:00",
+        100.0,
+        null
+      ],
+      [
+        "N",
+        "2025-02-01 00:00:00",
+        70.0,
+        20.0
+      ],
+      [
+        "N",
+        "2025-03-01 00:00:00",
+        null,
+        null
+      ],
+      [
+        "N",
+        "2025-04-01 00:00:00",
+        null,
+        null
+      ],
+      [
+        "N",
+        "2025-05-01 00:00:00",
+        null,
+        5.0
+      ],
+      [
+        "N",
+        "2025-06-01 00:00:00",
+        null,
+        null
+      ],
+      [
+        "S",
+        "2025-01-01 00:00:00",
+        50.0,
+        null
+      ],
+      [
+        "S",
+        "2025-02-01 00:00:00",
+        null,
+        null
+      ],
+      [
+        "S",
+        "2025-03-01 00:00:00",
+        null,
+        10.0
+      ],
+      [
+        "S",
+        "2025-04-01 00:00:00",
+        null,
+        null
+      ],
+      [
+        "S",
+        "2025-05-01 00:00:00",
+        null,
+        null
+      ],
+      [
+        "S",
+        "2025-06-01 00:00:00",
+        null,
+        null
+      ]
+    ],
+    "columns": [
+      "customers.region",
+      "time_spine.timestamp",
+      "o",
+      "r"
+    ],
+    "warnings": [],
+    "population": "time_spine \u00d7 customers",
+    "population_inferred": true,
+    "row_sources": [
+      "orders",
+      "returns"
+    ],
+    "schemas": [
+      {
+        "fields": [
+          {
+            "name": "region",
+            "sql_alias": "region",
+            "public_alias": "region",
+            "datatype": "String",
+            "pass_through": {
+              "field": "region"
+            }
+          },
+          {
+            "name": "time_spine__timestamp",
+            "sql_alias": "time_spine__timestamp",
+            "public_alias": "time_spine.timestamp",
+            "datatype": "DateTime",
+            "granularity": "month",
+            "respellings": [
+              "time_spine__timestamp"
+            ]
+          },
+          {
+            "name": "o",
+            "sql_alias": "o",
+            "public_alias": "o",
+            "datatype": "Float"
+          },
+          {
+            "name": "r",
+            "sql_alias": "r",
+            "public_alias": "r",
+            "datatype": "Float"
+          }
+        ],
+        "grain": [
+          "region",
+          "time_spine__timestamp"
+        ],
+        "restricted": true
+      }
+    ],
+    "sql": {
+      "sqlite": null,
+      "duckdb": null
+    }
+  }
+}

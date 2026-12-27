@@ -7,7 +7,10 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
-from slayer.core.errors import NoRowSourceError, PopulationErrorReason, PopulationInferenceError
+from slayer.core.errors import (
+    AmbiguousRelationshipPathError, NoRowSourceError, PopulationErrorReason, PopulationInferenceError,
+    UnresolvableDimensionRelationshipError,
+)
 from slayer.core.keys import (
     display_token,
     KeyPath,
@@ -36,9 +39,10 @@ from slayer.core.time_spine import TIME_SPINE_DATASET, axis_field, names_spine
 from slayer.engine.cardinality.relationship_safety import grain_member_attributable
 from slayer.engine.compile.spine import spine_field
 from slayer.engine.population.home_reading import (
-    anchored_spelling, home_reach, outside_aggregates, reads_the_spine,
+    anchored_spelling, home_reach, lowered_read, outside_aggregates, reads_the_spine,
 )
 from slayer.engine.population.inference import items_anchor
+from slayer.ir.bound import BoundExpr, bound_filter_from_key
 from slayer.ir.planned import PlannedQuery, PlannedRowBranch, PlannedRowSupply, RowPlan
 from slayer.ir.prebound import PreboundQuery, walk_key_path
 from slayer.ir.source_bundle import LinkageAnchor, ResolvedSourceBundle, StageAnchor, linkage_sources
@@ -385,8 +389,8 @@ def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typ
                    anchor: StageAnchor, on: Optional[Sequence[ValueKey]] = None) -> List[SupplyBranch]:
     """An inferred stage's rows: each metric's at the stage's dimensions, united (semantics 12.4); read on ``on``."""
     def stage_anchor() -> StageAnchor:
-        # A grain reading no dataset anchors at the stage's provisional host.
-        return anchor if anchor.required() else StageAnchor(datasets=(anchor.provisional or typing.host.name,))
+        # A grain reading no dataset anchors at the stage's host.
+        return anchor if anchor.required() else StageAnchor(datasets=(anchor.host or typing.host.name,))
 
     rule = _Rule(typing=typing, stage_anchor=stage_anchor,
                  stage_keys=frozenset(k for k in keys if k not in typing.buckets),
@@ -465,10 +469,11 @@ def _unit_homes(metrics: Sequence[ValueKey], *, typing: SupplyTyping) -> Iterato
 
 
 def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: SupplyTyping,
-             anchor: StageAnchor) -> RowPlan:
-    """An inferred stage's host, whether its rows are a supply of their own, and the datasets supplying them."""
+             anchor: StageAnchor, lower: bool = True) -> RowPlan:
+    """An inferred stage's emission base, whether its rows are a supply of their own, and the datasets supplying
+    them; without ``lower``, one home's own cells are a supply too (semantics Law 6)."""
     if not keys:
-        return _unit_plan(metrics, typing=typing, anchor=anchor)
+        return _unit_plan(metrics, typing=typing, anchor=anchor, lower=lower)
     branches = stage_branches(metrics, keys=keys, typing=typing, anchor=anchor)
     stage_anchored = any(b.cells.anchor and b.cells.anchor == anchor.datasets for b in branches)
     homes = list(dict.fromkeys(b.cells.home for b in branches if not b.cells.anchor))
@@ -477,23 +482,38 @@ def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: S
     anchor_datasets = anchor.required() if stage_anchored else anchor.datasets
     single = anchor_datasets[0] if len(anchor_datasets) == 1 and not anchor.linkages else None
     if typing.buckets:
-        host = (anchor_datasets or tuple(homes) or (anchor.provisional or TIME_SPINE_DATASET,))[0]
-        return RowPlan(host=host, supplied=True, row_sources=sources, product=len(anchor_datasets) > 1,
+        base = (anchor_datasets or tuple(homes) or (anchor.host or TIME_SPINE_DATASET,))[0]
+        return RowPlan(base=base, supplied=True, row_sources=sources, product=len(anchor_datasets) > 1,
                        anchor=single)
     if _own_cells(branches):
-        return RowPlan(host=homes[0], supplied=False, row_sources=sources, anchor=anchor.single)
-    host = single or _supplied_host(branches, anchor_datasets=anchor_datasets, anchor=anchor)
-    return RowPlan(host=host, supplied=True, row_sources=sources or (host,), product=len(anchor_datasets) > 1,
+        return RowPlan(base=homes[0], supplied=not lower, row_sources=sources, anchor=anchor.single)
+    base = single or _supplied_base(branches, anchor_datasets=anchor_datasets, anchor=anchor)
+    return RowPlan(base=base, supplied=True, row_sources=sources or (base,), product=len(anchor_datasets) > 1,
                    anchor=single)
 
 
-def _unit_plan(metrics: Sequence[ValueKey], *, typing: SupplyTyping, anchor: StageAnchor) -> RowPlan:
-    """A dimensionless stage's one row, hosted at its first supplying home (else its provisional host)."""
+def reads_host_rows(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: SupplyTyping,
+                    anchor: StageAnchor) -> bool:
+    """A supplied stage reads its host's own rows: they supply cells, or an aggregation is homed on them."""
+    host = typing.host.name
+    if any(h == host for m in metrics for c in operand_constituents(m) for h in _homes(c, typing=typing)):
+        return True
+    pending = list(stage_branches(metrics, keys=keys, typing=typing, anchor=anchor)) if keys else []
+    while pending:
+        branch = pending.pop()
+        if branch.cells.home == host or host in branch.cells.anchor:
+            return True
+        pending.extend(branch.restrict)
+    return False
+
+
+def _unit_plan(metrics: Sequence[ValueKey], *, typing: SupplyTyping, anchor: StageAnchor, lower: bool) -> RowPlan:
+    """A dimensionless stage's one row, emitted from its first supplying home (else its host)."""
     homes = sorted(set(_unit_homes(metrics, typing=typing)))
-    host = homes[0] if homes else anchor.provisional
-    if host is None:
+    base = homes[0] if homes else anchor.host
+    if base is None:
         raise NoRowSourceError(metrics=[])
-    return RowPlan(host=host, supplied=False, row_sources=(UNIT,))
+    return RowPlan(base=base, supplied=not lower, row_sources=(UNIT,))
 
 
 def _own_cells(branches: Sequence[SupplyBranch]) -> bool:
@@ -502,15 +522,59 @@ def _own_cells(branches: Sequence[SupplyBranch]) -> bool:
         branches[0].cells.witnesses)
 
 
-def _supplied_host(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[str, ...], anchor: StageAnchor) -> str:
-    """A supplied stage's host with no single anchor: its first supplying dataset, else the anchor's first, else its
-    provisional host."""
+def _supplied_base(branches: Sequence[SupplyBranch], *, anchor_datasets: Tuple[str, ...], anchor: StageAnchor) -> str:
+    """A supplied stage's emission base with no single anchor: its first supplying dataset, else the anchor's first,
+    else its host."""
     owned = sorted({b.cells.home for b in branches if not b.cells.anchor or b.cells.anchor != anchor.datasets})
-    host = (owned or list(anchor_datasets) or [anchor.provisional])[0]
+    host = (owned or list(anchor_datasets) or [anchor.host])[0]
     if host is None:
         anchor.required()
         raise ValueError("an inferred stage with metrics names no dataset")
     return host
+
+
+def read_at_base(prebound: PreboundQuery, *, base: SlayerDataset, host: SlayerDataset,
+                 datasets_by_name: Dict[str, SlayerDataset], frame: Optional[KeyPath] = None) -> Optional[PreboundQuery]:
+    """``prebound``, bound under ``host``, as the base its statement is emitted from reads it (semantics Law 6), by
+    its cells' ``frame``; ``None`` when the base reaches some reference by no single relationship path."""
+    datasets = {**datasets_by_name, base.name: base}
+    failed = False
+
+    def read(key: ValueKey) -> ValueKey:
+        nonlocal failed
+        try:
+            out = lowered_read(key, home=base, host=host, datasets_by_name=datasets, path=frame)
+        except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
+            out = None
+        failed = failed or out is None
+        return key if out is None else out
+
+    def bound(expr: BoundExpr) -> BoundExpr:
+        return expr.model_copy(update={"value_key": read(expr.value_key)})
+
+    declared = [dm.model_copy(update={"bound": bound(dm.bound)}) for dm in prebound.declared_metrics]
+    filters = [bound_filter_from_key(read(bf.value_key)).model_copy(update={"row_restriction": bf.row_restriction})
+               for bf in prebound.bound_filters]
+    order = [spec.model_copy(update={"bound": bound(spec.bound)}) for spec in prebound.order_specs]
+    candidates = tuple(read(k) for k in prebound.ranking_candidates)
+    main = prebound.main_time_key
+    time_key = None if main is None else read(main)
+    if failed or not isinstance(time_key, (TimeTruncKey, type(None))):
+        return None
+    return prebound.model_copy(update={
+        "declared_metrics": declared, "bound_filters": filters, "order_specs": order, "ranking_candidates": candidates,
+        "main_time_key": time_key, "unrouted": {}})
+
+
+def stage_reads_host_rows(prebound: PreboundQuery, *, plan: RowPlan, homes: AggregateHomes, host: SlayerDataset,
+                          bundle: ResolvedSourceBundle, anchor: StageAnchor) -> bool:
+    """A bound inferred stage emitted from ``host`` reads the host's own rows."""
+    if not plan.supplied:
+        return True
+    n_grain = prebound.n_dims + prebound.n_time_dimensions
+    return reads_host_rows(metrics=[dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]],
+                           keys=[dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]],
+                           typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor)
 
 
 def stage_typing(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,
@@ -526,13 +590,26 @@ def stage_typing(prebound: PreboundQuery, *, homes: AggregateHomes, host: Slayer
     )
 
 
+def stage_cells_frame(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,
+                      bundle: ResolvedSourceBundle, anchor: StageAnchor) -> Optional[KeyPath]:
+    """A bound inferred stage whose rows are one home's own cells: their home path from ``host``, the frame the home
+    reads the stage's references by."""
+    n_grain = prebound.n_dims + prebound.n_time_dimensions
+    keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
+    if not keys:
+        return None
+    branches = stage_branches([dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]], keys=keys,
+                              typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor)
+    return branches[0].cells.path if _own_cells(branches) else None
+
+
 def stage_row_plan(prebound: PreboundQuery, *, homes: AggregateHomes, host: SlayerDataset,
-                   bundle: ResolvedSourceBundle, anchor: StageAnchor) -> RowPlan:
+                   bundle: ResolvedSourceBundle, anchor: StageAnchor, lower: bool = True) -> RowPlan:
     """A bound inferred stage's row plan."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
     return row_plan(metrics=[dm.bound.value_key for dm in prebound.declared_metrics[n_grain:]],
                     keys=[dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]],
-                    typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor)
+                    typing=stage_typing(prebound, homes=homes, host=host, bundle=bundle), anchor=anchor, lower=lower)
 
 
 # --------------------------------------------------------------------------- #
