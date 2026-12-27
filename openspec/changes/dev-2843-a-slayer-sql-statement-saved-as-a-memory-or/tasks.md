@@ -87,10 +87,10 @@
 
 ## 7. Sequencing
 
-- [ ] 7.1 Before this change is archived, merge `origin/main` once DEV-2771 (PR #854) is merged and its change
+- [x] 7.1 Before this change is archived, merge `origin/main` once DEV-2771 (PR #854) is merged and its change
   archived: `lang/statement-inputs` and `mcp/flavours` › "Stored queries are printed in the flavour's language"
   are added by that change and are not in `openspec/specs/` until then; verify
   `openspec validate dev-2843-a-slayer-sql-statement-saved-as-a-memory-or --strict` passes on the merged tree and
   both MODIFIED requirements still match the archived text
-- [ ] 7.2 If DEV-2819 has merged by then, re-run the tests of 1.1 on the merged tree, since it changes how some
+- [x] 7.2 If DEV-2819 has merged by then, re-run the tests of 1.1 on the merged tree, since it changes how some
   statements convert; verify no stored text of the fixtures warns
