@@ -100,8 +100,9 @@ SHALL be a name of the composite.
 A `base` composite SHALL name a base member and MAY list further members, each joined from the base or from another
 member (`from`) by pairs of fields (`on`), with `type` `left` (the default) or `inner`, and the `cardinality` and
 `trusted` settings a stored relationship takes. The members SHALL form a tree under the base. The base's rows SHALL be
-told apart by the first key no two of them share: its primary key, else a key it holds by construction, else a unique
-key none of whose fields can be NULL. These relationships
+told apart by the first key no two of them share: its primary key, else, for a query-backed base whose last stage
+groups, its grouping columns, NULL counting as one value, else a unique key none of whose fields can be NULL. These
+relationships
 SHALL belong to the composite alone: no stored relationship SHALL take part in a read through it, and no stored
 dataset SHALL gain a relationship from it.
 
@@ -117,6 +118,11 @@ dataset SHALL gain a relationship from it.
 - **WHEN** a `base` composite's base dataset declares no primary key and the unique key `customer_id`, a field that
   cannot be NULL
 - **THEN** it saves, and a query through it reads one row per row of the base
+
+#### Scenario: A grouped base with a NULL group
+- **WHEN** a `base` composite's base is a query-backed dataset grouping `orders` by `customer_id`, one order having no
+  customer
+- **THEN** it saves, and a query through it reads each group, the NULL group included, with its fields
 
 #### Scenario: The base's own dataset as a member
 - **WHEN** a `base` composite over `customers` lists `customers` again as `referrer` on `region_id` = `id`

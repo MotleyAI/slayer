@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import (
-    Resolution, ResolvedMember, copy_name, expression_text, resolve, row_key, target_key,
+    Resolution, ResolvedMember, copy_name, expression_text, grain_key, resolve, row_key, target_key,
 )
 from slayer.core.enums import CAST_TYPES, DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
@@ -23,6 +23,7 @@ from slayer.sql.sql_expr import build_cast_type
 
 _ONE_TO_ONE = RelationshipCardinality.ONE_TO_ONE
 _MANY_TO_ONE = RelationshipCardinality.MANY_TO_ONE
+_REACHED = "_slayer_reached"
 _ONE_TO_MANY = RelationshipCardinality.ONE_TO_MANY
 
 
@@ -348,13 +349,20 @@ class _Reduction:
         assert base.dataset is not None
         head = base.dataset.name
         key = row_key(base.dataset)
+        # A grouping grain's NULL is one value: the copy is matched null-safely and reached by a column never NULL.
+        grain = bool(key) and not base.dataset.primary_key and key == grain_key(base.dataset)
         dimensions = [{"field": self.computed(qualified_reference(head, k), self.typed(f"_slayer_row_{i}",
                                                                                    _type_of(base.dataset, k))),
                        "alias": f"_slayer_row_{i}"} for i, k in enumerate(key)]
         columns = [d["alias"] for d in dimensions]
+        reached = list(columns)
+        if grain:
+            dimensions.append({"field": self.computed("1", self.typed(_REACHED, DataType.INTEGER)), "alias": _REACHED})
+            columns.append(_REACHED)
+            reached = [_REACHED]
         if self.dataset.filters or any(isinstance(m.entry, CompositeMember) and (m.entry.type or "left") == "inner"
                                        for m in self.resolution.members[1:]):
-            self.reach(base, to_columns=list(columns))
+            self.reach(base, to_columns=reached)
         for flat in self.resolution.base_columns:
             target = flat.target or ""
             kind = self.typed(flat.name, _type_of(base.dataset, target))
@@ -369,7 +377,14 @@ class _Reduction:
             dimensions += joined
             columns += [d["alias"] for d in joined]
             filters += inner
-        self.member_edge(base, from_columns=columns[:len(key)], to_columns=key, cardinality=_ONE_TO_ONE)
+        if grain:
+            matched = " and ".join(f"{spelled_name(c)} IS NOT DISTINCT FROM {spelled_name(base.alias)}.{spelled_name(k)}"
+                                   for c, k in zip(columns[:len(key)], key))
+            self.relationships.append(DatasetRelationship(
+                name=base.alias, to=self.copy(base).name, from_columns=[], to_columns=[], condition=matched,
+                cardinality=_ONE_TO_ONE, trusted=True))
+        else:
+            self.member_edge(base, from_columns=columns[:len(key)], to_columns=key, cardinality=_ONE_TO_ONE)
         filters += [self.routed(f, head=head, routes=routes) for f in self.dataset.filters]
         query: dict[str, Any] = {"population": head, "dimensions": dimensions}
         if filters:
