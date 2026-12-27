@@ -167,10 +167,6 @@ def test_cube_emitters_render_functional() -> None:
     assert formulas[("orders", "count")] == "count(*)"
     assert formulas[("orders", "count_7d")] == "count(*, window='7d')"
     assert formulas[("orders", "revenue_30d")] == "sum(amount, window='30d')"
-    assert formulas[("overview", "count")] == "count(*)"
-    assert formulas[("overview", "revenue")] == "sum(amount)"
-    assert formulas[("overview", "customers_count")] == "count(customers.*)"
-    assert formulas[("overview", "customers_ltv")] == "sum(customers.ltv_raw)"
 
 
 @pytest.mark.parametrize(

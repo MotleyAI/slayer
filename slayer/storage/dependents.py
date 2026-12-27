@@ -7,6 +7,7 @@ import warnings
 from collections.abc import Generator, Mapping, Set as AbstractSet
 from contextvars import ContextVar
 
+from slayer.core.composite import datasets_read, is_composite, resolve
 from slayer.core.datasource_scope import DatasourceScope
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.errors import BrokenDependent, StoredDependentBreakError
@@ -131,4 +132,25 @@ def broken_model_metrics(*, before: DatasourceScope, after: DatasourceScope) -> 
                 out.append(BrokenDependent(kind="metric", data_source=after.data_source, name=metric.name,
                                            semantic_model=document, problems=list(dict.fromkeys(problems)),
                                            reads=_reads(folded, graph=references)))
+    return out
+
+
+def broken_composites(*, before: DatasourceScope, after: DatasourceScope) -> list[BrokenDependent]:
+    """The stored composites that resolve in ``before`` with problems ``after`` adds; one ``after`` adds or changes is
+    judged by its own save."""
+    held = {d.name: d for d in before.datasets if is_composite(d)}
+    if not held:
+        return []
+    was_peers = {d.name: d for d in before.datasets}
+    now_peers = {d.name: d for d in after.datasets}
+    out: list[BrokenDependent] = []
+    for name, dataset in held.items():
+        current = now_peers.get(name)
+        if current is None or current != dataset:
+            continue
+        was = set(resolve(dataset, peers=was_peers).problems)
+        new = [p for p in resolve(dataset, peers=now_peers).problems if p not in was]
+        if new:
+            out.append(BrokenDependent(kind="composite", data_source=after.data_source, name=name, problems=new,
+                                       reads=sorted(datasets_read(dataset))))
     return out

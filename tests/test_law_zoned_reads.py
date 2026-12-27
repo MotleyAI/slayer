@@ -3,6 +3,8 @@ zone's wall clock, converted once at the read.
 
 The oracle for each (field kind, position) is the same query run without a zone over a database storing the zone's
 wall-clock values; ``civil`` and undeclared reads must equal the zone-less query on the same database.
+
+Spec: queries/composite-datasets › A read through a composite is an ordinary query (a read through a composite).
 """
 
 from __future__ import annotations
@@ -107,6 +109,12 @@ def _orders_qb() -> SlayerDataset:
         "population": "orders", "dimensions": ["orders.id", "orders.ordered_at", "orders.amount"]})])
 
 
+def _orders_desk() -> SlayerDataset:
+    """A base composite over ``orders`` (flattened) with ``items`` joined on ``order_id``."""
+    return SlayerDataset.model_validate({"name": "orders_desk", "data_source": DS, "composite": {
+        "base": {"dataset": "orders", "flatten": True}, "members": [{"dataset": "items", "on": {"id": "order_id"}}]}})
+
+
 def _datasets(*, field_zones: Optional[dict[str, str]] = None) -> list[SlayerDataset]:
     return [_orders(field_zones=field_zones), _orders("orders_by_paid", join_on="paid_at", time_dimension="paid_at",
                                                        field_zones=field_zones),
@@ -168,6 +176,8 @@ CONVERTED_KINDS = [
     Kind("stage", pop="s1", subject="s1.ordered_at", amount="s1.amount", stages=(STAGE,)),
     Kind("query_backed", pop="orders_qb", subject="orders_qb.ordered_at", amount="orders_qb.amount"),
 ]
+#: A read through a base composite over ``orders``; its engines are its own, so a missing composite fails it alone.
+COMPOSITE_KIND = Kind("composite", pop="orders_desk", subject="orders_desk.ordered_at", amount="orders_desk.amount")
 STORED_KINDS = [
     Kind("civil", pop="orders", subject="orders.local_slot", amount="orders.amount"),
     Kind("undeclared", pop="orders", subject="orders.ordered_at", amount="orders.amount"),
@@ -273,6 +283,16 @@ async def _mismatches(zoned: SlayerQueryEngine, reference: SlayerQueryEngine, *,
 async def test_every_position_reads_the_zone_wall_clock(engines: Engines, backend, zone, kind) -> None:
     zoned, reference = await engines.get(backend, zone=None), await engines.get(backend, zone=zone)
     bad = await _mismatches(zoned, reference, kind=kind, zone=zone, reference_zone=None)
+    assert not bad, "\n".join(bad)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("zone", ZONES)
+async def test_every_position_through_a_composite_reads_the_zone_wall_clock(backend, zone) -> None:
+    async with checked(_engine(backend, zone=None)) as zoned, checked(_engine(backend, zone=zone)) as reference:
+        for engine in (zoned, reference):
+            await engine.storage.save_dataset(_orders_desk())
+        bad = await _mismatches(zoned, reference, kind=COMPOSITE_KIND, zone=zone, reference_zone=None)
     assert not bad, "\n".join(bad)
 
 

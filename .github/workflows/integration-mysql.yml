@@ -19,6 +19,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_mysql.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-mysql.yml'
       - '.github/actions/poetry-env/**'
   push:
@@ -31,6 +32,7 @@ on:
       - 'pyproject.toml'
       - 'poetry.lock'
       - 'tests/integration/test_integration_mysql.py'
+      - 'tests/integration/test_integration_composites.py'
       - '.github/workflows/integration-mysql.yml'
       - '.github/actions/poetry-env/**'
   workflow_dispatch:
@@ -76,6 +78,15 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_mysql.py \
             -v -m integration --timeout=300
+
+      - name: Run the composite datasets on MySQL
+        timeout-minutes: 20
+        env:
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: mysql
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=300
 
   record-tested-tree:
     needs: [tested-tree, pytest]

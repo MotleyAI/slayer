@@ -42,3 +42,13 @@ jobs:
         run: |
           poetry run pytest tests/integration/test_integration_spark.py \
             -v -m integration --timeout=600
+
+      - name: Run the composite datasets on Spark
+        timeout-minutes: 30
+        env:
+          SLAYER_SPARK_IMAGE: ${{ matrix.image }}
+          # Runs this engine alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: spark
+        run: |
+          poetry run pytest tests/integration/test_integration_composites.py \
+            -v -rs -m integration --timeout=600
