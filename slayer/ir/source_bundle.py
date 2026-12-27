@@ -358,8 +358,8 @@ def _absorb_into(
         hit = next((d for d in declared if d.to == j.to and _absorbs(d, j, reverse=False)), None)
         if hit is not None and j.name is not None and hit.name is None:
             aliases.setdefault(id(hit), []).append(j.name)
-        if hit is not None or _declared_back(j, name=name, datasets=datasets) or (
-                j.name is not None and any(d.name == j.name for d in declared)):
+        if hit is not None or _declared_back(j, name=name, datasets=datasets) or any(
+                d.name is not None and d.name == (j.name or j.to) for d in declared):
             dropped.add(id(j))
     if not dropped:
         return None

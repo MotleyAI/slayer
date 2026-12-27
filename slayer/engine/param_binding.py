@@ -400,7 +400,7 @@ def _anchored_default_path(
         return None
     reached = anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets_by_name,
                            rest=(*qualifiers[1:], leaf))
-    walked = walk_terminal(root=anchor, path=qualifiers[1:], datasets_by_name={**datasets_by_name, reader.name: reader})
+    walked = walk_terminal(judge_revisits=True, root=anchor, path=qualifiers[1:], datasets_by_name={**datasets_by_name, reader.name: reader})
     return None if reached.unrelated or walked is None else (*reached.route, *walked[1])
 
 

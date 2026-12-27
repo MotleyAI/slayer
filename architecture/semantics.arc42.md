@@ -25,10 +25,9 @@ principles every layer obeys.
    crosses a fanning hop is rejected at save time, a revisiting (circular) path is
    rejected at save time as a circular definition, and an unproven hop is accepted
    with a warning and the query-time backstop (spec: `models/column-definitions`).
-   Revisits are **frame-local**: each spelled path — a query path from its root, a
-   definition (column, filter or saved measure) from its declaring dataset — is
-   judged alone; composing a definition onto a path is never a revisit (from root
-   `a`, `b.d` with `d ≔ a.x` reads a second `a`).
+   Revisits are **frame-local**: each definition (column, filter or saved measure) is judged alone, from its
+   declaring dataset; composing a definition onto a path is never a revisit (from root `a`, `b.d` with `d ≔ a.x`
+   reads a second `a`). A query path is never judged: it is taken as written (Principle 1).
    A **windowed column** — one whose definition is a window function — is a function of its declaring dataset's rows (Axiom 3.3), evaluated over them before any join, query filter or aggregation reads it, and is then read as a column in every position; a dataset filter reading one reads that dataset (3.3).
    A window with no aggregate-valued argument or key written anywhere else is homed on one dataset: in a definition its declaring dataset, whose windowed column it is; in a query — a **query window** — the one its references are anchored at (Principle 1; anchors apart meet as in 2.6), over its rows the query's field filters keep (Axiom 14). It is illegal with none.
    [enforced: test:tests/test_dev1836_producer_execution.py]
@@ -71,8 +70,7 @@ principles every layer obeys.
      **cancellation**: a qualifier naming a dataset already on its path reads that
      row (`a.b.a ≡ a`) rather than re-joining, any other unreachable qualifier
      read as a query reference (Principle 1). Only definition defaults cancel — a revisiting
-     query path is refused (its anchor is no revisit, Principle 1), a revisiting
-     `DatasetField.sql` likewise.
+     query path is taken as written (Principle 1), a revisiting `DatasetField.sql` refused (Axiom 1).
      It is counted over that
      dataset's rows. A **ranked** aggregation (`first`, `last`) picks the value of the home row with the least or greatest **ranking key**, which must be determined by the home and never widens it; the aggregation's own `partition_by=` is not an input.
      A source with no row-level leaf is a second-order aggregation: its home is the
@@ -318,14 +316,17 @@ principles every layer obeys.
     A query-declared INNER join `J` is the field filter `matched(r.J)` — some row is reached along `r.J`, `r` the route from each dataset the filter restricts to `J`'s declaring dataset — and never changes how `J` is traversed. [enforced: test:tests/test_dev2102_query_inner_joins.py]
     A measure a stage carries from its population counts only the rows associated with the stage's rows, whatever restricts them (its filters, its row limit or offset, or a restricted population of its own). [enforced: test:tests/test_slayer_sql_measures.py]
 15. **Time spine**: the spine is the dataset of all instants, keyed by its
-    instant. A dataset's axis — its declared default time column, else its
-    sole one — joins it to-one; an expression is never an axis, so a spine dimension over one is a type error; a dataset reaches the spine by its nearest axis on a to-one chain, else by association (Axiom 8) across its nearest **fanning axis** (one reached across a fanning hop), equal distances failing loudly, and a path may begin or end at the spine but never cross it. The spine has no countable rows. A query with spine dimensions has population `spine × P`, P named, else inferred per Axiom 12 from its other dimensions; its spine bounds are field filters (Axiom 14), and it must bound the spine from below. A member of an operand grain finer than its consumer is **filled** when it is a spine bucket, its fill set the in-frame buckets, or is written `fill(k, V)`, its fill set `V`'s distinct non-NULL values over the rows the field filters keep; a coarser bucket of its column is derived from it, never crossed, and filled cells never add a query row (12.4). A query with a filled spine member must bound the spine from below too.
+    instant. A dataset's axis — the time column a composite dataset it is read through assigns it, else its declared default time column, else its sole one — joins it to-one; an expression is never an axis, so a spine dimension over one is a type error; a dataset reaches the spine by its nearest axis on a to-one chain, else by association (Axiom 8) across its nearest **fanning axis** (one reached across a fanning hop), equal distances failing loudly, and a path may begin or end at the spine but never cross it. The spine has no countable rows. A query with spine dimensions has population `spine × P`, P named, else inferred per Axiom 12 from its other dimensions; its spine bounds are field filters (Axiom 14), and it must bound the spine from below. A member of an operand grain finer than its consumer is **filled** when it is a spine bucket, its fill set the in-frame buckets, or is written `fill(k, V)`, its fill set `V`'s distinct non-NULL values over the rows the field filters keep; a coarser bucket of its column is derived from it, never crossed, and filled cells never add a query row (12.4). A query with a filled spine member must bound the spine from below too.
     [enforced: test:tests/test_dev2015_time_spine.py]
     [enforced: test:tests/test_dev2119_time_spine.py]
     [enforced: test:tests/test_dev2218_spine_rows.py]
     [enforced: test:tests/test_dev2218_fanning_axis.py]
     [enforced: test:tests/test_filled_inner_levels.py]
+    [enforced: test:tests/test_composite_time_axis.py]
 16. **Joined relations**: a population may be a **joined relation** `J`: aliased datasets and stages under any SQL join and field predicate, its rows SQL's rows. `J` is a dataset (Axiom 4 counts its rows). Each alias `a` is a to-one hop `J.a` on its operand's row identity (primary key, else a per-query row number), absent where `a` is null-padded; `a`'s rows are those `J` reaches, so a measure through `a` associates over `J`'s filtered rows (Axiom 8). [enforced: test:tests/test_dev2501_joined_relations.py]
+17. **Composite datasets**: a composite dataset is a dataset defined over **member** datasets and read as the query over them it stands for, reaching only the members, fields, metrics and relationships it declares; a member read through it holds the rows its rows reach. Its rows are: by **key**, the distinct key tuples with no NULL part its members hold (those of a member declared **complete** alone), each member related on the key; by **shared relationships**, its members' rows stacked, a shared relationship — to a dataset, else to the distinct values its members bind — followed from each row through its own member; by **base**, its base member's rows, the other members reached over relationships it declares; else those of the joined relation (Axiom 16) it declares.
+    [enforced: test:tests/test_composite_datasets.py]
+    [enforced: test:tests/test_law_composites_are_ordinary.py]
 
 ## 3. Laws
 
@@ -395,7 +396,8 @@ All code, old and new, MUST obey these.
    datasets: by its sole Ossie path (Ossie precedence, Principle 4), else its only
    to-one path, else its only route, else the reference is refused as ambiguous. Paths are counted up to path
    identity (Axiom 3.4), each taken by its shortest member, two equally short members leaving it ambiguous; a
-   written route is taken as written. Only when declared relationships give no route are
+   written route is taken as written, each dataset it returns to a separate occurrence. Only when declared
+   relationships give no route are
    inherited ones added, a single inherited relationship joining the reader to
    the anchor taken first; with no route at all the anchor is unrelated
    (Axiom 3.1). A bare name is a metric: a name some entry of the same query declares, read alike in every position but that entry's own and never in a cycle, else a model-scoped metric of the query's datasource. A resolved path is
@@ -410,6 +412,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev2501_joined_relations.py]
    [enforced: test:tests/test_dev2618_source_anchor_reads.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
+   [enforced: test:tests/test_written_route_revisits.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
    [enforced: test:tests/test_law_one_query_namespace.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]

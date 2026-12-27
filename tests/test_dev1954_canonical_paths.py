@@ -125,7 +125,7 @@ class TestCanonicalPathHelper:
     ])
     def test_canonical_path(self, root, path, expected) -> None:
         M = _mbn()
-        chain = walk(root=M[root], path=path, datasets_by_name=M)
+        chain = walk(root=M[root], path=path, datasets_by_name=M, judge_revisits=True)
         assert chain is not None
         assert relationship_walker.canonical_path(chain) == expected
 
