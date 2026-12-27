@@ -353,4 +353,5 @@ loads the dataset from it as a plain SQL dataset and warns.
 
 - [Datasets](datasets.md): the keys every dataset has.
 - [Import from Cube](../cube/cube_import.md): Cube views import as composite datasets.
+- [Import from Looker](../lookml/lookml_import.md): Looker explores import as composite datasets.
 - [Time](time.md#time-spine): how each dataset joins the time spine.
