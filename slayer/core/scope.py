@@ -64,7 +64,7 @@ class InheritedEdge(BaseModel):
         return DatasetRelationship(
             to=self.to, from_columns=list(self.from_columns), to_columns=list(self.to_columns), name=self.name,
             join_type=self.join_type, cardinality=self.cardinality, trusted=self.trusted, condition=self.condition,
-        ).as_inherited(self.origin, lost_name=self.lost_name)
+        ).as_inherited(origin=self.origin, lost_name=self.lost_name)
 
 
 class StageField(BaseModel):

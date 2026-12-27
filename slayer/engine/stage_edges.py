@@ -36,7 +36,7 @@ def pass_through(
     except AmbiguousRelationshipPathError:
         return None
     if chain is None or (isinstance(key, FieldSqlKey) and not _renamed_base(
-            datasets_by_name.get(chain[-1].to) if chain else root, leaf)):
+            dataset=datasets_by_name.get(chain[-1].to) if chain else root, leaf=leaf)):
         return None
     return PassThrough(path=tuple(chain), field=leaf)
 
@@ -104,7 +104,7 @@ def _cardinality(
     edge: OrientedRelationship, *, keys: Sequence[str], grain: Optional[Sequence[str]],
 ) -> Optional[RelationshipCardinality]:
     """The target side keeps the edge's arity; the stage side is one iff the grain is covered by the key."""
-    target_one = _one(edge.cardinality, target_side=True)
+    target_one = _one(cardinality=edge.cardinality, target_side=True)
     if target_one is None:
         return None
     stage_one = grain is not None and set(grain) <= set(keys)
@@ -118,9 +118,9 @@ def inherited_edges(
     """Every edge touching a dataset the stage reads whose key the stage passes through, oriented from the stage."""
     if root is None:
         return ()
-    out = _candidates(fields, root=root, grain=grain, datasets_by_name=datasets_by_name)
+    out = _candidates(fields=fields, root=root, grain=grain, datasets_by_name=datasets_by_name)
     keeps = _name_keepers([inherited for inherited, _, _ in out])
-    return tuple(inherited if i in keeps else _unnamed(inherited, edge=edge, own=own)
+    return tuple(inherited if i in keeps else _unnamed(inherited=inherited, edge=edge, own=own)
                  for i, (inherited, edge, own) in enumerate(out))
 
 
@@ -141,7 +141,7 @@ def _candidates(
                 continue
             own = names.get(key, {})
             for edge in neighbors(dataset=dataset, datasets_by_name=datasets_by_name):
-                inherited = _inherit(edge, at=key, names=names, grain=grain, datasets_by_name=datasets_by_name)
+                inherited = _inherit(edge=edge, at=key, names=names, grain=grain, datasets_by_name=datasets_by_name)
                 if inherited is None:
                     continue
                 # One source edge is inherited once per key mapping; mappings the relationships equate are one mapping.
@@ -169,7 +169,7 @@ def _name_keepers(edges: Sequence[InheritedEdge]) -> set[int]:
 
 def _unnamed(inherited: InheritedEdge, *, edge: OrientedRelationship, own: Mapping[str, str]) -> InheritedEdge:
     """``inherited`` without its name, its condition spelled by its target."""
-    condition = _stage_condition(edge, own=own, name=None) if edge.condition is not None else None
+    condition = _stage_condition(edge=edge, own=own, name=None) if edge.condition is not None else None
     return inherited.model_copy(update={"name": None, "lost_name": inherited.name, "condition": condition})
 
 
@@ -221,18 +221,18 @@ def _inherit(
         return None
     own, proxy = names.get(at, {}), names.get((*at, _edge_id(edge)), {})
     picked = [own.get(d) or proxy.get(t) for d, t in edge.column_pairs]
-    declaration = _declaration(edge, datasets_by_name)
+    declaration = _declaration(edge=edge, datasets_by_name=datasets_by_name)
     if declaration is None or any(c is None for c in picked):
         return None
-    origin = _origin(edge, declaration, datasets_by_name)
-    condition = _stage_condition(edge, own=own, name=origin.name) if edge.condition is not None else None
+    origin = _origin(edge=edge, declaration=declaration, datasets_by_name=datasets_by_name)
+    condition = _stage_condition(edge=edge, own=own, name=origin.name) if edge.condition is not None else None
     if (edge.condition is not None and condition is None) or (not picked and condition is None):
         return None
     from_columns = tuple(c for c in picked if c is not None)
     return InheritedEdge(
         to=edge.to, from_columns=from_columns, to_columns=tuple(t for _, t in edge.column_pairs), name=origin.name,
         join_type=JoinType.LEFT if declaration.query_local else edge.join_type,
-        cardinality=_cardinality(edge, keys=from_columns, grain=grain),
+        cardinality=_cardinality(edge=edge, keys=from_columns, grain=grain),
         trusted=edge.trusted,
         origin=origin,
         condition=condition,
