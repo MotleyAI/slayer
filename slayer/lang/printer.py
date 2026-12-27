@@ -256,7 +256,7 @@ def _nested_aggregate(node: Any, windows: Set[int]) -> bool:
 
 
 #: Stands for the ``i``-th aggregation call while the rest of an expression prints.
-_MARK = "zzslayeragg{}zz"
+_MARK = "zzslayeragg{}"
 
 
 def _counted_once(text: str) -> str:
@@ -265,29 +265,33 @@ def _counted_once(text: str) -> str:
     tree = _parsed(text)
     if tree is None or isinstance(tree, (Ref, DottedRef)):
         return text
+    mark = _MARK
+    while mark.format("") in text:  # a name the query's own text does not hold
+        mark = f"z{mark}"
     calls: List[AggCall] = []
-    marked = _marked(tree, calls)
+    marked = _marked(tree, calls, mark=mark)
     if not calls:
         return text
     out = canonical_metric_text(marked)
-    for i, call in enumerate(calls):
-        out = out.replace(_MARK.format(i), f"AGG({canonical_metric_text(call)})")
+    for i, call in reversed(list(enumerate(calls))):  # the longer index first: mark 1 is a prefix of mark 10
+        out = out.replace(mark.format(i), f"AGG({canonical_metric_text(call)})")
     return out
 
 
-def _marked(node: Any, calls: List[AggCall]) -> Any:
+def _marked(node: Any, calls: List[AggCall], *, mark: str) -> Any:
     if isinstance(node, AggCall) and node.agg.upper() not in ("METRIC", "GROUPING"):
         calls.append(node)
-        return Ref(name=_MARK.format(len(calls) - 1))
+        return Ref(name=mark.format(len(calls) - 1))
     if isinstance(node, WindowCall) and isinstance(node.function, AggCall):
-        function = node.function.model_copy(update={f: _marked(getattr(node.function, f), calls)
+        function = node.function.model_copy(update={f: _marked(getattr(node.function, f), calls, mark=mark)
                                                     for f in ("source", "args", "kwargs", "filter")})
-        return node.model_copy(update={"function": function, "partition": _marked(node.partition, calls),
-                                       "order": _marked(node.order, calls)})
+        return node.model_copy(update={"function": function, "partition": _marked(node.partition, calls, mark=mark),
+                                       "order": _marked(node.order, calls, mark=mark)})
     if isinstance(node, tuple):
-        return tuple(_marked(n, calls) for n in node)
+        return tuple(_marked(n, calls, mark=mark) for n in node)
     if isinstance(node, BaseModel):
-        return node.model_copy(update={f: _marked(getattr(node, f), calls) for f in type(node).model_fields})
+        return node.model_copy(update={f: _marked(getattr(node, f), calls, mark=mark)
+                                       for f in type(node).model_fields})
     return node
 
 

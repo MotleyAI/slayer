@@ -312,6 +312,21 @@ async def test_a_naked_aggregate_beside_a_subquery_keeps_sqls_rows(scott: Slayer
     assert_one(response.warnings, alias="m", texts=("SUM(m.sal)", "'s'", "AGG(SUM(m.sal))"))
 
 
+@MODULE_LOOP
+@pytest.mark.parametrize("text", [
+    "SELECT job AS j, SUM(sal) AS s, (SELECT COUNT(*) FROM scott_model.dept) AS n FROM scott_model.emp "
+    "GROUP BY job ORDER BY 1",
+    f"SELECT e.job, SUM(m.sal) AS s, (SELECT COUNT(*) FROM scott_model.dept) AS n FROM {J} GROUP BY e.job ORDER BY 1",
+], ids=["one relation", "a written join"])
+async def test_ordering_by_an_item_beside_a_scalar_subquery_deprecates_nothing(scott: SlayerQueryEngine,
+                                                                              text: str) -> None:
+    response = await run(scott, text)
+    jobs = [row[0] for row in result_rows(response)]
+    assert jobs == sorted(jobs)
+    assert len(jobs) >= 4
+    assert [w for w in response.warnings if w.kind == "deprecated_input"] == []
+
+
 # --------------------------------------------------------------------------- #
 # native_names changes no aggregate's value over a written join
 # --------------------------------------------------------------------------- #

@@ -175,3 +175,11 @@ async def test_an_unnest_query_round_trips(shop: SlayerQueryEngine, backend: str
     if lists:
         lists_only(backend)
     assert await round_trip_problem(shop, query) is None
+
+
+def test_an_aggregation_prints_inside_agg_beside_any_text() -> None:
+    """A name or a string of the query's own never stands for an aggregation."""
+    query = {"population": self_join("inner"), "metrics": [
+        {"metric": "CASE WHEN max(m.job) = 'zzslayeragg0' THEN sum(m.sal) ELSE 0 END", "alias": "x"}]}
+    assert "'zzslayeragg0'" in to_slayer_sql(query)
+    assert "AGG(sum(m.sal))" in to_slayer_sql(query)

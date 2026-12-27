@@ -1692,7 +1692,10 @@ class _SelectLowering:
         dataset = self.source.dataset
         misread = dataset is not None and item.native is not None and any(
             f.casefold() == item.native.casefold() for f in dataset.fields)
-        return item.native if item.native is not None and not misread else text_of(item.tree)
+        # Read back from a stage under its own name: the alias is that stage's column too.
+        own = isinstance(item.tree, DottedRef) and len(item.tree.parts) == 2 and item.native is not None \
+            and item.tree.parts[1].casefold() == item.native.casefold() and self.owner.is_stage(item.tree.parts[0])
+        return item.native if item.native is not None and not misread and not own else text_of(item.tree)
 
     async def order_key(self, expr: SqlExpr) -> str:
         tree = expr.tree

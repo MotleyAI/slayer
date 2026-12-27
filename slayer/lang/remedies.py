@@ -15,7 +15,7 @@ from slayer.lang.native import WrittenPart
 from slayer.lang.staged_joins import naked_aggregates
 
 #: A raw-row column the lowering added, with the relation it is read through.
-_ADDED = re.compile(r"(?:\b\w+\.)?\b(_r\d+)\b")
+_ADDED = re.compile(r"(?:\b(?:sql_stage_\d+|_rows\d*)\.|(?<![\w.]))(_r\d+)\b")
 _BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
 _SPLIT = "split the condition into AND-ed conditions that each resolve in one typing"
 _RAW_ROWS = "aggregate the statement with GROUP BY"
