@@ -54,6 +54,7 @@
      "source": "\"Customers\"",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -95,6 +96,7 @@
        "whole_periods_only": false
       }
      ],
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -122,6 +124,7 @@
      "source": "crm_seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -233,6 +236,7 @@
      "source": "customers",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -394,6 +398,7 @@
      "source": "items",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -549,6 +554,7 @@
      "source": "orders",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -687,6 +693,7 @@
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -790,6 +797,7 @@
      "source": "regions_link",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -892,6 +900,7 @@
      "source": "\"Customers\"",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -933,6 +942,7 @@
        "whole_periods_only": false
       }
      ],
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -960,6 +970,7 @@
      "source": "crm_seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1071,6 +1082,7 @@
      "source": "customers",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1232,6 +1244,7 @@
      "source": "items",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1387,6 +1400,7 @@
      "source": "orders",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1525,6 +1539,7 @@
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1628,6 +1643,7 @@
      "source": "regions_link",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -1702,6 +1718,7 @@
      "source": "bar",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1729,6 +1746,7 @@
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1784,6 +1802,7 @@
      "source": "seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -1856,6 +1875,7 @@
      "source": "bar",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1883,6 +1903,7 @@
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -1938,6 +1959,7 @@
      "source": "seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -2038,6 +2060,7 @@
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -2123,6 +2146,7 @@
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -2208,6 +2232,7 @@
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2235,6 +2260,7 @@
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2290,6 +2316,7 @@
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -2371,6 +2398,7 @@
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2398,6 +2426,7 @@
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2453,6 +2482,7 @@
      "source": "foo",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -2534,6 +2564,7 @@
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2561,6 +2592,7 @@
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2699,6 +2731,7 @@
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }
@@ -2778,6 +2811,7 @@
      "source": "\"Foo\"",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2805,6 +2839,7 @@
      "source": "a_seed",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     },
@@ -2943,6 +2978,7 @@
      "source": "regions",
      "source_kind": null,
      "source_queries": null,
+     "source_statement": null,
      "unique_keys": [],
      "version": 37
     }

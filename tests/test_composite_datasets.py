@@ -226,6 +226,85 @@ async def test_a_second_hop(shop: SlayerQueryEngine, backend: str) -> None:
     assert_rows(response, [("North", 150), ("South", 70)], backend=backend, ordered=False)
 
 
+async def test_a_base_told_apart_by_a_unique_key(backend: Backend, tmp_path: Path) -> None:
+    base = plain_definitions()["orders"]
+    fields = [{**f, "not_null": True} if f["name"] == "id" else f for f in base["fields"]]
+    orders = {**base, "fields": fields, "primary_key": [], "unique_keys": [["id"]]}
+    definition = {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[definition], datasets=plain_datasets(orders=orders)) as engine:
+        response = await engine.execute({"population": "desk", "metrics": ["count(desk.*)", "sum(desk.orders.amount)"]})
+    assert_rows(response, [(4, 225)], backend=backend)
+
+
+@pytest.mark.parametrize("filters", [[], ["by_customer.total > 0"]], ids=["unfiltered", "filtered"])
+async def test_a_grouped_base_keeps_its_null_group(backend: Backend, tmp_path: Path, filters: list[str]) -> None:
+    grouped = SlayerDataset.model_validate({"name": "by_customer", "data_source": SHOP_DS, "source_queries": [{
+        "population": "orders", "dimensions": [{"field": "orders.customer_id", "alias": "customer_id"}],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]}]})
+    definition = {"name": "totals", "data_source": SHOP_DS, "filters": filters,
+                  "composite": {"base": "by_customer", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(grouped)
+        await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "totals", "metrics": ["count(totals.*)"],
+                                         "dimensions": ["totals.by_customer.customer_id", "totals.by_customer.total"]})
+    assert_rows(response, [(1, 150, 1), (2, 70, 1), (None, 5, 1)], backend=backend, ordered=False)
+
+
+async def test_a_base_grouped_by_an_unaliased_time_dimension(backend: Backend, tmp_path: Path) -> None:
+    grouped = SlayerDataset.model_validate({"name": "by_month", "data_source": SHOP_DS, "source_queries": [{
+        "population": "orders", "time_dimensions": [month("orders.order_date")],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]}]})
+    definition = {"name": "monthly", "data_source": SHOP_DS, "composite": {"base": "by_month", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(grouped)
+        await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "monthly", "metrics": ["count(monthly.*)",
+                                                                              "sum(monthly.by_month.total)"]})
+    assert_rows(response, [(3, 225)], backend=backend)
+
+
+async def test_a_base_grouped_by_an_unaliased_path_dimension(backend: Backend, tmp_path: Path) -> None:
+    grouped = SlayerDataset.model_validate({"name": "by_name", "data_source": SHOP_DS, "source_queries": [{
+        "population": "orders", "dimensions": ["orders.customers.name"],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]}]})
+    definition = {"name": "named", "data_source": SHOP_DS, "composite": {"base": "by_name", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(grouped)
+        await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "named", "metrics": ["count(named.*)",
+                                                                            "sum(named.by_name.total)"]})
+    assert_rows(response, [(3, 225)], backend=backend)
+
+
+async def test_the_bases_own_dataset_as_a_member(backend: Backend, tmp_path: Path) -> None:
+    definition = {"name": "people", "data_source": SHOP_DS, "composite": {"base": "customers", "members": [
+        {"dataset": "customers", "alias": "referrer", "on": {"region_id": "id"}, "cardinality": "many_to_one"}]}}
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "people",
+                                         "dimensions": ["people.customers.name", "people.referrer.name"],
+                                         "order": asc("people.customers.name")})
+    assert_rows(response, [("Ann", "Ann"), ("Bob", "Bob"), ("Cy", "Ann")], backend=backend)
+
+
+async def test_a_query_over_a_base_composite_as_a_member(backend: Backend, tmp_path: Path) -> None:
+    cust_view = {**plain_definitions()["customers"], "name": "cust_view", "relationships": []}
+    people = {"name": "people", "data_source": SHOP_DS,
+              "composite": {"base": {"dataset": "cust_view", "alias": "cust"}, "members": []}}
+    gold_view = {"name": "gold_view", "data_source": SHOP_DS, "source_queries": [
+        {"population": "people", "dimensions": [{"field": "people.cust.id", "alias": "id"},
+                                                {"field": "people.cust.tier", "alias": "tier"}],
+         "filters": ["people.cust.tier = 'gold'"]}]}
+    desk = {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": [
+        {"dataset": "gold_view", "alias": "gold", "on": {"customer_id": "id"}, "cardinality": "many_to_one"}]}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        for definition in (cust_view, people, gold_view, desk):
+            await engine.save_dataset(SlayerDataset.model_validate(definition))
+        response = await engine.execute({"population": "desk", "dimensions": ["desk.gold.tier"],
+                                         "metrics": ["count(desk.orders.*)"]})
+    assert_rows(response, [("gold", 2), (None, 2)], backend=backend, ordered=False)
+
+
 async def test_one_dataset_under_two_aliases_joins_twice(backend: Backend, tmp_path: Path) -> None:
     definition = {"name": "payments", "data_source": SHOP_DS,
                   "composite": {"base": "orders", "members": [
