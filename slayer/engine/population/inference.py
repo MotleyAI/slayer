@@ -21,7 +21,6 @@ from slayer.core.enums import JoinType
 from slayer.core.errors import (
     AmbiguousReferenceError,
     AmbiguousRelationshipPathError,
-    CircularRelationshipPathError,
     MissingInstantError,
     PopulationErrorReason,
     PopulationInferenceError,
@@ -33,7 +32,7 @@ from slayer.core.relationship_search import (
     HopFilter, UnaddressablePair, blocking_pairs, reachable, routes, shortest_route, unaddressable_pairs,
 )
 from slayer.core.relationship_walker import (
-    OrientedRelationship, canonical_path, provably_to_one, reverse_token, terminal_dataset, walk, with_list_children,
+    OrientedRelationship, canonical_path, provably_to_one, reverse_token, walk, walk_terminal, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
@@ -198,11 +197,15 @@ def _computed_dimension_refs(expression: str, *, root: str | None) -> list[str]:
 def _walk_terminal_dataset(
     path: list[str], *, datasets_by_name: dict[str, SlayerDataset]
 ) -> SlayerDataset | None:
-    """Dataset at the end of a dotted ``path`` (a dataset name then relationship tokens), or None."""
+    """Dataset at the end of a dotted ``path`` (a dataset name then relationship tokens, taken as written), or None."""
     root = datasets_by_name.get(path[0]) if path else None
     if root is None:
         return None
-    return terminal_dataset(root=root, path=path[1:], datasets_by_name=datasets_by_name)
+    try:
+        found = walk_terminal(root=root, path=path[1:], datasets_by_name=datasets_by_name, judge_revisits=False)
+    except AmbiguousRelationshipPathError:
+        return None
+    return None if found is None else found[0]
 
 
 def _is_saved_metric_ref(ref: str, *, datasets_by_name: dict[str, SlayerDataset]) -> bool:
@@ -341,10 +344,10 @@ def _walk_to_one(
     ``_NO_EDGE`` distinguishes a path that does not resolve from a resolved-but-unsafe (``_UNREACHABLE``) one.
     """
     try:
-        chain = walk(root=start, path=tokens, via=via, datasets_by_name=datasets_by_name)
+        chain = walk(root=start, path=tokens, via=via, datasets_by_name=datasets_by_name, judge_revisits=False)
     except AmbiguousRelationshipPathError:
         return (None, _AMBIGUOUS, ())
-    except (CircularRelationshipPathError, MissingInstantError):
+    except MissingInstantError:
         return (None, _UNREACHABLE, ())
     if chain is None:
         return (None, _NO_EDGE, ())
@@ -442,12 +445,13 @@ def item_blockers(*, root: str, item: str, datasets_by_name: dict[str, SlayerDat
     if not isinstance(first, str):
         return []
     try:
-        if walk(root=start, path=rest, via=route, datasets_by_name=datasets_by_name) is not None or len(path) > 1:
+        if walk(root=start, path=rest, via=route, datasets_by_name=datasets_by_name,
+                judge_revisits=False) is not None or len(path) > 1:
             return []
     except AmbiguousRelationshipPathError as e:
         return [p for p in unaddressable_pairs(datasets_by_name=datasets_by_name)
                 if {p.source_dataset, p.to} == {e.source_dataset, e.target_dataset}]
-    except (CircularRelationshipPathError, MissingInstantError):
+    except MissingInstantError:
         return []
     return blocking_pairs(root=start, target=first, datasets_by_name=datasets_by_name)
 
@@ -1041,12 +1045,10 @@ def _linking_chain(
     source, target = datasets_by_name[reader], datasets_by_name[anchor]
     try:
         reached = anchor_route(reader=source, anchor=target, datasets_by_name=datasets_by_name)
-        chain = walk(root=source, path=list(reached.route), datasets_by_name=datasets_by_name)
+        chain = walk(root=source, path=list(reached.route), datasets_by_name=datasets_by_name, judge_revisits=False)
     except (UnresolvableDimensionRelationshipError, AmbiguousRelationshipPathError):
         ambiguous.update(dict.fromkeys(explicit_spellings(reader=source, anchor=target,
                                                           datasets_by_name=datasets_by_name)))
-        return None
-    except CircularRelationshipPathError:
         return None
     return None if reached.unrelated or chain is None else list(chain)
 
@@ -1100,8 +1102,8 @@ def _linkage_of(
     for anchor, route in members:
         tokens = [*canonical_path(branch[anchor]), *route]
         try:
-            chain = walk(root=root, path=tokens, datasets_by_name=datasets_by_name)
-        except (AmbiguousRelationshipPathError, CircularRelationshipPathError):
+            chain = walk(root=root, path=tokens, datasets_by_name=datasets_by_name, judge_revisits=False)
+        except AmbiguousRelationshipPathError:
             return None
         if chain is None:
             return None
@@ -1118,8 +1120,8 @@ def _steps(
 ) -> Optional[list[tuple[tuple, bool, str]]]:
     """``path``'s hops from ``root`` as (occurrence, walked forward, dataset reached); ``None`` when it does not walk."""
     try:
-        chain = walk(root=root, path=list(path), datasets_by_name=datasets_by_name)
-    except (AmbiguousRelationshipPathError, CircularRelationshipPathError, UnresolvableDimensionRelationshipError):
+        chain = walk(root=root, path=list(path), datasets_by_name=datasets_by_name, judge_revisits=False)
+    except (AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError):
         return None
     return None if chain is None else [
         (_occurrence(e), e.source_dataset == e.declaring_dataset, e.to) for e in chain]

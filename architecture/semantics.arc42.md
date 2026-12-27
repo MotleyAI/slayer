@@ -25,10 +25,9 @@ principles every layer obeys.
    crosses a fanning hop is rejected at save time, a revisiting (circular) path is
    rejected at save time as a circular definition, and an unproven hop is accepted
    with a warning and the query-time backstop (spec: `models/column-definitions`).
-   Revisits are **frame-local**: each spelled path — a query path from its root, a
-   definition (column, filter or saved measure) from its declaring dataset — is
-   judged alone; composing a definition onto a path is never a revisit (from root
-   `a`, `b.d` with `d ≔ a.x` reads a second `a`).
+   Revisits are **frame-local**: each definition (column, filter or saved measure) is judged alone, from its
+   declaring dataset; composing a definition onto a path is never a revisit (from root `a`, `b.d` with `d ≔ a.x`
+   reads a second `a`). A query path is never judged: it is taken as written (Principle 1).
    A **windowed column** — one whose definition is a window function — is a function of its declaring dataset's rows (Axiom 3.3), evaluated over them before any join, query filter or aggregation reads it, and is then read as a column in every position; a dataset filter reading one reads that dataset (3.3).
    A window with no aggregate-valued argument or key written anywhere else is homed on one dataset: in a definition its declaring dataset, whose windowed column it is; in a query — a **query window** — the one its references are anchored at (Principle 1; anchors apart meet as in 2.6), over its rows the query's field filters keep (Axiom 14). It is illegal with none.
    [enforced: test:tests/test_dev1836_producer_execution.py]
@@ -71,8 +70,7 @@ principles every layer obeys.
      **cancellation**: a qualifier naming a dataset already on its path reads that
      row (`a.b.a ≡ a`) rather than re-joining, any other unreachable qualifier
      read as a query reference (Principle 1). Only definition defaults cancel — a revisiting
-     query path is refused (its anchor is no revisit, Principle 1), a revisiting
-     `DatasetField.sql` likewise.
+     query path is taken as written (Principle 1), a revisiting `DatasetField.sql` refused (Axiom 1).
      It is counted over that
      dataset's rows. A **ranked** aggregation (`first`, `last`) picks the value of the home row with the least or greatest **ranking key**, which must be determined by the home and never widens it; the aggregation's own `partition_by=` is not an input.
      A source with no row-level leaf is a second-order aggregation: its home is the
@@ -392,7 +390,8 @@ All code, old and new, MUST obey these.
    datasets: by its sole Ossie path (Ossie precedence, Principle 4), else its only
    to-one path, else its only route, else the reference is refused as ambiguous. Paths are counted up to path
    identity (Axiom 3.4), each taken by its shortest member, two equally short members leaving it ambiguous; a
-   written route is taken as written. Only when declared relationships give no route are
+   written route is taken as written, each dataset it returns to a separate occurrence. Only when declared
+   relationships give no route are
    inherited ones added, a single inherited relationship joining the reader to
    the anchor taken first; with no route at all the anchor is unrelated
    (Axiom 3.1). A bare name is a metric: a name some entry of the same query declares, read alike in every position but that entry's own and never in a cycle, else a model-scoped metric of the query's datasource. A resolved path is
@@ -407,6 +406,7 @@ All code, old and new, MUST obey these.
    [enforced: test:tests/test_dev2501_joined_relations.py]
    [enforced: test:tests/test_dev2618_source_anchor_reads.py]
    [enforced: test:tests/test_dev2212_home_routing.py]
+   [enforced: test:tests/test_written_route_revisits.py]
    [enforced: test:tests/test_dev2388_own_anchor.py]
    [enforced: test:tests/test_law_one_query_namespace.py]
 2. **Two expression layers**: Mode A, the datasource's own SQL (a definition's entry for that dialect, `filter`, dataset `filters`), vs Mode B, a SQL-compatible grammar (a definition's portable `sql`, query fields) — one canonical function library, extended never forked. [review]
