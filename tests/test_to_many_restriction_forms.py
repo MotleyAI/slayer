@@ -5,6 +5,7 @@ form returns the same rows)."""
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, cast
@@ -124,6 +125,30 @@ def _seed_duplicate_plan(db_path: str) -> None:
         con.close()
 
 
+_SIBLING_ORDER = ("INSERT INTO orders (id, customer_id, status, channel, amount, ordered_at, store_co, store_no) "
+                  "VALUES (20, 3, 'new', 'web', 1.0, '2024-03-06', 'B', 1)")
+
+
+def _seed_with_sibling(backend: str) -> Callable[[str], None]:
+    """dev1900's rows plus a non-``ok`` order of customer 3 (South, no region event reaching 50)."""
+    def seed(db_path: str) -> None:
+        _DEV1900_SEEDS[backend](db_path)
+        con = duckdb.connect(db_path) if backend == "duckdb" else sqlite3.connect(db_path)
+        try:
+            con.execute(_SIBLING_ORDER)
+            con.commit()
+        finally:
+            con.close()
+    return seed
+
+
+@contextlib.asynccontextmanager
+async def _sibling_order(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    async with seeded_exec_engine(dialect=backend, seed=_seed_with_sibling(backend),
+                                  datasets=dev1900_datasets()) as (e, _):
+        yield e
+
+
 @contextlib.asynccontextmanager
 async def _duplicate_plan(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
     async with seeded_exec_engine(dialect=backend, seed=_seed_duplicate_plan,
@@ -210,6 +235,9 @@ KINDS: dict[str, Kind] = {
     "materialised-branch-reduced-push": Kind(query={"population": "customers", "dimensions": ["orders.id"],
                                                     "filters": [REDUCED_PUSH_OR]},
                                              keys=("orders.id",), engine=_dev1900(), outer=("customers",)),
+    "materialised-branch-reduced-push-sibling": Kind(
+        query={"population": "customers", "dimensions": ["orders.id"], "filters": [REDUCED_PUSH_OR]},
+        keys=("orders.id",), engine=_sibling_order, outer=("customers",)),
     "materialised-untrusted-to-one": Kind(
         query={"population": "customers", "dimensions": ["customers.id", "customers.plans.level"],
                "filters": ["customers.plans.level = 'basic' or orders.status = 'new'"]},

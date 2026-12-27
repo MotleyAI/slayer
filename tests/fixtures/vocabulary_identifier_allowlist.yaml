@@ -704,6 +704,7 @@ carve_outs:
   - {name: _semi_join_form, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _semi_join_restricted, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: root_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
+  - {name: after_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}
   - {name: _root_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column_name, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _apply_joins, file: slayer/sql/generator.py, reason: "SQL JOIN as an operation"}

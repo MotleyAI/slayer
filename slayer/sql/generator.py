@@ -7248,24 +7248,31 @@ class SQLGenerator:
         padded = {parts.ops.alias(tuple(h.node_path)) for h in parts.hops if h.lateral is None
                   and any(tuple(h.node_path[: len(p)]) == p for p in null_extended)}
         for join in inner.args.get("joins") or []:
-            relation = join.this
-            alias = relation.alias_or_name
-            if alias not in padded:
-                continue
-            own = {id(n) for n in relation.walk()}
-            reads = {(c.name, bool(c.this.args.get("quoted"))): c for c in inner.find_all(exp.Column)
-                     if c.table == alias and not isinstance(c.this, exp.Star) and id(c) not in own}
-            dataset = parts.dataset_at(alias)
-            projections, changed = [], False
-            for (name, quoted), column in reads.items():
-                field = dataset.get_field(name) if dataset is not None else None
-                compound = field is not None and self._dialect.compound_type(field.datatype, field.db_type)
-                read = self._dialect.joined_operand_column(column.copy(), compound=compound)
-                changed = changed or read != column
-                projections.append(exp.alias_(read, exp.to_identifier(name, quoted=quoted)))
-            if changed:
-                join.set("this", exp.Subquery(this=exp.select(*projections).from_(relation.copy()),
-                                              alias=exp.TableAlias(this=exp.to_identifier(alias))))
+            if join.this.alias_or_name in padded:
+                read = self._padded_relation(join.this, inner=inner, parts=parts)
+                if read is not None:
+                    join.set("this", read)
+
+    def _padded_relation(self, relation: Expression, *, inner: exp.Select,
+                         parts: _SemiJoinParts) -> Optional[exp.Subquery]:
+        """``relation`` projecting the columns ``inner`` reads of it as an outer join's pad reads; ``None`` when that
+        reads them unchanged."""
+        alias = relation.alias_or_name
+        own = {id(n) for n in relation.walk()}
+        reads = {(c.name, bool(c.this.args.get("quoted"))): c for c in inner.find_all(exp.Column)
+                 if c.table == alias and not isinstance(c.this, exp.Star) and id(c) not in own}
+        dataset = parts.dataset_at(alias)
+        projections, changed = [], False
+        for (name, quoted), column in reads.items():
+            field = dataset.get_field(name) if dataset is not None else None
+            compound = field is not None and self._dialect.compound_type(field.datatype, field.db_type)
+            read = self._dialect.joined_operand_column(column.copy(), compound=compound)
+            changed = changed or read != column
+            projections.append(exp.alias_(read, exp.to_identifier(name, quoted=quoted)))
+        if not changed:
+            return None
+        return exp.Subquery(this=exp.select(*projections).from_(relation.copy()),
+                            alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
     def _join_keyed(self, select: exp.Select, *, keyed: _KeyedRestriction, allocator: AliasAllocator) -> exp.Select:
         """``select`` inner-joined to ``keyed`` on its columns, NULL matching NULL."""
