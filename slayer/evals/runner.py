@@ -7,6 +7,7 @@ import datetime as dt
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -223,29 +224,39 @@ async def run_evals(*, files: Sequence[Path], storage: str, selectors: Sequence[
     planned = select_trials(declaration, selectors=selectors, agents=agents)
     commands, problems = _command_problems(declaration, planned)
     problems += _credential_problems(declaration, planned)
-    if problems:
-        raise DeclarationProblems(problems)
+    stack = AsyncExitStack()
+    grader: Grader | None = None
     try:
-        async with open_grader(storage=storage) as grader:
-            progress = _Progress(declaration, planned)
-            writer = TrialWriter(output)
-            slots = asyncio.Semaphore(concurrency)
-            run_id = uuid.uuid4().hex
-
-            async def run_one(trial: PlannedTrial) -> None:
-                async with slots:
-                    record = await _trial(trial, declaration=declaration, command=commands[trial.agent_name],
-                                          grader=grader, storage=storage, run_id=run_id)
-                writer.write(record)
-                progress.add(trial, status=record.status, reason=record.reason)
-
-            try:
-                async with asyncio.TaskGroup() as group:  # one trial raising cancels the rest before the writer closes
-                    for trial in planned:
-                        group.create_task(run_one(trial))
-            finally:
-                writer.close()
-            print(progress.summary(output), flush=True)
-            return 0 if all(s == "pass" for s in progress.statuses.values()) else 1
+        grader = await stack.enter_async_context(open_grader(storage=storage))
     except GraderUnavailable as exc:
-        raise DeclarationProblems([Problem(message=str(exc))]) from exc
+        problems.append(Problem(message=str(exc)))
+    if problems or grader is None:
+        await stack.aclose()  # raised inside the open grader, they would come wrapped by its task group
+        raise DeclarationProblems(problems)
+    async with stack:
+        return await _run_trials(declaration, planned, commands=commands, grader=grader, storage=storage,
+                                 concurrency=concurrency, output=output)
+
+
+async def _run_trials(declaration: Declaration, planned: Sequence[PlannedTrial], *, commands: dict[str, list[str]],
+                      grader: Grader, storage: str, concurrency: int, output: Path) -> int:
+    progress = _Progress(declaration, planned)
+    writer = TrialWriter(output)
+    slots = asyncio.Semaphore(concurrency)
+    run_id = uuid.uuid4().hex
+
+    async def run_one(trial: PlannedTrial) -> None:
+        async with slots:
+            record = await _trial(trial, declaration=declaration, command=commands[trial.agent_name],
+                                  grader=grader, storage=storage, run_id=run_id)
+        writer.write(record)
+        progress.add(trial, status=record.status, reason=record.reason)
+
+    try:
+        async with asyncio.TaskGroup() as group:  # one trial raising cancels the rest before the writer closes
+            for trial in planned:
+                group.create_task(run_one(trial))
+    finally:
+        writer.close()
+    print(progress.summary(output), flush=True)
+    return 0 if all(s == "pass" for s in progress.statuses.values()) else 1

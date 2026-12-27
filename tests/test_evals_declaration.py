@@ -312,6 +312,25 @@ async def test_a_missing_agent_command_is_a_problem(tmp_path: Path) -> None:
     assert "remote_agent" in result.stderr
 
 
+def test_a_store_that_cannot_be_served_is_a_problem(tmp_path: Path) -> None:
+    path = eval_file(tmp_path / "evals.yaml", agents=[acp_agent("a", workdir=tmp_path, script={"turns": [answering()]})],
+                     evals=[an_eval("e")])
+    result = run_eval(path, "--storage", tmp_path / "no_store" / "slayer.db", "--output", tmp_path / "out.jsonl")
+    assert result.returncode == 1
+    assert "could not be served read-only" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert agent_events(tmp_path) == []
+
+
+def test_a_store_problem_is_reported_with_the_others(tmp_path: Path) -> None:
+    path = eval_file(tmp_path / "evals.yaml", agents=[_agent("remote_agent", command=["no-such-agent-binary-xyz"])],
+                     evals=[an_eval("e")])
+    result = run_eval(path, "--storage", tmp_path / "no_store" / "slayer.db", "--output", tmp_path / "out.jsonl")
+    assert result.returncode == 1
+    assert "no-such-agent-binary-xyz" in result.stderr
+    assert "could not be served read-only" in result.stderr
+
+
 async def test_missing_judge_credentials_are_a_problem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     store = await shop_store(tmp_path)

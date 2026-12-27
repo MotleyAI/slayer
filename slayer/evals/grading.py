@@ -136,10 +136,12 @@ class Grader:
 
 @asynccontextmanager
 async def open_grader(*, storage: str) -> AsyncGenerator[Grader]:
-    """A grader over ``storage``; raises :class:`GraderUnavailable` naming the server's error output."""
+    """A grader over ``storage``; raises :class:`GraderUnavailable` naming the server's error output, once the
+    client has closed (raised inside it, the client's task group would wrap it)."""
     command = server_command(storage)
     params = StdioServerParameters(command=command[0], args=command[1:], env=dict(os.environ))
     errlog = await asyncio.to_thread(tempfile.TemporaryFile, mode="w+", encoding="utf-8")
+    failure: str | None = None
     with errlog:
         async with AsyncExitStack() as stack:
             try:
@@ -149,8 +151,11 @@ async def open_grader(*, storage: str) -> AsyncGenerator[Grader]:
                     await session.initialize()
                     listed = await session.list_tools()
             except Exception as exc:  # noqa: BLE001  # NOSONAR(S5754) — any start failure is reported as one
-                raise GraderUnavailable(_start_failure(errlog, exc)) from exc
-            yield Grader(session=session, tools=[t.name for t in listed.tools])
+                failure = _start_failure(errlog, exc)
+            else:
+                yield Grader(session=session, tools=[t.name for t in listed.tools])
+    if failure is not None:
+        raise GraderUnavailable(failure)
 
 
 def _start_failure(errlog: Any, exc: BaseException) -> str:
