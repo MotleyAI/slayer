@@ -1998,10 +1998,11 @@ def _resolve_saved_metric(
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
+    stored = presence is None and metric.name not in terminal_dataset.query_local_names
     if presence is not None:
         # Read as the query reads its stage, anchored as written.
         parsed = _qualified(parsed, stage=terminal_dataset.spelling)
-    elif metric.name not in terminal_dataset.query_local_names:
+    elif stored:
         # A stored definition never sees a query's extensions.
         bundle = bundle.definition_view()
         terminal_dataset = terminal_dataset.definition_view()
@@ -2012,6 +2013,7 @@ def _resolve_saved_metric(
     if host_path == ():
         # Bare/local: metric lives on the host; bind inline at this scope.
         bound = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child)
+        bound = _stored_literals(bound) if stored else bound
         return bound if presence is None else _present_only(bound, presence=presence)
     # Cross-dataset: bind against the target, then read it from the host.
     target_scope = DatasetScope(population=terminal_dataset)
@@ -2021,7 +2023,14 @@ def _resolve_saved_metric(
         metric_ctx=child,
     )
     route = host_path if callable(host_path) else (lambda: cast(Tuple[str, ...], host_path))
-    return compose_frame(bound, frame=terminal_dataset.name, host_path=route)
+    return compose_frame(_stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host_path=route)
+
+
+def _stored_literals(key: ValueKey) -> ValueKey:
+    """``key`` with each literal marked as a stored definition's."""
+    if isinstance(key, LiteralKey):
+        return key if key.stored else key.model_copy(update={"stored": True})
+    return cast(ValueKey, key.map_children(_stored_literals))
 
 
 def _resolve_dotted_star(

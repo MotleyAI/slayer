@@ -682,7 +682,8 @@ class TestAbsentValue:
     async def _absent(self, storage: YAMLStorage, tmp_path, value: str) -> tuple[int, list[dict[str, Any]]]:
         datasource = await storage.get_datasource("testmysql")
         orders = await storage.get_dataset("orders", data_source="testmysql")
-        assert datasource is not None and orders is not None
+        assert datasource is not None
+        assert orders is not None
         fresh = YAMLStorage(base_dir=str(tmp_path))
         sample = {"sampled": ", ".join(self.STATUSES), "sampled_values": self.STATUSES, "distinct_count": 3}
         await fresh.save_dataset(orders.model_copy(update={"fields": [

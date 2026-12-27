@@ -34,8 +34,7 @@ SLayer often holds the field's complete value list in its samples, but the query
 - `slayer/core/warnings.py`: new `AbsentValueWarning` payload (`kind: absent_value`), its `UserWarning` twin, and
   its entry in `AnySlayerWarning`.
 - `slayer/engine/profiling.py`: a cache-only read of the caller-visible samples.
-- `slayer/engine/query_engine.py`, `slayer/engine/bundle_builder.py`: the loaded datasets carry exactly the
-  caller-visible samples.
+- `slayer/engine/query_engine.py`: the loaded datasets carry exactly the caller-visible samples.
 - `slayer/engine/bind_inputs.py`, `slayer/engine/elaborate_env.py`: the check over the query's final bound keys;
   `slayer/ir/prebound.py`, `slayer/ir/planned.py`, `slayer/engine/plan.py`: carrying the warnings to the response.
 - `slayer/engine/slayer_sql.py`: a SQL statement's warnings named at the statement part as written.

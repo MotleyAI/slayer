@@ -15,7 +15,7 @@ from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlV
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
-from slayer.core.warnings import ResponseTruncationWarning
+from slayer.core.warnings import AbsentValueWarning, ResponseTruncationWarning
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
@@ -423,11 +423,20 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
         queries = _engine_queries(conversion, limited)
         response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
                                         data_source=source)
-    if conversion.warnings:
-        response = response.model_copy(update={"warnings": [*response.warnings, *conversion.warnings]})
+    response = response.model_copy(update={"warnings": [*_placed(response.warnings, conversion=conversion),
+                                                        *conversion.warnings]})
     if explain:
         return _cut(response, cap, dry_run=dry_run)
     return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, dry_run=dry_run)
+
+
+def _placed(warnings: Sequence[Any], *, conversion: Conversion) -> List[Any]:
+    """``warnings`` of ``conversion``'s native queries, each absent-value one placed at the statement part behind it."""
+    out: List[Any] = []
+    for w in warnings:
+        written = conversion.written(w.part) if isinstance(w, AbsentValueWarning) and w.part is not None else None
+        out.append(w.at(written) if written is not None else w)
+    return out
 
 
 def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -> List[SlayerQuery | dict]:

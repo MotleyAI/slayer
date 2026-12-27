@@ -6,7 +6,9 @@ algebra type error raises here, each invoked at its family's original checkpoint
 
 from __future__ import annotations
 
+import difflib
 import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
@@ -150,7 +152,7 @@ from slayer.core.relationship_walker import walk_terminal
 from slayer.core.names import folded_collisions, match_name, match_path
 from slayer.core.refs import bucket_remedy, dotted_key_display, key_display, shown_field
 from slayer.core.scope import peek_dataset_field
-from slayer.core.warnings import DateOnlyMidnightWarning
+from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning
 from slayer.core.time_zones import check_bucketed_zones
 from slayer.core.time_points import (
     TIME_OF_DAY_FORMS, TIME_POINT_FORMS, Instant, Period, TimePoint, ceil_to, floor_to, is_date_only,
@@ -1723,6 +1725,83 @@ def date_only_notice(
     )
     return DateOnlyMidnightWarning(comparison=comparison, whole_day=whole_day, variables=list(variables),
                                    message=message)
+
+
+class SampledField(BaseModel):
+    """A TEXT field (or a list of TEXT's elements) by its qualified ``reference``, with its complete sample list."""
+
+    reference: str
+    values: List[str]
+
+
+#: The field whose complete samples a key's values are compared with: scalar (``False``) or list elements (``True``).
+SampledFn = Callable[[object, bool], Optional[SampledField]]
+_MEMBERSHIP_CALLS = frozenset({"contains", "contains_any", "contains_all"})
+
+
+def _folded(text: str) -> str:
+    """``text`` with case, accents and trailing spaces ignored."""
+    stripped = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return stripped.casefold().rstrip(" ")
+
+
+def _text_values(keys: Iterable[object]) -> List[str]:
+    return [k.value for k in keys if isinstance(k, LiteralKey) and isinstance(k.value, str) and not k.stored]
+
+
+def _compared(key: object, *, sampled: SampledFn) -> Tuple[Optional[SampledField], List[str], bool]:
+    """``(field, its compared text values, negated)`` for a comparison ``key``; no field for anything else."""
+    if isinstance(key, ArithmeticKey) and key.op in ("==", "!=") and len(key.operands) == 2:
+        left, right = key.operands
+        field, value = (sampled(left, False), right) if isinstance(right, LiteralKey) else (sampled(right, False), left)
+        return field, _text_values([value]), key.op == "!="
+    if isinstance(key, InKey):
+        return sampled(key.field, False), _text_values(key.values), key.negated
+    if isinstance(key, ScalarCallKey) and key.name in _MEMBERSHIP_CALLS and len(key.args) == 2:
+        listed, wanted = key.args
+        values = wanted.values if isinstance(wanted, ArrayLiteralKey) else (wanted,)
+        return sampled(listed, True), _text_values(values), False
+    return None, [], False
+
+
+def _suggestion(value: str, *, samples: Sequence[str], folds: bool) -> Optional[str]:
+    if not folds:
+        folded = next((s for s in samples if _folded(s) == _folded(value)), None)
+        if folded is not None:
+            return folded
+    return next(iter(difflib.get_close_matches(value, list(samples), n=1)), None)
+
+
+def _absent(field: SampledField, values: Sequence[str], *, folds: bool) -> List[str]:
+    """``values`` the field's samples lack under the database's text equality."""
+    held = {_folded(s) for s in field.values} if folds else set(field.values)
+    return [v for v in values if (_folded(v) if folds else v) not in held]
+
+
+def _with_negation(key: ValueKey, *, negated: bool) -> Iterator[Tuple[ValueKey, bool]]:
+    """Every key under ``key``, each with whether an odd number of ``not`` encloses it."""
+    yield key, negated
+    inner = not negated if isinstance(key, ArithmeticKey) and key.op == "not" else negated
+    for child in key.children():
+        yield from _with_negation(child, negated=inner)
+
+
+def absent_value_notices(
+    roots: Sequence[Tuple[QueryPart, ValueKey]], *, sampled: SampledFn, folds: bool,
+) -> List[AbsentValueWarning]:
+    """One notice per field and text value a comparison in ``roots`` tests that the field's complete samples lack
+    (``folds``: the database's equality ignores case, accents and trailing spaces)."""
+    out: Dict[Tuple[str, str], AbsentValueWarning] = {}
+    for part, root in roots:
+        for key, negated in _with_negation(root, negated=False):
+            field, values, flips = _compared(key, sampled=sampled)
+            for value in _absent(field, values, folds=folds) if field is not None else ():
+                assert field is not None
+                out.setdefault((field.reference, value), AbsentValueWarning.of(
+                    field=field.reference, value=value, part=part, negated=negated != flips,
+                    suggestion=_suggestion(value, samples=field.values, folds=folds),
+                ))
+    return list(out.values())
 
 
 def _time_operand(

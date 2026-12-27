@@ -605,6 +605,8 @@ class LiteralKey(_LeafKey, frozen=True):
     """
 
     value: Scalar = None
+    #: Written by a stored definition (a saved metric), not by the query: outside identity.
+    stored: bool = Field(default=False, exclude=True, repr=False)
 
     @property
     def phase(self) -> Phase:

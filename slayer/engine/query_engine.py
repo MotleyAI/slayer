@@ -165,6 +165,8 @@ from slayer.core.warnings import (
     SlayerWholeListWarning,
     SlayerDateOnlyMidnightWarning,
     SlayerTimeZoneUndeclaredWarning,
+    SlayerAbsentValueWarning,
+    AbsentValueWarning,
     DateOnlyMidnightWarning,
     TimeZoneUndeclaredWarning,
     SlayerWholePeriodsWarning,
@@ -194,6 +196,7 @@ from slayer.engine.cache import (
     RefreshResult,
     _CacheEntry,
 )
+from slayer.engine import profiling
 from slayer.engine.normalization import normalize_query, stale_spelling_warnings
 from slayer.engine.legacy_references import (
     Conversions, anchor_names, convert_refinement, qualified_input, stage_naming_datasets,
@@ -1101,6 +1104,8 @@ def _emit_python_warnings(response) -> None:
             _warnings_module.warn(SlayerDateOnlyMidnightWarning(w), stacklevel=outside_stacklevel())
         elif isinstance(w, TimeZoneUndeclaredWarning):
             _warnings_module.warn(SlayerTimeZoneUndeclaredWarning(w), stacklevel=outside_stacklevel())
+        elif isinstance(w, AbsentValueWarning):
+            _warnings_module.warn(SlayerAbsentValueWarning(w), stacklevel=outside_stacklevel())
 
 
 def _projection_ordered(expected: List[str], rows: List[Dict[str, Any]]) -> List[str]:
@@ -1399,8 +1404,9 @@ class SlayerQueryEngine:
         self.save_warning_providers: List[SaveWarningProvider] = []
 
     async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` as a query reads it: its concept queries rewritten, its unknown field types resolved."""
-        dataset = await self._read_dataset(dataset)
+        """``dataset`` as a query reads it: only the samples its caller may see, its concept queries rewritten, its
+        unknown field types resolved."""
+        dataset = await self._read_dataset(profiling.visible_samples(dataset, engine=self))
         return await self._unknown_types.resolve(dataset, storage=self.storage, client_for=self.client_for)
 
     async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
@@ -2306,6 +2312,10 @@ class SlayerQueryEngine:
         warnings.extend(WholeListWarning(operation=r.operation, list=r.list)
                         for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
         warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
+        absent: Dict[Tuple[str, str], AbsentValueWarning] = {}
+        for n in (n for p in plans for n in p.absent_values):
+            absent.setdefault((n.field, n.value), n)
+        warnings.extend(absent.values())
         warnings.extend(zone_warnings)
         warnings.extend(stale_spelling_warnings(list(dict.fromkeys([
             *(s for p in plans for s in p.stale_spellings), *render_stale_spellings,

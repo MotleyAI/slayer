@@ -109,7 +109,8 @@ def plan_query(
     prebound = elaborated.prebound
     update: Dict[str, Any] = {k: v for k, v in (("granularity_conflicts", prebound.granularity_conflicts),
                                 ("whole_list_reads", prebound.whole_list_reads),
-                                ("date_only_notices", prebound.date_only_notices)) if v}
+                                ("date_only_notices", prebound.date_only_notices),
+                                ("absent_values", prebound.absent_values)) if v}
     if elaborated.bundle is not bundle:
         update["stage_bundle"] = elaborated.bundle  # extended by the query's windowed columns
     return planned.model_copy(update=update) if update else planned
@@ -615,7 +616,10 @@ class _StagePlanner:
     ) -> PlannedQuery:
         with self._spelled(query, single=single) as spellings:
             planned = self._planned(query, bundle=bundle, single=single)
-        return planned.model_copy(update={"stale_spellings": spellings})
+        stage = self._refusal_stage(query)
+        absent = [w.model_copy(update={"part": w.part.model_copy(update={"stage": stage})})
+                  if w.part is not None and w.part.stage is None else w for w in planned.absent_values]
+        return planned.model_copy(update={"stale_spellings": spellings, "absent_values": absent})
 
     @contextlib.contextmanager
     def _spelled(self, query: SlayerQuery, *, single: bool) -> Generator[List[Any], None, None]:

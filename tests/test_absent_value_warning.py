@@ -41,7 +41,8 @@ class TestAnnounced:
         w = only(resp)
         assert (w["field"], w["value"], w["suggestion"], w["negated"]) == ("orders.status", "Completed", "completed",
                                                                             False)
-        assert w["location"].startswith("filter") and WRONG_CASE in w["location"], w["location"]
+        assert w["location"].startswith("filter"), w["location"]
+        assert WRONG_CASE in w["location"], w["location"]
         assert all(s in w["message"] for s in ("orders.status", "Completed", "completed")), w["message"]
 
     async def test_a_value_missing_outright(self, engine: SlayerQueryEngine) -> None:
@@ -62,7 +63,8 @@ class TestAnnounced:
                                       "orders.status NOT IN ('Completed')"])
     async def test_a_negated_comparison(self, engine: SlayerQueryEngine, filt: str) -> None:
         [w] = await _absent(engine, filt)
-        assert w["value"] == "Completed" and w["negated"] is True
+        assert w["value"] == "Completed"
+        assert w["negated"] is True
         assert "excludes nothing" in w["message"], w["message"]
 
     async def test_a_comparison_inside_a_metric(self, engine: SlayerQueryEngine) -> None:
@@ -215,7 +217,8 @@ class TestLists:
     ])
     async def test_negated_membership(self, duck: SlayerQueryEngine, filt: str) -> None:
         [w] = await _absent(duck, filt)
-        assert w["negated"] is True and "excludes nothing" in w["message"]
+        assert w["negated"] is True
+        assert "excludes nothing" in w["message"]
 
     async def test_an_element_present_is_quiet(self, duck: SlayerQueryEngine) -> None:
         assert await _absent(duck, "contains(orders.item_skus, 'JAF-002')") == []
@@ -240,7 +243,7 @@ class TestDatabaseEquality:
     @staticmethod
     async def _dry(ds_type: str, filt: str) -> list[dict[str, Any]]:
         async with shop_store("duckdb") as (storage, _, _):
-            extra = {"service_name": "x"} if ds_type == "oracle" else {}
+            extra: dict[str, Any] = {"service_name": "x"} if ds_type == "oracle" else {}
             await storage.save_datasource(DatasourceConfig(name=DS, type=ds_type, host="localhost", port=1,
                                                            username="u", password="p", **extra))
             eng = SlayerQueryEngine(storage=storage)

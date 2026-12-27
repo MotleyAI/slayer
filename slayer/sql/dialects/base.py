@@ -1300,6 +1300,9 @@ class SqlDialect(BaseModel):
     #: The instant type reads as its UTC wall clock where SLayer's timestamp is naive (BigQuery).
     naive_instant_reads: ClassVar[bool] = False
 
+    #: Default text equality ignores case, accents and trailing spaces (MySQL, MariaDB, SQL Server).
+    folds_text_equality: ClassVar[bool] = False
+
     def holds_instant(self, *, datatype: Optional[DataType], db_type: Optional[str]) -> bool:
         """Whether a field of ``datatype`` over a column of ``db_type`` holds instants."""
         return datatype is DataType.DATETIME_TZ or self.is_zoned_db_type(db_type)

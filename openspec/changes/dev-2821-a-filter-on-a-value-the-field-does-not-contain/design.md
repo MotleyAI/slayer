@@ -48,11 +48,11 @@ P6 (phase intrinsic to the value: only row-phase field operands are checked).
 5. **Stored definitions not checked** at query time (Non-Goals). (default)
 6. **Execution never profiles**: no samples or an incomplete list → no warning, as the issue's "Done when" says.
    (default)
-7. **Caller-visible samples on the loaded datasets.** Right after the source bundle is loaded and before
-   `bind_read_datasets` rewrites its datasets, the engine (which holds the policy) replaces each loaded dataset by a
+7. **Caller-visible samples on the loaded datasets.** As the engine reads each dataset from storage, before its
+   unknown field types are resolved, the engine (which holds the policy) replaces it by a
    copy carrying exactly the caller-visible samples: persisted ones without a policy (plus engine-held ones on
    read-only storage), engine-held ones only under a policy. The lookup is a cache-only read in `engine/profiling`
-   sharing `_served_from_cache` and the cache-key helper, computed on the dataset as loaded so the keys match
+   sharing `_served_from_cache` and the cache-key helper, computed on the dataset as stored so the keys match
    profiling's. Stored objects are copied, never mutated. Nothing confirmed visible → unsampled (P7).
    (default; codex findings 2, 3)
 8. **TEXT only** (lists: TEXT elements). BOOLEAN samples are stringified (`"True"`, `"1"`). (default)

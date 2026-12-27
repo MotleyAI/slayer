@@ -55,7 +55,8 @@ class TestPython:
     async def test_round_trips_the_warning_union(self, engine: SlayerQueryEngine) -> None:
         payload = _payload((await engine.execute(QUERY)).warnings)
         again = TypeAdapter(AnySlayerWarning).validate_python(payload.model_dump(mode="json"))
-        assert isinstance(again, AbsentValueWarning) and again == payload
+        assert isinstance(again, AbsentValueWarning)
+        assert again == payload
         assert payload.kind == KIND
 
 
