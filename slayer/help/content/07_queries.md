@@ -54,6 +54,10 @@ range condition, a right or full join).
 
 ## Rows
 
+A dimension `customers.*` groups by each customer's primary key (hidden fields included) and shows no
+column: `"dimensions": ["customers.*", "customers.name"]` keeps two customers of one name apart. It
+takes no alias or label, and a query needs another dimension or a metric to show.
+
 A query with dimensions only returns distinct combinations; set
 `distinct_dimension_values: false` for raw rows (no metrics allowed; a dimension the population
 reaches over a fanning hop, or one with neither a declared cardinality nor a covering unique key,

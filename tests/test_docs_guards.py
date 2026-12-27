@@ -17,7 +17,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from slayer.core.syntax import parse_expr
+from slayer.core.syntax import dataset_star_of, parse_expr
 
 from tests._doc_mode_b_examples import SKIP_MARKER, extract_markdown, extract_yaml_file, mode_b_values
 from tests._ossie_gate import DISPLAY, TIER1
@@ -575,7 +575,8 @@ def test_every_doc_example_parses() -> None:
         problems += [f"{m.path}:{m.line}: unreadable block: {m.error}" for m in extraction.malformed]
         for snippet in extraction.snippets:
             try:
-                parse_expr(snippet.text)
+                if dataset_star_of(snippet.text) is None:
+                    parse_expr(snippet.text)
             except Exception as exc:  # noqa: BLE001 — every parse failure is a finding
                 problems.append(f"{snippet.path}:{snippet.line}: {snippet.text!r}: {exc}")
     assert problems == []

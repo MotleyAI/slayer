@@ -14,7 +14,10 @@ SHALL be ordered exactly as if its `order` listed each projected dimension and t
 ascending, in result-column order: same rows, same row order, and NULLs placed as an explicit
 ascending order places them (last on every database except SQL Server, which keeps its native
 order). The order SHALL apply before `limit` and `offset`. A
-query that declares a non-empty `order` SHALL be ordered by it alone, with no columns appended.
+query that declares a non-empty `order` SHALL be ordered by it alone, with no columns appended. A query with a
+dataset dimension (`queries/dataset-dimensions`) SHALL count as projecting a dimension, and its default order
+SHALL list, after the projected columns, each dataset dimension's row-identity fields in dimension order,
+ascending with the same NULL placement, so rows alike in every shown column keep one order on every run.
 
 #### Scenario: Monthly revenue by store comes back sorted
 - **WHEN** `{"population": "orders", "metrics": ["sum(order_total)"], "dimensions": ["stores.name", "date_trunc('month', ordered_at)"]}`
@@ -50,6 +53,22 @@ query that declares a non-empty `order` SHALL be ordered by it alone, with no co
 - **WHEN** a query projects a computed dimension and a joined dimension (`customers.name`) and
   declares no `order`
 - **THEN** rows sort by the projected values of those two columns, in that order
+
+#### Scenario: Rows alike in every shown column page deterministically
+- **WHEN** on the twins fixture of `queries/dataset-dimensions` a query over `orders` with dimensions `orders.customers.*` and `orders.customers.name`, the metric `sum(orders.amount)` and no `order` runs with `limit: 1`, and again with `limit: 1, offset: 1`
+- **THEN** the first returns customer 1's row `(Ann, 30)` and the second customer 2's row `(Ann, 5)`, on every run
+
+#### Scenario: A composite row identity orders by each of its fields
+- **WHEN** a query over `lineitem` has the dimension `lineitem.partsupp.*` alone, a metric and no `order`
+- **THEN** its rows come in the order of the same query with dimensions `lineitem.partsupp.part_key` and `lineitem.partsupp.supp_key`
+
+#### Scenario: A stage-grain identity holding NULL sorts as an ascending order sorts it
+- **WHEN** a final stage has the dimension `s1.*` over a stage `s1` grouped by a field holding a NULL, and no `order`
+- **THEN** its rows come in the order of the same stage with that field as its dimension
+
+#### Scenario: An explicit order appends no row identity
+- **WHEN** a query with the dimension `orders.customers.*` declares `order: [{"field": "sum(orders.amount)", "direction": "desc"}]`
+- **THEN** the rendered statement orders by that sum alone
 
 ### Requirement: A value named more than once in an order sorts by its first entry
 When a query's order — written, or the default order of its dimensions — names one sorted value more than once,

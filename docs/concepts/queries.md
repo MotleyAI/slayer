@@ -125,6 +125,21 @@ A metric can use the names of other metrics in the same query. `change` compares
 [`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by) says what to aggregate over. For example,
 `sum(orders.order_total, partition_by=orders.customer_id)` is each order's customer total.
 
+### Group by a dataset's rows
+
+<a id="dataset-dimensions"></a>A dimension written `customers.*` groups by each customer, without showing its key. Two
+customers with the same name stay two rows.
+
+```json
+{
+  "dimensions": ["customers.*", "customers.name"],
+  "metrics": ["count(orders.*)"]
+}
+```
+
+The key is the dataset's `primary_key`. It must be a field of the dataset, and it can be `hidden`. A stage's key is
+its dimensions.
+
 ### List rows
 
 <a id="raw-rows-distinct_dimension_values"></a>A query without metrics returns each distinct combination of its
@@ -185,7 +200,7 @@ A dimension is a string, or an object when it needs a name or a label.
 
 | Key | What it does |
 |-----|--------------|
-| `field` | A field, such as `stores.regions.name`, or an expression. |
+| `field` | A field, such as `stores.regions.name`, an expression, or a dataset's rows, such as `customers.*`. |
 | `alias` | The column name. |
 | `label` | A display name. It comes back in the response's `attributes`. |
 
