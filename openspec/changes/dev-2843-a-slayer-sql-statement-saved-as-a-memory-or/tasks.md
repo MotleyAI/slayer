@@ -3,11 +3,9 @@
 - [x] 1.1 Write tests for every scenario of `lang/stored-statements`, on the scott store of
   `tests/_slayer_sql_surfaces.py` with the door helpers of `tests/test_statement_inputs.py` (`DOORS`, `save_on`) and
   `tests/_mcp_flavours.py`; verify each fails before the implementation
-- [ ] 1.2 Write tests for the modified scenarios of `lang/statement-inputs` and `mcp/flavours`. Existing tests that
-  pin the retired shape and need the user's approval to align: `tests/test_statement_inputs.py` (asserts a memory
-  saved from a statement equals, as a whole model dump, one saved from the query object) and
-  `tests/test_mcp_stored_query_printing.py` (asserts a statement-saved query shows in the printer's form, and a
-  set-query dataset as JSON); verify the aligned tests fail before the implementation
+- [x] 1.2 Write tests for the modified scenarios of `lang/statement-inputs` and `mcp/flavours`; the existing
+  `tests/test_statement_inputs.py` and `tests/test_mcp_stored_query_printing.py` stay as they are, since they compare
+  only the JSON query and save every query as JSON; verify the new tests fail before the implementation
 - [x] 1.3 Write tests for `models/stored-format` › "A dataset's statement text is stored in the SLAYER entry" in
   YAML and SQLite, standalone and in a document, beside `tests/test_conditioned_stored_format.py`; verify the
   format-freeze corpus tests still pass untouched
