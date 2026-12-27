@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from slayer.core.errors import UnresolvableDimensionRelationshipError, CircularRelationshipPathError, QueryExtensionError, SlayerError
+from slayer.core.errors import UnresolvableDimensionRelationshipError, QueryExtensionError, SlayerError
 from slayer.core.relationship_edges import EdgeMerge
 from slayer.core.models import DatasetRelationship
 from slayer.engine.query_engine import SlayerQueryEngine
@@ -245,7 +245,7 @@ class TestNewEdges:
         assert rows(resp, "customers.name", "regions.countries.name") == [
             ("Ann", "Norland"), ("Bob", "Southia"), ("Cid", None), ("Dee", None), ("Eve", None)]
 
-    async def test_cyclic_query_local_chain_fails_like_a_stored_cycle(self, dialect) -> None:
+    async def test_cyclic_query_local_chain_runs_like_a_stored_cycle(self, dialect) -> None:
         dimensions = ["customers.name", "customers.home_region.manager.name"]
         plain = q(population="customers", dimensions=dimensions)
         local = q(population="customers", dimensions=dimensions, extensions=[
@@ -257,12 +257,11 @@ class TestNewEdges:
             regions().model_copy(update={"relationships": [
                 DatasetRelationship(to="customers", name="manager", from_columns=["manager_id"], to_columns=["id"])]}),
         )
+        expected = [("Ann", "Bob"), ("Bob", "Ann"), ("Cid", None), ("Dee", None), ("Eve", None)]
         async with shop(dialect) as engine:
-            with pytest.raises(CircularRelationshipPathError):
-                await engine.execute(local)
+            assert rows(await engine.execute(local), *dimensions) == expected
         async with shop(dialect, stored) as engine:
-            with pytest.raises(CircularRelationshipPathError):
-                await engine.execute(plain)
+            assert rows(await engine.execute(plain), *dimensions) == expected
 
     async def test_a_query_written_join_to_a_stage_wins_over_a_same_named_stored_edge(self, dialect) -> None:
         stage = q(name="customers", population="orders", dimensions=["orders.customer_id"],

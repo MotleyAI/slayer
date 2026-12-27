@@ -914,7 +914,16 @@ def target_key(dataset: SlayerDataset) -> list[str]:
 
 
 def datasets_read(dataset: SlayerDataset) -> list[str]:
-    """The datasets a composite names: its members, its base, its relation's operands and its shared targets."""
+    """The datasets a composite names: those its rows read, and its shared targets."""
+    definition = dataset.composite
+    if definition is None:
+        return []
+    return list(dict.fromkeys([*row_inputs(dataset), *(s.to for s in definition.shared or [] if s.to)]))
+
+
+def row_inputs(dataset: SlayerDataset) -> list[str]:
+    """The datasets a composite's rows read: its members, its base and its relation's operands; a shared target is
+    only an edge onward."""
     definition = dataset.composite
     if definition is None:
         return []
@@ -926,7 +935,6 @@ def datasets_read(dataset: SlayerDataset) -> list[str]:
         relation = definition.relation
         out += [relation.dataset, *(j.dataset for j in relation.joins if j.dataset)]
     out += [m.dataset for m in definition.members if m.dataset]
-    out += [s.to for s in definition.shared or [] if s.to]
     return list(dict.fromkeys(out))
 
 
@@ -934,12 +942,13 @@ def members_first(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
     """``datasets`` in order, each composite after the datasets of the batch it reads: a batch is judged on the state
     it leaves."""
     pending = list(datasets)
-    names = {d.name for d in pending}
+    unplaced = {(d.data_source, d.name) for d in pending}
     out: list[SlayerDataset] = []
     while pending:
-        placed = {d.name for d in out}
-        ready = next((d for d in pending if not set(datasets_read(d)) & (names - placed - {d.name})), pending[0])
+        ready = next((d for d in pending if not {(d.data_source, n) for n in datasets_read(d) if n != d.name} & unplaced),
+                     pending[0])
         pending.remove(ready)
+        unplaced.discard((ready.data_source, ready.name))
         out.append(ready)
     return out
 
