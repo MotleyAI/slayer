@@ -98,8 +98,8 @@ model wherever it is consumed. They are derived on every read and never stored.
 - **THEN** each returns the values the unnamed relationship gives
 
 #### Scenario: A declared edge taking the name leaves the unnamed copy reachable
-- **WHEN** the relationship is named `buyer`, `s1` groups by `orders.buyer.id` with `count(orders.*)` aliased `n`, and the next stage declares, in an extension of `s1`, a relationship named `buyer` to `customers` on `n` = `id`, and groups by `s1.buyer.name`, and separately by `s1.orders.status`
-- **THEN** `s1.buyer.name` reads the declared relationship, and `s1.orders.status` reaches `orders`
+- **WHEN** stage `s` extends `orders` with a relationship named `zone` to `regions` on `region_id`, groups by `orders.zone.id` with `count(orders.*)` aliased `n`, and the next stage declares, in an extension of `s`, a relationship named `zone` to `regions` on `n` = `id`, and groups by `s.zone.name`, and separately by `s.orders.status`
+- **THEN** `s.zone.name` reads the declared relationship, and `s.orders.status` reaches `orders`
 
 #### Scenario: A named conditioned relationship is inherited in both directions
 - **WHEN** the relationship named `buyer` carries a condition reading `orders.status`, `s1` groups by `orders.buyer.id` and `orders.status`, and the next stage groups by `s1.buyer.region`, and separately by `s1.orders.amount`

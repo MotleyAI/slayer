@@ -11,7 +11,7 @@ relationship unnamed (`orders(customer_edge_name=None)`), plus the fixture's han
 - [x] 1.4 Scenario "A reverse-inherited named edge keeps its name when alone" (`sum(orders.amount)`, `sum(c.buyer.amount)`); passes today, pins acceptance 2
 - [x] 1.5 Scenario "Two relationships sharing a name": save `orders(customer_edge_name="owner", ship_region=True)`, `customers(to_regions=False)` and `regions` with `rel("calendar", [("id", "day")], name="owner")` through `engine.save_dataset`; `s.customers.name` and `s.calendar.is_holiday` resolve; `s.owner.name` raises `AmbiguousRelationshipPathError` whose message names both edges and `s`, never `__slayer_stage`, and whose `source_dataset` is still the stage's identity
 - [x] 1.6 Scenario "Names survive a chain of stages" (`s2.buyer.region`, `s2.orders.status`); verify the third stage's rows against the unnamed run
-- [x] 1.7 Scenario "A declared edge taking the name leaves the unnamed copy reachable" (extension on `s1` declaring `buyer` to `customers` on `n` = `id`)
+- [x] 1.7 Scenario "A declared edge taking the name leaves the unnamed copy reachable" (extension on `s` declaring `zone` to `regions` on `n` = `id`, `zone` itself declared by `s`'s extension of `orders`)
 - [x] 1.8 Scenario "A named conditioned relationship is inherited in both directions" (condition reading `orders.status`; build the relationship as `tests/_conditioned_fixtures.py` does); verify against the unnamed run
 - [x] 1.9 `queries/extensions` scenario "A named extension relationship inherited in both directions" (`s.zone.name`, `s.orders.status`)
 - [x] 1.10 A unit test of `inherited_edges` (or the stage's dataset relationships) for 1.2's stage: exactly one edge named `buyer`, to `customers`; the edge to `orders` unnamed and carrying `buyer` as its lost name
@@ -36,4 +36,4 @@ relationship unnamed (`orders(customer_edge_name=None)`), plus the fixture's han
 - [x] 4.1 `docs/concepts/saved-and-multistage-queries.md`: one sentence after "A stage that returns a key as a plain dimension keeps that key's relationships" — a relationship's name reaches its target from the stage, and the dataset it comes from is reached by that dataset's name; verify `tests/test_docs_guards.py`
 - [x] 4.2 Merge `origin/egor/dev-2723-datasets-composed-from-several-sources` (or `origin/main` once PR #857 is merged) and run `openspec validate dev-2832-a-stage-keyed-through-a-named-relationship --strict`; on drift in the MODIFIED block of `queries/multi-stage`, stop and ask
 - [x] 4.3 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline), `poetry run la-arch-check`; verify all clean
-- [ ] 4.4 Run the local test scope (`la-affected-tests`) and verify every test of section 1 passes
+- [x] 4.4 Run the local test scope (`la-affected-tests`) and verify every test of section 1 passes

@@ -45,8 +45,8 @@ pytestmark = pytest.mark.parametrize("dialect", DIALECTS)
 SPEND_BY_ORDER_STATUS = {"ok": 80.0, "new": 70.0, None: 7.0}
 #: count(orders.*) by the spend of the order's customer.
 ORDERS_BY_CUSTOMER_SPEND = {30.0: 3.0, 5.0: 1.0, 40.0: 1.0, 15.0: 1.0, None: 1.0}
-#: Per customer id, the customer whose id is that customer's order count.
-NAME_BY_ORDER_COUNT = {1: "Bob", 2: "Ann", 3: "Ann", 4: "Ann", 5: "Ann", None: "Ann"}
+#: Per order region id, the region whose id is that region's order count.
+REGION_BY_ORDER_COUNT = {1: "East", 2: "South", 3: "North", None: "North"}
 
 Stages = list[SlayerQuery | dict]
 
@@ -193,18 +193,21 @@ async def test_parallel_edges_out_of_a_stage_are_refused_by_the_stages_name(dial
 # Declared and conditioned edges.
 # --------------------------------------------------------------------------- #
 async def test_a_declared_edge_taking_the_name_leaves_the_unnamed_copy_reachable(dialect: str) -> None:
-    declared = [ext("s1", relationship_to("customers", [("n", "id")], name="buyer"))]
+    declared = [ext("s", relationship_to("regions", [("n", "id")], name="zone"))]
 
     def stages(name: Optional[str], *dimensions: str) -> Stages:
-        s1 = _s1(name, alias="cid", metric=m("count(orders.*)", "n"))
-        return [s1, over("s1", dimensions=list(dimensions), metric="sum(s1.n)", extensions=declared)]
+        to_regions = relationship_to("regions", [("region_id", "id")], **({"name": name} if name else {}))
+        s = q(name="s", population="orders", extensions=[ext("orders", to_regions)],
+              dimensions=[{"field": f"orders.{name or 'regions'}.id", "alias": "rid"}],
+              metrics=[m("count(orders.*)", "n")])
+        return [s, over("s", dimensions=list(dimensions), metric="sum(s.n)", extensions=declared)]
 
-    response = await _run(dialect, stages("buyer", "s1.cid", "s1.buyer.name"), name="buyer")
-    key, value = column(response, "cid"), column(response, "name")
-    assert {row[key]: row[value] for row in response.data} == NAME_BY_ORDER_COUNT
+    response = await _run(dialect, stages("zone", "s.rid", "s.zone.name"), name=None)
+    key, value = column(response, "rid"), column(response, "name")
+    assert {row[key]: row[value] for row in response.data} == REGION_BY_ORDER_COUNT
 
-    named = await _totals(dialect, stages("buyer", "s1.orders.status"), name="buyer", key="status")
-    unnamed = await _totals(dialect, stages(None, "s1.orders.status"), name=None, key="status")
+    named = await _totals(dialect, stages("zone", "s.orders.status"), name=None, key="status")
+    unnamed = await _totals(dialect, stages(None, "s.orders.status"), name=None, key="status")
     assert named == unnamed == {"ok": 5.0, "new": 3.0, None: 1.0}
 
 
