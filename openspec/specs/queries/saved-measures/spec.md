@@ -21,7 +21,7 @@ A query SHALL reference a saved metric as `<dataset>.<metric>` (`queries/referen
 - **THEN** each converts to `orders.rev` with a deprecation warning and gives the same rows as the qualified reference
 
 ### Requirement: Dotted cross-model resolution
-A dotted reference whose join path resolves through the host's join graph and whose terminal segment matches a saved measure on the terminal model (`customers.aov` from an `orders`-rooted query) SHALL resolve by binding the target measure's formula in the target's frame and re-anchoring every reference into the host's coordinate system. Whenever the hand-written host-prefixed formula is itself legal, the result MUST be bound-tree-identical to it, so generated SQL, executed values, broadcast and association metadata, `to_many_handling` behavior, and warnings are all identical to that hand-written form. When the host-prefixed spelling would revisit a model within the query's own frame, it is not an equivalent: the dotted reference composes (see "Saved measures compose across frames") while the hand-written spelling stays refused as circular.
+A dotted reference whose join path resolves through the host's join graph and whose terminal segment matches a saved measure on the terminal model (`customers.aov` from an `orders`-rooted query) SHALL resolve by binding the target measure's formula in the target's frame and re-anchoring every reference into the host's coordinate system. Whenever the hand-written host-prefixed formula is itself legal, the result MUST be bound-tree-identical to it, so generated SQL, executed values, broadcast and association metadata, `to_many_handling` behavior, and warnings are all identical to that hand-written form. When the host-prefixed spelling revisits a model, the dotted reference composes (see "Saved measures compose across frames") and the hand-written spelling, taken as written (`queries/references` › A written route is taken as written), gives the same values.
 
 #### Scenario: Dotted measure equals hand-expanded formula
 - WHEN an `orders`-rooted query selects `customers.aov` (saved on `customers` as `sum(spend) / count(*)`) and an otherwise-identical query selects `sum(customers.spend) / count(customers.*)`
@@ -43,9 +43,9 @@ A dotted reference whose join path resolves through the host's join graph and wh
 - WHEN a computed-dimension expression references a dotted saved measure in a form legal for aggregation-derived dimensions
 - THEN the dimension behaves exactly as with the hand-expanded formula
 
-#### Scenario: A composing measure has no hand-written equivalent
+#### Scenario: A composing measure equals its hand-written spelling
 - WHEN `customers.latest_total` is saved as `sum(last_order.amount)` and an `orders`-rooted query selects `customer.latest_total`, while another selects `sum(customer.last_order.amount)`
-- THEN the first executes and the second fails with the circular error
+- THEN both execute with the same values
 
 ### Requirement: Re-anchoring covers every reference kind
 Re-anchoring SHALL apply to every reference kind in the saved formula: plain columns, star sources (`count(*)`), references crossing the target's own joins (nested paths), `partition_by` members, aggregation args/kwargs, and transform inputs. A measure-level column filter (`DatasetField.filter`) SHALL keep its owner-anchored meaning — it is interpreted relative to the model owning the filtered column, identically to the hand-expanded form. A self-qualified reference inside the saved formula (`customers.spend` written on `customers`) MUST NOT double-prefix.

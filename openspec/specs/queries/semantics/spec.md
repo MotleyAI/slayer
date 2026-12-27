@@ -1129,7 +1129,7 @@ at the home.
   `weight=customers.spend` twin and `sum(regions.pop * spend)` rooted at `customers`,
   by executed values
 
-#### Scenario: A query-typed revisit is refused
+#### Scenario: A query-typed revisit runs
 - **WHEN** a query selects `sum(customers.regions.customers.spend)` from `orders`
 - **THEN** the query runs: the aggregation is homed on `customers`, the terminal dataset of its source's path, and its value equals `sum(customers.spend)`
 

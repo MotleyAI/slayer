@@ -7,8 +7,8 @@ on a revisit (``None`` now means only an unknown/unloaded hop); best-effort
 consumers catch it and keep today's answer, while the two doors that classify a
 user-typed definition fail closed. Save time rejects the dataset with
 ``DerivedFieldCircularError`` from both save doors; query time refuses a stored
-circular definition in every position with the base class; the binder's
-query-typed circular refusal adopts the same class.
+circular definition in every position with the base class; a query-typed revisit
+runs as written.
 
 The four unchanged save-time arity scenarios of the MODIFIED requirement (fanning
 sql/filter rejected, to-one accepted, proof beats a to-many declaration) stay

@@ -146,8 +146,8 @@ a to-one hop, as a dimension, in a query filter, in raw-row mode, through
 another derived column whose definition names it, and for a definition carried
 in the column's `filter` — with the circular error naming the reference and the
 revisited model, raised before any SQL executes and never with a value. The
-query-typed spelling of the same path SHALL fail with the same error class. A
-stored definition whose path reaches a model absent from the query's resolved
+query-typed spelling of the same path SHALL run, taken as written (`queries/references` › A written route is taken
+as written). A stored definition whose path reaches a model absent from the query's resolved
 models SHALL be refused as unresolvable, never emitted verbatim.
 
 #### Scenario: aggregated across a to-one hop
@@ -170,9 +170,9 @@ models SHALL be refused as unresolvable, never emitted verbatim.
 - **WHEN** a stored column with `sql` `spend` and `filter` `regions.customers.spend > 0` is aggregated
 - **THEN** the query fails with the same circular error
 
-#### Scenario: the query-typed spelling fails with the same error class
+#### Scenario: the query-typed spelling runs
 - **WHEN** `sum(customers.regions.customers.spend)` is queried from `orders`
-- **THEN** the query fails with the circular error, the same error class the stored definition raises, whose message names the circular join and the revisited model
+- **THEN** the query runs and its value equals `sum(customers.spend)`
 
 #### Scenario: a path through an unresolved model is refused as unresolvable
 - **WHEN** a stored definition's path walks into a model absent from the query's resolved models before it could revisit
@@ -196,7 +196,7 @@ relationship the definition names.
 - **THEN** the rows are `(11, 20)`, `(12, 20)` and `(21, 5)`, the latest order is joined as its own occurrence
   of `orders`, and `customer.last_amount` carries the type and format of `customers.last_amount`
 
-#### Scenario: The same chain typed in one frame is refused
+#### Scenario: The same chain typed in one frame runs
 - **WHEN** the same query selects `customer.last_order.amount` instead
 - **THEN** it runs and returns the same rows `(11, 20)`, `(12, 20)` and `(21, 5)` as `customer.last_amount`, the latest order joined as its own occurrence of `orders`
 
