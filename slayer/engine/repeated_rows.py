@@ -95,20 +95,25 @@ def repeated_reads(query: SlayerQuery, *, population: str, fields: Mapping[str, 
         except (SlayerError, ValueError):
             continue  # its own bind reports it
         for node in walk_parsed(parsed):
-            if not isinstance(node, AggCall) or node.distinct or not duplicate_sensitive(node.agg):
-                continue
-            found = next((f for r in _source_refs(node) if (f := _stage_field(r, population=population, fields=fields))),
-                         None)
-            if found is None:
-                continue
-            written = canonical_metric_text(node)
-            if any(r.aggregation == written for r in out):
-                continue  # one warning per aggregation, at its first place
-            over = canonical_metric_text(_over_the_relation(node, population=population, fields=fields))
-            fix = (f"Write {over} in a query whose population is the joined relation: there it counts each row of the "
-                   f"aliases it reads once.")
-            out.append(RepeatedRead(part=part, aggregation=written, rows=fields[found], fix=fix))
+            read = _repeated_read(node, part=part, population=population, fields=fields)
+            # One warning per aggregation, at its first place.
+            if read is not None and all(r.aggregation != read.aggregation for r in out):
+                out.append(read)
     return out
+
+
+def _repeated_read(node: object, *, part: QueryPart, population: str,
+                   fields: Mapping[str, RepeatedRows]) -> Optional[RepeatedRead]:
+    """``node`` as a duplicate-sensitive aggregation reading a field that remembers repeated rows, if it is one."""
+    if not isinstance(node, AggCall) or node.distinct or not duplicate_sensitive(node.agg):
+        return None
+    found = next((f for r in _source_refs(node) if (f := _stage_field(r, population=population, fields=fields))), None)
+    if found is None:
+        return None
+    over = canonical_metric_text(_over_the_relation(node, population=population, fields=fields))
+    fix = (f"Write {over} in a query whose population is the joined relation: there it counts each row of the "
+           f"aliases it reads once.")
+    return RepeatedRead(part=part, aggregation=canonical_metric_text(node), rows=fields[found], fix=fix)
 
 
 def _parts(query: SlayerQuery) -> List[Tuple[QueryPart, str]]:

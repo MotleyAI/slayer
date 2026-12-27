@@ -102,19 +102,11 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
     shown: Dict[int, str] = {}
     for item in select.items:
         assert item.expr is not None
-        alias = item.alias
-        if alias is None and isinstance(item.expr.tree, (Ref, DottedRef)):
-            alias = SqlName(name=_default_name(item.expr))  # the output name its column reference gave it
-            shown[len(items)] = item.expr.text
-        expr = rewriter.expr(item.expr, outer=False)
-        if native:  # read as written: its text is its native entry, its name still the one written
-            if item.alias is None:
-                shown.setdefault(len(items), item.expr.text)
-            expr = expr.model_copy(update={"unbound": item.expr.unbound or item.expr.text})
-        else:
-            expr = expr.model_copy(update={"text": item.expr.text, "unbound": item.expr.unbound})
+        staged, written = _staged_item(item, rewriter=rewriter, native=native)
+        if written is not None:
+            shown[len(items)] = written
         aggregates[len(items)] = naked_aggregates(item.expr.tree)
-        items.append(item.model_copy(update={"expr": expr, "alias": alias}))
+        items.append(staged)
     group_by = rewriter.group_by(select.group_by)
     having = rewriter.expr(select.having, outer=True) if select.having is not None else None
     qualify = rewriter.expr(select.qualify, outer=True) if select.qualify is not None else None
@@ -127,6 +119,22 @@ def staged_join(query: SqlQuery, *, mint: Any) -> Optional[Staged]:
     ctes = (*query.ctes, Cte(name=SqlName(name=name), query=inner)) if native else query.ctes
     return Staged(query=query.model_copy(update={"body": outer, "order_by": order, "extensions": (), "ctes": ctes}),
                   aggregates=aggregates, shown=shown, columns={c: w for w, c in rewriter.columns.items()})
+
+
+def _staged_item(item: SelectItem, *, rewriter: "_Rewriter", native: bool) -> Tuple[SelectItem, Optional[str]]:
+    """``item`` reading the raw rows, and how it is shown (as written) when its text or alias changed."""
+    assert item.expr is not None
+    alias, written = item.alias, None
+    if alias is None and isinstance(item.expr.tree, (Ref, DottedRef)):
+        alias = SqlName(name=_default_name(item.expr))  # the output name its column reference gave it
+        written = item.expr.text
+    expr = rewriter.expr(item.expr, outer=False)
+    if native:  # read as written: its text is its native entry, its name still the one written
+        written = item.expr.text if item.alias is None else written
+        expr = expr.model_copy(update={"unbound": item.expr.unbound or item.expr.text})
+    else:
+        expr = expr.model_copy(update={"text": item.expr.text, "unbound": item.expr.unbound})
+    return item.model_copy(update={"expr": expr, "alias": alias}), written
 
 
 _NATIVE = SqlOptions(entries=(SqlOption(key=SqlName(name="native_names"), value=True),))
@@ -198,7 +206,14 @@ def _trees(query: SqlQuery) -> List[Any]:
 
 
 def _grouping_exprs(elements: Tuple[GroupingElement, ...]) -> List[Optional[SqlExpr]]:
-    return [x for e in elements for x in (e.expr, *_grouping_exprs(e.members))]
+    """Each element's expression, its members' after it."""
+    out: List[Optional[SqlExpr]] = []
+    pending = list(elements)
+    while pending:
+        element = pending.pop(0)
+        out.append(element.expr)
+        pending[:0] = element.members
+    return out
 
 
 def _relation_names(source: Any) -> Set[str]:

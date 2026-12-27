@@ -372,11 +372,16 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
         for conjunct in split_top_level_and(step.condition) if step.condition is not None else []:
             _equated(conjunct, owner=owner, into=equated)
     for alias, fields in equated.items():
-        operand = operands[alias]
-        for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]:
-            if key and all(f in fields for f in key):
-                rules.append((alias, frozenset(a for f in key for a in fields[f])))
+        rules.extend((alias, by) for by in _keyed_by(operands[alias], fields=fields))
     return RowRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_steps(relation, {}))
+
+
+def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, Set[str]]) -> List[FrozenSet[str]]:
+    """For each key of ``operand`` whose every field is equated (``fields``: field to the aliases it is equated
+    with), the aliases that pin it."""
+    return [frozenset(a for f in key for a in fields[f])
+            for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]
+            if key and all(f in fields for f in key)]
 
 
 def _steps(tree: JoinedTree) -> List[JoinedStep]:
@@ -436,15 +441,20 @@ def joint_alias_sets(query: SlayerQuery) -> List[FrozenSet[str]]:
     for text in [*query.filter_conditions, *(m.metric for m in query.metrics or []),
                  *(d.field for d in query.dimensions or []), *(td.field for td in query.time_dimensions or []),
                  *(o.raw_expression for o in query.order or [] if o.raw_expression)]:
-        try:
-            parsed = parse_expr(text)
-        except (SlayerError, ValueError):
-            continue  # its own bind reports it
-        for node in walk_parsed(parsed):
-            read = _aliases_read(node.source, aliases=aliases) if isinstance(node, AggCall) else frozenset()
-            if len(read) > 1 and read not in found:
+        for read in _alias_sets_read(text, aliases=aliases):
+            if read not in found:
                 found.append(read)
     return found
+
+
+def _alias_sets_read(text: str, *, aliases: Sequence[str]) -> List[FrozenSet[str]]:
+    """The sets of two or more aliases an aggregation of expression ``text`` reads."""
+    try:
+        parsed = parse_expr(text)
+    except (SlayerError, ValueError):
+        return []  # its own bind reports it
+    reads = [_aliases_read(n.source, aliases=aliases) for n in walk_parsed(parsed) if isinstance(n, AggCall)]
+    return [r for r in reads if len(r) > 1]
 
 
 def _aliases_read(source: object, *, aliases: Sequence[str]) -> FrozenSet[str]:
