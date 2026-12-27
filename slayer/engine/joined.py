@@ -359,7 +359,8 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
                 columns: Mapping[str, JoinedColumns]) -> RowRepetition:
     """Which aliases' rows the joins of ``tree`` may repeat: an alias is matched at most once by the aliases whose
     values its join condition equates with every field of one of its keys (semantics Axiom 1)."""
-    owner = {c: (a, f) for a, held in columns.items() for f, c in held.fields.items()}
+    owner: Dict[str, Tuple[str, Optional[str]]] = {c: (a, f) for a, held in columns.items()
+                                                   for f, c in held.fields.items()}
     owner.update({held.identity: (a, None) for a, held in columns.items()})
     rules: List[Tuple[str, FrozenSet[str]]] = []
     equated: Dict[str, Dict[str, Set[str]]] = {}

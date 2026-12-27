@@ -921,12 +921,12 @@ def _collect_associated_warnings(
     ]
 
 
-def _metrics_as_written(warnings: List[SlayerWarning], *, plans: List[PlannedQuery]) -> List[SlayerWarning]:
+def _metrics_as_written(warnings: List[AnySlayerWarning], *, plans: List[PlannedQuery]) -> List[AnySlayerWarning]:
     """``warnings`` with each metric a hidden aggregate names by a generated dataset name spelled as its query spells
     that dataset (a joined population's alias), one warning per text."""
     spelled = {d.name: d.spelling for p in plans if p.stage_bundle is not None
                for d in p.stage_bundle.referenced_datasets if d.spelling != d.name}
-    out: Dict[str, SlayerWarning] = {}
+    out: Dict[str, AnySlayerWarning] = {}
     for w in warnings:
         metric = getattr(w, "metric", None)
         head = next((n for n in spelled if isinstance(metric, str) and metric.startswith(f"{n}.")), None)

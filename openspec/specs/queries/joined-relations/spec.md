@@ -2,7 +2,7 @@
 
 ## Purpose
 A query's population as a joined relation: aliased datasets and stages under any SQL join, whose rows are SQL's rows,
-whose plain aggregates count those rows, and whose aliases' measures each count their own source rows once.
+whose aggregations count the rows of the aliases they read once, and whose aliases' measures each count their own source rows once.
 
 ## Requirements
 

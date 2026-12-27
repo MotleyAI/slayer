@@ -286,7 +286,8 @@ async def test_having_compares_a_count_once_aggregate_with_a_scalar_subquery(sco
     assert_rows(response, [("ANALYST", 2975), ("CLERK", 3000), ("MANAGER", 5000), ("SALESMAN", 2850)],
                 backend=backend)
     text = " ".join(warning_text(w) for w in response.warnings)
-    assert "sql_stage" not in text and "__slayer" not in text, text
+    assert "sql_stage" not in text, text
+    assert "__slayer" not in text, text
     assert_none(response.warnings)
 
 
@@ -349,7 +350,8 @@ async def test_error_mode_refuses_a_naked_sum_under_native_names(scott: SlayerQu
     with pytest.raises(error(REPEATED_ROWS_ERROR)) as raised:
         await run(scott, text)
     assert_names({"error": str(raised.value)}, texts=("sum(m.sal)", "naive", "AGG(sum(m.sal))"))
-    assert "_rows" not in str(raised.value) and "_r1" not in str(raised.value)
+    assert "_rows" not in str(raised.value)
+    assert "_r1" not in str(raised.value)
 
 
 # --------------------------------------------------------------------------- #

@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Sequence, Tuple, TypeGuard, cast
+from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 

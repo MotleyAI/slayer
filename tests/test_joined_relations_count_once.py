@@ -130,9 +130,9 @@ async def test_a_metric_by_another_aliases_field_associates(scott: SlayerQueryEn
 
 @MODULE_LOOP
 async def test_a_metric_by_another_aliases_field_is_refused_under_error(scott: SlayerQueryEngine) -> None:
+    query = _q(self_join("inner"), dimensions=["e.job"], metrics=["m.sum_sal"], to_many_handling="error")
     with pytest.raises(error("AssociationError")) as raised:
-        await scott.execute(_q(self_join("inner"), dimensions=["e.job"], metrics=["m.sum_sal"],
-                               to_many_handling="error"))
+        await scott.execute(query)
     assert "e.job" in str(raised.value)
 
 
@@ -285,8 +285,9 @@ async def test_a_warning_names_a_hidden_aggregation_by_its_alias(scott: SlayerQu
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
 async def test_error_mode_refuses_a_query_object_over_a_joined_stage(scott: SlayerQueryEngine) -> None:
+    queries = [PAIRS, _q("s", metrics=["sum(s.m_sal)"], to_many_handling="error")]
     with pytest.raises(error(REPEATED_ROWS_ERROR)) as raised:
-        await scott.execute([PAIRS, _q("s", metrics=["sum(s.m_sal)"], to_many_handling="error")])
+        await scott.execute(queries)
     assert_names({"error": str(raised.value)}, texts=("sum(s.m_sal)", SELF_JOIN_ON))
     assert re.search(r"\bm\b", str(raised.value).replace(SELF_JOIN_ON, "")), str(raised.value)
 

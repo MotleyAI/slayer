@@ -39,6 +39,10 @@ grain. `DESCRIBE <model>.<dataset>` returns one row per field, metric and relati
 
 ## Worth knowing
 
+Over a written join an ordinary aggregate keeps SQL's meaning: `SUM(m.sal)` adds a row once per match, and the reply
+warns (`repeated_rows`) when the join may repeat its rows. `AGG(SUM(m.sal))` counts each row of the tables it reads
+once; `to_many_handling = 'error'` refuses the ordinary form.
+
 A look-back window (`change`, `time_shift`, a trailing window) still reads rows `WHERE` excludes: `change(m)` over
 `WHERE hiredate >= DATE '1981-01-01'` compares 1981 with 1980. A refusal names the statement's part and its fix in
 SQL.

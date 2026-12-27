@@ -59,16 +59,22 @@ FROM jaffle_shop.orders GROUP BY 1 ORDER BY 1;
 
 ### Count each row once over a join
 
-An order has many items. `SUM` adds each order's total once per item. `AGG` counts each order once.
+An order has many items. `SUM` adds each order's total once per item, as in SQL. `AGG` counts each order once. It
+takes a measure, or an aggregate written out.
 
 ```sql
-SELECT SUM(o.order_total) AS summed, AGG(o.total_revenue) AS revenue
+SELECT SUM(o.order_total) AS summed, AGG(SUM(o.order_total)) AS counted_once, AGG(o.total_revenue) AS revenue
 FROM jaffle_shop.orders AS o JOIN jaffle_shop.items AS i ON i.order_id = o.id;
 ```
 
-| summed | revenue |
-|--------|---------|
-| 8082959.19 | 3029697.8 |
+| summed | counted_once | revenue |
+|--------|--------------|---------|
+| 8082959.19 | 3029697.8 | 3029697.8 |
+
+The response has a `repeated_rows` warning for `summed`. It names the join that may repeat the rows, and the fix:
+`AGG(SUM(o.order_total))`. `MIN`, `MAX`, `COUNT(DISTINCT …)` and `COUNT(*)` get no warning. Neither does a join that
+matches at most one row, such as a join to a primary key. Add `WITH (to_many_handling = 'error')` to refuse the
+statement instead.
 
 ### Totals with `ROLLUP`
 
@@ -196,10 +202,11 @@ A dataset outside any named semantic model is in a model named after its datasou
 | `AGG(m) FILTER (WHERE …)` | Computes it over the rows that pass the condition. Not under `ossie`. |
 | `METRIC(<aggregate>) AS name` | Makes a measure in a subquery or CTE, from aggregates or `AGG` calls. |
 | `GROUP BY ALL` | Groups by every select item that is not a measure or an aggregate. |
-| `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the joined rows. |
+| `AGG(<aggregate>)` | Over a join, counts each row of the tables the aggregate reads once: `AGG(SUM(o.order_total))`. Not under `ossie`. |
+| `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the joined rows. A sum, count or average over rows a join may repeat gets a `repeated_rows` warning. |
 | `AVG(SUM(x))`, `MAX(AGG(m))` | An aggregate over aggregates: the inner value per group, then the outer over those. Not under `ossie`. |
 
-`AGG` takes a measure, not a field. Write `AGG(a) + AGG(b)`, not `AGG(a + b)`. A measure keeps its meaning through
+`AGG` takes a measure or an aggregate, not a field. Write `AGG(a) + AGG(b)`, not `AGG(a + b)`. A measure keeps its meaning through
 a subquery or CTE. The subquery's `WHERE` and `LIMIT` limit the rows it computes over.
 
 ### Clauses

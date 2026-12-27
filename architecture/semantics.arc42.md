@@ -322,7 +322,7 @@ principles every layer obeys.
     [enforced: test:tests/test_dev2218_spine_rows.py]
     [enforced: test:tests/test_dev2218_fanning_axis.py]
     [enforced: test:tests/test_filled_inner_levels.py]
-16. **Joined relations**: a population may be a **joined relation** `J`: aliased datasets and stages under any SQL join and field predicate, its rows SQL's rows. `J` is a dataset (Axiom 4 counts its rows). Each alias `a` is a to-one hop `J.a` on its operand's row identity (primary key, else a per-query row number), absent where `a` is null-padded; `a`'s rows are those `J` reaches, so a measure through `a` associates over `J`'s filtered rows (Axiom 8). [enforced: test:tests/test_dev2501_joined_relations.py]
+16. **Joined relations**: a population may be a **joined relation** `J`: aliased datasets and stages under any SQL join and field predicate, its rows SQL's rows. `J` is a dataset with no fields of its own. Each alias `a` is a to-one hop `J.a` on its operand's row identity (primary key, else a per-query row number), absent where `a` is null-padded, and `a.f` is `a`'s field read over it; `a`'s rows are those `J` reaches, so an aggregation through `a` associates over `J`'s filtered rows (Axiom 8). An aggregation reading several aliases is homed on their **joint rows**, the distinct combinations of their rows `J` reaches; one reading none, on `J`'s rows. [enforced: test:tests/test_dev2501_joined_relations.py] [enforced: test:tests/test_joined_relations_count_once.py]
 
 ## 3. Laws
 

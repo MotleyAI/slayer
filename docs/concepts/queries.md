@@ -245,6 +245,11 @@ Add `"population": "customers"` to list every customer, with 0 for those who hav
 A join has a `type` (`inner`, `left`, `right`, `full` or `cross`), a `dataset` and an optional `alias`. All types but
 `cross` also take `on`, `using` or `natural: true`.
 
+An aggregation counts each row of the aliases it reads once, however often the join repeats it. Over orders joined
+to their items, `sum(o.order_total)` adds each order once. `count(*)` reads no alias, so it counts the joined rows.
+To add up the joined rows themselves, list them in a [stage](saved-and-multistage-queries.md) with `distinct_dimension_values: false` and
+aggregate over that stage. The response then has a `repeated_rows` warning.
+
 A join can read a path from an alias instead of a dataset, with `unnest`:
 
 ```json
@@ -307,6 +312,7 @@ The warnings you are most likely to see:
 | `associated` | A metric could not be split by a dimension. Its rows overlap and do not add up. |
 | `unrelated_dataset` | No relationship links a metric's dataset to the others, so its value repeats on every row. |
 | `semi_join_pushed` | A filter on a related dataset kept the rows with at least one match. Each still counts once. |
+| `repeated_rows` | A sum, count or average ran over rows that a join may have repeated. It names the join and the fix. |
 | `normalization` | SLayer rewrote a loosely written part of the query. |
 | `deprecated_input` | An old spelling was converted. It names the new one. |
 | `truncated` | MCP or GraphQL returned only the first rows. It says how to get more. |
