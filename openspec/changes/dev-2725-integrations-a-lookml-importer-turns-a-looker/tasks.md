@@ -1,6 +1,6 @@
 ## 1. Before any test is written
 
-- [ ] 1.1 DEV-2723's local branch was merged here on 2026-12-26; merge `origin/main` again once DEV-2723 is on it.
+- [x] 1.1 DEV-2723's local branch was merged here on 2026-12-26; merge `origin/main` again once DEV-2723 is on it.
       Then check on a scratch dataset that a `base` composite and a `relation` composite save and read, that a member
       alias may equal its composite's name, that `{var}` binds in a composite filter with a `query_variables`
       default, that `flatten` with a prefix works on a `base` member and on a `relation` member, and that a
@@ -58,11 +58,11 @@
       resolver with its four namespaces. Verified by the resolution tests of 2.2.
 - [x] 3.5 The view converter: sources, dimensions, time groups, measures, filters, Liquid, on the shared helpers of
       `slayer/importers/`. Verified by the tests of 2.3.
-- [ ] 3.6 The explore converter: base and join tree, composite kind, exposure, flat names, filters, cross-view
+- [x] 3.6 The explore converter: base and join tree, composite kind, exposure, flat names, filters, cross-view
       fields. Verified by the explore tests of 2.4.
 - [x] 3.6a Saving a composite through the engine's save check and sorting each refusal into an own item, a member or
       the explore (design decision 45). Verified by the refusal tests of 2.4.
-- [ ] 3.6b Native derived tables: the query over the explore's composite; the dependency analysis of a view joined
+- [x] 3.6b Native derived tables: the query over the explore's composite; the dependency analysis of a view joined
       back into its explore; the hidden composite; the drop where a filter or an `always_join` member depends on the
       view (design decision 46). Verified by the derived-table tests of 2.4.
 - [x] 3.7 The name allocator and the writer (views and composites saved together). Verified by the tests of 2.5.
