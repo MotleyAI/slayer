@@ -223,6 +223,14 @@ async def test_a_join_that_repeats_nothing_the_aggregate_reads(scott: SlayerQuer
 
 
 @MODULE_LOOP
+async def test_a_null_safe_join_on_a_primary_key_repeats_nothing(scott: SlayerQueryEngine, backend: str) -> None:
+    quiet = await run(scott, "SELECT SUM(e.sal) AS s, COUNT(*) AS n FROM scott_model.emp e "
+                             "JOIN scott_model.dept d ON e.deptno IS NOT DISTINCT FROM d.deptno")
+    assert_rows(quiet, [(29025, 14)], backend=backend)
+    assert_none(quiet.warnings)
+
+
+@MODULE_LOOP
 async def test_a_custom_aggregation_is_duplicate_sensitive(wide: SlayerQueryEngine, backend: str) -> None:
     response = await run(wide, f"SELECT total(m.sal) AS t FROM xemp e JOIN xemp m ON {SELF_JOIN_ON}")
     assert_rows(response, [(43650,)], backend=backend)

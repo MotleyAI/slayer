@@ -7,7 +7,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import duplicate_sensitive
-from slayer.core.errors import PartKind, QueryPart, RepeatedRowsError, SlayerError
+from slayer.core.errors import PartKind, QueryPart, RepeatedRowsError
 from slayer.core.keys import FieldKey, FieldSqlKey, ValueKey, walk_value_keys
 from slayer.core.models import RepeatedRows, SlayerDataset
 from slayer.core.names import match_name
@@ -92,7 +92,7 @@ def repeated_reads(query: SlayerQuery, *, population: str, fields: Mapping[str, 
     for part, text in _parts(query):
         try:
             parsed = parse_expr(text)
-        except (SlayerError, ValueError):
+        except ValueError:
             continue  # its own bind reports it
         for node in walk_parsed(parsed):
             read = _repeated_read(node, part=part, population=population, fields=fields)

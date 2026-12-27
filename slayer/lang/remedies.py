@@ -131,7 +131,7 @@ def _written_aggregate(native: str, *, part: WrittenPart, entry: Optional[dict])
         return part.aggregates[0]
     try:
         found = naked_aggregates(parse_expr(entry.get("metric") or entry.get("field") or ""))
-    except (SlayerError, ValueError):
+    except ValueError:
         return native
     at = found.index(native) if native in found else len(part.aggregates)
     return part.aggregates[at] if at < len(part.aggregates) else native

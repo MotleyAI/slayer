@@ -116,8 +116,10 @@ class Conversion(BaseModel):
 
     def native_entry(self, part: QueryPart) -> Optional[Dict[str, Any]]:
         """The native entry ``part`` places, if any."""
-        query = next((q for q in self.queries if q.get("name") == part.stage), None) if part.stage is not None \
-            else (self.queries[-1] if self.queries else None)
+        if part.stage is not None:
+            query = next((q for q in self.queries if q.get("name") == part.stage), None)
+        else:
+            query = self.queries[-1] if self.queries else None
         entries = (query or {}).get(str(part.kind))
         if not isinstance(entries, list) or part.index is None or part.index >= len(entries):
             return None
@@ -2656,23 +2658,9 @@ class _Joining:
         stage = inner.population if self.owner.is_stage(inner.population) and not inner.filters and all(
             c.measure is not None or (isinstance(c.value, DottedRef) and c.value.parts[:-1] == (inner.population,))
             for c in inner.columns) else None
-        keys: Dict[int, str] = {}
         held: Dict[str, str] = {}
         if stage is None:
-            native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
-            for c in inner.columns:
-                if c.measure is None:
-                    keys[id(c)] = self.owner.key()
-                    native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
-                    field = _field_of(c.value, population=inner.population)
-                    if field is not None:
-                        held.setdefault(field, keys[id(c)])  # the first projection of a field holds it
-            for field in _measure_reads(inner):
-                if field not in held:
-                    held[field] = self.owner.key()
-                    native.dimensions.append({"field": text_of(DottedRef(parts=(inner.population, field))),
-                                              "alias": held[field]})
-            stage = self.owner.stage(native)
+            stage, keys = self._new_stage(inner, held=held)
         else:
             keys = {id(c): c.value.parts[-1] for c in inner.columns if c.measure is None}
         qualifiers = ((alias,),)
@@ -2687,6 +2675,26 @@ class _Joining:
         ]
         self.columns.extend(columns)
         return _Operand(name=stage, alias=native_alias, columns=columns)
+
+    def _new_stage(self, inner: Source, *, held: Dict[str, str]) -> Tuple[str, Dict[int, str]]:
+        """A new stage of ``inner``'s fields, and each field column's key in it; ``held`` gains the key holding each
+        field its columns and measures read."""
+        keys: Dict[int, str] = {}
+        native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
+        for c in inner.columns:
+            if c.measure is not None:
+                continue
+            keys[id(c)] = self.owner.key()
+            native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
+            field = _field_of(c.value, population=inner.population)
+            if field is not None:
+                held.setdefault(field, keys[id(c)])  # the first projection of a field holds it
+        for field in _measure_reads(inner):
+            if field not in held:
+                held[field] = self.owner.key()
+                native.dimensions.append({"field": text_of(DottedRef(parts=(inner.population, field))),
+                                          "alias": held[field]})
+        return self.owner.stage(native), keys
 
 
 def _field_of(value: Any, *, population: Any) -> Optional[str]:

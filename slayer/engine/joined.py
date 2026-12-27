@@ -362,7 +362,7 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
             if parent is not None:
                 rules.append((parent[0], frozenset({step.right.alias})))
         for conjunct in split_top_level_and(step.condition) if step.condition is not None else []:
-            _equated(conjunct, owner=owner, into=equated)
+            _equated(conjunct, owner=owner, operands=operands, into=equated)
     for alias, fields in equated.items():
         rules.extend((alias, by) for by in _keyed_by(operands[alias], fields=fields))
     return RowRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_steps(relation, {}))
@@ -386,9 +386,13 @@ def _steps(tree: JoinedTree) -> List[JoinedStep]:
 
 
 def _equated(conjunct: ValueKey, *, owner: Mapping[str, Tuple[str, Optional[str]]],
-             into: Dict[str, Dict[str, Set[str]]]) -> None:
-    """Record ``conjunct``, an equality of an alias's field with values of other aliases (or a constant)."""
-    if not isinstance(conjunct, ArithmeticKey) or conjunct.op not in ("=", "==") or len(conjunct.operands) != 2:
+             operands: Mapping[str, SlayerDataset], into: Dict[str, Dict[str, Set[str]]]) -> None:
+    """Record ``conjunct``, an equality of an alias's field with values of other aliases (or a constant); a
+    NULL-safe one only for a field that holds no NULL."""
+    if not isinstance(conjunct, ArithmeticKey) or len(conjunct.operands) != 2:
+        return
+    null_safe = conjunct.op == "is not distinct from"
+    if conjunct.op not in ("=", "==") and not null_safe:
         return
     reads = [{owner[k.leaf][0] for k in walk_value_keys(o) if isinstance(k, FieldKey) and not k.path and k.leaf in owner}
              for o in conjunct.operands]
@@ -397,8 +401,14 @@ def _equated(conjunct: ValueKey, *, owner: Mapping[str, Tuple[str, Optional[str]
         if not isinstance(column, FieldKey) or column.path or column.leaf not in owner:
             continue
         alias, field = owner[column.leaf]
+        if null_safe and field is not None and not _holds_no_null(operands[alias], field=field):
+            continue
         if field is not None and alias not in reads[other]:
             into.setdefault(alias, {}).setdefault(field, set()).update(reads[other])
+
+
+def _holds_no_null(operand: SlayerDataset, *, field: str) -> bool:
+    return field in (operand.primary_key or ()) or operand.has_non_null_evidence(field)
 
 
 def _check_condition(key: ValueKey, *, name: str) -> None:
@@ -443,7 +453,7 @@ def _alias_sets_read(text: str, *, aliases: Sequence[str]) -> List[FrozenSet[str
     """The sets of two or more aliases an aggregation of expression ``text`` reads."""
     try:
         parsed = parse_expr(text)
-    except (SlayerError, ValueError):
+    except ValueError:
         return []  # its own bind reports it
     reads = [_aliases_read(n.source, aliases=aliases) for n in walk_parsed(parsed) if isinstance(n, AggCall)]
     return [r for r in reads if len(r) > 1]

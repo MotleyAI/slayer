@@ -111,8 +111,12 @@ def _aggregate_parts(node: Any) -> Tuple[bool, bool]:
         return node.agg.upper() not in _NOT_AGGREGATIONS, node.agg.upper() in _NOT_AGGREGATIONS
     if isinstance(node, (Ref, DottedRef, AggOf, WindowCall, TransformCall, *SUBQUERY_NODES)):
         return False, True
-    children = node if isinstance(node, (tuple, list)) else (
-        [getattr(node, f) for f in type(node).model_fields] if isinstance(node, BaseModel) else [])
+    if isinstance(node, (tuple, list)):
+        children = node
+    elif isinstance(node, BaseModel):
+        children = [getattr(node, f) for f in type(node).model_fields]
+    else:
+        children = []
     calls = loose = False
     for child in children:
         c, n = _aggregate_parts(child)
