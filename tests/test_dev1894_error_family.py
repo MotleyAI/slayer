@@ -166,7 +166,7 @@ class TestWindowDurationParser:
         with pytest.raises(WindowDurationError) as ei:
             parse_window_duration(90)  # pyright: ignore[reportArgumentType]
         assert "90" in ei.value.summary
-        assert ei.value.suggestion == "Use syntax like '1y2m3w5d6h7min8s'."
+        assert ei.value.suggestion == "Use syntax like '1y2m3w5d6h7min8s', e.g. '90d' or '3m'."
 
     def test_well_formed_still_parses(self) -> None:
         assert parse_window_duration("1y7min") == [(1, "y"), (7, "min")]

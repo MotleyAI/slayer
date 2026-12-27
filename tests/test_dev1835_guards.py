@@ -60,7 +60,7 @@ DELETED_MESSAGE_FRAGMENTS = {
 
 G8_MALFORMED = (
     "WindowDurationError: Invalid window duration '90x'.\n"
-    "  suggestion: Use syntax like '1y2m3w5d6h7min8s'."
+    "  suggestion: Use syntax like '1y2m3w5d6h7min8s', e.g. '90d' or '3m'."
 )
 G2_MESSAGE = (
     "TimeAxisError: Windowed metric could not resolve its time dimension.\n"
