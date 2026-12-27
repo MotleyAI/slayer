@@ -255,7 +255,8 @@ class _Reduction:
         time = self.definition.time
         if time is not None:
             bound = entry.on.get(time.name)
-            self.copy(member).axis = bound if isinstance(bound, str) else None
+            texts = bound if isinstance(bound, list) else [bound]
+            self.copy(member).axis = texts[0] if len(texts) == 1 and isinstance(texts[0], str) else None
         head = member.dataset.name
         dimensions = self.row_identities(member, identities=identities, head=head)
         for relationship in self.definition.shared or []:
