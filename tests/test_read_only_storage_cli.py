@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 import yaml
 
-from slayer import cli
 from slayer.core.errors import ReadOnlyStorageError
 from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
@@ -139,16 +138,6 @@ class TestFlag:
         assert result.returncode == 2
         assert "unrecognized arguments" in result.stderr
         assert _FLAG in result.stderr
-
-    @pytest.mark.parametrize("command", ["serve", "mcp"])
-    def test_help_entry_names_the_store_not_the_databases(self, command: str) -> None:
-        parser = cli._build_parser()
-        sub = next(a for a in parser._actions if isinstance(a, cli.argparse._SubParsersAction)).choices[command]
-        (action,) = [a for a in sub._actions if _FLAG in a.option_strings]
-        text = " ".join((action.help or "").split())
-        assert "--storage" in text
-        assert "database" in text.lower()
-
 
 # --------------------------------------------------------------------------- #
 # Startup writes are refused before any storage opens

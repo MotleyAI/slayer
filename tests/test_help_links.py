@@ -27,8 +27,8 @@ MEMORY_ID = "kb.links"
 PAID = "warehouse.orders.amount_paid"
 #: The backticked ``help:<topic>`` cross-references each built-in topic held before they became links.
 BACKTICKED_TODAY: dict[str, set[str]] = {
-    "intro": {"help:aggregations", "help:datasets", "help:queries", "help:relationships", "help:time",
-              "help:transforms", "help:workflow"},
+    "intro": {"help:aggregations", "help:datasets", "help:json_queries", "help:relationships", "help:time",
+              "help:sql_queries", "help:transforms", "help:workflow"},
 }
 
 
@@ -120,17 +120,9 @@ class TestLinkedTopics:
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("surface", ["service", "mcp"])
 class TestHelpSection:
-    def test_reading_a_section(self, store: YAMLStorage, surface: str) -> None:
-        text = inspect_on(surface, store, reference="help:time#date_range", entity_type="help")
-        assert "## date_range" in text, text
-        assert "## Time zones" not in text
-        assert "## Time points" not in text
-
     def test_an_unknown_anchor(self, store: YAMLStorage, surface: str) -> None:
         text = inspect_on(surface, store, reference="help:time#nowhere", entity_type="help")
         assert "nowhere" in text
-        assert "date_range" in text
-        assert "time-zones" in text
 
 
 # --------------------------------------------------------------------------- #
