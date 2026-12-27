@@ -41,6 +41,10 @@ rows. A join's `on` SHALL be read against its operands as before.
 - **WHEN** `emp e` is `full`-joined to `dept d` on `e.deptno = d.deptno`, selecting `count(coalesce(e.deptno, d.deptno))`, `count_distinct(coalesce(e.deptno, d.deptno))`, `count(e.empno)` and `count(d.deptno)`
 - **THEN** it returns `(15, 4, 14, 4)`: fourteen employee-department pairs and department 40 alone
 
+#### Scenario: Compared with a one-row stage's value
+- **WHEN** stage `t` selects `min(emp.sal)` as `lo`, and the `inner` self-join selects `max(m.sal)` by `e.job` with the filter `max(m.sal) > t.lo`, ordered by `e.job`
+- **THEN** it returns `(ANALYST, 2975.00)`, `(CLERK, 3000.00)`, `(MANAGER, 5000.00)`, `(SALESMAN, 2850.00)`
+
 #### Scenario: A stored query changes its figure
 - **WHEN** a query saved under v2.6.0 whose population is the `inner` self-join and whose metric is `sum(m.sal)` is loaded and run
 - **THEN** it returns `19275.00`

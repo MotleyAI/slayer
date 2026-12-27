@@ -114,6 +114,8 @@ See proposal.md › Why. The symptom is one instance of a structural cause.
 29. The tests pinning today's figures are named in tasks 1.1. (codex, finding 7)
 30. The `_Joining.staged` fix is tested with aliased and duplicate projections, `SELECT *`, and a relation with no
     measure columns. (codex, finding 8)
+31. `native_names` changes no aggregate's value over a written join: a naked aggregate keeps SQL's rows and its
+    warning, and `AGG(<aggregate>)` is read there; retiring the flag is DEV-2841. (user)
 
 ## Risks / Trade-offs
 

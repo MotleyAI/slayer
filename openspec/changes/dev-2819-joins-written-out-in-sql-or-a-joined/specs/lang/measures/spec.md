@@ -138,6 +138,14 @@ the relation it reads. It SHALL appear in every output format of every surface t
 - **WHEN** over `scott_model.emp e JOIN scott_model.emp m ON e.mgr = m.empno`, statements selecting `SUM(m.sal)` with each of `GROUP BY e.job HAVING SUM(m.sal) > 6000`, `ORDER BY SUM(m.sal) DESC LIMIT 2 OFFSET 1`, `SELECT DISTINCT`, `GROUP BY ROLLUP (e.job)`, `FILTER (WHERE m.job = 'MANAGER')`, `SUM(SUM(m.sal)) OVER ()`, `QUALIFY RANK() OVER (ORDER BY SUM(m.sal) DESC) = 1`, a grouping key `m.dept.dname`, a branch of `UNION ALL`, a top-level `*` beside it in a subquery, and no `GROUP BY` beside a plain field run under `slayer`
 - **THEN** each returns the rows the same statement returns when the join is written as a raw-row subquery selecting the fields it reads, and carries the warning
 
+#### Scenario: native_names changes no value
+- **WHEN** `SELECT e.job, sum(m.sal) AS n FROM scott_model.emp e JOIN scott_model.emp m ON e.mgr = m.empno GROUP BY 1 ORDER BY 1` runs with and without `WITH (native_names = TRUE)`, and `SELECT sum(m.sal) AS naive, AGG(sum(m.sal)) AS once FROM` the same join runs with it
+- **THEN** the first returns the same rows both ways, `(ANALYST, 5950.00)`, `(CLERK, 11300.00)`, `(MANAGER, 15000.00)`, `(SALESMAN, 11400.00)`, each with the warning, and the second returns `(43650.00, 19275.00)` with one warning, for `naive`
+
+#### Scenario: Beside a subquery
+- **WHEN** `SELECT e.job, SUM(m.sal) AS s, (SELECT COUNT(*) FROM scott_model.dept) AS n FROM` the join `GROUP BY e.job`, and the same statement with `HAVING SUM(m.sal) > (SELECT MIN(sal) FROM scott_model.emp)` in place of the select-list subquery, run under `slayer`
+- **THEN** each returns SQL's rows, `5950.00`, `11300.00`, `15000.00` and `11400.00` for `s`, with the warning naming `SUM(m.sal)` and `AGG(SUM(m.sal))`
+
 #### Scenario: Every output format
 - **WHEN** the first statement of `Beside a measure` runs through the MCP `query` tool as markdown and as JSON, and through the REST query endpoint
 - **THEN** each response carries the warning with its aggregate, place, join and fix
