@@ -36,15 +36,16 @@ Start with one metric and a small `limit`; add dimensions, then conditions, then
 transforms, checking row counts at each step. Debug with `show_sql=true`; preview the
 SQL with `dry_run=true`.
 
-Run the exact final query and read the result: row count plausible; no dimension-only
-GROUP BY when you wanted per-record rows (`distinct_dimension_values: false`); sort
-field and direction as asked; each aggregate's scope right; NULL behaviour intended;
-string values in the expected casing. On a wrong result change one variable at a time:
+Run the exact final query and read the result: row count plausible; distinct combinations or
+per-record rows, whichever was asked for; sort field and direction as asked; each aggregate's scope right;
+NULL behaviour intended; string values in the expected casing. Without a limit a response stops at 20
+rows with a notice: set a limit covering a longer list. On a wrong result change one variable at a time:
 two changes per attempt make the outcome uninterpretable.
 
 When a one-off concept is missing, write it as an expression in the position that uses
 it rather than editing the stored dataset; persist reusable shapes with `create_dataset`
-(`query=` for multi-stage results).
+(`query=` for multi-stage results). When a query object is not enough, see
+[help:json_queries](help:json_queries); for a statement, [help:sql_queries](help:sql_queries).
 
 ## Error decoder
 

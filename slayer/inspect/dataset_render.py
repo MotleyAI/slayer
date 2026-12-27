@@ -12,7 +12,7 @@ from typing import Any
 
 from sqlalchemy.exc import DatabaseError, OperationalError
 
-from slayer.core.enums import DataType, NUMERIC_DATATYPES
+from slayer.core.enums import DataType, McpFlavor, NUMERIC_DATATYPES
 from slayer.core.field_expression import Expression, ExpressionObject, dialect_tokens, portable_text
 from slayer.core.range_keys import range_key_text
 from slayer.core.relationship_edges import edge_reference
@@ -36,7 +36,7 @@ from slayer.live_schema.ingestion import _friendly_db_error
 from slayer.engine.profiling import ensure_samples_fresh
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import ResultColumnType
-from slayer.inspect.learnings import Learnings, dataset_ids, find_learnings
+from slayer.inspect.learnings import Learnings, dataset_ids, find_learnings, query_payload
 from slayer.inspect.truncation import truncate_description
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -388,8 +388,9 @@ async def _get_row_count(
         return None
 
 
-def _build_backing_query_info(dataset: SlayerDataset) -> dict | None:
-    """``{variables, required_variables, stages}`` for a query-backed dataset, else ``None``."""
+def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = McpFlavor.JSON) -> dict | None:
+    """``{variables, required_variables, stages}`` for a query-backed dataset, else ``None``; in the ``sql`` flavour
+    ``sql`` (the statement it prints as) replaces ``stages`` when it prints."""
     if not dataset.source_queries:
         return None
     all_placeholders: set = set()
@@ -402,10 +403,11 @@ def _build_backing_query_info(dataset: SlayerDataset) -> dict | None:
             defaulted |= set((q.variables or {}).keys())
         stage_dicts.append(q.model_dump(mode="json", exclude_none=True))
     required = sorted(all_placeholders - defaulted)
+    printed = query_payload(list(dataset.source_queries), flavor=flavor)
     return {
         "variables": dict(dataset.query_variables),
         "required_variables": required,
-        "stages": stage_dicts,
+        **({"sql": printed} if isinstance(printed, str) else {"stages": stage_dicts}),
     }
 
 
@@ -453,6 +455,8 @@ def _render_stage(i: int, stage: dict, total: int) -> list[str]:
 def _backing_query_markdown_section(info: dict) -> str:
     """Format the ``backing_query`` info as a markdown section."""
     lines: list[str] = ["## Backing Query"]
+    if info.get("sql"):
+        lines.append(f"\n```sql\n{info['sql']}\n```")
     stages = info.get("stages") or []
     for i, stage in enumerate(stages, start=1):
         lines.extend(_render_stage(i, stage, len(stages)))
@@ -661,8 +665,9 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     sections: list[str] | None = None,
     descriptions_max_chars: int | None = None,
     model_context: ModelContext | None = None,
+    flavor: McpFlavor = McpFlavor.JSON,
 ) -> str:
-    """Render a complete-yet-compact view of an already-resolved dataset.
+    """Render a complete-yet-compact view of an already-resolved dataset; stored queries print in ``flavor``.
 
     ``engine=None`` skips the DB-hitting blocks (row count, profiling, sample data).
     """
@@ -733,7 +738,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
         out_sections.append(f"## Filters (dataset-level)\n\n{filter_lines}")
 
     # Backing-query structure is always on; only its SQL is gated by show_sql.
-    backing_info = _build_backing_query_info(dataset)
+    backing_info = _build_backing_query_info(dataset, flavor=flavor)
     if backing_info is not None:
         out_sections.append(_backing_query_markdown_section(backing_info))
 
@@ -965,7 +970,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
     learnings = Learnings.none()
     if "learnings" in included_set:
         learnings = await find_learnings(storage, wanted=dataset_ids(dataset), compact=False,
-                                         max_chars=descriptions_max_chars, failures=failures)
+                                         max_chars=descriptions_max_chars, failures=failures, flavor=flavor)
         if learnings.memories:
             out_sections.append(learnings.markdown())
 

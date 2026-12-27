@@ -192,12 +192,10 @@ async def test_the_remote_client_takes_the_result_binding(tmp_path: Path, monkey
         await asyncio.to_thread(client.explain_sync, E29, conformance=STRICT)
 
 
-async def test_the_mcp_schema_lists_the_result_binding(tmp_path: Path) -> None:
+async def test_the_mcp_schema_does_not_list_the_result_binding(tmp_path: Path) -> None:
     server = create_mcp_server(storage=await retail_store(tmp_path), _seed_help=False)
     tool = next(t for t in await server.list_tools() if t.name == "query")
-    prop = tool.input_schema["properties"]["result_binding"]
-    assert set(prop.get("enum") or next(o["enum"] for o in prop.get("anyOf", []) if "enum" in o)) == {"json", "sql"}
-    assert "result_binding" not in tool.input_schema.get("required", [])
+    assert "result_binding" not in tool.input_schema["properties"]
 
 
 def _mcp_columns_and_rows(text: str, fmt: str) -> tuple[list[str], list[list[Any]]]:

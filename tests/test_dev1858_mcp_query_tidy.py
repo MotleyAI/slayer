@@ -27,8 +27,7 @@ RETIRED_ARGS = {
     "order", "limit", "offset", "whole_periods_only", "strict",
     "distinct_dimension_values",
 }
-UNIFIED_ARGS = {"query", "sql", "variables", "parameters", "data_source", "refine", "show_sql", "dry_run", "explain",
-                "format", "conformance", "result_binding"}
+UNIFIED_ARGS = {"query", "variables", "data_source", "refine", "show_sql", "dry_run", "explain", "format"}
 
 
 def _is_object_shaped(schema: dict) -> bool:
@@ -404,7 +403,6 @@ class TestRunByNameRefine:
     async def test_refine_schema_is_object_shaped(self, refine_server) -> None:
         tools = {t.name: t for t in await refine_server.list_tools()}
         assert _is_object_shaped(tools["query"].input_schema["properties"]["refine"])
-        assert "refine" in (tools["query"].description or "")
 
     async def test_refined_run(self, refine_server) -> None:
         out = await _call(refine_server, query="monthly_revenue", refine={"dimensions": ["orders.region"]}, format="json")
