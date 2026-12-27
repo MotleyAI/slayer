@@ -33,9 +33,8 @@ The MCP server's `initialize` response SHALL report the server name `SLayer`, a 
 the installed `motley-slayer` version, and SLayer's server instructions. It SHALL also report:
 
 - the title `SLayer semantic layer`;
-- the description `Query databases by describing the data you want (metrics, dimensions, filters); SLayer writes
-  and runs the SQL, joins included. Also connects datasources, builds and edits datasets, and keeps agent
-  memories.`;
+- a non-empty description of at most 300 characters saying what the server is for, which names no tool the
+  server does not list (`mcp/flavours` "Texts name only served tools");
 - the website URL `https://docs.motley.ai/slayer/`;
 - exactly two icons, in this order, each an embedded `data:image/png;base64,` URI with MIME type `image/png` and
   sizes `180x160`: first the SLayer mark in ink `#091d31` on a transparent background with theme `light`, then
@@ -50,7 +49,7 @@ The icons SHALL be embedded in the response, never fetched from a hosted URL.
 
 #### Scenario: Server metadata
 - **WHEN** an MCP client initializes a session with the server
-- **THEN** the server info carries the title `SLayer semantic layer`, the description above and the website URL `https://docs.motley.ai/slayer/`
+- **THEN** the server info carries the title `SLayer semantic layer`, a non-empty description and the website URL `https://docs.motley.ai/slayer/`
 
 #### Scenario: Themed icons
 - **WHEN** an MCP client initializes a session with the server
