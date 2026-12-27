@@ -74,10 +74,10 @@ A table, then each column's label and format, and the datasets the rows came fro
 ```text
 | stores.name | orders.total_revenue |
 | --- | --- |
-| Brooklyn | $1.45M |
-| Chicago | $149.11K |
-| Philadelphia | $1.30M |
-| San Francisco | $121.97K |
+| Brooklyn | 1454657.90 |
+| Chicago | 149107.18 |
+| Philadelphia | 1303962.44 |
+| San Francisco | 121970.28 |
 
 Dimension attributes:
   stores.name: label=Store

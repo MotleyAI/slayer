@@ -24,8 +24,8 @@ Your agent calls `query` and gets rows back. To pick the right names, it reads d
     | orders.status | orders._count |
     | --- | --- |
     | cancelled | 8300 |
-    | completed | 248K |
-    | refunded | 19K |
+    | completed | 247716 |
+    | refunded | 19149 |
 
     Dimension attributes:
       orders.status: label=Status
@@ -126,10 +126,9 @@ Label: Status
 Sample values: ["completed", "refunded", "cancelled"]
 ```
 
-### Get exact numbers
+### Get rows as JSON
 
-The default `markdown` format shows numbers in their display format, such as `248K`. Ask for `json` to get exact
-values.
+The default `markdown` format returns a table. Ask for `json` to get the rows as JSON.
 
 ```json
 {"query": {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}, "format": "json"}
@@ -170,8 +169,8 @@ Your agent can pass a [SLayer SQL](../interfaces/slayer-sql.md) statement as `sq
 | status | orders |
 | --- | --- |
 | cancelled | 8300 |
-| completed | 248K |
-| refunded | 19K |
+| completed | 247716 |
+| refunded | 19149 |
 ```
 
 ### Connect a database
@@ -549,7 +548,6 @@ An app that embeds SLayer can serve its own topics. See [The query engine](pytho
 
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more. A `sql` statement without
   its own `LIMIT` is capped the same way.
-- **`markdown` rounds big numbers**, such as `248K`. Use `json` or `csv` for exact values.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
   `Host` with HTTP 421. The default bind address, `0.0.0.0`, accepts every host.

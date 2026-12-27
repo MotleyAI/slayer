@@ -8,17 +8,17 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `SlayerResponse.to_markdown(*, formatted: bool = False)` in `slayer/engine/query_engine.py`: default cells via the codec text form, `formatted=True` via `formatted_rows()`; verify 1.1–1.4 pass
-- [ ] 2.2 `slayer query --formatted` in `slayer/cli.py` (query and `--sql` forms): table exact by default, formatted with the flag; under `--format json` each formatted numeric cell becomes the JSON string of its display text in both shapes, with display text from `core.format` only (system §3.9); verify 1.5 passes
-- [ ] 2.3 Regenerate the CLI reference with `scripts/gen_cli_reference.py`; verify `tests/test_docs_guards.py` passes
+- [x] 2.1 `SlayerResponse.to_markdown(*, formatted: bool = False)` in `slayer/engine/query_engine.py`: default cells via the codec text form, `formatted=True` via `formatted_rows()`; verify 1.1–1.4 pass
+- [x] 2.2 `slayer query --formatted` in `slayer/cli.py` (query and `--sql` forms): table exact by default, formatted with the flag; under `--format json` each formatted numeric cell becomes the JSON string of its display text in both shapes, with display text from `core.format` only (system §3.9); verify 1.5 passes
+- [x] 2.3 Regenerate the CLI reference with `scripts/gen_cli_reference.py`; verify `tests/test_docs_guards.py` passes
 
 ## 3. Docs (pr-implement)
 
-- [ ] 3.1 `docs/reference/mcp.md`: exact values in the opening example and the SQL example; rename "Get exact numbers" to "Get rows as JSON"; remove the "markdown rounds big numbers" bullet; verify by reading the page
-- [ ] 3.2 Re-run each result table's query on the demo and paste exact values into `docs/index.md`, `docs/getting-started/index.md`, `docs/getting-started/mcp.md`, `docs/getting-started/cli.md`, `docs/examples/04_time/time.md` and `docs/examples/09_lightning_talk/lightning_talk.md`; verify `grep` finds no `K`/`M`-shortened result cell left in `README.md` or `docs/`
-- [ ] 3.3 Re-run `docs/examples/09_lightning_talk/lightning_talk_nb.ipynb` in place (`jupyter nbconvert --to notebook --execute --inplace`), keeping `to_markdown()`; verify its outputs show exact values
-- [ ] 3.4 Verify `tests/test_doc_examples.py`, `tests/test_doc_examples_without_population.py` and `tests/test_docs_guards.py` pass
+- [x] 3.1 `docs/reference/mcp.md`: exact values in the opening example and the SQL example; rename "Get exact numbers" to "Get rows as JSON"; remove the "markdown rounds big numbers" bullet; verify by reading the page
+- [x] 3.2 Re-run each result table's query on the demo and paste exact values into `docs/index.md`, `docs/getting-started/index.md`, `docs/getting-started/mcp.md`, `docs/getting-started/cli.md`, `docs/examples/04_time/time.md` and `docs/examples/09_lightning_talk/lightning_talk.md`; verify `grep` finds no `K`/`M`-shortened result cell left in `README.md` or `docs/`
+- [x] 3.3 Re-run `docs/examples/09_lightning_talk/lightning_talk_nb.ipynb` in place (`jupyter nbconvert --to notebook --execute --inplace`), keeping `to_markdown()`; verify its outputs show exact values
+- [x] 3.4 Verify `tests/test_doc_examples.py`, `tests/test_doc_examples_without_population.py` and `tests/test_docs_guards.py` pass
 
 ## 4. Gates
 
-- [ ] 4.1 Run the local test scope (`la-affected-tests --base main` plus the docs and notebook tests), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check`; verify all green
+- [x] 4.1 Run the local test scope (`la-affected-tests --base main` plus the docs and notebook tests), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check`; verify all green
