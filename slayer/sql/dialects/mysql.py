@@ -148,6 +148,7 @@ def _is_double(node: Expression) -> bool:
 
 class MysqlDialect(SqlDialect):
     enforces_unique_keys: ClassVar[bool] = True
+    folds_text_equality: ClassVar[bool] = True
     sqlglot_name: str = "mysql"
     varchar_cast_truncates: ClassVar[bool] = True
     unsigned_cast_types: ClassVar[frozenset[DType]] = frozenset({

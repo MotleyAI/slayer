@@ -410,6 +410,14 @@ async def test_a_composite_declaring_a_key_it_cannot_hold_is_refused(plain_shop:
     _names(" ".join(_reasons(refused)), key)
 
 
+async def test_a_base_without_a_key_is_refused(backend: Backend, tmp_path: Path) -> None:
+    orders = {**plain_definitions()["orders"], "primary_key": [], "unique_keys": [["customer_id"]]}
+    definition = {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[], datasets=plain_datasets(orders=orders)) as engine:
+        refused = await _refused(engine, definition)
+    _names(" ".join(_reasons(refused)), "orders")
+
+
 # --------------------------------------------------------------------------- #
 # A filter cycle through a composite's members
 # --------------------------------------------------------------------------- #

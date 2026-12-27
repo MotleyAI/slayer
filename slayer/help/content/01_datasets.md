@@ -115,7 +115,7 @@ Result columns key by the reference as written, never by the population:
 `customers.regions.name` keeps its path; expression keys are sanitized
 (`sum(orders.amount - orders.cost)` → `orders.amount_cost_sum`); an alias keys as itself. Saving a query as a
 dataset (`create_dataset` with `query=`, a query object, a list of stages or a statement) makes it
-query-backed: its stages are stored as query objects, dotted paths flatten into `__` field names
+query-backed: its stages are stored as query objects (a statement also as written), dotted paths flatten into `__` field names
 (`customers.name` → `customers__name`), and the cached fields refresh only when the dataset is saved again.
 Read one like any dataset, or run it by name with a refinement
 ([help:json_queries](help:json_queries)).

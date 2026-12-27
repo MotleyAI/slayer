@@ -386,6 +386,7 @@ def dataset_payload(dataset: SlayerDataset, *, source: Any, reader: str, fields:
             filters=list(dataset.filters) or None,
             source_queries=[_stored_query(q) for q in dataset.source_queries or []] or None,
             query_variables=dict(dataset.query_variables or {}),
+            source_statement=dataset.source_statement if dataset.source_queries else None,
         )
     payload = ext.DatasetPayload(
         entity=dataset.name, source=structure, hidden=dataset.hidden, access_tags=list(dataset.access_tags),

@@ -67,7 +67,8 @@ Pass a query instead of a list. SLayer links the memory to every field the query
 ```
 
 This memory is linked to `jaffle_shop.orders`, `jaffle_shop.orders.order_total` and `jaffle_shop.orders.status`.
-Search returns it with its `query`.
+Search returns it with its `query`. A [SLayer SQL](../interfaces/slayer-sql.md#where-a-query-is-saved) statement
+works too, and is kept as written.
 
 ### Name a memory and give it a preview
 

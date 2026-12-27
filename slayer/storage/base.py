@@ -786,9 +786,26 @@ def without_none(value: Any) -> Any:
     return value
 
 
+_SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+
+
+def _sqlite_uri_path(remainder: str) -> str:
+    """The file a ``sqlite://`` URI names: ``///abs`` is ``/abs``, ``//rel`` is ``rel``."""
+    return remainder if remainder.startswith("/") else remainder.lstrip("/")
+
+
 def storage_base_dir(path: str) -> str:
-    """The on-disk directory for a storage path: a SQLite file's parent, else the path itself (callers colocate auxiliary files beside storage)."""
-    if path.endswith((".db", ".sqlite", ".sqlite3")):
+    """The on-disk directory for a storage path or URI, where callers colocate auxiliary files: a SQLite file's parent,
+    a YAML directory, or ``.`` for a registered scheme with no local directory."""
+    if "://" in path:
+        scheme, _, remainder = path.partition("://")
+        scheme = scheme.lower()
+        if scheme == "yaml":
+            return remainder
+        if scheme == "sqlite":
+            return os.path.dirname(_sqlite_uri_path(remainder)) or "."
+        return "."
+    if path.endswith(_SQLITE_SUFFIXES):
         return os.path.dirname(path) or "."
     return path
 
@@ -4281,6 +4298,7 @@ class StorageBackend(ABC):
         query: SlayerQuery | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg matching MCP / REST
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         """Persist a memory. ``id=None`` allocates the next int-shaped id; a supplied id is charset-checked and upserts (original ``created_at`` preserved; a case-collision raises :class:`IdCollisionError` on YAML backends). ``description`` is an optional compact preview (capped on the model)."""
         if id is not None:
@@ -4306,6 +4324,7 @@ class StorageBackend(ABC):
             "description": description,
             "entities": list(entities),
             "query": query,
+            "query_statement": query_statement,
         }
         if preserved_created_at is not None:
             kwargs["created_at"] = preserved_created_at
@@ -4548,9 +4567,7 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
         if scheme == "sqlite":
             from slayer.storage.sqlite_storage import SQLiteStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
-            # ///abs → "/abs" (absolute); //rel → "rel" (relative)
-            db_path = remainder if remainder.startswith("/") else remainder.lstrip("/")
-            return SQLiteStorage(db_path=db_path, read_only=read_only)
+            return SQLiteStorage(db_path=_sqlite_uri_path(remainder), read_only=read_only)
         raise ValueError(
             f"Unknown storage scheme '{scheme}'. "
             f"Built-in: yaml, sqlite. "
@@ -4558,7 +4575,7 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
             f"Use register_storage() to add custom backends."
         )
 
-    if path.endswith((".db", ".sqlite", ".sqlite3")):
+    if path.endswith(_SQLITE_SUFFIXES):
         from slayer.storage.sqlite_storage import SQLiteStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
         return SQLiteStorage(db_path=path, read_only=read_only)
