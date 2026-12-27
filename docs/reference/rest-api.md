@@ -183,7 +183,7 @@ is left out of `/openapi.json`. See [Read-only storage](../configuration/storage
 | **Datasets** | | |
 | `GET` | `/datasets` | Lists datasets. `?data_source=` keeps one datasource. |
 | `GET` | `/datasets/{name}` | Returns one dataset. |
-| `POST` | `/datasets` | Creates a dataset. The body is the [dataset](../concepts/datasets.md) as JSON, such as `{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}`. |
+| `POST` | `/datasets` | Creates a dataset. The body is the [dataset](../concepts/datasets.md) as JSON, such as `{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}`. A [composite dataset](../concepts/composite-datasets.md) sends `composite` in place of `source`. |
 | `PUT` | `/datasets/{name}` | Replaces a dataset. |
 | `DELETE` | `/datasets/{name}` | Deletes a dataset. |
 | `POST` | `/validate-datasets` | Lists what no longer matches the database. Changes nothing. See [Schema drift](../concepts/schema-drift.md). |

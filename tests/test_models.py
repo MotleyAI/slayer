@@ -645,7 +645,7 @@ class TestSourceModeExclusivity:
         assert len(m.source_queries) == 1
 
     def test_rejects_no_source(self) -> None:
-        with pytest.raises(ValueError, match="exactly one source.*none specified"):
+        with pytest.raises(ValueError, match="exactly one of source, source_queries and composite; got none of"):
             SlayerDataset(name="orders", data_source="ds")
 
     def test_rejects_sql_table_plus_sql(self) -> None:
@@ -654,7 +654,7 @@ class TestSourceModeExclusivity:
 
     def test_rejects_sql_table_plus_source_queries(self) -> None:
         source_queries = [SlayerQuery(population="orders")]
-        with pytest.raises(ValueError, match="exactly one source"):
+        with pytest.raises(ValueError, match="exactly one of source, source_queries and composite"):
             SlayerDataset(
                 name="orders",
                 source="t",
@@ -664,7 +664,7 @@ class TestSourceModeExclusivity:
 
     def test_rejects_sql_plus_source_queries(self) -> None:
         source_queries = [SlayerQuery(population="orders")]
-        with pytest.raises(ValueError, match="exactly one source"):
+        with pytest.raises(ValueError, match="exactly one of source, source_queries and composite"):
             SlayerDataset(
                 name="orders",
                 source="SELECT 1",
