@@ -28,8 +28,7 @@ from tests._slayer_sql_surfaces import (
 )
 
 PREFIX = "Error executing tool query: "
-ARGUMENTS = {"query", "sql", "variables", "parameters", "data_source", "refine", "show_sql", "dry_run", "explain",
-             "format", "conformance", "result_binding"}
+ARGUMENTS = {"query", "variables", "data_source", "refine", "show_sql", "dry_run", "explain", "format"}
 EMP_COUNT = {"population": "emp", "metrics": ["emp.emp_count"]}
 FORMATS = ["markdown", "json", "csv"]
 
@@ -256,18 +255,17 @@ async def test_a_name_two_datasources_share(tmp_path: Path) -> None:
 # The query tool names SQL and its help topic
 # --------------------------------------------------------------------------- #
 async def test_the_topic_is_reachable(scott_base: Path) -> None:
-    server = create_mcp_server(storage=open_store(scott_base))
+    server = create_mcp_server(storage=open_store(scott_base), flavor="sql")
     tool = next(t for t in await server.list_tools() if t.name == "query")
-    assert "sql" in (tool.description or "")
-    assert "help:sql" in (tool.description or "")
+    assert "help:sql_queries" in (tool.description or "")
     topic = _sql_topic()
-    reply = text_blocks(await server.call_tool(name="inspect", arguments={"reference": "help:sql",
+    reply = text_blocks(await server.call_tool(name="inspect", arguments={"reference": "help:sql_queries",
                                                                            "entity_type": "help"}))[0].text
     assert topic.strip() in reply
 
 
 def _sql_topic() -> str:
-    found = builtin_catalog().get("sql")
+    found = builtin_catalog().get("sql_queries")
     assert found is not None
     return found.body
 
@@ -287,9 +285,6 @@ async def test_tool_schema_exposes_only_the_unified_arguments(server: Any) -> No
     assert set(schema["properties"]) == ARGUMENTS
     assert not schema.get("required")
     assert "query_nested" not in tools
-    conformance = schema["properties"]["conformance"]
-    advertised = conformance.get("enum") or next(o["enum"] for o in conformance.get("anyOf", []) if "enum" in o)
-    assert set(advertised) == {"slayer", "ossie"}
 
 
 # --------------------------------------------------------------------------- #

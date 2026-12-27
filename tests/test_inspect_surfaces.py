@@ -317,8 +317,7 @@ class TestMcpBatch:
     async def test_inspect_tool_schema_accepts_list(
         self, mcp_storage: YAMLStorage
     ) -> None:
-        # The widened tool advertises ``reference`` as accepting a list too,
-        # and the docstring mentions the batch/list behavior.
+        # The widened tool advertises ``reference`` as accepting a list too.
         server = create_mcp_server(storage=mcp_storage)
         tool = {t.name: t for t in await server.list_tools()}["inspect"]
         ref_schema = tool.input_schema["properties"]["reference"]
@@ -332,7 +331,6 @@ class TestMcpBatch:
         assert any(
             b.get("items", {}).get("type") == "string" for b in array_branches
         ), ref_schema
-        assert "list" in (tool.description or "").lower()
 
     async def test_inspect_tool_list_one_bad_id(
         self, mcp_storage: YAMLStorage

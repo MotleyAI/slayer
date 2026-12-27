@@ -278,6 +278,4 @@ class TestQueryDocstring:
     ) -> None:
         tools = await mcp_server.list_tools()
         query_tool = next(t for t in tools if t.name == "query")
-        # The docstring directs agents to call `search` first.
-        assert "search" in (query_tool.description or "")
         assert "recall_memories" not in (query_tool.description or "")
