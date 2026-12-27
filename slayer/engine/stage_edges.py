@@ -118,15 +118,28 @@ def inherited_edges(
     """Every edge touching a dataset the stage reads whose key the stage passes through, oriented from the stage."""
     if root is None:
         return ()
+    out = _candidates(fields, root=root, grain=grain, datasets_by_name=datasets_by_name)
+    keeps = _name_keepers([inherited for inherited, _, _ in out])
+    return tuple(inherited if i in keeps else _unnamed(inherited, edge=edge, own=own)
+                 for i, (inherited, edge, own) in enumerate(out))
+
+
+def _candidates(
+    fields: Sequence[StageField], *, root: SlayerDataset, grain: Optional[Sequence[str]],
+    datasets_by_name: Dict[str, SlayerDataset],
+) -> List[Tuple[InheritedEdge, OrientedRelationship, Mapping[str, str]]]:
+    """Each inherited edge under its source name, with the edge it derives from and the stage's fields at its
+    position."""
     positions, names = _positions(fields)
     equal = _equal_fields(positions=positions, names=names)
-    out: List[InheritedEdge] = []
+    out: List[Tuple[InheritedEdge, OrientedRelationship, Mapping[str, str]]] = []
     seen: set = set()
     with unobserved():
         for key, path in positions.items():
             dataset = root if not path else datasets_by_name.get(path[-1].to)
             if dataset is None or dataset.list_of is not None:
                 continue
+            own = names.get(key, {})
             for edge in neighbors(dataset=dataset, datasets_by_name=datasets_by_name):
                 inherited = _inherit(edge, at=key, names=names, grain=grain, datasets_by_name=datasets_by_name)
                 if inherited is None:
@@ -135,8 +148,29 @@ def inherited_edges(
                 mapping = (inherited.origin, tuple(equal.get(c, c) for c in inherited.from_columns))
                 if mapping not in seen:
                     seen.add(mapping)
-                    out.append(inherited)
-    return tuple(out)
+                    out.append((inherited, edge, own))
+    return out
+
+
+def _name_keepers(edges: Sequence[InheritedEdge]) -> set[int]:
+    """The positions of the edges that keep their source name: one alone under it, else the only one of its bearers
+    inherited in its declared direction."""
+    bearers: Dict[str, List[int]] = {}
+    for i, edge in enumerate(edges):
+        if edge.name is not None:
+            bearers.setdefault(edge.name, []).append(i)
+    keeps = {i for i, edge in enumerate(edges) if edge.name is None}
+    for found in bearers.values():
+        forward = found if len(found) == 1 else [i for i in found if edges[i].origin.forward]
+        if len(forward) == 1:
+            keeps.update(forward)
+    return keeps
+
+
+def _unnamed(inherited: InheritedEdge, *, edge: OrientedRelationship, own: Mapping[str, str]) -> InheritedEdge:
+    """``inherited`` without its name, its condition spelled by its target."""
+    condition = _stage_condition(edge, own=own, name=None) if edge.condition is not None else None
+    return inherited.model_copy(update={"name": None, "lost_name": inherited.name, "condition": condition})
 
 
 def _equal_fields(
@@ -188,25 +222,26 @@ def _inherit(
     own, proxy = names.get(at, {}), names.get((*at, _edge_id(edge)), {})
     picked = [own.get(d) or proxy.get(t) for d, t in edge.column_pairs]
     declaration = _declaration(edge, datasets_by_name)
-    condition = _stage_condition(edge, own=own) if edge.condition is not None else None
-    if declaration is None or any(c is None for c in picked) or (edge.condition is not None and condition is None):
+    if declaration is None or any(c is None for c in picked):
         return None
-    if not picked and condition is None:
+    origin = _origin(edge, declaration, datasets_by_name)
+    condition = _stage_condition(edge, own=own, name=origin.name) if edge.condition is not None else None
+    if (edge.condition is not None and condition is None) or (not picked and condition is None):
         return None
     from_columns = tuple(c for c in picked if c is not None)
     return InheritedEdge(
-        to=edge.to, from_columns=from_columns, to_columns=tuple(t for _, t in edge.column_pairs), name=edge.name,
+        to=edge.to, from_columns=from_columns, to_columns=tuple(t for _, t in edge.column_pairs), name=origin.name,
         join_type=JoinType.LEFT if declaration.query_local else edge.join_type,
         cardinality=_cardinality(edge, keys=from_columns, grain=grain),
         trusted=edge.trusted,
-        origin=_origin(edge, declaration, datasets_by_name),
+        origin=origin,
         condition=condition,
     )
 
 
-def _stage_condition(edge: OrientedRelationship, *, own: Mapping[str, str]) -> Optional[str]:
+def _stage_condition(edge: OrientedRelationship, *, own: Mapping[str, str], name: Optional[str]) -> Optional[str]:
     """``edge``'s condition as the stage declares it: each field of the stage's side read by the stage field passing
-    it through, the other side's qualified as the inherited edge names its target; ``None`` when a field of the
+    it through, the other side's qualified as the inherited edge, named ``name``, names its target; ``None`` when a field of the
     stage's side is not passed through, or the condition reads ``as_of()`` or has no portable form."""
     declared_target = edge.to if edge.forward else edge.source_dataset
     qualifier = edge.name or declared_target
@@ -214,7 +249,7 @@ def _stage_condition(edge: OrientedRelationship, *, own: Mapping[str, str]) -> O
     if reading is None or reading.problem is not None or reading.uses_as_of:
         return None
     stage_side = "source" if edge.forward else "target"
-    target_qualifier = edge.name or edge.to
+    target_qualifier = name or edge.to
 
     def respell(ref: ConditionRef) -> Optional[Ref | DottedRef]:
         if ref.side == stage_side:

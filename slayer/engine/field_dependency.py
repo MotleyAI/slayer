@@ -500,6 +500,8 @@ def check_definition_ambiguity(
                     source_dataset=exc.source_dataset, target_dataset=exc.target_dataset,
                     candidates=exc.candidates, token=exc.token,
                     context=f"Dataset filter {fragment[0]!r} on dataset {dataset.name!r} references {reference!r}",
+                    source_spelling=exc.source_spelling, target_spelling=exc.target_spelling,
+                    lost_name=exc.lost_name,
                 ) from exc
 
 

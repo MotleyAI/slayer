@@ -139,6 +139,8 @@ class OrientedRelationship(BaseModel):
     spelling: Hop | None = None
     # A query stage's edge inherited from its population, under the name its population's own edge has.
     inherited: bool = False
+    # The source name an inherited edge gave up to another edge of its stage.
+    lost_name: str | None = None
     # The relationship's condition, read in its declared orientation; ``forward`` when traversed that way.
     condition: Expression | None = None
     forward: bool = True
@@ -325,6 +327,7 @@ def _orient(
         aliases=relationship.aliases,
         trusted=relationship.trusted,
         inherited=relationship.inherited_from is not None,
+        lost_name=relationship.lost_name,
         condition=relationship.condition,
         forward=from_dataset == declaring,
         native_condition=relationship.native_condition,
@@ -758,6 +761,7 @@ def resolve_hop(
         _refuse_self_hop(current=current, token=token, quoted=quoted)
         candidates = _unrelated_hops(current=current, token=token, datasets_by_name=datasets_by_name, quoted=quoted)
     if not candidates:
+        _refuse_lost_name(current=current, incident=incident, token=token, quoted=quoted)
         return None
     if len(candidates) > 1:
         raise AmbiguousRelationshipPathError(
@@ -765,11 +769,30 @@ def resolve_hop(
             target_dataset=candidates[0].to,
             candidates=candidates,
             token=display_token(token),
+            source_spelling=current.spelling,
+            target_spelling=candidates[0].target_spelling,
         )
     if not resolved and not isinstance(token, Hop):
         _refuse_edge_target_clash(current=current, edge=candidates[0], incident=incident, token=token, quoted=quoted)
     _observe([candidates[0].to], strict=True)
     return candidates[0]
+
+
+def _refuse_lost_name(
+    *, current: SlayerDataset, incident: list[OrientedRelationship], token: PathToken, quoted: bool,
+) -> None:
+    """Raise when ``token`` is a name the edges ``current`` inherits carried and none of them kept."""
+    if isinstance(token, Hop):
+        return
+    lost = [e for e in incident if e.lost_name is not None and e.declaring_dataset == e.source_dataset]
+    found = match_name(name=token, declared=[e.lost_name for e in lost if e.lost_name is not None], quoted=quoted)
+    if found is None:
+        return
+    carried = [e for e in lost if e.lost_name == found]
+    raise AmbiguousRelationshipPathError(
+        source_dataset=current.name, target_dataset=carried[0].to, candidates=carried, token=token,
+        source_spelling=current.spelling, target_spelling=carried[0].target_spelling, lost_name=found,
+    )
 
 
 def _refuse_edge_target_clash(
@@ -1020,7 +1043,8 @@ def _incident_named(
     if len(named) > 1:
         raise AmbiguousRelationshipPathError(
             source_dataset=current.name, target_dataset=named[0].to,
-            candidates=named, token=token,
+            candidates=named, token=token, source_spelling=current.spelling,
+            target_spelling=named[0].target_spelling,
         )
     _refuse_edge_target_clash(current=current, edge=named[0], incident=incident, token=token, quoted=False)
     _observe([named[0].to], strict=True)

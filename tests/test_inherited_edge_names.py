@@ -155,17 +155,21 @@ async def test_two_relationships_sharing_a_name_are_each_reached_by_their_datase
     assert by(to_customers, key="name", value="n") == {"Ann": 2.0, "Bob": 1.0, "Cid": 1.0, "Dee": 1.0, "Eve": 1.0,
                                                        None: 1.0}
     assert to_calendar.sql is not None
-    assert "calendar" in to_calendar.sql and "customers" not in to_calendar.sql
+    assert "calendar" in to_calendar.sql
+    assert "customers" not in to_calendar.sql
 
 
 async def test_a_name_two_relationships_share_is_refused_as_ambiguous(dialect: str) -> None:
     async with shop(dialect) as engine:
         await _saved_owners(engine)
+        stages = _owner_stages("s.owner.name")
         with pytest.raises(AmbiguousRelationshipPathError) as refused:
-            await engine.execute(_owner_stages("s.owner.name"), dry_run=True)
+            await engine.execute(stages, dry_run=True)
     error, message = refused.value, str(refused.value)
     assert {c.to for c in error.candidates} == {"customers", "calendar"}
-    assert "'customers'" in message and "'calendar'" in message and "'owner'" in message
+    assert "'customers'" in message
+    assert "'calendar'" in message
+    assert "'owner'" in message
     assert "'s'" in message
     assert "__slayer_stage" not in message
     assert error.source_dataset == f"{USER_STAGE_PREFIX}s"

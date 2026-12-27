@@ -50,7 +50,8 @@ from a file: `slayer query @list.json`.
 ### Group a stage by a related dataset
 
 A stage that returns a key as a plain dimension keeps that key's relationships. `per_customer` returns
-`orders.customer_id`, so the last stage can group by `customers.loyalty_tier`.
+`orders.customer_id`, so the last stage can group by `customers.loyalty_tier`. A relationship's name reaches its
+target from the stage, and the dataset the relationship comes from is reached by that dataset's name.
 
 ```json
 [
