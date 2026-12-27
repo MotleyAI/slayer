@@ -24,6 +24,7 @@ from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.enums import DataType, TypeKind
+from slayer.core.warnings import AbsentValueWarning
 from slayer.core.keys import FieldKey, KeyPath, LiteralKey
 from slayer.core.errors import SetOperationError, UnknownReferenceError
 from slayer.core.query import (
@@ -109,7 +110,8 @@ def plan_query(
     prebound = elaborated.prebound
     update: Dict[str, Any] = {k: v for k, v in (("granularity_conflicts", prebound.granularity_conflicts),
                                 ("whole_list_reads", prebound.whole_list_reads),
-                                ("date_only_notices", prebound.date_only_notices)) if v}
+                                ("date_only_notices", prebound.date_only_notices),
+                                ("absent_values", prebound.absent_values)) if v}
     if elaborated.bundle is not bundle:
         update["stage_bundle"] = elaborated.bundle  # extended by the query's windowed columns
     return planned.model_copy(update=update) if update else planned
@@ -501,7 +503,8 @@ class _StagePlanner:
         its plan."""
         with self._spelled(query, single=single) as spellings:
             bundle, planned = self._bound_and_planned(query, bundle=bundle, single=single, rows=rows)
-        return bundle, planned.model_copy(update={"stale_spellings": spellings})
+        return bundle, planned.model_copy(update={"stale_spellings": spellings,
+                                                  "absent_values": self._staged_absent_values(planned, query=query)})
 
     def _bound_and_planned(
         self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool, rows: "_Rows",
@@ -615,7 +618,14 @@ class _StagePlanner:
     ) -> PlannedQuery:
         with self._spelled(query, single=single) as spellings:
             planned = self._planned(query, bundle=bundle, single=single)
-        return planned.model_copy(update={"stale_spellings": spellings})
+        return planned.model_copy(update={"stale_spellings": spellings,
+                                          "absent_values": self._staged_absent_values(planned, query=query)})
+
+    def _staged_absent_values(self, planned: PlannedQuery, *, query: SlayerQuery) -> List[AbsentValueWarning]:
+        """``planned``'s absent-value warnings, each one not yet placed at a stage placed at ``query``'s."""
+        stage = self._refusal_stage(query)
+        return [w.model_copy(update={"part": w.part.model_copy(update={"stage": stage})})
+                if w.part is not None and w.part.stage is None else w for w in planned.absent_values]
 
     @contextlib.contextmanager
     def _spelled(self, query: SlayerQuery, *, single: bool) -> Generator[List[Any], None, None]:

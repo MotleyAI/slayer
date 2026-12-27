@@ -365,6 +365,7 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     sqlglot_name: str = "tsql"
     decimal_text_exponent: ClassVar[bool] = False
     native_lists: ClassVar[bool] = False
+    folds_text_equality: ClassVar[bool] = True
     database_name: ClassVar[str] = "SQL Server"
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema", "sys"})
     nulls_clause: bool = False
