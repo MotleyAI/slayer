@@ -301,6 +301,18 @@ async def test_a_composite_member_bound_to_no_column_of_its_rows_is_refused(back
     _names(" ".join(_reasons(refused)), "customer", "pid")
 
 
+async def test_a_join_from_a_composites_name_that_is_no_column_of_its_rows_is_refused(backend: Backend,
+                                                                                      tmp_path: Path) -> None:
+    def desk(name: str, on: dict[str, str]) -> dict[str, Any]:
+        return {"name": name, "data_source": SHOP_DS,
+                "composite": {"base": "customer", "members": [{"dataset": "regions", "on": on}]}}
+
+    async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
+        await engine.storage.save_dataset(composite(desk("id_desk", {"id": "id"})))
+        refused = await _refused(engine, desk("plan_desk", {"plan": "name"}))
+    _names(" ".join(_reasons(refused)), "regions", "plan")
+
+
 @pytest.mark.parametrize(("alias", "dataset"), [("customers", "orders"), ("acquisition", "customer")])
 async def test_a_member_named_like_an_edge_of_its_dataset_is_refused(backend: Backend, tmp_path: Path, alias: str,
                                                                      dataset: str) -> None:

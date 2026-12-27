@@ -1,5 +1,6 @@
 """Spec: queries/composite-datasets › names, the rows of each row definition, a member's reached rows, filters, rows
-independent of what is read, a composite used as any dataset, a read as an ordinary query (semantics Axiom 17)."""
+independent of what is read, a composite used as any dataset, a read as an ordinary query (semantics Axiom 17), a
+reading that takes no declared name."""
 
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ from slayer.engine.composite_queries import CompositeReadView
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._composite_shop import (
-    ACQUISITION, SHOP_DS, Backend, asc, composite, customer_def, edited, member, month, order_desk_def,
-    plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
+    ACQUISITION, COPY_NAMESAKE, SHOP_DS, Backend, asc, composite, copy_namesake, customer_def, edited, member, month,
+    order_desk_def, people_def, plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
 )
 from tests._dev2501_fixtures import join, joined, self_join
 from tests._ossie_gate import logical_problem, multiset_problem
@@ -275,6 +276,74 @@ async def test_a_base_grouped_by_an_unaliased_path_dimension(backend: Backend, t
         response = await engine.execute({"population": "named", "metrics": ["count(named.*)",
                                                                             "sum(named.by_name.total)"]})
     assert_rows(response, [(3, 225)], backend=backend)
+
+
+async def _read_grouped_base(engine: SlayerQueryEngine, stage: dict[str, Any], query: dict[str, Any], *,
+                             flatten: bool = False) -> SlayerResponse:
+    """``query`` over the composite ``grouped`` whose base is the saved dataset ``g`` of ``stage``."""
+    await engine.save_dataset(SlayerDataset.model_validate({"name": "g", "data_source": SHOP_DS,
+                                                            "source_queries": [stage]}))
+    base: Any = {"dataset": "g", "flatten": True} if flatten else "g"
+    await engine.save_dataset(composite({"name": "grouped", "data_source": SHOP_DS,
+                                         "composite": {"base": base, "members": []}}))
+    return await engine.execute({"population": "grouped", **query})
+
+
+_TOTAL = {"metric": "sum(orders.amount)", "alias": "total"}
+
+
+async def test_a_base_grouped_by_an_unaliased_expression(backend: Backend, tmp_path: Path) -> None:
+    stage = {"population": "orders", "metrics": [_TOTAL],
+             "dimensions": [{"field": "orders.customer_id", "alias": "customer_id"}, "orders.payer_id + 0"]}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        response = await _read_grouped_base(engine, stage, {
+            "dimensions": ["grouped.g.customer_id", "grouped.g.total"], "metrics": ["count(grouped.*)"]})
+    assert_rows(response, [(1, 100, 1), (1, 50, 1), (2, 70, 1), (None, 5, 1)], backend=backend, ordered=False)
+
+
+async def test_a_grain_written_in_another_case(backend: Backend, tmp_path: Path) -> None:
+    stage = {"population": "orders", "dimensions": ["orders.CUSTOMER_ID"], "metrics": [_TOTAL]}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        response = await _read_grouped_base(engine, stage, {"dimensions": ["grouped.g.customer_id",
+                                                                           "grouped.g.total"]})
+    assert_rows(response, [(1, 150), (2, 70), (None, 5)], backend=backend, ordered=False)
+
+
+async def test_a_composite_as_the_base(backend: Backend, tmp_path: Path) -> None:
+    atlas = {"name": "atlas", "data_source": SHOP_DS, "composite": {"base": "people", "members": [
+        {"dataset": "regions", "on": {"region_id": "id"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        for definition in (people_def(), atlas):
+            await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "atlas", "dimensions": ["atlas.people.name",
+                                                                               "atlas.regions.name"],
+                                         "order": asc("atlas.people.name")})
+    assert_rows(response, [("Ann", "North"), ("Bob", "South"), ("Cy", "North")], backend=backend)
+
+
+async def test_a_composite_as_the_base_and_as_an_inner_member(backend: Backend, tmp_path: Path) -> None:
+    refs = {"name": "refs", "data_source": SHOP_DS, "composite": {"base": "people", "members": [
+        {"dataset": "people", "alias": "referrer", "on": {"region_id": "id"}, "type": "inner",
+         "cardinality": "many_to_one"}]}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        for definition in (people_def(), refs):
+            await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "refs", "dimensions": ["refs.people.name",
+                                                                              "refs.referrer.name"],
+                                         "order": asc("refs.people.name")})
+    assert_rows(response, [("Ann", "Ann"), ("Bob", "Bob"), ("Cy", "Ann")], backend=backend)
+
+
+async def test_a_hop_from_a_composite_member(backend: Backend, tmp_path: Path) -> None:
+    desk = {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": [
+        {"dataset": "people", "on": {"customer_id": "id"}},
+        {"dataset": "regions", "from": "people", "on": {"region_id": "id"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        for definition in (people_def(), desk):
+            await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "desk", "dimensions": ["desk.regions.name"],
+                                         "metrics": ["sum(desk.orders.amount)"]})
+    assert_rows(response, [("North", 150), ("South", 70), (None, 5)], backend=backend, ordered=False)
 
 
 async def test_the_bases_own_dataset_as_a_member(backend: Backend, tmp_path: Path) -> None:
@@ -758,6 +827,30 @@ async def test_a_base_composite_flattens_a_list_field(tmp_path: Path) -> None:
     assert tags is not None
     assert tags.element_type is not None
     assert tags.element_type.value == "String", tags
+
+
+# --------------------------------------------------------------------------- #
+# A composite's reading takes no declared name
+# --------------------------------------------------------------------------- #
+_INTERNAL_LIKE = ("_slayer_reached", "_slayer_row_0", "__slayer_reached")
+
+
+async def test_a_flattened_field_named_like_an_internal_column(backend: Backend, tmp_path: Path) -> None:
+    stage = {"population": "orders", "dimensions": [{"field": "orders.customer_id", "alias": "customer_id"}],
+             "metrics": [{"metric": "sum(orders.amount)", "alias": name} for name in _INTERNAL_LIKE]}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        response = await _read_grouped_base(engine, stage, {"dimensions": [
+            "grouped.customer_id", *(f"grouped.{name}" for name in _INTERNAL_LIKE)]}, flatten=True)
+    assert_rows(response, [(1, 150, 150, 150), (2, 70, 70, 70), (None, 5, 5, 5)], backend=backend, ordered=False)
+
+
+async def test_a_dataset_named_like_a_members_private_reading(backend: Backend, tmp_path: Path) -> None:
+    async with shop_engine(backend, tmp_path, composites=[order_desk_def()],
+                           datasets=[*plain_datasets(), SlayerDataset.model_validate(copy_namesake())]) as engine:
+        namesake = await engine.execute({"metrics": [f"count({COPY_NAMESAKE}.*)"]})
+        by_tier = await engine.execute(DESK_BY_TIER)
+    assert_rows(namesake, [(3,)], backend=backend)
+    assert_rows(by_tier, [("gold", 150), ("silver", 70)], backend=backend, ordered=False)
 
 
 async def test_a_shared_list_value_unbound_by_a_member(tmp_path: Path) -> None:

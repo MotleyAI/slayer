@@ -1,18 +1,18 @@
 ## 1. Failing tests (pr-tests)
 
-- [ ] 1.1 `tests/test_composite_datasets.py`: one test per new scenario. Verify each fails on the current code with
+- [x] 1.1 `tests/test_composite_datasets.py`: one test per new scenario. Verify each fails on the current code with
   the probed symptom:
   - *A base grouped by an unaliased expression*: the NULL-customer total reads NULL;
   - *A grain written in another case*: the save is refused;
-  - *A composite as the base*: `RelationshipKeyError` or `CompositeBoundaryError`;
-  - *A composite as the base and as an inner member*: `CompositeBoundaryError`;
+  - *A composite as the base*: the save is refused (the base has no key);
+  - *A composite as the base and as an inner member*: the save is refused (the base has no key);
   - *A flattened field named like an internal column*: duplicate-field error;
   - *A dataset named like a member's private reading*: misread or not found.
 
   Run them on both in-process engines (the module's `backend` fixture).
-- [ ] 1.2 `tests/test_composite_save_rules.py`: *A join from a composite's name that is no column of its rows*. Verify
+- [x] 1.2 `tests/test_composite_save_rules.py`: *A join from a composite's name that is no column of its rows*. Verify
   it fails today: the save succeeds.
-- [ ] 1.3 Unit tests in `tests/test_composite_model.py`:
+- [x] 1.3 Unit tests in `tests/test_composite_model.py`:
   - `grain_key` returns the derived key of a saved grouped dataset: the unique key for one grouping column, the
     primary key for several, under the dataset's own names (`payer_id_0`, `customer_id` for `CUSTOMER_ID`);
   - a dataset whose last stage does not group has no grain;
@@ -20,7 +20,7 @@
     does not.
 
   Verify each fails today.
-- [ ] 1.4 Do not change existing tests. None pins a composite internal name: grep `tests/` for `_slayer_member__`,
+- [x] 1.4 Do not change existing tests. None pins a composite internal name: grep `tests/` for `_slayer_member__`,
   `_slayer_reached`, `_slayer_boundary`, `_slayer_on_` and `_slayer_key_`. Verify the grep finds none.
 
 ## 2. The grain (design 1, 2)
