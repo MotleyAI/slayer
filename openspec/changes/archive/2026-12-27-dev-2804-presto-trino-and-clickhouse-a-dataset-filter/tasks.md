@@ -120,7 +120,7 @@ unit tests by setting the dialect fact on a dialect copy (design › The dialect
 ## 5. Gates
 
 - [x] 5.1 The local test scope (`la-affected-tests --base main` plus the goldens and fixtures above) is green.
-- [ ] 5.2 Live, locally (testcontainers): sections 1.9 and 1.10 green on Postgres, MySQL, MariaDB, SQL Server,
+- [x] 5.2 Live, locally (testcontainers): sections 1.9 and 1.10 green on Postgres, MySQL, MariaDB, SQL Server,
   Oracle, ClickHouse, Trino, Presto and Spark; BigQuery, Snowflake, Redshift and MotherDuck in CI.
 - [x] 5.3 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new error vs the baseline),
   `poetry run la-arch-check`, `openspec validate dev-2804-presto-trino-and-clickhouse-a-dataset-filter --strict`.
