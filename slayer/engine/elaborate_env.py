@@ -74,6 +74,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    BOOL_CONNECTIVE_OPS,
     FillMemberKey,
     Hop,
     Phase,
@@ -1779,9 +1780,11 @@ def _absent(field: SampledField, values: Sequence[str], *, folds: bool) -> List[
 
 
 def _with_negation(key: ValueKey, *, negated: bool) -> Iterator[Tuple[ValueKey, bool]]:
-    """Every key under ``key``, each with whether an odd number of ``not`` encloses it."""
+    """Every key under ``key``, each with whether an odd number of ``not`` encloses it through Boolean connectives
+    alone (a ``not`` outside an aggregate negates its result, not its row conditions)."""
     yield key, negated
-    inner = not negated if isinstance(key, ArithmeticKey) and key.op == "not" else negated
+    op = key.op if isinstance(key, ArithmeticKey) else None
+    inner = (negated != (op == "not")) if op in BOOL_CONNECTIVE_OPS else False
     for child in key.children():
         yield from _with_negation(child, negated=inner)
 
@@ -1952,7 +1955,7 @@ def _non_temporal_comparison(key: TimePointCmpKey, *, units: Mapping[str, Custom
             "or compare it with a plain value.",
         )
     op = _arith_op(key.op)
-    literal = LiteralKey(value=key.point)
+    literal = LiteralKey(value=key.point, stored=key.stored)
     if key.literal_on_left:
         return ArithmeticKey(op=_MIRRORED[op], operands=(literal, key.operand))
     return ArithmeticKey(op=op, operands=(key.operand, literal))

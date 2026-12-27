@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.keys import FieldKey, LiteralKey, TimePointCmpKey
 from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
+from slayer.engine.compile.stages import _regroup_grain_name
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._absent_value_fixtures import (
     BACKENDS, DS, STATUSES, absent, count, filtered, only, orders_dataset, q, sampled, shop_engine, shop_store,
@@ -156,6 +158,39 @@ class TestQuiet:
             resp = await eng.execute(q(dimensions=["orders.done"], metrics=["orders.shipped"]))
         assert absent(resp) == []
 
+    async def test_a_saved_date_like_literal_is_never_checked(self) -> None:
+        dataset = orders_dataset(metrics=[DatasetMetric(name="dated",
+                                                        expression="count(*) FILTER (WHERE status = '2025-01-01')")])
+        async with shop_engine("duckdb", datasets=[dataset]) as eng:
+            assert absent(await eng.execute(q(metrics=["orders.dated"]))) == []
+
+    @pytest.mark.parametrize("written_first", [True, False])
+    @pytest.mark.parametrize("value", ["Completed", "2025-01-01"])
+    async def test_a_written_filter_equal_to_a_saved_one_is_checked(self, written_first: bool, value: str) -> None:
+        dataset = orders_dataset(metrics=[DatasetMetric(name="bad_status", expression=f"status = '{value}'")])
+        written = f"orders.status = '{value}'"
+        filters = [written, "orders.bad_status"] if written_first else ["orders.bad_status", written]
+        async with shop_engine("duckdb", datasets=[dataset]) as eng:
+            w = only(await eng.execute(filtered(*filters)))
+        assert written in w["location"], w["location"]
+
+    async def test_a_not_around_an_aggregate_negates_its_result(self, engine: SlayerQueryEngine) -> None:
+        w = only(await engine.execute(filtered(f"NOT (count(orders.*) FILTER (WHERE {WRONG_CASE}) > 0)",
+                                               dimensions=["orders.region"])))
+        assert w["negated"] is False
+        assert "matches no row" in w["message"], w["message"]
+
+
+class TestStoredMarkOutsideIdentity:
+    def test_a_time_point_comparison(self) -> None:
+        key = TimePointCmpKey(op="=", operand=FieldKey(leaf="status"), point="2025-01-01")
+        stored = key.model_copy(update={"stored": True})
+        assert (stored, hash(stored)) == (key, hash(key))
+
+    def test_a_key_derived_name(self) -> None:
+        key = LiteralKey(value="x")
+        assert _regroup_grain_name(key.model_copy(update={"stored": True})) == _regroup_grain_name(key)
+
 
 class TestStages:
     async def test_a_named_stage_announces(self, engine: SlayerQueryEngine) -> None:
@@ -164,6 +199,15 @@ class TestStages:
             {"population": "s1", "metrics": ["count(s1.*)"]},
         ])
         assert only(resp)["value"] == "Completed"
+
+    @pytest.mark.parametrize("population", [{}, {"population": "orders"}])
+    async def test_a_named_stage_places_its_part(self, engine: SlayerQueryEngine, population: dict[str, str]) -> None:
+        resp = await engine.execute([
+            {"name": "s1", **population, "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
+             "dimensions": ["orders.status"], "filters": [WRONG_CASE]},
+            {"population": "s1", "metrics": ["sum(s1.n)"]},
+        ])
+        assert only(resp)["part"]["stage"] == "s1"
 
     async def test_a_pruned_stage_never_warns(self, engine: SlayerQueryEngine) -> None:
         await engine.save_dataset(SlayerDataset.model_validate({"name": "qb", "data_source": DS, "source_queries": [

@@ -203,7 +203,9 @@ from slayer.engine.legacy_references import (
 )
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
-from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.engine.slayer_sql import (
+    describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql, places_absent_values,
+)
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
@@ -1073,39 +1075,31 @@ def _collect_semi_join_pushed_warnings(
     return out
 
 
-def _emit_python_warnings(response) -> None:
-    """Emit one Python ``UserWarning`` per broadcast / associated metric."""
+#: Each response warning payload type with the Python ``UserWarning`` carrying it, matched in order.
+_PYTHON_CARRIERS: Tuple[Tuple[type, Callable[[Any], Warning]], ...] = (
+    (BroadcastGrainWarningPayload, lambda w: BroadcastGrainWarning(
+        metric=w.metric, reason=w.dimensions[0].reason if w.dimensions else "")),
+    (AssociatedWarningPayload, lambda w: AssociatedGrainWarning(metric=w.metric, dimensions=", ".join(w.dimensions))),
+    (WholePeriodsNonNestingWarningPayload, SlayerWholePeriodsWarning),
+    (WholeListWarning, SlayerWholeListWarning),
+    (UnrelatedDatasetWarningPayload, SlayerUnrelatedDatasetWarning),
+    (LibraryNameShadowWarning, SlayerLibraryNameShadowWarning),
+    (NameCollisionWarning, SlayerNameCollisionWarning),
+    (DateOnlyMidnightWarning, SlayerDateOnlyMidnightWarning),
+    (TimeZoneUndeclaredWarning, SlayerTimeZoneUndeclaredWarning),
+    (AbsentValueWarning, SlayerAbsentValueWarning),
+)
 
+
+def _emit_python_warnings(response) -> None:
+    """Emit one Python ``UserWarning`` per response warning that has a carrier; a SLayer SQL statement raises its
+    absent-value warnings itself."""
     for w in response.warnings or ():
-        if isinstance(w, BroadcastGrainWarningPayload):
-            reason = w.dimensions[0].reason if w.dimensions else ""
-            _warnings_module.warn(
-                BroadcastGrainWarning(metric=w.metric, reason=reason),
-                stacklevel=outside_stacklevel(),
-            )
-        elif isinstance(w, AssociatedWarningPayload):
-            _warnings_module.warn(
-                AssociatedGrainWarning(
-                    metric=w.metric, dimensions=", ".join(w.dimensions),
-                ),
-                stacklevel=outside_stacklevel(),
-            )
-        elif isinstance(w, WholePeriodsNonNestingWarningPayload):
-            _warnings_module.warn(SlayerWholePeriodsWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, WholeListWarning):
-            _warnings_module.warn(SlayerWholeListWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, UnrelatedDatasetWarningPayload):
-            _warnings_module.warn(SlayerUnrelatedDatasetWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, LibraryNameShadowWarning):
-            _warnings_module.warn(SlayerLibraryNameShadowWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, NameCollisionWarning):
-            _warnings_module.warn(SlayerNameCollisionWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, DateOnlyMidnightWarning):
-            _warnings_module.warn(SlayerDateOnlyMidnightWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, TimeZoneUndeclaredWarning):
-            _warnings_module.warn(SlayerTimeZoneUndeclaredWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, AbsentValueWarning):
-            _warnings_module.warn(SlayerAbsentValueWarning(w), stacklevel=outside_stacklevel())
+        if isinstance(w, AbsentValueWarning) and places_absent_values():
+            continue
+        carrier = next((make for kind, make in _PYTHON_CARRIERS if isinstance(w, kind)), None)
+        if carrier is not None:
+            _warnings_module.warn(carrier(w), stacklevel=outside_stacklevel())
 
 
 def _projection_ordered(expected: List[str], rows: List[Dict[str, Any]]) -> List[str]:

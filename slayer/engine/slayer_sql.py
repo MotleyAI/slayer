@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import warnings as _python_warnings
 from collections.abc import Generator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence
@@ -15,7 +16,8 @@ from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlV
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
-from slayer.core.warnings import AbsentValueWarning, ResponseTruncationWarning
+from slayer.core.deprecation import outside_stacklevel
+from slayer.core.warnings import AbsentValueWarning, ResponseTruncationWarning, SlayerAbsentValueWarning
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
@@ -236,6 +238,21 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
 #: Receives the native query objects a statement converts to, before they run.
 Observer = Callable[[List[Dict[str, Any]]], None]
 _observer: ContextVar[Optional[Observer]] = ContextVar("slayer_sql_observer", default=None)
+_placing: ContextVar[bool] = ContextVar("slayer_sql_placing", default=False)
+
+
+def places_absent_values() -> bool:
+    """Whether a statement being run raises its absent-value warnings itself, once placed in its text."""
+    return _placing.get()
+
+
+@contextlib.contextmanager
+def _placing_absent_values() -> Generator[None]:
+    token = _placing.set(True)
+    try:
+        yield
+    finally:
+        _placing.reset(token)
 
 
 @contextlib.contextmanager
@@ -417,14 +434,18 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     if observer is not None:
         observer(list(limited))
     source = conversion.data_source or data_source
-    if not (dry_run or explain):
-        await _check_guards(engine, conversion, variables=variables, data_source=source)
-    with _typed_values(), _refused_in_sql(conversion):
-        queries = _engine_queries(conversion, limited)
-        response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
-                                        data_source=source)
-    response = response.model_copy(update={"warnings": [*_placed(response.warnings, conversion=conversion),
-                                                        *conversion.warnings]})
+    with _placing_absent_values():
+        if not (dry_run or explain):
+            await _check_guards(engine, conversion, variables=variables, data_source=source)
+        with _typed_values(), _refused_in_sql(conversion):
+            queries = _engine_queries(conversion, limited)
+            response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
+                                            data_source=source)
+    placed = _placed(response.warnings, conversion=conversion)
+    for w in placed:
+        if isinstance(w, AbsentValueWarning):
+            _python_warnings.warn(SlayerAbsentValueWarning(w), stacklevel=outside_stacklevel())
+    response = response.model_copy(update={"warnings": [*placed, *conversion.warnings]})
     if explain:
         return _cut(response, cap, dry_run=dry_run)
     return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, dry_run=dry_run)

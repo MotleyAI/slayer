@@ -47,6 +47,13 @@ class TestPython:
         assert raised.payload == _payload(resp.warnings)
         assert str(raised) == raised.payload.human_message()
 
+    async def test_raised_once_at_the_statement_text_in_slayer_sql(self, engine: SlayerQueryEngine) -> None:
+        with recorded_warnings() as caught:
+            resp = await engine.execute_slayer_sql("SELECT COUNT(*) FROM orders WHERE status = 'Completed'")
+        [raised] = [m for w in caught if isinstance(m := w.message, SlayerAbsentValueWarning)]
+        assert raised.payload == _payload(resp.warnings)
+        assert raised.payload.location == "status = 'Completed'"
+
     async def test_raised_on_a_dry_run(self, engine: SlayerQueryEngine) -> None:
         with recorded_warnings() as caught:
             await engine.execute(QUERY, dry_run=True)

@@ -512,10 +512,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             if not isinstance(f, str):
                 continue
             bf = bind_filter(parsed=parse_bound_expr(f, query.bound_variables), scope=scope, bundle=bundle, names=names)
-            if any(existing.value_key == bf.value_key for existing in bound_filters):
-                continue
-            bound_filters.append(bf)
-            bound_filter_texts.append(f)
+            dup = next((j for j, existing in enumerate(bound_filters) if existing.value_key == bf.value_key), None)
+            if dup is None:
+                bound_filters.append(bf)
+                bound_filter_texts.append(f)
+            elif _written_literals(bf.value_key) > _written_literals(bound_filters[dup].value_key):
+                # The query's own spelling replaces one a saved metric wrote, so its literals stay checked.
+                bound_filters[dup], bound_filter_texts[dup] = bf, f
 
     # 4. query-declared INNER joins, each the field filter "its target is matched".
     for restriction in bundle.inner_restrictions:
@@ -1840,6 +1843,11 @@ def _bound_metric(
             explicit=m.alias is not None, expression=m.metric, value=value, meta=(label, description, coerced),
             claim=None if naming.saved is not None else (naming.declared_name, m.metric, value, naming.folded),
         )
+
+
+def _written_literals(key: ValueKey) -> int:
+    """How many of ``key``'s literals (and time-point texts) the query wrote, not a stored definition."""
+    return sum(1 for k in walk_value_keys(key) if isinstance(k, (LiteralKey, TimePointCmpKey)) and not k.stored)
 
 
 def _field_owner(key: object, *, population: SlayerDataset,

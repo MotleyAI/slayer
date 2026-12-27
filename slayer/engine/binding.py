@@ -1960,19 +1960,9 @@ def _rerooted_bundle(
     })
 
 
-def _resolve_saved_metric(
-    *,
-    metric: DatasetMetric,
-    terminal_dataset: SlayerDataset,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    metric_ctx: MetricResolutionCtx,
-    host_path: KeyPath | Callable[[], KeyPath],
-) -> ValueKey:
-    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
-    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
-    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
-    through ``host_path``."""
+def _metric_descent(metric: DatasetMetric, *, terminal_dataset: SlayerDataset,
+                    metric_ctx: MetricResolutionCtx) -> MetricResolutionCtx:
+    """``metric_ctx`` one saved ``metric`` deeper, refusing a metric that cannot bind, a cycle or too deep a chain."""
     _check_evaluable(metric, dataset=terminal_dataset)
     if metric.binding_error is not None:
         raise metric.binding_error
@@ -1991,6 +1981,24 @@ def _resolve_saved_metric(
         raise MetricRecursionLimitError(
             chain=_fmt_metric_chain(child.chain), limit=metric_ctx.depth_limit,
         )
+    return child
+
+
+def _resolve_saved_metric(
+    *,
+    metric: DatasetMetric,
+    terminal_dataset: SlayerDataset,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    metric_ctx: MetricResolutionCtx,
+    host_path: KeyPath | Callable[[], KeyPath],
+) -> ValueKey:
+    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
+    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
+    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
+    through ``host_path``."""
+    child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
+    assert metric.name is not None  # a saved metric is named
     records = _bind_records.get()
     if records is not None:
         records.metrics[(terminal_dataset.name, metric.name)] = None
@@ -2027,10 +2035,10 @@ def _resolve_saved_metric(
 
 
 def _stored_literals(key: ValueKey) -> ValueKey:
-    """``key`` with each literal marked as a stored definition's."""
-    if isinstance(key, LiteralKey):
-        return key if key.stored else key.model_copy(update={"stored": True})
-    return cast(ValueKey, key.map_children(_stored_literals))
+    """``key`` with each literal (and time-point text) marked as a stored definition's."""
+    if isinstance(key, (LiteralKey, TimePointCmpKey)) and not key.stored:
+        key = key.model_copy(update={"stored": True})
+    return key if isinstance(key, LiteralKey) else cast(ValueKey, key.map_children(_stored_literals))
 
 
 def _resolve_dotted_star(

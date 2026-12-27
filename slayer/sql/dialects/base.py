@@ -1300,7 +1300,8 @@ class SqlDialect(BaseModel):
     #: The instant type reads as its UTC wall clock where SLayer's timestamp is naive (BigQuery).
     naive_instant_reads: ClassVar[bool] = False
 
-    #: Default text equality ignores case, accents and trailing spaces (MySQL, MariaDB, SQL Server).
+    #: Default text equality ignores case (MySQL, MariaDB, SQL Server): an absent-value check then also folds
+    #: accents and trailing spaces, over-folding only where the database does not (it may miss, never invent, one).
     folds_text_equality: ClassVar[bool] = False
 
     def holds_instant(self, *, datatype: Optional[DataType], db_type: Optional[str]) -> bool:

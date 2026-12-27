@@ -118,7 +118,7 @@ def _live_typed(backend: str) -> SlayerDataset:
     """``orders`` with ``note`` untyped, so the query types it live."""
     dataset = orders_dataset(backend=backend, samples=False)
     return dataset.model_copy(update={"fields": [
-        DatasetField(name="note") if f.name == "note" else f for f in dataset.fields]})
+        DatasetField(name="note", datatype=None) if f.name == "note" else f for f in dataset.fields]})
 
 
 class TestHeldSampleKeys:
