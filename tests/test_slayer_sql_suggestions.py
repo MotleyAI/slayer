@@ -140,6 +140,21 @@ async def test_a_name_not_regular_is_guessed_double_quoted(variant: Any) -> None
     guessed(error, '"order lines"')
 
 
+@MODULE_LOOP
+@pytest.mark.parametrize(("text", "name"), [
+    ("SELECT COUNT(*) AS n FROM ordr", '"order"'),
+    ("SELECT COUNT(*) AS n FROM query.ordr", 'query."order"'),
+], ids=["bare", "qualified"])
+async def test_a_keyword_relation_is_guessed_double_quoted(variant: Any, text: str, name: str) -> None:
+    guessed(await refused(await variant(Shop(order_dataset=True)), text, RELATION_ERROR), name)
+
+
+@MODULE_LOOP
+async def test_a_keyword_column_is_guessed_double_quoted(variant: Any) -> None:
+    error = await refused(await variant(Shop(keyword_field=True)), "SELECT limt FROM orders", COLUMN_ERROR)
+    guessed(error, '"limit"')
+
+
 # --------------------------------------------------------------------------- #
 # An unknown column
 # --------------------------------------------------------------------------- #
@@ -257,6 +272,12 @@ async def test_a_keyword_that_names_a_dataset(variant: Any) -> None:
     assert error.position == text.index(" order") + 1
     assert '"order"' in suggestion(error), str(error)
     assert "Did you mean" not in str(error)
+
+
+@MODULE_LOOP
+async def test_a_keyword_hint_quotes_the_declared_spelling(variant: Any) -> None:
+    error = await refused(await variant(Shop(order_dataset=True)), "SELECT COUNT(*) AS n FROM ORDER", SYNTAX_ERROR)
+    assert suggestion(error) == 'Write "order" in double quotes: ORDER is a keyword.'
 
 
 @MODULE_LOOP

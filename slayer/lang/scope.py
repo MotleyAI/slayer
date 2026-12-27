@@ -7,8 +7,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import SlayerSqlColumnError
-from slayer.core.names import close_match, spelled_name
-from slayer.core.syntax import DottedRef, Ref, SqlName
+from slayer.core.names import close_match
+from slayer.core.syntax import DottedRef, Ref, SqlName, sql_name_text
 from slayer.lang.catalog import CatalogDataset
 from slayer.lang.guesses import guess_text
 
@@ -150,7 +150,7 @@ def unknown_column(source: Source, written: str, reason: Optional[str] = None, *
     readable = among if among is not None else [c for c in source.columns if not (source.joined and c.consumed)]
     guess = close_match(name=name if name is not None else written, candidates=[*(c.name for c in readable), *also])
     return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns if not c.unlisted],
-                                reason=reason, suggestion=guess_text(spelled_name(guess) if guess else None))
+                                reason=reason, suggestion=guess_text(sql_name_text(guess) if guess else None))
 
 
 def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:

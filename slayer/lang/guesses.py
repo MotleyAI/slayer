@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from slayer.core.errors import SlayerSqlSyntaxError
-from slayer.core.names import close_match, quoted_name, spelled_name
+from slayer.core.names import close_match, quoted_name
 from slayer.core.spine_names import TIME_SPINE_DATASET
-from slayer.core.syntax import SqlName
+from slayer.core.syntax import SqlName, sql_name_text
 from slayer.lang.catalog import CatalogModel, CatalogResolver
 
 #: The most datasets an unknown bare relation name lists.
@@ -19,7 +19,7 @@ def guess_text(guess: Optional[str]) -> Optional[str]:
 
 
 def _path(parts: Sequence[str]) -> str:
-    return ".".join(spelled_name(p) for p in parts)
+    return ".".join(sql_name_text(p) for p in parts)
 
 
 def relation_guess(written: Sequence[SqlName], *, models: Sequence[CatalogModel],
@@ -29,7 +29,7 @@ def relation_guess(written: Sequence[SqlName], *, models: Sequence[CatalogModel]
     if len(written) == 1:
         bare = [*ctes, *(d for m in models for d in m.datasets), TIME_SPINE_DATASET]
         guess = close_match(name=written[0].name, candidates=bare)
-        return guess_text(spelled_name(guess) if guess is not None else None)
+        return guess_text(sql_name_text(guess) if guess is not None else None)
     if len(written) != 2:
         return None
     by_text: Dict[str, Tuple[str, str]] = {f"{m.name}.{d}": (m.name, d) for m in models for d in m.datasets}
@@ -65,8 +65,10 @@ async def suggested_syntax_error(error: SlayerSqlSyntaxError, *, resolver: Catal
     if word is None:
         return error
     models = in_scope(await resolver.models(), data_source=data_source)
-    if any(d.casefold() == word.casefold() for m in models for d in m.datasets):
-        suggestion: Optional[str] = f"Write {quoted_name(word)} in double quotes: {word} is a keyword."
+    named = sorted({d for m in models for d in m.datasets if d.casefold() == word.casefold()})
+    if named:
+        quoted = " or ".join(quoted_name(d) for d in ([word] if word in named else named))
+        suggestion: Optional[str] = f"Write {quoted} in double quotes: {word} is a keyword."
     else:
         suggestion = relation_guess([SqlName(name=word)], models=models)
     if suggestion is None:

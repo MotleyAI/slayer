@@ -46,6 +46,8 @@ class Shop(BaseModel):
     order_dataset: bool = False
     #: A dataset named ``order lines``, not a regular identifier.
     spaced: bool = False
+    #: ``orders`` has a field named ``limit``, a keyword.
+    keyword_field: bool = False
     #: Further datasets ``filler_00`` …, so the bare names in scope exceed ``MANY - 1``.
     fillers: int = 0
     #: The datasource holding ``orders`` and ``customers`` (another one is created for it).
@@ -63,7 +65,8 @@ def _orders(backend: Backend, shop: Shop, *, name: str = "orders") -> SlayerData
                 DatasetField(name="order_total", datatype=DataType.FLOAT),
                 DatasetField(name="price", datatype=DataType.FLOAT),
                 DatasetField(name="cost", datatype=DataType.FLOAT, hidden=shop.hidden),
-                DatasetField(name="ordered_at", datatype=DataType.DATETIME)],
+                DatasetField(name="ordered_at", datatype=DataType.DATETIME),
+                *([DatasetField(name="limit", datatype=DataType.INTEGER)] if shop.keyword_field else [])],
         metrics=[DatasetMetric(name="revenue", expression="SUM(order_total)"),
                  DatasetMetric(name="internal_margin", expression="SUM(order_total - cost)", hidden=shop.hidden)],
         aggregations=[Aggregation(name="my_agg", expression="SUM({value})")],
