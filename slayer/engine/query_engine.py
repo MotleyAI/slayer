@@ -200,7 +200,9 @@ from slayer.engine.legacy_references import (
 )
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
-from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.engine.slayer_sql import (
+    checked_statement, describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql,
+)
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
@@ -4405,7 +4407,7 @@ class SlayerQueryEngine:
         with one_document():
             stages: List[SlayerQuery | SetQuery] = [query_list_entry(q) for q in raw]
         if not save:
-            stages = await qualified_input(stages, storage=self.storage, data_source=None, deprecations_out=[])
+            stages = await self.stored_stages(stages, name=name, data_source=None)
         dataset = SlayerDataset.model_validate({
             **(attributes or {}),
             "name": name,
@@ -4501,10 +4503,10 @@ class SlayerQueryEngine:
             dataset = given_dataset(dataset.given_entity, ds_type=ds.type if ds is not None else None)
         dataset, spellings = with_canonical_spellings(dataset)
         if dataset.source_queries:
-            stages = await qualified_input(
-                list(dataset.source_queries), storage=self.storage, data_source=dataset.data_source, deprecations_out=deprecated_inputs,
-            )
+            stages = await self.stored_stages(dataset.source_queries, name=dataset.name, data_source=dataset.data_source,
+                                              deprecations_out=deprecated_inputs)
             dataset = dataset.model_copy(update={"source_queries": stages})
+            await checked_statement(self, dataset)
         if warnings_out is not None:
             warnings_out.extend([*deprecated_inputs, *spellings])
         with announced_by_caller():
@@ -4810,7 +4812,6 @@ class SlayerQueryEngine:
         if not (dataset.source_queries or []):
             return dataset
         _refuse_view_source_measures(dataset)
-        dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
         await self._refuse_stage_filter_cycle(dataset)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
@@ -4840,15 +4841,33 @@ class SlayerQueryEngine:
         return frozenset(await self.storage.dataset_names())
 
     async def _pin_populations(self, *, dataset: SlayerDataset, prefer_data_source: Optional[str]) -> SlayerDataset:
-        """``dataset`` with each rootless stage's dimension anchor written as its ``population``, marked
-        ``population_inferred`` (a unit or undefined anchor stays unpinned)."""
-        stages: "List[SlayerQuery | SetQuery]" = list(dataset.source_queries or [])
+        """``dataset`` with its stages pinned (``_pinned_stages``)."""
+        stages = list(dataset.source_queries or [])
+        pinned = await self._pinned_stages(stages, name=dataset.name, prefer_data_source=prefer_data_source)
+        return dataset if pinned is stages else dataset.model_copy(update={"source_queries": pinned})
+
+    async def stored_stages(
+        self, stages: "Sequence[SlayerQuery | SetQuery]", *, name: str, data_source: Optional[str],
+        deprecations_out: Optional[List[DeprecatedInputWarning]] = None,
+    ) -> "List[SlayerQuery | SetQuery]":
+        """``stages`` as a save of dataset ``name`` stores them: references qualified in ``data_source``, then pinned;
+        input deprecations to ``deprecations_out``."""
+        out: List[DeprecatedInputWarning] = [] if deprecations_out is None else deprecations_out
+        qualified = await qualified_input(list(stages), storage=self.storage, data_source=data_source,
+                                          deprecations_out=out)
+        return await self._pinned_stages(qualified, name=name, prefer_data_source=None)
+
+    async def _pinned_stages(
+        self, stages: "List[SlayerQuery | SetQuery]", *, name: str, prefer_data_source: Optional[str],
+    ) -> "List[SlayerQuery | SetQuery]":
+        """Dataset ``name``'s ``stages`` with each rootless stage's dimension anchor written as its ``population``,
+        marked ``population_inferred`` (a unit or undefined anchor stays unpinned); ``stages`` itself when none is."""
         # A list holding a concept query is stored as written: its rows are inferred each time it is rewritten.
         if any(isinstance(stage, SlayerQuery) and stage.ontology for stage in stages) or all(
                 isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
-            return dataset
+            return stages
         ordered = topologically_order_stages(stages, expressions=False)
-        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]) | {dataset.name})
+        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]) | {name})
         localized, sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,
@@ -4871,13 +4890,13 @@ class SlayerQueryEngine:
                     population = displays[population].name
                 elif population in stage_names:
                     raise ValueError(
-                        f"Stage {stage.name or '(final)'!r} of saved query {dataset.name!r} reads dataset "
+                        f"Stage {stage.name or '(final)'!r} of saved query {name!r} reads dataset "
                         f"{population!r}, which is also a stage name in that query; rename the stage "
                         f"{population!r} so the population can be saved."
                     )
                 stage = stage.model_copy(update={"population": population, "population_inferred": True})
             pinned.append(stage)
-        return dataset.model_copy(update={"source_queries": pinned})
+        return pinned
 
     async def _resolve_datasource(self, dataset: SlayerDataset) -> DatasourceConfig:
         ds_name = dataset.data_source

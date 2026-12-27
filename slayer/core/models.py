@@ -1909,6 +1909,9 @@ class SlayerDataset(DatasetPart):
     # Kind of DB object a table ``source`` names; only auto-ingestion sets it. ``None`` = unknown.
     source_kind: Optional[ObjectKind] = None
     source_queries: Annotated[_SourceQueries, BeforeValidator(_coerce_source_queries)] = None
+    source_statement: str | None = Field(
+        default=None,
+        description="The SLayer SQL statement source_queries was saved from, as written; saved alone, its stages.")
     composite: CompositeDefinition | None = Field(
         default=None, description="The member datasets it is composed of, and its rows. Exclusive with source.")
     primary_key: list[str] = Field(
@@ -2251,6 +2254,9 @@ class SlayerDataset(DatasetPart):
             )
         if self.source is not None and not self.source.strip():
             raise ValueError(f"Dataset '{self.name}': source must name a table or hold a query; got {self.source!r}.")
+        if self.source_statement is not None and not self.source_queries:
+            raise ValueError(f"Dataset '{self.name}': source_statement is the statement source_queries was saved from; "
+                             "save the statement as source_queries, or give both.")
         modes = (("source", self.source), ("source_queries", self.source_queries), ("composite", self.composite))
         populated = [k for k, v in modes if v]
         if len(populated) != 1:
@@ -2405,7 +2411,7 @@ class SlayerDataset(DatasetPart):
     def assign_table(self, table: str) -> None:
         """Read SLayer table name ``table`` (a deprecated ``sql_table``'s reading) as the source, spelled for the
         datasource's dialect at save; clears ``source_queries``."""
-        self.assign(source=table.strip(), source_queries=None)
+        self.assign(source=table.strip(), source_queries=None, source_statement=None)
         self._table = vocabulary.held_table({"sql_table": table})
 
     @property

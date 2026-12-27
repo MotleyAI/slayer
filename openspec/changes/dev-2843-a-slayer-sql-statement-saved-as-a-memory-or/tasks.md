@@ -17,72 +17,72 @@
 
 ## 2. The pair and its one door
 
-- [ ] 2.1 Add `SlayerDataset.source_statement` and `Memory.query_statement` (optional text) and the search hit's
+- [x] 2.1 Add `SlayerDataset.source_statement` and `Memory.query_statement` (optional text) and the search hit's
   `query_statement`; verify a model with the field unset dumps as before
-- [ ] 2.2 Make `stored_queries` / `statement_queries` / `dataset_input` in `slayer/engine/slayer_sql.py` return the
+- [x] 2.2 Make `stored_queries` / `statement_queries` / `dataset_input` in `slayer/engine/slayer_sql.py` return the
   statement text with its queries, and add the one function that converts and normalises a text as a save stores
   it, given the dataset's name and datasource; verify `save_dataset`, `create_dataset_from_query` and
   `MemoryService` normalise through it and no second copy of the normalisation remains
-- [ ] 2.3 Carry the text from each entry point to the save: MCP `create_dataset` and `edit_dataset`
+- [x] 2.3 Carry the text from each entry point to the save: MCP `create_dataset` and `edit_dataset`
   (`slayer/mcp/server.py`), REST `StatementDatasetRoute` and `/memories` (`slayer/api/server.py`), CLI
   `datasets create` and `memory save` (`slayer/cli.py`), client `create_dataset` and `save_memory`
   (`slayer/client/slayer_client.py`), `MemoryService` and `storage.save_memory`; a JSON query given alone clears
   the text; verify the "A saved statement's text is stored" scenarios pass on every door
-- [ ] 2.4 Check a save that gives both `source_statement` and JSON stages, and refuse a disagreeing pair with the
+- [x] 2.4 Check a save that gives both `source_statement` and JSON stages, and refuse a disagreeing pair with the
   two fixes named in SLayer SQL terms; `source_statement` alone is the statement; verify the "A save that gives a
   text and a JSON query is checked" scenarios pass
-- [ ] 2.5 Compare a memory query's aggregation name case-insensitively in the entity resolver
+- [x] 2.5 Compare a memory query's aggregation name case-insensitively in the entity resolver
   (`slayer/memories/resolver.py`), so a statement's `COUNT(*)` saves as a memory; verify the `COUNT` cases of 1.5
   pass and a memory saved with a JSON `COUNT(emp.*)` query is tagged with `emp`
 
 ## 3. Storage
 
-- [ ] 3.1 Add `source_statement` to `SourceStructure`, payload version 6 written only when it is held
+- [x] 3.1 Add `source_statement` to `SourceStructure`, payload version 6 written only when it is held
   (`holds_new_content`, `KNOWN_VERSIONS`), the writer `document_mapping.dataset_payload` and the reader
   `document_extensions._apply_source`; verify the `models/stored-format` scenarios and the format-freeze tests pass
-- [ ] 3.2 Carry `query_statement` in the YAML and SQLite memory rows, `_rewrite_memory_dropping_entity`, the store
+- [x] 3.2 Carry `query_statement` in the YAML and SQLite memory rows, `_rewrite_memory_dropping_entity`, the store
   upgrade plan and every other copy-based memory write in `slayer/storage/base.py`; verify the cascade and upgrade
   scenarios pass
-- [ ] 3.3 Withhold and restore the text with the query in `AccessFilteredStorage` (`_Withheld`,
+- [x] 3.3 Withhold and restore the text with the query in `AccessFilteredStorage` (`_Withheld`,
   `_save_memory_row`); verify the "A withheld query" scenario passes
-- [ ] 3.4 Carry the text in the Ossie export (`ossie_render._source`) and its import; verify the "An export and an
+- [x] 3.4 Carry the text in the Ossie export (`ossie_render._source`) and its import; verify the "An export and an
   import" scenario passes
 
 ## 4. Reading
 
-- [ ] 4.1 Add the check (convert again, normalise, compare with the stored query) beside the door in
+- [x] 4.1 Add the check (convert again, normalise, compare with the stored query) beside the door in
   `slayer/engine/slayer_sql.py`, returning the mismatch reason; verify it reports "no longer converts" with the
   statement's error and "converts to a different query"
-- [ ] 4.2 Show the stored text in the `sql` flavour's `inspect`: the memory view, the learnings block and the
+- [x] 4.2 Show the stored text in the `sql` flavour's `inspect`: the memory view, the learnings block and the
   dataset's backing query (`slayer/inspect/service.py`, `learnings.py`, `dataset_render.py`), with the warning
   and, in JSON, the stored query on a mismatch; the printer only when no text is stored; verify the "A stored
   statement is shown as written" scenarios pass
-- [ ] 4.3 Check and show each search hit's text on a `sql`-flavour MCP server, where the engine is at hand
+- [x] 4.3 Check and show each search hit's text on a `sql`-flavour MCP server, where the engine is at hand
   (`slayer/mcp/server.py`, replacing the reprint in `printed_hits` for a hit that has a text); omit
   `query_statement` from a `json`-flavour hit; verify the search scenarios pass on both flavours
-- [ ] 4.4 Return the field on REST, the CLI and the client (dataset read, search hits), unchecked; verify the
+- [x] 4.4 Return the field on REST, the CLI and the client (dataset read, search hits), unchecked; verify the
   "Other surfaces return the text as a field" scenarios pass
 
 ## 5. Docs and texts
 
-- [ ] 5.1 Update `docs/interfaces/slayer-sql.md` ("Where a query is saved"), `docs/concepts/datasets.md`,
+- [x] 5.1 Update `docs/interfaces/slayer-sql.md` ("Where a query is saved"), `docs/concepts/datasets.md`,
   `docs/concepts/saved-and-multistage-queries.md`, `docs/concepts/memories.md`, `docs/concepts/search.md`,
   `docs/concepts/semantic-models.md` ("SLAYER entries"), `docs/reference/mcp.md`, `docs/reference/rest-api.md`,
   `docs/reference/python-client.md`, `docs/reference/cli.md` and `docs/upgrading/stored-format.md`; verify a grep
   for "stores the JSON query" and "stored as query objects" finds no stale sentence
-- [ ] 5.2 Update the help topics `slayer/help/content/01_datasets.md` and `08_sql_queries.md` and the tool texts in
+- [x] 5.2 Update the help topics `slayer/help/content/01_datasets.md` and `08_sql_queries.md` and the tool texts in
   `slayer/mcp/texts.py` only where they state what is stored or shown; verify the per-flavour text budget tests
   pass
-- [ ] 5.3 Update the docstrings that say a statement is stored as its JSON query (`slayer/memories/service.py`,
+- [x] 5.3 Update the docstrings that say a statement is stored as its JSON query (`slayer/memories/service.py`,
   `slayer/api/server.py`, `slayer/engine/slayer_sql.py`, the `tests/test_statement_inputs.py` module docstring);
   verify each stays one concise sentence
 
 ## 6. Fixture and gates
 
-- [ ] 6.1 Generate the frozen store of 1.4 with the committed script; verify its test passes
-- [ ] 6.2 Remove the retired spelling of whatever 2.2 replaced; verify `poetry run ruff check slayer/ tests/` and
+- [x] 6.1 Generate the frozen store of 1.4 with the committed script; verify its test passes
+- [x] 6.2 Remove the retired spelling of whatever 2.2 replaced; verify `poetry run ruff check slayer/ tests/` and
   `poetry run basedpyright` report nothing new
-- [ ] 6.3 Run the enforcement bundle (`poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`);
+- [x] 6.3 Run the enforcement bundle (`poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`);
   verify both pass with no model or arc42 edit
 
 ## 7. Sequencing

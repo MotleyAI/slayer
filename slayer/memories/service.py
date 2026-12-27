@@ -8,7 +8,8 @@ CLI, Python client). Responsibilities:
 * Dispatch on the polymorphic ``linked_entities`` arg — ``list[str]``
   triggers strict per-token resolution; ``SlayerQuery`` / ``dict``
   triggers query-walk extraction (warnings are non-fatal, the query is
-  persisted on the memory).
+  persisted on the memory); a SLayer SQL statement is stored as its query
+  and its text.
 * Compose the typed response objects — surface layers serialise these.
 
 Memory retrieval lives in :mod:`slayer.search.service`.
@@ -19,8 +20,6 @@ wrappers catch and format them per their convention.
 """
 
 from __future__ import annotations
-
-from typing import TYPE_CHECKING, Any
 
 from slayer.core.errors import UnstorableStatementError
 from slayer.core.markdown import link_targets
@@ -36,12 +35,9 @@ from slayer.memories.resolver import (
     extract_entities_from_query,
     resolve_entity,
 )
-from slayer.engine.legacy_references import qualified_input
+from slayer.engine.slayer_sql import StatementQueries, StoredStatement, memory_query
 from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
-
-if TYPE_CHECKING:
-    from slayer.engine.slayer_sql import StatementQueries
 
 
 QueryInput = SlayerQuery | dict
@@ -119,13 +115,14 @@ class MemoryService:
             canonical.extend(result.canonical_forms)
             warnings.extend(result.warnings)
 
-    async def _one_query(self, statement: str) -> dict[str, Any]:
-        """The one JSON query ``statement`` converts to; anything else is refused, nothing stored."""
+    async def _one_query(self, statement: str) -> StoredStatement:
+        """``statement`` as stored, when it converts to one JSON query; anything else is refused, nothing stored."""
         if self._statement_queries is None:
             raise ValueError("this surface takes no SLayer SQL statement as linked_entities; pass a query object.")
-        entries = await self._statement_queries(statement)
+        stored = await self._statement_queries(statement)
+        entries = stored.queries
         if len(entries) == 1 and "operation" not in entries[0]:
-            return entries[0]
+            return stored
         shape = "a set query (UNION, INTERSECT or EXCEPT)" if any("operation" in e for e in entries) \
             else f"{len(entries)} stages"
         raise UnstorableStatementError(reason=(
@@ -151,9 +148,11 @@ class MemoryService:
         canonical: list[str] = []
         warnings: list[str] = []
         attached_query: SlayerQuery | None = None
+        statement: str | None = None
 
         if isinstance(linked_entities, str):
-            linked_entities = await self._one_query(linked_entities)
+            stored = await self._one_query(linked_entities)
+            linked_entities, statement = stored.queries[0], stored.text
         linked = await canonical_text(learning, memory_id=id, storage=self._storage, help_catalog=self._help_catalog)
         if linked_entities is None or isinstance(linked_entities, list):
             if not linked_entities and not link_targets(linked.text):
@@ -164,8 +163,7 @@ class MemoryService:
             await self._resolve_listed(linked_entities or [], canonical=canonical, warnings=warnings)
         else:
             conversions: list = []
-            [query] = await qualified_input([_coerce_query(linked_entities)], storage=self._storage,
-                                            data_source=None, deprecations_out=conversions)
+            query = await memory_query(self._storage, _coerce_query(linked_entities), deprecations_out=conversions)
             warnings.extend(p.human_message() for p in conversions)
             extraction = await extract_entities_from_query(query, storage=self._storage)
             canonical.extend(extraction.canonical_forms)
@@ -181,6 +179,7 @@ class MemoryService:
             query=attached_query,
             id=id,
             description=description,
+            query_statement=statement if attached_query is not None else None,
         )
         # Every registered retriever reacts; SearchService returns their failures as prefixed warnings.
         embed_warnings = await SearchService(

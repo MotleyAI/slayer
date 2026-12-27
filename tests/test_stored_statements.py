@@ -384,7 +384,10 @@ async def test_a_dataset_saved_from_a_statement_is_not_reprinted(base: Path) -> 
 
 
 async def test_a_memorys_statement_is_read_back(base: Path) -> None:
-    await statement_memory(base)
+    # The learning links emp: a memory's tags extracted from its query never list it in learnings.
+    saved = await on_mcp(base, "sql", "save_memory", learning=f"{LEARNING}, from [emp](query.emp)",
+                         linked_entities=SPACED, id=MEMORY)
+    assert not saved.startswith("Error"), saved
     markdown, payload = await inspect_memory(base)
     assert statement_fences(markdown) == [SPACED]
     assert payload["query"] == SPACED
@@ -425,6 +428,7 @@ async def test_a_text_that_converts_to_a_different_query_is_shown_with_a_warning
     await statement_dataset(base)
     dataset = await stored(base)
     await open_store(base).save_dataset(dataset.model_copy(update={"source_statement": OTHER}), _validate=False)
+    await inspect_dataset(base)  # writes the sampled values
     files = snapshot(store_dir(base))
     markdown, payload = await inspect_dataset(base)
     assert payload["backing_query"]["sql"] == OTHER

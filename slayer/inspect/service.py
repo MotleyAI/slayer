@@ -53,7 +53,9 @@ from slayer.inspect.dataset_render import (
 from slayer.inspect.composite_render import (
     CompositeInspection, composite_inspection, composite_markdown, composite_payload,
 )
-from slayer.inspect.learnings import Learnings, dataset_ids, find_learnings, query_markdown, query_payload
+from slayer.inspect.learnings import (
+    Learnings, ShownStatement, dataset_ids, find_learnings, query_markdown, query_payload, shown_statement, stored_json,
+)
 from slayer.inspect.truncation import truncate_description
 from slayer.core.markdown import section_anchors, section_subtree, split_anchor
 from slayer.help import HELP_KIND, HelpCatalog, current_anchor, default_catalog, help_links, retired_links
@@ -231,9 +233,9 @@ def _memory_full_text(memory: Memory, *, descriptions_max_chars: int | None) -> 
     return render_memory_text(memory=memory)
 
 
-def _with_query(text: str, query: SlayerQuery | None, *, flavor: McpFlavor) -> str:
+def _with_query(text: str, query: SlayerQuery | None, *, flavor: McpFlavor, shown: ShownStatement | None = None) -> str:
     """``text`` followed by ``query`` as a code block, when there is one."""
-    return text if query is None else "\n\n".join([text, query_markdown(query, flavor=flavor)])
+    return text if query is None else "\n\n".join([text, query_markdown(query, flavor=flavor, shown=shown)])
 
 
 def _with_linked_entities(body: str, linked: list[LinkedEntity]) -> str:
@@ -719,6 +721,10 @@ class InspectService:
                                        help_catalog=self.help_catalog)
         learnings = await self._learnings([canonical], compact=compact, max_chars=descriptions_max_chars,
                                           exclude=mem.id)
+        shown = None if query is None else await shown_statement(
+            self._engine, mem.query_statement, [query], entity=canonical, flavor=self._flavor)
+        if shown is not None and shown.warning is not None:
+            warnings = [*warnings, shown.warning]
 
         if fmt == "json":
             payload: dict[str, Any] = {
@@ -729,19 +735,20 @@ class InspectService:
             if full_text:
                 payload["text"] = full_text
             if query is not None:
-                payload["query"] = query_payload(query, flavor=self._flavor)
+                payload["query"] = query_payload(query, flavor=self._flavor, shown=shown)
+                payload.update(stored_json(query, shown=shown))
             payload["linked_entities"] = [e.model_dump() for e in linked]
             learnings.into(payload)
             payload["warnings"] = warnings
             return _OneResult(canonical, False, json.dumps(payload))
-        text = description if compact else _with_query(full_text, query, flavor=self._flavor)
+        text = description if compact else _with_query(full_text, query, flavor=self._flavor, shown=shown)
         body = learnings.with_markdown(_with_linked_entities(text or "", linked))
         return _OneResult(canonical, False, self._markdown_with_warnings(body, warnings))
 
     async def _learnings(self, wanted: list[str], *, compact: bool, max_chars: int | None,
                          exclude: str | None = None) -> Learnings:
         return await find_learnings(self._storage, wanted=wanted, compact=compact, max_chars=max_chars,
-                                    exclude=exclude, flavor=self._flavor)
+                                    exclude=exclude, flavor=self._flavor, engine=self._engine)
 
     def _section_result(self, *, text: str, reference: str, anchor: str, entity_type: str, fmt: str,
                         max_chars: int | None, warnings: list[str]) -> _OneResult:
@@ -974,9 +981,15 @@ class InspectService:
                                                  fmt=fmt, descriptions_max_chars=descriptions_max_chars,
                                                  warnings=warnings, model_context=model_context, sections=sections)
             return _with_composite(result, composite=composite, fmt=fmt)
+        shown = await shown_statement(self._engine, dataset.source_statement, dataset.source_queries,
+                                      entity=f"dataset {dataset.name!r}", flavor=self._flavor, dataset=dataset.name,
+                                      data_source=dataset.data_source)
+        if shown is not None and shown.warning is not None:
+            warnings = [*warnings, shown.warning]
         rendered = await render_dataset_inspection(
             model_context=model_context,
             dataset=dataset,
+            shown=shown,
             storage=self._storage,
             engine=self._engine if composite is None else None,
             num_rows=num_rows,

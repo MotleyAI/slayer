@@ -62,7 +62,7 @@ async def run_each(root: Path) -> None:
             assert await rows(server, query=read), name
         for memory_id in await memory_ids(root):
             row = await store(root).get_memory_row(memory_id)
-            assert row is not None
+            assert row is not None and row.query is not None
             assert await rows(server, query=row.query.model_dump(mode="json", exclude_none=True)), memory_id
     finally:
         await getattr(server, "_slayer_engine").aclose()

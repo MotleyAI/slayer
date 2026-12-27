@@ -1,0 +1,39 @@
+version: 0.3.0.dev0
+dataset:
+  name: payroll
+  source: payroll
+  description: ''
+  fields:
+  - name: job
+    expression:
+      sql: job
+    datatype: String
+  - name: total
+    expression:
+      sql: total
+    datatype: Decimal
+  unique_keys:
+  - - job
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: payroll
+      fingerprint: 36c73442da1771d429f4478078c2ec98955f0e281bb7a2d504e2e0b009fabfb5
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          dimensions:
+          - emp.job
+        source_statement: '-- payroll by job
+
+          SELECT  emp.job, SUM(emp.sal) AS total
+
+          FROM emp
+
+          GROUP BY 1'

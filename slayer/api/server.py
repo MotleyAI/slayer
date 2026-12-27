@@ -256,8 +256,8 @@ def _advertise_dataset_statements(app: FastAPI) -> None:
 
 
 def _statement_dataset_route(engine: SlayerQueryEngine) -> type[APIRoute]:
-    """A route whose JSON body's ``source_queries`` may be a SLayer SQL statement, read as its stages before the
-    body is validated; a statement refused is a 400."""
+    """A route whose JSON body's ``source_queries`` may be a SLayer SQL statement, and whose ``source_statement`` may
+    come alone, read as its stages before the body is validated (``dataset_input``); a statement refused is a 400."""
 
     class StatementDatasetRoute(APIRoute):
         def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
@@ -268,11 +268,14 @@ def _statement_dataset_route(engine: SlayerQueryEngine) -> type[APIRoute]:
                     body = await request.json()
                 except ValueError:
                     return await handler(request)
-                if isinstance(body, dict) and isinstance(body.get("source_queries"), str):
+                if isinstance(body, dict):
                     try:
-                        body = await dataset_input(engine, body)
+                        read = await dataset_input(engine, body)
                     except SlayerError as exc:
                         return JSONResponse(status_code=400, content={"detail": str(exc)})
+                    if read == body:
+                        return await handler(request)
+                    body = read
                     # Starlette caches both forms; FastAPI validates the cached one next.
                     request._body = json.dumps(body).encode()  # pyright: ignore[reportPrivateUsage]
                     request._json = body  # pyright: ignore[reportPrivateUsage]
@@ -286,12 +289,11 @@ def _statement_dataset_route(engine: SlayerQueryEngine) -> type[APIRoute]:
 class SaveMemoryRequest(BaseModel):
     """Body for ``POST /memories``.
 
-    ``linked_entities`` accepts either a list of entity-reference
-    strings or an inline ``SlayerQuery`` payload (a JSON object). Both
-    forms are dispatched server-side: a list runs strict per-token
-    resolution, an object validates as a ``SlayerQuery`` and triggers
-    entity extraction (the query is then persisted alongside the
-    learning).
+    ``linked_entities`` accepts a list of entity-reference strings, an
+    inline ``SlayerQuery`` payload (a JSON object) or a SLayer SQL
+    statement. A list runs strict per-token resolution; a query triggers
+    entity extraction and is persisted alongside the learning (a
+    statement as its query and its text).
 
     Optional ``id`` lets callers pin the memory's canonical id
     (e.g. for knowledge-base ingestion that wants stable string ids

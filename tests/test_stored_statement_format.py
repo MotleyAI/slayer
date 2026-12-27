@@ -143,6 +143,7 @@ async def test_a_removed_text_writes_the_version_of_a_dataset_that_never_held_on
     await storage.save_dataset(by_status(statement=None), _validate=False)
     removed = payload(kind, tmp_path)
     other = tmp_path / "never"
+    other.mkdir()
     never_storage = await stored_store(kind, other)
     await never_storage.save_dataset(by_status(statement=None), _validate=False)
     assert "source_statement" not in removed["source"]

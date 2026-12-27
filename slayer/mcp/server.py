@@ -1217,8 +1217,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 )
             try:
                 refuse_document_index_data({"nonportable_extensions": nonportable_extensions}, dataset=name)
+                statement = None
                 if isinstance(query, str):
-                    query = await statements(query)
+                    stored = await statements(query)
+                    query, statement = stored.queries, stored.text
                 # Accept a single SlayerQuery dict or a list of stage dicts.
                 if isinstance(query, list):
                     parsed_query = [query_list_entry(q) for q in query]
@@ -1234,6 +1236,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                     attributes=_build_dict(
                         primary_key=primary_key, unique_keys=unique_keys, range_keys=range_keys, ai_context=ai_context,
                         nonportable_extensions=nonportable_extensions, meta=meta, semantic_model=semantic_model,
+                        source_statement=statement,
                     ),
                 )
             except _DB_FAILURES as e:
@@ -1533,8 +1536,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "Specify at most one of 'source' or 'source_queries' "
                 "when editing a dataset — the source modes are mutually exclusive."
             )
+        statement = None
         if isinstance(source_queries, str):
-            source_queries = await statements(source_queries)
+            stored = await statements(source_queries)
+            source_queries, statement = stored.queries, stored.text
 
         if query_variables is not _UNSET:
             dataset.query_variables = query_variables or {}
@@ -1628,7 +1633,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         # --- Source switch: after the removals, so the switched dataset is checked without them ---
         if source is not None:
-            dataset.assign(source=source, source_queries=None)
+            dataset.assign(source=source, source_queries=None, source_statement=None)
             dataset_level_change = True
             changes.append(f"set source to '{source}'")
         if table is not None:
@@ -1636,13 +1641,13 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             dataset_level_change = True
             changes.append(f"set source to '{table}'")
         if composite is not None:
-            dataset.assign(composite=composite, source=None, source_queries=None)
+            dataset.assign(composite=composite, source=None, source_queries=None, source_statement=None)
             dataset_level_change = True
             changes.append("set composite")
         if source_queries is not None:
             # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
-            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source=None, fields=[],
-                           primary_key=[], unique_keys=[])
+            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source_statement=statement,
+                           source=None, fields=[], primary_key=[], unique_keys=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
 
@@ -2533,8 +2538,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         except (SlayerError, ValueError) as exc:
             return _format_resolution_error(exc)
         if flavor is McpFlavor.JSON:
-            return response.model_dump_json(indent=2)
-        return json.dumps(printed_hits(response.model_dump(mode="json"), flavor=flavor), indent=2, ensure_ascii=False)
+            return response.model_copy(update={"results": [
+                h.model_copy(update={"query_statement": None}) for h in response.results]}).model_dump_json(indent=2)
+        return json.dumps(await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine), indent=2,
+                          ensure_ascii=False)
 
     _describe_server(mcp, flavor=flavor, read_only=read_only_storage)
     return mcp
