@@ -1,8 +1,9 @@
 # Import from Cube
 
 If you already have a [Cube](https://cube.dev) project, one command makes its cubes and views ready for your agent to
-query through MCP. Each cube and each view becomes one SLayer [dataset](../concepts/datasets.md): measures become
-metrics, and dimensions become fields.
+query through MCP. Each cube becomes one SLayer [dataset](../concepts/datasets.md): measures become metrics, and
+dimensions become fields. Each view becomes a [composite dataset](../concepts/composite-datasets.md) over those
+datasets.
 
 It reads models written in YAML or JavaScript. You also get a report of anything that did not convert.
 
@@ -16,7 +17,7 @@ It reads models written in YAML or JavaScript. You also get a report of anything
     Imported dataset: customers (3 fields, 0 metrics)
     Imported dataset: orders (5 fields, 2 metrics)
     Imported dataset: order_facts (5 fields, 2 metrics)
-    Imported dataset: orders_overview (view) (4 fields, 2 metrics)
+    Imported dataset: orders_overview (view) (2 fields, 2 metrics)
       INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'region' → optional variable(s) ['region'].
       INFO [filter_params_variable/order_facts]: FILTER_PARAMS member 'category' → required variable(s) ['category'].
 
@@ -53,7 +54,7 @@ It reads models written in YAML or JavaScript. You also get a report of anything
 | Cube | SLayer |
 |------|--------|
 | A cube | A dataset whose `source` is the cube's `sql_table` or `sql`. |
-| A view | A dataset on the root cube of its join paths. Its included members become fields and metrics. |
+| A view | A [composite dataset](#a-view-becomes-a-composite-dataset) over the cubes' datasets. |
 | A dimension | A field. |
 | A dimension with `primary_key: true` | A field in the dataset's `primary_key`. |
 | A measure | A metric, plus a field for the value it adds up. |
@@ -81,6 +82,22 @@ Dimension types map like this:
 
 With a configured datasource, the database's column type wins.
 
+A view converts like this:
+
+| Cube view | SLayer composite dataset |
+|-----------|--------------------------|
+| `cubes` entries that all start at one root cube | A `base` composite. The root is the base, and each cube on a `join_path` is a member, at any depth. |
+| `cubes` entries that start at several root cubes | A `shared` composite. A root that another root joins becomes a shared relationship to its dataset. The other roots are members. |
+| A dimension with `shared: true` | A shared value of a `shared` composite. Each entry's `dimension_remap` says which field binds it. A `time` dimension becomes the composite's time axis. |
+| One cube reached twice, under two join aliases or two entry `alias`es | Two members. |
+| `includes` (a list or `"*"`) and `excludes` | What each member exposes. |
+| `prefix: true`, and a member's `alias`, `title`, `description`, `format` and `meta` | The member's name and settings on the view. The cube's own field or metric is unchanged. |
+| A dimension of a cube reached over a to-many join | Stays on its member, read as `<view>.<member>.<dimension>`. Reported. |
+| The view's own `measures` and `dimensions` | The composite's metrics and fields, over the view's names. |
+| `default_filters` | The composite's `filters`. |
+| `public: false` | A hidden composite. |
+| `folders` | Kept in `meta`. Reported. |
+
 ## Examples
 
 ### A measure becomes a field and a metric
@@ -101,9 +118,34 @@ metrics:
   - {name: total_amount, expression: "sum(amount)"}
 ```
 
-### A view becomes a dataset
+### A view becomes a composite dataset
 
-A view's fields can come from joined cubes. Here `region` comes from `customers`.
+The view reads the cubes' own fields and metrics, so nothing is copied. Its join path becomes a member joined as the
+cube's join is.
+
+```yaml
+# Cube
+views:
+  - name: orders_overview
+    cubes:
+      - {join_path: orders, includes: [count, total_amount, status]}
+      - {join_path: orders.customers, includes: [region]}
+```
+
+```yaml
+# SLayer
+name: orders_overview
+composite:
+  base: {dataset: orders, fields: [status], metrics: [count, total_amount]}
+  members:
+    - {dataset: customers, 'on': {customer_id: customer_id}, cardinality: many_to_one, fields: [region], metrics: []}
+fields:
+  - {name: status, expression: orders.status}
+  - {name: region, expression: customers.region}
+metrics:
+  - {name: count, expression: orders.count}
+  - {name: total_amount, expression: orders.total_amount}
+```
 
 <!-- doc-check: needs-setup -->
 ```json
@@ -162,6 +204,11 @@ Each item below is listed in the report. The rest of the cube still converts unl
 - **Jinja templates** (`{{ }}` or `{% %}`): the file or member is skipped.
 - **Dynamic JavaScript**, such as a helper call, a spread or a computed key: the member is skipped.
 - **Other `FILTER_PARAMS` shapes**, such as a reference to another cube: the cube is dropped.
+- **View settings**: a `default_filters` entry with `unless`, or with an operator other than `equals` or `in`, a view's
+  `access_policy`, and a view measure with `multi_stage`. The view imports without them.
+- **Views SLayer cannot place**: a view naming a cube that did not import or a join that was dropped, and a time
+  `dimension_remap` that is neither a cube's own time dimension nor the key of a join to a date cube. The view is
+  dropped.
 
 ## Reference
 
@@ -187,7 +234,7 @@ The report is JSON. It has `issues`, `dataset_count`, `hidden_count` and `view_c
 
 | Issue key | What it holds |
 |-----------|---------------|
-| `category` | The kind of issue, such as `unmapped_infra`, `unsupported_join` or `filter_params_variable`. |
+| `category` | The kind of issue, such as `unmapped_infra`, `unsupported_join`, `filter_params_variable` or `view_access_policy`. |
 | `severity` | `info`, `warning` or `error`. |
 | `cube`, `view`, `member` | Where the issue is. |
 | `message` | What happened. |
@@ -201,6 +248,8 @@ The report is JSON. It has `issues`, `dataset_count`, `hidden_count` and `view_c
   unquoted name such as `OrderAmount`, so it stops. Configure the datasource first.
 - **A join declared from both sides imports once.** SLayer follows every relationship
   [in both directions](../concepts/datasets.md#bidirectional-traversal).
+- **A view reads its cubes' datasets.** Edit a cube's imported metric, and the view returns the new values without
+  being imported again.
 - **An empty list is not "no filter".** To skip an optional `FILTER_PARAMS` filter, leave the variable out.
 
 ## See also
