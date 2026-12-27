@@ -7219,7 +7219,8 @@ class SQLGenerator:
         for table, on in parts.attach_joins:
             inner = inner.join(table, on=on, join_type="LEFT")
         for condition in parts.conditions:
-            inner = inner.where(self._padded_reads(condition, parts=parts))
+            inner = inner.where(condition)
+        self._nullable_pads(inner, parts=parts)
         if self._dialect.global_in_subqueries:
             inner = _globalized(inner)
         columns = [(table, name, quoted) for table in outer for name, quoted in _root_columns(inner, root=table)]
@@ -7235,21 +7236,31 @@ class SQLGenerator:
         return _KeyedRestriction(relation=inner, after_joins=after_joins, reads=[
             (outer[table], name, quoted, out) for (table, name, quoted), out in zip(columns, projected)])
 
-    def _padded_reads(self, condition: Expression, *, parts: _SemiJoinParts) -> Expression:
-        """``condition`` reading each column of a null-extended hop as the dialect reads an outer join's pad."""
+    def _nullable_pads(self, inner: exp.Select, *, parts: _SemiJoinParts) -> None:
+        """Each null-extended hop of ``inner`` (and every hop below one) read through its read columns as the dialect
+        reads an outer join's pad, so the pad reads NULL; in place."""
         null_extended = [tuple(h.node_path) for h in parts.hops if h.null_extended and h.lateral is None]
         padded = {parts.ops.alias(tuple(h.node_path)) for h in parts.hops if h.lateral is None
                   and any(tuple(h.node_path[: len(p)]) == p for p in null_extended)}
-
-        def read(node: Expression) -> Expression:
-            if not isinstance(node, exp.Column) or node.table not in padded or isinstance(node.this, exp.Star):
-                return node
-            dataset = parts.dataset_at(node.table)
-            field = dataset.get_field(node.name) if dataset is not None else None
-            compound = field is not None and self._dialect.compound_type(field.datatype, field.db_type)
-            return self._dialect.joined_operand_column(node.copy(), compound=compound)
-
-        return condition.transform(read, copy=True)
+        for join in inner.args.get("joins") or []:
+            relation = join.this
+            alias = relation.alias_or_name
+            if alias not in padded:
+                continue
+            own = {id(n) for n in relation.walk()}
+            reads = {(c.name, bool(c.this.args.get("quoted"))): c for c in inner.find_all(exp.Column)
+                     if c.table == alias and not isinstance(c.this, exp.Star) and id(c) not in own}
+            dataset = parts.dataset_at(alias)
+            projections, changed = [], False
+            for (name, quoted), column in reads.items():
+                field = dataset.get_field(name) if dataset is not None else None
+                compound = field is not None and self._dialect.compound_type(field.datatype, field.db_type)
+                read = self._dialect.joined_operand_column(column.copy(), compound=compound)
+                changed = changed or read != column
+                projections.append(exp.alias_(read, exp.to_identifier(name, quoted=quoted)))
+            if changed:
+                join.set("this", exp.Subquery(this=exp.select(*projections).from_(relation.copy()),
+                                              alias=exp.TableAlias(this=exp.to_identifier(alias))))
 
     def _join_keyed(self, select: exp.Select, *, keyed: _KeyedRestriction, allocator: AliasAllocator) -> exp.Select:
         """``select`` inner-joined to ``keyed`` on its columns, NULL matching NULL."""

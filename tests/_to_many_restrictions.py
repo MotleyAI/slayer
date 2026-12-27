@@ -12,7 +12,7 @@ Tables are named ``tm_<name>``; ``customers → orders`` and ``accounts → entr
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -125,9 +125,10 @@ def suite_datasets(*, data_source: str, prefix: str = "") -> list[SlayerDataset]
     ]
 
 
-def server_statements(dialect: str, *, prefix: str = "", tables: Sequence[TableSpec] = TABLES) -> list[str]:
-    """CREATE + INSERT of ``tables`` on ``dialect``; ``prefix`` qualifies each name."""
-    types = SERVER_TYPES[_TYPES_OF.get(dialect, dialect)]
+def server_statements(dialect: str, *, prefix: str = "", tables: Sequence[TableSpec] = TABLES,
+                      types: Optional[Mapping[str, str]] = None) -> list[str]:
+    """CREATE + INSERT of ``tables`` on ``dialect``; ``prefix`` qualifies each name, ``types`` overrides its types."""
+    types = dict(types or SERVER_TYPES[_TYPES_OF.get(dialect, dialect)])
     out: list[str] = []
     for spec in tables:
         named = spec.model_copy(update={"name": f"{prefix}{TABLE_PREFIX}{spec.name}"})
