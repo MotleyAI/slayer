@@ -273,7 +273,7 @@ async def test_a_grouping_key_names_the_joins_column_before_a_select_alias(scott
 @MODULE_LOOP
 async def test_a_subquery_reads_the_joins_column_by_its_bare_name(scott: SlayerQueryEngine, backend: str) -> None:
     response = await run(scott, "SELECT e.deptno, SUM(d.deptno) AS s, (SELECT x.dname FROM scott_model.dept x "
-                                f"WHERE x.deptno = empno - empno + 10) AS dn FROM {DEPT} "
+                                f"WHERE x.deptno = empno - EMPNO + 10) AS dn FROM {DEPT} "
                                 "WHERE e.job = 'PRESIDENT' GROUP BY e.deptno, e.empno")
     assert_rows(response, [(10, 10, "ACCOUNTING")], backend=backend)
 

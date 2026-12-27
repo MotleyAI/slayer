@@ -266,7 +266,7 @@ class _Rewriter:
         #: The join's column a reference names: two spellings of one column are projected once.
         self.column_of = column_of
         #: Each column of the join a subquery reads by its bare name, projected under that name.
-        self.exposed: Dict[str, SelectItem] = {}
+        self.exposed: Dict[int, SelectItem] = {}
         self.aliases = aliases
         #: The names the join's relations are read by: a subquery's reference qualified by one is a correlation.
         self.relations = relations
@@ -335,9 +335,10 @@ class _Rewriter:
     def expose(self, ref: Ref) -> None:
         """Project the join's column a subquery reads by bare name ``ref`` under that name: where the subquery's own
         ``FROM`` has no such column, the name still reads the join's."""
-        if ref.name not in self.exposed and self.is_column(ref):
-            self.exposed[ref.name] = SelectItem(expr=SqlExpr(tree=ref, text=canonical_metric_text(ref), start=0),
-                                                alias=SqlName(name=ref.name, quoted=ref.quoted))
+        named = self.column_of(ref.model_copy(update={"evaluated": False}))
+        if named is not None and named not in self.exposed:  # one column, however its name is cased
+            self.exposed[named] = SelectItem(expr=SqlExpr(tree=ref, text=canonical_metric_text(ref), start=0),
+                                             alias=SqlName(name=ref.name, quoted=ref.quoted))
 
     def group_by(self, group_by: Optional[GroupBy]) -> Optional[GroupBy]:
         if group_by is None:
