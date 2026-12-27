@@ -16,7 +16,7 @@ import sqlglot
 from sqlglot import exp
 
 from slayer.core.enums import DataType, RelationshipCardinality
-from slayer.core.errors import SlayerError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import SlayerError
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.plan import plan_stages
@@ -495,13 +495,12 @@ class TestPositions:
                 {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))
         assert by(resp, "orders.id", "versions") == {1.0: 1.0, 2.0: 1.0, 3.0: 1.0, 4.0: 0.0, 5.0: 1.0, 6.0: 0.0}
 
-    @pytest.mark.xfail(strict=True, raises=UnresolvableDimensionRelationshipError, reason=(
-        "DEV-2525: the inferred host is the measure's home, from which orders.id is reached by both bindings"))
     async def test_a_measure_homed_across_one_of_two_bindings_infers_its_population(self, backend: str) -> None:
+        # The row supply: an order no tier version matches supplies no cell (orders 4 and 6).
         async with engine(backend) as eng:
             resp = await eng.execute(q(dimensions=["orders.id"], metrics=[
                 {"metric": "count(orders.tier_at_sale.*)", "alias": "versions"}]))
-        assert by(resp, "orders.id", "versions") == {1.0: 1.0, 2.0: 1.0, 3.0: 1.0, 4.0: 0.0, 5.0: 1.0, 6.0: 0.0}
+        assert by(resp, "orders.id", "versions") == {1.0: 1.0, 2.0: 1.0, 3.0: 1.0, 5.0: 1.0}
 
 
 @contextlib.asynccontextmanager

@@ -308,6 +308,27 @@ def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: C
         for other in (slot_of(f.column).key for f in fills if f is not fill))
 
 
+def _supply_union(branches: Sequence[Expression], *, keyed: bool) -> Expression:
+    """A row supply's keys: its branches' distinct union; a dimensionless stage's, the unit's one row (semantics
+    Axiom 12.4)."""
+    if not branches:
+        if keyed:
+            raise ValueError("a row supply with dimensions has no branch")
+        return exp.select(exp.alias_("1", "__unit", quoted=True))
+    union = branches[0]
+    for b in branches[1:]:
+        union = exp.union(union, b, distinct=True)
+    return union
+
+
+def _keys_joined_to_host(wrapped: exp.Select, *, host: str, on: Optional[Expression]) -> exp.Select:
+    """The keys left-joined to the host's base; the unit's one row survives a host base with none."""
+    if not wrapped.expressions:
+        wrapped = wrapped.select(exp.alias_(exp.Literal.number(1), "_placeholder"))
+    return wrapped.join(host, on=on if on is not None else exp.EQ(
+        this=exp.Literal.number(1), expression=exp.Literal.number(1)), join_type="LEFT")
+
+
 def _is_spine_bucket(key: Any, *, spine: SpineFactor) -> bool:
     """A bucket of the spine field, as a spine stage's host reads it."""
     return isinstance(key, TimeTruncKey) and isinstance(key.source, FieldKey) \
@@ -4768,9 +4789,7 @@ class SQLGenerator:
             ]
         finally:
             self._gen_split_consumers.pop()
-        union: Expression = branches[0]
-        for b in branches[1:]:
-            union = exp.union(union, b, distinct=True)
+        union = _supply_union(branches, keyed=bool(dims))
         series_mark = len(self._gen_spine_ctes)
         if spine_sids:
             union = self._spine_crossed(union=union, tuple_names=[key_names[sid] for sid in tuple_sids],
@@ -4800,8 +4819,7 @@ class SQLGenerator:
                 cell=key_values, bundle=bundle,
             ).as_(alias, quoted=True) for sid, alias in local),
         ).from_(keys)
-        wrapped = wrapped.join(host, on=on, join_type="LEFT") if on is not None else wrapped.join(host,
-                                                                                                    join_type="CROSS")
+        wrapped = _keys_joined_to_host(wrapped, host=host, on=on)
         ctes = [
             *hoisted,
             CteEntry(name=host, query=base_select, depends_on=list(base_deps)),
@@ -8675,8 +8693,8 @@ def _statement_datasets(planned_queries, *, bundle) -> Dict[str, SlayerDataset]:
     """Every dataset a statement's stages resolve, by name."""
     out = dict(bundle.datasets_by_name)
     for planned in planned_queries:
-        if planned.stage_bundle is not None:
-            out.update(planned.stage_bundle.datasets_by_name)
+        if planned.statement_bundle is not None:
+            out.update(planned.statement_bundle.datasets_by_name)
     return out
 
 
@@ -8725,12 +8743,13 @@ def _renamed_stage_entry(planned: PlannedQuery, *, relation: str, body: exp.Sele
 
 def _stamped_stage_bundle(planned: PlannedQuery):
     """A multi-stage plan's per-stage bundle."""
-    if planned.stage_bundle is None:
+    bundle = planned.statement_bundle
+    if bundle is None:
         raise ValueError(
             f"stage {planned.source_relation!r} carries no stamped per-stage bundle; "
             "multi-stage plans come from plan_stages",
         )
-    return planned.stage_bundle
+    return bundle
 
 
 def _raise_failed_read(planned: PlannedQuery, *, unbuilt: Dict[str, VariableError]) -> None:
@@ -8869,7 +8888,7 @@ def _build_single_stage_ast(planned: PlannedQuery, *, bundle, dialect: "str | Sq
     single.install_generation()
     single._gen_attached_types = planned.attached_types
     # The stage's own universe: its query extensions overlaid.
-    stage_bundle = planned.stage_bundle or bundle
+    stage_bundle = planned.statement_bundle or bundle
     single._gen_splice_chain = getattr(stage_bundle, "splice_chain", ())
     single._gen_splice_failures = getattr(stage_bundle, "splice_failures", {})
     with single._stage_scope(None), single._in_zone(stage_bundle):

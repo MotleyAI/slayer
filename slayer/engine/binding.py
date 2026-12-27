@@ -83,7 +83,8 @@ from slayer.core.relationship_walker import (
     resolved_terminal,
     aggregation_owner,
     canonical_path,
-    terminal_dataset,
+    follow,
+    returns_over,
     walk,
     WalkMiss,
     walk_miss,
@@ -102,7 +103,7 @@ from slayer.core.models import (
     source_reader,
 )
 from slayer.core.deprecation import scheduled_notice
-from slayer.core.warnings import ChangedReferenceWarning, LibraryNameShadowWarning
+from slayer.core.warnings import ChangedReferenceWarning, LibraryNameShadowWarning, ReturningReferenceWarning
 from slayer.engine.population import dimension_routing
 from slayer.engine.population.anchors import (
     anchor_route,
@@ -204,6 +205,7 @@ __all__ = [
     "bind_filter",
     "bind_time_dimension",
     "collect_bind_records",
+    "deferring_routes",
     "dataset_key_spellings",
 ]
 
@@ -244,15 +246,26 @@ class QueryNames(BaseModel):
 
 
 class BindRecords(BaseModel):
-    """What binding a statement resolved through, beyond its keys: saved metrics ``(dataset, metric)`` and library
-    functions its datasets' aggregations shadowed."""
+    """What binding a statement resolved through, beyond its keys: saved metrics ``(dataset, metric)``, library
+    functions its datasets' aggregations shadowed, and its references' notices, keyed ``(kind, identity)``."""
 
     metrics: Dict[Tuple[str, str], None] = {}
     shadows: Dict[Tuple[str, str, str], LibraryNameShadowWarning] = {}
-    notices: Dict[str, ChangedReferenceWarning] = {}
+    notices: Dict[Tuple[str, str], ChangedReferenceWarning | ReturningReferenceWarning] = {}
 
 
 _bind_records: ContextVar[Optional[BindRecords]] = ContextVar("slayer_bind_records", default=None)
+_IN_AGGREGATION_SOURCE: ContextVar[bool] = ContextVar("slayer_in_aggregation_source", default=False)
+
+
+@contextmanager
+def _aggregation_source(inside: bool) -> Generator[None, None, None]:
+    """Inside the block, references bind as an aggregation's source (``inside``) or as fields."""
+    token = _IN_AGGREGATION_SOURCE.set(inside)
+    try:
+        yield
+    finally:
+        _IN_AGGREGATION_SOURCE.reset(token)
 
 
 @contextmanager
@@ -264,6 +277,31 @@ def collect_bind_records() -> Generator[BindRecords, None, None]:
         yield records
     finally:
         _bind_records.reset(token)
+
+
+_unrouted: ContextVar[Optional[Dict[ValueKey, UnresolvableDimensionRelationshipError]]] = ContextVar(
+    "slayer_unrouted", default=None)
+
+
+@contextmanager
+def _undeferred() -> Generator[None, None, None]:
+    token = _unrouted.set(None)
+    try:
+        yield
+    finally:
+        _unrouted.reset(token)
+
+
+@contextmanager
+def deferring_routes() -> Generator[Dict[ValueKey, UnresolvableDimensionRelationshipError], None, None]:
+    """Bind each reference the host reaches by more than one path from its anchor's frame; yields each such key's
+    routing error."""
+    pending: Dict[ValueKey, UnresolvableDimensionRelationshipError] = {}
+    token = _unrouted.set(pending)
+    try:
+        yield pending
+    finally:
+        _unrouted.reset(token)
 
 
 _RANGE_READ: ContextVar[bool] = ContextVar("slayer_range_read", default=False)
@@ -604,7 +642,7 @@ def _terminal_dataset_for_path(
     """The terminal dataset of ``path`` from ``scope.population`` (host if empty)."""
     if scope.population is None:
         return None
-    return terminal_dataset(root=scope.population, path=path, datasets_by_name=bundle.datasets_by_name)
+    return resolved_terminal(root=scope.population, path=path, datasets_by_name=bundle.datasets_by_name)
 
 
 def bind_filter(
@@ -1312,6 +1350,36 @@ def _anchored_parts(
     return tuple(reached.route), tuple(parts[1:]), tuple(quoted[1:])
 
 
+def _unrouted_reference(
+    parts: Tuple[str, ...], *, anchor: SlayerDataset, error: UnresolvableDimensionRelationshipError,
+    bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx, quoted: Tuple[bool, ...],
+) -> Optional[ValueKey]:
+    """A reference the host reaches by more than one path, read from its anchor's frame, its routing error recorded
+    (``deferring_routes``); ``None`` outside an inferred stage's bind or for anything but a field."""
+    pending = _unrouted.get()
+    if pending is None or anchor.name == TIME_SPINE_DATASET:
+        return None
+    key = _resolve_anchored(parts, scope=DatasetScope(population=anchor, anchored=True),
+                            bundle=bundle.rerooted(anchor), metric_ctx=metric_ctx, quoted=quoted)
+    if not isinstance(key, (FieldKey, FieldSqlKey)) or key.anchor is not None:
+        return None
+    framed = key.model_copy(update={"path": (anchor_token(anchor.name), *key.path), "anchor": (anchor.name, *key.path)})
+    pending.setdefault(framed, error)
+    return framed
+
+
+def _deferred_or_raised(
+    parts: Tuple[str, ...], *, error: UnresolvableDimensionRelationshipError, scope: DatasetScope,
+    bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx, quoted: Tuple[bool, ...],
+) -> ValueKey:
+    """``error``'s reference deferred to its anchor's frame (``_unrouted_reference``), else ``error`` raised."""
+    deferred = _unrouted_reference(parts, anchor=_anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted),
+                                   error=error, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    if deferred is None:
+        raise error
+    return deferred
+
+
 def _with_anchor(key: ValueKey, *, anchor: SlayerDataset, rest: KeyPath, host: SlayerDataset) -> ValueKey:
     """A query reference keyed by its anchor and canonical route when the reading dataset is not its anchor
     (Principle 1)."""
@@ -1334,27 +1402,24 @@ def _anchored_saved_metric(
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
     observe_read(anchor.name)
     try:
-        walked = walk_terminal(root=anchor, path=parts[1:-1], datasets_by_name=datasets, quoted=quoted[1:-1])
+        walked = walk_terminal(root=anchor, path=parts[1:-1], datasets_by_name=datasets, quoted=quoted[1:-1],
+                               judge_revisits=False)
     except SlayerError:
         return None
     if walked is None:
         return None
     terminal = walked[0]
-    # a path from another dataset back to the host names the host's own metric
-    back_at_host = terminal.name == host.name
-    if back_at_host and anchor.name == host.name:
+    if terminal.name == host.name and anchor.name == host.name:
         return None
     metric = peek_dataset_member(dataset=terminal, name=parts[-1], quoted=quoted[-1])
     if not isinstance(metric, DatasetMetric):
         return None
 
     def host_path() -> KeyPath:
-        if back_at_host:
-            return ()
         route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
         return _walk_relationship_chain(
             via=route, hop_path=rest[:-1], host=host, bundle=bundle, parts=parts, leaf=rest[-1], quoted=flags,
-            routes_short_form=False,
+            routes_short_form=False, judge_revisits=False,
         )[1]
 
     return _resolve_saved_metric(
@@ -1386,7 +1451,7 @@ def _announce_changed_reference(
         f"relationship, which `{spelling}` names.",
         removal="3.0",
     )
-    records.notices.setdefault(message, ChangedReferenceWarning(
+    records.notices.setdefault(("changed_reference", message), ChangedReferenceWarning(
         reference=reference, path=path, spelling=spelling, message=message,
     ))
 
@@ -1410,10 +1475,12 @@ def _walk_relationship_chain(
     routes_short_form: bool = True,
     anchor: Optional[str] = None,
     via: KeyPath = (),
+    judge_revisits: bool,
 ):
     """Walk ``hop_path`` relationship hops from ``host``, after its canonical route ``via``, through the shared
     bidirectional walker; returns ``(terminal_dataset, canonical effective_hop_path)``. Each token
-    resolves as an edge name then a neighbour dataset, in either orientation.
+    resolves as an edge name then a neighbour dataset, in either orientation; ``judge_revisits`` refuses a revisit
+    (a definition's frame), else the path is taken as written (a query's).
 
     When a token resolves to no incident edge, a bare ``Target`` short form
     (``len(hop_path) == 1``) auto-routes to its full datasource-scoped path
@@ -1436,10 +1503,11 @@ def _walk_relationship_chain(
     )
     refusal = partial(
         _flat_spelling_refusal, host=host, via=via, hop_path=hop_path, leaf=leaf, spelled=spelled,
-        written=written, quoted=quoted, datasets_by_name=datasets_by_name, anchor=anchor,
+        written=written, quoted=quoted, datasets_by_name=datasets_by_name, anchor=anchor, judge_revisits=judge_revisits,
     )
     try:
-        walked = walk_terminal(root=host, path=hop_path, via=via, datasets_by_name=datasets_by_name, quoted=hop_quoted)
+        walked = walk_terminal(root=host, path=hop_path, via=via, datasets_by_name=datasets_by_name, quoted=hop_quoted,
+                               judge_revisits=judge_revisits)
     except CircularRelationshipPathError as e:
         raise refusal() or CircularRelationshipPathError(
             reference=".".join(spelled), root_dataset=host.spelling,
@@ -1448,7 +1516,8 @@ def _walk_relationship_chain(
         ) from None
     if walked is not None:
         return walked
-    miss = walk_miss(root=host, path=hop_path, via=via, datasets_by_name=datasets_by_name, quoted=hop_quoted)
+    miss = walk_miss(root=host, path=hop_path, via=via, datasets_by_name=datasets_by_name, quoted=hop_quoted,
+                     judge_revisits=judge_revisits)
     assert miss is not None
     if miss.kind == "unloaded":
         assert miss.target is not None
@@ -1460,12 +1529,12 @@ def _walk_relationship_chain(
         raise flat
     _reject_opaque_elements(
         host=host, via=via, hop_path=hop_path, index=miss.index, parts=parts, datasets_by_name=datasets_by_name,
-        quoted=hop_quoted,
+        quoted=hop_quoted, judge_revisits=judge_revisits,
     )
     if broken:
         raise _broken_chain_error(
             host=host, via=via, hop_path=hop_path, leaf=leaf, parts=parts, miss=miss, datasets_by_name=datasets_by_name,
-            quoted=hop_quoted,
+            quoted=hop_quoted, judge_revisits=judge_revisits,
         )
     try:
         return _route_edgeless_hop(
@@ -1490,12 +1559,12 @@ def _quoted_segment(name: str, *, quoted: bool) -> str:
 
 def _walk_prefix(
     *, host: SlayerDataset, via: KeyPath, hop_path: KeyPath, k: int,
-    datasets_by_name: Dict[str, SlayerDataset], quoted: Tuple[bool, ...],
+    datasets_by_name: Dict[str, SlayerDataset], quoted: Tuple[bool, ...], judge_revisits: bool,
 ) -> Optional[Tuple[SlayerDataset, KeyPath]]:
     """:func:`walk_terminal` of the first ``k`` hops of the route ``via`` then ``hop_path``."""
     n = min(k, len(via))
     return walk_terminal(root=host, via=via[:n], path=hop_path[:k - n], datasets_by_name=datasets_by_name,
-                         quoted=quoted[:k - n])
+                         quoted=quoted[:k - n], judge_revisits=judge_revisits)
 
 
 def _flat_spelling_refusal(
@@ -1507,6 +1576,7 @@ def _flat_spelling_refusal(
     written: Tuple[str, ...],
     quoted: Tuple[bool, ...],
     datasets_by_name: Dict[str, SlayerDataset],
+    judge_revisits: bool,
     anchor: Optional[str] = None,
     via: KeyPath = (),
 ) -> Optional[UnknownReferenceError]:
@@ -1519,7 +1589,7 @@ def _flat_spelling_refusal(
     for k in range(len(full)):
         try:
             walked = _walk_prefix(host=host, via=via, hop_path=hop_path, k=k, datasets_by_name=datasets_by_name,
-                                  quoted=quoted)
+                                  quoted=quoted, judge_revisits=judge_revisits)
         except CircularRelationshipPathError:
             return None
         if walked is None:
@@ -1559,11 +1629,11 @@ def _flattened_field_refusal(*, dataset: SlayerDataset, field: str, spelled: Tup
 
 def _reject_opaque_elements(
     *, host: SlayerDataset, via: KeyPath, hop_path: KeyPath, index: int, parts: Tuple[str, ...],
-    datasets_by_name: Dict[str, SlayerDataset], quoted: Tuple[bool, ...],
+    datasets_by_name: Dict[str, SlayerDataset], quoted: Tuple[bool, ...], judge_revisits: bool,
 ) -> None:
     """A hop (``index`` into ``via`` then ``hop_path``) naming a list of opaque elements: they have no element access."""
     walked = _walk_prefix(host=host, via=via, hop_path=hop_path, k=index, datasets_by_name=datasets_by_name,
-                          quoted=quoted)
+                          quoted=quoted, judge_revisits=judge_revisits)
     flags = (*(False for _ in via), *quoted)
     hop_quoted = index < len(flags) and flags[index]
     token = (*via, *hop_path)[index]
@@ -1600,7 +1670,7 @@ def _route_edgeless_hop(
     terminal = datasets_by_name.get(hop)
     if terminal is None:
         raise _target_not_in_bundle(parts=parts, target=hop)
-    chain = walk(root=host, path=(), via=tuple(route), datasets_by_name=datasets_by_name)
+    chain = walk(root=host, path=(), via=tuple(route), datasets_by_name=datasets_by_name, judge_revisits=False)
     assert chain is not None  # a safe route walks by construction
     return terminal, canonical_path(chain)
 
@@ -1622,6 +1692,7 @@ def _broken_chain_error(
     miss: WalkMiss,
     datasets_by_name: Dict[str, SlayerDataset],
     quoted: Tuple[bool, ...],
+    judge_revisits: bool,
 ) -> UnresolvableDimensionRelationshipError:
     """A multi-hop dotted chain (the route ``via`` then ``hop_path``) with an unresolvable hop — rejected, never
     auto-repaired. Names the dataset the hop leaves and its fields; suggests the short form ``Target.leaf`` when its
@@ -1632,7 +1703,7 @@ def _broken_chain_error(
         root=host, target_dataset=target, datasets_by_name=datasets_by_name,
     )
     left = _walk_prefix(host=host, via=via, hop_path=hop_path, k=miss.index, datasets_by_name=datasets_by_name,
-                        quoted=quoted)
+                        quoted=quoted, judge_revisits=judge_revisits)
     assert left is not None  # the walk reached the failing hop
     return UnresolvableDimensionRelationshipError(
         reference=".".join(parts),
@@ -1697,7 +1768,7 @@ def _resolve_dotted(
     leaf = parts[-1]
     current, effective_hop_path = _walk_relationship_chain(
         hop_path=hop_path, host=host, bundle=bundle, parts=parts, leaf=leaf,
-        original_parts=original_parts, quoted=quoted, original_quoted=original_quoted,
+        original_parts=original_parts, quoted=quoted, original_quoted=original_quoted, judge_revisits=True,
     )
 
     return _resolve_terminal_leaf(
@@ -1721,14 +1792,20 @@ def _resolve_anchored(
             name=".".join(parts), scope_kind="DatasetScope", scope_summary=_NO_ANCHOR_SCOPE_SUMMARY, suggestion=None,
         )
     host = scope.population
-    metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    try:
+        metric = _anchored_saved_metric(parts, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
+    except UnresolvableDimensionRelationshipError as error:
+        return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
     own = _joined_field(parts, host=host, quoted=quoted)
     if own is not None:
         return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
-    route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
+    try:
+        route, rest, flags = _anchored_parts(parts, scope=scope, bundle=bundle, quoted=quoted)
+    except UnresolvableDimensionRelationshipError as error:
+        return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     leaf = rest[-1]
     if not route and len(rest) == 1:
         return _resolve_terminal_leaf(
@@ -1737,7 +1814,7 @@ def _resolve_anchored(
         )
     current, effective_hop_path = _walk_relationship_chain(
         via=route, hop_path=rest[:-1], host=host, bundle=bundle, parts=parts, leaf=leaf, quoted=flags,
-        routes_short_form=False, anchor=_quoted_segment(parts[0], quoted=quoted[0]),
+        routes_short_form=False, anchor=_quoted_segment(parts[0], quoted=quoted[0]), judge_revisits=False,
     )
     if is_spine(current) and len(effective_hop_path) > len(route):  # hops after the anchor's route reach the spine
         raise UnresolvableDimensionRelationshipError(
@@ -1749,7 +1826,41 @@ def _resolve_anchored(
         current=current, leaf=leaf, hop_path=effective_hop_path, original_parts=parts, scope=scope,
         bundle=bundle, metric_ctx=metric_ctx, quoted=flags[-1],
     )
+    if isinstance(key, (FieldKey, FieldSqlKey)) and not _IN_AGGREGATION_SOURCE.get():
+        _announce_returning_reference(parts, quoted=quoted, host=host, route=route, path=tuple(effective_hop_path),
+                                      datasets=bundle.datasets_by_name)
     return _with_anchor(key, anchor=anchor, rest=tuple(effective_hop_path[len(route):]), host=host)
+
+
+def _announce_returning_reference(
+    parts: Tuple[str, ...], *, quoted: Tuple[bool, ...], host: SlayerDataset, route: KeyPath, path: KeyPath,
+    datasets: Dict[str, SlayerDataset],
+) -> None:
+    """Record the notice of a field reference whose full ``path`` from ``host`` (its anchor's ``route``, then the
+    written hops) crosses a relationship and straight back over it."""
+    records = _bind_records.get()
+    if records is None or len(path) != len(route) + len(parts) - 2:
+        return
+    chain = follow(root=host, path=path, datasets_by_name={**datasets, host.name: host}) or []
+    turn = next((i for i in range(len(chain) - 1) if returns_over(chain[i], chain[i + 1])), None)
+    if turn is None or turn < len(route) - 1:
+        return
+    hops = tuple(_quoted_segment(t, quoted=q) for t, q in zip(parts[1:-1], quoted[1:-1]))
+    leaf = _quoted_segment(parts[-1], quoted=quoted[-1])
+    start = _dataset_spelling(chain[turn].source_dataset, datasets_by_name=datasets)
+    if turn < len(route):  # the pair joins the anchor's route to the written hops
+        segments = (spelled_name(start), *hops[1:], leaf)
+    else:
+        k = turn - len(route)
+        segments = (_quoted_segment(parts[0], quoted=quoted[0]), *hops[:k], *hops[k + 2:], leaf)
+    reference = ".".join(parts)
+    spelling = ".".join(segments)
+    other = _dataset_spelling(chain[turn].to, datasets_by_name=datasets)
+    records.notices.setdefault(("returning_reference", reference), ReturningReferenceWarning(
+        reference=reference, from_dataset=start, to_dataset=other, spelling=spelling,
+        message=f"`{reference}` goes from {start!r} to {other!r} and back over the same relationship; `{spelling}` "
+                f"reads the {start!r} row it started from.",
+    ))
 
 
 def _resolve_terminal_leaf(
@@ -1939,7 +2050,7 @@ def _resolve_dotted_star(
     # Validate the hop chain (raises on missing / circular relationship, auto-routes a
     # short form); the routed effective path carries the star.
     _, effective_hop_path = _walk_relationship_chain(
-        hop_path=hop_path, host=host, bundle=bundle, parts=parts, leaf="*", quoted=quoted,
+        hop_path=hop_path, host=host, bundle=bundle, parts=parts, leaf="*", quoted=quoted, judge_revisits=True,
     )
     return StarKey(path=tuple(effective_hop_path))
 
@@ -1959,7 +2070,7 @@ def _resolve_anchored_star(
         return StarKey()
     _, effective_hop_path = _walk_relationship_chain(
         via=route, hop_path=rest[:-1], host=host, bundle=bundle, parts=parts, leaf="*", quoted=flags,
-        routes_short_form=False,
+        routes_short_form=False, judge_revisits=False,
     )
     return StarKey(path=tuple(effective_hop_path))
 
@@ -2043,14 +2154,20 @@ def _partition_key(
     if wildcard_ref(elem):
         return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     try:
-        return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx, names=names)]
+        with _undeferred():
+            return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                          names=names)]
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as exc:
-        anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
-            exc, UnresolvableDimensionRelationshipError) else None
+        with _undeferred():
+            anchored = _anchored_grain_key(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx) if isinstance(
+                exc, UnresolvableDimensionRelationshipError) else None
         if anchored is not None:
             return [anchored]
         star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
         if star is None:
+            if isinstance(exc, UnresolvableDimensionRelationshipError) and _unrouted.get() is not None:
+                return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
+                              names=names)]
             raise
     written = ".".join(star.parts[:-1])
     record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
@@ -2074,7 +2191,8 @@ def _dataset_key_spelling(
     if not isinstance(value, (Ref, DottedRef)):
         return value
     try:
-        _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
+        with _undeferred():
+            _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
         return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
     return value
@@ -2087,7 +2205,7 @@ def _dataset_partition_keys(
     identity, which the checker refuses (queries/partitioned-aggregates)."""
     quoted = dotted_quoting(star)
     rows = _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=quoted)
-    dataset = terminal_dataset(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
+    dataset = resolved_terminal(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
         if scope.population is not None else None
     keys = list(dataset.primary_key) if dataset is not None else []
     if not keys:
@@ -2197,7 +2315,8 @@ def _binds_to_aggregate(
 ) -> bool:
     """Whether a reference binds to a value carrying an aggregate or transform (a saved metric whose formula does)."""
     try:
-        key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
+        with _undeferred():
+            key = _bind_leaf(node, scope=scope, bundle=bundle, names=None, metric_ctx=metric_ctx)
     except SlayerError:
         return False  # the aggregation's own bind reports it
     return key is not None and _carries_aggregate(key)
@@ -2258,7 +2377,8 @@ def _aggregation_frame(
     """The dataset a query aggregation is read from (semantics Axiom 2.6), when its source names one."""
     if not scope.anchored or scope.population is None:
         return None
-    anchors = _source_anchors(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    with _aggregation_source(True):
+        anchors = _source_anchors(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if anchors is None:
         return None
     return source_frame(
@@ -2573,10 +2693,11 @@ def _bind_agg_source(
         return _resolve_dotted_star(
             parsed.source.parts, scope=scope, bundle=bundle, quoted=dotted_quoting(parsed.source),
         )
-    bound = _bind(
-        parsed.source, scope=scope, bundle=bundle, in_filter=False, names=names,
-        metric_ctx=metric_ctx,
-    )
+    with _aggregation_source(True):
+        bound = _bind(
+            parsed.source, scope=scope, bundle=bundle, in_filter=False, names=names,
+            metric_ctx=metric_ctx,
+        )
     if isinstance(bound, (FieldKey, FieldSqlKey, StarKey)):
         return bound
     if _carries_aggregate(bound):
@@ -2601,7 +2722,19 @@ def _bind_agg(
     if source is None:
         source = _bind_agg_source(parsed, scope=scope, bundle=bundle, names=names,
                                   metric_ctx=metric_ctx)
+    with _aggregation_source(False):
+        return _bind_agg_parts(parsed, source=source, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
 
+
+def _bind_agg_parts(
+    parsed: AggCall, *,
+    source: AggregateSource,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    names: Optional[QueryNames],
+    metric_ctx: MetricResolutionCtx,
+) -> AggregateKey:
+    """An aggregation call's key around its bound ``source``: its arguments, partition keys and order."""
     # ``partition_by`` is lifted out of kwargs onto ``partition_keys``
     # (``None`` means no partition, ``[]`` means grand total).
     # Gate per-field aggregation eligibility, then store the EFFECTIVE
