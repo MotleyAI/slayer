@@ -934,12 +934,13 @@ def members_first(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
     """``datasets`` in order, each composite after the datasets of the batch it reads: a batch is judged on the state
     it leaves."""
     pending = list(datasets)
-    names = {d.name for d in pending}
+    unplaced = {(d.data_source, d.name) for d in pending}
     out: list[SlayerDataset] = []
     while pending:
-        placed = {d.name for d in out}
-        ready = next((d for d in pending if not set(datasets_read(d)) & (names - placed - {d.name})), pending[0])
+        ready = next((d for d in pending if not {(d.data_source, n) for n in datasets_read(d) if n != d.name} & unplaced),
+                     pending[0])
         pending.remove(ready)
+        unplaced.discard((ready.data_source, ready.name))
         out.append(ready)
     return out
 

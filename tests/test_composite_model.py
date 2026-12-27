@@ -532,6 +532,15 @@ def test_nested_composites_resolve_each_member_once(monkeypatch: pytest.MonkeyPa
     assert sorted(runs) == ["k1", "k2", "k3", "k4"], runs
 
 
+def test_a_composite_is_placed_after_its_own_datasources_member() -> None:
+    def orders(data_source: str) -> SlayerDataset:
+        return SlayerDataset(name="orders", source="orders", data_source=data_source)
+
+    desk = composite({"name": "desk", "data_source": "a", "composite": {"base": "orders", "members": []}})
+    placed = [(d.data_source, d.name) for d in composite_core.members_first([desk, orders("b"), orders("a")])]
+    assert placed.index(("a", "orders")) < placed.index(("a", "desk")), placed
+
+
 def test_a_member_resolved_under_another_stack_is_not_reused() -> None:
     def keyed(name: str, *members: str, **extra: Any) -> SlayerDataset:
         return composite({"name": name, "data_source": SHOP_DS, **extra, "composite": {
