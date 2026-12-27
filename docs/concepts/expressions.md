@@ -328,7 +328,7 @@ A windowed aggregation works wherever an aggregation does, including inside a tr
 | `partition_by=[stores.name, orders.status]` | One value per combination. |
 | `partition_by=[]` | The grand total. |
 | `partition_by=orders.ordered_at` | One value per bucket of that time dimension. |
-| `partition_by=stores.*` | One value per row of the dataset, by its primary key. |
+| `partition_by=stores.*` | One value per row of the dataset, by its primary key, which can be a `hidden` field. |
 
 A key can also be a calculation or a [name of the query](queries.md#names-in-a-query). Each key must be a dimension
 of the query, or have one value per row, such as a store's region when you group by store.

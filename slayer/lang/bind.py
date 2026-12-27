@@ -346,7 +346,8 @@ class Binder:
             if hit is not None:
                 return self._outer(hit[0], depth=hit[1], written=written, use=use)
         if self._reached(found):
-            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+            return await self._native(self._through_composite(node, rest=found.rest), written=written, use=use,
+                                      enclosing=enclosing, window=window)
         path = self._relationship_path(found.rest) if node.evaluated and found.qualified else None
         if path is not None:
             self.reading(written, self.clause, _PATH_READING, None)
@@ -418,6 +419,17 @@ class Binder:
         if head is None:
             return None
         return DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])), evaluated=True)
+
+    def _through_composite(self, node: Ref | DottedRef, *, rest: Tuple[SqlName, ...]) -> Ref | DottedRef:
+        """``node`` spelled from the composite it is read from when its head names one of the composite's members or
+        shared relationships, which a native query reaches only through it."""
+        dataset = self.source.dataset
+        if dataset is None or self.source.population != dataset.name or not isinstance(node, DottedRef):
+            return node
+        if not any(same_name(rest[0], n) for n in dataset.members):
+            return node
+        return node.model_copy(update={"parts": (dataset.name, *node.parts),
+                                       "quoted_parts": (False, *node.quoted_parts) if node.quoted_parts else ()})
 
     def _reached(self, found: Resolved) -> bool:
         """An unqualified dotted name whose head a native query reaches from the relation."""
