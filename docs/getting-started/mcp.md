@@ -74,7 +74,7 @@ A table, then each column's label and format, and the datasets the rows came fro
 ```text
 | stores.name | orders.total_revenue |
 | --- | --- |
-| Brooklyn | 1454657.90 |
+| Brooklyn | 1454657.9 |
 | Chicago | 149107.18 |
 | Philadelphia | 1303962.44 |
 | San Francisco | 121970.28 |

@@ -118,3 +118,12 @@ def test_formatted_markdown_formats_equal_names_by_position() -> None:
         ResultColumn(name="amount", expression="orders.total", sql_name="amount", format=CURRENCY),
         ResultColumn(name="amount", expression="orders.n", sql_name="amount", format=integer)])
     assert _markdown_table(response.to_markdown(formatted=True))[1] == [["$7.00", "7"]]
+
+
+def test_display_formats_leave_booleans_exact() -> None:
+    integer = NumberFormat(type=NumberFormatType.INTEGER)
+    response = SlayerResponse(data=[{"flag": True}], columns=["flag"], rows=[[True]], result_columns=[
+        ResultColumn(name="flag", expression="orders.flag", sql_name="flag", format=integer)])
+    displayed = response.displayed()
+    assert (displayed.data, displayed.rows) == ([{"flag": True}], [[True]])
+    assert _markdown_table(response.to_markdown(formatted=True))[1] == [["true"]]

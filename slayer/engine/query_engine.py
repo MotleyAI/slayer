@@ -1190,7 +1190,7 @@ class SlayerResponse(BaseModel):
 
 
 def _display_value(value: Any, fmt: Optional[NumberFormat]) -> Any:
-    if fmt is not None and isinstance(value, (int, float, decimal.Decimal)):
+    if fmt is not None and isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool):
         return format_number(value=value, format_spec=fmt)
     return value
 

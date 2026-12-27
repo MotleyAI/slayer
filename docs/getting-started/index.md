@@ -51,7 +51,7 @@ SLayer writes the SQL, joins orders to stores and returns the rows:
 
 | stores.name | orders.total_revenue |
 |-------------|----------------------|
-| Brooklyn | 1454657.90 |
+| Brooklyn | 1454657.9 |
 | Chicago | 149107.18 |
 | Philadelphia | 1303962.44 |
 | San Francisco | 121970.28 |
