@@ -2004,8 +2004,8 @@ class SlayerQuery(QueryInput):
         description=(
             "Group-by fields, one result row per distinct combination: fields named by their "
             "dataset (orders.status), a route from it (customers.regions.name), row-level "
-            'expressions, or {"field": ..., "alias": ...}. A dataset\'s rows (customers.*) group by each row '
-            "and show no column. date_trunc('<unit>', expr) buckets a timestamp like a time_dimensions entry: "
+            'expressions, or {"field": ..., "alias": ...}. '
+            "date_trunc('<unit>', expr) buckets a timestamp like a time_dimensions entry: "
             "date_trunc('month', orders.created_at); units are second, minute, hour, day, week, "
             "week_sunday, month, quarter, year, or the datasource's custom ones, while "
             "month(orders.created_at) is the month of year (an integer). An aggregate inside a "
@@ -2013,7 +2013,7 @@ class SlayerQuery(QueryInput):
             "{\"field\": \"iif(sum(orders.amount, partition_by=customers.id) > 150, 'high', "
             "'low')\", \"alias\": \"spend_band\"}. Group by naturally readable labels: a name "
             "(customers.regions.name), never by an id alone unless ids are asked for; when a name "
-            "may repeat (people, products), by the id and the name."
+            "may repeat (people, products), by its dataset's rows (customers.*) and the name."
         ),
     )
     time_dimensions: list[TimeDimension] | None = Field(
