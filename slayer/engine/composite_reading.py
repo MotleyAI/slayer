@@ -10,9 +10,10 @@ from typing import Any
 from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import (
-    Resolution, ResolvedMember, copy_name, expression_text, grain_key, resolve, row_key, target_key,
+    Resolution, ResolvedMember, copy_name, declared_names, expression_text, grain_key, resolve, row_key, target_key,
 )
 from slayer.core.enums import CAST_TYPES, DataType, RelationshipCardinality
+from slayer.core.minting import mint
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
 from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.query import SlayerQuery
@@ -23,7 +24,6 @@ from slayer.sql.sql_expr import build_cast_type
 
 _ONE_TO_ONE = RelationshipCardinality.ONE_TO_ONE
 _MANY_TO_ONE = RelationshipCardinality.MANY_TO_ONE
-_REACHED = "_slayer_reached"
 _ONE_TO_MANY = RelationshipCardinality.ONE_TO_MANY
 
 
@@ -132,6 +132,23 @@ class _Reduction:
         self.plain: dict[str, str] = {}
         #: A base composite's members, each with the datasets its row-stage route reaches, itself last.
         self.lineage: dict[str, tuple[str, ...]] = {}
+        #: Every name the reading's generated columns and edges must differ from, those minted so far included.
+        self.taken = declared_names(resolution) | set(peers)
+        self.minted: dict[tuple[str, ...], str] = {}
+
+    def internal(self, *parts: str) -> str:
+        """The reading's generated name for ``parts``: minted once, clear of every name it can meet."""
+        if parts not in self.minted:
+            self.minted[parts] = mint("_".join(parts), taken=self.taken)
+            self.taken.add(self.minted[parts])
+        return self.minted[parts]
+
+    def private_name(self, alias: str, *, kind: str = "") -> str:
+        return copy_name(self.out, alias, taken=self.peers, kind=kind)
+
+    def plain_name(self, alias: str) -> str:
+        """Member ``alias``'s plain copy: its dataset unrestricted, a composite read through its own reading."""
+        return self.plain.setdefault(alias, self.private_name(alias, kind="plain"))
 
     def computed(self, text: str, datatype: DataType | None) -> str:
         return _computed(text, datatype, casts=self.casts)
@@ -149,12 +166,12 @@ class _Reduction:
         return datatype
 
     def edge_name(self, alias: str, purpose: str) -> str:
-        return f"_slayer_{purpose}_{self.out}_{alias}"
+        return self.internal(purpose, alias)
 
     def copy(self, member: ResolvedMember) -> _Copy:
         """``member``'s private copy."""
         if member.alias not in self.copies:
-            self.copies[member.alias] = _Copy(name=copy_name(self.out, member.alias))
+            self.copies[member.alias] = _Copy(name=self.private_name(member.alias))
         return self.copies[member.alias]
 
     def member(self, alias: str) -> ResolvedMember:
@@ -183,7 +200,7 @@ class _Reduction:
             if member.dataset.get_field(value) is not None:
                 out.append(value)
                 continue
-            name = f"_slayer_key_{part}"
+            name = self.internal("key", part)
             self.copy(member).fields[name] = value
             out.append(name)
         return out
@@ -197,7 +214,7 @@ class _Reduction:
             fields = self.key_fields(entry, member)
             # A copy filter reads only plain columns: a computed or derived key field is restricted by reach.
             if complete is not None and alias != complete.name or self.dataset.filters or any(
-                    f.startswith("_slayer_key_") or not _plain_column(member.dataset, f) for f in fields):
+                    f in self.copy(member).fields or not _plain_column(member.dataset, f) for f in fields):
                 self.reach(member, to_columns=parts)
             else:
                 self.copy(member).filters += [f"{spelled_name(f)} IS NOT NULL" for f in fields]
@@ -229,8 +246,7 @@ class _Reduction:
         values = [expression_text(entry.on[p]) or "" for p in self.definition.key]
         if any(member.dataset.get_field(v) is None for v in values):
             return None
-        self.plain[alias] = copy_name(self.out, alias, kind="plain")
-        return DatasetRelationship(name=name, to=self.plain[alias], from_columns=list(self.definition.key),
+        return DatasetRelationship(name=name, to=self.plain_name(alias), from_columns=list(self.definition.key),
                                    to_columns=values, cardinality=_MANY_TO_ONE if member.to_one else _ONE_TO_MANY)
 
     # -- shared -----------------------------------------------------------------------------------------------
@@ -239,7 +255,7 @@ class _Reduction:
         identities = {m.alias: list(m.dataset.primary_key) if m.dataset is not None else []
                       for m in self.resolution.members}
         widths = {s.name: self.shared_columns(s.name) for s in shared}
-        columns = [f"_slayer_row_{m}_{i}" for m, key in identities.items() for i in range(len(key))]
+        columns = [self.internal("row", m, str(i)) for m, key in identities.items() for i in range(len(key))]
         columns += [c for s in shared for c in widths[s.name]]
         sources = [self.shared_stage(entry, identities=identities, widths=widths)
                    for entry in self.definition.members]
@@ -273,7 +289,7 @@ class _Reduction:
             query["filters"] = [self.member_filter(f, entry, member) for f in self.dataset.filters]
         name = self.built.stage(f"{self.out}__s_{member.alias}", query)
         key = identities[member.alias]
-        rows = [f"_slayer_row_{member.alias}_{i}" for i in range(len(key))]
+        rows = [self.internal("row", member.alias, str(i)) for i in range(len(key))]
         if self.dataset.filters:
             self.reach(member, to_columns=rows)
         self.member_edge(member, from_columns=rows, to_columns=key, cardinality=_ONE_TO_ONE)
@@ -285,10 +301,11 @@ class _Reduction:
         out: list[dict[str, str]] = []
         for alias, key in identities.items():
             for i, part in enumerate(key):
-                kind = self.typed(f"_slayer_row_{alias}_{i}", self.key_type(alias, part))
+                column = self.internal("row", alias, str(i))
+                kind = self.typed(column, self.key_type(alias, part))
                 own = alias == member.alias
                 out.append({"field": self.computed(qualified_reference(head, part), kind) if own else self.null(kind),
-                            "alias": f"_slayer_row_{alias}_{i}"})
+                            "alias": column})
         return out
 
     def member_filter(self, predicate: str, entry: CompositeMember, member: ResolvedMember) -> str:
@@ -318,7 +335,7 @@ class _Reduction:
     def shared_columns(self, name: str) -> list[str]:
         relationship = next(s for s in self.definition.shared or [] if s.name == name)
         width = len(self.target_key(relationship.to)) if relationship.to is not None else 1
-        return [name] if width <= 1 else [f"{name}__{i}" for i in range(width)]
+        return [name] if width <= 1 else [self.internal("shared", name, str(i)) for i in range(width)]
 
     def shared_type(self, name: str) -> DataType | None:
         field = self.resolution.field(name)
@@ -347,19 +364,21 @@ class _Reduction:
     def base(self) -> None:
         base = self.resolution.members[0]
         assert base.dataset is not None
-        head = base.dataset.name
+        # The row stage reads a composite base through its own reading.
+        head = self.plain_name(base.alias) if base.dataset.composite is not None else base.dataset.name
         key = row_key(base.dataset)
         # A grouping grain's NULL is one value: the copy is matched null-safely and reached by a column never NULL.
-        grain = bool(key) and not base.dataset.primary_key and key == grain_key(base.dataset)
-        dimensions = [{"field": self.computed(qualified_reference(head, k), self.typed(f"_slayer_row_{i}",
-                                                                                   _type_of(base.dataset, k))),
-                       "alias": f"_slayer_row_{i}"} for i, k in enumerate(key)]
+        grain = bool(key) and key == grain_key(base.dataset)
+        dimensions = [{"field": self.computed(qualified_reference(head, k), self.typed(
+            self.internal("row", str(i)), _type_of(base.dataset, k))), "alias": self.internal("row", str(i))}
+            for i, k in enumerate(key)]
         columns = [d["alias"] for d in dimensions]
         reached = list(columns)
         if grain:
-            dimensions.append({"field": self.computed("1", self.typed(_REACHED, DataType.INTEGER)), "alias": _REACHED})
-            columns.append(_REACHED)
-            reached = [_REACHED]
+            marker = self.internal("reached")
+            dimensions.append({"field": self.computed("1", self.typed(marker, DataType.INTEGER)), "alias": marker})
+            columns.append(marker)
+            reached = [marker]
         if self.dataset.filters or any(isinstance(m.entry, CompositeMember) and (m.entry.type or "left") == "inner"
                                        for m in self.resolution.members[1:]):
             self.reach(base, to_columns=reached)
@@ -403,7 +422,7 @@ class _Reduction:
         routes[member.alias] = (*routes[parent], edge)
         dimensions: list[dict[str, str]] = []
         for i, left in enumerate(entry.on):
-            column = f"_slayer_on_{member.alias}_{i}"
+            column = self.internal("on", member.alias, str(i))
             kind = self.typed(column, _type_of(self.member(parent).dataset, left))
             dimensions.append({"field": self.computed(qualified_reference(head, *routes[parent], left), kind),
                                "alias": column})
@@ -425,8 +444,8 @@ class _Reduction:
         pairs = [(left, str(right)) for left, right in entry.on.items()]
         lineage = self.lineage[parent.alias]
         target = member.dataset.name
-        if target in lineage:
-            target = self.plain.setdefault(member.alias, copy_name(self.out, member.alias, kind="plain"))
+        if target in lineage or member.dataset.composite is not None:
+            target = self.plain_name(member.alias)
         self.lineage[member.alias] = (*lineage, target)
         stored = next((r for r in parent.dataset.relationships
                        if r.to == target and r.column_pairs == pairs and r.condition is None), None)
@@ -456,7 +475,7 @@ class _Reduction:
             if dataset is None:
                 continue
             key = list(dataset.primary_key) or [dataset.fields[0].name]
-            dimensions += [{"field": qualified_reference(member.alias, k), "alias": f"_slayer_row_{member.alias}_{i}"}
+            dimensions += [{"field": qualified_reference(member.alias, k), "alias": self.internal("row", member.alias, str(i))}
                            for i, k in enumerate(key)]
         query: dict[str, Any] = {"population": relation.model_dump(mode="json", exclude_none=True),
                                  "dimensions": dimensions, "distinct_dimension_values": False}
@@ -530,14 +549,14 @@ class _Reduction:
         return metric.model_copy(update={"expression": respell_references(self.expanded(text), respell=respell)})
 
     # -- the whole --------------------------------------------------------------------------------------------
-    def originals(self, member: ResolvedMember) -> list[SlayerDataset]:
-        """What ``member``'s copy is made from: its dataset, or a composite member's own reading under the copy's
-        name, then that reading's private copies."""
+    def originals(self, member: ResolvedMember, *, name: str) -> list[SlayerDataset]:
+        """``member``'s dataset under the private ``name``, then what it reads privately: a composite member is its
+        own reading under that name, then that reading's private copies."""
         assert member.dataset is not None
         if member.dataset.composite is None:
-            return [member.dataset]
+            return [member.dataset.model_copy(update={"name": name}).as_private_reading()]
         stored = self.peers[member.dataset.name]
-        return _Reduction(resolve(stored, peers=self.peers), peers=self.peers, name=self.copy(member).name,
+        return _Reduction(resolve(stored, peers=self.peers), peers=self.peers, name=name,
                           casts=self.casts, lists=self.lists).run()
 
     def keyed(self, dataset: SlayerDataset, copy: _Copy) -> dict[str, Any]:
@@ -559,10 +578,10 @@ class _Reduction:
     def copied(self) -> list[SlayerDataset]:
         out: list[SlayerDataset] = []
         for alias, copy in self.copies.items():
-            dataset, *inner = self.originals(self.member(alias))
+            dataset, *inner = self.originals(self.member(alias), name=copy.name)
             out += inner
             update: dict[str, Any] = {
-                "name": copy.name, "relationships": [*dataset.relationships, *copy.relationships],
+                "relationships": [*dataset.relationships, *copy.relationships],
                 "filters": [*dataset.filters, *copy.filters]}
             if copy.axis is not False:
                 update["default_time_dimension"] = copy.axis
@@ -570,9 +589,8 @@ class _Reduction:
                 update |= self.keyed(dataset, copy)
             out.append(dataset.model_copy(update=update))
         for alias, name in self.plain.items():
-            plain = self.member(alias).dataset
-            assert plain is not None
-            out.append(plain.model_copy(update={"name": name}))
+            plain, *inner = self.originals(self.member(alias), name=name)
+            out += [*inner, plain]
         return out
 
     def run(self) -> list[SlayerDataset]:
@@ -590,7 +608,7 @@ class _Reduction:
                 self.element(c) or DataType.OPAQUE) if self.types.get(c) is DataType.ARRAY else None).model_copy(
                     update={"name": c}) for c in self.columns],
         })
-        return [reading, *self.copied()]
+        return [reading if self.out == self.name else reading.as_private_reading(), *self.copied()]
 
 
 def reduced(resolution: Resolution, *, peers: Mapping[str, SlayerDataset], casts: Mapping[DataType, str] = CAST_TYPES,

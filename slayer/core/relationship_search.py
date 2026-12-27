@@ -135,7 +135,7 @@ class _Graph:
 
     def _end_only(self, name: str) -> bool:
         """A route may begin or end at ``name``, never pass through it: the spine, or a member's private reading."""
-        return is_spine(self.datasets[name]) or is_copy(name)
+        return is_spine(self.datasets[name]) or is_copy(self.datasets[name])
 
     def relevant(self, *, root: str | None, target: str) -> set[str]:
         """Datasets a simple route ``root → target`` can visit (reverse BFS, never through the root or an end-only

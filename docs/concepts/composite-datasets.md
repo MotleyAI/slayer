@@ -158,6 +158,9 @@ composite:
 An `inner` member keeps only the base rows it matches, so `count(order_desk.*)` returns 3 of the 4 orders. A `left`
 member, the default, keeps every base row. Neither ever repeats a base row.
 
+The base can be any dataset: a table, a dataset that groups, where each group is one row and the NULL group counts too,
+or another composite.
+
 ### By joined relation
 
 `relation` takes the same joined relation as a query's [population](queries.md#population). Each `members` entry

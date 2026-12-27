@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
 from slayer.core.composite import expression_text, is_composite, resolve
+from slayer.core.minting import mint
 from slayer.core.models import SlayerDataset
 from slayer.core.names import qualified_reference
 # A module import: ``schema_drift`` reaches this module through the engine while it is still loading.
@@ -42,15 +43,19 @@ def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDa
     held = _plain_key(peers[complete.dataset], entry=complete, parts=parts, peers=peers)
     if held is None:
         return None
+    taken = {*peers, *parts}
     stages: list[dict[str, Any]] = []
-    for i, entry in enumerate(m for m in definition.members if not m.complete):
+    for entry in (m for m in definition.members if not m.complete):
         member = peers.get(entry.dataset or "")
         fields = _plain_key(member, entry=entry, parts=parts, peers=peers) if member is not None else None
         if member is None or fields is None:
             return None
-        edge = "_slayer_complete"
+        edge = mint("complete", taken={*taken, *(f.name for f in member.fields),
+                                       *(r.name or r.to for r in member.relationships)})
+        name = mint("missing", taken=taken)
+        taken |= {edge, name}
         stages.append({
-            "name": f"_slayer_missing_{i}", "population": member.name,
+            "name": name, "population": member.name,
             "dimensions": [{"field": qualified_reference(member.name, f), "alias": p} for f, p in zip(fields, parts)],
             "filters": [*(f"{qualified_reference(member.name, f)} IS NOT NULL" for f in fields),
                         f"{qualified_reference(member.name, edge, held[0])} IS NULL"],
@@ -60,7 +65,8 @@ def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDa
     if not stages:
         return None
     if len(stages) > 1:
-        stages.append({"name": "_slayer_missing", "operation": "union", "inputs": [s["name"] for s in stages]})
+        stages.append({"name": mint("missing", taken=taken), "operation": "union",
+                       "inputs": [s["name"] for s in stages]})
     head = stages[-1]["name"]
     stages.append({"population": head,
                    "dimensions": [{"field": qualified_reference(head, p), "alias": p} for p in parts],
