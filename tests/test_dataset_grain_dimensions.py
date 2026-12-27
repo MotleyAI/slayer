@@ -143,6 +143,12 @@ class TestGroupsByRowIdentity:
         assert resp.columns == ["customers.name"]
         assert rows(resp) == [("Ann",), ("Ann",), ("Bob",)]
 
+    async def test_a_statement_emitted_from_another_base_groups_by_the_dataset(
+            self, twins: SlayerQueryEngine) -> None:
+        resp = await execute(twins, {"dimensions": ["customers.*", "customers.region"],
+                                     "metrics": ["count(orders.*)"]})
+        assert rows(resp) == [("N", 1), ("N", 2), ("S", 1)]
+
 
 @MODULE_LOOP
 class TestBareDataset:
