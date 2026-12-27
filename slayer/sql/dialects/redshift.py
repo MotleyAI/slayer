@@ -80,8 +80,11 @@ from slayer.sql.dialects.reflection import (
     CatalogConnection,
     NameEquality,
     ObjectListing,
+    ReflectedColumn,
     ResultColumnType,
     SchemaLocation,
+    TableKeys,
+    TableLocation,
     all_of,
     call,
     col,
@@ -412,9 +415,9 @@ class RedshiftDialect(SqlDialect):
         """Materialized views from ``svv_mv_info``: Redshift lists them as views, and has no ``relpersistence``.
         The current names are read first: leader-node functions cannot share a query with that view, whose names are
         blank-padded ``CHAR``."""
-        schema = self.inspector_schema(location)
         [(current_schema, database)] = fetch(
             connection, exp.select(call("CURRENT_SCHEMA"), call("CURRENT_DATABASE")), dialect=self.sqlglot_name)
+        schema = self.inspector_schema(location) if location is not None else current_schema
         query = (exp.select(call("RTRIM", col("name"))).from_(relation("svv_mv_info"))
                  .where(all_of([eq_literal(col("schema_name"), location.name if location else current_schema),
                                 eq_literal(col("database_name"), database)]))
@@ -426,6 +429,53 @@ class RedshiftDialect(SqlDialect):
             views=[v for v in views if v not in materialized],
             materialized_views=materialized,
         )
+
+    # The Inspector's ``schema=None`` reads every schema's namesakes: an unset schema is the one the bare name resolves
+    # to, the schema of the table visible on the search path, else the current one.
+
+    def _current(self, schema: str | None, *, table: str, connection: CatalogConnection | None) -> str | None:
+        if schema is not None:
+            return schema
+        visible = (exp.select(col("nspname", "n"))
+                   .from_(relation("pg_class", db="pg_catalog", alias="c"))
+                   .join(relation("pg_namespace", db="pg_catalog", alias="n"),
+                         on=exp.EQ(this=col("oid", "n"), expression=col("relnamespace", "c")))
+                   .where(all_of([eq_literal(col("relname", "c"), table), call("pg_table_is_visible", col("oid", "c"))])))
+        found = fetch(connection, visible, dialect=self.sqlglot_name)
+        if found:
+            return found[0][0]
+        [(current,)] = fetch(connection, exp.select(call("CURRENT_SCHEMA")), dialect=self.sqlglot_name)
+        return current
+
+    def _located(self, location: TableLocation, *, connection: CatalogConnection | None) -> TableLocation:
+        schema = self._current(location.schema_name, table=location.name, connection=connection)
+        return location.model_copy(update={"schema_name": schema})
+
+    def reflect_columns(
+        self, *, connection: CatalogConnection | None, inspector: Any, table: str, schema: str | None,
+        catalog: str | None,
+    ) -> list[ReflectedColumn]:
+        return super().reflect_columns(connection=connection, inspector=inspector, table=table, catalog=catalog,
+                                       schema=self._current(schema, table=table, connection=connection))
+
+    def reflect_table_keys(
+        self, *, connection: CatalogConnection | None, inspector: Any, table: str, schema: str | None,
+        catalog: str | None,
+    ) -> TableKeys:
+        return super().reflect_table_keys(connection=connection, inspector=inspector, table=table, catalog=catalog,
+                                          schema=self._current(schema, table=table, connection=connection))
+
+    def reflect_table_comment(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: TableLocation,
+    ) -> str | None:
+        return super().reflect_table_comment(connection=connection, inspector=inspector,
+                                             location=self._located(location, connection=connection))
+
+    def reflect_table_exists(
+        self, *, connection: CatalogConnection | None, inspector: Any, location: TableLocation,
+    ) -> bool:
+        return super().reflect_table_exists(connection=connection, inspector=inspector,
+                                            location=self._located(location, connection=connection))
 
     # --- library ------------------------------------------------------------------------------------------------
 

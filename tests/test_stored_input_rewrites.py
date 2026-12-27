@@ -37,6 +37,7 @@ REWRITING: dict[str, tuple[type[BaseModel], dict[str, Any]]] = {
 NOT_REWRITING: dict[str, str] = {
     "slayer.core.format.NumberFormat._default_symbol": "fills a default",
     "slayer.core.granularity.CustomGranularity._default_origin": "fills a default",
+    "slayer.core.models.CompositeDefinition._has_members": "refuses",
     "slayer.core.query.QueryInput._refuse_unknown_keys": "refuses",
     "slayer.core.query.DatasetExtension._refuse_fields": "refuses",
     "slayer.core.query.OrderItem._capture_raw_expression": "derives a field it never stores",

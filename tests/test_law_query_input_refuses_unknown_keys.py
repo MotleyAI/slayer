@@ -17,7 +17,7 @@ from slayer.core import vocabulary
 from slayer.core.models import DatasetPart
 from slayer.core.query import QueryRefinement, SlayerQuery
 from tests._deprecated_input_helpers import deprecations, payload_of, recorded
-from tests._query_input_fixtures import STRAY, assert_lists_keys, refusal
+from tests._query_input_fixtures import STRAY, advertised_keys, assert_lists_keys, refusal
 
 #: A minimal valid payload per reachable query input model; a reachable model missing here fails the law.
 MINIMAL: dict[str, dict[str, Any]] = {
@@ -152,6 +152,9 @@ class TestEachModel:
 
     def test_assignments_are_validated(self, name: str) -> None:
         assert model_of(name).model_config.get("validate_assignment") is True
+
+    def test_its_input_schema_advertises_keys(self, name: str) -> None:
+        assert advertised_keys(model_of(name))
 
     def test_a_stray_key_is_refused_naming_it_and_listing_the_advertised_keys(self, name: str) -> None:
         model = model_of(name)

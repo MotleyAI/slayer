@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from pydantic import ValidationError
 
-from slayer.core.enums import DataType
+from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
+from slayer.core.enums import CAST_TYPES, DataType
 from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlValueError, SubqueryCardinalityError
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
@@ -24,6 +25,7 @@ from slayer.core.syntax import (
 from slayer.engine.extensions import naming_datasets
 from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
+from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
     STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, with_defaults,
@@ -32,14 +34,6 @@ from slayer.lang import (
 if TYPE_CHECKING:
     from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
     from slayer.storage.base import StorageBackend
-
-
-#: Each logical type as Mode B casts to it.
-_CAST_TYPES = {
-    DataType.STRING: "VARCHAR", DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
-    DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.TIME: "TIME", DataType.DATETIME: "TIMESTAMP",
-    DataType.DATETIME_TZ: "TIMESTAMPTZ",
-}
 
 
 class StorageCatalog:
@@ -97,6 +91,9 @@ class StorageCatalog:
         dataset = await self.storage.get_dataset(name, data_source=model.data_source)
         assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
         peers = await self._source_datasets(model.data_source)
+        resolution = await self._composite_resolution(dataset) if is_composite(dataset) else None
+        if resolution is not None:
+            dataset = table_of(resolution)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
@@ -104,9 +101,17 @@ class StorageCatalog:
                    for r in dataset.relationships or []}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
                                 targets=targets, datasets=peers)
+        if resolution is not None:
+            heads = table_paths(resolution)
+            return found.model_copy(update={"paths": [*found.paths, *heads], "members": heads,
+                                            "member_fields": member_fields(resolution)})
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
+
+    async def _composite_resolution(self, dataset: SlayerDataset) -> Resolution:
+        loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=dataset.data_source))
+        return resolve(dataset, peers={d.name: d for d in loaded})
 
     async def _source_datasets(self, data_source: str) -> Dict[str, SlayerDataset]:
         """``data_source``'s datasets by name, read once."""
@@ -130,7 +135,7 @@ class StorageCatalog:
         fields = [held.get(n, CatalogField(name=n)) for n in names]
         return {"listed": [f.model_copy(update={"datatype": types[f.name].value if f.name in types else None})
                            for f in fields],
-                "types": {n: _CAST_TYPES[t] for n, t in types.items() if n in names and t in _CAST_TYPES}}
+                "types": {n: CAST_TYPES[t] for n, t in types.items() if n in names and t in CAST_TYPES}}
 
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
         stored = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
@@ -217,8 +222,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
             name=r.name or r.to, to=r.to, model=(targets or {}).get(r.to, model), from_columns=list(r.from_columns),
             to_columns=list(r.to_columns), cardinality=r.cardinality.value if r.cardinality else None,
             description=r.description) for r in relationships],
-        types={f.name: _CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
-               and f.datatype in _CAST_TYPES},
+        types={f.name: CAST_TYPES[f.datatype] for f in dataset.fields if f.datatype is not None
+               and f.datatype in CAST_TYPES},
         measures=[CatalogMeasure(name=m.name, expression=portable_text(m.expression), label=m.label,
                                  description=m.description, datatype=m.datatype.value if m.datatype else None,
                                  hidden=m.hidden)
@@ -314,7 +319,7 @@ async def describe_slayer_sql(engine: "SlayerQueryEngine", text: str, *, data_so
         [*parameter_types, *[None] * len(inferred)], inferred)]
     with _typed_values():
         conversion = await convert_statement(
-            unbound_positionals(statement, [_CAST_TYPES.get(t) for t in types]), resolver=resolver, conformance=chosen,
+            unbound_positionals(statement, [CAST_TYPES.get(t) for t in types]), resolver=resolver, conformance=chosen,
             data_source=data_source)
     return await _typed(engine, conversion, data_source=data_source)
 

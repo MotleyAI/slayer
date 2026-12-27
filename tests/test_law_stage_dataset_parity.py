@@ -1,7 +1,7 @@
 """Law: population inference reads a stage-backed dataset as the dataset binding reads it.
 
 Spec: queries/multi-stage › A stage is read as the dataset its schema defines; queries/population › Inference fails
-closed. Engine P5.
+closed; queries/composite-datasets › A read through a composite is an ordinary query. Engine P5.
 """
 
 from __future__ import annotations
@@ -26,12 +26,14 @@ REVENUE = m("sum(orders.amount)", "revenue")
 
 
 class _Case:
-    """Stages (the last one, ``target``, is read), stored datasets, and the read column holding a customer id."""
+    """Stages (the last one, ``target``, is read), stored datasets, composites as definitions (validated when the case
+    runs), and the read column holding a customer id."""
 
     def __init__(self, *, target: str, stages: list[Any] | None = None, stored: list[SlayerDataset] | None = None,
-                 key: str = "customer_id", datasets: list[SlayerDataset] | None = None) -> None:
+                 key: str = "customer_id", datasets: list[SlayerDataset] | None = None,
+                 composites: list[dict[str, Any]] | None = None) -> None:
         self.target, self.stages, self.stored, self.key = target, stages or [], stored or [], key
-        self.datasets = datasets
+        self.datasets, self.composites = datasets, composites or []
 
 
 def _stage(name: str | None = "s", **kw: Any) -> SlayerQuery:
@@ -41,6 +43,14 @@ def _stage(name: str | None = "s", **kw: Any) -> SlayerQuery:
 
 def _stored(name: str, *stages: SlayerQuery) -> SlayerDataset:
     return SlayerDataset(name=name, data_source=DS, source_queries=list(stages))
+
+
+def _composite(**row_definition: Any) -> dict[str, Any]:
+    """Composite ``pc`` over ``orders`` and ``events``, each binding ``customer_id``, unless ``row_definition`` lists
+    members of its own."""
+    members = [{"dataset": "orders", "on": {"customer_id": "customer_id"}},
+               {"dataset": "events", "on": {"customer_id": "customer_id"}}]
+    return {"name": "pc", "data_source": DS, "composite": {"members": members, **row_definition}}
 
 
 def _renamed_orders() -> SlayerDataset:
@@ -107,6 +117,11 @@ CASES: dict[str, _Case] = {
     "stored_query_backed_multi_stage": _Case(target="pc", stored=[_stored(
         "pc", _stage("a", dimensions=["orders.customer_id"]),
         q(population="a", dimensions=["a.customer_id"], metrics=[m("sum(a.revenue)", "rev_pc")]))]),
+    "key_composite": _Case(target="pc", composites=[_composite(key=["customer_id"])]),
+    "shared_composite": _Case(target="pc", composites=[_composite(shared=[{"name": "customer_id"}])]),
+    "base_composite": _Case(target="pc", composites=[_composite(
+        base={"dataset": "orders", "flatten": True},
+        members=[{"dataset": "customers", "on": {"customer_id": "id"}}])]),
 }
 
 
@@ -124,22 +139,23 @@ class _Readings:
 
     def __init__(self) -> None:
         self.inference: list[dict[str, SlayerDataset]] = []
-        self.binding: list[dict[str, SlayerDataset]] = []
+        self.binding: list[tuple[SlayerDataset | None, dict[str, SlayerDataset]]] = []
 
     async def read(self, engine: Any, stages: list[Any], *, target: str, dimensions: list[str],
                    extensions: list[dict]) -> list[tuple[SlayerDataset, dict[str, SlayerDataset]]]:
-        """``target`` as the root-less consumer's inference reads it, and as the consumer naming it binds it."""
-        names = {target, f"{USER_STAGE_PREFIX}{target}"}
+        """``target`` as the consumer naming it binds it, and as the root-less consumer's inference reads it; a
+        composite's reading is the population its rewrite binds, under whatever name."""
+        self.binding.clear()
+        await engine.execute([*stages, q(population=target, dimensions=dimensions, extensions=extensions, **RAW)])
+        population, consumer = self.binding[-1]
+        names = {target, f"{USER_STAGE_PREFIX}{target}", *([population.name] if population is not None else [])}
+        bound = [(d, consumer) for n, d in consumer.items() if n in names]
+        assert len(bound) == 1, f"the consumer binds {len(bound)} readings of {target}"
         self.inference.clear()
         with contextlib.suppress(PopulationInferenceError):
             await engine.execute([*stages, q(dimensions=dimensions, extensions=extensions, **RAW)])
         inferred = [(d, view) for view in self.inference for n, d in view.items() if n in names]
         assert len(inferred) == 1, f"{len(inferred)} inference readings of {target}"
-        self.binding.clear()
-        await engine.execute([*stages, q(population=target, dimensions=dimensions, extensions=extensions, **RAW)])
-        consumer = self.binding[-1]
-        bound = [(d, consumer) for n, d in consumer.items() if n in names]
-        assert len(bound) == 1, f"the consumer binds {len(bound)} readings of {target}"
         return [inferred[0], bound[0]]
 
 
@@ -156,7 +172,7 @@ def readings(monkeypatch: pytest.MonkeyPatch) -> _Readings:
     def spy_apply(*, query: SlayerQuery, bundle: Any) -> Any:
         found = apply(query=query, bundle=bundle)
         datasets = [*([found.population] if found.population is not None else []), *found.referenced_datasets]
-        out.binding.append({d.name: d for d in datasets})
+        out.binding.append((found.population, {d.name: d for d in datasets}))
         return found
 
     monkeypatch.setattr(inference_module, "_extended_view", spy_view)
@@ -170,7 +186,7 @@ async def test_inference_reads_a_stage_backed_dataset_as_binding_does(
         readings: _Readings, case: _Case, extended: bool) -> None:
     extensions = [ext(case.target, relationship_to("customers", [(case.key, "id")]))] if extended else []
     async with shop("sqlite", case.datasets) as engine:
-        for dataset in case.stored:
+        for dataset in [*case.stored, *(SlayerDataset.model_validate(d) for d in case.composites)]:
             await engine.save_dataset(dataset)
         (inferred, _), (bound, _) = await readings.read(
             engine, case.stages, target=case.target, dimensions=[f"{case.target}.{case.key}"],
