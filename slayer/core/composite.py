@@ -14,7 +14,7 @@ from slayer.core.models import (
     CompositeBase, CompositeDefinition, CompositeMember, DatasetField, DatasetMetric, DatasetRelationship,
     RelationshipBinding, SharedRelationship, SlayerDataset,
 )
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, reference_field_name, relation_names
 from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
 
 #: The prefix of a member's private reading: no stored dataset's name starts with it.
@@ -925,7 +925,9 @@ def grain_key(dataset: SlayerDataset) -> list[str]:
     last = dataset.source_queries[-1] if dataset.source_queries else None
     if not isinstance(last, SlayerQuery) or not last.distinct_dimension_values:
         return []
-    names = [d.name for d in last.dimensions or []] + [t.effective_name for t in last.time_dimensions or []]
+    relations = relation_names(last.population)
+    names = [d.alias or reference_field_name(d.field, relations=relations) for d in last.dimensions or []] + [
+        t.effective_name for t in last.time_dimensions or []]
     named = {n for n in names if n is not None}  # an unnamed entry's name is derived at binding
     return next((list(k) for k in dataset.unique_keys if len(k) == len(names) and named <= set(k)), []) if names else []
 
