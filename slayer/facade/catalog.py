@@ -145,7 +145,8 @@ class RelationSnapshot:
         held = {(m.name, m.data_source) for m in relations.aliases}  # a datasource's own name already reads it
         self.aliases = [
             CatalogModel(name=alias, data_source=source, alias=True,
-                         datasets=[key[1] for key in relations.datasets if key[0] == source])
+                         datasets=[key[1] for key in relations.datasets if key[0] == source],
+                         hidden=[key[1] for key, d in relations.datasets.items() if key[0] == source and d.hidden])
             for alias, sources in aliases.items() if alias not in named for source in sources
             if (alias, source) not in held]
 
@@ -166,6 +167,9 @@ class RelationSnapshot:
 
     async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
         return await self.base.listed(dataset)
+
+    async def check_call(self, name: str, *, data_source: str | None) -> None:
+        await self.base.check_call(name, data_source=data_source)
 
 
 class Reading(BaseModel):

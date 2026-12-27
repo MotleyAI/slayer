@@ -7,8 +7,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.errors import SlayerSqlColumnError
+from slayer.core.names import close_match, spelled_name
 from slayer.core.syntax import DottedRef, Ref, SqlName
 from slayer.lang.catalog import CatalogDataset
+from slayer.lang.guesses import guess_text
 
 
 class Measure(BaseModel):
@@ -49,6 +51,8 @@ class Column(BaseModel):
     outer: bool = False
     #: A dataset metric whose formula holds no aggregate: a per-row value, listed after the fields.
     metric: bool = False
+    #: A hidden field or measure: left out of an error's listing, still a guess.
+    unlisted: bool = False
 
 
 class Source(BaseModel):
@@ -139,8 +143,14 @@ def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Colu
     return found[0] if found else None
 
 
-def unknown_column(source: Source, written: str, reason: Optional[str] = None) -> SlayerSqlColumnError:
-    return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns], reason=reason)
+def unknown_column(source: Source, written: str, reason: Optional[str] = None, *, name: Optional[str] = None,
+                   among: Optional[Sequence[Column]] = None, also: Sequence[str] = ()) -> SlayerSqlColumnError:
+    """``written``, naming no column: the relation's listed columns, and a guess for its last segment ``name`` among
+    ``among`` (the columns an unqualified name reads, by default) and ``also``."""
+    readable = among if among is not None else [c for c in source.columns if not (source.joined and c.consumed)]
+    guess = close_match(name=name if name is not None else written, candidates=[*(c.name for c in readable), *also])
+    return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns if not c.unlisted],
+                                reason=reason, suggestion=guess_text(spelled_name(guess) if guess else None))
 
 
 def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
@@ -185,7 +195,7 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
                                           "of that name")
     if not found:
-        raise unknown_column(source, written)
+        raise unknown_column(source, written, name=names[-1].name, among=own)
     return Resolved(column=found[0])
 
 
@@ -213,7 +223,7 @@ def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
             return Resolved(column=column)
         native = next((c for c in source.native if same_name(names[-1], c.name)), None)
         if native is None:
-            raise unknown_column(source, written)
+            raise unknown_column(source, written, name=names[-1].name)
         return Resolved(column=native, native=True)
     refuse_hidden(source, names, written=written)
     if len(names) == 1:

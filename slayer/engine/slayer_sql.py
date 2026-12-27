@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 from pydantic import ValidationError
 
 from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
-from slayer.core.enums import CAST_TYPES, DataType
-from slayer.core.errors import AmbiguousDatasetError, QueryTypeError, SlayerSqlValueError, SubqueryCardinalityError
+from slayer.core.enums import BUILTIN_AGGREGATIONS, CAST_TYPES, RESERVED_NAMES, DataType, normalize_aggregation_name
+from slayer.core.errors import (
+    AmbiguousDatasetError, QueryTypeError, SlayerSqlSyntaxError, SlayerSqlValueError, SubqueryCardinalityError,
+)
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
@@ -22,13 +24,15 @@ from slayer.core.syntax import (
     DottedRef, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, parse_statement,
     positional_uses, unbound_positionals,
 )
+from slayer.engine.binding import callable_names, unknown_function_error
 from slayer.engine.extensions import naming_datasets
 from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
+from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, with_defaults,
+    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, suggested_syntax_error, with_defaults,
 )
 
 if TYPE_CHECKING:
@@ -61,7 +65,8 @@ class StorageCatalog:
             out += held
             every = [d for m in held for d in m.datasets]
             if every or data_source in registered:
-                out.append(CatalogModel(name=data_source, data_source=data_source, datasets=every, alias=True))
+                out.append(CatalogModel(name=data_source, data_source=data_source, datasets=every, alias=True,
+                                        hidden=[d for m in held for d in m.hidden]))
         return out
 
     async def _datasource_catalog(self, data_source: str, *, documents: List[str],
@@ -82,7 +87,10 @@ class StorageCatalog:
                 members[owner].append(dataset)
         if standalone:
             members.setdefault(data_source, []).extend(standalone)
-        return [CatalogModel(name=name, data_source=data_source, datasets=held) for name, held in members.items()]
+        loaded = await self._source_datasets(data_source) if datasets else {}
+        hidden = {name for name, dataset in loaded.items() if dataset.hidden}
+        return [CatalogModel(name=name, data_source=data_source, datasets=held, hidden=[d for d in held if d in hidden])
+                for name, held in members.items()]
 
     async def dataset(self, *, model: CatalogModel, name: str) -> CatalogDataset:
         if model.alias:  # the same relation as through the model holding it
@@ -169,6 +177,19 @@ class StorageCatalog:
                 relationships.append(edge)
         return dataset.model_copy(update={"measures": measures, "relationships": relationships})
 
+    async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
+        sources = [data_source] if data_source is not None else await self.storage.list_datasources()
+        aggregations, granularities = set(BUILTIN_AGGREGATIONS), set()
+        for source in sources:
+            aggregations |= {a.name for d in (await self._source_datasets(source)).values() for a in d.aggregations or []}
+            config = await self.storage.get_datasource(source)
+            granularities |= set(config.granularity_definitions) if config is not None else set()
+        known = {n.casefold() for n in (*callable_names(aggregations=aggregations, granularities=granularities),
+                                         *RESERVED_NAMES, *LIBRARY_FUNCTIONS)}
+        if {name.casefold(), normalize_aggregation_name(name).casefold()} & known:
+            return
+        raise unknown_function_error(name, aggregations=aggregations, granularities=granularities)
+
     async def measure_types(self, dataset: CatalogDataset) -> Dict[str, str]:
         """Each measure of ``dataset`` stored without a datatype, typed as the query evaluating it is planned."""
         untyped = [m.name for m in dataset.measures if m.datatype is None]
@@ -248,10 +269,14 @@ def observing(observe: Observer) -> Generator[None]:
         _observer.reset(token)
 
 
-def _read(text: str, defaults: Mapping[str, str]) -> SqlQuery | SqlDescribe:
+async def _read(text: str, defaults: Mapping[str, str], *, resolver: CatalogResolver,
+                data_source: Optional[str]) -> SqlQuery | SqlDescribe:
     """Statement ``text``, its outermost query read as though its settings carried each of ``defaults`` it does not
-    carry itself."""
-    statement = parse_statement(text)
+    carry itself; a keyword where a relation name stands refused with its suggestion over ``resolver``."""
+    try:
+        statement = parse_statement(text)
+    except SlayerSqlSyntaxError as error:
+        raise await suggested_syntax_error(error, resolver=resolver, data_source=data_source) from None
     return with_defaults(statement, defaults) if isinstance(statement, SqlQuery) and defaults else statement
 
 
@@ -265,9 +290,9 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, d
     conformance spelling adds its warning to the conversion's."""
     chosen = parse_sql_conformance(conformance)
     deprecated = chosen.warnings()  # emitted before the statement is read, so a refused statement reports it too
-    statement = _read(text, defaults or {})
-    statement = unbound_positionals(statement) if unbound else bind_positionals(statement, parameters)
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
+    statement = await _read(text, defaults or {}, resolver=resolver, data_source=data_source)
+    statement = unbound_positionals(statement) if unbound else bind_positionals(statement, parameters)
     with _typed_values():
         conversion = await convert_statement(statement, resolver=resolver, conformance=chosen.conformance,
                                              data_source=data_source, variables=list(variables or {}))
@@ -312,8 +337,8 @@ async def describe_slayer_sql(engine: "SlayerQueryEngine", text: str, *, data_so
     positional placeholder is read as a NULL of its type: the one in ``parameter_types``, else the one the
     statement gives it, else text."""
     chosen = parse_sql_conformance(conformance).conformance
-    statement = _read(text, defaults or {})
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
+    statement = await _read(text, defaults or {}, resolver=resolver, data_source=data_source)
     inferred = await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source)
     types = [given or found or DataType.STRING for given, found in zip(
         [*parameter_types, *[None] * len(inferred)], inferred)]
@@ -331,8 +356,8 @@ async def describe_slayer_sql_parameters(engine: "SlayerQueryEngine", text: str,
     of the value it is compared or combined with; ``None`` where the statement gives it none."""
     chosen = parse_sql_conformance(conformance).conformance
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
-    return await _parameter_types(engine, _read(text, defaults or {}), resolver=resolver, conformance=chosen,
-                                  data_source=data_source)
+    statement = await _read(text, defaults or {}, resolver=resolver, data_source=data_source)
+    return await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source)
 
 
 async def _parameter_types(engine: "SlayerQueryEngine", statement: Any, *, resolver: CatalogResolver, conformance: Any,

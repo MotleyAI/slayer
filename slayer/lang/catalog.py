@@ -79,6 +79,8 @@ class CatalogModel(BaseModel):
     data_source: str
     datasets: List[str]
     alias: bool = False
+    #: Those of ``datasets`` left out of listings, still queryable.
+    hidden: List[str] = []
 
 
 class CatalogResolver(Protocol):
@@ -108,4 +110,9 @@ class CatalogResolver(Protocol):
     async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
         """``dataset`` as discovery lists it: each measure stored without a datatype typed as its value is, and no
         relationship to a hidden or absent dataset."""
+        ...
+
+    async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
+        """Raise the native unknown-function error, unplaced, when no callable of ``data_source`` (of every
+        datasource when ``None``) has ``name``."""
         ...

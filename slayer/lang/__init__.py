@@ -9,6 +9,7 @@ from slayer.core.syntax import SqlDescribe, SqlQuery
 from slayer.lang.catalog import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver,
 )
+from slayer.lang.guesses import suggested_syntax_error
 from slayer.lang.lower import DESCRIBE_COLUMNS, Conversion, Lowering, OutputColumn
 from slayer.lang.options import SESSION_SETTINGS, session_option, with_defaults
 from slayer.lang.printer import to_slayer_sql
@@ -34,6 +35,6 @@ async def convert_statement(statement: SqlQuery | SqlDescribe, *, resolver: Cata
 __all__ = [
     "CatalogDataset", "CatalogField", "CatalogMeasure", "CatalogModel", "CatalogRelationship", "CatalogResolver",
     "Conversion", "DESCRIBE_COLUMNS", "OutputColumn", "SESSION_SETTINGS", "STATEMENT_VALUES_KEY", "convert_statement",
-    "in_sql", "remedy_sql", "session_option",
+    "in_sql", "remedy_sql", "session_option", "suggested_syntax_error",
     "to_slayer_sql", "with_defaults",
 ]

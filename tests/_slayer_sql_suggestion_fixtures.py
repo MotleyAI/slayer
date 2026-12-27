@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 from pydantic import BaseModel
 
@@ -115,7 +115,7 @@ def stored(base: Path) -> YAMLStorage:
 
 
 @contextlib.contextmanager
-def caller(base: Path, *, tags: set[str]) -> Iterator[SlayerQueryEngine]:
+def caller(base: Path, *, tags: set[str]) -> Generator[SlayerQueryEngine]:
     """An engine over the store under ``base`` as a caller with ``tags``."""
     engine = SlayerQueryEngine(storage=AccessFilteredStorage(stored(base), tags=tags, bypass=False))
     try:

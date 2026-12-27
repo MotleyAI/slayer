@@ -48,7 +48,7 @@ added and no harness changes.
 10. **JSON-route changes** (case-insensitive guesses; hidden members out of `UnknownReferenceError` listings) are
     extensions beyond the issue that follow from decisions 1 and 4; approved with the plan. (user)
 11. **The binder places the unknown-function error** at its clause; `check_call` takes no clause. (codex)
-12. **`Column` carries `hidden`** (from `CatalogDataset.listed` / `CatalogMeasure.hidden`); listings skip it, guesses
+12. **`Column` carries `unlisted`** (from `CatalogDataset.listed` / `CatalogMeasure.hidden`); listings skip it, guesses
     keep it. Access-tag restriction needs no extra filter: `access_tags` are dataset-level and the filtered store drops
     invisible datasets, prunes joins into them and filters model metrics. (codex)
 13. **Column guesses are built at the binder's clause-aware failure point** — `FROM` columns plus the select aliases and

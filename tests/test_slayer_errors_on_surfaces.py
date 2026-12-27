@@ -157,8 +157,9 @@ async def test_a_guess_round_trips_over_http(shop_base: Path, monkeypatch: pytes
     text, name, carried = SUGGESTING[case]
     local = await _local_error(shop_base, text)
     routed(monkeypatch, create_app(storage=open_store(shop_base)))
+    client = SlayerClient(url="http://testserver")
     with pytest.raises(SlayerError) as remote:
-        await SlayerClient(url="http://testserver").execute_slayer_sql(text)
+        await client.execute_slayer_sql(text)
     assert type(remote.value).__name__ == name
     assert {k: getattr(remote.value, k, None) for k in carried} == carried
     assert public(remote.value) == public(local)

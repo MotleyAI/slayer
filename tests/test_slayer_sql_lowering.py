@@ -38,6 +38,9 @@ class _Catalog:
     async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
         return dataset
 
+    async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
+        return None
+
 
 async def _convert(text: str):
     return await convert_statement(parse_statement(text), resolver=_Catalog(), conformance=Conformance.SLAYER)
