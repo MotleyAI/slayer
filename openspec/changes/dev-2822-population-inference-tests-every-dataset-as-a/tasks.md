@@ -1,20 +1,21 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Create `tests/test_population_possible_determiners.py`. Probe-count test: two small star catalogs
+- [x] 1.1 Create `tests/test_population_possible_determiners.py`. Probe-count test: two small star catalogs
   (e.g. 12 and 30 datasets) with the same k facts many-to-one to `dim3`, padded with facts joined only to other
   dimensions; spy on `evaluate_candidates` (design decision 5) and assert that inferring for `dim3.name` passes
   exactly the k facts + `dim3`, identically for both catalog sizes; a two-item variant (`dim3.name`, `dim4.name`)
   passes only the datasets reaching both. Verify: fails before the change.
-- [ ] 1.2 Invariant property test: for every fixture catalog (`tests/_dev1866_fixtures` chain/named/pair/fan/…,
+- [x] 1.2 Invariant property test: for every fixture catalog (`tests/_dev1866_fixtures` chain/named/pair/fan/…,
   the closest-anchor fixtures, the linkage seeds) and the focused fixtures of design decision 7, item sets of each
-  `dataset.field`, every pair, and routed `dataset.rel.field` items, under `associate` True and False: every
+  `dataset.field` and routed `dataset.rel.field` item alone, and every pair of one field per dataset and the routed
+  items, under `associate` True and False: every
   candidate whose full `evaluate_candidates` verdict is viable or ambiguity-blocked is in `possible_determiners`.
   Verify: collects and fails only on the missing `possible_determiners` import before the change.
-- [ ] 1.3 Refusals exact: (i) a catalog where a dataset outside the possible determiners contributes a blocking
+- [x] 1.3 Refusals exact: (i) a catalog where a dataset outside the possible determiners contributes a blocking
   pair — the `NO_VIABLE_CANDIDATE` detail still names it, and its `candidates` are the whole component; (ii) an
   item whose explicit route after its anchor is ambiguous — `AMBIGUOUS_PATH` still lists a candidate whose route to
   the anchor is to-many. Verify: pass before the change (they pin today's refusals) and after.
-- [ ] 1.4 Linkage without a full probe: a connected group resolved by its linkage, on a catalog padded with
+- [x] 1.4 Linkage without a full probe: a connected group resolved by its linkage, on a catalog padded with
   unrelated datasets — `evaluate_candidates` is called only with the possible determiners (spy). Verify: fails
   before the change.
 
