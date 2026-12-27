@@ -35,7 +35,6 @@ def is_copy(name: str) -> bool:
 #: How a name of the composite is defined.
 NameKind = Literal["key", "shared", "field", "metric", "flat_field", "flat_metric", "member", "relationship"]
 _TO_ONE = (RelationshipCardinality.MANY_TO_ONE, RelationshipCardinality.ONE_TO_ONE)
-_TO_MANY = (RelationshipCardinality.ONE_TO_MANY, RelationshipCardinality.MANY_TO_MANY)
 _JOIN_TYPES = ("left", "inner")
 
 
@@ -175,7 +174,7 @@ def aggregates(text: str) -> bool:
 
 class _Resolver:
     def __init__(self, dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack: tuple[str, ...],
-                 cache: dict[str, Resolution]) -> None:
+                 cache: dict[tuple[str, tuple[str, ...]], Resolution]) -> None:
         assert dataset.composite is not None
         self.dataset = dataset
         self.definition = dataset.composite
@@ -201,11 +200,13 @@ class _Resolver:
         return found
 
     def inner(self, dataset: SlayerDataset) -> Resolution:
-        """Composite ``dataset`` resolved once per resolution, a member's flattened copy as its stored original."""
+        """Composite ``dataset`` resolved once per resolution and stack, a member's flattened copy as its stored
+        original."""
         stored = self.peers.get(dataset.name, dataset)
-        if stored.name not in self.cache:
-            self.cache[stored.name] = resolve(stored, peers=self.peers, stack=self.stack, cache=self.cache)
-        return self.cache[stored.name]
+        key = (stored.name, self.stack)
+        if key not in self.cache:
+            self.cache[key] = resolve(stored, peers=self.peers, stack=self.stack, cache=self.cache)
+        return self.cache[key]
 
     def as_member(self, dataset: SlayerDataset | None) -> SlayerDataset | None:
         """``dataset`` as a member is read: a composite as the table of its own names."""
@@ -795,10 +796,17 @@ class _Resolver:
         self.check_collisions()
         self.check_own()
         self.check_relationships()
+        self.check_unheld_keys()
         primary = self.primary_key()
         return Resolution(dataset=self.dataset, members=self.members, names=self.names, fields=self.fields(),
                           metrics=self.metrics(), primary_key=primary, problems=list(dict.fromkeys(self.problems)),
                           warnings=list(dict.fromkeys(self.warnings)))
+
+    def check_unheld_keys(self) -> None:
+        """Ingestion sets enforced keys, and the reading reads no range keys: a composite declares none."""
+        for key in ("enforced_keys", "enforced_not_null", "range_keys"):
+            if getattr(self.dataset, key):
+                self.problems.append(f"a composite takes no '{key}'")
 
     def member(self, alias: str) -> ResolvedMember | None:
         return next((m for m in self.members if m.alias == alias), None)
@@ -892,9 +900,9 @@ def _member_metric(member: ResolvedMember | None, name: str, *,
 
 
 def resolve(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack: tuple[str, ...] = (),
-            cache: dict[str, Resolution] | None = None) -> Resolution:
+            cache: dict[tuple[str, tuple[str, ...]], Resolution] | None = None) -> Resolution:
     """``dataset``, a composite, resolved against ``peers`` (its datasource's datasets, by name); ``cache`` holds the
-    composite members resolved so far."""
+    composite members resolved so far, by name and stack."""
     return _Resolver(dataset, peers=peers, stack=stack, cache={} if cache is None else cache).run()
 
 

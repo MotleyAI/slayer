@@ -337,7 +337,6 @@ async def test_a_member_field_read_through_the_named_composite(shop: SlayerQuery
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, reason="DEV-2525: an inferred stage is bound once, so a member's field is no revisit")
 @pytest.mark.parametrize("case", sorted(_MEMBER_READS))
 async def test_a_member_field_read_with_no_population(shop: SlayerQueryEngine, backend: str, case: str) -> None:
     _, query, rows, ordered = _MEMBER_READS[case]

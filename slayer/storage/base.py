@@ -68,7 +68,8 @@ from slayer.engine.definitions import check_portable_fields
 from slayer.engine.joined import check_unnest_operands
 from slayer.engine.field_dependency import (
     check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
-    check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
+    check_model_metric_filters, check_source_measures, refuse_filter_cycle, validate_derived_fields,
+    warn_broken_dependents,
 )
 from slayer.core.relationship_condition import refuse_stray_as_of
 from slayer.engine.relationship_conditions import check_relationship_conditions
@@ -1733,6 +1734,9 @@ class StorageBackend(ABC):
         resolution = resolve_composite(dataset, peers=peers)
         if resolution.problems:
             raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=resolution.problems)
+        datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
+        refuse_filter_cycle(dataset=dataset, reachable=peers,
+                            dialect=dialect_for_ds_type(datasource.type) if datasource is not None else None)
         for message in resolution.warnings:
             warnings.warn(message, UserWarning, stacklevel=outside_stacklevel())
 

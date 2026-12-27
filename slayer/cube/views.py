@@ -177,22 +177,30 @@ class ViewConversion:
             path = tuple(hops[:depth + 1])
             relationship = self.relationship(dataset, hop)
             to_many = to_many or relationship.cardinality in _TO_MANY
-            last = depth == len(hops) - 1
-            if last and entry_alias:
-                taken = entry_alias in self.members and self.paths.get(entry_alias) != path
-                alias = self.fresh_alias(entry_alias, parent=parent, keep=True) if taken else entry_alias
-            else:
-                alias = self.by_path.get(path) or self.fresh_alias(relationship.name or relationship.to, parent=parent)
+            given = entry_alias if depth == len(hops) - 1 else None
+            alias = self.hop_alias(path, relationship=relationship, parent=parent, given=given)
             if alias not in self.members:
-                self.paths[alias] = path
-                self.members[alias] = _Member(
-                    alias=alias, dataset=relationship.to, parent=parent if parent != root else None,
-                    on=dict(relationship.column_pairs), to_many=to_many, cardinality=(
-                        relationship.cardinality.value if relationship.cardinality is not None else None))
-                self.names.used.add(alias)
+                self.add_hop(alias, path=path, relationship=relationship, parent=None if parent == root else parent,
+                             to_many=to_many)
             self.by_path.setdefault(path, alias)
             parent, dataset = alias, self.datasets[relationship.to]
         return parent
+
+    def hop_alias(self, path: tuple[str, ...], *, relationship: DatasetRelationship, parent: str,
+                  given: str | None) -> str:
+        """The alias of the member ``path`` reaches: ``given``, suffixed when another path holds it, else the path's."""
+        if given:
+            taken = given in self.members and self.paths.get(given) != path
+            return self.fresh_alias(given, parent=parent, keep=True) if taken else given
+        return self.by_path.get(path) or self.fresh_alias(relationship.name or relationship.to, parent=parent)
+
+    def add_hop(self, alias: str, *, path: tuple[str, ...], relationship: DatasetRelationship, parent: str | None,
+                to_many: bool) -> None:
+        self.paths[alias] = path
+        self.members[alias] = _Member(
+            alias=alias, dataset=relationship.to, parent=parent, on=dict(relationship.column_pairs), to_many=to_many,
+            cardinality=relationship.cardinality.value if relationship.cardinality is not None else None)
+        self.names.used.add(alias)
 
     def fresh_alias(self, name: str, *, parent: str, keep: bool = False) -> str:
         """``name`` for a member a new join path reaches; another path's member keeps its own, and an alias the view
@@ -247,14 +255,7 @@ class ViewConversion:
     def by_shared_dimensions(self) -> dict[str, Any]:
         dimensions = [d for d in self.view.dimensions if d.shared]
         for dimension in dimensions:
-            entry: dict[str, Any] = {"name": dimension.name}
-            if dimension.type == "time":
-                entry["time"] = True
-            if dimension.description is not None:
-                entry["description"] = dimension.description
-            self.shared.append(entry)
-            self.names.used.add(dimension.name)
-            self.references[dimension.name] = dimension.name
+            self.add_shared_dimension(dimension)
         for ref in self.view.cubes:
             path = ref.join_path.split(".")
             if len(path) > 1:
@@ -266,18 +267,32 @@ class ViewConversion:
             alias = ref.alias or cube
             on = {d.name: self.remapped(ref, cube=cube, dimension=d)
                   for d in dimensions if d.name in ref.dimension_remap}
-            member = self.members.setdefault(alias, _Member(alias=alias, dataset=cube))
-            if member.dataset != cube:
-                raise self.drop(CubeIssueCategory.DISCONNECTED_VIEW,
-                                f"Member '{alias}' reads both '{member.dataset}' and '{cube}'", member=alias)
-            for key, value in on.items():
-                if member.on.setdefault(key, value) != value:
-                    raise self.drop(CubeIssueCategory.DISCONNECTED_VIEW,
-                                    f"Member '{alias}' binds '{key}' to both '{member.on[key]}' and '{value}'",
-                                    member=alias)
-            self.names.used.add(alias)
+            self.bind_member(alias, cube=cube, on=on)
             self.include(ref, alias=alias, cube=cube)
         return {"shared": self.shared, "members": [m.entry() for m in self.members.values()]}
+
+    def add_shared_dimension(self, dimension: CubeViewDimension) -> None:
+        entry: dict[str, Any] = {"name": dimension.name}
+        if dimension.type == "time":
+            entry["time"] = True
+        if dimension.description is not None:
+            entry["description"] = dimension.description
+        self.shared.append(entry)
+        self.names.used.add(dimension.name)
+        self.references[dimension.name] = dimension.name
+
+    def bind_member(self, alias: str, *, cube: str, on: dict[str, Any]) -> None:
+        """Member ``alias`` of ``cube``, bound by ``on``; a repeated alias keeps its bindings and must agree with them."""
+        member = self.members.setdefault(alias, _Member(alias=alias, dataset=cube))
+        if member.dataset != cube:
+            raise self.drop(CubeIssueCategory.DISCONNECTED_VIEW,
+                            f"Member '{alias}' reads both '{member.dataset}' and '{cube}'", member=alias)
+        for key, value in on.items():
+            if member.on.setdefault(key, value) != value:
+                raise self.drop(CubeIssueCategory.DISCONNECTED_VIEW,
+                                f"Member '{alias}' binds '{key}' to both '{member.on[key]}' and '{value}'",
+                                member=alias)
+        self.names.used.add(alias)
 
     def remapped(self, ref: CubeViewCubeRef, *, cube: str, dimension: CubeViewDimension) -> str:
         """What ``ref``'s member binds ``dimension`` to: its own field, a path through a join, or, for a time

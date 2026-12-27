@@ -123,6 +123,21 @@ async def test_a_composite_keeps_its_document_index(tmp_path: Path, kind: str) -
 
 
 @pytest.mark.parametrize("kind", STORAGES)
+async def test_an_extension_save_of_a_composite_keeps_its_document_index(tmp_path: Path, kind: str) -> None:
+    given = composite(edited(customer_def(),
+                             document_index={"content": "plan", "title": "channel", "url": "zone", "id": "plan"}))
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        await engine.storage.save_dataset(given)
+    store = reopen(kind=kind, base=tmp_path)
+    loaded = await store.get_dataset("customer", data_source=SHOP_DS)
+    assert loaded is not None
+    await store.save_dataset_extensions(loaded.model_copy(update={"hidden": True}))
+    reloaded = await reopen(kind=kind, base=tmp_path).get_dataset("customer", data_source=SHOP_DS)
+    assert reloaded is not None
+    assert (reloaded.hidden, reloaded.document_index) == (True, given.document_index)
+
+
+@pytest.mark.parametrize("kind", STORAGES)
 async def test_a_composites_query_variables_round_trip(tmp_path: Path, kind: str) -> None:
     given = composite(edited(order_desk_def(), filters=["customers.tier = '{tier}'"], query_variables={"tier": "gold"}))
     async with shop_store(kind=kind, base=tmp_path) as engine:

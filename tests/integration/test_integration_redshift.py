@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from datetime import time as dt_time
 from decimal import Decimal
 from typing import Any, NoReturn, cast
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -1147,6 +1148,55 @@ def test_writes_fail_and_reads_work_on_every_driver(rs_schema: str, driver: str)
                                          dialect=RedshiftDialect())
         types = client.get_result_column_types_sync(probe, db_type="redshift", engine=engine)
         assert types["id"].type is DataType.INTEGER
+    finally:
+        sql_client.close()
+        engine_factory.invalidate_engine(ds)
+
+
+@pytest.fixture
+def namesake_schema() -> Iterator[str]:
+    """Another schema holding a ``regions`` of other columns, and a table only it has."""
+    conn = _plain_connection()
+    schema = f"slayer_namesake_{uuid.uuid4().hex[:12]}"
+    try:
+        _run(conn, [f"CREATE SCHEMA {schema}",
+                    f"CREATE TABLE {schema}.regions (region_id INTEGER PRIMARY KEY, region_name VARCHAR(64))",
+                    f"CREATE TABLE {schema}.only_there (x INTEGER)"])
+        yield schema
+    finally:
+        try:
+            _run(conn, [f"DROP SCHEMA IF EXISTS {schema} CASCADE"])
+        finally:
+            conn.close()
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_an_unqualified_table_is_read_in_the_datasources_schema(rs_schema: str, namesake_schema: str,
+                                                                 form: str) -> None:
+    del namesake_schema
+    ds = _datasource(rs_schema, form=form, name=f"rs_namesake_{form}")
+    engine_factory.invalidate_engine(ds)
+    sql_client = SlayerSQLClient(datasource=ds)
+    try:
+        columns = run_sync(sql_client.reflect_columns(TableLocation(name="regions")))
+        keys = run_sync(sql_client.reflect_table_keys(TableLocation(name="regions")))
+        objects = run_sync(sql_client.list_schema_objects(None))
+        assert ([c.name for c in columns], keys.primary_key) == (["id", "name"], ["id"])
+        assert "only_there" not in objects.tables
+    finally:
+        sql_client.close()
+        engine_factory.invalidate_engine(ds)
+
+
+def test_an_unqualified_table_resolves_through_the_search_path(rs_schema: str, namesake_schema: str) -> None:
+    path = quote(f"-c search_path={rs_schema},{namesake_schema}", safe="")
+    ds = DatasourceConfig(name="rs_path", type="redshift", connection_string=f"{_url('psycopg2')}?options={path}")
+    engine_factory.invalidate_engine(ds)
+    sql_client = SlayerSQLClient(datasource=ds)
+    try:
+        there = run_sync(sql_client.reflect_columns(TableLocation(name="only_there")))
+        first = run_sync(sql_client.reflect_columns(TableLocation(name="regions")))
+        assert ([c.name for c in there], [c.name for c in first]) == (["x"], ["id", "name"])
     finally:
         sql_client.close()
         engine_factory.invalidate_engine(ds)
