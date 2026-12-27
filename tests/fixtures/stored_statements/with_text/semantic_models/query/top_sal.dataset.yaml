@@ -1,0 +1,40 @@
+version: 0.3.0.dev0
+dataset:
+  name: top_sal
+  source: top_sal
+  description: ''
+  fields:
+  - name: job
+    expression:
+      sql: job
+    datatype: String
+  - name: t
+    expression:
+      sql: t
+    datatype: Decimal
+  unique_keys:
+  - - job
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: top_sal
+      fingerprint: 6091f754016876e3e170a16315456152100eb75bf8b5a0c8ce5cb780d521e1a7
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          extensions:
+          - dataset: emp
+            metrics:
+            - expression: max(sal)
+              name: top_sal
+          metrics:
+          - metric: AGG(emp.top_sal)
+            alias: t
+          dimensions:
+          - emp.job
+        source_statement: 'WITH EXTEND emp (METRIC top_sal AS max(sal))
+
+          SELECT emp.job, AGG(emp.top_sal) AS t FROM emp GROUP BY 1'

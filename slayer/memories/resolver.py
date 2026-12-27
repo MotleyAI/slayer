@@ -328,7 +328,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
     # silently get tagged as the dataset and corrupt the canonical-entity
     # index, so reject them explicitly.
     if prefix == "*":
-        if agg != "count":
+        if not _counts(agg):
             raise EntityResolutionError(
                 f"'{raw}' is not a valid entity reference; use 'count(*)' "
                 "to refer to a dataset's row count."
@@ -348,7 +348,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
     # Detect ``count(<dataset>.*)`` shape — collapse to the dataset.
     # Same wildcard rule as above: only ``count`` is valid here.
     if prefix.endswith(".*"):
-        if agg != "count":
+        if not _counts(agg):
             raise EntityResolutionError(
                 f"'{raw}' is not a valid entity reference; use the "
                 f"'count(<dataset>.*)' form."
@@ -499,6 +499,11 @@ def _ref_token(node: Ref | DottedRef) -> str:
     return ref_text(node)
 
 
+def _counts(agg: str | None) -> bool:
+    """Whether aggregation ``agg`` is ``count``, in any case."""
+    return agg is not None and agg.casefold() == "count"
+
+
 #: An entity token: a reference's text, or an aggregation's ``(source, agg)``.
 EntityToken = str | tuple[str, str]
 
@@ -611,7 +616,7 @@ class _ExtensionScope(BaseModel):
         routed from it, else a dataset the query extends — or ``None``."""
         star = source.endswith(".*")
         segments = list(name_segments(source.removesuffix(".*")))
-        if (star and agg != "count") or (not star and len(segments) < 2):
+        if (star and not _counts(agg)) or (not star and len(segments) < 2):
             return None
         if star:
             dataset = self._dataset(segments, host=host)
