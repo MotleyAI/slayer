@@ -144,7 +144,9 @@ An error about a query stage's output schema SHALL name the stage by its user-fa
 A stage's output column is a **pass-through** of a field when its value is that field
 unchanged, read at the field's position on a path the stage reads: a plain dimension or
 raw-row column, renamed by an alias or not. A time bucket, a cast, any other computed
-expression, a metric and a hidden column are not pass-throughs.
+expression, a metric and a hidden column are not pass-throughs; the key columns a dataset dimension carries
+(`queries/dataset-dimensions` › A stage grouped by a dataset is keyed by it) are pass-throughs of their key
+fields, though no later stage can name them.
 
 A stage SHALL inherit every edge touching a dataset it reads — its population, or a
 dataset on a path one of its output columns reads — in either direction and wherever the
@@ -227,6 +229,10 @@ model wherever it is consumed. They are derived on every read and never stored.
 #### Scenario: Equivalent to an explicitly declared relationship
 - **WHEN** a query reads a dataset through an inherited edge, and the same query instead declares that edge as an extension relationship of the stage
 - **THEN** both return the same rows and values
+
+#### Scenario: A dataset dimension's key is inherited
+- **WHEN** a stage over `orders` has the dimension `orders.customers.*` and no other, and the next stage over that stage selects `customers.region`
+- **THEN** it reaches `customers` through the inherited edge, with the same values as the stage written with the dimension `orders.customers.id`
 
 ### Requirement: Inherited edges re-derive their cardinality from the stage grain
 An inherited edge's arity SHALL be judged per direction. The target side SHALL keep the

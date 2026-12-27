@@ -45,6 +45,7 @@ _SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.REACHED_FIELDS: lambda r: f"Read only fields the FROM dataset reaches beside the aggregate, or {_SPLIT}.",
     RemedyKind.RAW_ROWS_NO_METRICS: lambda r: f"Either remove the aggregates, or {_RAW_ROWS}.",
     RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: f"Either remove the measure reference, or {_RAW_ROWS}.",
+    RemedyKind.RAW_ROWS_DATASET: lambda r: f"Select the fields to list, or {_RAW_ROWS}.",
     RemedyKind.RAW_ROWS_FINER: lambda r: ("Read the finer dataset in FROM, declare the hop's cardinality or a covering "
                                           f"unique key, or {_RAW_ROWS}."),
     RemedyKind.SPINE_USE: lambda r: ("Read time_spine.timestamp only bucketed, as a date_trunc('<unit>', timestamp) item "
