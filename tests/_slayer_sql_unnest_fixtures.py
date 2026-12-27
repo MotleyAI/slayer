@@ -30,12 +30,14 @@ def _f(name: str, datatype: DataType, **extra: Any) -> DatasetField:
     return DatasetField(name=name, datatype=datatype, **extra)
 
 
-def unnest_datasets(*, lists: bool) -> list[SlayerDataset]:
-    """``customers`` (with ``tags`` when ``lists``) and ``orders``; ``customers.orders`` reaches a customer's orders."""
+def unnest_datasets(*, lists: bool, hidden_key: bool = False) -> list[SlayerDataset]:
+    """``customers`` (with ``tags`` when ``lists``, its key ``id`` hidden when ``hidden_key``) and ``orders``;
+    ``customers.orders`` reaches a customer's orders."""
     tags = [_f("tags", DataType.ARRAY, element_type=DataType.STRING)] if lists else []
     customers = SlayerDataset(
         name="customers", source="customers", data_source=SHOP_DS, primary_key=["id"],
-        fields=[_f("id", DataType.INTEGER), _f("region", DataType.STRING), _f("tier", DataType.STRING), *tags],
+        fields=[_f("id", DataType.INTEGER, hidden=hidden_key), _f("region", DataType.STRING),
+                _f("tier", DataType.STRING), *tags],
         metrics=[DatasetMetric(name="customer_count", expression="count(*)")],
         relationships=[DatasetRelationship(to="orders", from_columns=["id"], to_columns=["customer_id"],
                                            cardinality=RelationshipCardinality.ONE_TO_MANY)])
@@ -49,7 +51,7 @@ def unnest_datasets(*, lists: bool) -> list[SlayerDataset]:
 
 
 @contextlib.asynccontextmanager
-async def unnest_engine(backend: Backend, base: Path) -> AsyncGenerator[SlayerQueryEngine]:
+async def unnest_engine(backend: Backend, base: Path, *, hidden_key: bool = False) -> AsyncGenerator[SlayerQueryEngine]:
     """The shop tables on ``backend``; on a list backend ``customers`` holds ``tags``."""
     provider = file_provider(backend, base / "db", [ORDERS, CUSTOMERS])
     lists = backend in LIST_BACKENDS
@@ -57,7 +59,7 @@ async def unnest_engine(backend: Backend, base: Path) -> AsyncGenerator[SlayerQu
         provider.run(["ALTER TABLE customers ADD COLUMN tags VARCHAR[]",
                       *(f"UPDATE customers SET tags = {value} WHERE id = {key}" for key, value in TAGS.items())])
     async with gate_engine(provider, base / "engine", data_source=SHOP_DS,
-                           datasets=unnest_datasets(lists=lists)) as engine:
+                           datasets=unnest_datasets(lists=lists, hidden_key=hidden_key)) as engine:
         yield engine
 
 

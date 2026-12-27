@@ -366,6 +366,7 @@ _OLD_REMOVE_KEYS = {**DATASET_KEYS, "join_edges": "relationship_edges"}
 
 _SOURCE_DOC = ('A table name ("public.orders"; quote a part to read it exactly: "\\"Sales\\".orders") or a SQL query '
                "the dataset reads.")
+_COMPOSITE_DOC = "See help:datasets."
 _PRIMARY_KEY_DOC = "The fields identifying each row, e.g. [\"order_id\", \"line_no\"]; [] clears it."
 _UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["first_name", "last_name"]]; [] clears them.'
 _EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."
@@ -1196,6 +1197,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 "fields, metrics and aggregations."
             ),
         )] = None,
+        composite: Annotated[dict[str, Any] | None, Field(description=_COMPOSITE_DOC)] = None,
         variables: Annotated[dict[str, Any] | None, Field(
             description="Default values for {var} placeholders in the backing query.",
         )] = None,
@@ -1276,6 +1278,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             aggregations=aggregations,
             access_tags=access_tags,
             semantic_model=semantic_model,
+            composite=composite,
         ), **given_source}
         try:
             dataset = refuse_document_index_input(SlayerDataset.model_validate(data))
@@ -1391,6 +1394,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             description="A date/time field: the default time axis for transforms.",
         )] = None,
         source: Annotated[str | None, Field(description=_SOURCE_DOC + " Clears source_queries.")] = None,
+        composite: Annotated[dict[str, Any] | None, Field(
+            description=_COMPOSITE_DOC)] = None,
         source_queries: Annotated[list[dict[str, Any]] | None, Field(
             description=(
                 "Replace the backing query with these stages (all but the last carry a name); makes the "
@@ -1646,6 +1651,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             dataset.assign_table(table)
             dataset_level_change = True
             changes.append(f"set source to '{table}'")
+        if composite is not None:
+            dataset.assign(composite=composite, source=None, source_queries=None)
+            dataset_level_change = True
+            changes.append("set composite")
         if source_queries is not None:
             # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
             dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source=None, fields=[],

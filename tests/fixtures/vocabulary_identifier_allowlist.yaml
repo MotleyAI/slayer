@@ -184,9 +184,11 @@ carve_outs:
   - {name: measure, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
   - {name: measure_names, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
   - {name: measures, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
+  - {name: _PendingJoin, file: slayer/cube/converter.py, reason: "Cube's own word (foreign format)"}
   - {name: joins, file: slayer/cube/fold.py, reason: "Cube's own word (foreign format)"}
   - {name: measures, file: slayer/cube/fold.py, reason: "Cube's own word (foreign format)"}
   - {name: joins, file: slayer/cube/js_parser.py, reason: "Cube's own word (foreign format)"}
+  - {name: _join_list, file: slayer/cube/js_parser.py, reason: "Cube's own word (foreign format)"}
   - {name: CubeJoin, file: slayer/cube/models.py, reason: "Cube's own word (foreign format)"}
   - {name: CubeMeasure, file: slayer/cube/models.py, reason: "Cube's own word (foreign format)"}
   - {name: CubeMeasureFilter, file: slayer/cube/models.py, reason: "Cube's own word (foreign format)"}
@@ -200,6 +202,7 @@ carve_outs:
   - {name: parse_join_on, file: slayer/cube/refs.py, reason: "Cube's own word (foreign format)"}
   - {name: COMPLEX_MEASURE, file: slayer/cube/report.py, reason: "Cube's own word (foreign format)"}
   - {name: UNSUPPORTED_JOIN, file: slayer/cube/report.py, reason: "Cube's own word (foreign format)"}
+  - {name: VIEW_MULTI_STAGE_MEASURE, file: slayer/cube/report.py, reason: "Cube's own word (foreign format)"}
   - {name: _get_result_column_types, file: slayer/database/client.py, reason: "physical database or result-set column"}
   - {name: _get_result_column_types_async, file: slayer/database/client.py, reason: "physical database or result-set column"}
   - {name: _reflect_columns_sync, file: slayer/database/client.py, reason: "physical database or result-set column"}
@@ -559,8 +562,6 @@ carve_outs:
   - {name: _columns, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
-  - {name: from_columns, file: slayer/ontology/rewrite.py, reason: "Ossie's own wire name"}
-  - {name: to_columns, file: slayer/ontology/rewrite.py, reason: "Ossie's own wire name"}
   - {name: column, file: slayer/ontology/rules.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/ontology/rules.py, reason: "physical database or result-set column"}
   - {name: _shared_semantic_model, file: slayer/osi/exporter.py, reason: "OSI's own word (foreign format)"}
@@ -604,6 +605,7 @@ carve_outs:
   - {name: describe_cursor_column, file: slayer/sql/dialects/redshift.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/dialects/redshift.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: columns, file: slayer/sql/dialects/redshift.py, reason: "physical database or result-set column"}
+  - {name: reflect_columns, file: slayer/sql/dialects/redshift.py, reason: "physical database or result-set column"}
   - {name: column_comments_query, file: slayer/sql/dialects/athena.py, reason: "physical database or result-set column"}
   - {name: columns_from_inspector, file: slayer/sql/dialects/athena.py, reason: "physical database or result-set column"}
   - {name: _column_comments, file: slayer/sql/dialects/base.py, reason: "physical database or result-set column"}
@@ -871,6 +873,15 @@ carve_outs:
   - {name: replace_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: edit_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: edit_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _JOIN_TYPES, file: slayer/core/composite.py, reason: "SQL JOIN as an operation"}
+  - {name: _base_column, file: slayer/core/composite.py, reason: "physical database or result-set column"}
+  - {name: _row_columns, file: slayer/core/composite.py, reason: "physical database or result-set column"}
+  - {name: base_column, file: slayer/core/composite.py, reason: "physical database or result-set column"}
+  - {name: base_columns, file: slayer/core/composite.py, reason: "physical database or result-set column"}
+  - {name: check_join_pair, file: slayer/core/composite.py, reason: "SQL JOIN as an operation"}
+  - {name: column, file: slayer/core/composite.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/core/composite.py, reason: "physical database or result-set column"}
+  - {name: target_columns, file: slayer/core/composite.py, reason: "physical database or result-set column"}
   - {name: ModelMetricNameError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
   - {name: ModelMetricReferenceError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
   - {name: UnqualifiedModelMetricReferenceError, file: slayer/core/errors.py, reason: "Ossie's semantic model (the document)"}
@@ -948,6 +959,14 @@ carve_outs:
   - {name: UnsupportedMeasureRelation, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: is_measure, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: source_measure_reason, file: slayer/core/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
+  - {name: columns, file: slayer/core/tuple_union.py, reason: "physical database or result-set column"}
+  - {name: from_columns, file: slayer/core/tuple_union.py, reason: "Ossie's own wire name"}
+  - {name: to_columns, file: slayer/core/tuple_union.py, reason: "Ossie's own wire name"}
+  - {name: column, file: slayer/cube/views.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/cube/views.py, reason: "physical database or result-set column"}
+  - {name: measure, file: slayer/cube/views.py, reason: "Cube's own word (foreign format)"}
+  - {name: measure_expression, file: slayer/cube/views.py, reason: "Cube's own word (foreign format)"}
+  - {name: own_measures, file: slayer/cube/views.py, reason: "Cube's own word (foreign format)"}
   - {name: from_columns, file: slayer/ontology/use.py, reason: "Ossie's own wire name"}
   - {name: model_findings, file: slayer/ontology/use.py, reason: "Ossie's semantic model (the document)"}
   - {name: to_columns, file: slayer/ontology/use.py, reason: "Ossie's own wire name"}
@@ -1043,6 +1062,15 @@ carve_outs:
   - {name: column_reads, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/compile/projection.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/composite_checks.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/composite_queries.py, reason: "physical database or result-set column"}
+  - {name: _plain_column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
+  - {name: from_columns, file: slayer/engine/composite_reading.py, reason: "Ossie's own wire name"}
+  - {name: join, file: slayer/engine/composite_reading.py, reason: "SQL JOIN as an operation"}
+  - {name: shared_columns, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
+  - {name: to_columns, file: slayer/engine/composite_reading.py, reason: "Ossie's own wire name"}
   - {name: check_measure_reads, file: slayer/engine/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: read_measure_relations, file: slayer/engine/source_measures.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measure_columns, file: slayer/ir/source_bundle.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
@@ -1054,3 +1082,8 @@ carve_outs:
   - {name: _column, file: slayer/engine/relationship_conditions.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _column_side, file: slayer/sql/conditioned_joins.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/conditioned_joins.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: NoResultColumnError, file: slayer/core/errors.py, reason: "physical database or result-set column"}
+  - {name: _dataset_dimension_shows_no_column, file: slayer/core/query.py, reason: "physical database or result-set column"}
+  - {name: check_result_has_a_column, file: slayer/engine/elaborate_env.py, reason: "physical database or result-set column"}
+  - {name: has_column, file: slayer/engine/elaborate_env.py, reason: "physical database or result-set column"}
+  - {name: _stage_key_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}

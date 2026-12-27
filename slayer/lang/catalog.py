@@ -65,6 +65,10 @@ class CatalogDataset(BaseModel):
     hidden: bool = False
     #: Defined by SQL text or by queries, not read from one table.
     view: bool = False
+    #: A composite's: the path heads a native query reaches only through it (its members, its shared relationships).
+    members: List[str] = []
+    #: A composite's: each field its members expose, as ``<member>.<field>``.
+    member_fields: List[str] = []
 
 
 class CatalogModel(BaseModel):
