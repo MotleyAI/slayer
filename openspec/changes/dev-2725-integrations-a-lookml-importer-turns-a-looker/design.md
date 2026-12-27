@@ -68,8 +68,11 @@ third. Nothing else in the package imports `lkml`.
 
 **A3. Resolution order and merge rules.** Constants, then each model's include closure, then refinements in include
 order, then `extends`, then references. A refinement and an `extends` merge the same way: a scalar key replaces; a
-named child (a dimension, measure, join, set) merges by name, recursively; an unnamed list replaces. The rules are
-checked against Looker's documentation and `node-lookml-parser` before the tests are written (task 1.4).
+named child (a dimension, measure, join, set) merges by name, recursively; an unnamed list replaces, except the
+parameters Looker documents as additive, which append: a field's `filters`, `link` and `action`; a parameter's
+`allowed_value`; a derived table's `bind_filters`, `filters` and `sorts`; a view's and an explore's `extends`; an
+explore's `access_filter`, `aggregate_table` and `query`. The rules were checked against Looker's documentation
+(`lookml-refinements`, `reusing-code-with-extends`).
 
 **A4. One reference resolver.** Each `${…}` is classified into one of four namespaces before any SQL is written:
 `${TABLE}` and physical columns; `${field}` of the same view; `${view.field}` of another view; and
@@ -156,7 +159,7 @@ the report and asserts nothing raises. A project whose licence does not permit r
 20. Another project is read from a local directory; nothing is fetched. (default)
 21. Distinct measures aggregate one value per distinct non-NULL key, as a re-aggregation; a key with differing
     values takes one of them, which Looker leaves undefined. (default)
-22. `list` imports as `collect`, adapted: a list where Looker returns a joined string. (default)
+22. `list` imports as `collect`, reported for information: a list where Looker returns a joined string. (default)
 23. Every other mapping of the spec. (default)
 24. Explore `from` / `view_name` and join `from` precedence, with fixtures for a renamed base, an aliased join and a
     self-join. (codex, finding 1)

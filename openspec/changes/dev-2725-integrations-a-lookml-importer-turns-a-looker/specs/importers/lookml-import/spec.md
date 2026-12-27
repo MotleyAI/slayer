@@ -95,7 +95,7 @@ skipped with a report entry naming the project.
 
 Each view SHALL import as a dataset named `<view>_view` with `hidden` set. A view with `sql_table_name` SHALL read
 that table. A view with `derived_table.sql` SHALL read that query, each `${<view>.SQL_TABLE_NAME}` in it replaced by
-that view's table, or by its query in parentheses. A view with neither SHALL not import, with a report entry. A view's
+that view's table, or by its query in parentheses. A view with neither SHALL read the table of its own name. A view's
 `label` and `description` SHALL import. `datagroup_trigger`, `persist_for`, `sql_trigger_value`, `materialized_view`
 and `aggregate_table` SHALL be reported for information and change nothing.
 
@@ -187,7 +187,7 @@ A measure SHALL import as a metric of its name. `count`, `count_distinct`, `sum`
 and `percentile` SHALL import as the SLayer aggregation over the measure's `sql`, a measure reading other measures
 only (`type: number`, `string`, `yesno`, `date`) as the expression over those metrics, and raw SQL aggregates in such
 a measure by `importers/meaning-preservation`. `list` SHALL import as the distinct values of its `list_field` as a
-list, reported as adapted. `period_over_period` SHALL import as its `based_on` measure shifted by its `period`, as the
+list, with an informational report entry: Looker returns them as one joined string. `period_over_period` SHALL import as its `based_on` measure shifted by its `period`, as the
 difference from it, or as the relative change from it, by its `kind`. A measure whose type has no rule here, whose
 `sql` is not readable, or whose references form a cycle SHALL be dropped with a report entry naming it and the reason.
 
@@ -201,7 +201,7 @@ difference from it, or as the relative change from it, by its `kind`. A measure 
 
 #### Scenario: A list
 - **WHEN** measure `statuses` is `type: list` with `list_field: status`
-- **THEN** it returns the list `open`, `paid`, and the report marks it adapted
+- **THEN** it returns the list `open`, `paid`, and the report holds an informational entry naming it
 
 #### Scenario: A cycle
 - **WHEN** measures `a` and `b` are `type: number` and each reads the other
@@ -233,7 +233,7 @@ reading the latter two without a time dimension SHALL fail with the typed error 
 
 #### Scenario: A share of the total
 - **WHEN** measure `amount_share` is `type: percent_of_total` with `sql: ${total_amount}` and is queried by `status`
-- **THEN** it returns `(paid, 175 / 225)`, `(open, 50 / 225)`, and the report marks it adapted
+- **THEN** it returns `(paid, 100 * 175 / 225)`, `(open, 100 * 50 / 225)`, and the report marks it adapted
 
 #### Scenario: A running total over time
 - **WHEN** measure `amount_running` is `type: running_total` with `sql: ${total_amount}` and is queried by month of
