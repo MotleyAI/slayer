@@ -7,12 +7,12 @@ Defines the MCP `query` tool's input contract — one polymorphic `query` argume
 
 ### Requirement: Single polymorphic query argument
 
-The MCP server SHALL expose exactly one query-execution tool, named `query`, whose input schema consists of a `query` argument accepting a string, a single query object, or a list of query objects, a `sql` argument holding a SLayer SQL statement (exactly one of the two, Requirement: Exactly one of query and sql), plus only the execution-wrapper arguments `variables`, `parameters`, `data_source`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` (`slayer`, the default, or `ossie`, selecting the strict Ossie Layer 3 binding of `queries/ossie-l3-binding` for a native query and Ossie Layer 2 only for a statement) and `result_binding` (`json`, the default, or `sql`, selecting the strict binding's result binding). Per-field query arguments (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`, `whole_periods_only`, `to_many_handling`, `distinct_dimension_values`) SHALL NOT appear in the tool schema, and no `query_nested` tool SHALL be registered.
+The MCP server SHALL expose exactly one query-execution tool, named `query`, which accepts a `query` argument holding a string, a single query object, or a list of query objects, a `sql` argument holding a SLayer SQL statement (exactly one of the two, Requirement: Exactly one of query and sql), plus only the execution-wrapper arguments `variables`, `parameters`, `data_source`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` (`slayer`, the default, or `ossie`, selecting the strict Ossie Layer 3 binding of `queries/ossie-l3-binding` for a native query and Ossie Layer 2 only for a statement) and `result_binding` (`json`, the default, or `sql`, selecting the strict binding's result binding). The tool's listed input schema SHALL hold the subset of these that the server's flavour advertises (`mcp/flavours` "A flavour advertises one query language and accepts both"); every one of them SHALL be accepted whatever the flavour. Per-field query arguments (`population`, `metrics`, `dimensions`, `filters`, `time_dimensions`, `order`, `limit`, `offset`, `whole_periods_only`, `to_many_handling`, `distinct_dimension_values`) SHALL NOT appear in the tool schema or be accepted, and no `query_nested` tool SHALL be registered.
 
 #### Scenario: Tool schema exposes only the unified arguments
 
-- **WHEN** an MCP client lists the server's tools
-- **THEN** the `query` tool's input schema contains exactly `query`, `sql`, `variables`, `parameters`, `data_source`, `refine`, `show_sql`, `dry_run`, `explain`, `format`, `conformance` and `result_binding`, none of them required, with `query` accepting string, object, and array forms and `conformance` advertising `slayer` and `ossie`
+- **WHEN** an MCP client lists the tools of a server of each flavour
+- **THEN** the `query` tool's input schema contains exactly the arguments that flavour advertises, none of them required, with `query` accepting string, object, and array forms in the `json` flavour
 - **AND** no tool named `query_nested` is present
 
 #### Scenario: The conformance argument selects the strict binding
@@ -22,6 +22,10 @@ The MCP server SHALL expose exactly one query-execution tool, named `query`, who
 #### Scenario: The result binding argument selects the SQL result binding
 - **WHEN** `query` is called with `conformance="ossie"`, `result_binding="sql"` and `query={"dimensions": ["customers.region"], "metrics": ["orders.total_amount", "returns.total_amount"]}`, in each `format`
 - **THEN** the output's columns are `region`, `total_amount`, `total_amount` in order, each row's values in column order
+
+#### Scenario: A per-field argument is refused in both flavours
+- **WHEN** `query` is called with a top-level `metrics` argument on a server of each flavour
+- **THEN** the call is refused as an undeclared argument
 
 ### Requirement: Query-object execution
 
@@ -199,12 +203,12 @@ query and to `execute_slayer_sql` for a statement.
 - **THEN** each call with `data_source` returns that datasource's count, and each without fails naming the ambiguity
 
 ### Requirement: The query tool names SQL and its help topic
-The `query` tool's description SHALL say that it takes a SLayer SQL statement as `sql` and SHALL point at the help
-topic `help:sql`, within its description budget (`mcp/tool-surface` › Tool descriptions fit the client
-description budget). The topic SHALL say when to prefer a statement over a query object, how `{name}` variables and
-`$N` / `?` parameters differ, what each conformance accepts, what `DESCRIBE` returns, and the typed parameter form, and
-SHALL be listed wherever the other help topics are listed.
+In the `sql` flavour, the `query` tool's description SHALL say that it takes a SLayer SQL statement as `sql` and
+SHALL point at the help topic `help:sql_queries`, within its description budget (`mcp/tool-surface` › Tool
+descriptions fit the client description budget). The topic SHALL say how `{name}` variables and `$N` / `?`
+parameters differ, what each conformance accepts, what `DESCRIBE` returns, and the typed parameter form, and SHALL
+be listed wherever the other help topics are listed, in both flavours.
 
 #### Scenario: The topic is reachable
-- **WHEN** an MCP client lists the tools and calls `inspect(reference="help:sql", entity_type="help")`
-- **THEN** the `query` description names `sql` and `help:sql`, and the topic returns in full
+- **WHEN** an MCP client lists the tools of a SQL-flavour server and calls `inspect(reference="help:sql_queries", entity_type="help")`, and makes the same `inspect` call on a JSON-flavour server
+- **THEN** the SQL flavour's `query` description names `sql` and `help:sql_queries`, and the topic returns in full on both servers

@@ -2410,8 +2410,8 @@ class SlayerDataset(DatasetPart):
 
     def assign_table(self, table: str) -> None:
         """Read SLayer table name ``table`` (a deprecated ``sql_table``'s reading) as the source, spelled for the
-        datasource's dialect at save; clears ``source_queries``."""
-        self.assign(source=table.strip(), source_queries=None, source_statement=None)
+        datasource's dialect at save; clears ``source_queries`` and ``composite``."""
+        self.assign(source=table.strip(), source_queries=None, source_statement=None, composite=None)
         self._table = vocabulary.held_table({"sql_table": table})
 
     @property

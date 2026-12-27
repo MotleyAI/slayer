@@ -1927,7 +1927,8 @@ class SlayerQuery(QueryInput):
         default=None,
         description=(
             "Group-by keys, one result row per distinct combination: a field from its dataset (orders.status), "
-            "a path to a related dataset's field (customers.regions.name), a row-level expression, or "
+            "a path to a related dataset's field (customers.regions.name), a row-level expression, a dataset's "
+            "rows (customers.*: one group per customer, no column), or "
             '{"field": ..., "alias": ...}. date_trunc(\'month\', orders.order_date) buckets a date; '
             "month(orders.order_date) is the month number."
         ),
