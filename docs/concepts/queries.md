@@ -328,6 +328,7 @@ The warnings you are most likely to see:
 | `time_zone_undeclared` | A timestamp has no known time zone, so it was read as stored. |
 | `whole_periods_non_nesting` | `whole_periods_only` was used with periods that do not fit inside each other, such as weeks and months. |
 | `whole_list` | A [list field](filters.md#list-fields) was grouped or counted as a whole. |
+| `absent_value` | A filter compares a field with a value missing from its sampled values. It suggests the closest one. |
 | `statement_timeout_skipped` | The database did not accept SLayer's time limit, so a slow query is not stopped. It names the reason. |
 
 ## Worth knowing
