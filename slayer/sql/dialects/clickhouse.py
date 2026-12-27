@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from typing import Any, ClassVar, Literal, Optional
 
 from sqlglot import exp
+from sqlglot.dialects.clickhouse import ClickHouse
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
 
@@ -162,6 +163,15 @@ def _based_log(node: Expression) -> Expression:
     if isinstance(base, exp.Literal) and base.is_number and float(base.this) in (2, 10):
         return node
     return exp.Div(this=anon("log2", node.expression), expression=anon("log2", base))
+
+
+def _in_frame(name: str) -> Callable[[Any, Expression], str]:
+    return lambda gen, node: gen.func(name, node.this, node.args.get("offset"), node.args.get("default"))
+
+
+# ``lag`` / ``lead`` exist only on newer servers; the in-frame forms run on every supported one.
+ClickHouse.Generator.TRANSFORMS = {
+    **ClickHouse.Generator.TRANSFORMS, exp.Lag: _in_frame("lagInFrame"), exp.Lead: _in_frame("leadInFrame")}
 
 
 _CH_TIME_SETTING = "enable_time_time64_type"
