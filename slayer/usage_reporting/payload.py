@@ -18,7 +18,7 @@ UsageKey = Literal[
     # CLI leaf commands
     "cli:serve", "cli:flight-serve", "cli:pg-serve", "cli:mcp", "cli:query", "cli:compile", "cli:ingest",
     "cli:validate-datasets", "cli:recommend-population",
-    "cli:import-dbt", "cli:import-cube", "cli:import-osi", "cli:export-osi", "cli:ossie-roundtrip",
+    "cli:import-dbt", "cli:import-cube", "cli:import-lookml", "cli:import-osi", "cli:export-osi", "cli:ossie-roundtrip",
     "cli:semantic-models.list", "cli:semantic-models.show", "cli:semantic-models.delete",
     "cli:semantic-models.create", "cli:semantic-models.edit",
     "cli:datasets.list", "cli:datasets.show", "cli:datasets.create", "cli:datasets.delete",

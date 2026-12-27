@@ -50,6 +50,9 @@ from slayer.cube.parser import parse_cube_project
 from slayer.cube.report import CubeConversionIssue, CubeConversionResult, CubeIssueCategory
 from slayer.dbt.converter import DbtToSlayerConverter
 from slayer.dbt.parser import parse_dbt_project
+from slayer.lookml.importer import LookmlImportResult, import_project as import_lookml_project, models_by_datasource
+from slayer.lookml.importer import write_report as write_lookml_report
+from slayer.lookml.resolver import resolve_project as resolve_lookml_project
 from slayer.importers.physical import UndecidableIdentifierCaseError
 from slayer.demo import (
     DEMO_NAME,
@@ -99,7 +102,7 @@ from slayer.pg_facade.server import run_pg_serve
 from slayer.memories.help_rows import help_links, stored_help_rows, without_help_rows
 from slayer.search.service import SearchService, cypher_filter_deprecation
 from slayer.storage import migrations as _mig
-from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage
+from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage, storage_base_dir
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.storage.upgrade import upgrade_store
 from slayer.live_schema.type_refinement import (
@@ -114,6 +117,7 @@ _DATASOURCE_NAME_HELP = "Datasource name"
 _FORMAT_HELP = "Output format (default: text)."
 _ABORTED = "Aborted; storage unchanged."
 _JSON_SUFFIX = ".json"
+_HIDDEN_SUFFIX = " [hidden]"
 _JSON_OR_FILE = "JSON|@file"
 _STORAGE_HELP = (
     "Storage path: directory for YAML storage, or .db/.sqlite file for SQLite storage "
@@ -1199,6 +1203,34 @@ examples:
              "query without it fails.")
     _add_storage_arg(import_cube_parser)
 
+    # ── import-lookml ─────────────────────────────────────────────────
+    import_lookml_parser = subparsers.add_parser(
+        "import-lookml",
+        help="Import a Looker LookML project's views and explores into SLayer datasets",
+        epilog="""\
+examples:
+  slayer import-lookml ./looker_project --datasource my_postgres
+  slayer import-lookml ./looker_project --connection warehouse=my_postgres --connection events=my_bigquery
+  slayer import-lookml ./looker_project --datasource my_postgres --project-path common=../common_lookml
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    import_lookml_parser.add_argument("lookml_project_path", help="Path to the LookML project's root directory")
+    import_lookml_parser.add_argument(
+        "--datasource", default=None,
+        help="SLayer datasource for every model of a project on one Looker connection")
+    import_lookml_parser.add_argument(
+        "--connection", action="append", default=[], metavar="LOOKER_CONNECTION=DATASOURCE",
+        help="The SLayer datasource a Looker connection's models import to (repeatable); a model whose connection "
+             "is not mapped is skipped and reported")
+    import_lookml_parser.add_argument(
+        "--project-path", action="append", default=[], metavar="PROJECT=DIRECTORY",
+        help="The directory of another LookML project the models include (repeatable); default: the directory of "
+             "that name beside the project")
+    import_lookml_parser.add_argument(
+        "--report", default=None, help="Path for the JSON import report (default: <storage>/lookml_import_report.json)")
+    _add_storage_arg(import_lookml_parser)
+
     # ── import-osi ────────────────────────────────────────────────────
     import_osi_parser = subparsers.add_parser(
         "import-osi",
@@ -1891,6 +1923,8 @@ def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) 
         _run_import_dbt(args)
     elif args.command == "import-cube":
         _run_import_cube(args)
+    elif args.command == "import-lookml":
+        _run_import_lookml(args)
     elif args.command == "import-osi":
         _run_import_osi(args)
     elif args.command == "export-osi":
@@ -3106,7 +3140,7 @@ async def _save_imported_dbt_datasets(*, storage: StorageBackend, datasets: list
     for dataset in datasets:
         if failed and dataset.name == failed[0].name:
             raise failed[0].error
-        suffix = " [hidden]" if dataset.hidden else ""
+        suffix = _HIDDEN_SUFFIX if dataset.hidden else ""
         if dataset.hidden:
             hidden_count += 1
         print(
@@ -3160,7 +3194,7 @@ def _print_cube_import_summary(result: CubeConversionResult, *, include_hidden: 
     for dataset in result.datasets:
         if dataset.hidden and not include_hidden:
             continue
-        suffix = " [hidden]" if dataset.hidden else ""
+        suffix = _HIDDEN_SUFFIX if dataset.hidden else ""
         kind = " (view)" if (dataset.meta or {}).get("cube_kind") == "view" else ""
         print(
             f"Imported dataset: {dataset.name}{kind}{suffix} "
@@ -3171,16 +3205,70 @@ def _print_cube_import_summary(result: CubeConversionResult, *, include_hidden: 
             print(f"  {severity.upper()} [{issue.category.value}/{issue.context}]: {issue.message}")
 
 
+def _import_report_path(args, *, default_name: str) -> str:
+    """``--report``, else ``default_name`` beside the storage."""
+    return args.report or os.path.join(storage_base_dir(_storage_path(args)), default_name)
+
+
 def _write_cube_report(result, args) -> str:
-    storage_base = _storage_path(args)
-    if storage_base.endswith(".db"):
-        storage_base = os.path.dirname(storage_base) or "."
-    report_path = args.report or os.path.join(storage_base, "cube_import_report.json")
+    report_path = _import_report_path(args, default_name="cube_import_report.json")
     # Report path is an intended, user-specified CLI output location.
     os.makedirs(os.path.dirname(report_path) or ".", exist_ok=True)  # NOSONAR(S8707)
     with open(report_path, "w", encoding="utf-8") as fh:  # NOSONAR(S8707)
         fh.write(result.report.model_dump_json(indent=2))
     return report_path
+
+
+def _pairs(values: list[str], *, flag: str, what: str) -> dict[str, str]:
+    """``NAME=VALUE`` arguments of ``flag`` as a mapping; a malformed one fails the command."""
+    out: dict[str, str] = {}
+    for value in values:
+        name, sep, target = value.partition("=")
+        if not sep or not name.strip() or not target.strip():
+            _fail(f"{flag} takes NAME={what}; got {value!r}.")
+        out[name.strip()] = target.strip()
+    return out
+
+
+def _run_import_lookml(args):
+    connections = _pairs(args.connection, flag="--connection", what="DATASOURCE")
+    project_paths = {name: Path(path) for name, path in
+                     _pairs(args.project_path, flag="--project-path", what="DIRECTORY").items()}
+    if args.datasource is None and not connections:
+        _fail("import-lookml needs --datasource, or one --connection LOOKER_CONNECTION=DATASOURCE per connection.")
+    project = resolve_lookml_project(args.lookml_project_path, project_paths=project_paths)
+    if not project.lookml_files:
+        _fail(f"No LookML (.lkml) files found in {args.lookml_project_path}")
+    declared = sorted({m.connection or "" for m in project.models})
+    if not connections and len(declared) > 1:
+        _fail(f"The project's models use the Looker connections {', '.join(map(repr, declared))}; map each with "
+              f"--connection LOOKER_CONNECTION=DATASOURCE.")
+    engine = SlayerQueryEngine(storage=_resolve_storage(args))
+    result = LookmlImportResult()
+    for notice in project.notices:
+        result.report.add_notice(notice)
+    groups = models_by_datasource(project, datasource=args.datasource, connections=connections, report=result.report)
+    try:
+        engine.run_sync(import_lookml_project(engine=engine, groups=groups, result=result))
+    except UndecidableIdentifierCaseError as exc:
+        _fail(str(exc))
+    finally:
+        engine.close()
+    report_path = Path(_import_report_path(args, default_name="lookml_import_report.json"))
+    write_lookml_report(result.report, report_path)
+    _print_lookml_import_summary(result, report_path=report_path)
+
+
+def _print_lookml_import_summary(result: LookmlImportResult, *, report_path: Path) -> None:
+    for dataset in result.saved:
+        kind = " (explore)" if dataset.composite is not None else ""
+        hidden = _HIDDEN_SUFFIX if dataset.hidden else ""
+        print(f"Imported dataset: {dataset.name}{kind}{hidden} "
+              f"({len(dataset.fields)} fields, {len(dataset.metrics)} metrics)")
+    counts = result.report.counts()
+    print(f"\nDone: {len(result.saved)} datasets saved; report: {counts['dropped']} dropped, "
+          f"{counts['adapted']} adapted, {counts['unconverted']} unconverted, {counts['info']} info "
+          f"({report_path}).")
 
 
 def _run_import_osi(args):

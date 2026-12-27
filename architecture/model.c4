@@ -79,7 +79,7 @@ model {
     lang = node 'SLayer SQL' { metadata { package 'slayer.lang' } }
     importers = bucket 'Importers' {
       metadata {
-        packages ['slayer.dbt', 'slayer.cube', 'slayer.osi', 'slayer.ingest_report', 'slayer.importers']
+        packages ['slayer.dbt', 'slayer.cube', 'slayer.osi', 'slayer.lookml', 'slayer.ingest_report', 'slayer.importers']
         specs ['importers']
       }
     }

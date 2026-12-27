@@ -57,6 +57,7 @@ nav = [
     { "Import from dbt" = "dbt/dbt_import.md" },
     { "SLayer vs dbt" = "dbt/slayer_vs_dbt.md" },
     { "Import from Cube" = "cube/cube_import.md" },
+    { "Import from Looker" = "lookml/lookml_import.md" },
     { "Import from Ossie" = "osi/osi_import.md" },
     { "Export to Ossie" = "osi/osi_export.md" },
   ]},
