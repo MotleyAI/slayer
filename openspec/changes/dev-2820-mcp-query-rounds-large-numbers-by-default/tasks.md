@@ -1,10 +1,10 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 MCP `query` markdown tests for the scenarios "An exact count in MCP markdown" and "Exact currency and float values in MCP markdown" (cells equal the csv cells; the attributes notes still list the format); verify they fail on the current code
-- [ ] 1.2 Add formatted-column cases (integer, float without precision, currency, percent formats holding `275165`, `0.13912`, decimal `12345678901234567890.12`, `2**70`, NaN, Infinity, NULL) to `tests/test_dev2172_value_codec.py::test_same_text_on_every_text_path` and its JSON twin, per "A column with a number format keeps the same value on every path"; verify the text cases fail on the current code
-- [ ] 1.3 `inspect` Data Profile test for "inspect's data profile is exact"; verify it fails on the current code
-- [ ] 1.4 Python test for "Python markdown opts in to display formats" (`to_markdown()` vs `to_markdown(formatted=True)`); verify it fails on the current code
-- [ ] 1.5 Ask the user's approval to align `tests/test_cli_table_number_format.py` (it pins the formatted table default), then align it to "Currency measure in table and JSON output" and add tests for "--formatted table output", "--formatted JSON output" (object shape and `--conformance ossie --result-binding sql`) and "A SQL statement takes --formatted"; verify they fail on the current code
+- [x] 1.1 MCP `query` markdown tests for the scenarios "An exact count in MCP markdown" and "Exact currency and float values in MCP markdown" (cells equal the csv cells; the attributes notes still list the format); verify they fail on the current code
+- [x] 1.2 Add formatted-column cases (integer, float without precision, currency, percent formats holding `275165`, `0.13912`, decimal `12345678901234567890.12`, `2**70`, NaN, Infinity, NULL) to `tests/test_dev2172_value_codec.py::test_same_text_on_every_text_path` and its JSON twin, per "A column with a number format keeps the same value on every path"; verify the text cases fail on the current code
+- [x] 1.3 inspect Data Profile test for "inspect's data profile is exact" (an integer-format field profiled by sum, value 275165); a regression pin: it already passes on the current code, whose prefix-stripped profile columns miss their formats
+- [x] 1.4 Python test for "Python markdown opts in to display formats" (`to_markdown()` vs `to_markdown(formatted=True)`); verify it fails on the current code
+- [x] 1.5 Ask the user's approval to align `tests/test_cli_table_number_format.py` (it pins the formatted table default), then align it to "Currency measure in table and JSON output" and add tests for "--formatted table output", "--formatted JSON output" (object shape and `--conformance ossie --result-binding sql`) and "A SQL statement takes --formatted"; verify they fail on the current code
 
 ## 2. Implementation (pr-implement)
 
