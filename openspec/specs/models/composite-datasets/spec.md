@@ -99,7 +99,10 @@ SHALL be a name of the composite.
 
 A `base` composite SHALL name a base member and MAY list further members, each joined from the base or from another
 member (`from`) by pairs of fields (`on`), with `type` `left` (the default) or `inner`, and the `cardinality` and
-`trusted` settings a stored relationship takes. The members SHALL form a tree under the base. These relationships
+`trusted` settings a stored relationship takes. The members SHALL form a tree under the base. The base's rows SHALL be
+told apart by the first key no two of them share: its primary key, else, for a query-backed base whose last stage
+groups, its grouping columns, NULL counting as one value, else a unique key none of whose fields can be NULL. These
+relationships
 SHALL belong to the composite alone: no stored relationship SHALL take part in a read through it, and no stored
 dataset SHALL gain a relationship from it.
 
@@ -110,6 +113,20 @@ dataset SHALL gain a relationship from it.
 #### Scenario: The same dataset twice
 - **WHEN** a `base` composite over `orders` lists `customers` as `buyer` on `customer_id` and as `payer` on `payer_id`
 - **THEN** it saves with two members
+
+#### Scenario: A base told apart by a unique key
+- **WHEN** a `base` composite's base dataset declares no primary key and the unique key `customer_id`, a field that
+  cannot be NULL
+- **THEN** it saves, and a query through it reads one row per row of the base
+
+#### Scenario: A grouped base with a NULL group
+- **WHEN** a `base` composite's base is a query-backed dataset grouping `orders` by `customer_id`, one order having no
+  customer
+- **THEN** it saves, and a query through it reads each group, the NULL group included, with its fields
+
+#### Scenario: The base's own dataset as a member
+- **WHEN** a `base` composite over `customers` lists `customers` again as `referrer` on `region_id` = `id`
+- **THEN** it saves, and a query through it reads each customer with its `referrer`'s fields
 
 #### Scenario: The stored dataset is unchanged
 - **WHEN** `order_desk` is saved and `orders` is inspected
@@ -193,7 +210,8 @@ a composite field reads a member that is provably to-many from the composite; a 
 dataset; a binding's count or type does not fit the target's primary key; a binding by relationship names no
 relationship of the member to the target; a `time` binding is not an axis candidate; two shared relationships are
 `time`; a `base` member's `from` names no member; a `base`
-join's `on` names a field its side does not have; a `base` join's `type` is neither `left` nor `inner`; an exposure
+join's `on` names a field its side does not have; a `base` join's `type` is neither `left` nor `inner`; a `base`
+composite's base has no key no two of its rows share; an exposure
 entry names no field or metric of its member; two names of the composite collide; an expression does not parse, or
 reads a name the composite does not reach; a composite field has no home dataset; a filter reads what not every row of
 the composite has (`queries/composite-datasets` › A composite's filters decide its rows); a relationship declared on
@@ -234,6 +252,10 @@ member across a hop not provably to-one SHALL save with the warning a derived fi
 #### Scenario: A composite declaring range keys
 - **WHEN** `customer` is saved with a `range_keys` entry
 - **THEN** the save is refused naming `range_keys`
+
+#### Scenario: A base without a key
+- **WHEN** a `base` composite's base dataset declares no primary key, and only a unique key whose field can be NULL
+- **THEN** the save is refused naming the base
 
 ### Requirement: Stored composites stay valid
 

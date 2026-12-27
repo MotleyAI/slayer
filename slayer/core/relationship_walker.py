@@ -11,7 +11,8 @@ Two faces:
 * total enumeration (:func:`edges_between`, :func:`neighbors`) — never errors;
   used by route counting, closures, and rendering;
 * strict resolution (:func:`resolve_hop`, :func:`walk`) — a path token matches
-  an incident edge's name, else the opposite-endpoint dataset name; ``None`` only on
+  an incident edge's name, else the opposite-endpoint dataset name (a hop into a stage over an edge it inherits:
+  the stage first, the edge's name last); ``None`` only on
   an unknown/unloaded hop so callers keep their own errors, raises
   :class:`AmbiguousRelationshipPathError` when two or more edges span the hop; a judged walk (a definition's frame)
   raises :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path, a walk as written
@@ -239,8 +240,8 @@ def graph_memoised(
 def canonical_token(edge: OrientedRelationship) -> PathToken:
     """A hop's canonical spelling: its generated hop, else the edge name, else the target's spelling; a hop into
     a stage over an edge it inherits, the stage's spelling (its name is its population's edge's too)."""
-    if edge.inherited and edge.declaring_dataset == edge.to and edge.target_spelling:
-        return edge.target_spelling
+    if edge.inherited and edge.declaring_dataset == edge.to:
+        return edge.target_spelling or edge.to
     return edge.spelling or edge.name or edge.target_spelling or edge.to
 
 
@@ -256,23 +257,24 @@ def reverse_token(edge: OrientedRelationship) -> PathToken:
     inherits, the stage's spelling."""
     if edge.product == "anchor":
         return anchor_token(edge.source_dataset)
-    if edge.inherited and edge.declaring_dataset == edge.source_dataset and edge.source_spelling:
-        return edge.source_spelling
+    if edge.inherited and edge.declaring_dataset == edge.source_dataset:
+        return edge.source_spelling or edge.source_dataset
     return edge.name or edge.source_spelling or edge.source_dataset
 
 
 def _spellings(edge: OrientedRelationship) -> tuple[tuple[str, ...], ...]:
     """An edge's names by precedence: edge name, a query stage's spelling (it shadows a same-named dataset), dataset name
-    (never a stage's minted identity), its query-local aliases, then the spelling of a stage entered over an edge the
-    stage inherits."""
+    (never a stage's minted identity), its query-local aliases; a hop into a stage over an edge the stage inherits is
+    spelled last, by the stage's spelling or that edge's name (its population's edge's too)."""
     dataset = edge.to if edge.target_spelling is None else None
     stage = () if edge.target_spelling is None else (edge.target_spelling,)
     own = edge.inherited and edge.declaring_dataset == edge.to
+    name = tuple(n for n in (edge.name,) if n is not None and edge.spelling is None)
     return (
-        tuple(n for n in (edge.name,) if n is not None and edge.spelling is None),
+        () if own else name,
         () if own else stage,
         tuple(n for n in (dataset,) if n is not None), tuple(edge.aliases),
-        stage if own else (),
+        (*stage, *name) if own else (),
     )
 
 
