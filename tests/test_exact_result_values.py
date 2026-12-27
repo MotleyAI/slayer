@@ -110,3 +110,11 @@ _TOTAL = "orders.order_total_sum"
 def test_python_markdown_opts_in_to_display_formats(response: SlayerResponse) -> None:
     assert _markdown_table(response.to_markdown())[1] == [["193647.33"]]
     assert _markdown_table(response.to_markdown(formatted=True))[1] == [["$193.65K"]]
+
+
+def test_formatted_markdown_formats_equal_names_by_position() -> None:
+    integer = NumberFormat(type=NumberFormatType.INTEGER)
+    response = SlayerResponse(data=[{"amount": 7}], columns=["amount", "amount"], result_columns=[
+        ResultColumn(name="amount", expression="orders.total", sql_name="amount", format=CURRENCY),
+        ResultColumn(name="amount", expression="orders.n", sql_name="amount", format=integer)])
+    assert _markdown_table(response.to_markdown(formatted=True))[1] == [["$7.00", "7"]]

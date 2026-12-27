@@ -1175,7 +1175,8 @@ class SlayerResponse(BaseModel):
 
     def formatted_rows(self) -> List[List[str]]:
         """Every row's cells as text in column order, each number in its column's format."""
-        return self.displayed().text_rows()
+        formats = self.column_formats()
+        return [[encode_text(_display_value(v, fmt)) for v, fmt in zip(row, formats)] for row in self.positional_rows()]
 
     def to_markdown(self, *, formatted: bool = False) -> str:
         """The rows as a Markdown table: exact cells, or display-formatted numbers with ``formatted``."""
