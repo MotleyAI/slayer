@@ -270,12 +270,10 @@ async def _mcp_text(server: Any, **arguments: Any) -> str:
     return blocks[0].text
 
 
-async def test_mcp_schema_lists_the_conformance(tmp_path: Path) -> None:
+async def test_mcp_schema_does_not_list_the_conformance(tmp_path: Path) -> None:
     server = create_mcp_server(storage=await prepare_store(tmp_path), _seed_help=False)
     tool = next(t for t in await server.list_tools() if t.name == "query")
-    prop = tool.input_schema["properties"]["conformance"]
-    assert set(prop.get("enum") or next(o["enum"] for o in prop.get("anyOf", []) if "enum" in o)) == {"slayer",
-                                                                                                    STRICT}
+    assert "conformance" not in tool.input_schema["properties"]
 
 
 async def test_mcp_conformance_selects_the_strict_binding(tmp_path: Path) -> None:

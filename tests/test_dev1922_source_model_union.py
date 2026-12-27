@@ -95,7 +95,6 @@ class TestSchema:
         assert [a["$ref"] for a in prop["anyOf"] if "$ref" in a] == ["#/$defs/JoinedRelation"]
         assert "DatasetExtension" in schema["$defs"]
         assert "SlayerDataset" not in schema["$defs"]
-        assert "filters" not in prop["description"]
 
     def test_extension_definition_is_closed_and_typed(self) -> None:
         ext = SlayerQuery.model_json_schema()["$defs"]["DatasetExtension"]

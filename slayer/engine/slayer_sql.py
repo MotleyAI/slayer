@@ -5,14 +5,15 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Generator
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
 from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
-from slayer.core.enums import BUILTIN_AGGREGATIONS, CAST_TYPES, RESERVED_NAMES, DataType, normalize_aggregation_name
+from slayer.core.enums import BUILTIN_AGGREGATIONS, CAST_TYPES, RESERVED_NAMES, Conformance, DataType, normalize_aggregation_name
 from slayer.core.errors import (
     AmbiguousDatasetError, QueryTypeError, SlayerSqlSyntaxError, SlayerSqlValueError, SubqueryCardinalityError,
+    UnstorableStatementError,
 )
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
@@ -32,7 +33,8 @@ from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, suggested_syntax_error, with_defaults,
+    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, suggested_syntax_error, to_slayer_sql,
+    with_defaults,
 )
 
 if TYPE_CHECKING:
@@ -299,6 +301,46 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, d
     if not deprecated:
         return conversion
     return conversion.model_copy(update={"warnings": [*conversion.warnings, *deprecated]})
+
+
+#: A statement read as the JSON queries it stores as, stages first.
+StatementQueries = Callable[[str], Awaitable[List[Dict[str, Any]]]]
+
+
+async def stored_queries(engine: "SlayerQueryEngine", text: str) -> List[Dict[str, Any]]:
+    """The JSON queries statement ``text`` converts to, stages first, for storing; a positional parameter is
+    refused, as a stored query has no value for it."""
+    conversion = await convert(engine, text, conformance=Conformance.SLAYER, data_source=None, unbound=True)
+    numbers = sorted({u.number for u in positional_uses(parse_statement(text))})
+    if numbers:
+        raise UnstorableStatementError(reason=(
+            f"the positional parameter ${numbers[0]} has no value where the statement is stored; write the value "
+            "into the statement, or use a {name} variable. The statement can still be run with `parameters`"))
+    return [dict(q) for q in conversion.queries]
+
+
+async def dataset_input(engine: "SlayerQueryEngine", data: Mapping[str, Any]) -> Dict[str, Any]:
+    """A dataset's input ``data``, a statement given as ``source_queries`` read as the stages it stores as."""
+    statement = data.get("source_queries")
+    if not isinstance(statement, str):
+        return dict(data)
+    return {**data, "source_queries": await stored_queries(engine, statement)}
+
+
+def statement_queries(engine: "SlayerQueryEngine") -> StatementQueries:
+    """``stored_queries`` over ``engine``, for the services that take a statement where they take a query."""
+    async def read(text: str) -> List[Dict[str, Any]]:
+        return await stored_queries(engine, text)
+
+    return read
+
+
+def printed_statement(query_or_stages: Any) -> Optional[str]:
+    """A stored query or stage list as the one SLayer SQL statement it prints as; ``None`` when it does not print."""
+    try:
+        return to_slayer_sql(query_or_stages)
+    except ValueError:  # a SlayerSqlError included
+        return None
 
 
 @contextlib.contextmanager
