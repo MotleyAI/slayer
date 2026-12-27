@@ -16,7 +16,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, InstanceOf, Field
@@ -26,9 +26,11 @@ from slayer.core.models import DatasetField, SlayerDataset, is_identifier
 from slayer.core.names import qualified_reference
 from slayer.core.query import SlayerQuery
 from slayer.engine.binding import range_read
-from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
+
+if TYPE_CHECKING:  # typing only: the query engine reads samples through this module
+    from slayer.engine.query_engine import SlayerQueryEngine
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,18 @@ def _dataset_fingerprint(dataset: SlayerDataset) -> str:
         key=lambda d: str(d.get("name")),
     )
     return _digest({"dataset": dataset.model_dump(mode="json", exclude={"fields"}), "fields": fields})
+
+
+def _dataset_key(dataset: SlayerDataset) -> _Key:
+    return (dataset.data_source or "", dataset.name, _dataset_fingerprint(dataset))
+
+
+def _targets(dataset: SlayerDataset, fields: list[DatasetField], *, dataset_key: _Key) -> list[_Target]:
+    """Each profilable field of ``fields``, keyed under ``dataset_key``."""
+    return [
+        _Target(index=i, field=c, key=(*dataset_key, c.name, _field_fingerprint(c)))
+        for i, c in enumerate(fields) if _is_profilable(c, dataset=dataset)
+    ]
 
 
 def _first_line(exc: BaseException) -> str:
@@ -377,6 +391,28 @@ def _served_from_cache(
     return False
 
 
+def _surfaced(fields: list[DatasetField], *, scoped: bool) -> list[DatasetField]:
+    """``fields`` with the stored samples a caller may see: none under a policy."""
+    return [c.model_copy(update=_NO_SAMPLE.model_dump()) for c in fields] if scoped else list(fields)
+
+
+def visible_samples(dataset: SlayerDataset, *, engine: SlayerQueryEngine) -> SlayerDataset:
+    """``dataset`` carrying exactly the samples ``engine``'s caller may see, without profiling: the stored ones, plus
+    those ``engine`` holds; under a policy only those it holds."""
+    scoped = engine.policy is not None
+    state = _ENGINE_STATE.get(engine)
+    if state is None and not scoped:
+        return dataset
+    result = _surfaced(list(dataset.fields), scoped=scoped)
+    if state is not None:
+        now = _clock()
+        for t in _targets(dataset, list(dataset.fields), dataset_key=_dataset_key(dataset)):
+            _served_from_cache(target=t, dataset=dataset, state=state, result=result, now=now, scoped=scoped)
+    if all(a is b for a, b in zip(result, dataset.fields, strict=True)):
+        return dataset
+    return dataset.model_copy(update={"fields": result})
+
+
 async def ensure_samples_fresh(
     *,
     dataset: SlayerDataset,
@@ -389,13 +425,9 @@ async def ensure_samples_fresh(
     scoped = engine.policy is not None
     state = _state_for(engine)
     now = _clock()
-    dataset_key: _Key = (dataset.data_source or "", dataset.name, _dataset_fingerprint(dataset))
-    # Under a policy, stored samples are never surfaced.
-    result = [c.model_copy(update=_NO_SAMPLE.model_dump()) for c in fields] if scoped else list(fields)
-    targets = [
-        _Target(index=i, field=c, key=(*dataset_key, c.name, _field_fingerprint(c)))
-        for i, c in enumerate(fields) if _is_profilable(c, dataset=dataset)
-    ]
+    dataset_key = _dataset_key(dataset)
+    result = _surfaced(fields, scoped=scoped)
+    targets = _targets(dataset, fields, dataset_key=dataset_key)
     if not force:
         targets = [
             t for t in targets
