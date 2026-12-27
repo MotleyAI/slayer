@@ -84,13 +84,14 @@ def _shop_storage(family: FamilyProvider, namespace: str, base: Path) -> YAMLSto
 
 
 class _ShopEnv:
-    """The seeded shop in the mixin's own ``shop_namespace``; a fresh engine per test (engines bind to their loop)."""
+    """The seeded shop in a fresh namespace named after the mixin's ``shop_namespace``; a fresh engine per test
+    (engines bind to their loop)."""
 
     shop_namespace: ClassVar[str]
 
     @pytest.fixture(scope="class")
     def _duckdb_env_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
-        return _shop_storage(family, self.shop_namespace, tmp_path_factory.mktemp(self.shop_namespace))
+        return _shop_storage(family, fresh_namespace(self.shop_namespace), tmp_path_factory.mktemp(self.shop_namespace))
 
     @pytest.fixture
     def duckdb_env(self, _duckdb_env_storage: YAMLStorage) -> SlayerQueryEngine:
@@ -363,7 +364,8 @@ async def _rollup_engine(env: tuple[list[SlayerDataset], DatasourceConfig], base
 
 
 class _IngestEnv:
-    """Tables with FK relationships in the mixin's own ``ingest_namespace``, ingested via rollup.
+    """Tables with FK relationships in a fresh namespace named after the mixin's ``ingest_namespace``, ingested via
+    rollup.
 
     Class-scoped: tests destructure ``(models, ds)`` and build their own ephemeral storage, never mutating it.
     """
@@ -372,7 +374,7 @@ class _IngestEnv:
 
     @pytest.fixture(scope="class")
     def duckdb_ingest_env(self, family: FamilyProvider) -> tuple[list[SlayerDataset], DatasourceConfig]:
-        namespace = self.ingest_namespace
+        namespace = fresh_namespace(self.ingest_namespace)
         family.run(namespace, [
             """
         CREATE TABLE regions (
@@ -799,7 +801,7 @@ class CrossJoinFirstLastChecks:
         """orders → customers → regions chain with a relationship-crossing derived field on
         orders (``customers__regions.payment_amount``) plus a single-hop derived
         field (``customers.balance``)."""
-        namespace = "firstlast"
+        namespace = fresh_namespace("firstlast")
         family.run(namespace, [
             "CREATE TABLE regions (id INTEGER PRIMARY KEY, payment_amount DECIMAL(10,2) NOT NULL)",
             "CREATE TABLE customers (id INTEGER PRIMARY KEY, region_id INTEGER, balance DECIMAL(10,2) NOT NULL)",
@@ -928,7 +930,7 @@ class SiblingProtectionChecks:
         """orders → line_items (1:N). ``li_qty`` on orders crosses that relationship
         (sql=``line_items.qty``); order 1 has TWO line items so any base-pull
         would double-count order 1's local values."""
-        namespace = "sibling"
+        namespace = fresh_namespace("sibling")
         family.run(namespace, [
             "CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, "
             "amount DECIMAL(10,2) NOT NULL, created_at TIMESTAMP NOT NULL)",
@@ -1071,7 +1073,7 @@ class SemanticValueChecks:
         """orders → customers chain. customer 3 has NO orders; customer 2 is
         reached only via an UNPAID order — so a host `status='paid'` filter that
         (wrongly) leaked into the target scalar would change the customer sum."""
-        namespace = "f1f4"
+        namespace = fresh_namespace("f1f4")
         family.run(namespace, [
             "CREATE TABLE customers (id INTEGER PRIMARY KEY, balance DECIMAL(10,2) NOT NULL)",
             "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, amount DECIMAL(10,2))",
@@ -1171,7 +1173,7 @@ class SemanticValueChecks:
 class DerivedSharedGrainChecks:
     @pytest.fixture(scope="class")
     def _shared_grain_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
-        namespace = "sharedgrain"
+        namespace = fresh_namespace("sharedgrain")
         family.run(namespace, [
             "CREATE TABLE regions (id INTEGER PRIMARY KEY, population DOUBLE)",
             "CREATE TABLE customers (id INTEGER PRIMARY KEY, region_id INTEGER, "
@@ -1312,7 +1314,7 @@ class GreatestLeastNullChecks:
     @pytest.fixture(scope="class")
     def _nullable_disc_storage(self, family: FamilyProvider, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
         """A nullable ``disc`` column; DuckDB's native ``GREATEST`` / ``LEAST`` skip NULLs."""
-        namespace = "nulldisc"
+        namespace = fresh_namespace("nulldisc")
         family.run(namespace, [
             "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DOUBLE, disc DOUBLE)",
             insert("orders", [(1, 10.0, None), (2, 20.0, 5.0), (3, 30.0, None), (4, None, None)]),
