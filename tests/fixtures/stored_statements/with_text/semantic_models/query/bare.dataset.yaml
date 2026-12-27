@@ -1,0 +1,33 @@
+version: 0.3.0.dev0
+dataset:
+  name: bare
+  source: bare
+  description: ''
+  fields:
+  - name: job
+    expression:
+      sql: job
+    datatype: String
+  - name: total
+    expression:
+      sql: total
+    datatype: Decimal
+  unique_keys:
+  - - job
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: bare
+      fingerprint: 78d4a10901fa87294cc86653a557966fc39f8b4a746f25e23506028fecc4ead8
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          dimensions:
+          - emp.job
+        source_statement: SELECT job, SUM(sal) AS total FROM emp GROUP BY 1

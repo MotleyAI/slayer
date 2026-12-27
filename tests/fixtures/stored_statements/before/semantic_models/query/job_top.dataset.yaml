@@ -1,0 +1,56 @@
+version: 0.3.0.dev0
+dataset:
+  name: job_top
+  source: job_top
+  description: ''
+  fields:
+  - name: top
+    expression:
+      sql: '"top"'
+    datatype: Decimal
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: top
+        fingerprint: acc94d203c22233b18f48055acb966f59bd41aebb3457144832e3f2da9045fb7
+        kind: field
+        field:
+          expression: top
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: job_top
+      fingerprint: 825cc2d9e08a1753c398ae1610a5bf4d872642d5d0c427f7c05b59475b7bd553
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          name: per_job
+          population: emp
+          population_inferred: false
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          dimensions:
+          - field: emp.job
+            alias: job
+          whole_periods_only: false
+          distinct_dimension_values: true
+        - version: 26
+          name: tops
+          population: per_job
+          population_inferred: false
+          metrics:
+          - metric: MAX(per_job.total)
+            alias: top
+          whole_periods_only: false
+          distinct_dimension_values: true
+        - version: 26
+          population: tops
+          population_inferred: false
+          dimensions:
+          - tops.top
+          whole_periods_only: false
+          distinct_dimension_values: false
