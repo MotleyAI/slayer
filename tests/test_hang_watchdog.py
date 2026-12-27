@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -653,3 +655,52 @@ def test_without_options_the_watchdog_is_inert(project: pytest.Pytester) -> None
         threads.append(json.loads((project.path / "threads.json").read_text()))
     assert threads[0] == threads[1]
     assert not [p for p in project.path.rglob("*.txt")]
+
+
+_HEADER = "Hard timeout: test_x.py::test_{}\n\n"
+_FRAMES = '  File "/repo/test_x.py", line 3 in test_{}\n'
+_PRINTED_REPORTS = {
+    "controller-100.txt": "In flight:\n  test_x.py::test_a (4.0s)\n\nThread 0x00007f0000000001 (most recent call first):\n"
+                          + _FRAMES.format("a"),
+    "gw0-200.txt": "Thread 0x00007f0000000002 (most recent call first):\n" + _FRAMES.format("a"),
+    "hard-timeout-gw0-200.txt": _HEADER.format("a"),
+    "hard-timeout-gw1-300.txt": _HEADER.format("b") + "Timeout (0:02:30)!\nThread 0x00007f0000000003 (most recent call first):\n"
+                                + _FRAMES.format("b"),
+    "hard-timeout-gw2-400.txt": _HEADER.format("c") + "Timeout (0:02:30)!\nCurrent thread 0x00007f0000000004 (most recent call first):\n"
+                                + _FRAMES.format("c"),
+    "hard-timeout-gw3-500.txt": _HEADER.format("d") + "Timeout (0:02:30)!\n",
+    "hard-timeout-gw4-600.txt": _HEADER.format("e") + "Timeout (0:02:30)!\nThread 0x00007f0000000005 (most",
+    "hard-timeout-gw5-700.txt": _HEADER.format("f") + "Timeout (0:02:30)!\nThread 0x00007f0000000006 (most recent call first):\n",
+}
+_LABELS = {
+    "hard-timeout-gw0-200.txt": "in flight when the step stopped",
+    "hard-timeout-gw1-300.txt": "hard timeout",
+    "hard-timeout-gw2-400.txt": "hard timeout",
+    "hard-timeout-gw3-500.txt": "hard timeout (dump truncated)",
+    "hard-timeout-gw4-600.txt": "hard timeout (dump truncated)",
+    "hard-timeout-gw5-700.txt": "hard timeout (dump truncated)",
+}
+
+
+def _print_reports(directory: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "tests._hang_watchdog", "print", str(directory)],
+        cwd=_REPO_ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+
+class TestPrintedReports:
+    def test_each_report_is_printed_under_its_label(self, tmp_path: Path) -> None:
+        for name, text in _PRINTED_REPORTS.items():
+            (tmp_path / name).write_text(text)
+        done = _print_reports(tmp_path)
+        assert done.returncode == 0, done.stderr
+        expected = "".join(
+            f"===== {tmp_path / name}{f' [{_LABELS[name]}]' if name in _LABELS else ''}\n{text}"
+            for name, text in sorted(_PRINTED_REPORTS.items())
+        )
+        assert done.stdout == expected
+
+    def test_a_missing_directory_prints_nothing(self, tmp_path: Path) -> None:
+        done = _print_reports(tmp_path / "absent")
+        assert (done.returncode, done.stdout) == (0, ""), done.stderr

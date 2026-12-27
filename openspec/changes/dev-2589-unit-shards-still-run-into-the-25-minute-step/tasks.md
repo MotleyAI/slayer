@@ -4,30 +4,30 @@
 
 ## 2. Tests (pr-tests)
 
-- [ ] 2.1 Laws, enforcement unchanged. Done when these tests exist and fail before the change:
+- [x] 2.1 Laws, enforcement unchanged. Done when these tests exist and fail before the change:
   - inside a test, each law raises and attributes its violation to that test;
   - outside a test and outside `checked_setup()` the laws are unarmed;
   - session- and module-scoped builds outside `checked_setup()` run unguarded.
-- [ ] 2.2 By-name copies, count-based. Done when these tests exist and fail before the change:
+- [x] 2.2 By-name copies, count-based. Done when these tests exist and fail before the change:
   - a module imported mid-session that holds a by-name copy of a guarded target is guarded by the next test;
   - a module popped from `sys.modules` and re-imported is re-guarded;
   - an `importlib.reload` of a module holding a copy is re-guarded;
   - guarding an already-guarded target does not wrap it twice;
   - between two tests, no full `sys.modules` scan runs per target (count scans or `_replace` calls).
-- [ ] 2.3 Extend `tests/test_law_no_statement_reparse.py::test_install_survives_an_import_during_its_module_scan` to the identity cache: a GC-triggered import during the incremental scan is tolerated, and the next test sees the module guarded.
-- [ ] 2.4 `checked_setup()`: outside a test it arms, collects and fails on a violation in its block; inside an armed test it leaves the violations to the test. Session, module and function paths are each covered.
-- [ ] 2.5 Align `tests/test_checked_setup.py` as approved (design D4):
+- [x] 2.3 Extend `tests/test_law_no_statement_reparse.py::test_install_survives_an_import_during_its_module_scan` to the identity cache: a GC-triggered import during the incremental scan is tolerated, and the next test sees the module guarded.
+- [x] 2.4 `checked_setup()`: outside a test it arms, collects and fails on a violation in its block; inside an armed test it leaves the violations to the test. Session, module and function paths are each covered.
+- [x] 2.5 Align `tests/test_checked_setup.py` as approved (design D4):
   - `lawless` disarms the laws;
   - `_guards()` reports the armed state;
   - `test_the_laws_are_installed_inside_only` keeps its assertions.
 
   Nothing else in the file changes.
-- [ ] 2.6 Watchdog labels in `tests/test_hang_watchdog.py`, for `python -m tests._hang_watchdog print DIR`:
+- [x] 2.6 Watchdog labels in `tests/test_hang_watchdog.py`, for `python -m tests._hang_watchdog print DIR`:
   - header only → `in flight when the step stopped`;
   - a full faulthandler dump → `hard timeout`;
   - a `Timeout (` line without a complete thread block → `hard timeout (dump truncated)`;
   - controller and worker deadline dumps → printed as today.
-- [ ] 2.7 `tests/test_ci_workflows.py`: both `full-tier.yml` and `latest-deps.yml` print hang reports through the helper.
+- [x] 2.7 `tests/test_ci_workflows.py`: both `full-tier.yml` and `latest-deps.yml` print hang reports through the helper.
 
 ## 3. Implementation (pr-implement)
 
