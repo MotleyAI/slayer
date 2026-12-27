@@ -264,6 +264,19 @@ async def test_a_base_grouped_by_an_unaliased_time_dimension(backend: Backend, t
     assert_rows(response, [(3, 225)], backend=backend)
 
 
+async def test_a_base_grouped_by_an_unaliased_path_dimension(backend: Backend, tmp_path: Path) -> None:
+    grouped = SlayerDataset.model_validate({"name": "by_name", "data_source": SHOP_DS, "source_queries": [{
+        "population": "orders", "dimensions": ["orders.customers.name"],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]}]})
+    definition = {"name": "named", "data_source": SHOP_DS, "composite": {"base": "by_name", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(grouped)
+        await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "named", "metrics": ["count(named.*)",
+                                                                            "sum(named.by_name.total)"]})
+    assert_rows(response, [(3, 225)], backend=backend)
+
+
 async def test_the_bases_own_dataset_as_a_member(backend: Backend, tmp_path: Path) -> None:
     definition = {"name": "people", "data_source": SHOP_DS, "composite": {"base": "customers", "members": [
         {"dataset": "customers", "alias": "referrer", "on": {"region_id": "id"}, "cardinality": "many_to_one"}]}}
@@ -272,6 +285,24 @@ async def test_the_bases_own_dataset_as_a_member(backend: Backend, tmp_path: Pat
                                          "dimensions": ["people.customers.name", "people.referrer.name"],
                                          "order": asc("people.customers.name")})
     assert_rows(response, [("Ann", "Ann"), ("Bob", "Bob"), ("Cy", "Ann")], backend=backend)
+
+
+async def test_a_query_over_a_base_composite_as_a_member(backend: Backend, tmp_path: Path) -> None:
+    cust_view = {**plain_definitions()["customers"], "name": "cust_view", "relationships": []}
+    people = {"name": "people", "data_source": SHOP_DS,
+              "composite": {"base": {"dataset": "cust_view", "alias": "cust"}, "members": []}}
+    gold_view = {"name": "gold_view", "data_source": SHOP_DS, "source_queries": [
+        {"population": "people", "dimensions": [{"field": "people.cust.id", "alias": "id"},
+                                                {"field": "people.cust.tier", "alias": "tier"}],
+         "filters": ["people.cust.tier = 'gold'"]}]}
+    desk = {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": [
+        {"dataset": "gold_view", "alias": "gold", "on": {"customer_id": "id"}, "cardinality": "many_to_one"}]}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        for definition in (cust_view, people, gold_view, desk):
+            await engine.save_dataset(SlayerDataset.model_validate(definition))
+        response = await engine.execute({"population": "desk", "dimensions": ["desk.gold.tier"],
+                                         "metrics": ["count(desk.orders.*)"]})
+    assert_rows(response, [("gold", 2), (None, 2)], backend=backend, ordered=False)
 
 
 async def test_one_dataset_under_two_aliases_joins_twice(backend: Backend, tmp_path: Path) -> None:
