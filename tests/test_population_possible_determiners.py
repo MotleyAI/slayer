@@ -169,7 +169,7 @@ def test_an_ambiguous_explicit_route_lists_a_candidate_reaching_its_anchor_to_ma
 # --------------------------------------------------------------------------- #
 def _assert_kept(items: list[str], *, datasets_by_name: dict[str, SlayerDataset], candidates: list[str]) -> None:
     for associate in (True, False):
-        kept = possible_determiners(items, candidates=candidates, datasets_by_name=datasets_by_name,
+        kept = possible_determiners(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
                                     associate=associate)
         assert kept == [c for c in candidates if c in kept], (items, associate)
         verdicts = evaluate_candidates(items=items, candidates=candidates, datasets_by_name=datasets_by_name,

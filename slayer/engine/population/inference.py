@@ -349,7 +349,7 @@ def _row_identity_items(ref: str, *, datasets_by_name: Mapping[str, SlayerDatase
 # --------------------------------------------------------------------------- #
 # Per-candidate determination probe (design §2).
 # --------------------------------------------------------------------------- #
-def _associates(edge: Any, *, datasets_by_name: dict[str, SlayerDataset]) -> bool:
+def _associates(*, edge: Any, datasets_by_name: dict[str, SlayerDataset]) -> bool:
     """An unproven hop in its declared direction: it counts by association (semantics 12.2)."""
     return (
         edge.cardinality is None and edge.declaring_dataset == edge.source_dataset
@@ -377,7 +377,7 @@ def _walk_to_one(
         return (None, _NO_EDGE, ())
     universe = with_list_children(datasets_by_name)
     if not all(provably_to_one(edge=e, target_dataset=universe[e.to])
-               or (associate and _associates(e, datasets_by_name=universe)) for e in chain):
+               or (associate and _associates(edge=e, datasets_by_name=universe)) for e in chain):
         return (None, _UNREACHABLE, ())
     return (universe[chain[-1].to] if chain else start, _OK, canonical_path(chain))
 
@@ -519,7 +519,7 @@ def evaluate_candidates(
 
 
 def possible_determiners(
-    items: list[str], *, candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+    *, items: list[str], candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
 ) -> list[str]:
     """``candidates`` that may determine every item: reaching its anchor along hops ``_walk_to_one`` admits, or reading
     its first segment as their own; every viable or ambiguity-blocked candidate is among them."""
@@ -536,23 +536,23 @@ def possible_determiners(
     for item in items:
         parts = list(name_segments(item))
         anchor = find_anchor(parts[0], quoted=False, reader=None, datasets_by_name=datasets_by_name)
-        if anchor is not None and _route_ambiguous(anchor, parts=parts, datasets_by_name=datasets_by_name):
+        if anchor is not None and _route_ambiguous(anchor=anchor, parts=parts, datasets_by_name=datasets_by_name):
             allowed.append(None)
             continue
         if anchor is not None and anchor.name not in reach:
-            reach[anchor.name] = _reaching_to_one(anchor.name, universe=universe, hops=hops, associate=associate)
+            reach[anchor.name] = _reaching_to_one(target=anchor.name, universe=universe, hops=hops, associate=associate)
         allowed.append(set() if anchor is None else reach[anchor.name])
 
     def kept(name: str) -> bool:
         reader = datasets_by_name.get(name)
         return all(
-            found is None or name in found or (reader is not None and _reads_head(reader, name_segments(item)[0]))
+            found is None or name in found or (reader is not None and _reads_head(reader=reader, head=name_segments(item)[0]))
             for item, found in zip(items, allowed))
 
     return [c for c in candidates if kept(c)]
 
 
-def _route_ambiguous(anchor: SlayerDataset, *, parts: list[str], datasets_by_name: dict[str, SlayerDataset]) -> bool:
+def _route_ambiguous(*, anchor: SlayerDataset, parts: list[str], datasets_by_name: dict[str, SlayerDataset]) -> bool:
     """The item's explicit route after its anchor is ambiguous from it."""
     try:
         walk(root=anchor, path=parts[1:-1], datasets_by_name=datasets_by_name, judge_revisits=False)
@@ -564,14 +564,14 @@ def _route_ambiguous(anchor: SlayerDataset, *, parts: list[str], datasets_by_nam
 
 
 def _reaching_to_one(
-    target: str, *, universe: dict[str, SlayerDataset], hops: Callable[[str], list[OrientedRelationship]],
+    *, target: str, universe: dict[str, SlayerDataset], hops: Callable[[str], list[OrientedRelationship]],
     associate: bool,
 ) -> set[str]:
     """Every dataset reaching ``target`` along hops (``hops``: a dataset's incident edges) each provably to-one, or with
     ``associate`` associating."""
     def admits(edge: OrientedRelationship) -> bool:
         return edge.to in universe and (provably_to_one(edge=edge, target_dataset=universe[edge.to])
-                                        or (associate and _associates(edge, datasets_by_name=universe)))
+                                        or (associate and _associates(edge=edge, datasets_by_name=universe)))
 
     seen = {target}
     frontier = deque([target])
@@ -587,7 +587,7 @@ def _reaching_to_one(
     return seen
 
 
-def _reads_head(reader: SlayerDataset, head: str) -> bool:
+def _reads_head(*, reader: SlayerDataset, head: str) -> bool:
     """``reader`` may read ``head`` as its own: a joined alias, its spelling or its name."""
     return any(match_name(name=head, declared=[n], quoted=False) is not None
                for n in (*reader.joined_aliases, reader.spelling, reader.name))
@@ -1049,7 +1049,7 @@ def _choose_anchor(
 ) -> Optional[str]:
     """The viable anchor Ossie qualifies uniquely, else the only closest viable candidate; ``None`` when no candidate
     determines the items and none is blocked by ambiguity, which is refused."""
-    possible = possible_determiners(items, candidates=candidates, datasets_by_name=datasets_by_name,
+    possible = possible_determiners(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
                                     associate=associate)
     verdicts = evaluate_candidates(items=items, candidates=possible, datasets_by_name=datasets_by_name,
                                    associate=associate)
