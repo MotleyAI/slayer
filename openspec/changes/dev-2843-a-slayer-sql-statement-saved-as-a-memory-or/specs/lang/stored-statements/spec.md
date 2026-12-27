@@ -43,12 +43,12 @@ refused.
 
 #### Scenario: A dataset read and saved back
 - **WHEN** a dataset saved from a statement is read through REST, the CLI and the Python client, and what was read
-  is saved back unchanged
+  is saved back without its `fields`, which a query-backed dataset's save refuses
 - **THEN** each save succeeds and the stored text and stages are unchanged
 
 #### Scenario: The stages were edited
 - **WHEN** a dataset saved from a statement is read through REST, a filter is added to its `source_queries`, and it
-  is saved back with its `source_statement`
+  is saved back with its `source_statement` and without its `fields`
 - **THEN** the save fails naming both fixes, and the stored dataset is unchanged
 
 #### Scenario: The text alone
