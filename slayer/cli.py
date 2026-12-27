@@ -102,7 +102,7 @@ from slayer.pg_facade.server import run_pg_serve
 from slayer.memories.help_rows import help_links, stored_help_rows, without_help_rows
 from slayer.search.service import SearchService, cypher_filter_deprecation
 from slayer.storage import migrations as _mig
-from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage
+from slayer.storage.base import StorageBackend, default_storage_path, resolve_storage, storage_base_dir
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.storage.upgrade import upgrade_store
 from slayer.live_schema.type_refinement import (
@@ -3143,10 +3143,7 @@ def _print_cube_import_summary(result: CubeConversionResult, *, include_hidden: 
 
 def _import_report_path(args, *, default_name: str) -> str:
     """``--report``, else ``default_name`` beside the storage."""
-    storage_base = _storage_path(args)
-    if storage_base.endswith(".db"):
-        storage_base = os.path.dirname(storage_base) or "."
-    return args.report or os.path.join(storage_base, default_name)
+    return args.report or os.path.join(storage_base_dir(_storage_path(args)), default_name)
 
 
 def _write_cube_report(result, args) -> str:

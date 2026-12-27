@@ -10,11 +10,15 @@ from typing import Any
 
 import pytest
 
+from slayer.async_utils import run_sync
+from slayer.core.models import DatasourceConfig
+from slayer.storage.sqlite_storage import SQLiteStorage
 from tests._cli_inprocess import run_cli_in_process
 from tests._lookml_fixtures import (
-    MODEL_HEAD, SHOP_PROJECT, dim, explore, import_shop, read_report, rerun_import, run_import, shop_project,
-    view, write_project,
+    MODEL_HEAD, REPORT_NAME, SHOP_DS, SHOP_PROJECT, SHOP_TABLES, dim, explore, import_shop, read_report,
+    rerun_import, run_import, shop_project, view, write_project,
 )
+from tests._ossie_gate_fixtures import file_provider
 
 ONE_OF_EACH = ("dimension: spot { type: location sql_latitude: ${TABLE}.amount ;; sql_longitude: ${TABLE}.amount ;; }\n"
                "  measure: amount_share { type: percent_of_total sql: ${total_amount} ;; }")
@@ -133,6 +137,27 @@ def test_the_command_lists_its_options() -> None:
     assert result.returncode == 0
     for option in ("--datasource", "--connection", "--project-path", "--storage", "--report"):
         assert option in result.stdout
+
+
+@pytest.mark.parametrize("form", ["{}.db", "{}.sqlite", "{}.sqlite3", "sqlite://{}.db"])
+def test_the_report_sits_beside_a_sqlite_store(tmp_path: Path, form: str) -> None:
+    database = file_provider("duckdb", tmp_path / "db", list(SHOP_TABLES)).path
+    store = tmp_path / form.format("slayer").removeprefix("sqlite://")
+    run_sync(SQLiteStorage(db_path=str(store)).save_datasource(
+        DatasourceConfig(name=SHOP_DS, type="duckdb", database=str(database))))
+    result = run_cli_in_process(["import-lookml", str(SHOP_PROJECT), "--datasource", SHOP_DS,
+                                 "--storage", form.format(tmp_path / "slayer")], uncaught_exit=True)
+    assert result.returncode == 0, result.stderr
+    assert read_report(tmp_path / REPORT_NAME)
+
+
+def test_the_report_sits_in_a_yaml_uri_store(tmp_path: Path) -> None:
+    imported = run_import(SHOP_PROJECT, tmp_path)
+    (imported.store / REPORT_NAME).unlink()
+    result = run_cli_in_process(["import-lookml", str(SHOP_PROJECT), "--datasource", SHOP_DS,
+                                 "--storage", f"yaml://{imported.store}"], uncaught_exit=True)
+    assert result.returncode == 0, result.stderr
+    assert read_report(imported.store / REPORT_NAME)
 
 
 def test_a_project_with_no_lookml_fails(tmp_path: Path) -> None:
