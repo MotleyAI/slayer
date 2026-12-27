@@ -4281,6 +4281,7 @@ class StorageBackend(ABC):
         query: SlayerQuery | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg matching MCP / REST
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         """Persist a memory. ``id=None`` allocates the next int-shaped id; a supplied id is charset-checked and upserts (original ``created_at`` preserved; a case-collision raises :class:`IdCollisionError` on YAML backends). ``description`` is an optional compact preview (capped on the model)."""
         if id is not None:
@@ -4306,6 +4307,7 @@ class StorageBackend(ABC):
             "description": description,
             "entities": list(entities),
             "query": query,
+            "query_statement": query_statement,
         }
         if preserved_created_at is not None:
             kwargs["created_at"] = preserved_created_at

@@ -248,6 +248,7 @@ Columns are matched by position. The result takes the column names of the first 
 |-----|------|--------------|
 | `source_queries` | list | The saved query list. A single query is a list of one. |
 | `query_variables` | object | Default values for the `{placeholders}` in `source_queries`. |
+| `source_statement` | string | The [SLayer SQL](../interfaces/slayer-sql.md#where-a-query-is-saved) statement the query was saved from, as written. |
 
 SLayer fills in the dataset's fields when you save it, one for each column of the last stage.
 
