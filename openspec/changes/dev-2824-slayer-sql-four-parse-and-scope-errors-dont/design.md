@@ -55,8 +55,8 @@ added and no harness changes.
     model-scoped metrics the clause resolves — not in `scope.unknown_column` alone. (codex)
 14. **Relation candidates are built in `Lowering.relation()`**, from the CTE scope, `time_spine`, the datasource filter
     and the resolver's models, and handed to the relation error. (codex)
-15. **`check_call` refuses only a name in no callable category** — built-ins, the datasource's custom aggregations, the
-    custom aggregations of the statement's extended datasets, granularities; reserved names, granularity calls and every
+15. **`check_call` refuses only a name in no callable category** — built-ins, the datasource's custom aggregations,
+    granularities; reserved names, granularity calls and every
     other refusal stay with the engine binder, keeping its precedence. (codex)
 16. **The refused relation token travels through `_StatementSyntax`** (its text and whether it is a keyword), set on
     every relation-name failure path and passed by `parse_statement()` into `SlayerSqlSyntaxError.relation_word`; the

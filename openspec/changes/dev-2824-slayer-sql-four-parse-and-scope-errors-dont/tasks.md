@@ -1,11 +1,11 @@
 ## 1. Tests (pr-tests stage)
 
-- [ ] 1.1 A fixture store holding `orders` (`order_total`, `ordered_at`), `customers`, a hidden dataset, a hidden field and measure, a tag-restricted `hr`, a dataset in a second datasource, and one store with more than 20 datasets; verify the fixture builds in-process (SQLite/DuckDB, unit tests)
-- [ ] 1.2 Tests for every scenario of `specs/lang/relations` and `specs/lang/statements`, failing on `main`; verify each fails for the missing guess / misplaced refusal, not for setup
-- [ ] 1.3 Tests for the `aggregations/functional-form`, `models/extended-metadata` and `queries/saved-measures` scenarios on the JSON route (`SUMM`, `DATEPART`, `customers.REGON`, hidden members unlisted); verify each fails on `main`
-- [ ] 1.4 A test that `core/names.py`'s guess helper ignores letter case, returns the declared spelling and gives no guess below the cutoff, and that a saved metric's unknown peer (`core/syntax.py` `_not_a_metric`) guesses ignoring case; verify they fail on `main`
-- [ ] 1.5 Extend the `tests/test_slayer_errors_on_surfaces.py` round-trip matrix with a relation, column and syntax error carrying a suggestion and a `relation_word`; verify the new rows fail on `main`
-- [ ] 1.6 The every-door scenario: the same relation guess through MCP, REST, the CLI, the Python client, the Postgres wire and Flight SQL; verify it fails on `main`
+- [x] 1.1 A fixture store holding `orders` (`order_total`, `ordered_at`), `customers`, a hidden dataset, a hidden field and measure, a tag-restricted `hr`, a dataset in a second datasource, and one store with more than 20 datasets; verify the fixture builds in-process (SQLite/DuckDB, unit tests)
+- [x] 1.2 Tests for every scenario of `specs/lang/relations` and `specs/lang/statements`, failing on `main`; verify each fails for the missing guess / misplaced refusal, not for setup
+- [x] 1.3 Tests for the `aggregations/functional-form`, `models/extended-metadata` and `queries/saved-measures` scenarios on the JSON route (`SUMM`, `DATEPART`, `customers.REGON`, hidden members unlisted); verify each fails on `main`
+- [x] 1.4 A test that `core/names.py`'s guess helper ignores letter case, returns the declared spelling and gives no guess below the cutoff, and that a saved metric's unknown peer (`core/syntax.py` `_not_a_metric`) guesses ignoring case; verify they fail on `main`
+- [x] 1.5 Extend the `tests/test_slayer_errors_on_surfaces.py` round-trip matrix with a relation, column and syntax error carrying a suggestion and a `relation_word`; verify the new rows fail on `main`
+- [x] 1.6 The every-door scenario: the same relation guess through MCP, REST, the CLI, the Python client, the Postgres wire and Flight SQL; verify it fails on `main`
 
 ## 2. The guess helper
 
@@ -24,7 +24,7 @@
 
 ## 4. The unknown-function check
 
-- [ ] 4.1 `CatalogResolver.check_call` in `lang/catalog.py`; `StorageCatalog.check_call` sharing one vocabulary function with `binding._unknown_function_error`; `RelationSnapshot.check_call` delegating; verify the custom-aggregation scenario (stored and `WITH EXTEND`) passes
+- [ ] 4.1 `CatalogResolver.check_call` in `lang/catalog.py`; `StorageCatalog.check_call` sharing one vocabulary function with `binding._unknown_function_error`; `RelationSnapshot.check_call` delegating; verify the custom-aggregation scenario (a direct call and one inside a `WITH EXTEND` metric) passes
 - [ ] 4.2 Call it from `lang/bind.py` `_call` before an `AggCall` is classified, the binder placing the error at its clause; verify the unknown-function scenarios in every clause pass
 
 ## 5. Finish

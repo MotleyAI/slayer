@@ -20,7 +20,7 @@ that names nothing suggests the closest visible name gives for a bare relation n
 
 ### Requirement: An unknown function is refused at its call
 A call whose name no function, aggregation, custom aggregation, transform or granularity of the statement's datasource
-resolves — the custom aggregations its `WITH EXTEND` entries add included — SHALL fail as the unknown-function error of
+resolves SHALL fail as the unknown-function error of
 `aggregations/functional-form`, placed at the clause of the call, before any check of that clause: never as a `GROUP
 BY` or `ORDER BY` ordinal naming an aggregate, a grouping key that is an aggregate, or an aggregate in `WHERE`. Every
 other refusal of a call SHALL stay as it is.
@@ -38,5 +38,5 @@ other refusal of a call SHALL stay as it is.
 - **THEN** it fails with the unknown-function error naming `XYZZY` and no `Did you mean`
 
 #### Scenario: Custom aggregations still run
-- **WHEN** a dataset of the datasource declares a custom aggregation `my_agg`, and one statement calls `my_agg(price)` while another adds `my_top` with `WITH EXTEND` and calls it
+- **WHEN** a dataset of the datasource declares a custom aggregation `my_agg`, and one statement calls `my_agg(price)` while another adds the metric `my_top AS my_agg(price)` with `WITH EXTEND` and reads `AGG(my_top)`
 - **THEN** each runs as before this change
