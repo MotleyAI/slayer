@@ -16,21 +16,6 @@ Every MCP tool's advertised description SHALL be at most 2048 characters, SHALL 
 - **WHEN** the server is built with a tool whose description exceeds 2048 characters
 - **THEN** the build fails with an error naming the tool and its length
 
-### Requirement: Server instructions fit the budget and name the help call
-The server `instructions` SHALL be at most 2048 characters, SHALL lead their query guidance with the rule in capitals — `ONE QUESTION = ONE QUERY.` followed by `Build the whole answer in a single \`query\` call.` — SHALL forbid splitting an answer into several queries, combining or recomputing query results by hand or in Python, and adding stages for what one stage can do, SHALL state that one query computes totals at any coarser grain and shares of them, ranks and top N per group, period-over-period changes, running totals, trailing windows, aggregates of aggregates and aggregates over several joined models together, SHALL give the reason in one plain sentence — each aggregate runs over its own model's rows, so one query never fans out or double counts — and SHALL give the exact `inspect` call that fetches the help topics. Building the server with over-budget instructions SHALL fail.
-
-#### Scenario: Instructions within budget and pointing at help
-- **WHEN** a client initializes a session
-- **THEN** the instructions are at most 2048 characters and contain an `inspect` call with `entity_type='help'` whose references are `help:<topic>` ids
-
-#### Scenario: Instructions give the fan-out reason
-- **WHEN** a client initializes a session
-- **THEN** the instructions state that each aggregate runs over its own model's rows, so one query never fans out or double counts
-
-#### Scenario: Instructions lead with the one-query rule
-- **WHEN** a client initializes a session
-- **THEN** the instructions contain `ONE QUESTION = ONE QUERY. Build the whole answer in a single \`query\` call.` followed by the prohibitions on splitting, recombining results by hand or in Python, and unnecessary stages
-
 ### Requirement: Every tool parameter is described in the input schema
 Every top-level property of every MCP tool's input schema SHALL carry a non-empty `description`, placed beside the property's type (including a `$ref` / `anyOf` type), not only inside a referenced definition.
 
@@ -41,65 +26,6 @@ Every top-level property of every MCP tool's input schema SHALL carry a non-empt
 #### Scenario: A parameter whose type is a referenced model keeps its own description
 - **WHEN** a tool parameter's type is a referenced schema definition (such as the `query` tool's `refine`)
 - **THEN** the property carries its own description next to the reference
-
-### Requirement: The query tool description is a capability map
-The `query` tool description SHALL open with `ONE QUESTION = ONE QUERY. Build the whole answer in a single \`query\` call.` and SHALL state, within the description budget: that SLayer writes the SQL and joins from a described result; that one query can put several grains on one row (shares of a group or of the grand total), rank and keep the top N per group, sort by values it does not display, compute period-over-period changes and trailing windows that read rows before `date_range` on their own, compute running totals, aggregate joined models' fields over their own rows without double counting, nest aggregates and chain stages; that the syntax is in the descriptions of the query object's fields, naming them; the exact batch `inspect` call for the full help reference; the three input forms (query object, list of stages, saved query-backed model name with `refine`); and that responses without a `limit` stop at 20 rows. It SHALL NOT claim that running totals read rows before `date_range`.
-
-#### Scenario: The capability list and pointers are visible
-- **WHEN** a client lists the server's tools
-- **THEN** the `query` description starts with the one-query rule, names the field descriptions to read, contains the batch help call, mentions `refine`, and states the 20-row cap, within 2048 characters
-
-#### Scenario: Running totals are not credited with look-back
-- **WHEN** a client reads the `query` description's capability list
-- **THEN** the look-back before `date_range` is attributed to period-over-period changes and trailing windows, not to running totals
-
-### Requirement: Query-language guidance lives on the owning schema field, once
-Each piece of query-language guidance SHALL appear in exactly one place across the `query` tool description and every description in its input schema (field- and definition-level), namely the field where an agent writes that value:
-- `metrics`: aggregation call form; `agg(x) FILTER (WHERE c)` aggregating only the rows where `c` holds; arithmetic combining aggregates over different models, with a cross-model ratio example rooted at customers; `partition_by=` with keys spelled like the query's dimensions (dotted paths), a share-of-group example and `partition_by=[]` for the grand total; `window=` with compact durations (`'90d'`, `'3m'`); nested aggregation; one line per transform (`cumsum`, `change` / `change_pct`, `time_shift`, `lag` / `lead`, `rank` / `dense_rank` with required direction, `ntile`, `consecutive_periods`); a joined model's aggregate is computed over that model's own rows and split per group by association across dimensions it cannot be attributed to, its total repeated on every group instead with `partition_by=[]`; aggregates over several child models in one query (orders and returns from customers) are each computed over their own rows; a child row without a parent counts in the NULL row of a parent dimension when that row exists and in an ungrouped total, and is never added again; an aggregate over a model no join path reaches from the population is computed over that model's own rows and repeated on every row, per bucket when a `time_spine` time dimension attributes it through that model's own axis, with an `unrelated_dataset` warning.
-- `dimensions`: group by naturally readable labels: a name, never an id alone unless ids are asked for, and the id and the name when a name may repeat.
-- `filters`: routing to row / aggregate / post-aggregation filtering; the SQL operators, including `IS [NOT] TRUE` / `IS [NOT] FALSE`, `IS [NOT] DISTINCT FROM` and `CAST`; the list functions `contains`, `contains_any` and `contains_all`; transforms in filters (top N per group via a rank); the anti-join (a joined model's key `is null`); the time-point forms.
-- `variables` (a query object's): a placeholder binds a literal value only — its text inside quotes (`'{s}'`), a number, numeric string or boolean in a bare slot, a list as the whole right-hand side of `IN` or as a list-function argument (an empty list only as a list-function argument) — and a placeholder in a name position is an error.
-- `order`: sorting by any aggregate or transform, displayed or not, with `limit` for top N; returning only the columns the question asks for, never adding the sort value to the measures.
-- `time_dimensions`: buckets without rows are absent; a time dimension on `time_spine.timestamp` with a lower `date_range` bound returns every bucket, empty ones included, and lines several models up on one time axis.
-- a time dimension's `date_range`: its forms; that `change`, `change_pct`, `time_shift` and `window=` read rows before the range (a forward `time_shift`, after it) so the range is not widened; that `cumsum` starts at the range start.
-- `population`: rooting at the model whose every row must appear when the question asks for every such row, with a named conditional aggregate; otherwise rooting where the facts are, so rows without facts drop out, or omitting it to infer the closest model determining every dimension and row-level condition column; a per-query column written as an expression in the position that uses it.
-- `name` (stages): what needs no stage (top N per group, averaging or bucketing per-entity totals, shares and totals); that a filter on a transform's value applies after it, which is computed over every row the other filters keep; that a stage is needed only to drop rows by a dimension or time condition that a cross-row value must still see, or to join or reuse a whole result, because a row filter or `date_range` applies before a running total, `lag` / `lead`, rank, `ntile`, `consecutive_periods` or `partition_by` total while `change`, `change_pct`, `time_shift` and `window=` read past `date_range` or a filter on their own time dimension only; and that an outer stage references inner dotted columns by their flattened `__` names.
-
-The one-query rule SHALL appear only in the server `instructions` and the `query` tool description. The gap-filling, several-child-models, parentless-child-row, cross-model-ratio, unrelated-model, projection, conditional-rooting and stage guidance SHALL also appear in no help topic and not in the server `instructions`; the instructions' fan-out reason SHALL appear only in the instructions. No description, the instructions or a help topic SHALL tell agents to use a stage to filter after a rank or window, to re-query a whole result, or to answer with one query only "whenever" it can.
-
-Fields that reuse another field's syntax (a refinement's clauses, a measure's `expression`) SHALL point to the owning field instead of repeating its guidance. Guidance too long for its field SHALL be cited by the exact `inspect` call of the help topic that holds it.
-
-#### Scenario: Each guidance marker has one owner
-- **WHEN** the `query` tool description and every description in its input schema are collected
-- **THEN** each guidance marker (for example the grand-total `partition_by=[]` example, the "rows before the range" rule, the flattened `__` stage-column rule, the stage rule, the readable-label rule) occurs in its owning field's description and nowhere else
-
-#### Scenario: New grammar guidance has one owner
-- **WHEN** the same texts are collected
-- **THEN** the `FILTER (WHERE` marker occurs only in `metrics`, the `IS DISTINCT FROM` and `contains_any` markers only in `filters`, the whole-`IN` list-binding marker only in a query object's `variables`, and the per-query-expression marker only in `population`
-
-#### Scenario: No inline-extension-column advice remains
-- **WHEN** the same texts are collected
-- **THEN** none mentions an extension's `columns` or an inline model, and none advises anything but an expression for adding a per-query column
-
-#### Scenario: Moved guidance has no second copy
-- **WHEN** the `query` tool description, every description in its input schema, the server instructions and every help topic body are collected
-- **THEN** each of the gap-filling (`time_spine.timestamp`), several-child-models, parentless-child-row, cross-model-ratio, unrelated-model, projection, conditional-rooting and stage-rule markers occurs only in its owning field's description, the fan-out-reason marker only in the instructions, and the one-query marker only in the instructions and the `query` description
-
-#### Scenario: No retired stage or one-query wording remains
-- **WHEN** the same texts are collected
-- **THEN** none tells agents to use stages to filter after a window or rank or to re-query a whole result, none says to answer with one query "whenever" it can, and no help topic keeps a "One query first" section or a "Typical uses" list of stages
-
-#### Scenario: Examples group by readable columns
-- **WHEN** the same texts are collected
-- **THEN** no example groups, partitions or flattens by a column whose name ends in `_id`
-
-#### Scenario: A refinement clause points to the query field
-- **WHEN** a client reads the `refine` argument's `metrics` description
-- **THEN** it refers to the query object's `metrics` instead of repeating its guidance
-
-#### Scenario: date_range is described
-- **WHEN** a client reads a time dimension's `date_range` description
-- **THEN** it states the accepted forms, that `change` / `change_pct` / `time_shift` / `window=` read rows before the range (a forward `time_shift`, after it), and that `cumsum` starts at the range start
 
 ### Requirement: Documented query idioms behave as documented
 Every query idiom given as an example in the tool or schema descriptions SHALL execute and return the documented result:
@@ -298,15 +224,15 @@ When a database failure stops the `query`, `create_dataset`, `validate_datasets`
 - **THEN** the result is not an error and reports that model with an `invalid_sql` finding
 
 ### Requirement: Documented examples are written qualified
-Every query, reference and expression example in the tool descriptions, their input schemas, the server instructions and the help topics SHALL be written in the qualified syntax of `queries/references`: every field and dataset metric written as `<dataset>.<name>` (or with an explicit route), every row count as `count(<dataset>.*)`, every later-stage reference as `<stage>.<column>`, and no bare name other than an alias declared by the same example.
+Every query-object, reference and expression example in the tool descriptions, their input schemas, the server instructions and the help topics SHALL be written in the qualified syntax of `queries/references`: every field and dataset metric written as `<dataset>.<name>` (or with an explicit route), every row count as `count(<dataset>.*)`, every later-stage reference as `<stage>.<column>`, and no bare name other than an alias declared by the same example. A SLayer SQL statement example SHALL be written as `lang/statements` reads it, where a name is resolved by the statement's `FROM` and `COUNT(*)` counts its rows.
 
 #### Scenario: No example uses a pre-2.0 spelling
-- **WHEN** every example query in the `query` tool description, its input schema, the server instructions and every help topic body is executed against a datasource seeded with the datasets it names
+- **WHEN** every example query in the `query` tool description, its input schema, the server instructions and every help topic body, of each flavour, is executed against a datasource seeded with the datasets it names
 - **THEN** none emits a `deprecated_input` warning
 
 #### Scenario: Unqualified row counts are not documented
 - **WHEN** the same texts are collected
-- **THEN** no example contains `count(*)`
+- **THEN** no query-object or expression example contains `count(*)`
 
 ### Requirement: create_datasource auto-ingest runs the idempotent ingest
 When the `create_datasource` tool auto-ingests, it SHALL ingest the datasource exactly as `ingest_datasource` would with the same scope: it SHALL create missing datasets and additively merge existing ones, never overwriting a stored dataset's user metadata. Its result SHALL be the datasource line ("Datasource '<name>' created" or "replaced", with the connection test message) followed by the same rendering `ingest_datasource` returns, failed key reads included, plus the explore hint when datasets were created. A database failure during the ingest SHALL be reported as "Auto-ingestion failed: <friendly database error>" after the datasource line.
@@ -577,14 +503,14 @@ No tool SHALL advertise an `outputSchema`. Tool results SHALL carry their text c
 - **THEN** each result has text content and no `structuredContent`, and the deprecated call's text carries its deprecation warning
 
 ### Requirement: The tool list fits a total size budget
-The surface size of a server SHALL be the sum, over its listed tools, of the characters of the tool description, of its input schema serialized as JSON and of its output schema serialized as JSON, if any. The surface size of the server with every tool and default options SHALL NOT exceed the total budget the test suite pins.
+The surface size of a server SHALL be the sum, over its listed tools, of the characters of the tool description, of its input schema serialized as JSON and of its output schema serialized as JSON, if any. For each flavour, the surface size of the server with every tool and otherwise default options SHALL NOT exceed the total budget the test suite pins for that flavour. The pinned budgets SHALL be at most 62,000 characters for either flavour.
 
 #### Scenario: The full surface is within budget
-- **WHEN** the surface size of a server with every tool is computed
-- **THEN** it is at most the pinned total budget
+- **WHEN** the surface size of a server with every tool is computed, for each flavour
+- **THEN** it is at most that flavour's pinned total budget
 
 ### Requirement: A surface-size report
-The repository SHALL provide a command that prints, for the tool surface `slayer mcp` would serve, each tool's surface size and estimated tokens (characters / 4, rounded up), a subtotal per tool group and the total. The command SHALL accept every option of `slayer mcp` that changes the tool surface, and report the surface served under it. Every served tool SHALL belong to exactly one group; a served tool missing from the groups SHALL fail the command.
+The repository SHALL provide a command that prints, for the tool surface `slayer mcp` would serve, the flavour, toolset and storage mode it measured, each tool's surface size and estimated tokens (characters / 4, rounded up), a subtotal per tool group and the total. The command SHALL accept every option of `slayer mcp` that changes the tool surface, the flavour and the toolset included, and report the surface served under it. Every served tool SHALL belong to exactly one group; a served tool missing from the groups SHALL fail the command.
 
 #### Scenario: The report adds up
 - **WHEN** the report runs with no options
@@ -597,3 +523,64 @@ The repository SHALL provide a command that prints, for the tool surface `slayer
 #### Scenario: The report takes every surface option
 - **WHEN** the options the report accepts are compared with the tool-surface options of `slayer mcp`
 - **THEN** they are the same
+
+#### Scenario: The report follows the flavour and the toolset
+- **WHEN** the report runs with `--flavor sql --toolset query`
+- **THEN** it names that flavour and toolset, lists exactly the seven tools of the `query` toolset, and its total equals the surface size of that server
+
+### Requirement: Server instructions hold the workflow and the one-query rule
+The server `instructions` SHALL be shorter than 1000 characters for every combination of flavour, toolset and
+read-only storage. They SHALL state the order in which the served tools are used to answer a question, SHALL state
+once that one question is answered by one `query` call, and SHALL give one `inspect` call with `entity_type='help'`
+whose references are `help:<topic>` ids of the served catalog. Everything they state SHALL also be stated by a tool
+description or a help topic. Building a server whose instructions reach 1000 characters SHALL fail.
+
+#### Scenario: Instructions within the limit
+- **WHEN** a client initializes a session, for each combination of the two flavours, the two toolsets and read-only
+  storage on or off
+- **THEN** the instructions are shorter than 1000 characters and contain an `inspect` call with
+  `entity_type='help'` whose references resolve in the served catalog
+
+#### Scenario: Instructions name the workflow's tools
+- **WHEN** a client initializes a session with a default server
+- **THEN** the instructions name `search`, `inspect` and `query`, in that order
+
+#### Scenario: Over-long instructions fail the build
+- **WHEN** a server is built with instructions of 1000 characters or more
+- **THEN** the build fails with an error naming the instructions and their length
+
+### Requirement: The query tool description fits its flavour
+The `query` tool description SHALL, within the description budget, describe the flavour's query language only: the
+query object in the `json` flavour, the SLayer SQL statement in the `sql` flavour. It SHALL state that a response
+without a limit stops at 20 rows, SHALL name the flavour's query-shape help topic, and SHALL NOT restate what a
+description in its input schema states.
+
+#### Scenario: The description of each flavour
+- **WHEN** a client lists the tools of a server of each flavour
+- **THEN** the `query` description is at most 2048 characters, contains `20`, and names `help:json_queries` in the
+  `json` flavour and `help:sql_queries` in the `sql` flavour
+
+#### Scenario: Examples in the description run
+- **WHEN** each example call in the `query` description of each flavour is run against a datasource seeded with the
+  datasets it names
+- **THEN** each succeeds
+
+### Requirement: Each language token has one owning field
+Each construct of the query language that an agent writes as a token (a keyword argument such as `partition_by=` or
+`window=`, a clause such as `FILTER (WHERE`, `WITH FILL`, `QUALIFY` or `PARTITION BY EXCLUDING`, a placeholder form)
+SHALL be explained in exactly one description across the `query` tool description and the descriptions in its input
+schema: the field where the agent writes it. A field that reuses another field's syntax (a refinement's clauses, a
+query-scoped metric's `expression`) SHALL point to the owning field. What a field cannot hold SHALL be cited by the
+`inspect` call of the help topic that holds it.
+
+#### Scenario: A token has one owner
+- **WHEN** the `query` tool description and every description in its input schema are collected, for each flavour
+- **THEN** each token of the flavour's owner table occurs in the description of its owning field and in no other
+
+#### Scenario: A refinement clause points to the query field
+- **WHEN** a client reads the `refine` argument's `metrics` description in the `json` flavour
+- **THEN** it refers to the query object's `metrics` and is at most 120 characters
+
+#### Scenario: Examples group by readable columns
+- **WHEN** the same texts and every help topic body are collected
+- **THEN** no example groups, partitions or flattens by a column whose name ends in `_id`

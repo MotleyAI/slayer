@@ -15,13 +15,14 @@ from mcp.client import Client
 from mcp.types import CallToolResult, TextContent, Tool
 
 from slayer.api.server import create_app
-from slayer.core.enums import DataType
+from slayer.core.enums import DataType, McpFlavor
 from slayer.core.models import DatasetField, DatasetMetric, DatasourceConfig, SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.inspect.service import VALID_ENTITY_TYPES
-from slayer.mcp.schema_compaction import compact_schema
+from slayer.mcp.schema_compaction import advertised_schema, compact_schema
 from slayer.mcp.server import create_mcp_server
+from slayer.mcp.texts import ADVERTISED_QUERY_ARGUMENTS
 from slayer.search.service import SEARCH_KINDS
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
@@ -106,6 +107,13 @@ async def _listed(tmp_path: Path) -> tuple[Any, dict[str, Tool]]:
     """The server and its tools as a client session lists them."""
     async with _connected(YAMLStorage(base_dir=str(tmp_path))) as (server, client):
         return server, {t.name: t for t in (await client.list_tools()).tools}
+
+
+def _advertised(name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """``schema`` as the default (JSON) flavour lists it: ``query`` keeps only its advertised arguments."""
+    if name != "query":
+        return schema
+    return advertised_schema(schema, properties=ADVERTISED_QUERY_ARGUMENTS[McpFlavor.JSON])
 
 
 def _argument_schema(server: Any, name: str) -> dict[str, Any]:
@@ -215,12 +223,12 @@ class TestCompaction:
     async def test_every_listed_schema_is_the_compaction_of_its_argument_model(self, tmp_path: Path) -> None:
         server, tools = await _listed(tmp_path)
         for name, tool in tools.items():
-            assert tool.input_schema == compact_schema(_argument_schema(server, name)), name
+            assert tool.input_schema == _advertised(name, compact_schema(_argument_schema(server, name))), name
 
     async def test_compaction_keeps_every_description(self, tmp_path: Path) -> None:
         server, tools = await _listed(tmp_path)
         for name, tool in tools.items():
-            assert _descriptions(tool.input_schema) == _descriptions(_argument_schema(server, name)), name
+            assert _descriptions(tool.input_schema) == _descriptions(_advertised(name, _argument_schema(server, name))), name
 
     async def test_one_schema_per_tool(self, tmp_path: Path) -> None:
         server, tools = await _listed(tmp_path)

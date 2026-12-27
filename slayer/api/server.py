@@ -1,10 +1,11 @@
 """FastAPI server for SLayer."""
 
 import contextlib
+import json
 import functools
 import logging
 import sys
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from typing import Any, Literal, TypeVar
 
@@ -30,7 +31,7 @@ from slayer import usage_reporting
 from slayer import otel
 from slayer.mcp.server import check_opened_read_only, create_mcp_server
 from slayer.core.deprecation import warn_deprecated
-from slayer.core.enums import Conformance, ResultBinding
+from slayer.core.enums import Conformance, McpFlavor, McpToolset, ResultBinding, strict_choice
 from slayer.core.errors import (
     AmbiguousDatasetError,
     MemoryNotFoundError,
@@ -51,6 +52,7 @@ from slayer.core.vocabulary import deprecated_spelling
 from slayer.core.warnings import SlayerWarning
 from slayer.live_schema import ingestion as engine_ingestion
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine, SlayerResponse
+from slayer.engine.slayer_sql import dataset_input, statement_queries
 from slayer.engine.response_meta import ResultColumn
 from slayer.database.client import SqlClientError
 from slayer.database.errors import DATABASE_FAILURES, database_failure_kind
@@ -68,7 +70,7 @@ from slayer.api.query_runner import (
 )
 from slayer.live_schema.schema_scope import validate_scope_args
 from slayer.inspect.service import InspectService
-from slayer.help import HelpCatalog, default_catalog
+from slayer.help import HelpCatalog, surface_catalog
 from slayer.memories.help_rows import without_help_rows
 from slayer.memories.service import MemoryService
 from slayer.ontology.documents import content_text, document_name
@@ -222,6 +224,63 @@ class DatasourcePriorityRequest(BaseModel):
     silently coercing them downstream.
     """
     priority: list[str] = []
+
+
+_DATASET_WRITES = (("/datasets", "post"), ("/datasets/{name}", "put"))
+_DATASET_INPUT = "SlayerDatasetInput"
+
+
+def _advertise_dataset_statements(app: FastAPI) -> None:
+    """The OpenAPI document listing the dataset writes' ``source_queries`` as stages or a SLayer SQL statement."""
+    generate = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        schema = generate()
+        components = schema.get("components", {}).get("schemas", {})
+        if "SlayerDataset" not in components:
+            return schema
+        listed = json.loads(json.dumps(components["SlayerDataset"]))
+        queries = listed["properties"]["source_queries"]
+        queries["anyOf"] = [*queries.get("anyOf", []), {"type": "string", "description": "A SLayer SQL statement."}]
+        components[_DATASET_INPUT] = listed
+        for path, method in _DATASET_WRITES:
+            operation = schema["paths"].get(path, {}).get(method)
+            if operation is not None:
+                operation["requestBody"]["content"]["application/json"]["schema"] = {
+                    "$ref": f"#/components/schemas/{_DATASET_INPUT}"}
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
+
+
+def _statement_dataset_route(engine: SlayerQueryEngine) -> type[APIRoute]:
+    """A route whose JSON body's ``source_queries`` may be a SLayer SQL statement, read as its stages before the
+    body is validated; a statement refused is a 400."""
+
+    class StatementDatasetRoute(APIRoute):
+        def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+            handler = super().get_route_handler()
+
+            async def read_statement(request: Request) -> Response:
+                try:
+                    body = await request.json()
+                except ValueError:
+                    return await handler(request)
+                if isinstance(body, dict) and isinstance(body.get("source_queries"), str):
+                    try:
+                        body = await dataset_input(engine, body)
+                    except SlayerError as exc:
+                        return JSONResponse(status_code=400, content={"detail": str(exc)})
+                    # Starlette caches both forms; FastAPI validates the cached one next.
+                    request._body = json.dumps(body).encode()  # pyright: ignore[reportPrivateUsage]
+                    request._json = body  # pyright: ignore[reportPrivateUsage]
+                return await handler(request)
+
+            return read_statement
+
+    return StatementDatasetRoute
 
 
 class SaveMemoryRequest(BaseModel):
@@ -497,16 +556,22 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     graphiql: bool = False,
     read_only_storage: bool = False,
     help_catalog: HelpCatalog | None = None,
+    flavor: McpFlavor | str = McpFlavor.JSON,
+    toolset: McpToolset | str = McpToolset.ALL,
 ) -> FastAPI:
     """The REST app with the MCP server at ``/mcp`` over Streamable HTTP, and over SSE at ``/mcp/sse`` (deprecated);
-    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route; ``help_catalog``
-    (default: the process default) serves the help topics."""
+    a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route; ``flavor`` and
+    ``toolset`` shape the MCP server; ``help_catalog`` (default: the built-in one of ``flavor``) serves the help
+    topics on both."""
+    flavor = strict_choice(McpFlavor, flavor, name="flavor")
+    toolset = strict_choice(McpToolset, toolset, name="toolset")
+    help_catalog = surface_catalog(help_catalog, flavor=flavor)
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
     if read_only_storage:
         check_opened_read_only(storage)
     if isinstance(storage, StorageBackend):
-        storage = without_help_rows(storage, catalog=help_catalog or default_catalog())
+        storage = without_help_rows(storage, catalog=help_catalog)
     # Built first: an invalid SLAYER_NOW must fail before any side effect.
     engine = SlayerQueryEngine(storage=storage, client_factory=client_factory)
     graphql_settings = GraphQLSettings.from_env()
@@ -546,7 +611,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         def register(endpoint: _Endpoint) -> _Endpoint:
             declared[(method, path)] = writes
             if not (writes and read_only_storage):
-                app.add_api_route(path, endpoint, methods=[method], **kwargs)
+                app.router.add_api_route(path, endpoint, methods=[method], **kwargs)
             return endpoint
 
         return register
@@ -559,7 +624,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     mcp = create_mcp_server(
         storage=storage, always_load_query=always_load_query, client_factory=client_factory,
         save_warning_providers=list(engine.save_warning_providers), read_only_storage=read_only_storage,
-        help_catalog=help_catalog,
+        help_catalog=help_catalog, flavor=flavor, toolset=toolset,
     )
     security = _transport_security(host)
     streamable = _StreamableHttp(mcp._lowlevel_server, security=security)
@@ -802,8 +867,10 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         data["metrics"] = [m.model_dump(exclude_none=True) for m in dataset.listed_metrics]
         return data
 
+    statement_dataset = _statement_dataset_route(engine)
+
     @route(
-        "POST", "/datasets", writes=True,
+        "POST", "/datasets", writes=True, route_class_override=statement_dataset,
         responses={400: {"description": "Dataset failed validation (e.g. user-supplied cache fields on a query-backed dataset, save-time SQL generation failure)."}},
     )
     async def create_dataset(dataset: SlayerDataset) -> dict[str, Any]:
@@ -817,7 +884,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         return {"status": "created", "name": dataset.name, "warnings": _dumped(notes)}
 
     @route(
-        "PUT", "/datasets/{name}", writes=True,
+        "PUT", "/datasets/{name}", writes=True, route_class_override=statement_dataset,
         responses={400: {"description": "Body name does not match path name, or dataset failed validation."}},
     )
     async def update_dataset(name: str, dataset: SlayerDataset) -> dict[str, Any]:
@@ -927,7 +994,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # Pass the engine so the search service's post-fusion
     # field-hit hook can auto-refresh stale categorical fields.
-    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog)
+    search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog,
+                                   statement_queries=statement_queries(engine))
 
     @route("GET", "/ontologies", writes=False)
     async def list_ontologies() -> list[dict[str, str]]:
@@ -1220,7 +1288,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     # ---------- Memory endpoints ------------------------------
 
-    memory_service = MemoryService(storage=storage, help_catalog=help_catalog)
+    memory_service = MemoryService(storage=storage, help_catalog=help_catalog,
+                                   statement_queries=statement_queries(engine))
 
     @route(
         "POST", "/memories", writes=True,
@@ -1322,4 +1391,5 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
 
     _add_old_routes(app, declared=declared)
     _check_declared(app, declared=declared)
+    _advertise_dataset_statements(app)
     return app

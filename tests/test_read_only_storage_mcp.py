@@ -149,7 +149,6 @@ class TestAgentText:
         async with _client(read_only("yaml", seeded)) as client:
             instructions = client.instructions or ""
         assert len(instructions) <= MAX_TOOL_DESCRIPTION_CHARS
-        assert re.search(r"inspect\(reference=\[?'help:intro'.*?entity_type='help'", instructions)
 
     async def test_describe_datasource_names_no_hidden_tool(self, seeded: Path) -> None:
         async with _client(read_only("yaml", seeded)) as client:
