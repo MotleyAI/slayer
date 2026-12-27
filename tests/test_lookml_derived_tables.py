@@ -144,6 +144,15 @@ def test_two_models_sharing_a_derived_table_keep_the_first_ones(tmp_path: Path) 
     second = MODEL_HEAD + "\n" + explore("orders", JOIN_CUSTOMERS, "sql_always_where: ${orders.status} = 'paid' ;;")
     imported = _import(tmp_path, **{"zz.model.lkml": second})
     assert _rows(imported) == TOTALS
+    assert imported.entries("customer_totals", "zz", "reads differently", severity="info")
+
+
+def test_a_derived_fields_access_grant_is_reported(tmp_path: Path) -> None:
+    totals = _totals().replace("dimension: total { type: number }",
+                               "dimension: total { type: number required_access_grants: [finance] }")
+    imported = _import(tmp_path, totals=totals)
+    assert _rows(imported) == TOTALS
+    assert imported.entries("customer_totals", "total", "required_access_grants", severity="unconverted")
 
 
 @pytest.mark.parametrize(("line", "names"), [

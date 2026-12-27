@@ -282,6 +282,22 @@ def test_an_override_constant(tmp_path: Path, export: str, want: str) -> None:
     assert bool(imported.entries("prefix", "override_constant", severity="unconverted")) == (export == "none")
 
 
+def test_an_override_from_a_project_declared_after_the_included_file(tmp_path: Path) -> None:
+    """``middle`` overrides ``common``'s constant; the model includes a ``common`` file and never one of ``middle``."""
+    project, common = _with_common(tmp_path, 'local_dependency: {\n  project: "middle"\n}\n')
+    regions = common / "views" / "regions.view.lkml"
+    regions.write_text(regions.read_text(encoding="utf-8").replace("sql_table_name: regions ;;",
+                                                                   "sql_table_name: @{prefix}regions ;;"))
+    (common / "manifest.lkml").write_text('project_name: "common"\n\nconstant: prefix { value: "" '
+                                          'export: override_optional }\n', encoding="utf-8")
+    middle = write_project(tmp_path / "middle", {"manifest.lkml": (
+        'project_name: "middle"\n\nlocal_dependency: {\n  project: "common"\n'
+        '  override_constant: prefix { value: "main." }\n}\n')})
+    imported = run_import(project, tmp_path, args=["--datasource", SHOP_DS, "--project-path", f"common={common}",
+                                                   "--project-path", f"middle={middle}"])
+    assert imported.stored("regions_view").source == "main.regions"
+
+
 @DEPENDENCIES
 def test_a_project_that_is_not_found(tmp_path: Path, dependency: str) -> None:
     project, _ = _with_common(tmp_path, dependency)

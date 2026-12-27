@@ -139,3 +139,15 @@ def test_a_parameter_and_a_user_attribute_of_one_name(tmp_path: Path) -> None:
     imported = import_shop(tmp_path, files={"views/both.view.lkml": both})
     assert "both_view" not in imported.names()
     assert imported.entries("both", "order_status", "user attribute", severity="dropped")
+
+
+def test_a_user_attribute_named_as_a_parameter_of_the_table_it_reads(tmp_path: Path) -> None:
+    inner = _derived("by_status", "status = {% parameter order_status %}",
+                     'parameter: order_status { type: string default_value: "paid" }')
+    outer = view("mine_by_status", "derived_table: { sql: SELECT id, amount FROM ${by_status.SQL_TABLE_NAME} AS s "
+                 "WHERE '{{ _user_attributes['order_status'] }}' <> '' ;; }", dim("id"), dim("amount"), table="")
+    imported = import_shop(tmp_path, files={"views/by_status.view.lkml": inner,
+                                            "views/mine_by_status.view.lkml": outer})
+    assert "by_status_view" in imported.names()
+    assert "mine_by_status_view" not in imported.names()
+    assert imported.entries("mine_by_status", "order_status", "user attribute", severity="dropped")

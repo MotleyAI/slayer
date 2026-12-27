@@ -46,7 +46,7 @@ class Templated(BaseModel):
     filter_field: bool = False
 
 
-def _claim(variables: dict[str, Variable], variable: Variable) -> None:
+def claim(variables: dict[str, Variable], variable: Variable) -> None:
     """``variable`` added to ``variables``; one name standing for two things is refused."""
     held = variables.setdefault(variable.name, variable)
     if held.origin != variable.origin:
@@ -130,7 +130,7 @@ def _output(expression: str, *, place: Place, variables: dict[str, Variable]) ->
     if place in ("field", "table"):
         raise LiquidRefused(f"the user attribute {found.group(1)!r} sits where SLayer takes no variable")
     name = found.group(1)
-    _claim(variables, Variable(name=name, required=True, origin=f"the user attribute {name!r}"))
+    claim(variables, Variable(name=name, required=True, origin=f"the user attribute {name!r}"))
     return "{" + name + "}"
 
 
@@ -148,7 +148,7 @@ def _parameter(name: str, *, place: Place, lookup: Callable[[str | None, str], T
         raise LiquidRefused(f"parameter {name!r} is of type {found.kind}, whose value is SQL rather than a value")
     if place in ("field", "table"):
         raise LiquidRefused(f"parameter {name!r} sits where SLayer takes no variable")
-    _claim(variables, Variable(name=found.variable, default=found.default, origin=f"parameter {found.variable!r}"))
+    claim(variables, Variable(name=found.variable, default=found.default, origin=f"parameter {found.variable!r}"))
     placeholder = "{" + found.variable + "}"
     return f"'{placeholder}'" if found.kind in _QUOTED_KINDS else placeholder
 
@@ -162,7 +162,7 @@ def _date_bound(name: str, *, end: bool, place: Place, lookup: Callable[[str | N
         raise LiquidRefused(f"filter {name!r} sits where SLayer takes no variable")
     variable = f"{found.variable}_{'end' if end else 'start'}"
     bound = "end" if end else "start"
-    _claim(variables, Variable(name=variable, required=True, origin=f"the {bound} of filter {found.variable!r}"))
+    claim(variables, Variable(name=variable, required=True, origin=f"the {bound} of filter {found.variable!r}"))
     return "'{" + variable + "}'"
 
 
@@ -176,7 +176,7 @@ def _condition(name: str, body: str, *, place: Place, lookup: Callable[[str | No
                             f"optional condition")
     if has_liquid(body):
         raise LiquidRefused(f"{{% condition {name} %}} holds Liquid")
-    _claim(variables, Variable(name=found.variable, origin=f"{'filter' if found.filter_field else 'parameter'} "
+    claim(variables, Variable(name=found.variable, origin=f"{'filter' if found.filter_field else 'parameter'} "
                                                            f"{found.variable!r}"))
     return "{? " + body.strip() + " IN ({" + found.variable + "}) ?}"
 

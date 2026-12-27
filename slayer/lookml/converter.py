@@ -14,7 +14,7 @@ from slayer.importers.column_types import LiveDatasource
 from slayer.importers.physical import UndecidableIdentifierCaseError
 from slayer.lookml.explores import ExplorePlan, ExplorePlanner
 from slayer.lookml.expressions import Folder
-from slayer.lookml.liquid import Templated, default_value
+from slayer.lookml.liquid import Templated, Variable, default_value
 from slayer.lookml.models import LookmlModel
 from slayer.lookml.report import LookmlImportReport
 from slayer.lookml.views import Context, DerivedSource, Name, ViewBuild
@@ -221,7 +221,7 @@ class _DerivedTables:
             assert derived is not None
             first = next((d for d in self.plan_out.derived if d.dataset == build.dataset_name), None)
             if first is not None:
-                if first.source != derived:
+                if first.source != derived or not self._same_explore(first, derived.explore):
                     self.plan_out.report.add("info", "views", f"View {view!r} reads differently in models "
                                              f"{first.model!r} and {self.model.name!r}; model {first.model!r}'s "
                                              f"imports.", model=self.model.name, view=view)
@@ -234,6 +234,13 @@ class _DerivedTables:
             self.plan_out.derived.append(DerivedPlan(
                 model=self.model.name, view=view, dataset=build.dataset_name, source=derived,
                 explore=derived.explore, population=population, description=build.view.get("description")))
+
+    def _same_explore(self, first: DerivedPlan, explore: str) -> bool:
+        """Whether this model's explore ``explore`` reads the rows ``first``'s does."""
+        theirs = next((e for e in self.plan_out.explores if e.model == first.model and e.explore == first.explore
+                       and not e.hidden), None)
+        ours = self.explores.get(explore)
+        return theirs is not None and ours is not None and _rows_of(theirs) == _rows_of(ours)
 
     def _population(self, view: str, derived: DerivedSource) -> tuple[str, str | None]:
         """``(composite the query reads, why it does not import)``."""
@@ -257,16 +264,20 @@ class _DerivedTables:
         return hidden.name, None
 
 
-def _table_of(builds: dict[str, ViewBuild], name: str) -> tuple[str, dict[str, Any]] | None:
-    """What ``${name.SQL_TABLE_NAME}`` reads, the view's table or its query in parentheses, with its variable
-    defaults."""
+def _rows_of(explore: ExplorePlan) -> dict[str, Any]:
+    """What decides the rows of ``explore``: everything but its names and presentation."""
+    return explore.model_dump(exclude={"name", "model", "file", "hidden", "description", "label"})
+
+
+def _table_of(builds: dict[str, ViewBuild], name: str) -> tuple[str, list[Variable]] | None:
+    """What ``${name.SQL_TABLE_NAME}`` reads, the view's table or its query in parentheses, with its variables."""
     build = builds.get(name)
     if build is None:
         return None
     build.prepare()
     if build.dropped or build.source is None or build.table_text is None:
         return None
-    return build.table_text, dict(build.variables)
+    return build.table_text, list(build.liquid.values())
 
 
 def _templated(model: LookmlModel, own: str, view: str | None, name: str, *,

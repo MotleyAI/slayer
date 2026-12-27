@@ -1318,17 +1318,6 @@
     "view": "users"
   },
   {
-    "category": "presentation",
-    "dataset_name": "users_view",
-    "field": "country",
-    "file": "views/raw/users.view.lkml",
-    "fragment": "dimension: country { type: string description: The country where the user resides. ;; sql: ${TABLE}.country ;; label: Country group_label: Geography links: [{ label: 🍩 Country User Distribution (Pie) ;; url: {% assign vis_config = '{\n    \\\"type\\\": \\\"looker_pie\\\",\n    \\\"value_labels\\\": \\\"legend\\\",\n    \\\"label_type\\\": \\\"labPer\\\",\n    \\\"inner_radius\\\": 50,\n    \\\"show_view_names\\\": false\n  }' %}{{ ...",
-    "message": "Dimension users.country keeps links in meta; SLayer has no such setting.",
-    "model": "enterprise_analytics",
-    "severity": "info",
-    "view": "users"
-  },
-  {
     "category": "required_access_grants",
     "dataset_name": "users_view",
     "field": "full_name",
@@ -1337,6 +1326,17 @@
     "message": "Dimension users.full_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
     "model": "enterprise_analytics",
     "severity": "unconverted",
+    "view": "users"
+  },
+  {
+    "category": "presentation",
+    "dataset_name": "users_view",
+    "field": "country",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: country { type: string description: The country where the user resides. ;; sql: ${TABLE}.country ;; label: Country group_label: Geography links: [{ label: 🍩 Country User Distribution (Pie) ;; url: {% assign vis_config = '{\n    \\\"type\\\": \\\"looker_pie\\\",\n    \\\"value_labels\\\": \\\"legend\\\",\n    \\\"label_type\\\": \\\"labPer\\\",\n    \\\"inner_radius\\\": 50,\n    \\\"show_view_names\\\": false\n  }' %}{{ ...",
+    "message": "Dimension users.country keeps links in meta; SLayer has no such setting.",
+    "model": "enterprise_analytics",
+    "severity": "info",
     "view": "users"
   },
   {
@@ -1567,17 +1567,6 @@
     "view": "users"
   },
   {
-    "category": "presentation",
-    "dataset_name": "users_view",
-    "field": "country",
-    "file": "views/raw/users.view.lkml",
-    "fragment": "dimension: country { type: string description: The country where the user resides. ;; sql: ${TABLE}.country ;; label: Country group_label: Geography links: [{ label: 🍩 Country User Distribution (Pie) ;; url: {% assign vis_config = '{\n    \\\"type\\\": \\\"looker_pie\\\",\n    \\\"value_labels\\\": \\\"legend\\\",\n    \\\"label_type\\\": \\\"labPer\\\",\n    \\\"inner_radius\\\": 50,\n    \\\"show_view_names\\\": false\n  }' %}{{ ...",
-    "message": "Dimension users.country keeps links in meta; SLayer has no such setting.",
-    "model": "app",
-    "severity": "info",
-    "view": "users"
-  },
-  {
     "category": "required_access_grants",
     "dataset_name": "users_view",
     "field": "full_name",
@@ -1586,6 +1575,17 @@
     "message": "Dimension users.full_name declares required_access_grants: a security rule, which was not converted; every user who can read the datasource reads it.",
     "model": "app",
     "severity": "unconverted",
+    "view": "users"
+  },
+  {
+    "category": "presentation",
+    "dataset_name": "users_view",
+    "field": "country",
+    "file": "views/raw/users.view.lkml",
+    "fragment": "dimension: country { type: string description: The country where the user resides. ;; sql: ${TABLE}.country ;; label: Country group_label: Geography links: [{ label: 🍩 Country User Distribution (Pie) ;; url: {% assign vis_config = '{\n    \\\"type\\\": \\\"looker_pie\\\",\n    \\\"value_labels\\\": \\\"legend\\\",\n    \\\"label_type\\\": \\\"labPer\\\",\n    \\\"inner_radius\\\": 50,\n    \\\"show_view_names\\\": false\n  }' %}{{ ...",
+    "message": "Dimension users.country keeps links in meta; SLayer has no such setting.",
+    "model": "app",
+    "severity": "info",
     "view": "users"
   },
   {
@@ -1686,6 +1686,13 @@
     "model": "app",
     "severity": "info",
     "view": "order_items"
+  },
+  {
+    "category": "views",
+    "message": "View 'user_order_facts' reads differently in models 'enterprise_analytics' and 'app'; model 'enterprise_analytics''s imports.",
+    "model": "app",
+    "severity": "info",
+    "view": "user_order_facts"
   },
   {
     "category": "view_dropped",

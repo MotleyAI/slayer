@@ -27,7 +27,7 @@ from slayer.importers.physical import PhysicalIndex, finished_fields, raw_name, 
 from slayer.lookml import timeframes
 from slayer.lookml.expressions import Folder, Refused, bare_identifier, parses, wrapped
 from slayer.lookml.filters import FilterKind, FilterRefused, condition
-from slayer.lookml.liquid import LiquidRefused, Templated, has_liquid, translate
+from slayer.lookml.liquid import LiquidRefused, Templated, Variable, claim, has_liquid, translate
 from slayer.lookml.models import LookmlModel, LookmlView
 from slayer.lookml.refs import Ref, find_refs, replace_refs
 from slayer.lookml.report import LookmlImportReport, fragment
@@ -135,7 +135,7 @@ class Context(BaseModel):
     report: LookmlImportReport
     folder: Folder
     templated: Callable[[str, str | None, str], Templated | None]
-    table_of: Callable[[str], tuple[str, dict[str, Any]] | None]
+    table_of: Callable[[str], tuple[str, list[Variable]] | None]
     offline_noted: set[str] = Field(default_factory=set)
 
     @property
@@ -229,6 +229,7 @@ class ViewBuild:
         self.used: set[str] = set()
         self.primary_key: str | None = None
         self.variables: dict[str, Any] = {}
+        self.liquid: dict[str, Variable] = {}
         self.source: str | None = None
         self.live: LiveSource | None = None
         self.derived: DerivedSource | None = None
@@ -286,7 +287,7 @@ class ViewBuild:
         for name in self._measure_order():
             self._measure(name, self.measures[name])
 
-    def _report_unmapped(self) -> None:
+    def _report_access_grants(self) -> None:
         for kind, key in (("dimension", "dimensions"), ("dimension_group", "dimension_groups"), ("measure", "measures")):
             for entry in self.view.named(key):
                 if entry.get("required_access_grants"):
@@ -294,6 +295,10 @@ class ViewBuild:
                                 f"{self.view.name}.{entry['name']} declares required_access_grants: a security rule, "
                                 f"which was not converted; every user who can read the datasource reads it.",
                                 field=entry["name"], entry=entry, kind=kind)
+
+    def _report_unmapped(self) -> None:
+        for kind, key in (("dimension", "dimensions"), ("dimension_group", "dimension_groups"), ("measure", "measures")):
+            for entry in self.view.named(key):
                 extra = {k: v for k, v in entry.items() if k not in _FIELD_KEYS}
                 if entry.get("value_format_name") and (kind == "measure" or
                                                        str(entry["value_format_name"]) not in _FORMATS):
@@ -336,32 +341,38 @@ class ViewBuild:
         self.live = self._live(sql_table=folded)
 
     def _derived_sql(self, sql: str) -> str:
-        def table(ref: Ref) -> str:
-            if ref.kind != "sql_table_name":
-                raise Refused(f"its derived table reads {ref.text}, which is no other view's table")
-            found = self.ctx.table_of(str(ref.view))
-            if found is None:
-                raise Refused(f"its derived table reads {ref.text}, a view that did not import")
-            text, defaults = found
-            for name, default in defaults.items():
-                self.variables.setdefault(name, default)
-            return text
-
         try:
             translated = translate(sql, place="source", lookup=lambda view, name: self.ctx.templated(
                 self.view.name, view, name))
         except LiquidRefused as exc:
             raise Refused(f"its derived table's Liquid has no SLayer form: {exc}") from exc
-        for variable in translated.variables:
+        held = {v.name: v for v in translated.variables}
+        text = replace_refs(self.ctx.folder.fold(translated.text), lambda ref: self._other_table(ref, held=held))
+        self.liquid = held
+        for variable in held.values():
             if not variable.required and variable.default is not None:
                 self.variables[variable.name] = variable.default
-        text = replace_refs(self.ctx.folder.fold(translated.text), table)
         try:
             statements = [t for t in sqlglot.parse(render_probe_text(text), read=self.ctx.sqlglot) if t is not None]
         except (SqlglotError, ValueError) as exc:
             raise Refused(f"its derived table's SQL does not parse ({type(exc).__name__})") from exc
         if len(statements) != 1 or not is_read_only_query(statements[0]):
             raise Refused("its derived table's SQL is not one read-only query")
+        return text
+
+    def _other_table(self, ref: Ref, *, held: dict[str, Variable]) -> str:
+        """What a derived table's ``${view.SQL_TABLE_NAME}`` reads, its variables claimed in ``held``."""
+        if ref.kind != "sql_table_name":
+            raise Refused(f"its derived table reads {ref.text}, which is no other view's table")
+        found = self.ctx.table_of(str(ref.view))
+        if found is None:
+            raise Refused(f"its derived table reads {ref.text}, a view that did not import")
+        text, inner = found
+        try:
+            for variable in inner:
+                claim(held, variable)
+        except LiquidRefused as exc:
+            raise Refused(f"its derived table's Liquid has no SLayer form: {exc}") from exc
         return text
 
     def _live(self, *, sql_table: str | None = None, sql: str | None = None) -> LiveSource | None:
@@ -931,7 +942,10 @@ class ViewBuild:
     # -- the dataset ---------------------------------------------------------------------------------------------
     def finish(self) -> SlayerDataset | None:
         """The view's dataset, its fields typed and every field and metric that cannot be read dropped."""
-        if self.dropped or self.derived is not None:
+        if self.dropped:
+            return None
+        self._report_access_grants()
+        if self.derived is not None:
             return None
         self._report_unmapped()
         self._drop_unreadable()

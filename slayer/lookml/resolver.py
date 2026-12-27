@@ -92,6 +92,9 @@ class _Resolver:
         self.owners: dict[Path, _Project] = {}
         self.notices: list[Notice] = []
         self._read_manifest(self.root)
+        self._load_dependencies(self.root)
+        for project in self.projects.values():
+            self._override(project)
 
     # -- files -------------------------------------------------------------------------------------------------
     def _read_manifest(self, project: _Project) -> None:
@@ -107,7 +110,7 @@ class _Resolver:
     def _override(self, project: _Project) -> None:
         """The constants of imported ``project`` that its importers' ``override_constant`` set, where it allows."""
         given: dict[str, str] = {}
-        for importer in (self.root, *self.projects.values()):
+        for importer in (*self.projects.values(), self.root):  # the root's override wins
             given.update(importer.overrides.get(project.label, {}))
         for name, value in given.items():
             if project.exports.get(name) in ("override_optional", "override_required"):
@@ -137,16 +140,27 @@ class _Resolver:
         self.parsed[path] = _substituted(raw, project.constants) if raw is not None else None
         return self.parsed[path]
 
+    def _base(self, name: str) -> Path:
+        given = self.project_paths.get(name)
+        return Path(given) if given is not None else self.root.root.parent / name
+
+    def _load(self, name: str) -> _Project:
+        project = _Project(self._base(name).resolve(), label=name)
+        self.projects[name] = project
+        self._read_manifest(project)
+        return project
+
+    def _load_dependencies(self, importer: _Project) -> None:
+        """Every project ``importer`` declares, and theirs, read before any file so each override is known."""
+        for name in importer.overrides:
+            if name not in self.projects and self._base(name).is_dir():
+                self._load_dependencies(self._load(name))
+
     def _other(self, name: str) -> _Project:
         if name not in self.projects:
-            given = self.project_paths.get(name)
-            base = Path(given) if given is not None else self.root.root.parent / name
-            if not base.is_dir():
+            if not self._base(name).is_dir():
                 raise _MissingProject(name)
-            project = _Project(base.resolve(), label=name)
-            self.projects[name] = project
-            self._read_manifest(project)
-            self._override(project)
+            self._override(self._load(name))
         return self.projects[name]
 
     def _matches(self, pattern: str, *, file: Path, project: _Project) -> tuple[list[Path], _Project]:
