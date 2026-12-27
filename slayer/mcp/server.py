@@ -1206,7 +1206,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             table_params = {
                 k: v for k, v in {
                     "source": source or next(iter(given_source.values()), None), "data_source": data_source,
-                    "fields": fields, "metrics": metrics, "aggregations": aggregations,
+                    "composite": composite, "fields": fields, "metrics": metrics, "aggregations": aggregations,
                 }.items()
                 if v
             }
@@ -1528,9 +1528,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if default_time_dimension is not None:
             dataset.default_time_dimension = default_time_dimension
             changes.append(f"set default_time_dimension to '{default_time_dimension}'")
-        if (source is not None or table is not None) and source_queries is not None:
+        if sum((source is not None or table is not None, source_queries is not None, composite is not None)) > 1:
             return (
-                "Specify at most one of 'source' or 'source_queries' "
+                "Specify at most one of 'source', 'source_queries' or 'composite' "
                 "when editing a dataset — the source modes are mutually exclusive."
             )
         if isinstance(source_queries, str):
@@ -1628,7 +1628,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         # --- Source switch: after the removals, so the switched dataset is checked without them ---
         if source is not None:
-            dataset.assign(source=source, source_queries=None)
+            dataset.assign(source=source, source_queries=None, composite=None)
             dataset_level_change = True
             changes.append(f"set source to '{source}'")
         if table is not None:
@@ -1641,8 +1641,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             changes.append("set composite")
         if source_queries is not None:
             # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
-            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source=None, fields=[],
-                           primary_key=[], unique_keys=[])
+            dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source=None, composite=None,
+                           fields=[], primary_key=[], unique_keys=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
 
