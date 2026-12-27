@@ -1649,7 +1649,6 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             changes.append(f"set source to '{source}'")
         if table is not None:
             dataset.assign_table(table)
-            dataset.assign(composite=None)
             dataset_level_change = True
             changes.append(f"set source to '{table}'")
         if composite is not None:

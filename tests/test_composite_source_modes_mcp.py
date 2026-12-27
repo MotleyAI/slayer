@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests._composite_shop import SHOP_DS, Backend, customer_def, shop_engine
 from tests._dataset_access_fixtures import mcp_text
 
@@ -41,3 +43,15 @@ async def test_edit_switches_a_composite_to_source_queries(tmp_path: Path) -> No
     assert stored is not None
     assert stored.composite is None
     assert stored.source_queries is not None
+
+
+async def test_edit_switches_a_composite_to_a_table(tmp_path: Path) -> None:
+    async with shop_engine(backend=ONE, base=tmp_path, composites=[customer_def()]) as engine:
+        with pytest.warns((DeprecationWarning, FutureWarning), match="sql_table"):
+            reply = await mcp_text(engine.storage, "edit_dataset", dataset_name="customer", data_source=SHOP_DS,
+                                   sql_table="profiles", remove={"fields": ["plan", "channel", "zone"]})
+        stored = await engine.storage.get_dataset("customer", data_source=SHOP_DS)
+    assert '"success": true' in reply, reply
+    assert stored is not None
+    assert stored.composite is None
+    assert stored.source == "profiles"
