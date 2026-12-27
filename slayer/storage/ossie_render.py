@@ -487,7 +487,7 @@ class OssieRenderer:
             assert rendered_sql is not None
             return rendered_sql, ext.SourceStructure(
                 source_queries=[q.model_dump(mode="json", exclude_none=True) for q in dataset.source_queries],
-                query_variables=dict(dataset.query_variables),
+                query_variables=dict(dataset.query_variables), source_statement=dataset.source_statement,
             )
         table, query = dataset.source_table(self.dialect), dataset.source_query(self.dialect)
         structure = ext.SourceStructure(sql_table=table, source_kind=dataset.source_kind, sql=query,

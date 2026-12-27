@@ -92,6 +92,8 @@ class Memory(BaseModel):
     description: str | None = None
     entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
+    #: The SLayer SQL statement ``query`` was saved from, as written.
+    query_statement: str | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     # Runtime-only: link destinations the access view withholds from its reader; they read as dangling.
     _withheld_links: frozenset[str] = PrivateAttr(default_factory=frozenset)
@@ -139,6 +141,12 @@ class Memory(BaseModel):
             raise ValueError("learning must be a non-empty string.")
         return value
 
+    @model_validator(mode="after")
+    def _statement_has_its_query(self) -> "Memory":
+        if self.query_statement is not None and self.query is None:
+            raise ValueError("query_statement is the statement query was saved from; a memory without a query holds none.")
+        return self
+
     @field_validator("description", mode="before")
     @classmethod
     def _normalise_description(cls, value: Any) -> Any:
@@ -184,7 +192,7 @@ class Memory(BaseModel):
     def withholding(self, links: frozenset[str], *, query: bool = False) -> "Memory":
         """A copy whose ``links`` read as dangling: not among its entities; with ``query``, without its query, its tags
         still read as extracted from it."""
-        out = self.model_copy(deep=True, update={"query": None} if query else None)
+        out = self.model_copy(deep=True, update={"query": None, "query_statement": None} if query else None)
         out._withheld_links = links
         out._query_withheld = query or self._query_withheld
         return out

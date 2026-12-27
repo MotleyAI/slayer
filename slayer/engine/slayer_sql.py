@@ -7,13 +7,13 @@ from collections.abc import Generator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
 from slayer.core.enums import BUILTIN_AGGREGATIONS, CAST_TYPES, RESERVED_NAMES, Conformance, DataType, normalize_aggregation_name
 from slayer.core.errors import (
-    AmbiguousDatasetError, QueryTypeError, SlayerSqlSyntaxError, SlayerSqlValueError, SubqueryCardinalityError,
-    UnstorableStatementError,
+    AmbiguousDatasetError, QueryTypeError, SlayerSqlSyntaxError, SlayerSqlValueError, StatementMismatchError,
+    SubqueryCardinalityError, UnstorableStatementError,
 )
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
@@ -27,6 +27,7 @@ from slayer.core.syntax import (
 )
 from slayer.engine.binding import callable_names, unknown_function_error
 from slayer.engine.extensions import naming_datasets
+from slayer.engine.legacy_references import qualified_input
 from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
@@ -303,36 +304,104 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, d
     return conversion.model_copy(update={"warnings": [*conversion.warnings, *deprecated]})
 
 
-#: A statement read as the JSON queries it stores as, stages first.
-StatementQueries = Callable[[str], Awaitable[List[Dict[str, Any]]]]
+class StoredStatement(BaseModel):
+    """A statement as a save stores it: its text as given, and the JSON queries it converts to, stages first."""
+
+    text: str
+    queries: List[Dict[str, Any]]
 
 
-async def stored_queries(engine: "SlayerQueryEngine", text: str) -> List[Dict[str, Any]]:
-    """The JSON queries statement ``text`` converts to, stages first, for storing; a positional parameter is
-    refused, as a stored query has no value for it."""
+#: A statement read as it is stored.
+StatementQueries = Callable[[str], Awaitable[StoredStatement]]
+
+
+async def stored_queries(engine: "SlayerQueryEngine", text: str) -> StoredStatement:
+    """Statement ``text`` as it is stored; a positional parameter is refused, as a stored query has no value for it."""
     conversion = await convert(engine, text, conformance=Conformance.SLAYER, data_source=None, unbound=True)
     numbers = sorted({u.number for u in positional_uses(parse_statement(text))})
     if numbers:
         raise UnstorableStatementError(reason=(
             f"the positional parameter ${numbers[0]} has no value where the statement is stored; write the value "
             "into the statement, or use a {name} variable. The statement can still be run with `parameters`"))
-    return [dict(q) for q in conversion.queries]
+    return StoredStatement(text=text, queries=[dict(q) for q in conversion.queries])
 
 
 async def dataset_input(engine: "SlayerQueryEngine", data: Mapping[str, Any]) -> Dict[str, Any]:
-    """A dataset's input ``data``, a statement given as ``source_queries`` read as the stages it stores as."""
-    statement = data.get("source_queries")
-    if not isinstance(statement, str):
+    """A dataset's input ``data``, a statement given as ``source_queries`` (or as ``source_statement`` alone) read as
+    the stages it stores as, its text as ``source_statement``."""
+    given, text = data.get("source_queries"), data.get("source_statement")
+    if isinstance(given, str):
+        if text is not None and text != given:
+            raise StatementMismatchError(dataset=str(data.get("name")), reason=(
+                "source_statement differs from the statement given as source_queries; give the statement once"))
+        text = given
+    elif given is not None or not isinstance(text, str):
         return dict(data)
-    return {**data, "source_queries": await stored_queries(engine, statement)}
+    stored = await stored_queries(engine, text)
+    return {**data, "source_queries": stored.queries, "source_statement": stored.text}
 
 
 def statement_queries(engine: "SlayerQueryEngine") -> StatementQueries:
     """``stored_queries`` over ``engine``, for the services that take a statement where they take a query."""
-    async def read(text: str) -> List[Dict[str, Any]]:
+    async def read(text: str) -> StoredStatement:
         return await stored_queries(engine, text)
 
     return read
+
+
+async def memory_query(storage: "StorageBackend", query: SlayerQuery, *,
+                       deprecations_out: Optional[List[Any]] = None) -> SlayerQuery:
+    """A memory's ``query`` as a save stores it."""
+    [stored] = await qualified_input([query], storage=storage, data_source=None,
+                                     deprecations_out=[] if deprecations_out is None else deprecations_out)
+    return stored
+
+
+async def as_stored(engine: "SlayerQueryEngine", queries: Sequence[Any], *, dataset: Optional[str],
+                    data_source: Optional[str]) -> List[Any]:
+    """``queries`` as a save stores them: dataset ``dataset``'s stages, read in ``data_source``, else a memory's query."""
+    entries = [query_list_entry(q) for q in queries]
+    if dataset is None:
+        return [await memory_query(engine.storage, q) if isinstance(q, SlayerQuery) else q for q in entries]
+    return await engine.stored_stages(entries, name=dataset, data_source=data_source)
+
+
+def _dumped(queries: Sequence[Any]) -> List[Dict[str, Any]]:
+    return [q.model_dump(mode="json") for q in queries]
+
+
+async def statement_mismatch(engine: "SlayerQueryEngine", text: str, stored: Sequence[Any], *,
+                             dataset: Optional[str], data_source: Optional[str]) -> Optional[str]:
+    """Why stored ``text`` does not stand for its ``stored`` queries (``as_stored``'s arguments): it no longer
+    converts, with its error, or it converts to a different query; ``None`` when it stands for them."""
+    try:
+        fresh = await as_stored(engine, (await stored_queries(engine, text)).queries, dataset=dataset,
+                                data_source=data_source)
+    except (ValueError, LookupError) as error:  # a SlayerError included
+        return f"no longer converts: {error}"
+    try:
+        held = await as_stored(engine, stored, dataset=dataset, data_source=data_source)
+    except (ValueError, LookupError):
+        held = [query_list_entry(q) for q in stored]
+    return None if _dumped(fresh) == _dumped(held) else "converts to a different query"
+
+
+def statement_warning(*, entity: str, reason: str) -> str:
+    """The warning for a stored statement of ``entity`` that does not stand for its stored query."""
+    return (f"{entity}: its stored statement {reason}. The stored query is what runs; save the statement again to "
+            "store the query it converts to.")
+
+
+async def checked_statement(engine: "SlayerQueryEngine", dataset: SlayerDataset) -> None:
+    """Refuse a save of ``dataset`` whose ``source_statement`` does not convert to its (stored) ``source_queries``."""
+    if dataset.source_statement is None or not dataset.source_queries:
+        return
+    reason = await statement_mismatch(engine, dataset.source_statement, dataset.source_queries, dataset=dataset.name,
+                                      data_source=dataset.data_source)
+    if reason is not None:
+        raise StatementMismatchError(dataset=dataset.name, reason=(
+            f"source_statement {reason} and does not stand for source_queries; remove source_statement to keep the "
+            "JSON query, or give the statement alone to store the query it converts to"))
 
 
 def printed_statement(query_or_stages: Any) -> Optional[str]:

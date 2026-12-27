@@ -205,6 +205,7 @@ and foreign keys. Treat it as a draft. Add the metrics, descriptions and relatio
 | `data_source` | string | The database connection it reads. |
 | `source` | string | Source: a table or view, such as `public.orders`, or a `SELECT` statement. |
 | `source_queries` | list | Source: a saved query. See [Query-backed datasets](#query-backed-datasets). |
+| `source_statement` | string | The [SLayer SQL](../interfaces/slayer-sql.md#where-a-query-is-saved) statement `source_queries` was saved from. |
 | `composite` | object | Source: other datasets. See [Composite datasets](composite-datasets.md). |
 | `primary_key` | list | The fields that identify each row. See [Keys](#keys). |
 | `unique_keys` | list of lists | Other sets of fields that are unique on each row. See [Keys](#keys). |

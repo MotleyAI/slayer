@@ -80,10 +80,11 @@ class WithoutHelpRows(AccessFilteredStorage):
             raise ValueError(_refusal(memory_id, topic=self._topics[memory_id]))
 
     async def save_memory(self, *, learning: str, entities: list[str], query: SlayerQuery | None = None,
-                          id: str | None = None, description: str | None = None) -> Memory:  # noqa: A002
+                          id: str | None = None, description: str | None = None,  # noqa: A002
+                          query_statement: str | None = None) -> Memory:
         self._refuse_seeded(id)
         return await super().save_memory(learning=learning, entities=entities, query=query, id=id,
-                                         description=description)
+                                         description=description, query_statement=query_statement)
 
     async def _save_memory_row(self, memory: Memory) -> None:
         self._refuse_seeded(memory.id)

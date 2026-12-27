@@ -30,11 +30,14 @@ from slayer.core.vocabulary import Spellings
 from slayer.core.ossie_expression import OSINonportableExtension
 
 VENDOR = "SLAYER"
-PAYLOAD_VERSION = 5
-#: The version every payload without a composite, a condition or a range key is written in; Ossie's keys arrived with it.
+PAYLOAD_VERSION = 6
+#: The version every payload without a composite, a condition, a range key or a statement text is written in; Ossie's
+#: keys arrived with it.
 KEYED_VERSION = 4
+#: The version a payload holding a composite, a condition or a range key, and no statement text, is written in.
+CONDITIONED_VERSION = 5
 #: Every payload version ``decode`` reads.
-KNOWN_VERSIONS = (1, 2, 3, KEYED_VERSION, PAYLOAD_VERSION)
+KNOWN_VERSIONS = (1, 2, 3, KEYED_VERSION, CONDITIONED_VERSION, PAYLOAD_VERSION)
 #: Fingerprint version 1 (2.x) hashes the payload as written; version 2 its minimal form.
 _FINGERPRINT_VERSION = 2
 #: The keys every payload holds, whatever its content.
@@ -44,7 +47,7 @@ COMMON_KEYS = ("version", "entity", "kind")
 class _Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[4, 5] = KEYED_VERSION
+    version: Literal[4, 5, 6] = KEYED_VERSION
     #: The name of the Ossie entity the payload was written for.
     entity: str
     fingerprint: str = ""
@@ -71,15 +74,19 @@ class _Payload(BaseModel):
         return self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True)
 
     def holds_new_content(self) -> bool:
-        """Whether the payload holds a composite, a condition or a range key, which only version 5 reads."""
+        """Whether the payload holds content version 4 does not read."""
         return False
+
+    def least_version(self) -> int:
+        """The least version that reads the payload."""
+        return CONDITIONED_VERSION if self.holds_new_content() else KEYED_VERSION
 
     def minimal(self) -> dict[str, Any]:
         """The payload without any key at its default, at any depth; its common keys always held, its version the
         least that reads it."""
         rest = self.model_dump(mode="json", exclude=self._excluded(), exclude_none=True, exclude_defaults=True)
         common = {k: getattr(self, k) for k in COMMON_KEYS}
-        common["version"] = PAYLOAD_VERSION if self.holds_new_content() else KEYED_VERSION
+        common["version"] = self.least_version()
         return {**common, **{k: v for k, v in rest.items() if k not in common}}
 
     def holds_nothing(self) -> bool:
@@ -213,6 +220,8 @@ class SourceStructure(BaseModel):
     query_variables: dict[str, Any] = {}
     #: A composite dataset's definition, as written.
     composite: dict[str, Any] | None = None
+    #: The SLayer SQL statement ``source_queries`` was saved from, as written.
+    source_statement: str | None = None
 
 
 class DatasetPayload(_Payload):
@@ -238,9 +247,12 @@ class DatasetPayload(_Payload):
     def holds_new_content(self) -> bool:
         queried = (r for q in self.source.source_queries or () for e in q.get("extensions") or ()
                    if isinstance(e, dict) for r in e.get("relationships") or () if isinstance(r, dict))
-        return (self.source.composite is not None or bool(self.range_keys)
+        return (self.source.composite is not None or bool(self.range_keys) or self.source.source_statement is not None
                 or any(r.condition is not None for r in self.relationships)
                 or any(r.get("condition") is not None for r in queried))
+
+    def least_version(self) -> int:
+        return PAYLOAD_VERSION if self.source.source_statement is not None else super().least_version()
 
 
 class ModelMetricContent(BaseModel):
