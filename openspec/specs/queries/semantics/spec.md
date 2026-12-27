@@ -988,10 +988,11 @@ forward otherwise SHALL instead be read as a query reference anchored at its fir
 while an ambiguous or only partially resolvable owner reference — a first segment that
 resolves, by cancellation or as a hop, followed by one that does not — SHALL fail closed
 rather than silently re-anchor. An edge-name segment never cancels. Only a definition
-default cancels: a query-typed path that revisits a dataset stays refused with the
-circular-join error, and so does a default reference that is circular along the source's
-path. (Whether a derived column whose own `DatasetField.sql` revisits is likewise refused is
-out of scope here — DEV-1952.) A default is resolved once, when the query is bound, and is
+default cancels: a query-typed path that revisits a dataset is taken as written
+(`queries/references` › A written route is taken as written), the aggregation homed on the
+path's terminal dataset like any other source, while a default reference that is circular
+along the source's path stays refused with the circular-join error, as is a derived column whose own definition
+revisits (`models/column-definitions` › Revisits are frame-local). A default is resolved once, when the query is bound, and is
 thereafter the same value as its explicit spelling — the column it resolves to, or for an
 expression default each of its references: it homes, is checked for input safety and renders
 exactly as that spelling would, in every producer kind — plain, association, windowed and
@@ -1128,9 +1129,9 @@ at the home.
   `weight=customers.spend` twin and `sum(regions.pop * spend)` rooted at `customers`,
   by executed values
 
-#### Scenario: A query-typed revisit is refused
+#### Scenario: A query-typed revisit runs
 - **WHEN** a query selects `sum(customers.regions.customers.spend)` from `orders`
-- **THEN** the query is refused with the circular-join error, never silently cancelled
+- **THEN** the query runs: the aggregation is homed on `customers`, the terminal dataset of its source's path, and its value equals `sum(customers.spend)`
 
 #### Scenario: The path's own spelling survives cancellation
 - **WHEN** the query root is an inline extension of `orders` adding a named join

@@ -74,7 +74,6 @@ carve_outs:
   - {name: _carried_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: _joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: carried_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
-  - {name: joined_column_owner, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: with_joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: declared_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}

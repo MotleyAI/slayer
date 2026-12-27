@@ -460,10 +460,20 @@ class FieldKey(_LeafKey, frozen=True):
     leaf: str
     #: A query reference anchored off its reading dataset: the anchor's name and canonical route (Principle 1).
     anchor: Optional[KeyPath] = None
+    #: A joined relation's column as its query wrote it, ``(alias, field)``: shown in messages, outside identity.
+    written: Optional[Tuple[str, str]] = Field(default=None, exclude=True, repr=False)
 
     @property
     def phase(self) -> Phase:
         return Phase.ROW
+
+    def __hash__(self) -> int:
+        return hash(("FieldKey", self.path, self.leaf, self.anchor))
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not FieldKey:
+            return NotImplemented
+        return (self.path, self.leaf, self.anchor) == (other.path, other.leaf, other.anchor)
 
 
 class FieldSqlKey(_LeafKey, frozen=True):
@@ -1470,7 +1480,7 @@ def spelled_key_field(name: str, value: Any) -> bool:
         return False
     return not (name in DEFAULTED_KEY_FIELDS and DEFAULTED_KEY_FIELDS[name] == value)
 #: Key fields outside identity (never spelled into a name).
-NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted"})
+NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted", "written"})
 
 
 class KindPolicy(BaseModel):

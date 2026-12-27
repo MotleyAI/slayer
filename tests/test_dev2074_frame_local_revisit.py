@@ -1,4 +1,4 @@
-"""Revisits are frame-local: definitions compose across frames; one typed frame never revisits."""
+"""Revisits are frame-local: definitions compose across frames; a query-typed path is taken as written."""
 
 from __future__ import annotations
 
@@ -236,12 +236,13 @@ class TestDerivedColumnsCompose:
         assert meta.format == CURRENCY
         assert meta.label == "Latest amount"
 
-    async def test_same_chain_typed_in_one_frame_is_refused(self, ctx: _Ctx) -> None:
-        query = _q(dimensions=["orders.id", "orders.customer.last_order.amount"])
-        with pytest.raises(CircularRelationshipPathError) as ei:
-            await ctx.engine.execute(query)
-        assert ei.value.hop == "last_order"
-        assert ei.value.revisited == "orders"
+    async def test_same_chain_typed_in_one_frame_runs(self, ctx: _Ctx) -> None:
+        order = [{"field": "orders.id", "direction": "asc"}]
+        typed = await ctx.engine.execute(_q(dimensions=["orders.id", "orders.customer.last_order.amount"], order=order))
+        composed = await ctx.engine.execute(_q(dimensions=["orders.id", "orders.customer.last_amount"], order=order))
+        got = [(i, _num(v)) for i, v in _rows(typed, "orders.id", "orders.customer.last_order.amount")]
+        assert got == [(i, _num(v)) for i, v in _rows(composed, "orders.id", "orders.customer.last_amount")]
+        assert got == [(11, 20.0), (12, 20.0), (21, 5.0)]
 
     async def test_aggregating_a_composed_derived_column_keeps_its_home(self, ctx: _Ctx) -> None:
         oracle = ctx.oracle(
@@ -280,11 +281,13 @@ class TestDerivedColumnsCompose:
             {"population": "z", "dimensions": ["z.id", "z.xzv"], "order": [{"field": "z.id", "direction": "asc"}]}))
         assert _rows(resp, "z.id", "z.xzv") == oracle
 
-    async def test_directed_three_cycle_typed_in_one_frame_is_refused(self, ctx: _Ctx) -> None:
-        query = SlayerQuery.model_validate({"population": "z", "dimensions": ["x.y.z.v"]})
-        with pytest.raises(CircularRelationshipPathError) as ei:
-            await ctx.engine.execute(query)
-        assert ei.value.revisited == "z"
+    async def test_directed_three_cycle_typed_in_one_frame_runs(self, ctx: _Ctx) -> None:
+        order = [{"field": "z.id", "direction": "asc"}]
+        typed = await ctx.engine.execute(SlayerQuery.model_validate(
+            {"population": "z", "dimensions": ["z.id", "x.y.z.v"], "order": order}))
+        composed = await ctx.engine.execute(SlayerQuery.model_validate(
+            {"population": "z", "dimensions": ["z.id", "z.xzv"], "order": order}))
+        assert _rows(typed, "z.id", "x.y.z.v") == _rows(composed, "z.id", "z.xzv")
 
     async def test_a_b_a_b_composition(self, ctx: _Ctx) -> None:
         oracle = ctx.oracle(
@@ -366,16 +369,18 @@ class TestSavedMeasuresCompose:
         assert ei.value.hop == "customer"
         assert ei.value.revisited == "customers"
 
-    async def test_composing_measure_has_no_hand_written_equivalent(self, ctx: _Ctx) -> None:
-        resp = await ctx.engine.execute(_q(
-            dimensions=["orders.customer.name"], metrics=["orders.customer.latest_total"], to_many_handling="associate"))
-        assert resp.data
-        query = _q(
+    async def test_composing_measure_equals_its_hand_written_spelling(self, ctx: _Ctx) -> None:
+        order = [{"field": "orders.customer.name", "direction": "asc"}]
+        composed = await ctx.engine.execute(_q(
+            dimensions=["orders.customer.name"], metrics=["orders.customer.latest_total"], to_many_handling="associate",
+            order=order))
+        typed = await ctx.engine.execute(_q(
             dimensions=["orders.customer.name"],
             metrics=[{"metric": "sum(orders.customer.last_order.amount)", "alias": "h"}],
-            to_many_handling="associate")
-        with pytest.raises(CircularRelationshipPathError):
-            await ctx.engine.execute(query)
+            to_many_handling="associate", order=order))
+        assert composed.data
+        assert [(n, _num(v)) for n, v in _rows(typed, "orders.customer.name", "h")] == [
+            (n, _num(v)) for n, v in _rows(composed, "orders.customer.name", "orders.customer.latest_total")]
 
 
 # --------------------------------------------------------------------------- #
@@ -462,13 +467,14 @@ class TestComposedWalk:
         assert terminal is not None
         assert terminal.name == "orders"
         with pytest.raises(CircularRelationshipPathError):
-            walk(root=models["orders"], path=("customer", "last_order"), datasets_by_name=models)
+            walk(root=models["orders"], path=("customer", "last_order"), datasets_by_name=models, judge_revisits=True)
 
-    def test_typed_revisit_attributes_to_nothing_in_drift(self) -> None:
+    def test_typed_revisit_attributes_to_its_terminal_dataset_in_drift(self) -> None:
         models = _by_name()
         stage = SlayerQuery.model_validate({"population": "orders", "dimensions": ["orders.customer.last_order.amount"]})
         graph = _stage_scope(stage, models)
-        assert _refs_on_base(refs=_stage_dependency_refs(stage=stage, scope=graph), base_name="orders", scope=graph) == set()
+        assert _refs_on_base(refs=_stage_dependency_refs(stage=stage, scope=graph), base_name="orders", scope=graph) == {
+            "amount"}
 
     def test_composed_reference_attributes_to_its_declaring_model(self) -> None:
         models = _by_name()

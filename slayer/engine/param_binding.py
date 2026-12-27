@@ -354,7 +354,7 @@ def _field_key(
         )
     if col.needs_expansion:
         return FieldSqlKey(path=path, dataset=terminal.name, field_name=col.name)
-    return FieldKey(path=path, leaf=col.name)
+    return FieldKey(path=path, leaf=col.name, written=col.written)
 
 
 def resolve_default_path(
@@ -400,7 +400,7 @@ def _anchored_default_path(
         return None
     reached = anchor_route(reader=reader, anchor=anchor, datasets_by_name=datasets_by_name,
                            rest=(*qualifiers[1:], leaf))
-    walked = walk_terminal(root=anchor, path=qualifiers[1:], datasets_by_name={**datasets_by_name, reader.name: reader})
+    walked = walk_terminal(judge_revisits=True, root=anchor, path=qualifiers[1:], datasets_by_name={**datasets_by_name, reader.name: reader})
     return None if reached.unrelated or walked is None else (*reached.route, *walked[1])
 
 

@@ -258,7 +258,8 @@ def check_axis_rebucket(
     col = owner.get_field(leaf) if owner is not None else None
     if col is None or col.granularity is None:
         return
-    name = ".".join((*map(display_token, field.path), leaf))
+    name = key_display(field) if isinstance(field, FieldKey) and field.written is not None else ".".join(
+        (*map(display_token, field.path), leaf))
     upstream = resolve_granularity(col.granularity, defined=bundle.granularities)
     stage = owner is not None and owner.name in bundle.stage_displays
     zone = col.time_zone if col.time_zone is not None or stage else bundle.datasource_time_zone
