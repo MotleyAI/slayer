@@ -747,6 +747,21 @@ class ChangedReferenceWarning(SlayerWarning):
         return self.message
 
 
+class ReturningReferenceWarning(SlayerWarning):
+    """A query ``reference`` whose path crosses one relationship from ``from_dataset`` to ``to_dataset`` and straight
+    back; ``spelling`` reads the ``from_dataset`` row it started from."""
+
+    kind: Literal["returning_reference"] = "returning_reference"
+    reference: str
+    from_dataset: str
+    to_dataset: str
+    spelling: str
+    message: str
+
+    def human_message(self) -> str:
+        return self.message
+
+
 class ReadPathChangedWarning(SlayerWarning):
     """An aggregation's home reads ``reference`` along ``path`` through its source's dataset, where it once read it
     along ``former_path``."""
@@ -850,6 +865,7 @@ AnySlayerWarning = Annotated[
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
         ChangedReferenceWarning,
+        ReturningReferenceWarning,
         ReadPathChangedWarning,
         StoredUpgradeNeededWarning,
         IgnoredStoredEntityWarning,

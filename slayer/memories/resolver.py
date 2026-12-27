@@ -38,7 +38,6 @@ from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     AmbiguousDatasetError,
     ColonSpellingError,
-    CircularRelationshipPathError,
     EntityResolutionError,
     PopulationInferenceError,
     UnknownFunctionError,
@@ -220,15 +219,13 @@ def _walk_relationship_path(
 
     Raises ``EntityResolutionError`` when a segment doesn't match any relationship on the current dataset.
     """
-    try:
-        walked = walk_terminal(root=starting_dataset, path=path, datasets_by_name=datasets_by_name)
-        miss = walk_miss(root=starting_dataset, path=path, datasets_by_name=datasets_by_name) if walked is None else None
-    except CircularRelationshipPathError as exc:
-        raise EntityResolutionError(str(exc)) from exc
+    walked = walk_terminal(root=starting_dataset, path=path, datasets_by_name=datasets_by_name, judge_revisits=False)
     if walked is not None:
         return walked[0]
+    miss = walk_miss(root=starting_dataset, path=path, datasets_by_name=datasets_by_name, judge_revisits=False)
     assert miss is not None
-    via = walk_terminal(root=starting_dataset, path=path[:miss.index], datasets_by_name=datasets_by_name)
+    via = walk_terminal(root=starting_dataset, path=path[:miss.index], datasets_by_name=datasets_by_name,
+                        judge_revisits=False)
     raise EntityResolutionError(
         f"'{display_token(miss.token)}' is not a relationship target on dataset "
         f"'{via[0].name if via is not None else starting_dataset.name}'."

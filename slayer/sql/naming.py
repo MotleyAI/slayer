@@ -1055,8 +1055,8 @@ def _route_owner(route: Sequence[PathToken], datasets_by_name: Dict[str, SlayerD
     if root is None:
         return None
     try:
-        walked = walk_terminal(root=root, path=route[1:], datasets_by_name=datasets_by_name)
-    except ValueError:  # SlayerError included: an ambiguous or circular hop owns nothing
+        walked = walk_terminal(root=root, path=route[1:], datasets_by_name=datasets_by_name, judge_revisits=False)
+    except ValueError:  # SlayerError included: an ambiguous hop owns nothing
         return None
     return walked[0] if walked is not None else None
 

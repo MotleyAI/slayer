@@ -13,11 +13,13 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import CircularRelationshipPathError, UnresolvableDimensionRelationshipError
+from slayer.core.errors import PartitionKeyError, UnresolvableDimensionRelationshipError
 from slayer.core.query import SlayerQuery
 
 from tests._dev2212_fixtures import BACKENDS, kinds, rows, run, seed_engine, table
-from tests._inferred_host_fixtures import Planning, observing, parallel_engine, payer_engine, routing_engine
+from tests._inferred_host_fixtures import (
+    Planning, observing, parallel_engine, payer_engine, result_rows, routing_engine,
+)
 from tests._linkage_seed import OID, OS, SID, linkage_engine
 
 R, REV, RET = "customers.region", "orders.total_revenue", "returns.total_returns"
@@ -230,9 +232,6 @@ class TestADeferredRoutingError:
 
 #: Anchored at ``customers``; from ``orders`` the host's route and the written route meet at a revisit.
 PAYER = "customers.orders.payer_id"
-JUNCTION_XFAIL = pytest.mark.xfail(
-    strict=True, raises=CircularRelationshipPathError,
-    reason="DEV-2808: a cycle formed where the host's route meets the written route is no revisit")
 SUM_AMOUNT = {"metric": "sum(orders.amount)", "alias": "s"}
 #: position → the query, hosted at ``orders`` and homed there.
 JUNCTIONS: dict[str, dict[str, Any]] = {
@@ -248,15 +247,26 @@ JUNCTIONS: dict[str, dict[str, Any]] = {
 }
 
 
+#: position → its rows, each reference read from ``orders`` as written.
+JUNCTION_ROWS: dict[str, list[tuple]] = {
+    "filter": [(57.0,)],
+    "filter_beside_a_grain": [(10.0, 1.0), (13.0, 1.0)],
+    "filter_spelled_as_a_metric_source": [(1.0, 50.0), (2.0, 170.0), (4.0, None)],
+}
+
+
 class TestAJunctionCycle:
-    @JUNCTION_XFAIL
-    @pytest.mark.parametrize("position", list(JUNCTIONS))
+    @pytest.mark.parametrize("position", list(JUNCTION_ROWS))
     async def test_a_written_route_meeting_the_hosts_route_runs(self, backend: str, position: str) -> None:
         async with payer_engine(backend) as eng:
             resp = await run(eng, **JUNCTIONS[position])
-        assert resp.data
+        assert result_rows(resp) == JUNCTION_ROWS[position]
 
-    @JUNCTION_XFAIL
+    async def test_a_partition_key_over_the_route_is_not_determined_by_the_grain(self, backend: str) -> None:
+        async with payer_engine(backend) as eng:
+            with pytest.raises(PartitionKeyError):
+                await run(eng, **JUNCTIONS["partition_key"])
+
     async def test_a_dimensionless_filter_reads_the_same_under_every_metric_list(self, backend: str) -> None:
         # With count(customers.*) first the host is customers, where the filter binds.
         async with payer_engine(backend) as eng:
