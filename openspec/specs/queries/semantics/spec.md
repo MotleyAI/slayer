@@ -991,8 +991,8 @@ rather than silently re-anchor. An edge-name segment never cancels. Only a defin
 default cancels: a query-typed path that revisits a dataset is taken as written
 (`queries/references` › A written route is taken as written), the aggregation homed on the
 path's terminal dataset like any other source, while a default reference that is circular
-along the source's path stays refused with the circular-join error. (Whether a derived column whose own `DatasetField.sql` revisits is likewise refused is
-out of scope here — DEV-1952.) A default is resolved once, when the query is bound, and is
+along the source's path stays refused with the circular-join error, as is a derived column whose own definition
+revisits (`models/column-definitions` › Revisits are frame-local). A default is resolved once, when the query is bound, and is
 thereafter the same value as its explicit spelling — the column it resolves to, or for an
 expression default each of its references: it homes, is checked for input safety and renders
 exactly as that spelling would, in every producer kind — plain, association, windowed and
