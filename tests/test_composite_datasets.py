@@ -226,6 +226,26 @@ async def test_a_second_hop(shop: SlayerQueryEngine, backend: str) -> None:
     assert_rows(response, [("North", 150), ("South", 70)], backend=backend, ordered=False)
 
 
+async def test_a_base_told_apart_by_a_unique_key(backend: Backend, tmp_path: Path) -> None:
+    base = plain_definitions()["orders"]
+    fields = [{**f, "not_null": True} if f["name"] == "id" else f for f in base["fields"]]
+    orders = {**base, "fields": fields, "primary_key": [], "unique_keys": [["id"]]}
+    definition = {"name": "desk", "data_source": SHOP_DS, "composite": {"base": "orders", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[definition], datasets=plain_datasets(orders=orders)) as engine:
+        response = await engine.execute({"population": "desk", "metrics": ["count(desk.*)", "sum(desk.orders.amount)"]})
+    assert_rows(response, [(4, 225)], backend=backend)
+
+
+async def test_the_bases_own_dataset_as_a_member(backend: Backend, tmp_path: Path) -> None:
+    definition = {"name": "people", "data_source": SHOP_DS, "composite": {"base": "customers", "members": [
+        {"dataset": "customers", "alias": "referrer", "on": {"region_id": "id"}, "cardinality": "many_to_one"}]}}
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "people",
+                                         "dimensions": ["people.customers.name", "people.referrer.name"],
+                                         "order": asc("people.customers.name")})
+    assert_rows(response, [("Ann", "Ann"), ("Bob", "Bob"), ("Cy", "Ann")], backend=backend)
+
+
 async def test_one_dataset_under_two_aliases_joins_twice(backend: Backend, tmp_path: Path) -> None:
     definition = {"name": "payments", "data_source": SHOP_DS,
                   "composite": {"base": "orders", "members": [

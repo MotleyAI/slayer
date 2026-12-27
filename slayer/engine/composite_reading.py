@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import (
-    Resolution, ResolvedMember, copy_name, expression_text, resolve, target_key,
+    Resolution, ResolvedMember, copy_name, expression_text, resolve, row_key, target_key,
 )
 from slayer.core.enums import CAST_TYPES, DataType, RelationshipCardinality
 from slayer.core.models import CompositeMember, DatasetField, DatasetMetric, DatasetRelationship, RelationshipBinding, SlayerDataset
@@ -127,8 +127,10 @@ class _Reduction:
         #: Each column of the reading's rows, with its type.
         self.types: dict[str, DataType | None] = {}
         self.columns: list[str] = []
-        #: Each member the final stage's filters read, by the name of its plain copy.
+        #: Each member the final stage's filters or a base's row stage read, by the name of its plain copy.
         self.plain: dict[str, str] = {}
+        #: A base composite's members, each with the datasets its row-stage route reaches, itself last.
+        self.lineage: dict[str, tuple[str, ...]] = {}
 
     def computed(self, text: str, datatype: DataType | None) -> str:
         return _computed(text, datatype, casts=self.casts)
@@ -345,7 +347,7 @@ class _Reduction:
         base = self.resolution.members[0]
         assert base.dataset is not None
         head = base.dataset.name
-        key = list(base.dataset.primary_key)
+        key = row_key(base.dataset)
         dimensions = [{"field": self.computed(qualified_reference(head, k), self.typed(f"_slayer_row_{i}",
                                                                                    _type_of(base.dataset, k))),
                        "alias": f"_slayer_row_{i}"} for i, k in enumerate(key)]
@@ -359,6 +361,7 @@ class _Reduction:
             dimensions.append({"field": self.computed(qualified_reference(head, target), kind), "alias": flat.name})
             columns.append(flat.name)
         routes: dict[str, tuple[str, ...]] = {base.alias: ()}
+        self.lineage = {base.alias: (head,)}
         extensions: dict[str, list[dict[str, Any]]] = {}
         filters: list[str] = []
         for member in self.resolution.members[1:]:
@@ -402,16 +405,21 @@ class _Reduction:
     def stage_edge(self, member: ResolvedMember, entry: CompositeMember, *, parent: ResolvedMember,
                    extensions: dict[str, list[dict[str, Any]]]) -> str:
         """The edge the row stage takes from ``parent``'s dataset to ``member``'s: a stored one on the same keys, else
-        one the stage declares."""
+        one the stage declares; a dataset its route already reached is reached as its plain copy."""
         assert parent.dataset is not None and member.dataset is not None
         pairs = [(left, str(right)) for left, right in entry.on.items()]
+        lineage = self.lineage[parent.alias]
+        target = member.dataset.name
+        if target in lineage:
+            target = self.plain.setdefault(member.alias, copy_name(self.out, member.alias, kind="plain"))
+        self.lineage[member.alias] = (*lineage, target)
         stored = next((r for r in parent.dataset.relationships
-                       if r.to == member.dataset.name and r.column_pairs == pairs and r.condition is None), None)
+                       if r.to == target and r.column_pairs == pairs and r.condition is None), None)
         if stored is not None:
             return stored.name or stored.to
         edge = self.edge_name(member.alias, "stage")
-        extensions.setdefault(parent.dataset.name, []).append({
-            "name": edge, "to": member.dataset.name, "from_columns": [a for a, _ in pairs],
+        extensions.setdefault(lineage[-1], []).append({
+            "name": edge, "to": target, "from_columns": [a for a, _ in pairs],
             "to_columns": [b for _, b in pairs],
             **({"cardinality": entry.cardinality.value} if entry.cardinality is not None else {})})
         return edge

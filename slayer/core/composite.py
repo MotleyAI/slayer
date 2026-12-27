@@ -444,6 +444,10 @@ class _Resolver:
 
     def check_base(self) -> None:
         aliases = [m.alias for m in self.members]
+        base = self.members[0] if self.members else None
+        if base is not None and base.dataset is not None and not row_key(base.dataset):
+            self.problems.append(f"base '{base.alias}' has no key no two of its rows share: a primary key, or a "
+                                 "unique key whose fields cannot be NULL")
         for entry in self.definition.members:
             self.check_base_member(entry, aliases=aliases)
         if self.check_tree():
@@ -904,6 +908,11 @@ def resolve(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset], stack
     """``dataset``, a composite, resolved against ``peers`` (its datasource's datasets, by name); ``cache`` holds the
     composite members resolved so far, by name and stack."""
     return _Resolver(dataset, peers=peers, stack=stack, cache={} if cache is None else cache).run()
+
+
+def row_key(dataset: SlayerDataset) -> list[str]:
+    """The fields telling ``dataset``'s rows apart: its first key no two rows share, else none."""
+    return list(next(iter(dataset.cell_keys), []))
 
 
 def target_key(dataset: SlayerDataset) -> list[str]:
