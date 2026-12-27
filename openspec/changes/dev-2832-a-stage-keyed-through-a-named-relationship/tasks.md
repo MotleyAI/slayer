@@ -5,17 +5,17 @@ All in the new `tests/test_inherited_edge_names.py`, on the shop of `tests/_dev2
 relationship unnamed (`orders(customer_edge_name=None)`), plus the fixture's hand-computed constants
 (`REVENUE_BY_REGION`). Each test must fail on the base branch for the reason its scenario names.
 
-- [ ] 1.1 Scenario "A stage keyed through a named relationship reaches its target" (name `customers`; `customers.region` and `s1.customers.region`); verify it fails today with `AmbiguousRelationshipPathError`
-- [ ] 1.2 Scenario "The name spells the declared direction, the dataset the other" (name `buyer`; `s1.buyer.region`, `s1.customers.region`, `s1.orders.status`); verify each fails today
-- [ ] 1.3 Scenario "A hop from the population into a stage keyed through a named relationship" (population `orders`, `s1.spend`); verify against the unnamed run
-- [ ] 1.4 Scenario "A reverse-inherited named edge keeps its name when alone" (`sum(orders.amount)`, `sum(c.buyer.amount)`); passes today, pins acceptance 2
-- [ ] 1.5 Scenario "Two relationships sharing a name": save `orders(customer_edge_name="owner")` and `regions` with `rel("calendar", [("id", "day")], name="owner")` through `engine.save_dataset`; `s.customers.name` and `s.calendar.is_holiday` resolve; `s.owner.name` raises `AmbiguousRelationshipPathError` whose message names both edges and `s`, never `__slayer_stage`, and whose `source_dataset` is still the stage's identity
-- [ ] 1.6 Scenario "Names survive a chain of stages" (`s2.buyer.region`, `s2.orders.status`); verify the third stage's rows against the unnamed run
-- [ ] 1.7 Scenario "A declared edge taking the name leaves the unnamed copy reachable" (extension on `s1` declaring `buyer` to `customers` on `n` = `id`)
-- [ ] 1.8 Scenario "A named conditioned relationship is inherited in both directions" (condition reading `orders.status`; build the relationship as `tests/_conditioned_fixtures.py` does); verify against the unnamed run
-- [ ] 1.9 `queries/extensions` scenario "A named extension relationship inherited in both directions" (`s.zone.name`, `s.orders.status`)
-- [ ] 1.10 A unit test of `inherited_edges` (or the stage's dataset relationships) for 1.2's stage: exactly one edge named `buyer`, to `customers`; the edge to `orders` unnamed and carrying `buyer` as its lost name
-- [ ] 1.11 Run `la-affected-tests --base origin/egor/dev-2723-datasets-composed-from-several-sources` scope: the new file fails as listed, `tests/test_dev2219_stage_inheritance.py`, `tests/test_inherited_edge_into_stage.py` and `tests/test_dev2074_save_ambiguity.py` still pass
+- [x] 1.1 Scenario "A stage keyed through a named relationship reaches its target" (name `customers`; `customers.region` and `s1.customers.region`); verify it fails today with `AmbiguousRelationshipPathError`
+- [x] 1.2 Scenario "The name spells the declared direction, the dataset the other" (name `buyer`; `s1.buyer.region`, `s1.customers.region`, `s1.orders.status`); verify each fails today
+- [x] 1.3 Scenario "A hop from the population into a stage keyed through a named relationship" (population `orders`, `s1.spend`); verify against the unnamed run
+- [x] 1.4 Scenario "A reverse-inherited named edge keeps its name when alone" (`sum(orders.amount)`, `sum(c.buyer.amount)`); passes today, pins acceptance 2
+- [x] 1.5 Scenario "Two relationships sharing a name": save `orders(customer_edge_name="owner", ship_region=True)`, `customers(to_regions=False)` and `regions` with `rel("calendar", [("id", "day")], name="owner")` through `engine.save_dataset`; `s.customers.name` and `s.calendar.is_holiday` resolve; `s.owner.name` raises `AmbiguousRelationshipPathError` whose message names both edges and `s`, never `__slayer_stage`, and whose `source_dataset` is still the stage's identity
+- [x] 1.6 Scenario "Names survive a chain of stages" (`s2.buyer.region`, `s2.orders.status`); verify the third stage's rows against the unnamed run
+- [x] 1.7 Scenario "A declared edge taking the name leaves the unnamed copy reachable" (extension on `s1` declaring `buyer` to `customers` on `n` = `id`)
+- [x] 1.8 Scenario "A named conditioned relationship is inherited in both directions" (condition reading `orders.status`; build the relationship as `tests/_conditioned_fixtures.py` does); verify against the unnamed run
+- [x] 1.9 `queries/extensions` scenario "A named extension relationship inherited in both directions" (`s.zone.name`, `s.orders.status`)
+- [x] 1.10 A unit test of `inherited_edges` (or the stage's dataset relationships) for 1.2's stage: exactly one edge named `buyer`, to `customers`; the edge to `orders` unnamed and carrying `buyer` as its lost name
+- [x] 1.11 Run `la-affected-tests --base origin/egor/dev-2723-datasets-composed-from-several-sources` scope: the new file fails as listed, `tests/test_dev2219_stage_inheritance.py`, `tests/test_inherited_edge_into_stage.py` and `tests/test_dev2074_save_ambiguity.py` still pass
 
 ## 2. Names of inherited edges
 

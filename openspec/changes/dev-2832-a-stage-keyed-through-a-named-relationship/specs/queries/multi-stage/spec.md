@@ -90,7 +90,7 @@ model wherever it is consumed. They are derived on every read and never stored.
 - **THEN** both return the hand-computed totals
 
 #### Scenario: Two relationships sharing a name
-- **WHEN** `orders` relates to `customers` and `regions` relates to `calendar`, both by a relationship named `owner`, stage `s` over `orders` has dimensions `orders.customer_id` and `orders.owner.regions.id`, and the next stage (population `s`) reads `s.customers.name`, `s.calendar.is_holiday` and `s.owner.name`
+- **WHEN** `orders` relates to `customers` and `regions` relates to `calendar`, both by a relationship named `owner`, `orders` relates to `regions` by the relationship `ship_region`, `customers` relates to no dataset, stage `s` over `orders` has dimensions `orders.customer_id` and `orders.ship_region.id`, and the next stage (population `s`) reads `s.customers.name`, `s.calendar.is_holiday` and `s.owner.name`
 - **THEN** the first two resolve, and `s.owner.name` is refused as ambiguous, the error naming both edges and the stage as `s`, never an internal identity
 
 #### Scenario: Names survive a chain of stages
