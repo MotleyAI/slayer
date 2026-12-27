@@ -9,9 +9,11 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, cast
 
+import duckdb
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.sql.dialects import dialect_for_ds_type
@@ -19,7 +21,15 @@ from tests._dev1737_fixtures import seed_backend
 from tests._dev1900_fixtures import _seed_duckdb as seed_dev1900_duckdb
 from tests._dev1900_fixtures import _seed_sqlite as seed_dev1900_sqlite
 from tests._dev1900_fixtures import dev1900_datasets
-from tests._dev1935_fixtures import GOLD_OR_OK, NEW_OR_EVENT, NO_ORDERS
+from tests._dev1935_fixtures import (
+    GOLD_OR_OK,
+    MATERIALISED_OR,
+    NEW_OR_EVENT,
+    NO_ORDERS,
+    REDUCED_PUSH_OR,
+    disconnected_dataset_datasets,
+    unproven_plans_datasets,
+)
 from tests._dev2137_fixtures import all_datasets as list_datasets
 from tests._dev2137_fixtures import list_engine
 from tests._dev2210_fixtures import filtered_engine
@@ -104,6 +114,23 @@ def _dev1900(datasets: Callable[[], list[SlayerDataset]] = dev1900_datasets):
     return engine
 
 
+def _seed_duplicate_plan(db_path: str) -> None:
+    """dev1900's DuckDB rows, plan ``p1`` held twice (``basic`` and ``pro``)."""
+    seed_dev1900_duckdb(db_path)
+    con = duckdb.connect(db_path)
+    try:
+        con.execute("INSERT INTO plans VALUES ('p1', 'pro', 1.0)")
+    finally:
+        con.close()
+
+
+@contextlib.asynccontextmanager
+async def _duplicate_plan(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
+    async with seeded_exec_engine(dialect=backend, seed=_seed_duplicate_plan,
+                                  datasets=unproven_plans_datasets()) as (e, _):
+        yield e
+
+
 def _keys_engine():
     @contextlib.asynccontextmanager
     async def engine(backend: str) -> AsyncGenerator[SlayerQueryEngine]:
@@ -176,6 +203,18 @@ KINDS: dict[str, Kind] = {
     "list-under-a-to-one-hop": Kind(
         query=_count("assignments", "assignments.id = 6 or contractors.skills.value = 'sql' or contractors.name = 'Eve'"),
         keys=("n",), engine=_lists, outer=("assignments",), backends=("duckdb",)),
+    # A branch the outer row materialises binds to its own row: never a sibling's.
+    "materialised-branch": Kind(query={"population": "customers", "dimensions": ["orders.id"],
+                                       "filters": [MATERIALISED_OR]},
+                                keys=("orders.id",), engine=_dev1900(), outer=("customers",)),
+    "materialised-branch-reduced-push": Kind(query={"population": "customers", "dimensions": ["orders.id"],
+                                                    "filters": [REDUCED_PUSH_OR]},
+                                             keys=("orders.id",), engine=_dev1900(), outer=("customers",)),
+    "materialised-untrusted-to-one": Kind(
+        query={"population": "customers", "dimensions": ["customers.id", "customers.plans.level"],
+               "filters": ["customers.plans.level = 'basic' or orders.status = 'new'"]},
+        keys=("customers.id", "customers.plans.level"), engine=_duplicate_plan, outer=("customers",),
+        backends=("duckdb",)),
     # The bodies a semi-join restricts, by the generator site reaching each.
     "body-list-elements[_semi_join_restricted]": Kind(
         query={"population": "contractors", "dimensions": ["contractors.team"],
@@ -226,3 +265,15 @@ async def test_every_form_returns_the_same_rows(name: str, backend: str, form: s
     assert bool(native.data) == kind.rows
     assert table(forced, *kind.keys) == table(native, *kind.keys)
     assert_form(forced.sql, backend=backend, form=form, native=native.sql, outer=kind.outer)
+
+
+@pytest.mark.parametrize(("backend", "form"), CASES)
+async def test_an_unreachable_filter_is_refused_under_every_form(
+    backend: str, form: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    force(monkeypatch, backend=backend, form=form)
+    async with seeded_exec_engine(dialect=backend, seed=_DEV1900_SEEDS[backend],
+                                  datasets=disconnected_dataset_datasets()) as (engine, _):
+        query = q(population="customers", dimensions=["customers.tier"], filters=["promos.discount > 0"])
+        with pytest.raises((SlayerError, ValueError)):
+            await engine.execute(query)

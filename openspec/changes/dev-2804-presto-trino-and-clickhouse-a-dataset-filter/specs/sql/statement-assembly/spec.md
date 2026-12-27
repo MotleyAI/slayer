@@ -4,9 +4,10 @@
 
 A filter that restricts rows by rows related across a to-many relationship — a dataset's filter reading a joined
 dataset, or a query filter pushed as a semi-join — SHALL return, on every Tier-1 database, the rows for which the
-filter holds on some combination of the row's related rows, a row with no related row reading the related columns as
-NULL. A source row SHALL be returned exactly as many times as the source holds it, and a row whose join key is NULL
-SHALL be kept exactly when the filter holds with its related columns NULL.
+filter holds on some row of the row's join product over the relationships it reads, each hop joined with its declared
+join type (LEFT by default, so a hop with no related row contributes NULL columns). A source row SHALL be returned
+exactly as many times as the source holds it, and a row whose join key is NULL SHALL be kept exactly when the filter
+holds on its join product.
 
 SLayer SHALL emit the restriction in a form the database runs, chosen by where that database lets a correlated
 subquery read the outer row:

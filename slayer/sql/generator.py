@@ -1079,7 +1079,9 @@ class _SemiJoinOps:
         relation, kind = self.table(hop, False)
         if hop.lateral is not None:
             return _apply_joins(select=inner, joins=[(relation, None, kind)])
-        on = exp.and_(*eqs) if len(eqs) > 1 else eqs[0]
+        if not eqs and not hop.null_extended:
+            return _apply_joins(select=inner, joins=[(relation, None, "CROSS")])
+        on = exp.and_(*eqs) if eqs else exp.true()
         return inner.join(relation, on=on, join_type="left" if hop.null_extended else "inner")
 
 
@@ -1246,6 +1248,8 @@ class _SemiJoinParts(BaseModel):
     rebound: List[Optional[Any]] = Field(default_factory=list)
     outer_reads: List[Any] = Field(default_factory=list)
     root_paths: List[KeyPath] = Field(default_factory=list)
+    #: The ``root_paths`` whose rows the root row does not determine: joined back on, as the outer row joins them.
+    unbound_paths: List[KeyPath] = Field(default_factory=list)
     #: The dataset joined at an alias.
     dataset_at: Callable[[str], Optional[SlayerDataset]] = lambda _alias: None
 
@@ -7181,8 +7185,9 @@ class SQLGenerator:
         keyed = parts_at(rows, True)
         assert isinstance(keyed, _SemiJoinParts)
         outer = {rows: root} if list_parent is None else {list_parent(rows): list_parent(root), rows: root}
+        outer.update({keyed.ops.alias(path): parts.ops.alias(path) for path in keyed.unbound_paths})
         return self._keyed(keyed, outer=outer, source=keyed_root(rows, keyed.root_paths),
-                           after_joins=list_parent is not None)
+                           after_joins=list_parent is not None or bool(keyed.unbound_paths))
 
     def _correlated(self, parts: _SemiJoinParts, *, form: SemiJoinForm, allocator: AliasAllocator) -> Expression:
         """``EXISTS`` correlated to the outer row: ``flat`` in its ``WHERE``; a ``spine`` through a derived table of
@@ -8037,10 +8042,13 @@ class SQLGenerator:
                     path=path, in_group=in_group, source_dataset=source_dataset, alias_at=_alias, bundle=bundle)),
         )
         if keyed:
+            root_paths = self._paths_above(group=group, attached=[k for k, _, _ in attached],
+                                           source_dataset=source_dataset, root=root, bundle=bundle)
+            unbound = [p for p in root_paths if not all(
+                not is_lateral_edge(edge) and trusted_to_one(edge=edge, target_dataset=target)
+                for edge, target in self._oriented_hop_chain(source_dataset=source_dataset, path=p, bundle=bundle))]
             return _SemiJoinParts(ops=ops, hops=rest, conditions=conditions, attach_joins=attach_joins,
-                                  root_paths=self._paths_above(group=group, attached=[k for k, _, _ in attached],
-                                                               source_dataset=source_dataset, root=root, bundle=bundle),
-                                  dataset_at=hop_dataset)
+                                  root_paths=root_paths, unbound_paths=unbound, dataset_at=hop_dataset)
         # Outer reads share the spine with its correlation columns, which are named after source keys.
         allocator.reserve(*_spine_projection(ops=ops, hops=rest)[0].values())
         rebound, outer_reads = _spine_outer_reads(

@@ -249,7 +249,8 @@ only in the filter.
 #### Scenario: Existing semi-join shapes keep byte-identical SQL
 - **WHEN** any query whose pushed conjuncts already restricted by semi-join before this
   change is planned again
-- **THEN** its generated SQL is byte-identical on every Tier-1 dialect — every hop of every
-  correlation tree renders as the inner correlation it rendered before — and only a conjunct
-  whose predicate can hold on a hop's null-extended row renders that hop as a left join from
-  a one-row spine
+- **THEN** its generated SQL is byte-identical on Postgres, MySQL, SQL Server, SQLite and DuckDB — every hop of
+  every correlation tree renders as the inner correlation it rendered before — and only a conjunct whose predicate
+  can hold on a hop's null-extended row renders that hop as a left join from a one-row spine; on every other Tier-1
+  dialect it returns the same rows in that dialect's form (sql/statement-assembly › A restriction across a to-many
+  relationship runs on every database)
