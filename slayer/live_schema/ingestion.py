@@ -1524,6 +1524,23 @@ def _spelling(field: DatasetField, *, dialect: SqlDialect | None) -> str:
     return field.column_name(dialect) if field.is_base else field.name
 
 
+def _persisted_live_names(persisted: SlayerDataset, *, dialect: SqlDialect | None) -> dict[str, str]:
+    """Each stored field's live column by exact name: the column a base field reads, unless another field named
+    like that column reads it too (or computes it); else the column the field's name denotes."""
+    reads = {c.name: _spelling(c, dialect=dialect) for c in persisted.fields if c.is_base}
+    denotes = {c.name: denoted_column(c.name, dialect=dialect) for c in persisted.fields}
+
+    def yields(field: str, column: str) -> bool:
+        return any(other != field and named == column and reads.get(other, column) == column
+                   for other, named in denotes.items())
+
+    out: dict[str, str] = {}
+    for c in persisted.fields:
+        column = reads.get(c.name, denotes[c.name])
+        out[c.name] = denotes[c.name] if yields(c.name, column) else column
+    return out
+
+
 def _reads(persisted_col: DatasetField, fresh_col: DatasetField, *, dialect: SqlDialect | None) -> bool:
     """Whether ``persisted_col`` reads the live column ``fresh_col``: key metadata describes only that one."""
     return persisted_col.is_base and _spelling(persisted_col, dialect=dialect) == _spelling(fresh_col, dialect=dialect)
@@ -1603,12 +1620,7 @@ def _additive_merge_existing(
     gap-fills, and a non-None ``source_kind`` refresh.
     """
     persisted_names = {c.name for c in persisted.fields}
-    # A live column matches the persisted field it is the physical spelling of, else the one named like it.
-    live_name = {
-        c.name: _spelling(c, dialect=dialect) if c.is_base and c.physical_name not in persisted_names - {c.name}
-        else denoted_column(c.name, dialect=dialect)
-        for c in persisted.fields
-    }
+    live_name = _persisted_live_names(persisted, dialect=dialect)
     # The primary key is gap-filled whole or not at all; a key the dataset has is never changed.
     fill_key = _live_key_lands_whole(persisted=persisted, fresh=fresh, live_name=live_name, dialect=dialect)
     field_merge = _merge_persisted_fields(

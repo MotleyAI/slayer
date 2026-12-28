@@ -27,6 +27,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.inspect.dataset_render import render_dataset_inspection
 from slayer.live_schema.ingestion import (
     IntrospectedColumn,
+    _additive_merge_existing,
     _fields_to_dataset,
     ingest_datasource_idempotent,
     introspect_table_columns,
@@ -493,6 +494,18 @@ async def test_a_reflected_primary_key_on_one_of_two_twins_marks_only_that_twin(
     columns = await introspect_table_columns(client=client, table_name="twin",
                                              ref=SchemaRef(location=SchemaLocation(name="s")))
     assert [c.quoted for c in columns if c.primary_key] == [keyed_quoted]
+
+
+def test_reingest_fills_each_field_from_the_column_it_reads() -> None:
+    def stored(*fields: DatasetField) -> SlayerDataset:
+        return SlayerDataset(name="t", data_source=DS, source="t", fields=list(fields))
+
+    swapped = stored(DatasetField(name="code", expression='"Code"', datatype=DataType.STRING),
+                     DatasetField(name="Code", expression="code", datatype=DataType.STRING))
+    live = stored(DatasetField(name="Code", datatype=DataType.STRING, description="upper"),
+                  DatasetField(name="code_2", expression="code", datatype=DataType.STRING, description="lower"))
+    merged = _additive_merge_existing(persisted=swapped, fresh=live, dialect=get_dialect("postgres")).merged
+    assert [(f.name, f.description) for f in merged.fields] == [("code", "upper"), ("Code", "lower")]
 
 
 @pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
