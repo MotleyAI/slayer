@@ -8,7 +8,8 @@ Flight — writes each result value, so one value reads the same wherever it is 
 
 ### Requirement: One encoding of each result value, in a JSON form and a text form
 
-Every result value SHALL have one JSON form and one text form, used by every output path. The JSON form SHALL be
+Every result value SHALL have one JSON form and one text form, used by every output path unless its caller opts in
+to display formats (Requirement: Display formats are an explicit opt-in). The JSON form SHALL be
 used by MCP `format="json"`, REST `/query` and the CLI's json output, and inside every list and JSON text. The text
 form SHALL be used by MCP `format="csv"` / `"markdown"`, the CLI's table output, Postgres-wire text-typed columns
 and Arrow Flight UTF-8 columns. The forms SHALL be:
@@ -62,9 +63,17 @@ be valid JSON.
 
 #### Scenario: Same value on every path
 - **WHEN** the same result is returned through MCP json, csv and markdown, REST, the CLI, the Postgres wire and Arrow
-  Flight
+  Flight, with no display-format opt-in
 - **THEN** each value's text is identical across the text-form paths and each value's JSON is identical across the
   JSON-form paths
+
+#### Scenario: A column with a number format keeps the same value on every path
+- **WHEN** a result's columns carry number formats (integer, float without precision, currency, percent) and hold
+  `275165`, `0.13912`, the decimal `12345678901234567890.12`, the integer `2**70`, NaN, Infinity and NULL, returned
+  with no display-format opt-in
+- **THEN** each value's text is identical across MCP csv and markdown and the CLI table, and each value's JSON is
+  identical across MCP json, REST and the CLI's json output: the exact digits, `NaN` / `Infinity` in text and
+  `null` in JSON, and an empty text cell for NULL
 
 ### Requirement: A JSON-typed result cell is the database's JSON text
 
@@ -124,3 +133,32 @@ A cell read through an engine the caller supplies SHALL be read as that engine's
   `null` and SQL NULL, through each supported driver
 - **THEN** the client returns the server's JSON text for the first two cells and NULL for the other two, and MCP
   `format="json"` carries the object `{"a": 1}`, the string `abc`, `null` and `null`
+
+### Requirement: Display formats are an explicit opt-in
+
+A column's number format (K/M notation, significant figures, a currency symbol, a percent) SHALL be applied to a
+result value only when the caller explicitly asks for it: `slayer query --formatted` and the Python response's
+markdown rendering with `formatted=True`. MCP tools and `inspect` SHALL NOT offer or apply it: every value they
+return is in its text or JSON form, and a markdown result still names each column's format in its attributes notes.
+Under the opt-in, each numeric cell whose column has a number format SHALL be written as its display text — in JSON
+output as a JSON string of that text — and every other cell in its usual form.
+
+#### Scenario: An exact count in MCP markdown
+- **WHEN** MCP `query` is called with `{"metrics": ["count(orders.*)"]}` and no `format`, and the count is `275165`
+  with an integer format
+- **THEN** the table cell is `275165`, and the attributes notes still list `orders._count: format=(type=integer)`
+
+#### Scenario: Exact currency and float values in MCP markdown
+- **WHEN** MCP `query` returns, in markdown, a currency metric of `193647.33` and a float metric without precision
+  of `0.13912`
+- **THEN** the cells are `193647.33` and `0.13912`, identical to the csv cells
+
+#### Scenario: inspect's data profile is exact
+- **WHEN** `inspect` with `compact=false` profiles a dataset whose sample holds a value of `275165` in a field with an
+  integer format
+- **THEN** the data profile shows `275165`
+
+#### Scenario: Python markdown opts in to display formats
+- **WHEN** a response holding a currency metric of `193647.33` is rendered as markdown in Python, once by default and
+  once with `formatted=True`
+- **THEN** the default cell is `193647.33` and the opted-in cell is `$193.65K`
