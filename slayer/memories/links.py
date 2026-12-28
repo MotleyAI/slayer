@@ -67,6 +67,18 @@ class _LinkContext(BaseModel):
     catalog: HelpCatalog
 
 
+def _help_anchor(target: str, *, canonical: str, anchor: str | None, catalog: HelpCatalog,
+                 warnings: list[str]) -> str | None:
+    """The anchor a help link to ``canonical`` keeps: none when redirected, a retired one as its replacement."""
+    if anchor is None or catalog.redirected(help_form(target)):
+        return None
+    current = current_anchor(canonical, anchor)
+    if current != anchor:
+        note = deprecated_spelling(f"{canonical}#{anchor}", f"{canonical}#{current}").human_message()
+        warnings.extend([note] if note not in warnings else [])
+    return current
+
+
 async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings: list[str]) -> str | None:
     """The canonical destination ``link`` is stored as; ``None`` when it stays as written."""
     if link.kind == "anchor":
@@ -80,13 +92,8 @@ async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings
         return None
     canonical, found = await _resolved(target, link=link.destination, storage=ctx.storage, catalog=ctx.catalog)
     warnings.extend(w for w in found if w not in warnings)
-    if canonical.startswith(HELP_PREFIX) and ctx.catalog.redirected(help_form(target)):
-        anchor = None
-    if anchor is not None and canonical.startswith(HELP_PREFIX) and current_anchor(canonical, anchor) != anchor:
-        current = current_anchor(canonical, anchor)
-        note = deprecated_spelling(f"{canonical}#{anchor}", f"{canonical}#{current}").human_message()
-        warnings.extend([note] if note not in warnings else [])
-        anchor = current
+    if canonical.startswith(HELP_PREFIX):
+        anchor = _help_anchor(target, canonical=canonical, anchor=anchor, catalog=ctx.catalog, warnings=warnings)
     if anchor is not None:
         anchors = await _target_anchors(canonical, memory_id=ctx.memory_id, own=ctx.own, link=link.destination,
                                         storage=ctx.storage, catalog=ctx.catalog)

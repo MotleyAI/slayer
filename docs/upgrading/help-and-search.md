@@ -92,7 +92,8 @@ A server with `flavor="sql"` needs a catalog built with `builtin_catalog(flavor=
 the other flavour, it refuses to start and names both. That catalog has two topics, `sql_queries` and `datasets`.
 An override of any other topic, such as `time`, is refused: override one of the two, or add your own topic. On a
 `sql` server, `help:time` and the other topics only the `json` catalog has read as `help:sql_queries`. A memory
-saved there with such a link stores `help:sql_queries`, without its section, and the reply warns.
+saved there with such a link stores `help:sql_queries`, without its section, and the reply warns. To keep the link
+to the section, save the memory through a `json` server.
 
 The topics `queries` and `sql` are now `json_queries` and `sql_queries`:
 
