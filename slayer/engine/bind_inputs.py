@@ -914,6 +914,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         date_only_notices=notices,
         absent_values=absent_values,
         written_population=written_population,
+        added_names=query.added_names,
     )
 
 
@@ -2201,8 +2202,9 @@ class _Respeller:
             return self.expressions[read]
         if isinstance(read, FieldKey):
             found = self.located(read.path, read.leaf, read.anchor)
+            # Respelled, it is named by that spelling: a joined relation's field no longer by its alias's.
             return read if found is None else read.model_copy(
-                update={"path": found[0], "leaf": found[1], "anchor": found[2]})
+                update={"path": found[0], "leaf": found[1], "anchor": found[2], "written": None})
         if isinstance(read, StarKey):
             found = self.located(read.path, "*", None)
             return read if found is None else StarKey(path=found[0])

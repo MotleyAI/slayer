@@ -94,6 +94,7 @@ from slayer.core.models import (
     builtin_case_warnings,
 )
 from slayer.core.query import (
+    JoinedRelation,
     OrderItem,
     QueryMetric,
     QueryRefinement,
@@ -642,6 +643,8 @@ def _stored_stage_rows(
     anchored stage (whose rows are its population's). ``siblings``: its sibling stages' names → identities."""
     pin = stage.population_name
     spine = is_spine_query(stage)
+    if isinstance(stage.population, JoinedRelation):
+        return None
     if pin is None:
         if spine or stage.dimensions or stage.time_dimensions:
             return None
@@ -952,6 +955,21 @@ def _collect_associated_warnings(
                                  non_cell_keys=keys_by_key[(location, metric)])
         for (location, metric), dims in dims_by_key.items()
     ]
+
+
+def _metrics_as_written(warnings: List[AnySlayerWarning], *, plans: List[PlannedQuery]) -> List[AnySlayerWarning]:
+    """``warnings`` with each metric a hidden aggregate names by a generated dataset name spelled as its query spells
+    that dataset (a joined population's alias), one warning per text."""
+    spelled = {d.name: d.spelling for p in plans if p.stage_bundle is not None
+               for d in p.stage_bundle.referenced_datasets if d.spelling != d.name}
+    out: Dict[str, AnySlayerWarning] = {}
+    for w in warnings:
+        metric = getattr(w, "metric", None)
+        head = next((n for n in spelled if isinstance(metric, str) and metric.startswith(f"{n}.")), None)
+        if head is not None and isinstance(metric, str):
+            w = w.model_copy(update={"metric": f"{spelled[head]}{metric[len(head):]}"})
+        out.setdefault(f"{type(w).__name__} {w.model_dump_json()}", w)
+    return list(out.values())
 
 
 def _collect_unrelated_warnings(*, planned_list, labels) -> List[UnrelatedDatasetWarningPayload]:
@@ -2307,6 +2325,8 @@ class SlayerQueryEngine:
         warnings.extend(WholeListWarning(operation=r.operation, list=r.list)
                         for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
         warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
+        warnings.extend(w for p in plans for w in p.repeated_rows)
+        warnings[:] = _metrics_as_written(warnings, plans=plans)
         absent: Dict[Tuple[str, str], AbsentValueWarning] = {}
         for n in (n for p in plans for n in p.absent_values):
             absent.setdefault((n.field, n.value), n)

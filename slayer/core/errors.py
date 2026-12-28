@@ -678,14 +678,16 @@ class QueryTypeError(SlayerError):
         exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
         return exc
 
-    def restated(self, *, location: str | None, suggestion: str | None) -> Self:
-        """This error with its place and fix given another wording; its class, summary and parts kept."""
+    def restated(self, *, location: str | None, suggestion: str | None, summary: str | None = None) -> Self:
+        """This error with its place and fix (and ``summary``, when given) given another wording; its class and parts
+        kept."""
         exc = type(self).__new__(type(self))
         state = getattr(self, "__dict__", {})
-        message = _format_error_message(cls_name=type(self).__name__, summary=self.summary, location=location,
+        summary = self.summary if summary is None else summary
+        message = _format_error_message(cls_name=type(self).__name__, summary=summary, location=location,
                                         scope=self.scope, suggestion=suggestion, extras=state.get("extras"))
         Exception.__init__(exc, message)
-        exc.__dict__.update({**state, "location": location, "suggestion": suggestion})
+        exc.__dict__.update({**state, "location": location, "suggestion": suggestion, "summary": summary})
         exc.__notes__ = list(getattr(self, "__notes__", []))
         return exc
 
@@ -919,6 +921,13 @@ class ComputedDimensionError(QueryTypeError):
 
 class AssociationError(_NonCellKeyRefusal):
     """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
+
+
+class RepeatedRowsError(QueryTypeError):
+    """A duplicate-sensitive aggregation over rows a join may have repeated, which ``to_many_handling: "error"``
+    forbids; ``repeated`` is the warning it stands in for."""
+
+    repeated: Any = None
 
 
 class ParameterGrainError(QueryTypeError):
