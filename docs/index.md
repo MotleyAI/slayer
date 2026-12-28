@@ -186,5 +186,5 @@ average where you saved a sum. Each of those would need a change to the model.
 | Give each customer only their own rows | [Row-level security](concepts/row-level-security.md) |
 | Help your agent find the right field | [Search](concepts/search.md), [Memories](concepts/memories.md) |
 | Describe your data in business terms | [Ontologies](concepts/ontologies.md) |
-| Bring definitions from dbt or Cube | [SLayer vs dbt](dbt/slayer_vs_dbt.md), [dbt import](dbt/dbt_import.md), [Cube import](cube/cube_import.md) |
+| Bring definitions from dbt, Cube or Looker | [SLayer vs dbt](dbt/slayer_vs_dbt.md), [dbt import](dbt/dbt_import.md), [Cube import](cube/cube_import.md), [Looker import](lookml/lookml_import.md) |
 | Upgrade from 1.x | [Upgrading to 2.0](upgrading/2.0.md) |

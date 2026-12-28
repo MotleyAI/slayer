@@ -14,7 +14,7 @@ slayer <command> [options]
 | [Model data](#model-data) | [`datasets`](#slayer-datasets) · [`semantic-models`](#slayer-semantic-models) · [`ontologies`](#slayer-ontologies) · [`ontology-mappings`](#slayer-ontology-mappings) |
 | [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) |
 | [Run a server](#run-a-server) | [`serve`](#slayer-serve) · [`mcp`](#slayer-mcp) · [`pg-serve`](#slayer-pg-serve) · [`flight-serve`](#slayer-flight-serve) |
-| [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
+| [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-lookml`](#slayer-import-lookml) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
 | [Maintain](#maintain) | [`storage`](#slayer-storage) · [`usage-reporting`](#slayer-usage-reporting) · [`otel`](#slayer-otel) |
 
 ## Quick start
@@ -706,6 +706,28 @@ slayer import-cube ./cube_project/model --datasource my_postgres --report ./repo
 | <span style="white-space: nowrap">`--report <value>`</span> | Path for the JSON conversion report (default: `<storage>/cube_import_report.json`). |
 | <span style="white-space: nowrap">`--include-hidden`</span> | Also print hidden (public: false) datasets in the summary. |
 | <span style="white-space: nowrap">`--ignore-required-meta`</span> | Make every `FILTER_PARAMS` variable optional, as in Cube. By default a member with meta.required: true gets a required variable, and a query without it fails. |
+
+### `slayer import-lookml`
+
+Import a Looker LookML project's views and explores into SLayer datasets.
+
+```text
+slayer import-lookml <lookml-project-path> [options]
+```
+
+```bash
+slayer import-lookml ./looker_project --datasource my_postgres
+slayer import-lookml ./looker_project --connection warehouse=my_postgres --connection events=my_bigquery
+slayer import-lookml ./looker_project --datasource my_postgres --project-path common=../common_lookml
+```
+
+| Argument or option | Description |
+| --- | --- |
+| <span style="white-space: nowrap">`<lookml-project-path>`</span> | Path to the LookML project's root directory. |
+| <span style="white-space: nowrap">`--datasource <value>`</span> | SLayer datasource for every model of a project on one Looker connection. |
+| <span style="white-space: nowrap">`--connection <LOOKER_CONNECTION=DATASOURCE>`</span> | The SLayer datasource a Looker connection's models import to (repeatable); a model whose connection is not mapped is skipped and reported. Default: `[]`. |
+| <span style="white-space: nowrap">`--project-path <PROJECT=DIRECTORY>`</span> | The directory of another LookML project the models include (repeatable); default: the directory of that name beside the project. Default: `[]`. |
+| <span style="white-space: nowrap">`--report <value>`</span> | Path for the JSON import report (default: `<storage>/lookml_import_report.json`). |
 
 ### `slayer import-osi`
 
