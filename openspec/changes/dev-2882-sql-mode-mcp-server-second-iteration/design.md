@@ -6,8 +6,8 @@ set of files whose fenced examples switch per flavour. Measured on `--flavor sql
 is 745 characters of description and 3,226 of schema, 2,400 of them the `sql` argument's syntax notes and function
 names; the six other tools are about 8,500; the seven shared topics explain the query object in prose.
 
-`AGG` over an aggregate expression, and the warning on an aggregate outside it under a written join, come from the
-joined-relations change this branch is built on. Over scott's `emp e JOIN pet p` (7 joined rows, 5 owners):
+`AGG` over an aggregate expression, and the warning on an aggregate outside it under a written join, came with the
+joined-relations change (`lang/measures`). Over scott's `emp e JOIN pet p` (7 joined rows, 5 owners):
 `SUM(e.sal)` is 17,625 with a `repeated_rows` warning naming `AGG(SUM(e.sal))`; `AGG(SUM(e.sal))` and
 `AGG(e.sum_sal)` are 11,675; under `LEFT JOIN` 29,025 against a plain 34,975; with one table in `FROM` it equals
 the plain aggregate. From `pet` with no join written, `SUM(emp.sal)` is 29,025: every employee, not only owners.
@@ -132,4 +132,3 @@ No arc42 or model edit: `slayer.help` and `slayer.mcp` keep their nodes and thei
   set is small.
 - [A host composed a SQL catalog overriding a shared topic] → refused with the catalog's topic ids; documented in
   the upgrading page.
-- [This branch is built on the joined-relations change] → its PR merges after that one.

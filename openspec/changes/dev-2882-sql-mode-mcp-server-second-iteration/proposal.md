@@ -47,4 +47,3 @@ None.
 - `slayer/inspect`, `recommend_population`'s reply on a SQL server.
 - Hosts composing a SQL-flavour catalog can override only `sql_queries` and `datasets`.
 - Docs: `docs/reference/mcp.md`, `docs/upgrading/help-and-search.md`, the generated MCP reference.
-- Depends on the joined-relations change (`AGG` over an aggregate expression), which this branch is built on.
