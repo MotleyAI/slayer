@@ -1613,12 +1613,18 @@ class UnknownFunctionError(SlayerError, ValueError):
         self.name = name
         self.location = location
         self.suggestion = suggestion or self._DEFAULT_SUGGESTION
+        self._summary = summary
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=summary or f"Function {name!r} is not allowed in Mode B.",
             location=location,
             suggestion=self.suggestion,
         ))
+
+    def placed(self, location: str) -> "UnknownFunctionError":
+        """This error at ``location``."""
+        return type(self)(name=self.name, location=location, suggestion=self.suggestion,
+                          summary=getattr(self, "_summary", None))
 
 
 class MetricRecursionLimitError(SlayerError, ValueError):
@@ -1866,14 +1872,18 @@ class SlayerSqlError(SlayerError):
 
 
 class SlayerSqlSyntaxError(SlayerSqlError):
-    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed."""
+    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed, ``relation_word`` the
+    keyword written where a relation name stands."""
 
-    def __init__(self, *, detail: str, position: int) -> None:
+    def __init__(self, *, detail: str, position: int, relation_word: str | None = None,
+                 suggestion: str | None = None) -> None:
         self.detail = detail
         self.position = position
+        self.relation_word = relation_word
+        self.suggestion = suggestion
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"not a SLayer SQL statement: {detail}",
-            location=f"offset {position}",
+            location=f"offset {position}", suggestion=suggestion,
         ))
 
 
@@ -1889,11 +1899,13 @@ class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
     def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
-                 reason: str | None = None) -> None:
+                 reason: str | None = None, suggestion: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
         #: The name fits datasets of several semantic models, rather than none.
         self.ambiguous = ambiguous
+        #: The close match, as ``Did you mean '<name>'?``.
+        self.suggestion = suggestion
         if reason is not None:
             summary = f"the relation {name!r}: {reason}"
         elif ambiguous:
@@ -1903,7 +1915,8 @@ class SlayerSqlRelationError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,
-            suggestion="Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None,
+            suggestion=suggestion or (
+                "Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None),
         ))
 
 
@@ -1911,14 +1924,16 @@ class SlayerSqlColumnError(SlayerSqlError):
     """A column name that names no column of its relation or several, or an ordinal outside the select list."""
 
     def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None,
-                 ambiguous: bool = False) -> None:
+                 ambiguous: bool = False, suggestion: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
         #: The name fits several columns, rather than none.
         self.ambiguous = ambiguous
+        #: The close match, as ``Did you mean '<name>'?``.
+        self.suggestion = suggestion
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
-            scope=", ".join(self.candidates) or None,
+            scope=", ".join(self.candidates) or None, suggestion=suggestion,
         ))
 
 

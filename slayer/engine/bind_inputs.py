@@ -30,7 +30,9 @@ from slayer.core.errors import (
 from slayer.core.format import NumberFormat
 from slayer.core.names import match_name, match_path, qualified_reference
 from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
-from slayer.core.relationship_walker import follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal
+from slayer.core.relationship_walker import (
+    LIST_ELEMENT_FIELD, follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal,
+)
 from slayer.core.keys import (
     FillMemberKey,
     PathToken,
@@ -147,6 +149,9 @@ from slayer.engine.elaborate_env import (
     coerce_zoned_comparisons,
     resolve_time_points,
     date_only_notices,
+    absent_value_notices,
+    SampledField,
+    SampledFn,
 )
 from slayer.engine.cardinality.relationship_safety import (
     assert_partition_key_analysable, grain_determines, grain_member_attributable, query_grain_witness,
@@ -508,10 +513,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             if not isinstance(f, str):
                 continue
             bf = bind_filter(parsed=parse_bound_expr(f, query.bound_variables), scope=scope, bundle=bundle, names=names)
-            if any(existing.value_key == bf.value_key for existing in bound_filters):
-                continue
-            bound_filters.append(bf)
-            bound_filter_texts.append(f)
+            dup = next((j for j, existing in enumerate(bound_filters) if existing.value_key == bf.value_key), None)
+            if dup is None:
+                bound_filters.append(bf)
+                bound_filter_texts.append(f)
+            elif _written_literals(bf.value_key) > _written_literals(bound_filters[dup].value_key):
+                # The query's own spelling replaces one a saved metric wrote, so its literals stay checked.
+                bound_filters[dup], bound_filter_texts[dup] = bf, f
 
     # 4. query-declared INNER joins, each the field filter "its target is matched".
     for restriction in bundle.inner_restrictions:
@@ -676,6 +684,11 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             *(bf.value_key for bf in bound_filters),
             *(spec.bound.value_key for spec in order_specs),
         ],
+    )
+    absent_values = absent_value_notices(
+        [(entry or QueryPart(kind=PartKind.FILTERS), root) for entry, root in _located_roots(
+            declared_metrics, bound_filters=bound_filters, filter_texts=bound_filter_texts, order_specs=order_specs)],
+        sampled=_sampled_fields(scope=scope, bundle=bundle), folds=bundle_dialect(bundle).folds_text_equality,
     )
     declared_metrics = _retyped_after_coercion(
         declared_metrics, n_grain=n_dims + n_tds, scope=scope, bundle=bundle,
@@ -899,6 +912,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         granularity_conflicts=granularity_conflicts,
         whole_list_reads=list_reads,
         date_only_notices=notices,
+        absent_values=absent_values,
         written_population=written_population,
     )
 
@@ -1830,6 +1844,58 @@ def _bound_metric(
             explicit=m.alias is not None, expression=m.metric, value=value, meta=(label, description, coerced),
             claim=None if naming.saved is not None else (naming.declared_name, m.metric, value, naming.folded),
         )
+
+
+def _written_literals(key: ValueKey) -> int:
+    """How many of ``key``'s literals (and time-point texts) the query wrote, not a stored definition."""
+    return sum(1 for k in walk_value_keys(key) if isinstance(k, (LiteralKey, TimePointCmpKey)) and not k.stored)
+
+
+def _field_owner(key: object, *, population: SlayerDataset,
+                 datasets: Dict[str, SlayerDataset]) -> Tuple[Optional[SlayerDataset], str, bool]:
+    """``(owner, field name, read as list elements)`` of a field operand; a list element reads its list."""
+    if isinstance(key, FieldSqlKey):
+        owner = population if key.dataset == population.name else datasets.get(key.dataset)
+        return owner, key.field_name, False
+    assert isinstance(key, FieldKey)
+    owner = resolved_terminal(root=population, path=key.path, datasets_by_name=datasets)
+    if owner is not None and owner.list_of is not None and key.leaf == LIST_ELEMENT_FIELD:
+        return datasets.get(owner.list_of[0]), owner.list_of[1], True
+    return owner, key.leaf, False
+
+
+def _completely_sampled_text(field: DatasetField, *, elements: bool) -> bool:
+    """Whether ``field`` holds TEXT (``elements``: a list of TEXT) and its sample list is complete."""
+    complete = field.sampled_values is not None and field.distinct_count == len(field.sampled_values)
+    if elements:
+        return complete and field.datatype is DataType.ARRAY and field.element_type is DataType.STRING
+    return complete and field.datatype is DataType.STRING
+
+
+def _sampled_fields(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> SampledFn:
+    """The complete samples a plain dataset field operand holds: a TEXT field's, or a list of TEXT's elements."""
+    population, datasets = scope.population, bundle.datasets_by_name
+
+    def sampled(key: object, elements: bool) -> Optional[SampledField]:
+        if population is None or not isinstance(key, (FieldKey, FieldSqlKey)):
+            return None
+        owner, leaf, element_read = _field_owner(key, population=population, datasets=datasets)
+        owner = _sampled_owner(owner, bundle=bundle)
+        field = owner.get_field(leaf) if owner is not None else None
+        if owner is None or field is None or not _completely_sampled_text(field, elements=elements or element_read):
+            return None
+        return SampledField(reference=qualified_reference(owner.name, field.name), values=field.sampled_values or [])
+
+    return sampled
+
+
+def _sampled_owner(owner: Optional[SlayerDataset], *, bundle: ResolvedSourceBundle) -> Optional[SlayerDataset]:
+    """The dataset whose samples ``owner``'s fields carry: a stored query-backed dataset for its own output stage;
+    ``None`` for any other stage."""
+    display = bundle.stage_displays.get(owner.name) if owner is not None else None
+    if display is None:
+        return owner
+    return bundle.query_backed.get(display.name) if display.dataset == display.name else None
 
 
 def _located_roots(declared_metrics: Sequence[DeclaredMetric], *, bound_filters: Sequence[BoundFilter],
