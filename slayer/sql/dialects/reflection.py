@@ -221,9 +221,9 @@ class TableKeys(BaseModel):
     """A table's declared keys; ``unique_key_sets`` never repeats the primary key; ``failed_reads`` lists the
     reads that failed (their keys are missing)."""
 
-    primary_key: list[str] = Field(default_factory=list)
+    primary_key: list[LiveName] = Field(default_factory=list)
     foreign_keys: list[ReflectedForeignKey] = Field(default_factory=list)
-    unique_key_sets: list[list[str]] = Field(default_factory=list)
+    unique_key_sets: list[list[LiveName]] = Field(default_factory=list)
     failed_reads: list[KeyReadFailure] = Field(default_factory=list)
 
 
@@ -852,12 +852,16 @@ def keys_of_reads(
 
 
 def without_primary_key(primary_key: list[str], key_sets: list[list[str]]) -> list[list[str]]:
-    """``key_sets`` without the primary key, each set once (a constraint and its backing index repeat it)."""
-    seen = {frozenset(primary_key)}
+    """``key_sets`` without the primary key, each set once (a constraint and its backing index repeat it); a
+    ``quoted_name`` is a different column from its folded twin."""
+    def identity(names: list[str]) -> frozenset[tuple[str, bool]]:
+        return frozenset((str(n), _quote_flag(n)) for n in names)
+
+    seen = {identity(primary_key)}
     out: list[list[str]] = []
     for ks in key_sets:
-        if frozenset(ks) not in seen:
-            seen.add(frozenset(ks))
+        if identity(ks) not in seen:
+            seen.add(identity(ks))
             out.append(ks)
     return out
 

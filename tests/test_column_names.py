@@ -31,11 +31,17 @@ from slayer.live_schema.ingestion import (
     ingest_datasource_idempotent,
     introspect_table_columns,
 )
-from slayer.live_schema.schema_drift import EditDatasetDelete, IdempotentIngestResult
+from slayer.live_schema.schema_drift import EditDatasetDelete, IdempotentIngestResult, _introspect_one_table
 from slayer.live_schema.schema_scope import SchemaRef
 from slayer.osi.importer import import_osi
 from slayer.sql.dialects import get_dialect
-from slayer.sql.dialects.reflection import ReflectedColumn, SchemaLocation, TableKeys, TableLocation
+from slayer.sql.dialects.reflection import (
+    ReflectedColumn,
+    SchemaLocation,
+    TableKeys,
+    TableLocation,
+    without_primary_key,
+)
 from slayer.storage.base import StorageBackend
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import _engine_generate, disposable_engine, owned_query_engine
@@ -373,6 +379,28 @@ class _ReflectingColumns(DelegatingSqlClient):
         return TableKeys()
 
 
+class _ReflectingTwins(DelegatingSqlClient):
+    """Test double: Oracle twins ``FOO`` and ``"foo"``, keyed on one, as SQLAlchemy reports them."""
+
+    def __init__(self, *, keyed_quoted: bool = True) -> None:
+        super().__init__(inner=SlayerSQLClient(datasource=DatasourceConfig(name=DS, type="oracle")))
+        self.key = quoted_name("foo", True) if keyed_quoted else "foo"
+
+    async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
+        return [ReflectedColumn(name="foo", type=DataType.INTEGER),
+                ReflectedColumn(name=quoted_name("foo", True), type=DataType.INTEGER, quoted=True)]
+
+    async def reflect_table_keys(self, location: TableLocation) -> TableKeys:
+        return TableKeys(primary_key=[self.key])
+
+
+async def test_a_live_key_on_a_quoted_twin_names_that_twin() -> None:
+    live = await _introspect_one_table(client=_ReflectingTwins(), table_name="twin",
+                                       ref=SchemaRef(location=SchemaLocation(name="s")))
+    assert set(live.columns) == {"FOO", "foo"}
+    assert live.key_sets == [["foo"]]
+
+
 @pytest.mark.parametrize(("ds_type", "reflected", "kept"), [
     ("bigquery", ["id", "addr", "addr.city", "addr.geo", "addr.geo.lat"], ["id", "addr"]),
     ("duckdb", ["id", "tax.rate"], ["id", "tax.rate"]),
@@ -393,6 +421,34 @@ def test_ingested_snowflake_and_oracle_columns_read_exactly_their_column(dialect
         for n, q in reflected])
     assert expressions(model) == {"id": None, "a$b": None, "foo": None, "foo_2": '"foo"', "c$d": '"c$d"',
                                   "Unit Price": None}
+
+
+@pytest.mark.parametrize(("keyed_quoted", "field"), [(False, "foo"), (True, "foo_2")])
+def test_a_key_on_one_of_two_twins_keys_its_own_field(keyed_quoted: bool, field: str) -> None:
+    key = quoted_name("foo", True) if keyed_quoted else "foo"
+    model = _fields_to_dataset(
+        name="twin", data_source=DS, sql_table="twin", dialect=get_dialect("oracle"), enforces_keys=True,
+        primary_key=["id"], unique_keys=[[key]], fields=[
+            IntrospectedColumn(name="id", type=DataType.INTEGER, primary_key=True, nullable=False),
+            IntrospectedColumn(name="foo", type=DataType.INTEGER, nullable=keyed_quoted),
+            IntrospectedColumn(name=quoted_name("foo", True), type=DataType.INTEGER, quoted=True,
+                               nullable=not keyed_quoted)])
+    assert model.unique_keys == [[field]]
+    assert model.enforced_keys == [["id"], [field]]
+    assert model.enforced_not_null == [field]
+
+
+def test_a_unique_key_on_a_twin_of_the_primary_key_is_kept() -> None:
+    quoted = quoted_name("foo", True)
+    assert without_primary_key(["foo"], [[quoted], ["foo"]]) == [[quoted]]
+
+
+@pytest.mark.parametrize("keyed_quoted", [False, True])
+async def test_a_reflected_primary_key_on_one_of_two_twins_marks_only_that_twin(keyed_quoted: bool) -> None:
+    client = _ReflectingTwins(keyed_quoted=keyed_quoted)
+    columns = await introspect_table_columns(client=client, table_name="twin",
+                                             ref=SchemaRef(location=SchemaLocation(name="s")))
+    assert [c.quoted for c in columns if c.primary_key] == [keyed_quoted]
 
 
 @pytest.mark.parametrize("dialect", ["snowflake", "oracle"])

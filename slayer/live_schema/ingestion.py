@@ -57,7 +57,7 @@ from slayer.database.client import (
 from slayer.sql.dialects import UNTYPED_LIST_TYPES, SqlDialect, dialect_for_ds_type
 from slayer.sql.naming import column_spelling, render_table_name
 from slayer.sql.ossie_source import ossie_source
-from slayer.sql.dialects.schema_names import schema_name_key
+from slayer.sql.dialects.schema_names import denoted_live, denoted_live_column, schema_name_key
 from slayer.sql.dialects.reflection import (
     NameEquality,
     ReflectedColumn,
@@ -312,10 +312,11 @@ async def _introspect_table_columns(
     """Introspect the table's own columns; ``primary_key`` defaults to the table's reflected one."""
     if primary_key is None:
         primary_key = (await reflect_table_keys(client=client, table_name=table_name, ref=ref)).primary_key
-    pk_columns = set(primary_key)
-    reflected = _own_columns(await reflect_columns(client=client, table_name=table_name, ref=ref),
-                             dialect=dialect_of(client))
-    columns = [_introspected_field(col, name=col.name, primary_key=col.name in pk_columns) for col in reflected]
+    dialect = dialect_of(client)
+    pk_columns = {denoted_live(n, dialect=dialect) for n in primary_key}
+    reflected = _own_columns(await reflect_columns(client=client, table_name=table_name, ref=ref), dialect=dialect)
+    columns = [_introspected_field(col, name=col.name, primary_key=denoted_live_column(
+        col.name, quoted=col.quoted, dialect=dialect) in pk_columns) for col in reflected]
     return [await _inferred_elements(c, client=client, table_name=table_name, ref=ref) for c in columns]
 
 
@@ -585,11 +586,12 @@ def _fields_to_dataset(
                 description=col.comment,
             )
         )
-        field_of[col.name] = field_name
+        field_of[denoted_live_column(col.name, quoted=col.quoted, dialect=dialect)] = field_name
 
     primary, unique, keys = _ingested_keys(fields, field_of=field_of, unique_keys=unique_keys,
-                                           primary_key=primary_key)
-    not_null = {field_of[c.name] for c in fields if c.nullable is False}
+                                           primary_key=primary_key, dialect=dialect)
+    not_null = {field_of[denoted_live_column(c.name, quoted=c.quoted, dialect=dialect)]
+                for c in fields if c.nullable is False}
     return SlayerDataset(
         name=name,
         source=ossie_source(sql_table, dialect=dialect) if sql_table is not None else None,
@@ -622,12 +624,16 @@ def _ingested_format(col: IntrospectedColumn) -> NumberFormat | None:
 
 
 def _ingested_keys(fields: list[IntrospectedColumn], *, field_of: dict[str, str], unique_keys: Sequence[Sequence[str]],
-                   primary_key: Sequence[str]) -> tuple[list[str], list[list[str]], list[list[str]]]:
-    """The primary key, the other unique keys, and the keys to record as enforced, in field names."""
-    primary = [field_of[c.name] for c in fields if c.primary_key]
-    unique = [[field_of[n] for n in key] for key in unique_keys if key and all(n in field_of for n in key)]
+                   primary_key: Sequence[str], dialect: SqlDialect | None,
+                   ) -> tuple[list[str], list[list[str]], list[list[str]]]:
+    """The primary key, the other unique keys, and the keys to record as enforced, in field names; ``field_of``
+    maps each column's exact live name to its field."""
+    primary = [field_of[denoted_live_column(c.name, quoted=c.quoted, dialect=dialect)] for c in fields if c.primary_key]
+    exact_keys = [[denoted_live(n, dialect=dialect) for n in key] for key in unique_keys]
+    unique = [[field_of[n] for n in key] for key in exact_keys if key and all(n in field_of for n in key)]
     unique = [k for k in unique if k != primary]
-    keys = ([primary] if primary and set(primary_key) <= set(field_of) else []) + unique
+    keys = ([primary] if primary and {denoted_live(n, dialect=dialect) for n in primary_key} <= set(field_of)
+            else []) + unique
     return primary, unique, keys
 
 

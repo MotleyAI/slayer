@@ -82,7 +82,7 @@ from slayer.database.client import SqlClient, render_type_probe
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.reflection import ReflectedColumn, ResultColumnType, SchemaLocation
 from slayer.database.engine_factory import ClientCacheKey, client_cache_key
-from slayer.sql.dialects.schema_names import denoted_live, persisted_schema_location
+from slayer.sql.dialects.schema_names import denoted_live, denoted_live_column, persisted_schema_location
 
 if TYPE_CHECKING:
     from slayer.live_schema.ingestion import InternalTable
@@ -2195,7 +2195,7 @@ async def _introspect_one_table(*, client: SqlClient, table_name: str, ref: Sche
     dialect = dialect_for_ds_type(client.datasource.type)
 
     def exact(col: ReflectedColumn) -> str:
-        return col.name if col.quoted else denoted_live(col.name, dialect=dialect)
+        return denoted_live_column(col.name, quoted=col.quoted, dialect=dialect)
 
     key_sets = await _live_key_sets(client=client, table_name=table_name, ref=ref)
     return LiveTable(
