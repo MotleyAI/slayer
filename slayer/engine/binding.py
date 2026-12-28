@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import difflib
 import os
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -12,7 +11,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
+from typing import Any, Callable, Dict, Final, Iterable, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -90,7 +89,7 @@ from slayer.core.relationship_walker import (
     walk_miss,
     walk_terminal,
 )
-from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
+from slayer.core.names import did_you_mean, match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
     Aggregation,
@@ -1210,13 +1209,12 @@ def _variable_literal(name: str, value: object) -> Literal:
 
 
 def _name_suggestion(*, name: str, dataset: "SlayerDataset") -> str | None:
-    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics."""
+    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics, hidden ones included."""
     known = sorted(
         {c.name for c in dataset.fields}
         | {m.name for m in dataset.metrics if m.name is not None}
     )
-    match = difflib.get_close_matches(word=name, possibilities=known, n=1)
-    return f"Did you mean '{match[0]}'?" if match else None
+    return did_you_mean(name=name, candidates=known)
 
 
 def _resolve_ref(
@@ -1261,7 +1259,7 @@ def _resolve_ref(
     raise UnknownReferenceError(
         name=name,
         scope_kind="DatasetScope",
-        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
+        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields if not c.hidden]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
 
@@ -1928,8 +1926,8 @@ def _unresolved_dotted_error(
     """Error: a dotted leaf matching neither field nor saved metric; names
     both namespaces and offers close matches."""
     dotted = ".".join(parts)
-    fields = [c.name for c in terminal_dataset.fields]
-    metrics = [m.name for m in terminal_dataset.metrics if m.name]
+    fields = [c.name for c in terminal_dataset.fields if not c.hidden]
+    metrics = [m.name for m in terminal_dataset.metrics if m.name and not m.hidden]
     # A list child's identity is minted: name it by the list path the user wrote.
     label = ".".join(parts[:-1]) if terminal_dataset.list_of is not None else terminal_dataset.spelling
     detail = (
@@ -3052,20 +3050,33 @@ def _reads_a_field(key: object) -> bool:
     )
 
 
-def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+def callable_names(*, aggregations: Iterable[str], granularities: Iterable[str]) -> List[str]:
+    """Every name a call may have: ``aggregations``, the scalar functions, date parts and transforms, and the time
+    granularities plus a datasource's ``granularities``."""
+    return sorted({*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *GRANULARITY_NAMES,
+                   *granularities})
+
+
+def unknown_function_error(name: str, *, aggregations: Iterable[str],
+                           granularities: Iterable[str]) -> UnknownFunctionError:
     """Unknown callable ``name``: the callable categories and a close match."""
-    granularities = sorted(GRANULARITY_NAMES | set(bundle.granularities))
-    callable_names = [*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *granularities]
-    match = difflib.get_close_matches(word=name, possibilities=sorted(set(callable_names)), n=1)
-    hint = f" Did you mean '{match[0]}'?" if match else ""
+    aggregations = sorted(set(aggregations))
+    known_granularities = sorted(GRANULARITY_NAMES | set(granularities))
+    guess = did_you_mean(name=name, candidates=callable_names(aggregations=aggregations,
+                                                              granularities=known_granularities))
+    hint = f" {guess}" if guess else ""
     suggestion = unknown_call_hint(name) or (
-        f"Known: aggregations {sorted(aggregations)}, scalar functions "
+        f"Known: aggregations {aggregations}, scalar functions "
         f"{sorted(SCALAR_FUNCTIONS)}, transforms {sorted(ALL_TRANSFORMS)}, time "
-        f"granularities {granularities}."
+        f"granularities {known_granularities}."
     )
     return UnknownFunctionError(
         name=name, location=None, summary=f"Unknown function '{name}'.{hint}", suggestion=suggestion,
     )
+
+
+def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+    return unknown_function_error(name, aggregations=aggregations, granularities=bundle.granularities)
 
 
 def _validate_agg_eligibility(
