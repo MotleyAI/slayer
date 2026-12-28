@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, InstanceOf
 
 from slayer.core.composite import (
-    Resolution, ResolvedMember, copy_name, declared_names, expression_text, grain_key, resolve, row_key, target_key,
+    Resolution, ResolvedMember, copy_name, declared_names, expression_text, nullable_key, resolve, row_key, target_key,
 )
 from slayer.core.enums import CAST_TYPES, DataType, RelationshipCardinality
 from slayer.core.minting import mint
@@ -71,6 +71,12 @@ def _computed(text: str, datatype: DataType | None, *, casts: Mapping[DataType, 
 def _plain_column(dataset: SlayerDataset | None, name: str) -> bool:
     field = dataset.get_field(name) if dataset is not None else None
     return field is not None and field.is_base
+
+
+def _declared(dataset: SlayerDataset, name: str) -> str:
+    """The declared spelling of the field ``name`` reaches; ``name`` if none."""
+    field = dataset.get_field(name)
+    return field.name if field is not None else name
 
 
 def _type_of(dataset: SlayerDataset | None, name: str) -> DataType | None:
@@ -144,11 +150,16 @@ class _Reduction:
         return self.minted[parts]
 
     def private_name(self, alias: str, *, kind: str = "") -> str:
-        return copy_name(self.out, alias, taken=self.peers, kind=kind)
+        """A new private copy's name, reserved so no later copy takes it."""
+        name = copy_name(composite=self.out, alias=alias, taken=self.taken, kind=kind)
+        self.taken.add(name)
+        return name
 
     def plain_name(self, alias: str) -> str:
         """Member ``alias``'s plain copy: its dataset unrestricted, a composite read through its own reading."""
-        return self.plain.setdefault(alias, self.private_name(alias, kind="plain"))
+        if alias not in self.plain:
+            self.plain[alias] = self.private_name(alias, kind="plain")
+        return self.plain[alias]
 
     def computed(self, text: str, datatype: DataType | None) -> str:
         return _computed(text, datatype, casts=self.casts)
@@ -368,7 +379,7 @@ class _Reduction:
         head = self.plain_name(base.alias) if base.dataset.composite is not None else base.dataset.name
         key = row_key(base.dataset)
         # A grouping grain's NULL is one value: the copy is matched null-safely and reached by a column never NULL.
-        grain = bool(key) and key == grain_key(base.dataset)
+        grain = bool(set(key) & nullable_key(base.dataset, peers=self.peers))
         dimensions = [{"field": self.computed(qualified_reference(head, k), self.typed(
             self.internal("row", str(i)), _type_of(base.dataset, k))), "alias": self.internal("row", str(i))}
             for i, k in enumerate(key)]
@@ -427,7 +438,8 @@ class _Reduction:
             dimensions.append({"field": self.computed(qualified_reference(head, *routes[parent], left), kind),
                                "alias": column})
         join = [d["alias"] for d in dimensions]
-        right = [str(v) for v in entry.on.values()]
+        assert member.dataset is not None
+        right = [_declared(member.dataset, str(v)) for v in entry.on.values()]
         self.reach(member, to_columns=join)
         self.member_edge(member, from_columns=join, to_columns=right,
                          cardinality=entry.cardinality or (_MANY_TO_ONE if member.to_one else None),
@@ -441,7 +453,8 @@ class _Reduction:
         """The edge the row stage takes from ``parent``'s dataset to ``member``'s: a stored one on the same keys, else
         one the stage declares; a dataset its route already reached is reached as its plain copy."""
         assert parent.dataset is not None and member.dataset is not None
-        pairs = [(left, str(right)) for left, right in entry.on.items()]
+        pairs = [(_declared(parent.dataset, left), _declared(member.dataset, str(right)))
+                 for left, right in entry.on.items()]
         lineage = self.lineage[parent.alias]
         target = member.dataset.name
         if target in lineage or member.dataset.composite is not None:

@@ -321,6 +321,24 @@ async def test_a_composite_as_the_base(backend: Backend, tmp_path: Path) -> None
     assert_rows(response, [("Ann", "North"), ("Bob", "South"), ("Cy", "North")], backend=backend)
 
 
+async def test_a_composite_base_keyed_on_a_grouped_grain(backend: Backend, tmp_path: Path) -> None:
+    stage = {"population": "orders", "dimensions": [{"field": "orders.customer_id", "alias": "customer_id"}],
+             "metrics": [_TOTAL]}
+    b = {"name": "b", "data_source": SHOP_DS, "primary_key": ["customer_id"],
+         "composite": {"base": {"dataset": "g", "flatten": True}, "members": []}}
+    c = {"name": "c", "data_source": SHOP_DS, "composite": {"base": "b", "members": []}}
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(SlayerDataset.model_validate({"name": "g", "data_source": SHOP_DS,
+                                                                "source_queries": [stage]}))
+        for definition in (b, c):
+            await engine.save_dataset(composite(definition))
+        direct = await engine.execute({"population": "b", "dimensions": ["b.customer_id", "b.total"]})
+        nested = await engine.execute({"population": "c", "dimensions": ["c.b.customer_id", "c.b.total"]})
+    want = [(1, 150), (2, 70), (None, 5)]
+    assert_rows(direct, want, backend=backend, ordered=False)
+    assert_rows(nested, want, backend=backend, ordered=False)
+
+
 async def test_a_composite_as_the_base_and_as_an_inner_member(backend: Backend, tmp_path: Path) -> None:
     refs = {"name": "refs", "data_source": SHOP_DS, "composite": {"base": "people", "members": [
         {"dataset": "people", "alias": "referrer", "on": {"region_id": "id"}, "type": "inner",

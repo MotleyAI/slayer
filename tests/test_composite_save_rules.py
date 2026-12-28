@@ -16,11 +16,11 @@ from slayer.core.models import SlayerDataset
 from slayer.core.warnings import NarrowedAccessWarning, SlayerWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
-    INVALID_ERROR, SHOP_DS, Backend, composite, customer_def, edited, member, order_desk_def, plain_datasets,
+    INVALID_ERROR, SHOP_DS, Backend, asc, composite, customer_def, edited, member, order_desk_def, plain_datasets,
     plain_definitions, sales_def, shop_engine, shop_fixtures, shop_provider,
 )
 from tests._dev2501_fixtures import raise_inside
-from tests._slayer_sql_fixtures import MODULE_LOOP
+from tests._slayer_sql_fixtures import MODULE_LOOP, result_rows
 
 backend, _shop = shop_fixtures()
 
@@ -311,6 +311,24 @@ async def test_a_join_from_a_composites_name_that_is_no_column_of_its_rows_is_re
         await engine.storage.save_dataset(composite(desk("id_desk", {"id": "id"})))
         refused = await _refused(engine, desk("plan_desk", {"plan": "name"}))
     _names(" ".join(_reasons(refused)), "regions", "plan")
+
+
+@pytest.mark.parametrize(("base", "on"), [("customer", {"ID": "ID"}), ("customers", {"REGION_ID": "ID"})],
+                         ids=["composite_parent", "plain_parent"])
+async def test_a_join_written_in_another_case_saves_and_reads(backend: Backend, tmp_path: Path, base: str,
+                                                              on: dict[str, str]) -> None:
+    def desk(name: str, spelled: dict[str, str]) -> dict[str, Any]:
+        return {"name": name, "data_source": SHOP_DS,
+                "composite": {"base": base, "members": [{"dataset": "regions", "on": spelled}]}}
+
+    rows = []
+    async with shop_engine(backend, tmp_path, composites=[customer_def()]) as engine:
+        for name, spelled in (("case_desk", on), ("plain_desk", {k.lower(): v.lower() for k, v in on.items()})):
+            await engine.save_dataset(composite(desk(name, spelled)))
+            response = await engine.execute({"population": name, "dimensions": [f"{name}.regions.name"],
+                                             "metrics": [f"count({name}.*)"], "order": asc(f"{name}.regions.name")})
+            rows.append(result_rows(response))
+    assert rows[0] == rows[1] != []
 
 
 @pytest.mark.parametrize(("alias", "dataset"), [("customers", "orders"), ("acquisition", "customer")])

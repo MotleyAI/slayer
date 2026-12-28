@@ -21,7 +21,7 @@ from slayer.engine.dataset_reads import datasets_read_by, stages_read_by
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
     COPY_NAMESAKE, INVALID_ERROR, ORDERS, SHOP_DS, SOURCE_MODE_ERROR, Backend, composite, copy_namesake, customer_def,
-    edited, member, order_desk_def, plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
+    edited, member, order_desk_def, people_def, plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
 )
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2501_fixtures import JOINED_RELATION_ERROR, join, joined, raise_inside
@@ -575,7 +575,7 @@ async def test_a_grouped_datasets_grain_is_its_derived_key(backend: Backend, tmp
 
 def test_a_keyed_copys_added_stage_takes_no_stage_name_of_its_member() -> None:
     peers = {d.name: d for d in plain_datasets()}
-    copy = composite_core.copy_name("k", "m", taken=peers)
+    copy = composite_core.copy_name(composite="k", alias="m", taken=peers)
     member = SlayerDataset.model_validate({"name": "m", "data_source": SHOP_DS, "fields": [
         {"name": "customer_id", "datatype": "Integer"}], "source_queries": [
         {"name": f"{copy}__keyed", "population": "orders", "dimensions": ["orders.customer_id"]},
@@ -588,6 +588,42 @@ def test_a_keyed_copys_added_stage_takes_no_stage_name_of_its_member() -> None:
     read = next(d for d in reduced(resolution, peers=peers) if d.name == copy)
     names = [q.name for q in read.source_queries or []]
     assert len(names) == len(set(names)), names
+
+
+def _twin_alias_desk() -> tuple[SlayerDataset, dict[str, SlayerDataset]]:
+    """A composite with members ``x`` and ``x_1``, beside a stored dataset named as ``x``'s first copy name."""
+    desk = composite({"name": "desk", "data_source": SHOP_DS, "composite": {"base": "customers", "members": [
+        {"dataset": "regions", "alias": alias, "on": {"region_id": "id"}} for alias in ("x", "x_1")]}})
+    peers = {d.name: d for d in plain_datasets()}
+    namesake = composite_core.copy_name(composite="desk", alias="x", taken=())
+    peers[namesake] = peers["regions"].model_copy(update={"name": namesake, "relationships": []})
+    peers["desk"] = desk
+    return desk, peers
+
+
+def test_twin_aliased_members_read_through_their_own_copies() -> None:
+    desk, peers = _twin_alias_desk()
+    read = reduced(composite_core.resolve(desk, peers=peers), peers=peers)
+    edges = {r.name: r.to for r in read[0].relationships if r.name in ("x", "x_1")}
+    assert len(set(edges.values())) == 2, edges
+    assert not set(edges.values()) & set(peers), edges
+
+
+def test_twin_aliased_members_reach_their_own_boundaries() -> None:
+    _, peers = _twin_alias_desk()
+    routed = composite_core.as_routed_tables(list(peers.values()))
+    desk = next(d for d in routed if d.name == "desk")
+    edges = {r.name: r.to for r in desk.relationships if r.name in ("x", "x_1")}
+    assert len(set(edges.values())) == 2, edges
+    assert len({d.name for d in routed}) == len(routed)
+
+
+def test_a_table_and_a_composite_over_one_have_no_nullable_key() -> None:
+    peers = {d.name: d for d in plain_datasets()}
+    people = composite(people_def())
+    peers["people"] = people
+    assert composite_core.nullable_key(peers["orders"], peers=peers) == set()
+    assert composite_core.nullable_key(people, peers=peers) == set()
 
 
 def test_a_dataset_whose_last_stage_does_not_group_has_no_grain() -> None:

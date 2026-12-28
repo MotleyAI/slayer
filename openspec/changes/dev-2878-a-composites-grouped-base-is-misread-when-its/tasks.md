@@ -56,6 +56,10 @@
   4.1 tests and the existing base suites.
 - [x] 4.3 Save-time refusal (design 7) in the base checks of `slayer/core/composite.py`, with a comment pointing to
   DEV-2807 as the issue that lifts it. Verify the 1.2 test passes and names the member and the field.
+- [x] 4.4 One core function gives a dataset's nullable row-key columns (design 1); `_Reduction.base` matches
+  null-safely when it is non-empty. Verify *A composite base keyed on a grouped grain* passes.
+- [x] 4.5 A `base` join's `on` names are read by their declared spelling, at save and in the reading. Verify *A join
+  written in another case* passes.
 
 ## 5. Docs and gates
 

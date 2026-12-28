@@ -48,6 +48,17 @@ NULL.
 - *Rejected:* mirroring the engine's output naming in core. That keeps two definitions of one name that must agree
   by hand.
 
+A key's nullable columns are a property of its dataset, defined in one core function: a table- or SQL-backed
+dataset and a `key` composite have none; a grouped query-backed dataset's are its grain; a `base` composite's are
+each row-key field that flattens a base column, taken from that column in the base, recursively. `_Reduction.base`
+matches the copy null-safely, with the reached marker, when the base's row key has a nullable column. A composite
+base gains no row key from its base's grain: it still declares one (decision 6). — (user, Fable review)
+- *Why:* engine principle 5 (a dataset is read only as its schema defines it) and core principle 7.
+- *Rejected:* always null-safe, or null-safe whenever `not_null` evidence is missing: quadratic on Postgres, Trino,
+  Presto, BigQuery, SQL Server, Oracle and Redshift, refused on ClickHouse, and no key index on table bases
+  (DEV-2809). Refusing the base at save: the composite base reads correctly on its own (system principle 11).
+  Inheriting a row key from the base's grain: a new capability, not this bug.
+
 ### 2. A multi-column grain's NULL group is fixed here — (default)
 It is the same function and the same symptom ("a grouped base is misread"), found by probing. Decision 1 fixes it.
 
@@ -84,7 +95,8 @@ plus its private dependencies. It is used for:
 - each plain copy (`self.plain`) of a composite member, which takes the returned reading as its source and appends
   every returned dependency (codex).
 
-A composite base's row key is its resolved key: its key parts for `key`, else its declared primary key or unique key.
+A composite base's row key is its resolved key: its key parts for `key`, else its declared primary key or unique key;
+its nullable columns follow decision 1.
 
 ### 7. A join from a composite's non-column name is refused at save, until DEV-2807 — (default; system principle 11)
 A `base` join's `on` side that is a composite may name only a column of that composite's rows. This mirrors the
@@ -113,4 +125,6 @@ composites.
 - [The runtime marker is lost by a path that rebuilds a dataset with `model_validate`] → Copies are built and passed
   as objects (system 14, carriers hold). A test reads a copy through `CompositeReadView` and checks the marker.
 - [A composite base's private reading adds a level of nesting to the SQL] → Same shape member copies already have.
+- [The null-safe base match is quadratic on seven Tier-1 engines and refused on ClickHouse (a condition edge with no
+  key pair)] → Shared with every grain join-back; fixed in the dialect layer by DEV-2809.
   Tier-1 runs cover it through the existing composite suites.

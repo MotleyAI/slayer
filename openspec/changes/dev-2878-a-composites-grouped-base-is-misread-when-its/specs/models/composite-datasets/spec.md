@@ -7,7 +7,8 @@ member (`from`) by pairs of fields (`on`), with `type` `left` (the default) or `
 `trusted` settings a stored relationship takes. The members SHALL form a tree under the base. The base MAY be any
 dataset: table-backed, query-backed or a composite. The base's rows SHALL be told apart by the first key no two of them
 share: its primary key, else, for a query-backed base whose last stage groups, its grouping columns as the dataset
-names them, NULL counting as one value, whether the dataset holds them as its primary key or as a unique key, else a
+names them, NULL counting as one value, whether the dataset holds them as its primary key or as a unique key, and, for
+a composite base, its key fields that flatten such columns of its own base, else a
 unique key none of whose fields can be NULL. These relationships
 SHALL belong to the composite alone: no stored relationship SHALL take part in a read through it, and no stored
 dataset SHALL gain a relationship from it.
@@ -49,6 +50,15 @@ dataset SHALL gain a relationship from it.
 - **WHEN** `people`, a `base` composite over `customers` that flattens it and declares `primary_key: [id]`, is the base
   of a composite listing `regions` on `region_id` = `id`
 - **THEN** it saves, and a query through it reads `(Ann, North)`, `(Bob, South)`, `(Cy, North)`
+
+#### Scenario: A composite base keyed on a grouped grain
+- **WHEN** `b`, a `base` composite that flattens a query-backed dataset grouping `orders` by `customer_id` and declares
+  `primary_key: [customer_id]`, is the base of composite `c`
+- **THEN** a query through `c` reads `b`'s NULL group with its total 5, as a query through `b` does
+
+#### Scenario: A join written in another case
+- **WHEN** a `base` composite joins `regions` on `REGION_ID` = `ID`, from a plain base or from a composite base
+- **THEN** it saves, and a query through it reads the same rows as the join written `region_id` = `id`
 
 #### Scenario: The stored dataset is unchanged
 - **WHEN** `order_desk` is saved and `orders` is inspected

@@ -18,10 +18,10 @@ from slayer.core.models import (
 from slayer.core.query import SlayerQuery
 from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
 
-def copy_name(composite: str, alias: str, *, taken: Iterable[str], kind: str = "") -> str:
+def copy_name(*, composite: str, alias: str, taken: Iterable[str], kind: str = "") -> str:
     """Member ``alias``'s private reading of ``composite``, minted clear of ``taken`` (the datasource's dataset
     names); the composite's length keeps every base its own."""
-    return mint(f"member_{kind}{len(composite)}_{composite}__{alias}", taken=taken)
+    return mint(base=f"member_{kind}{len(composite)}_{composite}__{alias}", taken=taken)
 
 
 def is_copy(dataset: SlayerDataset | None) -> bool:
@@ -474,13 +474,14 @@ class _Resolver:
             return
         for side, name, label in ((parent, left, parent_alias), (member, right, alias)):
             if side is not None and side.dataset is not None:
-                self.check_join_side(alias, dataset=side.dataset, name=name, label=label)
+                self.check_on_side(alias=alias, dataset=side.dataset, name=name, label=label)
 
-    def check_join_side(self, alias: str, *, dataset: SlayerDataset, name: str, label: str) -> None:
+    def check_on_side(self, *, alias: str, dataset: SlayerDataset, name: str, label: str) -> None:
         """A join side names a field it has; a composite only a column of its rows (until DEV-2807)."""
-        if dataset.get_field(name) is None:
+        field = dataset.get_field(name)
+        if field is None:
             self.problems.append(f"member '{alias}' joins on '{name}', which '{label}' does not have")
-        elif dataset.composite is not None and name not in (columns := self.inner(dataset).columns):
+        elif dataset.composite is not None and field.name not in (columns := self.inner(dataset).columns):
             self.problems.append(f"member '{alias}' joins on '{name}', which is no column of composite "
                                  f"'{label}''s rows ({', '.join(columns) or 'none'})")
 
@@ -933,6 +934,23 @@ def grain_key(dataset: SlayerDataset) -> list[str]:
     return list(keys[0]) if len(keys) == 1 else []
 
 
+def nullable_key(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset],
+                 seen: tuple[str, ...] = ()) -> set[str]:
+    """The fields of ``dataset``'s row key that may hold NULL as one value: a grouped dataset's grain; a ``base``
+    composite's key fields flattening such a field of its base; none otherwise."""
+    if dataset.composite is None:
+        return set(grain_key(dataset))
+    if dataset.composite.row_definition != "base" or dataset.name in seen:
+        return set()
+    resolution = resolve(peers.get(dataset.name, dataset), peers=peers)
+    base = resolution.members[0] if resolution.members else None
+    if base is None or base.dataset is None:
+        return set()
+    inner = nullable_key(peers.get(base.dataset.name, base.dataset), peers=peers, seen=(*seen, dataset.name))
+    targets = {n.name: n.target for n in resolution.base_columns}
+    return {k for k in row_key(dataset) if targets.get(k) in inner}
+
+
 def target_key(dataset: SlayerDataset) -> list[str]:
     """The key a relationship onto ``dataset`` names: a key composite's key parts, else its primary key."""
     if dataset.composite is not None and dataset.composite.key:
@@ -1010,7 +1028,7 @@ def as_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
     return [as_table(d, peers=peers) if d.composite is not None else d for d in datasets]
 
 
-def _boundary(resolution: Resolution, member: ResolvedMember, *, key: str, taken: Iterable[str]) -> SlayerDataset:
+def _boundary(*, resolution: Resolution, member: ResolvedMember, key: str, taken: Iterable[str]) -> SlayerDataset:
     """``member`` as its composite exposes it: only its exposed names, and no edge onward; reached by ``key``, named
     clear of ``taken``."""
     assert member.dataset is not None
@@ -1018,7 +1036,7 @@ def _boundary(resolution: Resolution, member: ResolvedMember, *, key: str, taken
     fields = [f.model_copy(update={"expression": None, "sql": None, "filter": None})
               for f in source.fields if f.name in member.fields]
     return SlayerDataset.model_validate({
-        "name": copy_name(resolution.dataset.name, member.alias, taken=taken), "source": source.name,
+        "name": copy_name(composite=resolution.dataset.name, alias=member.alias, taken=taken), "source": source.name,
         "data_source": resolution.dataset.data_source, "hidden": True,
         "primary_key": [key] if member.to_one else [], "fields": [_named_field(key), *fields],
         "metrics": [m for m in source.metrics if m.name in member.metrics]}).as_private_reading()
@@ -1044,6 +1062,7 @@ def as_routed_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
     """``datasets`` for route finding: each composite :func:`as_table`, with an edge to each member's boundary table,
     so a path reaches what a member exposes and nothing past it."""
     peers = {d.name: d for d in datasets}
+    taken = set(peers)
     out: list[SlayerDataset] = []
     for dataset in datasets:
         if dataset.composite is None:
@@ -1052,8 +1071,11 @@ def as_routed_tables(datasets: Sequence[SlayerDataset]) -> list[SlayerDataset]:
         resolution = resolve(dataset, peers=peers)
         table = table_of(resolution)
         members = [m for m in resolution.members if m.dataset is not None]
-        key = mint("boundary", taken=declared_names(resolution))
-        boundaries = [_boundary(resolution, m, key=key, taken=peers) for m in members]
+        key = mint(base="boundary", taken=declared_names(resolution))
+        boundaries: list[SlayerDataset] = []
+        for m in members:
+            boundaries.append(_boundary(resolution=resolution, member=m, key=key, taken=taken))
+            taken.add(boundaries[-1].name)
         edges = [DatasetRelationship(
             name=m.alias, to=b.name, from_columns=[key], to_columns=[key],
             cardinality=RelationshipCardinality.MANY_TO_ONE if m.to_one else RelationshipCardinality.ONE_TO_MANY)
