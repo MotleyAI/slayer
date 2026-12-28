@@ -79,6 +79,7 @@ from slayer.engine.cardinality.inference import (
 )
 from slayer.core.policy import SessionPolicy
 from slayer.core.format import NumberFormat, encode_text, format_number
+from slayer.core.minting import mint
 from slayer.core.range_keys import RangeKey
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
@@ -333,8 +334,6 @@ logger = logging.getLogger(__name__)
 
 _QueryT = TypeVar("_QueryT")
 _T = TypeVar("_T")
-#: The prefix of the transient dataset reading a composite's rows: no stored dataset's name starts with it.
-_COMPOSITE_ROWS = "_slayer_rows__"
 
 #: Builds the client an engine uses for one datasource; the default builds ``SlayerSQLClient``.
 ClientFactory = Callable[[DatasourceConfig], SqlClient]
@@ -3612,7 +3611,7 @@ class SlayerQueryEngine:
         scoped_paths = [ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()]
         datasets = as_routed_tables(await _all_datasets_in_datasource(self.storage, ds))
         datasets_by_name = {m.name: m for m in datasets}
-        all_names = sorted(n for n in datasets_by_name if not is_copy(n))
+        all_names = sorted(n for n, d in datasets_by_name.items() if not is_copy(d))
         warnings = list(base_warnings)
 
         det = [r for r in resolved if not r.attachment]
@@ -4627,8 +4626,9 @@ class SlayerQueryEngine:
         resolution = await self._composite_resolution(name, data_source=data_source)
         if not resolution.fields:
             return None
+        taken = await self.storage.list_datasets(data_source)
         rows = SlayerDataset.model_validate({
-            "name": f"{_COMPOSITE_ROWS}{name}", "data_source": data_source, "source_queries": [{
+            "name": mint(f"rows_{name}", taken=taken), "data_source": data_source, "source_queries": [{
                 "population": name, "distinct_dimension_values": False,
                 "dimensions": [{"field": qualified_reference(name, f.name), "alias": f.name}
                                for f in resolution.fields]}]})
