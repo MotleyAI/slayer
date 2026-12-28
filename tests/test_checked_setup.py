@@ -1,6 +1,6 @@
 """``checked_setup()``: a shared build runs under the same laws a test does.
 
-Each test first undoes the function-scoped autouse laws, so only ``checked_setup()`` can install them.
+Each test first disarms the autouse laws, so only ``checked_setup()`` can arm them.
 """
 
 from __future__ import annotations
