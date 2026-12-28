@@ -1497,12 +1497,13 @@ rows:
   intent: "Questions with graded answers, run against agents that query the semantic layer."
   origin: MetricFlow v2
   slayer:
-    verdict: 'no'
-    text: "None in the product; slayer-evals is an open benchmark of SLayer's own agent surface."
+    verdict: 'yes'
+    how: "`slayer eval` with a `claude_code` agent"
+    caveat: "Checked by a local run on DuckDB. Data tests run over the re-run query's rows; `acp` agents are your own command, marked unfenced."
   malloy:
     verdict: 'yes'
-    text: "Publisher's bundled `eval-*` skills: a question set with goldens, a blind answerer over MCP, an LLM judge per case, run locally."
-    caveat: "Driven by your own coding agent through skills and a script; no eval API or MCP tool."
+    text: "Publisher's bundled `eval-*` skills and a headless `eval.py`: a question set with goldens, a blind answerer over MCP, an LLM judge per case, run locally."
+    caveat: "No eval API or MCP tool."
   cube:
     verdict: 'no'
     text: "No evals in Core."
@@ -1515,4 +1516,4 @@ rows:
     verdict: 'yes'
     how: "`dbtsl eval` with a `claude_code` agent"
     caveat: "Checked by a local run on DuckDB with no dbt platform account. dbt Wizard agents (`type: base`) download a dbt Labs binary; `dbt/` models and `eval-platform` need the platform."
-  comment: "MetricFlow v2 ships an eval command; Malloy's Publisher ships eval skills for your own agent to drive."
+  comment: "SLayer and MetricFlow v2 ship an eval command; Malloy's Publisher ships eval skills and a headless eval script."
