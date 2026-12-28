@@ -8,7 +8,7 @@ Query-scoped extensions: per-stage measures and joins added to any model a query
 ### Requirement: Extensions are scoped to their query object
 
 An extension SHALL be visible only inside the query object that declares it.
-- A later stage reading that stage SHALL see only the stage's output schema: its output columns and the edges it inherits. An edge the stage inherits from an extension's relationship (`queries/multi-stage` › Stages inherit edges on pass-through keys) is a new edge of the stage's dataset, carrying that relationship's name; the extension itself, its metrics and its relationships on the extended dataset SHALL stay invisible.
+- A later stage reading that stage SHALL see only the stage's output schema: its output columns and the edges it inherits. An edge the stage inherits from an extension's relationship (`queries/multi-stage` › Stages inherit edges on pass-through keys) is a new edge of the stage's dataset, named as that requirement defines; the extension itself, its metrics and its relationships on the extended dataset SHALL stay invisible.
 - Other stages SHALL NOT see the extension.
 - Stored definitions SHALL NOT see it: stored relationships, stored fields, saved metrics, and the stages of a stored query-backed model.
 
@@ -32,6 +32,10 @@ An extension's `dataset` and each of its relationships' `to` SHALL resolve, in o
 #### Scenario: An extension relationship reaches a later stage only through a pass-through key
 - **WHEN** a stage extends `orders` with a relationship to `regions` on `region_id`, once projecting `region_id` and once not, and a later stage over it selects `regions.name`
 - **THEN** with `region_id` projected the later stage reaches `regions` through the inherited edge; without it, `regions` is reached by no join path
+
+#### Scenario: A named extension relationship inherited in both directions
+- **WHEN** stage `s` extends `orders` with a relationship named `zone` to `regions` on `region_id` and groups by `orders.zone.id`, and the next stage (population `s`) groups by `s.zone.name`, and separately by `s.orders.status`
+- **THEN** `s.zone.name` reaches `regions` and `s.orders.status` reaches `orders`, and neither is refused as ambiguous
 
 ### Requirement: Legacy root extensions convert
 

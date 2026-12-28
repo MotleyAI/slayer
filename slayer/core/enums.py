@@ -654,6 +654,18 @@ TRANSFORM_POSITIONAL_KWARGS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: The aggregations a repeated row cannot change; every other one, a custom one included, is duplicate-sensitive.
+DUPLICATE_INSENSITIVE_AGGREGATIONS = frozenset({
+    "min", "max", "count_distinct", "count_distinct_approx", "sum_distinct", "avg_distinct", "first", "last",
+    "collect",
+})
+
+
+def duplicate_sensitive(name: str) -> bool:
+    """Whether aggregation ``name`` can change when one of its rows is repeated."""
+    return normalize_aggregation_name(name) not in DUPLICATE_INSENSITIVE_AGGREGATIONS
+
+
 def normalize_aggregation_name(name: str) -> str:
     """Lowercase + alias-map to the canonical spelling; adopted only when the
     result is a builtin, else the original returns unchanged (custom names keep

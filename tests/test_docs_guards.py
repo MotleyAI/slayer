@@ -215,7 +215,7 @@ NAV_SECTIONS: dict[str, set[str]] = {
     "Operate": {
         "configuration/storage.md", "reference/opentelemetry.md",
         "upgrading/2.0.md", "upgrading/stored-format.md", "upgrading/sql-interfaces.md",
-        "upgrading/help-and-search.md",
+        "upgrading/help-and-search.md", "upgrading/joined-populations.md",
     },
     "Build with Python": {
         "reference/python-client.md", "concepts/row-level-security.md", "concepts/query-cache.md",

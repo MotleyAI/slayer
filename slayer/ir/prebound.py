@@ -127,6 +127,8 @@ class PreboundQuery(BaseModel):
     absent_values: List[AbsentValueWarning] = Field(default_factory=list)
     # A stage rewritten from a concept query: its population as written, which its column names drop.
     written_population: Optional[str] = None
+    #: A stage whose column names a SLayer SQL statement's lowering added, not its author.
+    added_names: bool = False
     # Each reference the host reaches by more than one path, read from its anchor's frame → its routing error, raised
     # where the host's own rows read it.
     unrouted: Dict[ValueKey, UnresolvableDimensionRelationshipError] = Field(default_factory=dict)
