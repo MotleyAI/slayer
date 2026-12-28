@@ -1,6 +1,6 @@
 ## 1. Baseline
 
-- [ ] 1.1 Record the empty-test setup cost before the change: 2,000 parametrized empty tests under `tests/`, single process, median setup in ms from `--store-test-durations` (was 3.8 ms on 2026-12-27). Done when the figure is written into the PR description draft. Delete the probe file afterwards.
+- [x] 1.1 Record the empty-test setup cost before the change: 2,000 parametrized empty tests under `tests/`, single process, median setup in ms from `--store-test-durations` (was 3.8 ms on 2026-12-27). Done when the figure is written into the PR description draft. Delete the probe file afterwards.
 
 ## 2. Tests (pr-tests)
 
@@ -31,12 +31,12 @@
 
 ## 3. Implementation (pr-implement)
 
-- [ ] 3.1 Implement design D1–D3 in `tests/_statement_render_law.py`, `tests/_emitted_reparse_law.py` and `tests/_one_relation_law.py`: a session install, arming, a copy-site registry, an identity scan of new modules, and idempotent guards. `install(mp)` keeps returning its missing targets. Done when 2.1–2.3 pass.
-- [ ] 3.2 Rewire the `tests/conftest.py` fixtures: a session-scoped install, and per-test fixtures that clear, arm, disarm in `finally`, then collect and fail. Done when 2.1 passes and the laws' own test modules (`tests/test_law_no_statement_reparse.py`, `tests/test_law_no_emitted_reparse.py`, `tests/test_law_one_relation_per_statement.py`, `tests/test_dev2541_relation_sharing.py`, `tests/test_dev1756_identifier_length.py`) pass.
-- [ ] 3.3 `tests/_checked_setup.py`: `_laws_installed()` → the armed state (D4). Done when 2.4 and 2.5 pass.
-- [ ] 3.4 Add the print helper to `tests/_hang_watchdog.py` (D5) and call it from both workflows' "Print hang reports" steps. Update `nightly.yml`'s path gates if they name the files involved. Done when 2.6 and 2.7 pass and `tests/test_nightly_tier.py` passes.
-- [ ] 3.5 Re-measure the empty-test setup cost as in 1.1 and record before/after in the PR description.
-- [ ] 3.6 Run the local test scope (`la-affected-tests` plus every module the laws touch: in practice everything under the root conftest is CI's job, so run the law, `checked_setup`, watchdog and workflow test modules plus a sample of storage- and engine-heavy modules), then `ruff`, `basedpyright` and `la-arch-check`. Done when all pass.
+- [x] 3.1 Implement design D1–D3 in `tests/_statement_render_law.py`, `tests/_emitted_reparse_law.py` and `tests/_one_relation_law.py`: a session install, arming, a copy-site registry, an identity scan of new modules, and idempotent guards. `install(mp)` keeps returning its missing targets. Done when 2.1–2.3 pass.
+- [x] 3.2 Rewire the `tests/conftest.py` fixtures: a session-scoped install, and per-test fixtures that clear, arm, disarm in `finally`, then collect and fail. Done when 2.1 passes and the laws' own test modules (`tests/test_law_no_statement_reparse.py`, `tests/test_law_no_emitted_reparse.py`, `tests/test_law_one_relation_per_statement.py`, `tests/test_dev2541_relation_sharing.py`, `tests/test_dev1756_identifier_length.py`) pass.
+- [x] 3.3 `tests/_checked_setup.py`: `_laws_installed()` → the armed state (D4). Done when 2.4 and 2.5 pass.
+- [x] 3.4 Add the print helper to `tests/_hang_watchdog.py` (D5) and call it from both workflows' "Print hang reports" steps. Update `nightly.yml`'s path gates if they name the files involved. Done when 2.6 and 2.7 pass and `tests/test_nightly_tier.py` passes.
+- [x] 3.5 Re-measure the empty-test setup cost as in 1.1 and record before/after in the PR description.
+- [x] 3.6 Run the local test scope (`la-affected-tests` plus every module the laws touch: in practice everything under the root conftest is CI's job, so run the law, `checked_setup`, watchdog and workflow test modules plus a sample of storage- and engine-heavy modules), then `ruff`, `basedpyright` and `la-arch-check`. Done when all pass.
 
 ## 4. CI and rebalance (pr-review)
 

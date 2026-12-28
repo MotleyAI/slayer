@@ -108,7 +108,8 @@ def _checked_as_expected(outcome: dict[str, Any]) -> None:
     assert outcome["inside"] == dict.fromkeys(outcome["inside"], True), outcome
     assert len(outcome["inside"]) == len(LAWS), outcome
     assert outcome["after"] == dict.fromkeys(outcome["after"], False), outcome
-    assert outcome["failure"] is not None and "parsed SQL it rendered" in outcome["failure"], outcome
+    assert outcome["failure"] is not None, outcome
+    assert "parsed SQL it rendered" in outcome["failure"], outcome
     assert outcome["left"] == [], outcome
 
 

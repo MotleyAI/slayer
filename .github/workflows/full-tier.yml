@@ -52,12 +52,7 @@ jobs:
 
       - name: Print hang reports
         if: failure()
-        run: |
-          for f in "$RUNNER_TEMP"/hang-reports/*; do
-            [ -e "$f" ] || continue
-            echo "===== $f"
-            cat "$f"
-          done
+        run: poetry run python -m tests._hang_watchdog print "$RUNNER_TEMP/hang-reports"
 
       - name: Upload hang reports
         if: ${{ !cancelled() }}
