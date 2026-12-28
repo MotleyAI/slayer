@@ -43,6 +43,7 @@ from tests._gateway_harness import (
     shop_storage,
 )
 from tests.pg_facade.test_connection import _FakeWriter, _messages, _query, _startup, _terminate
+from tests._to_many_restrictions import outer_reads
 
 COUNT_ORDERS = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}
 REVENUE_BY_STATUS = {
@@ -124,26 +125,26 @@ class TestStatementsReachTheFactoryClient:
     async def test_server_profile_request_reaches_the_factory_client(self, tmp_path: Path) -> None:
         built: list[ProfileClient] = []
         engine = await _clickhouse_engine(
-            tmp_path, profile=ServerProfile(version=(25, 8), readonly=1, correlated_subqueries=True), built=built,
+            tmp_path, profile=ServerProfile(version=(25, 8), readonly=1, time_types=True), built=built,
         )
         with no_direct_access() as guard:
-            await engine.execute(_PUSHED)
+            await engine.execute(_TIME_OF_DAY)
         assert guard.attempts == []
         assert "server_profile" in built[0].ops
         assert built[0].executed
-        assert "EXISTS" in built[0].executed[0].upper()
 
-    async def test_a_factory_profile_denying_correlated_subqueries_is_honoured(self, tmp_path: Path) -> None:
+    async def test_a_factory_profile_denying_correlated_subqueries_is_ignored(self, tmp_path: Path) -> None:
         built: list[ProfileClient] = []
         engine = await _clickhouse_engine(
             tmp_path, profile=ServerProfile(version=(25, 4), readonly=1, correlated_subqueries=False), built=built,
         )
-        with pytest.raises(SlayerError, match="allow_experimental_correlated_subqueries"):
-            await engine.execute(_PUSHED)
-        assert "server_profile" in built[0].ops
-        assert built[0].executed == []
+        await engine.execute(_PUSHED)
+        (sql,) = built[0].executed
+        assert not outer_reads(sql, read="clickhouse"), sql
 
 
+#: Reads the time of day: the engine reads the server profile for it.
+_TIME_OF_DAY = q(dimensions=["customers.tier", {"field": "current_time()", "alias": "t"}])
 _PUSHED = q(
     dimensions=["customers.tier"],
     metrics=[QueryMetric(metric="sum(orders.amount)", alias="m"), QueryMetric(metric="sum(customers.spend)", alias="cm")],

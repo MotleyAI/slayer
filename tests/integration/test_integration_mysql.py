@@ -131,6 +131,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._dev2457_matrix import (
     CASE_IDS as WINDOW_CASE_IDS,
     CASES as WINDOW_CASES,
@@ -3016,3 +3022,34 @@ class TestMySQLConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, mysql_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(mysql_conditioned)
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _mysql_to_many_storage(mysql_container, tmp_path_factory):
+    db_name = _create_module_db(mysql_container)
+    try:
+        conn = _admin_connect(mysql_container, dbname=db_name)
+        try:
+            with conn.cursor() as cur:
+                for stmt in to_many_statements("mysql"):
+                    cur.execute(stmt)
+        finally:
+            conn.close()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("mysql_to_many")))
+        run_sync(storage.save_datasource(_ds_config(mysql_container, db_name)))
+        for model in to_many_datasets(data_source="testmysql"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        _drop_module_db(mysql_container, db_name)
+
+
+@pytest.mark.integration
+class TestMySQLToManyRestrictions:
+    @pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+    async def test_a_restriction_across_a_to_many_relationship(self, _mysql_to_many_storage, name: str) -> None:
+        await run_scenario(SlayerQueryEngine(storage=_mysql_to_many_storage), name)

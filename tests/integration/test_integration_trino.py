@@ -27,6 +27,7 @@ from testcontainers.trino import TrinoContainer  # ALLOW(import-not-top): option
 from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): imports the drivers gated above  # noqa: F401 — collected fixtures
     CATALOG,
     ConditionedRelationshipsChecks,
+    ToManyRestrictionsChecks,
     DOTTED_CATALOG_PROPERTIES,
     DS,
     SLOW_SQL,
@@ -63,6 +64,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     base_storage,
     comments_ds,
     conditioned_storage,
+    to_many_storage,
     cross_dataset_env,
     dates,
     dates_storage,
@@ -263,4 +265,8 @@ class TestTrinoTimeOfDay(TimeOfDayChecks):
 
 
 class TestTrinoTimePoints(TimePointChecks):
+    pass
+
+
+class TestTrinoToManyRestrictions(ToManyRestrictionsChecks):
     pass
