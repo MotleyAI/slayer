@@ -1084,8 +1084,9 @@ def _collect_semi_join_pushed_warnings(
 #: Each response warning payload type with the Python ``UserWarning`` carrying it, matched in order.
 _PYTHON_CARRIERS: Tuple[Tuple[type, Callable[[Any], Warning]], ...] = (
     (BroadcastGrainWarningPayload, lambda w: BroadcastGrainWarning(
-        metric=w.metric, reason=w.dimensions[0].reason if w.dimensions else "")),
-    (AssociatedWarningPayload, lambda w: AssociatedGrainWarning(metric=w.metric, dimensions=", ".join(w.dimensions))),
+        metric=w.metric, reason=w.dimensions[0].reason if w.dimensions else "", payload=w)),
+    (AssociatedWarningPayload, lambda w: AssociatedGrainWarning(
+        metric=w.metric, dimensions=", ".join(w.dimensions), payload=w)),
     (WholePeriodsNonNestingWarningPayload, SlayerWholePeriodsWarning),
     (WholeListWarning, SlayerWholeListWarning),
     (UnrelatedDatasetWarningPayload, SlayerUnrelatedDatasetWarning),

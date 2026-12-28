@@ -261,7 +261,8 @@ def test_the_stand_in_datasource_stays_out_of_sight(tmp_path: Path) -> None:
         compiled = compile_cli("--model", str(model), "--dialect", "duckdb", "--json",
                                json.dumps({"dimensions": ["compile.region"], "metrics": ["orders.revenue"]}))
     sql_of(compiled)
-    assert names and "compile" not in names, names
+    assert names, names
+    assert "compile" not in names, names
     assert _leaked(compiled, names) == []
     held = SHOP.replace("name: customers", "name: compile").replace("to: customers", "to: compile")
     with scratch_names() as names:
@@ -269,7 +270,8 @@ def test_the_stand_in_datasource_stays_out_of_sight(tmp_path: Path) -> None:
                           query={"dimensions": ["compile.nope"]})
     line = one_error_line(refused)
     assert "of the model 'shop'" in line
-    assert names and "compile" not in names, names
+    assert names, names
+    assert "compile" not in names, names
     assert _leaked(refused, names) == []
 
 

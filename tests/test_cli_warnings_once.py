@@ -110,10 +110,12 @@ def test_a_warning_on_no_response_prints_as_one_line(tmp_path: Path) -> None:
 
 def test_a_library_warning_keeps_python_form(shop_store: str, monkeypatch: pytest.MonkeyPatch) -> None:
     printed = slayer.cli._print_query_warnings
+    emitted: tuple[tuple[str, type[Warning]], ...] = (("a library deprecation", FutureWarning),
+                                                      ("a library advisory", LibraryWarning))
 
     def warn_then_print(result: Any) -> None:
-        warnings.warn("a library deprecation", FutureWarning, stacklevel=1)
-        warnings.warn("a library advisory", LibraryWarning, stacklevel=1)
+        for text, kind in emitted:  # by variable, so Python's echoed source line does not hold the text
+            warnings.warn(text, kind, stacklevel=1)
         printed(result)
 
     monkeypatch.setattr(slayer.cli, "_print_query_warnings", warn_then_print)

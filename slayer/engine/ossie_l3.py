@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.enums import DataType, ResultBinding, TypeKind
-from slayer.core.errors import OssieErrorCode, OssieQueryError, QueryTypeError
+from slayer.core.errors import (
+    OssieErrorCode, OssieQueryError, PopulationErrorReason, PopulationInferenceError, QueryTypeError,
+)
 from slayer.core.models import SlayerDataset, is_key_set_unique
 from slayer.core.names import (
     is_regular_name, match_name, name_taken, normalized_identifier, qualified_reference, quoted_segment, spelled_name,
@@ -205,10 +207,11 @@ class _Step(BaseModel):
 
 
 class _Model(BaseModel):
-    """The identified datasource read as an Ossie model: its datasets, Ossie steps and model-scoped metrics."""
+    """The identified model document read as an Ossie model: its datasets, Ossie steps and model-scoped metrics."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    name: str
     data_source: str
     datasets: Dict[str, InstanceOf[SlayerDataset]]
     metrics: List[ModelScopedMetric]
@@ -272,11 +275,62 @@ def _steps(datasets: Mapping[str, SlayerDataset]) -> List[_Step]:
     return out
 
 
-async def _model(engine: "SlayerQueryEngine", data_source: str) -> _Model:
-    loaded, _unloaded = await engine.storage.load_datasets(data_source=data_source)
-    datasets = {d.name: d for d in loaded}
-    return _Model(data_source=data_source, datasets=datasets, steps=_steps(datasets),
-                  metrics=await engine.storage.list_model_scoped_metrics(data_source))
+class _Holdings(BaseModel):
+    """A datasource's model documents: the one owning each dataset and each model-scoped metric."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    data_source: str
+    datasets: Dict[str, InstanceOf[SlayerDataset]]
+    metrics: List[ModelScopedMetric]
+    #: Each dataset's owning model; a dataset of no named document belongs to the datasource model.
+    owners: Dict[str, str]
+
+    def models_of(self, query: _Query) -> set[str]:
+        """The models holding the datasets and bare model-scoped metrics ``query`` names."""
+        heads, bare = _heads(query)
+        out = {self.owners[found] for name, quoted in heads
+               if (found := match_name(name=name, declared=list(self.datasets), quoted=quoted)) is not None}
+        for name, quoted in bare:
+            found = match_name(name=name, declared=[m.name for m in self.metrics], quoted=quoted)
+            out |= {m.semantic_model for m in self.metrics if m.name == found}
+        return out
+
+    def default_model(self) -> str:
+        """The model of a query naming nothing the datasource holds: its one model, else its datasource model."""
+        models = set(self.owners.values()) | {m.semantic_model for m in self.metrics}
+        return models.pop() if len(models) == 1 else self.data_source
+
+    def model(self, name: str) -> _Model:
+        datasets = {n: d for n, d in self.datasets.items() if self.owners[n] == name}
+        return _Model(name=name, data_source=self.data_source, datasets=datasets, steps=_steps(datasets),
+                      metrics=[m for m in self.metrics if m.semantic_model == name])
+
+
+async def _holdings(engine: "SlayerQueryEngine", data_source: str) -> _Holdings:
+    storage = engine.storage
+    loaded, _unloaded = await storage.load_datasets(data_source=data_source)
+    owners: Dict[str, str] = {}
+    for _ds, name in await storage.list_semantic_models(data_source):
+        owners |= dict.fromkeys(await storage.semantic_model_members(name, data_source=data_source), name)
+    return _Holdings(data_source=data_source, datasets={d.name: d for d in loaded},
+                     metrics=await storage.list_model_scoped_metrics(data_source),
+                     owners={d.name: owners.get(d.name, data_source) for d in loaded})
+
+
+def _spanning(models: set[str]) -> OssieQueryError:
+    return OssieQueryError(Code.E_NAME_NOT_FOUND, "the query names datasets or metrics of the models "
+                           f"{', '.join(repr(m) for m in sorted(models))}; an Ossie query reads one model",
+                           suggestion="query one model at a time, or " + _LAYER_2)
+
+
+async def _model(engine: "SlayerQueryEngine", query: _Query, data_source: Optional[str]) -> _Model:
+    """The one model document ``query`` reads, of its identified datasource."""
+    holdings = await _holdings(engine, await _identify(engine, query, data_source))
+    models = holdings.models_of(query)
+    if len(models) > 1:
+        raise _spanning(models)
+    return holdings.model(models.pop() if models else holdings.default_model())
 
 
 def _zoned_stages(query: _Query, model: _Model) -> None:
@@ -306,7 +360,13 @@ async def _identify(engine: "SlayerQueryEngine", query: _Query, data_source: Opt
     if data_source is not None:
         return data_source
     heads, bare = _heads(query)
-    found = await query_datasource(storage=engine.storage, anchors=heads, metrics=bare)
+    try:
+        found = await query_datasource(storage=engine.storage, anchors=heads, metrics=bare)
+    except PopulationInferenceError as exc:
+        if exc.reason is not PopulationErrorReason.NO_DATASOURCE or not exc.datasources:
+            raise
+        models = {m for ds in exc.datasources for m in (await _holdings(engine, ds)).models_of(query)}
+        raise _spanning(models) from exc
     if found is not None:
         return found
     first = (query.dimensions or query.metrics)[0]
@@ -378,7 +438,7 @@ def _resolved(query: _Query, model: _Model) -> Dict[int, _Target]:
         target = _resolve(ref, model)
         if target is None:
             raise OssieQueryError(Code.E_NAME_NOT_FOUND, f"{_written(ref)!r} names no field or metric of the model "
-                                  f"{model.data_source!r}", suggestion="reference a field or metric as dataset.name, "
+                                  f"{model.name!r}", suggestion="reference a field or metric as dataset.name, "
                                   "or a model-scoped metric by its bare name")
         out[id(ref)] = target
     return out
@@ -730,7 +790,7 @@ async def execute_strict(
     shaped = _shape(submitted.raw, variables=bindings)
     if not shaped.dimensions and not shaped.metrics:
         raise OssieQueryError(Code.E_EMPTY_AGGREGATION_QUERY, "the query has neither dimensions nor metrics")
-    model = await _model(engine, await _identify(engine, shaped, submitted.data_source))
+    model = await _model(engine, shaped, submitted.data_source)
     _zoned_stages(shaped, model)
     _temporal_literals(shaped, model)
     judged = _names_and_kinds(shaped, model)

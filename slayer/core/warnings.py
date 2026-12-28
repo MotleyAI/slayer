@@ -1201,6 +1201,14 @@ class SlayerUnreadConnectionFieldWarning(UserWarning):
     """A saved datasource sets a connection field its type does not read."""
 
 
+class SlayerUnaddressableRelationshipWarning(UserWarning):
+    """Parallel relationships between two datasets include an unnamed one."""
+
+
+class SlayerCompositeDatasetWarning(UserWarning):
+    """A composite dataset resolves with an advisory."""
+
+
 _RENAMED_CLASSES = {
     "ExtensionColumnInlinedWarning": "ExtensionFieldInlinedWarning",
     "SlayerExtensionColumnInlinedWarning": "SlayerExtensionFieldInlinedWarning",

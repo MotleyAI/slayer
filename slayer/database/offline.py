@@ -6,6 +6,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NoReturn
 
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+from slayer.core.errors import MissingDriverError
 from slayer.core.models import DatasourceConfig
 from slayer.database.client import ExecutionResult
 from slayer.database.errors import DatabaseUnavailable
@@ -125,3 +129,18 @@ def require_driver(datasource: DatasourceConfig) -> None:
     """Load ``datasource``'s driver as connecting would: a missing one is a ``MissingDriverError`` naming its extra."""
     url = datasource.get_connection_string()
     load_driver(datasource, url, dialect=dialect_for_ds_type(datasource.type), is_async=False)
+
+
+def require_driver_as_written(document: Mapping[str, Any], *, name: str) -> bool:
+    """:func:`require_driver` on ``document`` with its ``${…}`` unresolved; ``False``, loading nothing, when no
+    connection URL can be built so."""
+    try:
+        datasource = DatasourceConfig.model_validate({**document, "name": name})
+        url = datasource.get_connection_string()
+        make_url(url)
+    except MissingDriverError:  # a vendor URL builder imports the driver
+        raise
+    except (ValueError, ArgumentError):
+        return False
+    load_driver(datasource, url, dialect=dialect_for_ds_type(datasource.type), is_async=False)
+    return True
