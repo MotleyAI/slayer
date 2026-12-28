@@ -20,7 +20,7 @@ from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import McpFlavor
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.slayer_sql import printed_statement
+from slayer.engine.slayer_sql import printed_statement, statement_warning
 from slayer.inspect.service import InspectService
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
@@ -438,6 +438,13 @@ async def test_a_text_that_no_longer_converts_is_shown_with_a_warning(base: Path
         assert "runs" in warning
         assert "again" in warning
     assert snapshot(store_dir(base)) == files
+
+
+def test_a_multi_line_reason_is_one_warning_line() -> None:
+    reason = "no longer converts: E: no relation 'emp'\n  scope: m.emq\n  suggestion: Did you mean 'emq'?"
+    warning = statement_warning(entity="dataset 'payroll'", reason=reason)
+    assert warning.splitlines() == [warning]
+    assert "no relation 'emp'; scope: m.emq; suggestion: Did you mean 'emq'?. The stored query is what runs" in warning
 
 
 async def test_a_text_that_converts_to_a_different_query_is_shown_with_a_warning(base: Path) -> None:

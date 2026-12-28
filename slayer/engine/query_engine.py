@@ -95,6 +95,7 @@ from slayer.core.models import (
     builtin_case_warnings,
 )
 from slayer.core.query import (
+    JoinedRelation,
     OrderItem,
     QueryMetric,
     QueryRefinement,
@@ -641,6 +642,8 @@ def _stored_stage_rows(
     anchored stage (whose rows are its population's). ``siblings``: its sibling stages' names → identities."""
     pin = stage.population_name
     spine = is_spine_query(stage)
+    if isinstance(stage.population, JoinedRelation):
+        return None
     if pin is None:
         if spine or stage.dimensions or stage.time_dimensions:
             return None
@@ -953,6 +956,21 @@ def _collect_associated_warnings(
     ]
 
 
+def _metrics_as_written(warnings: List[AnySlayerWarning], *, plans: List[PlannedQuery]) -> List[AnySlayerWarning]:
+    """``warnings`` with each metric a hidden aggregate names by a generated dataset name spelled as its query spells
+    that dataset (a joined population's alias), one warning per text."""
+    spelled = {d.name: d.spelling for p in plans if p.stage_bundle is not None
+               for d in p.stage_bundle.referenced_datasets if d.spelling != d.name}
+    out: Dict[str, AnySlayerWarning] = {}
+    for w in warnings:
+        metric = getattr(w, "metric", None)
+        head = next((n for n in spelled if isinstance(metric, str) and metric.startswith(f"{n}.")), None)
+        if head is not None and isinstance(metric, str):
+            w = w.model_copy(update={"metric": f"{spelled[head]}{metric[len(head):]}"})
+        out.setdefault(f"{type(w).__name__} {w.model_dump_json()}", w)
+    return list(out.values())
+
+
 def _collect_unrelated_warnings(*, planned_list, labels) -> List[UnrelatedDatasetWarningPayload]:
     """One unrelated-dataset payload per ``(stage location, dataset)``; metrics unioned."""
     found: "dict[tuple[str, str], tuple[str, list[str]]]" = {}
@@ -1160,25 +1178,38 @@ class SlayerResponse(BaseModel):
             return [c.format for c in self.result_columns]
         return [fm.format if (fm := self.attributes.get(c)) is not None else None for c in self.columns]
 
+    def displayed(self) -> "SlayerResponse":
+        """A copy whose numeric cells with a number format hold their display text instead."""
+        formats = self.column_formats()
+        by_name = dict(zip(self.columns, formats))
+        data = [{k: _display_value(v, by_name.get(k)) for k, v in row.items()} for row in self.data]
+        rows = [[_display_value(v, fmt) for v, fmt in zip(row, formats)] for row in self.rows]
+        return self.model_copy(update={"data": data, "rows": rows})
+
+    def text_rows(self) -> List[List[str]]:
+        """Every row's cells in their text form, in column order."""
+        return [[encode_text(value) for value in row] for row in self.positional_rows()]
+
     def formatted_rows(self) -> List[List[str]]:
         """Every row's cells as text in column order, each number in its column's format."""
         formats = self.column_formats()
-        return [[_formatted_cell(value, fmt) for value, fmt in zip(row, formats)] for row in self.positional_rows()]
+        return [[encode_text(_display_value(v, fmt)) for v, fmt in zip(row, formats)] for row in self.positional_rows()]
 
-    def to_markdown(self) -> str:
-        """Format data as a Markdown table with number formatting applied."""
+    def to_markdown(self, *, formatted: bool = False) -> str:
+        """The rows as a Markdown table: exact cells, or display-formatted numbers with ``formatted``."""
         if not self.data and not self.rows:
             return "No results."
         header = "| " + " | ".join(self.columns) + " |"
         separator = "| " + " | ".join("---" for _ in self.columns) + " |"
-        body_lines = ["| " + " | ".join(cells) + " |" for cells in self.formatted_rows()]
+        cells = self.formatted_rows() if formatted else self.text_rows()
+        body_lines = ["| " + " | ".join(row) + " |" for row in cells]
         return "\n".join([header, separator] + body_lines)
 
 
-def _formatted_cell(value: Any, fmt: Optional[NumberFormat]) -> str:
-    if fmt is not None and isinstance(value, (int, float, decimal.Decimal)):
+def _display_value(value: Any, fmt: Optional[NumberFormat]) -> Any:
+    if fmt is not None and isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool):
         return format_number(value=value, format_spec=fmt)
-    return encode_text(value)
+    return value
 
 
 class _Prepared(BaseModel):
@@ -2306,6 +2337,8 @@ class SlayerQueryEngine:
         warnings.extend(WholeListWarning(operation=r.operation, list=r.list)
                         for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
         warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
+        warnings.extend(w for p in plans for w in p.repeated_rows)
+        warnings[:] = _metrics_as_written(warnings, plans=plans)
         absent: Dict[Tuple[str, str], AbsentValueWarning] = {}
         for n in (n for p in plans for n in p.absent_values):
             absent.setdefault((n.field, n.value), n)

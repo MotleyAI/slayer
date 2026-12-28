@@ -86,9 +86,9 @@ direction, is that edge; `"join_type": "inner"` keeps only the rows with a match
 
 `population` may join datasets and stages the way SQL's `FROM` does, `{"dataset", "alias", "joins"}`, each join
 `{"type", "dataset", "alias", "on"}` (types `inner`, `left`, `right`, `full`, `cross`; `on`, `using` or
-`"natural": true`; `unnest` reads a path's rows). References start at an alias. An aggregation over joined
-fields (`sum(o.amount)`) counts the joined rows, a row the join repeats counted each time; a metric through an
-alias counts each of that alias's rows once per result row, so a self-join never inflates it. Prefer
+`"natural": true`; `unnest` reads a path's rows). References start at an alias. An aggregation
+(`sum(o.amount)`) or a metric counts each row of the aliases it reads once per result row, however often the
+join repeats it, so a join never inflates it; a count that names no alias counts the joined rows. Prefer
 relationships when the model declares them; join for what no relationship expresses (a self-join, a range
 condition, a right or full join). The population `{"dataset": "orders", "alias": "o", "joins": [{"type":
 "inner", "dataset": "customers", "alias": "c", "on": "o.customer_id = c.id"}]}` reads `c.name` and

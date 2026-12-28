@@ -496,6 +496,7 @@ carve_outs:
   - {name: measure_hint, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _aggregate_measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogMeasure, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogModel, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: measures, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
@@ -505,7 +506,10 @@ carve_outs:
   - {name: stage_columns, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's relation column"}
   - {name: from_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: to_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
+  - {name: model, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_of, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
@@ -523,6 +527,12 @@ carve_outs:
   - {name: _metric_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: dataset_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: is_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _measure_reads, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _reads_a_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: columns, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: _column_name, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}

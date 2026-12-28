@@ -48,7 +48,7 @@ from slayer.ir.planned import AttachedType
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import SQLGLOT_NAMES
 from slayer.sql.dialects.base import SqlDialect
-from slayer.sql.naming import AliasAllocator, base_identifier, quote_mixed_case_identifiers
+from slayer.sql.naming import AliasAllocator, base_identifier, identity_token, quote_mixed_case_identifiers
 from slayer.sql.render.clock import with_zone_clock
 from slayer.sql.render.parse import apply_ast_rewrites, parse_expression, parse_predicate
 from slayer.sql.render.row_expr import render_row_expression
@@ -116,6 +116,16 @@ class Materialization(BaseModel):
     alias: str
     expr: exp.Expression  # anchored template, projected in the producing scope
     dedup_key: Tuple[str, str, str]
+
+
+def _relation_field(ref: FieldKey, *, root: SlayerDataset) -> FieldKey:
+    """An alias's field over a joined relation's to-one hop to the alias's rows, read as the relation's own column, which
+    it equals by construction (semantics Law 6)."""
+    if len(ref.path) != 1 or not isinstance(ref.path[0], str) or ref.path[0] not in root.joined_aliases:
+        return ref
+    held = root.joined_columns[ref.path[0]]
+    column = {**held.fields, identity_token(held.fields): held.identity}.get(ref.leaf)
+    return ref if column is None else ref.model_copy(update={"path": (), "leaf": column})
 
 
 class ScopeFrame(BaseModel):
@@ -321,6 +331,7 @@ class ScopeFrame(BaseModel):
                 raise ValueError(f"attached value {ref.attach!r} has no attached producer field in this scope")
             return attached.copy()
         if isinstance(ref, FieldKey):
+            ref = _relation_field(ref, root=self.root_dataset)
             declared = self._plain_field(ref)
             if declared is None:
                 raise UnknownReferenceError(
