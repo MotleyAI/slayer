@@ -5576,6 +5576,10 @@ class _StatementParser:
         key = GroupingElement(kind="key", expr=self.expression("a grouping key"))
         if not self.at("with") or self.at_sym("(", ahead=1):
             return key
+        return self.filled_key(key)
+
+    def filled_key(self, key: GroupingElement) -> GroupingElement:
+        """``key`` read with its ``WITH FILL [FROM (<query>) | FROM <field>]``, the ``WITH`` here."""
         if not self.at("fill", ahead=1):
             raise self.fail(_GROUP_FILL_FORM)
         self.pos += 2
