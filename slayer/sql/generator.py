@@ -1878,7 +1878,42 @@ class SQLGenerator:
                 slot_col.setdefault(sid, alias)
 
         present_col = minted_in("_complete_present", inner_body, taken=expr_aliases)
-        inner_body = inner_body.select(exp.Literal.number(1).as_(present_col, quoted=True))
+        cm_present_refs: List[Expression] = []
+        if planned_query.spine is not None:
+            inner_cte_index = {entry.name: idx for idx, entry in enumerate(inner_ctes)}
+            cm_present_by_cte: Dict[str, str] = {}
+            for join in inner_body.args.get("joins") or ():
+                if (join.side or "").upper() != "LEFT" or not isinstance(join.this, exp.Table):
+                    continue
+                cte_name = join.this.name
+                idx = inner_cte_index.get(cte_name)
+                if idx is None:
+                    continue
+                entry = inner_ctes[idx]
+                if not isinstance(entry.query, exp.Select) or entry.columns:
+                    continue
+                if cte_name not in cm_present_by_cte:
+                    cm_present = minted_in(
+                        "_complete_cm_present",
+                        entry.query,
+                        taken=[e.alias_or_name for e in entry.query.expressions],
+                    )
+                    updated_query = entry.query.select(
+                        self._dialect.joined_operand_column(exp.Literal.number(1)).as_(cm_present, quoted=True),
+                    )
+                    inner_ctes[idx] = entry.model_copy(update={"query": updated_query})
+                    cm_present_by_cte[cte_name] = cm_present
+                ref_relation = join.this.alias or cte_name
+                cm_present_refs.append(relation_column(cm_present_by_cte[cte_name], relation=ref_relation))
+        if cm_present_refs:
+            present_expr: Expression = (
+                cm_present_refs[0]
+                if len(cm_present_refs) == 1
+                else exp.Coalesce(this=cm_present_refs[0], expressions=cm_present_refs[1:])
+            )
+        else:
+            present_expr = self._dialect.joined_operand_column(exp.Literal.number(1))
+        inner_body = inner_body.select(present_expr.as_(present_col, quoted=True))
 
         cte_allocator = self._gen_allocator or self._new_allocator()
         cte_allocator.reserve(*(e.name for e in inner_ctes))
@@ -1888,27 +1923,46 @@ class SQLGenerator:
         completed_set = set(complete_grid.completed_slot_ids)
         completed_cols = list(dict.fromkeys(slot_col[sid] for sid in complete_grid.completed_slot_ids))
         other_grain_cols = list(dict.fromkeys(slot_col[sid] for sid in grain_sids if sid not in completed_set))
+        col_key: Dict[str, Any] = {}
+        for sid in grain_sids:
+            col_key.setdefault(slot_col[sid], slots_by_id[sid].key)
+
+        def _needs_grouped_key(cols: Sequence[str]) -> bool:
+            for c in cols:
+                key = col_key.get(c)
+                if isinstance(key, ListSetKey):
+                    probe = exp.column(c, quoted=True)
+                    if self._dialect.build_list_key(probe) is not probe:
+                        return True
+            return False
+
+        def _factor_select(cols: Sequence[str]) -> exp.Select:
+            if _needs_grouped_key(cols):
+                select = exp.Select().select(*(
+                    self._grouped_display(exp.column(c, quoted=True), key=col_key.get(c)).as_(c, quoted=True)
+                    for c in cols
+                )).from_(agg_cte)
+                for c in cols:
+                    select = select.group_by(self._grain_key(exp.column(c, quoted=True), key=col_key.get(c)))
+                return select
+            return exp.Select().select(*(exp.column(c, quoted=True) for c in cols)).distinct().from_(agg_cte)
 
         factors: List[Tuple[str, exp.Subquery, List[str]]] = []
         if other_grain_cols:
             rest_alias = "_g_rest"
-            rest_select = (
-                exp.Select()
-                .select(*(exp.column(c, quoted=True) for c in other_grain_cols))
-                .distinct()
-                .from_(agg_cte)
-            )
             factors.append((
                 rest_alias,
-                exp.Subquery(this=rest_select, alias=exp.TableAlias(this=exp.to_identifier(rest_alias))),
+                exp.Subquery(
+                    this=_factor_select(other_grain_cols),
+                    alias=exp.TableAlias(this=exp.to_identifier(rest_alias)),
+                ),
                 other_grain_cols,
             ))
         for i, col in enumerate(completed_cols):
             dim_alias = f"_g_{i}"
-            dim_select = exp.Select().select(exp.column(col, quoted=True)).distinct().from_(agg_cte)
             factors.append((
                 dim_alias,
-                exp.Subquery(this=dim_select, alias=exp.TableAlias(this=exp.to_identifier(dim_alias))),
+                exp.Subquery(this=_factor_select([col]), alias=exp.TableAlias(this=exp.to_identifier(dim_alias))),
                 [col],
             ))
 
@@ -1923,8 +1977,8 @@ class SQLGenerator:
         all_grain_cols = [*other_grain_cols, *completed_cols]
         join_cond = exp.and_(*(
             self._dialect.build_null_safe_eq(
-                relation_column(c, relation=grid_cte),
-                relation_column(c, relation=agg_cte),
+                self._grain_key(relation_column(c, relation=grid_cte), key=col_key.get(c)),
+                self._grain_key(relation_column(c, relation=agg_cte), key=col_key.get(c)),
             )
             for c in all_grain_cols
         ))
@@ -1935,26 +1989,13 @@ class SQLGenerator:
             agg_ref = relation_column(col_name, relation=agg_cte)
             slot = slots_by_id[sid]
             is_count = self._is_count_like_slot(slot=slot, regroup_subs=regroup_subs_by_key, bundle=bundle)
+            missing = exp.Is(this=relation_column(present_col, relation=agg_cte), expression=exp.Null())
             if complete_grid.fill_value is not None:
                 fill_expr = _literal(complete_grid.fill_value, dialect=self._dialect)
-                if planned_query.spine is not None and not is_count:
-                    return exp.Coalesce(this=agg_ref, expressions=[fill_expr])
-                return exp.Case(
-                    ifs=[exp.If(
-                        this=exp.Is(this=relation_column(present_col, relation=agg_cte), expression=exp.Null()),
-                        true=fill_expr,
-                    )],
-                    default=agg_ref,
-                )
+                return exp.Case(ifs=[exp.If(this=missing, true=fill_expr)], default=agg_ref)
             if is_count:
-                return exp.Case(
-                    ifs=[exp.If(
-                        this=exp.Is(this=relation_column(present_col, relation=agg_cte), expression=exp.Null()),
-                        true=exp.Literal.number(0),
-                    )],
-                    default=agg_ref,
-                )
-            return agg_ref
+                return exp.Case(ifs=[exp.If(this=missing, true=exp.Literal.number(0))], default=agg_ref)
+            return exp.Case(ifs=[exp.If(this=missing, true=exp.Null())], default=agg_ref)
 
         select_exprs: List[Expr] = [
             cell_expr(col.slot_id, alias).as_(alias, quoted=True)

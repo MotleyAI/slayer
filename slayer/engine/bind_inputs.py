@@ -2929,6 +2929,22 @@ def _resolve_complete(
     return tuple(dict.fromkeys(indices))
 
 
+def _single_complete_hit(
+    indices: Sequence[int],
+    *,
+    grain_dms: Sequence[DeclaredMetric],
+    entry: str,
+    candidates: Optional[List[str]] = None,
+) -> int:
+    """Return the first index when all matches share one value key, else raise ``AmbiguousReferenceError``."""
+    if len({grain_dms[i].bound.value_key for i in indices}) == 1:
+        return indices[0]
+    raise AmbiguousReferenceError(
+        name=entry,
+        candidates=candidates if candidates is not None else [grain_dms[i].listed_name for i in indices],
+    )
+
+
 def _resolve_complete_entry(
     *,
     entry: str,
@@ -2964,10 +2980,6 @@ def _resolve_complete_entry(
             )
             if hit is not None:
                 return hit
-        raise UnknownReferenceError(
-            name=entry, scope_kind="selected dimension", scope_summary=f"dimensions: {available}",
-            suggestion=suggestion,
-        )
 
     alias_hits = [
         i for i, dm in enumerate(grain_dms)
@@ -3001,10 +3013,8 @@ def _resolve_complete_entry(
                 i for i, dm in enumerate(grain_dms)
                 if isinstance(dm.bound.value_key, TimeTruncKey) and dm.bound.value_key.source == bound.value_key
             ]
-        if len(key_hits) == 1:
-            return key_hits[0]
-        if len(key_hits) > 1:
-            raise AmbiguousReferenceError(name=entry, candidates=[grain_dms[i].listed_name for i in key_hits])
+        if key_hits:
+            return _single_complete_hit(key_hits, grain_dms=grain_dms, entry=entry)
 
     raise UnknownReferenceError(
         name=entry, scope_kind="selected dimension", scope_summary=f"dimensions: {available}",
@@ -3037,22 +3047,26 @@ def _match_complete_ref(
     hit = match_path(parts=ref.parts, declared=spellings, quoted=ref.quoted or [False] * len(ref.parts))
     if hit is not None:
         indices = list(dict.fromkeys(spellings[hit]))
-        if len(indices) == 1:
-            return indices[0]
-        raise AmbiguousReferenceError(name=entry, candidates=[grain_dms[i].listed_name for i in indices])
+        return _single_complete_hit(indices, grain_dms=grain_dms, entry=entry)
 
     if tds:
         full_matches, leaf_matches = _named_td_matches(tds=tds, target=entry, root=root, names=td_names)
-        if len(full_matches) == 1:
-            return n_dims + tds.index(full_matches[0])
-        if len(full_matches) > 1:
-            raise AmbiguousReferenceError(
-                name=entry, candidates=[f"date_trunc('{td.granularity}', {td.field})" for td in full_matches],
+        if full_matches:
+            td_indices = [n_dims + tds.index(td) for td in full_matches]
+            return _single_complete_hit(
+                td_indices,
+                grain_dms=grain_dms,
+                entry=entry,
+                candidates=[f"date_trunc('{td.granularity}', {td.field})" for td in full_matches],
             )
-        if len(leaf_matches) == 1:
-            return n_dims + tds.index(leaf_matches[0])
-        if len(leaf_matches) > 1:
-            raise AmbiguousReferenceError(name=entry, candidates=[td.field for td in leaf_matches])
+        if leaf_matches:
+            td_indices = [n_dims + tds.index(td) for td in leaf_matches]
+            return _single_complete_hit(
+                td_indices,
+                grain_dms=grain_dms,
+                entry=entry,
+                candidates=[td.field for td in leaf_matches],
+            )
 
     if len(ref.parts) == 1:
         by_leaf: Dict[str, List[int]] = {}
@@ -3061,8 +3075,5 @@ def _match_complete_ref(
                 by_leaf.setdefault(field_leaf(dm.bound.value_key), []).append(i)
         hit = match_name(name=ref.name, declared=by_leaf, quoted=ref.quoted_parts[0])
         if hit is not None:
-            leaf_hits = by_leaf[hit]
-            if len(leaf_hits) == 1:
-                return leaf_hits[0]
-            raise AmbiguousReferenceError(name=entry, candidates=[grain_dms[i].listed_name for i in leaf_hits])
+            return _single_complete_hit(by_leaf[hit], grain_dms=grain_dms, entry=entry)
     return None

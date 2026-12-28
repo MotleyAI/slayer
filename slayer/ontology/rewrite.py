@@ -490,6 +490,8 @@ class _Rewriter(TupleUnion):
                 "field": self.text(o["field"], walked, lenient=True)} for o in data["order"]]
         if data.get("main_time_dimension"):
             data["main_time_dimension"] = self.text(data["main_time_dimension"], walked)
+        if isinstance(data.get("complete"), list):
+            data["complete"] = [self.text(c, walked, lenient=True) for c in data["complete"]]
 
     def item(self, item: Any, field: str, walked: list[Edge]) -> tuple[Any, str | None]:
         """``item`` respelled, and its text as written with its routes spelled canonically."""

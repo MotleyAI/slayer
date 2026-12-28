@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -30,7 +31,9 @@ from tests._dev2015_fixtures import (
     spine_engine,
     spine_query,
 )
-from tests._engine_helpers import seeded_exec_engine
+from tests._dev2474_fixtures import FLIGHTS_DS
+from tests._dev2476_fixtures import concept_query, dim, flights, metric, offline_engine_store, rewritten
+from tests._engine_helpers import _engine_generate, owned_query_engine, seeded_exec_engine
 from tests._module_engines import MODULE_LOOP, checked
 from tests._time_points_fixtures import PinnedClock
 
@@ -871,3 +874,296 @@ class TestValidationErrors:
                 "metrics": [m("count(orders.*)", "n")],
                 "complete": ["orders.order_date"],
             }, dry_run=True)
+
+
+# ---------------------------------------------------------------------------
+# 8. Review regression tests (dialects, binding, variables, ontology, spine)
+# ---------------------------------------------------------------------------
+
+SPINE_NULL_ORDERS_TABLE = TableSpec(
+    name="orders",
+    columns=[
+        ("id", "INT"),
+        ("customer_id", "INT"),
+        ("order_date", "DATE"),
+        ("amount", "DOUBLE"),
+        ("channel", "TEXT"),
+    ],
+    rows=[
+        (1, 1, "2025-01-10", 100.0, "web"),
+        # Real order row in Jan for (S, store) whose amount is genuinely NULL.
+        (2, 2, "2025-01-20", None, "store"),
+        (3, 1, "2025-02-05", 70.0, "web"),
+    ],
+)
+
+
+def _tagged_items_dataset() -> SlayerDataset:
+    return SlayerDataset(
+        name="items",
+        source="items",
+        data_source="test",
+        fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="status", datatype=DataType.STRING),
+            DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
+            DatasetField(name="amount", datatype=DataType.FLOAT),
+        ],
+        primary_key=["id"],
+    )
+
+
+class TestReviewRegressions:
+    async def test_clickhouse_nullable_present_marker_and_null_default_branch(self) -> None:
+        ds = _transitions_dataset()
+        sql_no_fill = await _engine_generate(
+            dataset=ds,
+            dialect="clickhouse",
+            query=SlayerQuery.model_validate({
+                "population": "transitions",
+                "dimensions": ["transitions.tier_last_year", "transitions.tier_this_year"],
+                "metrics": [
+                    m("count(transitions.*)", "cnt"),
+                    m("sum(transitions.amount)", "total"),
+                    m("min(transitions.note)", "first_note"),
+                    m("count(transitions.*) + 1", "expr_cnt"),
+                    m("collect(transitions.note)", "notes"),
+                ],
+                "complete": ["transitions.tier_last_year", "transitions.tier_this_year"],
+            }),
+        )
+        assert 'toNullable(1) AS "__slayer__complete_present"' in sql_no_fill
+        assert 'WHEN complete_agg."__slayer__complete_present" IS NULL\n    THEN NULL\n    ELSE complete_agg."total"' in sql_no_fill
+        assert 'WHEN complete_agg."__slayer__complete_present" IS NULL\n    THEN NULL\n    ELSE complete_agg."first_note"' in sql_no_fill
+        assert 'WHEN complete_agg."__slayer__complete_present" IS NULL\n    THEN NULL\n    ELSE complete_agg."expr_cnt"' in sql_no_fill
+        # Array measures also read NULL, not the padded empty array, in a missing cell.
+        assert 'WHEN complete_agg."__slayer__complete_present" IS NULL\n    THEN NULL\n    ELSE complete_agg."notes"' in sql_no_fill
+
+        sql_with_fill = await _engine_generate(
+            dataset=ds,
+            dialect="clickhouse",
+            query=SlayerQuery.model_validate({
+                "population": "transitions",
+                "dimensions": ["transitions.tier_last_year", "transitions.tier_this_year"],
+                "metrics": [m("count(transitions.*)", "cnt"), m("sum(transitions.amount)", "total")],
+                "complete": True,
+                "fill_value": -1,
+            }),
+        )
+        assert 'toNullable(1) AS "__slayer__complete_present"' in sql_with_fill
+        assert 'THEN -1\n    ELSE complete_agg."cnt"' in sql_with_fill
+
+    @MODULE_LOOP
+    async def test_aliased_date_trunc_object_dimension_in_complete(self, grid_engine: SlayerQueryEngine) -> None:
+        resp = await grid_engine.execute({
+            "population": "orders",
+            "dimensions": [
+                {"field": "date_trunc('month', orders.order_date)", "alias": "m"},
+                "orders.channel",
+            ],
+            "metrics": [m("count(orders.*)", "n")],
+            "complete": ["date_trunc('month', orders.order_date)", "orders.channel"],
+        })
+        got = {(bucket_key(r["m"]), r["orders.channel"]): r["n"] for r in resp.data}
+        assert got == {
+            ("2025-01", "web"): 1,
+            ("2025-01", "store"): 1,
+            ("2025-02", "web"): 1,
+            ("2025-02", "store"): 0,
+        }
+
+        with pytest.raises(UnknownReferenceError):
+            await grid_engine.execute({
+                "population": "orders",
+                "dimensions": [
+                    {"field": "date_trunc('month', orders.order_date)", "alias": "m"},
+                    "orders.channel",
+                ],
+                "metrics": [m("count(orders.*)", "n")],
+                "complete": ["date_trunc('year', orders.order_date)"],
+            }, dry_run=True)
+
+    @MODULE_LOOP
+    async def test_variables_substituted_in_complete_expressions(self, grid_engine: SlayerQueryEngine) -> None:
+        resp = await grid_engine.execute({
+            "population": "transitions",
+            "dimensions": ["transitions.amount + {bump}", "transitions.region"],
+            "metrics": [m("count(transitions.*)", "n")],
+            "filters": ["transitions.amount IS NOT NULL"],
+            "variables": {"bump": 1},
+            "complete": ["transitions.amount + {bump}", "transitions.region"],
+        })
+        # Distinct (amount + 1) = {11, 16, 26, 51, 81, 101} (6 values) * 2 regions = 12 rows.
+        assert len(resp.data) == 12
+        assert sum(r["n"] for r in resp.data) == 6
+        assert sum(1 for r in resp.data if r["n"] == 0) == 6
+
+        # Whole-IN list variable placeholder in a computed dimension also resolves in complete.
+        resp_in = await grid_engine.execute({
+            "population": "transitions",
+            "dimensions": [
+                "CASE WHEN transitions.region IN {regions} THEN 'target' ELSE 'other' END",
+                "transitions.tier_last_year",
+            ],
+            "metrics": [m("count(transitions.*)", "n")],
+            "variables": {"regions": ["N"]},
+            "complete": [
+                "CASE WHEN transitions.region IN {regions} THEN 'target' ELSE 'other' END",
+                "transitions.tier_last_year",
+            ],
+        })
+        # 2 buckets ('target', 'other') * 4 tiers = 8 rows.
+        assert len(resp_in.data) == 8
+
+    async def test_ontology_rewrite_respells_complete_entries(self, tmp_path: Path) -> None:
+        storage = await offline_engine_store(flights(), tmp_path)
+        q = concept_query(
+            dimensions=[dim("Airport.code", "c"), dim("upper(Airport.name)", "n")],
+            metrics=[metric("count(Airport.*)", "cnt")],
+            complete=["Airport.code", "upper(Airport.name)"],
+        )
+        entries = rewritten([q], await storage.ontology_use(FLIGHTS_DS))
+        assert entries[-1].complete == ["c_airport.k0", "upper(c_airport.e.v1)"]
+
+        async with owned_query_engine(storage=storage) as eng:
+            resp = await eng.execute(q, dry_run=True)
+            assert resp.sql is not None
+            assert "CROSS JOIN" in resp.sql.upper()
+
+            # Alias entries alongside concept expressions continue to resolve.
+            q_alias = concept_query(
+                dimensions=[dim("Airport.code", "c"), dim("upper(Airport.name)", "n")],
+                metrics=[metric("count(Airport.*)", "cnt")],
+                complete=["c", "upper(Airport.name)"],
+            )
+            resp_alias = await eng.execute(q_alias, dry_run=True)
+            assert resp_alias.sql is not None
+            assert "CROSS JOIN" in resp_alias.sql.upper()
+
+    @MODULE_LOOP
+    @pytest.mark.parametrize("complete_entry", ["orders.channel", "channel"])
+    async def test_duplicate_slot_differing_only_by_label_in_complete(
+        self, grid_engine: SlayerQueryEngine, complete_entry: str,
+    ) -> None:
+        resp = await grid_engine.execute({
+            "population": "orders",
+            "dimensions": [
+                {"field": "orders.channel", "alias": "a", "label": "A"},
+                {"field": "orders.channel", "alias": "b", "label": "B"},
+                "customers.region",
+            ],
+            "metrics": [m("count(orders.*)", "n")],
+            "complete": [complete_entry, "customers.region"],
+        })
+        assert len(resp.data) == 4
+        for row in resp.data:
+            assert row["a"] == row["b"]
+        got = {(r["a"], r["customers.region"]): r["n"] for r in resp.data}
+        assert got == {("web", "N"): 2, ("store", "N"): 0, ("web", "S"): 0, ("store", "S"): 1}
+
+    @MODULE_LOOP
+    async def test_distinct_slots_sharing_leaf_remain_ambiguous(self, grid_engine: SlayerQueryEngine) -> None:
+        with pytest.raises(AmbiguousReferenceError):
+            await grid_engine.execute({
+                "population": "orders",
+                "dimensions": [
+                    {"field": "orders.id", "alias": "oid"},
+                    {"field": "customers.id", "alias": "cid"},
+                ],
+                "metrics": [m("count(orders.*)", "n")],
+                "complete": ["id"],
+            }, dry_run=True)
+
+    async def test_bigquery_array_grain_uses_list_key_in_grid_and_join(self) -> None:
+        ds = _tagged_items_dataset()
+        for complete_spec in (["items.tags", "items.status"], ["items.status"]):
+            sql = await _engine_generate(
+                dataset=ds,
+                dialect="bigquery",
+                query=SlayerQuery.model_validate({
+                    "population": "items",
+                    "dimensions": ["items.tags", "items.status"],
+                    "metrics": [m("count(items.*)", "cnt")],
+                    "complete": complete_spec,
+                }),
+            )
+            assert "ANY_VALUE(`items___tags`) AS `items___tags`" in sql
+            assert "GROUP BY\n      TO_JSON_STRING(`items___tags`)" in sql
+            assert (
+                "TO_JSON_STRING(complete_grid.`items___tags`) IS NOT DISTINCT FROM "
+                "TO_JSON_STRING(complete_agg.`items___tags`)"
+            ) in sql
+            assert "complete_grid.`items___tags` AS `items___tags`" in sql
+            assert "SELECT DISTINCT\n      `items___tags`" not in sql
+
+    @pytest.mark.parametrize("backend", BACKENDS)
+    async def test_time_spine_fill_value_preserves_present_null_aggregate(self, backend: str) -> None:
+        async with checked(seeded_exec_engine(
+            dialect=backend,
+            seed=lambda p: seed_backend(backend, p, [SPINE_NULL_ORDERS_TABLE, SPINE_CUSTOMERS_TABLE]),
+            datasets=[_channel_orders_dataset(), _simple_customers_dataset()],
+            clock=PinnedClock(NOW),
+            cache=False,
+        )) as (engine, _db):
+            # Single categorical dim + time_spine + fill_value=0:
+            # (S, 2025-01) has an order with amount=NULL -> count=1, sum MUST stay None (not 0.0).
+            # Empty spine months (N, 2025-03), (S, 2025-02), (S, 2025-03) get 0.0.
+            resp = await engine.execute({
+                "dimensions": ["customers.region"],
+                "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": JAN_MAR}],
+                "metrics": [m("count(orders.id)", "n"), m("sum(orders.amount)", "s")],
+                "complete": ["customers.region"],
+                "fill_value": 0,
+            })
+            got = {
+                (r["customers.region"], bucket_key(r["time_spine.timestamp"])): (r["n"], num(r["s"]))
+                for r in resp.data
+            }
+            assert got == {
+                ("N", "2025-01"): (1, 100.0),
+                ("N", "2025-02"): (1, 70.0),
+                ("N", "2025-03"): (0, 0.0),
+                ("S", "2025-01"): (1, None),
+                ("S", "2025-02"): (0, 0.0),
+                ("S", "2025-03"): (0, 0.0),
+            }
+
+            # Works even when only sum() is requested (no count() metric) and with negative fill_value=-1.
+            resp_sum_only = await engine.execute({
+                "dimensions": ["customers.region"],
+                "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": JAN_MAR}],
+                "metrics": [m("sum(orders.amount)", "s")],
+                "complete": ["customers.region"],
+                "fill_value": -1,
+            })
+            got_sum = {
+                (r["customers.region"], bucket_key(r["time_spine.timestamp"])): num(r["s"])
+                for r in resp_sum_only.data
+            }
+            assert got_sum == {
+                ("N", "2025-01"): 100.0,
+                ("N", "2025-02"): 70.0,
+                ("N", "2025-03"): -1.0,
+                ("S", "2025-01"): None,
+                ("S", "2025-02"): -1.0,
+                ("S", "2025-03"): -1.0,
+            }
+
+            # Two categorical dims + time_spine + fill_value=0:
+            # present NULL cell (S, store, 2025-01) keeps None; empty spine & completed grid cells get 0.0.
+            resp_two = await engine.execute({
+                "dimensions": ["customers.region", "orders.channel"],
+                "time_dimensions": [{"field": "time_spine.timestamp", "granularity": "month", "date_range": JAN_MAR}],
+                "metrics": [m("count(orders.id)", "n"), m("sum(orders.amount)", "s")],
+                "complete": ["customers.region", "orders.channel"],
+                "fill_value": 0,
+            })
+            got_two = {
+                (r["customers.region"], r["orders.channel"], bucket_key(r["time_spine.timestamp"])): (r["n"], num(r["s"]))
+                for r in resp_two.data
+            }
+            assert got_two[("N", "web", "2025-01")] == (1, 100.0)
+            assert got_two[("S", "store", "2025-01")] == (1, None)
+            assert got_two[("N", "web", "2025-03")] == (0, 0.0)
+            assert got_two[("S", "web", "2025-01")] == (0, 0.0)
+            assert got_two[("N", "store", "2025-02")] == (0, 0.0)

@@ -149,6 +149,10 @@ def apply_variables_to_query(
             new = [substitute(e) for e in entries]
             if any(n is not o for n, o in zip(new, entries)):
                 changed[field] = new
+    if isinstance(query.complete, list):
+        new_complete = [bind_variables(c, effective, statement=statement) for c in query.complete]
+        if any(n != o for n, o in zip(new_complete, query.complete)):
+            changed["complete"] = new_complete
     if not changed:
         return _with_date_variables(_carrying(query.model_copy(), effective), date_variables)
     # ``name`` may already be a minted stage identity the user-name validator refuses.
@@ -170,6 +174,7 @@ def _texts(query: SlayerQuery) -> List[str]:
         *query.filter_conditions, *(m.metric for m in query.metrics or []),
         *(d.field for d in query.dimensions or []),
         *(o.raw_expression for o in query.order or [] if o.raw_expression),
+        *(query.complete if isinstance(query.complete, list) else ()),
         *(query.population.conditions() if isinstance(query.population, JoinedRelation) else []),
     ]
 
