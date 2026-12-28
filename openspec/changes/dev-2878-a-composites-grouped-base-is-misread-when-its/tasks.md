@@ -66,5 +66,5 @@
 - [x] 5.1 `docs/concepts/composite-datasets.md`, "By base": one sentence saying the base can be any dataset: a table, a
   dataset that groups (each group one row, the NULL group included), or another composite. Verify that
   `tests/test_docs_guards.py` passes.
-- [ ] 5.2 Run the local test scope (`la-affected-tests --base main`, plus every composite test file), `ruff`,
+- [x] 5.2 Run the local test scope (`la-affected-tests --base main`, plus every composite test file), `ruff`,
   `basedpyright` (no new errors vs the baseline) and `la-arch-check`. Verify all are green.
