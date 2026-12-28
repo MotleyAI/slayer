@@ -39,7 +39,9 @@ from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.core.minting import mint
-from slayer.core.models import DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value
+from slayer.core.models import (
+    Aggregation, DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value,
+)
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name, shown_field
 from slayer.engine.reference_closure import (
     aggregate_input_closure,
@@ -188,6 +190,7 @@ from slayer.engine.compile.spine import (
 from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame, windowed_frame
 from slayer.engine.compile.staging import stage_slots
 from slayer.engine.stage_edges import inherited_edges, pass_through
+from slayer.engine.repeated_rows import stage_repeated
 from slayer.engine.key_metadata import (
     AttachedTyping,
     SlotTyping,
@@ -6618,7 +6621,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
                    for attach in regroup_attach_plans for sub in attach.substitutions},
         upstream=_upstream_respellings(scope),
         restricted=_stage_restricts(prebound=typed_prebound, population=render_source_dataset, bundle=bundle),
-        bundle=bundle,
+        bundle=bundle, added_names=prebound.added_names,
     )
 
     frame_bound_fields = _frame_bound_fields(grain=grain, registry=projection.registry)
@@ -7015,9 +7018,11 @@ def _hidden_key_field(
 def _public_field(
     *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
     originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
-    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,
+    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect, added_name: bool = False,
 ) -> StageField:
-    """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``."""
+    """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``; under ``added_name``
+    (a name its query's author did not write) it keeps how a joined relation's field it passes through is written."""
+    written = slot.key.written if added_name and isinstance(slot.key, FieldKey) else None
     state = _slot_time_zone(slot, root=root, datasets_by_name=datasets_by_name, originals=originals, zone=zone,
                             datasource_zone=datasource_zone, stages=stages, dialect=dialect)
     return _stage_field(
@@ -7029,7 +7034,7 @@ def _public_field(
         ),
         passes=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name)
         if slot.phase == Phase.ROW else None,
-    )
+    ).model_copy(update={"written": written})
 
 
 def _emit_stage_schema(
@@ -7044,14 +7049,17 @@ def _emit_stage_schema(
     upstream: Mapping[str, Tuple[str, ...]],
     restricted: bool = False,
     bundle: ResolvedSourceBundle,
+    added_names: bool = False,
 ) -> Tuple[StageSchema, List[Tuple[SlotId, str]]]:
     """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode; a grain member no column
     shows is a hidden pass-through field under a minted name, returned with its slot. Under ``bundle``'s zone each
-    timestamp output carries its zone state."""
+    timestamp output carries its zone state. Under ``added_names`` a field passing a joined relation's field through
+    keeps how that field is written."""
     datasets_by_name, dialect = bundle.datasets_by_name, bundle_dialect(bundle)
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
+    value_by_flat: Dict[str, ValueKey] = {}
     collision: Optional[Tuple[str, str, str]] = None
     for column in projection.columns:
         sid, alias = column.slot_id, column.alias
@@ -7072,8 +7080,10 @@ def _emit_stage_schema(
             slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, root=root,
             datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=bundle.time_zone,
             datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
+            added_name=added_names,
         ))
         flat_by_sid.setdefault(sid, flat)
+        value_by_flat[flat] = slot.key
     stage_keys: List[Tuple[SlotId, str]] = []
     for sid in projection.unshown_grain if grain is not None else ():
         slot = projection.registry.get(sid)
@@ -7089,8 +7099,24 @@ def _emit_stage_schema(
         inherited_edges=inherited_edges(fields=fields, grain=grain_names, root=root, datasets_by_name=datasets_by_name),
         restricted=restricted,
         flatten_collision=collision,
+        repeated=stage_repeated(value_by_flat, root=root) if grain is None else {},
+        aggregations=_population_aggregations(root, datasets_by_name=datasets_by_name) if grain is None else (),
     )
     return schema, stage_keys
+
+
+def _population_aggregations(root: Optional[SlayerDataset], *,
+                             datasets_by_name: Mapping[str, SlayerDataset]) -> Tuple[Aggregation, ...]:
+    """The custom aggregations a raw-row stage over ``root`` reads its rows with: ``root``'s, a joined population's
+    aliases'; a name its aliases define differently is no one aggregation of the stage's rows, and is not carried."""
+    if root is None:
+        return ()
+    found: Dict[str, List[Aggregation]] = {}
+    rows = [datasets_by_name.get(j.to) for j in root.relationships if j.name in root.joined_aliases]
+    for dataset in [root, *(r for r in rows if r is not None)]:
+        for a in dataset.aggregations:
+            found.setdefault(a.name.casefold(), []).append(a)
+    return tuple(same[0] for same in found.values() if all(a == same[0] for a in same))
 
 
 def _stage_restricts(
