@@ -103,6 +103,7 @@ from slayer.ir.planned import (
     PlannedRowBranch,
     PlannedSetRelation,
     PopulationWindows,
+    ProjectionColumn,
     window_field,
     RankedGrainMember,
     RankedProducerKernel,
@@ -215,7 +216,7 @@ from slayer.sql.render.value_expr import (
 )
 from slayer.sql.scope import ScopeFrame, with_attached_types
 from slayer.sql.scope_check import maybe_validate_scopes
-from slayer.sql.minted_columns import collecting_minted, record_minted
+from slayer.sql.minted_columns import collecting_minted, minted_column, minted_in, record_minted
 from slayer.ir.bound import BoundExpr
 from slayer.sql.type_probe import TypeProbe, mint_type_probe
 from slayer.sql.stage_wrapper import (
@@ -1763,10 +1764,13 @@ class SQLGenerator:
         if owns_spine:
             self._gen_spine_ctes = []
         try:
-            out = self._generate_from_planned_body(
-                planned_query, bundle=bundle, as_cte_body=as_cte_body,
-                producer_kernel=producer_kernel,
-            )
+            if planned_query.complete_grid is not None and not as_cte_body:
+                out = self._generate_completed_grid(planned_query=planned_query, bundle=bundle)
+            else:
+                out = self._generate_from_planned_body(
+                    planned_query, bundle=bundle, as_cte_body=as_cte_body,
+                    producer_kernel=producer_kernel,
+                )
             if owns_spine and self._gen_spine_ctes:
                 raise ValueError("a spine sequence CTE was rendered but never declared")
             return out
@@ -1778,6 +1782,213 @@ class SQLGenerator:
                 self._gen_spines.pop()
             if owns_spine:
                 self._gen_spine_ctes = outer_spine_ctes
+
+    def _is_count_like_slot(
+        self,
+        *,
+        slot: ValueSlot,
+        regroup_subs: Mapping[ValueKey, RegroupSubstitution],
+        bundle: ResolvedSourceBundle,
+    ) -> bool:
+        """True iff ``slot`` is a whole built-in count-like aggregation (``count``, ``count_distinct``, ``count_distinct_approx``)."""
+        key = slot.key
+        if isinstance(key, AttachedKey):
+            sub = regroup_subs.get(key)
+            return sub is not None and sub.empty_value == 0
+        if isinstance(key, AggregateKey):
+            owner = aggregation_owner(
+                root=bundle.population, source=key.source, datasets_by_name=bundle.datasets_by_name,
+            )
+            return empty_value(agg=key.agg, definition=aggregation_definition(owner=owner, agg=key.agg)) == 0
+        return False
+
+    def _generate_completed_grid(
+        self, *, planned_query: PlannedQuery, bundle: ResolvedSourceBundle,
+    ) -> exp.Select:
+        """Wrap ``planned_query``'s aggregated result in a completed dimension grid, then apply order/limit/offset."""
+        complete_grid = planned_query.complete_grid
+        assert complete_grid is not None
+        grain_sids = list(planned_query.grain or ())
+        grain_sid_set = set(grain_sids)
+        slots_by_id = {s.id: s for s in planned_query.slots}
+        regroup_subs_by_key = {
+            sub.placeholder: sub
+            for attach in planned_query.regroup_attach_plans
+            for sub in attach.substitutions
+        }
+        proj_set = set(planned_query.projection)
+        stage_key_sids = {sid for sid, _ in planned_query.stage_keys} if self._gen_keep_stage_keys else set()
+        extra_sids = list(dict.fromkeys([
+            *(sid for sid in grain_sids if sid not in proj_set and sid not in stage_key_sids),
+            *(e.slot_id for e in planned_query.order if e.slot_id not in proj_set and e.slot_id not in stage_key_sids),
+        ]))
+
+        inner_updates: Dict[str, Any] = {
+            "complete_grid": None,
+            "order": [],
+            "limit": None,
+            "offset": None,
+        }
+        if extra_sids:
+            taken_aliases: Set[str] = {
+                *(c.alias for c in planned_query.columns),
+                *(name for _, name in planned_query.stage_keys),
+                *(s.declared_name for s in planned_query.slots),
+                *(a for s in planned_query.slots for a in s.public_aliases),
+            }
+            extra_alias_by_sid: Dict[str, str] = {}
+            for sid in extra_sids:
+                alias = minted_column("_complete_extra", taken=taken_aliases)
+                taken_aliases.add(alias)
+                extra_alias_by_sid[sid] = alias
+            updated_slots = [
+                s.model_copy(update={
+                    "hidden": False,
+                    "public_name": extra_alias_by_sid[s.id],
+                    "public_aliases": [extra_alias_by_sid[s.id]],
+                    "needs_field": True,
+                }) if s.id in extra_alias_by_sid else s
+                for s in planned_query.slots
+            ]
+            inner_updates["slots"] = updated_slots
+            inner_updates["projection"] = [*planned_query.projection, *extra_sids]
+            inner_updates["columns"] = [
+                *planned_query.columns,
+                *(ProjectionColumn(slot_id=sid, alias=extra_alias_by_sid[sid]) for sid in extra_sids),
+            ]
+        inner_plan = planned_query.model_copy(update=inner_updates)
+
+        inner_select = self._generate_from_planned_body(inner_plan, bundle=bundle)
+        inner_ctes, inner_body = self._split_ast_ctes(inner_select)
+
+        expr_aliases = [e.alias_or_name for e in inner_body.expressions]
+        n_pub = len(planned_query.columns)
+        n_extra = len(extra_sids)
+        n_sk = len(planned_query.stage_keys) if self._gen_keep_stage_keys else 0
+        pub_aliases = expr_aliases[:n_pub]
+        extra_aliases = expr_aliases[n_pub:n_pub + n_extra]
+        stage_key_aliases = expr_aliases[n_pub + n_extra:n_pub + n_extra + n_sk]
+
+        slot_col: Dict[str, str] = {}
+        for col, alias in zip(planned_query.columns, pub_aliases):
+            slot_col.setdefault(col.slot_id, alias)
+        for sid, alias in zip(extra_sids, extra_aliases):
+            slot_col.setdefault(sid, alias)
+        if self._gen_keep_stage_keys:
+            for (sid, _), alias in zip(planned_query.stage_keys, stage_key_aliases):
+                slot_col.setdefault(sid, alias)
+
+        present_col = minted_in("_complete_present", inner_body, taken=expr_aliases)
+        inner_body = inner_body.select(exp.Literal.number(1).as_(present_col, quoted=True))
+
+        cte_allocator = self._gen_allocator or self._new_allocator()
+        cte_allocator.reserve(*(e.name for e in inner_ctes))
+        agg_cte = cte_allocator.allocate_cte("complete_agg")
+        grid_cte = cte_allocator.allocate_cte("complete_grid")
+
+        completed_set = set(complete_grid.completed_slot_ids)
+        completed_cols = list(dict.fromkeys(slot_col[sid] for sid in complete_grid.completed_slot_ids))
+        other_grain_cols = list(dict.fromkeys(slot_col[sid] for sid in grain_sids if sid not in completed_set))
+
+        factors: List[Tuple[str, exp.Subquery, List[str]]] = []
+        if other_grain_cols:
+            rest_alias = "_g_rest"
+            rest_select = (
+                exp.Select()
+                .select(*(exp.column(c, quoted=True) for c in other_grain_cols))
+                .distinct()
+                .from_(agg_cte)
+            )
+            factors.append((
+                rest_alias,
+                exp.Subquery(this=rest_select, alias=exp.TableAlias(this=exp.to_identifier(rest_alias))),
+                other_grain_cols,
+            ))
+        for i, col in enumerate(completed_cols):
+            dim_alias = f"_g_{i}"
+            dim_select = exp.Select().select(exp.column(col, quoted=True)).distinct().from_(agg_cte)
+            factors.append((
+                dim_alias,
+                exp.Subquery(this=dim_select, alias=exp.TableAlias(this=exp.to_identifier(dim_alias))),
+                [col],
+            ))
+
+        grid_select = exp.Select().select(*(
+            relation_column(c, relation=alias).as_(c, quoted=True)
+            for alias, _, cols in factors
+            for c in cols
+        )).from_(factors[0][1])
+        for _, subq, _ in factors[1:]:
+            grid_select = grid_select.join(subq, join_type="CROSS")
+
+        all_grain_cols = [*other_grain_cols, *completed_cols]
+        join_cond = exp.and_(*(
+            self._dialect.build_null_safe_eq(
+                relation_column(c, relation=grid_cte),
+                relation_column(c, relation=agg_cte),
+            )
+            for c in all_grain_cols
+        ))
+
+        def cell_expr(sid: str, col_name: str) -> Expression:
+            if sid in grain_sid_set:
+                return relation_column(slot_col[sid], relation=grid_cte)
+            agg_ref = relation_column(col_name, relation=agg_cte)
+            slot = slots_by_id[sid]
+            is_count = self._is_count_like_slot(slot=slot, regroup_subs=regroup_subs_by_key, bundle=bundle)
+            if complete_grid.fill_value is not None:
+                fill_expr = _literal(complete_grid.fill_value, dialect=self._dialect)
+                if planned_query.spine is not None and not is_count:
+                    return exp.Coalesce(this=agg_ref, expressions=[fill_expr])
+                return exp.Case(
+                    ifs=[exp.If(
+                        this=exp.Is(this=relation_column(present_col, relation=agg_cte), expression=exp.Null()),
+                        true=fill_expr,
+                    )],
+                    default=agg_ref,
+                )
+            if is_count:
+                return exp.Case(
+                    ifs=[exp.If(
+                        this=exp.Is(this=relation_column(present_col, relation=agg_cte), expression=exp.Null()),
+                        true=exp.Literal.number(0),
+                    )],
+                    default=agg_ref,
+                )
+            return agg_ref
+
+        select_exprs: List[Expr] = [
+            cell_expr(col.slot_id, alias).as_(alias, quoted=True)
+            for col, alias in zip(planned_query.columns, pub_aliases)
+        ]
+        if self._gen_keep_stage_keys:
+            for (sid, _), alias in zip(planned_query.stage_keys, stage_key_aliases):
+                select_exprs.append(cell_expr(sid, alias).as_(alias, quoted=True))
+
+        outer_select = (
+            exp.Select()
+            .select(*select_exprs)
+            .from_(grid_cte)
+            .join(agg_cte, on=join_cond, join_type="LEFT")
+        )
+        for entry in planned_query.order:
+            order_expr = cell_expr(entry.slot_id, slot_col[entry.slot_id])
+            for term in self._dialect.build_order_terms(
+                order_expr, descending=(entry.direction == "desc"), nulls=entry.nulls,
+            ):
+                outer_select = outer_select.order_by(term)
+        outer_select = self._dialect.apply_pagination(
+            outer_select, limit=planned_query.limit, offset=planned_query.offset,
+        )
+
+        all_ctes = [
+            *inner_ctes,
+            CteEntry(name=agg_cte, query=inner_body, depends_on=[e.name for e in inner_ctes]),
+            CteEntry(name=grid_cte, query=grid_select, depends_on=[agg_cte]),
+        ]
+        return self._assemble_with_chain(
+            entries=all_ctes, final=outer_select, external_names=self._external_cte_names(),
+        )
 
     def _generate_from_planned_body(  # NOSONAR(S3776) — top-level dispatch over cross-dataset / transform-chain / plain branches plus the conditional outer-trim wrap. Each branch is a coherent compilation strategy; extracting would scatter the shared planned_query / slots_by_id / aliases_by_slot_id state across helpers without simplifying anything.
         self,

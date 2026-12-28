@@ -4979,7 +4979,7 @@ class SqlDescribe(_BaseNode):
 #: Keys of item metadata, and of a query's trailing settings (disjoint, in printing order).
 ITEM_OPTION_KEYS = ("label", "date_range", "dimension", "description", "type", "meta")
 SETTING_KEYS = ("name", "ontology", "main_time_dimension", "whole_periods_only", "distinct_dimension_values", "to_many_handling",
-                "time_zone", "variables", "population_inferred", "native_names")
+                "time_zone", "complete", "fill_value", "variables", "population_inferred", "native_names")
 #: Words that end an expression at its nesting level (``LEFT`` / ``RIGHT`` only when no call follows).
 _CLAUSE_WORDS = frozenset({
     "select", "from", "where", "group", "having", "order", "limit", "offset", "union", "intersect", "except", "join",

@@ -21,6 +21,7 @@ from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     MetricCycleError,
     QueryExtensionError,
+    QueryTypeError,
     SlayerError,
     UnresolvableDimensionRelationshipError,
     AmbiguousReferenceError,
@@ -82,6 +83,7 @@ from slayer.core.query import (
     TimeDimension,
     call_callee,
     dataset_order_text,
+    field_ref_of,
     functional_call_field,
     granularity_call_parts,
 )
@@ -589,6 +591,21 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             bo = bind_expr(parsed=order_parsed, scope=scope, bundle=bundle, names=names)
             order_specs.append(OrderSpec(bound=bo, direction=o.direction, nulls=o.nulls or "default"))
 
+    complete_indices = _resolve_complete(
+        query=query,
+        declared_metrics=declared_metrics,
+        n_dims=n_dims,
+        n_tds=n_tds,
+        column_reads=column_reads,
+        td_buckets=_td_buckets,
+        scope=scope,
+        bundle=bundle,
+        names=names,
+        roots=(query.population_name, written_population),
+        members=members_of_host,
+        aliases=query_aliases,
+    )
+
     declared_metrics, bound_filters, order_specs = _resolved_relative_grains(
         declared_metrics, bound_filters=bound_filters, order_specs=order_specs, n_grain=n_dims + n_tds,
         unshown=unshown,
@@ -907,6 +924,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         limit=query.limit,
         offset=query.offset,
         distinct_dimension_values=query.distinct_dimension_values,
+        complete_indices=complete_indices,
+        fill_value=query.fill_value if complete_indices else None,
         mode_policy=ModePolicy.resolve(query.to_many_handling),
         ranking_candidates=tuple(_grain_keys(declared_metrics)),
         granularity_conflicts=granularity_conflicts,
@@ -2859,3 +2878,194 @@ def _main_time_dimension(
         name=target, scope_kind="TimeDimension", scope_summary=f"time_dimensions: {[td.field for td in tds]}",
         suggestion=None,
     )
+
+
+def _resolve_complete(
+    *,
+    query: SlayerQuery,
+    declared_metrics: List[DeclaredMetric],
+    n_dims: int,
+    n_tds: int,
+    column_reads: Dict[ValueKey, ValueKey],
+    td_buckets: List[Tuple[TimeDimension, BoundExpr]],
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    names: QueryNames,
+    roots: Tuple[Optional[str], ...],
+    members: Sequence[str],
+    aliases: FrozenSet[str],
+) -> Tuple[int, ...]:
+    """Resolve ``query.complete`` into unique grain indices in ``declared_metrics[:n_dims + n_tds]``."""
+    if not query.complete:
+        return ()
+    grain_dms = declared_metrics[:n_dims + n_tds]
+    if not grain_dms:
+        raise QueryTypeError(
+            summary="`complete` requires at least one projected dimension or time dimension.",
+            suggestion="Add a projected dimension or time dimension to the query.",
+        )
+    if query.complete is True:
+        return tuple(range(len(grain_dms)))
+    tds = list(query.time_dimensions or [])
+    td_names = _time_dimension_names(query, scope=scope, bundle=bundle)
+    root = root_spelling(scope)
+    indices = [
+        _resolve_complete_entry(
+            entry=entry,
+            grain_dms=grain_dms,
+            n_dims=n_dims,
+            tds=tds,
+            td_names=td_names,
+            td_buckets=td_buckets,
+            column_reads=column_reads,
+            query=query,
+            scope=scope,
+            bundle=bundle,
+            names=names,
+            root=root,
+            roots=roots,
+            members=members,
+            aliases=aliases,
+        )
+        for entry in query.complete
+    ]
+    return tuple(dict.fromkeys(indices))
+
+
+def _resolve_complete_entry(
+    *,
+    entry: str,
+    grain_dms: List[DeclaredMetric],
+    n_dims: int,
+    tds: List[TimeDimension],
+    td_names: Sequence[Optional[str]],
+    td_buckets: List[Tuple[TimeDimension, BoundExpr]],
+    column_reads: Dict[ValueKey, ValueKey],
+    query: SlayerQuery,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    names: QueryNames,
+    root: Optional[str],
+    roots: Tuple[Optional[str], ...],
+    members: Sequence[str],
+    aliases: FrozenSet[str],
+) -> int:
+    """Resolve one entry of ``complete`` to its index in ``grain_dms``."""
+    available = [dm.listed_name for dm in grain_dms]
+    suggestion = "Each entry in `complete` must name a selected dimension or time dimension."
+
+    gran_parts = granularity_call_parts(entry)
+    gran = resolve_granularity(gran_parts[1], defined=bundle.granularities) if gran_parts is not None else None
+    if gran_parts is not None and gran is not None:
+        matching_td = _projected_bucket_td(
+            expr=gran_parts[0], granularity=gran, buckets=td_buckets, scope=scope, bundle=bundle, names=names,
+        )
+        if matching_td is not None:
+            hit = next(
+                (n_dims + j for j, dm in enumerate(grain_dms[n_dims:]) if dm.bound.value_key == matching_td.value_key),
+                None,
+            )
+            if hit is not None:
+                return hit
+        raise UnknownReferenceError(
+            name=entry, scope_kind="selected dimension", scope_summary=f"dimensions: {available}",
+            suggestion=suggestion,
+        )
+
+    alias_hits = [
+        i for i, dm in enumerate(grain_dms)
+        if dm.alias is not None and dm.alias.casefold() == entry.casefold()
+    ]
+    if len(alias_hits) == 1:
+        return alias_hits[0]
+
+    ref = field_ref_of(entry)
+    if ref is not None:
+        idx = _match_complete_ref(
+            ref=ref, entry=entry, grain_dms=grain_dms, n_dims=n_dims, tds=tds, td_names=td_names,
+            root=root, roots=roots, members=members, aliases=aliases,
+        )
+        if idx is not None:
+            return idx
+
+    try:
+        parsed = parse_bound_expr(entry, query.bound_variables)
+        bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle, names=names)
+    except (SlayerError, ValueError):
+        bound = None
+    if bound is not None:
+        key_hits = [
+            i for i, dm in enumerate(grain_dms)
+            if dm.bound.value_key == bound.value_key
+            or column_reads.get(dm.bound.value_key, dm.bound.value_key) == bound.value_key
+        ]
+        if not key_hits:
+            key_hits = [
+                i for i, dm in enumerate(grain_dms)
+                if isinstance(dm.bound.value_key, TimeTruncKey) and dm.bound.value_key.source == bound.value_key
+            ]
+        if len(key_hits) == 1:
+            return key_hits[0]
+        if len(key_hits) > 1:
+            raise AmbiguousReferenceError(name=entry, candidates=[grain_dms[i].listed_name for i in key_hits])
+
+    raise UnknownReferenceError(
+        name=entry, scope_kind="selected dimension", scope_summary=f"dimensions: {available}",
+        suggestion=suggestion,
+    )
+
+
+def _match_complete_ref(
+    *,
+    ref: FieldRef,
+    entry: str,
+    grain_dms: List[DeclaredMetric],
+    n_dims: int,
+    tds: List[TimeDimension],
+    td_names: Sequence[Optional[str]],
+    root: Optional[str],
+    roots: Tuple[Optional[str], ...],
+    members: Sequence[str],
+    aliases: FrozenSet[str],
+) -> Optional[int]:
+    """Match a ``FieldRef`` entry of ``complete`` against ``grain_dms`` by result key, TD field, or leaf."""
+    spellings: Dict[Tuple[str, ...], List[int]] = {}
+    for i, dm in enumerate(grain_dms):
+        qualified = not _is_member(dm.declared_name, members=members)
+        flat = [(dm.declared_name,), *((r, dm.declared_name) for r in roots if r and qualified)]
+        public = [_public_spelling(dm.public_name, aliases=aliases)] if dm.public_name else []
+        listed = [name_segments(dm.listed_name)] if dm.listed_name else []
+        for spelling in dict.fromkeys(s for s in (*public, *flat, *listed) if all(s)):
+            spellings.setdefault(spelling, []).append(i)
+    hit = match_path(parts=ref.parts, declared=spellings, quoted=ref.quoted or [False] * len(ref.parts))
+    if hit is not None:
+        indices = list(dict.fromkeys(spellings[hit]))
+        if len(indices) == 1:
+            return indices[0]
+        raise AmbiguousReferenceError(name=entry, candidates=[grain_dms[i].listed_name for i in indices])
+
+    if tds:
+        full_matches, leaf_matches = _named_td_matches(tds=tds, target=entry, root=root, names=td_names)
+        if len(full_matches) == 1:
+            return n_dims + tds.index(full_matches[0])
+        if len(full_matches) > 1:
+            raise AmbiguousReferenceError(
+                name=entry, candidates=[f"date_trunc('{td.granularity}', {td.field})" for td in full_matches],
+            )
+        if len(leaf_matches) == 1:
+            return n_dims + tds.index(leaf_matches[0])
+        if len(leaf_matches) > 1:
+            raise AmbiguousReferenceError(name=entry, candidates=[td.field for td in leaf_matches])
+
+    if len(ref.parts) == 1:
+        by_leaf: Dict[str, List[int]] = {}
+        for i, dm in enumerate(grain_dms):
+            if isinstance(dm.bound.value_key, (FieldKey, FieldSqlKey)):
+                by_leaf.setdefault(field_leaf(dm.bound.value_key), []).append(i)
+        hit = match_name(name=ref.name, declared=by_leaf, quoted=ref.quoted_parts[0])
+        if hit is not None:
+            leaf_hits = by_leaf[hit]
+            if len(leaf_hits) == 1:
+                return leaf_hits[0]
+            raise AmbiguousReferenceError(name=entry, candidates=[grain_dms[i].listed_name for i in leaf_hits])
+    return None

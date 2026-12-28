@@ -1308,6 +1308,8 @@ MetricsField = Annotated[list[QueryMetric] | None, BeforeValidator(_coerce_metri
 DimensionsField = Annotated[list[QueryDimension] | None, BeforeValidator(_coerce_dimensions)]
 OrderField = Annotated[list[OrderItem] | None, BeforeValidator(_coerce_order)]
 FilterField = Annotated[str | list[str] | None, BeforeValidator(_coerce_filter)]
+CompleteSpec = list[str] | bool
+FillValue = bool | int | float | str
 
 
 _UNCAST = (TypeKind.TEXT, TypeKind.UNKNOWN)
@@ -2090,6 +2092,14 @@ class SlayerQuery(QueryInput):
             "IANA zone, e.g. 'America/New_York', to bucket, filter and return timestamps in."
         ),
     )
+    complete: CompleteSpec | None = Field(
+        default=None,
+        description="Dimensions to complete, or true.",
+    )
+    fill_value: FillValue | None = Field(
+        default=None,
+        description="Fill for missing cells.",
+    )
 
     @field_validator("time_zone")
     @classmethod
@@ -2103,10 +2113,31 @@ class SlayerQuery(QueryInput):
         if self.main_time_dimension is not None:
             _parsed_or_none(self.main_time_dimension)
         self._validate_distinct_dimension_values()
+        self._validate_complete()
         check_unique_extensions(self.extensions)
         if self.population_inferred and self.population is None:
             raise ValueError("`population_inferred` needs `population`: it marks a pinned anchor")
         return self
+
+    def _validate_complete(self) -> None:
+        """Validate ``complete`` and ``fill_value`` combinations that do not need dataset metadata."""
+        if isinstance(self.complete, list):
+            if not self.complete:
+                raise ValueError("`complete` must name at least one dimension, or be true.")
+            if any(not entry.strip() for entry in self.complete):
+                raise ValueError("`complete` entries must be non-empty dimension names.")
+        completing = self.complete is True or (isinstance(self.complete, list) and bool(self.complete))
+        if self.fill_value is not None and not completing:
+            raise ValueError("`fill_value` requires `complete` to be set.")
+        if not completing:
+            return
+        if not self.distinct_dimension_values:
+            raise DistinctDimensionValuesError(
+                summary="`complete` cannot be used with `distinct_dimension_values=False`.",
+                suggestion="Remove the flag (the default aggregates) or drop `complete`.",
+            )
+        if not self.dimensions and not self.time_dimensions:
+            raise ValueError("`complete` requires at least one selected dimension or time dimension.")
 
     @model_validator(mode="after")
     def _dedupe_time_dimensions(self) -> "SlayerQuery":

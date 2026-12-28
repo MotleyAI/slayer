@@ -150,7 +150,8 @@ async def test_a_shape_round_trips(shop: SlayerQueryEngine, name: str) -> None:
 #: The query fields the strategy below sets; every field but ``version``.
 GENERATED_FIELDS = {"name", "population", "population_inferred", "extensions", "metrics", "dimensions",
                     "time_dimensions", "main_time_dimension", "filters", "variables", "order", "limit", "offset",
-                    "whole_periods_only", "distinct_dimension_values", "to_many_handling", "time_zone"}
+                    "whole_periods_only", "distinct_dimension_values", "to_many_handling", "time_zone",
+                    "complete", "fill_value"}
 DIMENSIONS = ["orders.status", "customers.region", "orders.orders_to_customers.tier",
               "iif(orders.amount > 50, 'big', 'small')",
               "iif(sum(orders.amount, partition_by=orders.status) > 100, 'h', 'l')"]
@@ -232,6 +233,11 @@ def queries(draw: st.DrawFn) -> dict[str, Any]:
         query["main_time_dimension"] = "orders.created_at"
     if not metrics:
         query["distinct_dimension_values"] = draw(st.booleans())
+    if (query["dimensions"] or query["time_dimensions"]) and query.get("distinct_dimension_values", True) and draw(st.booleans()):
+        dim_names = [e["alias"] if isinstance(e, dict) and e.get("alias") else (e["field"] if isinstance(e, dict) else e)
+                     for e in query["dimensions"]]
+        query["complete"] = draw(st.sampled_from([True, dim_names[:1]])) if dim_names else True
+        query["fill_value"] = draw(st.sampled_from([None, 0]))
     return {k: v for k, v in query.items() if v not in (None, [])}
 
 
