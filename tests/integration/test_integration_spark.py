@@ -106,6 +106,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._exact_decimal_fixtures import SUM_AMOUNT, big_dataset, check_decimal_scenarios, decimal_statements
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
@@ -2206,3 +2212,23 @@ class TestSparkConditionedRelationships:
                                    f"SELECT CAST('2025-01-01' AS TIMESTAMP_NTZ) < COALESCE(NULL, {naive}), "
                                    f"CAST('2025-01-01T00:00:00Z' AS TIMESTAMP) < COALESCE(NULL, {zoned})"])
         assert rows == [(True, True)], (zone, naive, zoned, rows)
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _spark_to_many_storage(spark_server: Server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[YAMLStorage]:
+    with _seeded_database(spark_server, to_many_statements("spark")) as database:
+        yield _storage(
+            str(tmp_path_factory.mktemp("spark_to_many")), _datasource(*spark_server, schema_name=database),
+            to_many_datasets(data_source=_DS),
+        )
+
+
+class TestSparkToManyRestrictions:
+    @pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+    async def test_a_restriction_across_a_to_many_relationship(self, _spark_to_many_storage: YAMLStorage,
+                                                               name: str) -> None:
+        await run_scenario(SlayerQueryEngine(storage=_spark_to_many_storage), name)

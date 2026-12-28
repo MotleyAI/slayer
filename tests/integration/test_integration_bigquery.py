@@ -56,6 +56,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests._sql_mode_retype_fixtures import (
     check_query_carries_finding,
@@ -1117,3 +1123,25 @@ async def test_conditioned_tiers(bq_conditioned) -> None:
 
 async def test_conditioned_boundary_instant(bq_conditioned) -> None:
     await check_boundary(SlayerQueryEngine(storage=bq_conditioned))
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def bq_to_many(bq_dataset, tmp_path_factory) -> YAMLStorage:
+    client, dataset_id = bq_dataset
+    for stmt in to_many_statements("bigquery", prefix=f"{dataset_id}."):
+        client.query(stmt).result()
+    ds = _ds_config(dataset_id)
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("bq_to_many")))
+    run_sync(storage.save_datasource(ds))
+    for model in to_many_datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+@pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+async def test_a_restriction_across_a_to_many_relationship(bq_to_many, name: str) -> None:
+    await run_scenario(SlayerQueryEngine(storage=bq_to_many), name)
