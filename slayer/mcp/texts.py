@@ -106,7 +106,7 @@ SQL_ARGUMENT: dict[McpFlavor, str] = {
         "- SUM(x, window='90d') is a trailing window; COUNT(*) FILTER (WHERE orders.status = 'paid') counts the "
         "rows passing the condition.",
         "- AVG(SUM(orders.amount) PER (customers.name)) is each group's average of its customer totals; a PER key "
-        "WITH FILL counts values without rows as 0 or NULL.",
+        "WITH FILL counts values without rows as 0 or NULL. GROUP BY k WITH FILL lists every value of k as a row.",
         "- {name} takes `variables`; $1 or ? takes `parameters`. Settings trail the statement: "
         "... WITH (time_zone = 'UTC').",
         _FUNCTIONS,

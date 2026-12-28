@@ -29,7 +29,7 @@ from slayer.core.errors import (
 )
 from slayer.core.format import NumberFormat
 from slayer.core.names import match_name, match_path, qualified_reference
-from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query
+from slayer.core.time_spine import TIME_SPINE_FIELD, TIME_SPINE_DATASET, is_spine, is_spine_query, reads_spine
 from slayer.core.relationship_walker import (
     LIST_ELEMENT_FIELD, follow, reaches_spine, resolve_hop, resolved_terminal, walk_terminal,
 )
@@ -75,6 +75,7 @@ from slayer.core.models import WINDOW_PARAM, DatasetField, DatasetMetric, Slayer
 from slayer.core.written import Written
 from slayer.core.granularity import Granularity, nests_into, resolve_granularity
 from slayer.core.query import (
+    DimensionFill,
     FieldRef,
     QueryDimension,
     QueryMetric,
@@ -84,6 +85,7 @@ from slayer.core.query import (
     dataset_order_text,
     functional_call_field,
     granularity_call_parts,
+    unfilled_query,
 )
 from slayer.core.refs import bucket_remedy, dotted_key_display, first_bucket_remedy, key_display
 from slayer.core.time_bounds import is_frame_bound
@@ -102,7 +104,8 @@ from slayer.engine.population.anchors import (
     AnchoredSpelling, anchor_route, derived_template_parts, find_anchor, reference_spellings,
 )
 from slayer.engine.binding import (
-    QueryNames, bind_dataset_dimension, bind_expr, bind_filter, bind_time_dimension, dataset_star_spellings,
+    QueryNames, bind_dataset_dimension, bind_expr, bind_fill_values, bind_filter, bind_time_dimension,
+    dataset_star_spellings,
     deferring_routes, or_bare_dataset,
 )
 from slayer.engine.extensions import EntryNames, entry_naming_aliases, query_names
@@ -124,6 +127,9 @@ from slayer.engine.elaborate_env import (
     check_whole_periods_axis,
     check_granularity_known,
     check_coerced_expression_reference,
+    check_comparable_fill,
+    filled_dimension_error,
+    filled_raw_rows_error,
     check_derived_name_collision,
     check_metric_dedupe_collision,
     check_spine_clash,
@@ -188,6 +194,7 @@ from slayer.core.syntax import (
     parse_bound_expr,
     parse_expr,
     parse_template,
+    quote_blind_metric_text,
     text_paths,
     walk_parsed,
 )
@@ -459,10 +466,12 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         kept = _bound_keys(prebound) & set(pending) if pending else set()
         return prebound.model_copy(update={"unrouted": {k: e for k, e in pending.items() if k in kept}}) if kept \
             else prebound
+    query = unfilled_query(query)
     if scope is None:
         scope = resolve_scope(bundle=bundle)
     check_spine_clash(clash=bundle.spine_clash and is_spine_query(query))
     _check_field_granularities(bundle=bundle)
+    _check_filled_entries(query)
     _check_dimension_calls(query, bundle=bundle)
     query = _dedupe_equivalent_time_dimensions(query, scope=scope, bundle=bundle)
     query = _dedupe_spelling_twin_dimensions(query, scope=scope, bundle=bundle)
@@ -474,6 +483,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     declared_metrics, names, members = _declared_metrics_from_query(query=query, scope=scope, bundle=bundle)
     column_reads = _uncoerced_column_reads(declared_metrics)
     n_dims = len(query.dimensions or []) - len(members)
+    dimension_fills = _dimension_fills(query, declared_metrics=declared_metrics, members=members, n_dims=n_dims,
+                                       scope=scope, bundle=bundle, names=names)
     n_tds = len(query.time_dimensions or [])
     unshown = _unshown_grain(members, query=query, shown=[dm.bound.value_key for dm in declared_metrics[:n_dims]],
                              scope=scope, bundle=bundle)
@@ -915,7 +926,59 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         absent_values=absent_values,
         written_population=written_population,
         added_names=query.added_names,
+        dimension_fills=dimension_fills,
     )
+
+
+def _check_filled_entries(query: SlayerQuery) -> None:
+    """Refuse a filled dimension in raw-row mode, or listed beside its own key unfilled."""
+    filled = [(e, e.fill) for e in [*(query.dimensions or []), *(query.time_dimensions or [])] if e.fill is not None]
+    if not filled:
+        return
+    if query.distinct_dimension_values is False:
+        raise filled_raw_rows_error(filled[0][1].written)
+    keys = Counter(quote_blind_metric_text(parse_expr(d.field)) for d in query.dimensions or [])
+    for e, fill in filled:
+        if isinstance(e, QueryDimension) and keys[quote_blind_metric_text(parse_expr(e.field))] > 1:
+            raise filled_dimension_error(fill.written, problem=f"{e.field} is also listed unfilled; list it once")
+
+
+def _dimension_fills(
+    query: SlayerQuery, *, declared_metrics: Sequence[DeclaredMetric], members: Mapping[int, Any], n_dims: int,
+    scope: DatasetScope, bundle: ResolvedSourceBundle, names: QueryNames,
+) -> Tuple[Tuple[int, ValueKey], ...]:
+    """Each filled dimension's position in ``declared_metrics`` and its fill set's values (semantics 12.6); a fill of
+    a spine bucket is that bucket."""
+    positions = [i for i in range(len(query.dimensions or [])) if i not in members]
+    entries: List[Tuple[int, Any]] = [(p, (query.dimensions or [])[i]) for p, i in enumerate(positions)]
+    entries += [(n_dims + j, td) for j, td in enumerate(query.time_dimensions or [])]
+    return tuple((position, _fill_values(fill, member=declared_metrics[position].bound.value_key, query=query,
+                                         scope=scope, bundle=bundle, names=names))
+                 for position, entry in entries
+                 if (fill := entry.fill) is not None and not (fill.values is None and reads_spine(entry.field)))
+
+
+def _fill_values(
+    fill: DimensionFill, *, member: ValueKey, query: SlayerQuery, scope: DatasetScope, bundle: ResolvedSourceBundle,
+    names: QueryNames,
+) -> ValueKey:
+    """The values a filled dimension's fill set reads: ``V``, else its key's own."""
+    if member.phase is not Phase.ROW:
+        raise filled_dimension_error(fill.written, problem=f"its key {key_display(member)} is aggregate-valued; "
+                                     "a fill lists a row-level expression's values")
+    if not any(isinstance(k, (FieldKey, FieldSqlKey)) for k in walk_value_keys(member)):
+        raise filled_dimension_error(fill.written, problem="its key reads no dataset, so it has no values to list")
+    if fill.values is None:
+        values = member.source if isinstance(member, TimeTruncKey) else member
+    else:
+        values = bind_fill_values(parse_bound_expr(fill.values, query.bound_variables), scope=scope, bundle=bundle,
+                                  names=names)
+        if not isinstance(values, (FieldKey, FieldSqlKey)):
+            raise filled_dimension_error(fill.written, problem=f"{fill.values} is no field; a fill set is the "
+                                         "values of one field, a dataset's or a query stage's")
+    check_comparable_fill(FillMemberKey(member=member, values=values),
+                          field_type=scope_field_type(scope=scope, bundle=bundle))
+    return values
 
 
 # Helpers

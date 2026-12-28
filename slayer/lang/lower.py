@@ -330,6 +330,16 @@ def _reads_a_name(select: SqlSelect) -> bool:
     return any(isinstance(n, (Ref, DottedRef)) for e in exprs if e is not None for n in walk_parsed(e.tree))
 
 
+def _key_elements(keys: Sequence[SqlExpr], *, group: GroupBy) -> Tuple[GroupingElement, ...]:
+    """A grouping set's keys as elements, each keeping its ``WITH FILL``."""
+    written = {id(e.expr): e for e in _key_elements_of(group.elements)}
+    return tuple(written.get(id(k), GroupingElement(kind="key", expr=k)) for k in keys)
+
+
+def _key_elements_of(elements: Sequence[GroupingElement]) -> List[GroupingElement]:
+    return [x for e in elements for x in ([e] if e.kind == "key" else _key_elements_of(e.members))]
+
+
 def _grouping_exprs(elements: Sequence[GroupingElement]) -> List[SqlExpr]:
     return [x for e in elements for x in ([e.expr] if e.expr is not None else _grouping_exprs(e.members))]
 
@@ -1046,6 +1056,8 @@ class _SelectLowering:
         self.named_keys: Set[int] = set()
         #: Its ``QUALIFY`` holds conditions: its rows are read only after them.
         self.qualified = False
+        #: Each grouping key ``WITH FILL``: its tree and its fill set's values, ``None`` for its own.
+        self.filled: List[Tuple[Any, Any]] = []
 
     @property
     def keyed_entries(self) -> bool:
@@ -1084,8 +1096,10 @@ class _SelectLowering:
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
         assert self.expr is not None
-        query = self.expr.subqueries[node.index]
-        construct = f"{WITH_FILL} FROM {node.text}"
+        return await self.fill_stage(self.expr.subqueries[node.index], construct=f"{WITH_FILL} FROM {node.text}")
+
+    async def fill_stage(self, query: SqlQuery, *, construct: str) -> DottedRef:
+        """A fill query's one column, as a stage of its rows."""
         try:
             source = (await self.owner.query(query, scope=self.scope, top=False))[1]
         except SlayerSqlColumnError as unknown:
@@ -1252,8 +1266,7 @@ class _SelectLowering:
         sets = grouping_sets(self.group.elements)
         if len(sets) > 1:
             return False
-        self.group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in sets[0]),
-                             start=self.group.start)
+        self.group = GroupBy(elements=_key_elements(sets[0], group=self.group), start=self.group.start)
         return True
 
     def concept_source(self) -> Optional[Source]:
@@ -1508,7 +1521,18 @@ class _SelectLowering:
             values = [i for i in self.items if i.kind == "value"]
             self.named_keys.update(id(i) for i in values)
             return [i.tree for i in values], True
-        return [await self.key(expr) for expr in group.items], True
+        keys = []
+        for element in group.elements:
+            if element.expr is None:
+                continue
+            key = await self.key(element.expr)
+            if element.fill:
+                self.owner.extension_reading(WITH_FILL, _GROUP_BY)
+                values = None if element.fill_from is None else await self.fill_stage(
+                    element.fill_from, construct=f"{element.expr.text} {WITH_FILL} FROM (…)")
+                self.filled.append((key, values))
+            keys.append(key)
+        return keys, True
 
     async def key(self, expr: SqlExpr) -> Any:
         tree = expr.tree
@@ -1683,7 +1707,7 @@ class _SelectLowering:
         select = self.select.model_copy(update={"items": (*self.select.items, *hidden)})
         width = 0
         for in_set in sets:
-            group = GroupBy(elements=tuple(GroupingElement(kind="key", expr=k) for k in in_set), start=self.group.start)
+            group = GroupBy(elements=_key_elements(in_set, group=self.group), start=self.group.start)
             branch = _SelectLowering(self.owner, SqlQuery(body=select), scope=self.scope, top=False,
                                      outer=self.outer, outermost=self.outermost, empty=self.empty, group_by=group,
                                      absent=every, keyed=self._args.keyed, decorrelated=self.decorrelated,
@@ -1831,6 +1855,9 @@ class _SelectLowering:
         named by its key inside a subquery, else by its alias, one synthesised on a collision; with its metadata."""
         tree = item.tree
         listed, entry, options = self.entry_of(item, metric=metric)
+        filled = next((values for key, values in self.filled if key == tree), False) if listed != "metrics" else False
+        if filled is not False:
+            entry["field"] = f"fill({entry['field']}{'' if filled is None else ', ' + text_of(filled)})"
         entries: List[Dict[str, Any]] = getattr(native, listed)
         identity = dict(entry)
         if self.keyed_entries:

@@ -3,6 +3,7 @@ dimension lists every value of its fill set as a row), and the checks every Tier
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any, Optional
 
@@ -23,6 +24,7 @@ from tests._dev2015_fixtures import (
     returns_dataset,
 )
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 TRANSITIONS = TableSpec(
     name="transitions",
     columns=[("id", "INT"), ("region", "TEXT"), ("tier_last_year", "TEXT"), ("tier_this_year", "TEXT"),
@@ -127,7 +129,8 @@ def filled_datasets(*, customer_filters: Optional[list[str]] = None) -> list[Sla
 
 
 def _key(v: Any) -> Any:
-    if v is None or isinstance(v, (str, int)):
+    # SQLite returns a bucket as ISO text.
+    if v is None or isinstance(v, int) or (isinstance(v, str) and not _ISO_DATE.match(v)):
         return v
     return bucket_key(v)
 

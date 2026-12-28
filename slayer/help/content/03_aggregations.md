@@ -102,6 +102,7 @@ fixed by the inner grain, e.g. `weight=count(orders.id, partition_by=[customers.
 
 An inner key may be a finer time bucket (`plus(date_trunc('day', orders.ordered_at))`). A finer
 bucket of the time spine ([help:time](help:time); the spine needs a lower bound) or a
-`fill(k, V)` member is filled: every in-frame bucket, or every value of `V`, crossed with the
+`fill(k, V)` / `fill(k)` member is filled: every in-frame bucket, or every value of `V` (of `k`), crossed with the
 other keys, empty cells taking the empty value: `avg(coalesce(sum(orders.amount,
-partition_by=plus(fill(orders.customer_id, customers.id))), 0))` counts customers without orders as 0.
+partition_by=plus(fill(orders.customer_id, customers.id))), 0))` counts customers without orders as 0. Such a fill
+changes values, never rows; a filled query dimension adds rows ([help:json_queries](help:json_queries)).

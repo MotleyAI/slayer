@@ -10,7 +10,7 @@ from slayer.core.errors import MeasureTypeError, SlayerSqlColumnError, UnknownFu
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
-    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs,
+    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs, walk_parsed,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
@@ -271,11 +271,11 @@ class Binder:
         field = bound.value if isinstance(bound, DateTrunc) else bound
         if field == DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)):
             return bound  # a spine bucket: natively filled within the spine's bounds
-        if isinstance(field, DottedRef) and not field.evaluated and len(field.parts) > 1:
-            return FillKey(key=bound, values=DottedRef(parts=field.parts[-2:]))
+        if any(isinstance(n, DottedRef) and not n.evaluated for n in walk_parsed(bound)):
+            return FillKey(key=bound)
         raise MeasureTypeError(construct=f"{written} {WITH_FILL}", clause=self.clause,
-                               reason=f"{WITH_FILL} without FROM fills a time-spine bucket from the spine, and a field "
-                                      "or a bucket of one from its own values",
+                               reason=f"{WITH_FILL} without FROM fills a key from its own values, and {written} reads "
+                                      "no column",
                                hint=f"Write {written} {WITH_FILL} FROM (<query>)")
 
     def _inside(self, measure: Optional[Measure], definition: Any) -> Any:

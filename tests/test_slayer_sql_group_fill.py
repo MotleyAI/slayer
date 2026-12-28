@@ -61,7 +61,7 @@ async def test_a_filled_key_in_rollup(scott: SlayerQueryEngine) -> None:
 async def test_a_filled_key_in_cube(scott: SlayerQueryEngine) -> None:
     filled = _rows(await run(scott, CUBE.format(fill=FROM_DEPTS)))
     plain = _rows(await run(scott, CUBE.format(fill="")))
-    assert sorted(r for r in filled if r[2] == 1) == sorted(r for r in plain if r[2] == 1)
+    assert sorted((r for r in filled if r[2] == 1), key=repr) == sorted((r for r in plain if r[2] == 1), key=repr)
     dept_40 = {(job, n) for deptno, job, g, n in filled if g == 0 and deptno == 40}
     assert dept_40 == {(None, 0), *((job, 0) for job in JOBS)}
     assert len({(deptno, job) for deptno, job, g, _n in filled if g == 0 and job is not None}) == 4 * len(JOBS)

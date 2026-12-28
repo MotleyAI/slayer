@@ -109,6 +109,7 @@ from slayer.core.query import (
     mode_a_texts,
     refine_query,
     render_probe_text,
+    unfilled_query,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
@@ -135,7 +136,7 @@ from slayer.engine.population.inference import (
 )
 from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
-from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, respell_spine, spine_variant_warnings
+from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, reads_spine, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
@@ -679,9 +680,12 @@ UNIT_ROWS = "unit"
 def _row_sources(inference: "_Inference", *, planned: PlannedQuery, displays: Dict[str, StageDisplay],
                  root: str) -> List[str]:
     """The datasets supplying the main query's rows: its row plan's when its metrics plan them."""
+    fills = [f.cells.source_relation for f in planned.row_supply.fills] if planned.row_supply is not None else []
     if root not in inference.anchors or planned.row_plan is None:
-        return list(inference.row_sources)
-    return [displays[s].name if s in displays else s for s in planned.row_plan.row_sources]
+        sources = list(inference.row_sources)
+    else:
+        sources = list(planned.row_plan.row_sources)
+    return list(dict.fromkeys(displays[s].name if s in displays else s for s in [*sources, *fills]))
 
 
 def _inferred_rows(
@@ -739,6 +743,16 @@ def _reported_population(reported: Optional[str], *, query: SlayerQuery,
     if is_spine_query(query) and population != TIME_SPINE_DATASET:
         return f"{TIME_SPINE_DATASET} × {population}"
     return population
+
+
+def _filled_population(population: Optional[str], *, query: SlayerQuery) -> Optional[str]:
+    """A query's reported population: each filled dimension as written, then its rows' population (semantics 12.6)."""
+    unfilled = unfilled_query(query)
+    fills = [e.fill.written for e in [*(unfilled.dimensions or []), *(unfilled.time_dimensions or [])]
+             if e.fill is not None and not (e.fill.values is None and reads_spine(e.field))]
+    if not fills:
+        return population
+    return " × ".join([*fills, *([population] if population is not None else [])])
 
 
 class _SiblingLender:
@@ -2437,13 +2451,27 @@ class SlayerQueryEngine:
 
         row_sources = [stage_displays[s].name if s in stage_displays else s for s in main.row_sources]
         return _Inference(
-            query=main.query, named_queries=rewritten, population=_reported_population(
-                main.reported, query=query, displays=stage_displays),
+            query=main.query, named_queries=rewritten, population=_filled_population(_reported_population(
+                main.reported, query=query, displays=stage_displays), query=query),
             population_inferred=main.supply is not None, data_source=inferred_data_source,
             row_sources=row_sources, supplies=supplies, anchors=anchors, pins=pins,
         )
 
     async def _infer_population_of(
+        self, *, query: SlayerQuery, data_source: Optional[str], siblings: Dict[str, SiblingStage],
+        reads: Dict[str, Set[str]],
+    ) -> "_StageInference":
+        """``query``'s rows inferred with each filled dimension read as its key (semantics 12.6); the stage keeps its
+        filled dimensions as written."""
+        unfilled = unfilled_query(query)
+        found = await self._infer_unfilled_population_of(query=unfilled, data_source=data_source, siblings=siblings,
+                                                         reads=reads)
+        if unfilled is query:
+            return found
+        return found.model_copy(update={"query": query.model_copy(update={
+            "population": found.query.population, "population_inferred": found.query.population_inferred})})
+
+    async def _infer_unfilled_population_of(
         self, *, query: SlayerQuery, data_source: Optional[str], siblings: Dict[str, SiblingStage],
         reads: Dict[str, Set[str]],
     ) -> "_StageInference":

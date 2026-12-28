@@ -236,12 +236,13 @@ class TestFillFromValues:
         err = await refused(engine, query(bad), error=PartitionKeyError)
         assert "population" in str(err)
 
-    @pytest.mark.parametrize("position", ["measure", "rank"])
+    @pytest.mark.parametrize("position", ["measure", "rank", "metric"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:
         q = {
             "measure": query(f"sum(orders.amount, partition_by=[{FILL_CUSTOMERS}])", dimensions=["orders.customer_id"]),
             "rank": query("rank(sum(orders.amount), partition_by=[fill(orders.customer_id)], direction='desc')",
                           dimensions=["orders.customer_id"]),
+            "metric": query("fill(orders.customer_id)", dimensions=["orders.customer_id"]),
         }[position]
         err = await refused(engine, q)
         assert not isinstance(err, UnknownFunctionError)

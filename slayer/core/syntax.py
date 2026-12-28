@@ -334,10 +334,10 @@ class RelativeGrain(_BaseNode):
 
 
 class FillKey(_BaseNode):
-    """A filled partition member ``fill(k, V)``: ``key`` filled from the distinct values of ``values``."""
+    """A filled member ``fill(k[, V])``: ``key`` filled from the distinct values of ``values``, ``None`` for its own."""
 
     key: Any
-    values: Any
+    values: Any = None
 
 
 class AsOf(_BaseNode):
@@ -903,6 +903,7 @@ _ORDER = _on(
 )
 
 _PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>)]]."
+_GROUP_FILL_FORM = "a WITH after a GROUP BY key is WITH FILL [FROM (<query>)]"
 _FILL = _on(pp.Suppress(_kw("with")) + _need(pp.Suppress(_kw("fill")), _PER_FORM)
             + pp.Optional(pp.Suppress(_kw("from")) + _need(expr, _PER_FORM)),
             lambda toks: ("fill", toks[0] if toks else None))
@@ -3151,8 +3152,8 @@ def partition_member(node: Any) -> Any:
         name = node.agg.lower()
         if name in RELATIVE_OPS:
             return RelativeGrain(op=name, keys=tuple(partition_member(k) for k in (node.source, *node.args)))
-        if name == FILL_CALL and len(node.args) == 1 and not isinstance(node.args[0], NamedArg):
-            return FillKey(key=node.source, values=node.args[0])
+        if name == FILL_CALL and len(node.args) <= 1 and not any(isinstance(a, NamedArg) for a in node.args):
+            return FillKey(key=node.source, values=node.args[0] if node.args else None)
     return node
 
 
@@ -4393,7 +4394,8 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, AsOf):
         return f"{AS_OF}()"
     if isinstance(parsed, FillKey):
-        return f"fill({_argument_text(parsed.key, style=style)}, {_argument_text(parsed.values, style=style)})"
+        values = "" if parsed.values is None else f", {_argument_text(parsed.values, style=style)}"
+        return f"fill({_argument_text(parsed.key, style=style)}{values})"
     if isinstance(parsed, Filtered):
         operand = _render(parsed.operand, style=style)
         if isinstance(parsed.operand, (AggCall, WindowCall)) or _precedence(parsed.operand, style=style) < _P_ATOM:
@@ -4894,11 +4896,14 @@ class JoinedTable(_BaseNode):
 
 class GroupingElement(_BaseNode):
     """One ``GROUP BY`` element: a ``key`` (``expr``), ``()`` (``empty``), a parenthesised ``composite`` of keys, or
-    ``ROLLUP`` / ``CUBE`` / ``GROUPING SETS`` over its ``members``."""
+    ``ROLLUP`` / ``CUBE`` / ``GROUPING SETS`` over its ``members``; a key ``WITH FILL`` (``fill``) from its own values
+    or ``FROM`` the one column of ``fill_from``."""
 
     kind: str
     expr: Optional[SqlExpr] = None
     members: Tuple["GroupingElement", ...] = ()
+    fill: bool = False
+    fill_from: Optional["SqlQuery"] = None
 
 
 class GroupBy(_BaseNode):
@@ -5550,7 +5555,17 @@ class _StatementParser:
             tree = DottedRef(parts=(*(n.name for n in star), "*"), quoted=any(n.quoted for n in star),
                              quoted_parts=(*(n.quoted for n in star), False))
             return GroupingElement(kind="key", expr=SqlExpr(tree=tree, text=text, start=start))
-        return GroupingElement(kind="key", expr=self.expression("a grouping key"))
+        key = GroupingElement(kind="key", expr=self.expression("a grouping key"))
+        if not self.at("with") or self.at_sym("(", ahead=1):
+            return key
+        if not self.at("fill", ahead=1):
+            raise self.fail(_GROUP_FILL_FORM)
+        self.pos += 2
+        if not self.take("from"):
+            return key.model_copy(update={"fill": True})
+        if not self.at_sym("("):
+            raise self.fail(_GROUP_FILL_FORM)
+        return key.model_copy(update={"fill": True, "fill_from": self.parenthesised_query()})
 
     def grouping_list(self) -> Tuple[GroupingElement, ...]:
         self.expect_sym("(")
@@ -6153,11 +6168,20 @@ def _body_text(body: Any) -> str:
 def _grouping_text(element: GroupingElement) -> str:
     if element.kind == "key":
         assert element.expr is not None
-        return _expression_text(element.expr)
+        return _expression_text(element.expr) + _fill_text(element)
     if element.kind == "empty":
         return "()"
     members = f"({', '.join(_grouping_text(m) for m in element.members)})"
     return members if element.kind == "composite" else f"{element.kind} {members}"
+
+
+def _fill_text(element: GroupingElement) -> str:
+    """A grouping key's ``WITH FILL [FROM (<query>)]``, else nothing."""
+    if not element.fill:
+        return ""
+    if element.fill_from is None:
+        return " WITH FILL"
+    return f" WITH FILL FROM ({render_statement(element.fill_from)})"
 
 
 def _order_text(item: SqlOrderItem) -> str:
