@@ -135,8 +135,6 @@ def respell_spine(query: SlayerQuery, *, keep: Callable[[str], bool]) -> Tuple[S
         update["order"] = [r.order(o) for o in query.order]
     if query.main_time_dimension is not None:
         update["main_time_dimension"] = r.text(query.main_time_dimension)
-    if isinstance(query.complete, list):
-        update["complete"] = [r.text(entry) for entry in query.complete]
     return (query.model_copy(update=update) if r.found else query), frozenset(r.found)
 
 

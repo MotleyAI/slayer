@@ -140,25 +140,6 @@ customers with the same name stay two rows.
 The key is the dataset's `primary_key`. It must be a field of the dataset, and it can be `hidden`. A stage's key is
 its dimensions.
 
-### Complete a dimension grid
-
-<a id="complete-dimension-grid"></a>By default, a query returns only dimension combinations that have data. Set
-`complete` to a list of selected dimensions (or `true` for all of them) to return their full cross-product from the
-values present in the query.
-
-```json
-{
-  "dimensions": ["stores.name", "orders.status"],
-  "metrics": ["count(orders.*)", "sum(orders.order_total)"],
-  "complete": ["stores.name", "orders.status"],
-  "fill_value": 0
-}
-```
-
-Count metrics (`count`, `count_distinct`, `count_distinct_approx`) fill missing cells with `0` by default. Other
-metrics, including expressions over aggregates such as `sum(orders.order_total) / count(orders.*)`, fill with `null`
-unless `fill_value` is given. `complete` also works with computed dimensions and alongside `time_spine` gap-filling.
-
 ### List rows
 
 <a id="raw-rows-distinct_dimension_values"></a>A query without metrics returns each distinct combination of its
@@ -191,8 +172,6 @@ Every field is optional.
 | `population` | string or object | The dataset to count. See [Population](#population). |
 | `variables` | object | Values for `{placeholders}` in filters. See [Variables](filters.md#variables). |
 | `distinct_dimension_values` | bool | `false` returns every row instead of distinct values. Default `true`. |
-| `complete` | list or bool | Selected dimensions to cross-join into a full grid, or `true` for all. See [Complete a dimension grid](#complete-dimension-grid). |
-| `fill_value` | scalar | Value for missing cells when `complete` is set. Default `0` for count metrics and `null` for others. |
 | `main_time_dimension` | string | The time dimension that `change` and similar functions follow, when there are several. |
 | `whole_periods_only` | bool | Leaves out the current, unfinished period. See [Time](time.md#whole_periods_only). |
 | `time_zone` | string | The time zone for dates and times, such as `Europe/Berlin`. See [Time zones](time.md#time-zones). |

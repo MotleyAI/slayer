@@ -62,7 +62,6 @@ __all__ = [
     "PickedParam",
     "PlainProducerKernel",
     "PlannedAliasRelation",
-    "PlannedGridCompletion",
     "PlannedJoinedRelation",
     "PlannedQuery",
     "PopulationWindow",
@@ -739,15 +738,6 @@ def window_field(name: str, *, datatype: Optional[DataType], zone: Optional[str]
     ).with_native(None).exactly_spelled()
 
 
-class PlannedGridCompletion(BaseModel):
-    """Complete the grid of selected dimensions (cross-join distinct in-scope values, left-join results)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    completed_slot_ids: Tuple[SlotId, ...]
-    fill_value: Optional[Union[bool, int, float, str]] = None
-
-
 class PlannedQuery(BaseModel):
     """The fully typed plan for one query stage, consumed by the SQL generator."""
 
@@ -826,8 +816,6 @@ class PlannedQuery(BaseModel):
     relation: PlannedJoinedRelation | PlannedAliasRelation | None = None
     #: The set relation this stage reads as its population, rendered just before it.
     set_relation: Optional[PlannedSetRelation] = None
-    #: Grid completion over selected grain dimensions (cross-join distinct in-scope values, left-join results).
-    complete_grid: Optional[PlannedGridCompletion] = None
 
     @model_validator(mode="after")
     def _projection_is_public_and_well_formed(self) -> "PlannedQuery":

@@ -149,7 +149,6 @@ from slayer.ir.planned import (
     OrderEntry,
     PickedParam,
     PlannedDomain,
-    PlannedGridCompletion,
     PlannedQuery,
     PlannedRowBranch,
     PlannedRowSupply,
@@ -6680,14 +6679,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         slots=[*agg_slots, *slots_in_phase(slots, phase=Phase.POST)], kernel_answer=routed.kernel_answer,
         attaches=regroup_attach_plans,
     )
-    complete_grid = (
-        PlannedGridCompletion(
-            completed_slot_ids=tuple(dict.fromkeys(projection.public_projection[i] for i in prebound.complete_indices)),
-            fill_value=prebound.fill_value,
-        )
-        if prebound.complete_indices
-        else None
-    )
     planned = PlannedQuery(
         population_windows=routed.population_windows,
         source_relation=source_relation,
@@ -6714,7 +6705,6 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         mode_policy=prebound.mode_policy,
         row_supply=routed.row_supply,
         row_plan=routed.row_plan,
-        complete_grid=complete_grid,
         domain=_plan_domain(
             attaches=regroup_attach_plans, agg_slots=agg_slots, grain=grain,
             # A shifted producer looks its operand up for every host cell too; a transform operand keeps its own domain.

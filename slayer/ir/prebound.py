@@ -22,7 +22,7 @@ instead of quietly.
 
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Optional, Tuple, Union
+from typing import Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -115,9 +115,6 @@ class PreboundQuery(BaseModel):
     limit: Optional[int] = None
     offset: Optional[int] = None
     distinct_dimension_values: bool = True
-    # Indices into ``declared_metrics[:n_dims + n_time_dimensions]`` to cross-join into a full grid.
-    complete_indices: Tuple[int, ...] = ()
-    fill_value: Optional[Union[bool, int, float, str]] = None
     # How aggregates resolve query dimensions unattributable from their root;
     # threaded onto nested producer prebounds so every plan resolves alike.
     mode_policy: ModePolicy = ModePolicy()
