@@ -19,11 +19,14 @@ SETTINGS: Dict[str, _Spec] = {
     "whole_periods_only": (_FLAG, "whole_periods_only"),
     "distinct_dimension_values": (_FLAG, "distinct_dimension_values"),
     "to_many_handling": (_TEXT, "to_many_handling"), "time_zone": (_TEXT, "time_zone"),
+    "complete": ((bool, list), "complete"), "fill_value": ((bool, int, float, str), "fill_value"),
     "variables": (_MAP, "variables"), "population_inferred": (_FLAG, "population_inferred"),
     "native_names": (_FLAG, "native_names"),
 }
-#: The settings a connection may default: all but ``name`` and ``ontology``, which name or address one statement.
-SESSION_SETTINGS: Tuple[str, ...] = tuple(k for k in SETTINGS if k not in ("name", "ontology"))
+#: The settings a connection may default: all but ``name``, ``ontology``, ``complete`` and ``fill_value``.
+SESSION_SETTINGS: Tuple[str, ...] = tuple(
+    k for k in SETTINGS if k not in ("name", "ontology", "complete", "fill_value")
+)
 #: A flag's words, as Postgres reads a boolean setting.
 _FLAG_WORDS = {"on": True, "true": True, "yes": True, "1": True, "off": False, "false": False, "no": False, "0": False}
 _LABEL: _Spec = (_TEXT, "label")
@@ -65,7 +68,10 @@ def read_options(options: Optional[SqlOptions], *, keys: Mapping[str, _Spec], ow
     return out
 
 
-_TYPE_NAMES = {str: "a string", bool: "TRUE or FALSE", dict: "a map (k = v, …)", list: "a list […]"}
+_TYPE_NAMES = {
+    str: "a string", bool: "TRUE or FALSE", int: "an integer", float: "a number",
+    dict: "a map (k = v, …)", list: "a list […]",
+}
 
 
 def read_settings(options: Optional[SqlOptions], *, top: bool) -> Tuple[Dict[str, Any], bool]:

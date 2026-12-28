@@ -57,6 +57,8 @@ class QueryRequest(BaseModel):
     distinct_dimension_values: bool | None = None
     # How aggregates resolve query dimensions unattributable from their root (associate|error).
     to_many_handling: str | None = None
+    complete: list[str] | bool | None = None
+    fill_value: bool | int | float | str | None = None
     dry_run: bool | None = None
     explain: bool | None = None
     variables: dict[str, Any] | None = None
