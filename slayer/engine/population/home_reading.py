@@ -112,11 +112,25 @@ def _read_leaf(
         return None
     if anchor.name == home.name:
         return r.model_copy(update={"path": spelling[1:], "anchor": None})
+    member = _member_field(r, home=home, host=host, anchor=anchor, spelling=spelling)
+    if member is not None:
+        return member
     if is_spine(anchor):
         route = _spine_route(home, datasets_by_name=datasets_by_name, leaf=field_leaf(r), fanning=fanning)
         return None if route is None else r.model_copy(update={"path": (*route, *spelling[1:]), "anchor": None})
     return _read_through_frame(r, home=home, host=host, anchor=anchor, spelling=spelling, frame=frame,
                                datasets_by_name=datasets_by_name)
+
+
+def _member_field(
+    r: FieldKey | FieldSqlKey, *, home: SlayerDataset, host: SlayerDataset, anchor: SlayerDataset, spelling: KeyPath,
+) -> Optional[ValueKey]:
+    """A field of one of the aliases whose joint rows ``home`` is, as the joint rows hold it (semantics Axiom 16)."""
+    if not home.joint_members or spelling[1:] or not isinstance(r, FieldKey):
+        return None
+    alias = next((j.name for j in host.relationships if j.to == anchor.name and j.name in home.joint_members), None)
+    held = None if alias is None else home.joined_columns[alias].fields.get(r.leaf)
+    return None if held is None else r.model_copy(update={"path": (), "leaf": held, "anchor": None})
 
 
 def _read_through_frame(
@@ -336,7 +350,8 @@ def _spine_route(
             if e.to == TIME_SPINE_DATASET and e.product is None]
     if len(hops) > 1:  # parallel hops to the spine are refused
         raise AmbiguousRelationshipPathError(source_dataset=home.name, target_dataset=TIME_SPINE_DATASET,
-                                             candidates=hops, token=TIME_SPINE_DATASET)
+                                             candidates=hops, token=TIME_SPINE_DATASET,
+                                             source_spelling=home.spelling)
     return home_spine_route(root_dataset=home, datasets_by_name=datasets_by_name, leaf=leaf, fanning=fanning)
 
 

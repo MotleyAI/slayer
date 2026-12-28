@@ -224,9 +224,12 @@ class ResolvedSourceBundle(BaseModel):
         return child if child is not None and child.list_of is not None else None
 
     def factor_free(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` as stored: a population without its product hops."""
+        """``dataset`` as stored: a population without its product hops; a singleton it meets is a to-one read, never a
+        product, and stays (semantics Axiom 3.1)."""
         if dataset.unrelated_datasets:
-            dataset = dataset.with_unrelated(frozenset())
+            universe = self.datasets_by_name
+            dataset = dataset.with_unrelated(frozenset(
+                n for n in dataset.unrelated_datasets if n in universe and universe[n].singleton))
         return dataset.as_population_factor(False) if dataset.population_spine else dataset
 
     def rerooted(self, new_source: SlayerDataset, *, replacing: Sequence[SlayerDataset] = ()) -> "ResolvedSourceBundle":
@@ -382,7 +385,7 @@ def _pair_set(pairs: Iterable[Sequence[str]]) -> FrozenSet[Tuple[str, str]]:
 
 
 def _dataset_field_of(c: StageField) -> DatasetField:
-    return DatasetField(
+    field = DatasetField(
         name=c.name,
         datatype=c.datatype,
         time_zone=c.time_zone if c.datatype is DataType.DATETIME else None,
@@ -394,6 +397,7 @@ def _dataset_field_of(c: StageField) -> DatasetField:
         description=c.description,
         hidden=c.hidden,
     ).with_respellings(c.respellings).exactly_spelled()
+    return field if c.written is None else field.written_as(*c.written)
 
 
 def dataset_from_stage_schema(
@@ -438,14 +442,16 @@ def dataset_from_stage_schema(
         # population's.
         "metrics": [*(saved.metrics if saved is not None else []),
                     *(m for m in schema.carried_metrics if m.name not in names)],
-        "aggregations": list(saved.aggregations) if saved is not None else [],
+        "aggregations": [*(saved.aggregations if saved is not None else []),
+                         *(a for a in schema.aggregations if saved is None or all(
+                             s.name.casefold() != a.name.casefold() for s in saved.aggregations))],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
         schema.restricted).with_constructed_keys([grain]).with_carried(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
         fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
-        columns=frozenset(c.name for c in schema.fields if c.hidden))
+        columns=frozenset(c.name for c in schema.fields if c.hidden)).with_repeated_rows(schema.repeated)
     return _finished_stage(out, schema=schema, cte=name if sql is None else None)
 
 

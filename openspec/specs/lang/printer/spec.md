@@ -41,7 +41,8 @@ dimension when it has metrics, or when it reads names natively and a dimension i
 `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`; `LIMIT` and `OFFSET`; and trailing settings for every setting not at
 its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain
 `SELECT` when it does not. Expression text SHALL be copied as written, save that a metric which is one dotted reference
-SHALL print as `AGG(<reference>)`. Query stages SHALL print as CTEs named by their stage names, in list order save
+SHALL print as `AGG(<reference>)`, and that over a joined population each outermost aggregation call, in a metric, a
+filter or an order entry, SHALL print as `AGG(<call>)`, a window over it staying outside. Query stages SHALL print as CTEs named by their stage names, in list order save
 that a stage prints after every stage it reads as its population, each carrying its own extensions in its `WITH` list.
 The printer SHALL set `native_names = TRUE` on every query of a stage list, and on a query holding a bare name, an
 order entry that names none of its expressions, an aggregate whose argument holds an aggregate, a `{name}` outside a
@@ -74,6 +75,10 @@ string literal, or a `{name}`, `{{` or `}}` inside one.
 #### Scenario: Filters reading a window
 - **WHEN** `{"population": "emp", "dimensions": ["emp.ename"], "filters": ["emp.deptno = 10", "rank() OVER (ORDER BY emp.sal DESC) <= 2"]}` and `{"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["sum(emp.sal)"], "filters": ["sum(emp.sal) < 10000", "rank() OVER (ORDER BY sum(emp.sal) DESC) = 2"]}` are printed
 - **THEN** up to whitespace they are `SELECT DISTINCT emp.ename FROM emp WHERE emp.deptno = 10 QUALIFY rank() OVER (ORDER BY emp.sal DESC) <= 2` and `SELECT emp.deptno, sum(emp.sal) FROM emp GROUP BY 1 QUALIFY sum(emp.sal) < 10000 AND rank() OVER (ORDER BY sum(emp.sal) DESC) = 2`
+
+#### Scenario: An aggregation over a joined population
+- **WHEN** `{"population": {"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "emp", "alias": "m", "on": "e.mgr = m.empno"}]}, "dimensions": ["e.job"], "metrics": ["sum(m.sal)", "m.sum_sal", "sum(m.sal) / count(m.empno)", "count(*)", "sum(sum(m.sal)) OVER ()"], "filters": ["sum(m.sal) > 1000"]}` is printed
+- **THEN** up to whitespace it is `SELECT e.job, AGG(sum(m.sal)), AGG(m.sum_sal), AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), sum(AGG(sum(m.sal))) OVER () FROM emp AS e JOIN emp AS m ON e.mgr = m.empno GROUP BY 1 QUALIFY AGG(sum(m.sal)) > 1000`, and it converts back to a query generating the same SQL
 
 ### Requirement: A printed query converts back to an equivalent query
 For every valid query or stage list `q`, the statement `to_slayer_sql(q)` SHALL convert, under the `slayer`

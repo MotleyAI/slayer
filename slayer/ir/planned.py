@@ -37,7 +37,7 @@ from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDa
 from slayer.core.relationship_walker import OrientedRelationship
 from slayer.core.scope import StageSchema, StaleSpelling
 from slayer.core.time_zones import CIVIL
-from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning
+from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning, RepeatedRowsWarning
 from slayer.ir.bound import BoundExpr, BoundFilter, GranularityConflict, WholeListRead
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -643,10 +643,13 @@ class PlannedJoinedRelation(BaseModel):
 
     kind: Literal["joined"] = "joined"
     tree: JoinedTree
+    #: ``(column, identity columns)``: each joint-rows identity, one number per combination of those identities.
+    joints: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
 
 
 class PlannedAliasRelation(BaseModel):
-    """The distinct rows of one alias of joined relation ``source``: its fields, keyed by its identity."""
+    """The distinct rows of one alias of joined relation ``source``, or of several (their joint rows): its fields,
+    keyed by its identity."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -658,6 +661,8 @@ class PlannedAliasRelation(BaseModel):
     identity: str
     #: The rows' identity field.
     key: str
+    #: The identities of which one at least is present in a row (empty: ``identity``).
+    present: Tuple[str, ...] = ()
 
 
 class SetRelationInput(BaseModel):
@@ -772,6 +777,8 @@ class PlannedQuery(BaseModel):
     granularity_conflicts: List[GranularityConflict] = Field(default_factory=list)
     whole_list_reads: List[WholeListRead] = Field(default_factory=list)
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
+    #: Each duplicate-sensitive aggregation over rows a join may have repeated (queries/joined-relations).
+    repeated_rows: List[RepeatedRowsWarning] = Field(default_factory=list)
     absent_values: List[AbsentValueWarning] = Field(default_factory=list)
     # Active-TD slot (None if none); time-needing transforms use it for the OVER ORDER BY.
     active_time_dimension_slot_id: Optional[SlotId] = None

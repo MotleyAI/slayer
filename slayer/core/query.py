@@ -2008,6 +2008,13 @@ class SlayerQuery(QueryInput):
     def statement_values(self) -> bool:
         return self._statement_values
 
+    # Runtime-only: a stage whose column names a SLayer SQL statement's lowering added, not its author.
+    _added_names: bool = PrivateAttr(default=False)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+
+    @property
+    def added_names(self) -> bool:
+        return self._added_names
+
     # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
     _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
 

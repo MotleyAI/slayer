@@ -167,6 +167,13 @@ class RelationSnapshot:
     async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
         return await self.base.listed(dataset)
 
+    async def unlisted(self, model: CatalogModel) -> list[str]:  # NOSONAR(S7503) — async as the resolver protocol is
+        held = self.relations.datasets
+        return [d for d in model.datasets if (model.data_source, d) not in held or held[(model.data_source, d)].hidden]
+
+    async def check_call(self, name: str, *, data_source: str | None) -> None:
+        await self.base.check_call(name, data_source=data_source)
+
 
 class Reading(BaseModel):
     """One reading of a store: the relation snapshot data statements resolve in, and the wire catalog it renders."""

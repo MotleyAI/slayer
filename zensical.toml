@@ -67,6 +67,7 @@ nav = [
       { "To 2.0" = "upgrading/2.0.md" },
       { "To the Ossie stored format" = "upgrading/stored-format.md" },
       { "The SQL interfaces" = "upgrading/sql-interfaces.md" },
+      { "Queries over a joined population" = "upgrading/joined-populations.md" },
       { "Help topics and search" = "upgrading/help-and-search.md" },
     ]},
   ]},
