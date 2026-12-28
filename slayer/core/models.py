@@ -57,7 +57,7 @@ from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_
 from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
@@ -181,7 +181,7 @@ def physical_column_sql(*, sql: str | None, name: str) -> str:
 def column_identifier(name: str, *, dialect: "SqlDialect | None") -> exp.Identifier:
     """The column ``name`` denotes, as an identifier: unquoted when it is a plain identifier of ``dialect`` (else of
     the default rule) holding no upper-case letter, so the database folds it; else quoted, read exactly."""
-    plain = dialect.reads_unquoted(name) if dialect is not None else NAME_PATTERN.match(name) is not None
+    plain = dialect.reads_unquoted(name) if dialect is not None else is_regular_name(name)
     return exp.Identifier(this=name, quoted=not plain or any(c.isupper() for c in name))
 
 

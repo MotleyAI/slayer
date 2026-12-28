@@ -65,7 +65,7 @@ from slayer.sql.minted_columns import record_minted
 from slayer.core.models import (
     DatasetField, FieldRole, JoinedColumns, SlayerDataset, aggregation_definition, declared_columns, denoted_column,
 )
-from slayer.core.names import NAME_PATTERN, match_name, qualified_reference, quoted_name
+from slayer.core.names import is_regular_name, match_name, qualified_reference, quoted_name
 from slayer.core.syntax import (
     SUBQUERY_NODES,
     AggCall,
@@ -1255,7 +1255,7 @@ def denoted_live_name(name: str, *, dialect: str | SqlDialect | None) -> str:
 def column_spelling(name: str, *, dialect: SqlDialect | None) -> str:
     """The Ossie spelling of the column ``name`` denotes on ``dialect``: bare when it is a plain, unreserved name,
     else double-quoted."""
-    if NAME_PATTERN.match(name) and name.lower() not in SLAYER_RESERVED_KEYWORDS:
+    if is_regular_name(name) and name.lower() not in SLAYER_RESERVED_KEYWORDS:
         return name
     return quoted_name(denoted_column(name, dialect=dialect))
 
