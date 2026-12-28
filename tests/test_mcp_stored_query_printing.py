@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._mcp_flavours import call, flavoured_server, query_object_fences, rows, statement_fences
+from tests._mcp_flavours import call, fences, flavoured_server, query_object_fences, rows, statement_fences
 from tests._slayer_sql_fixtures import converted
 from tests._slayer_sql_surfaces import open_store, scott_store
 
@@ -131,6 +131,12 @@ async def test_a_set_query_dataset_falls_back_to_json(store: Store) -> None:
                                    compact=False, format="json"))
     assert _statements(payload["backing_query"]) == []
     assert any(isinstance(s, dict) and s.get("operation") == "union" for s in payload["backing_query"]["stages"])
+
+
+async def test_a_set_query_dataset_shows_its_json_query_in_markdown(store: Store) -> None:
+    markdown = await _on(store, "sql", "inspect", reference="jobs_union", entity_type="dataset", compact=False)
+    (stages,) = [json.loads(body) for language, body in fences(markdown) if language == "json"]
+    assert [(s.get("operation"), s.get("inputs")) for s in stages][-1] == ("union", ["ten", "twenty"])
 
 
 # --------------------------------------------------------------------------- #

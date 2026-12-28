@@ -45,7 +45,10 @@ class AmbiguousRelationshipPathError(SlayerError):
     name disambiguates it, so traversal fails closed in both directions rather
     than silently picking the first stored edge. ``candidates`` holds the
     competing oriented edges; the message names each edge's declaring dataset,
-    name (if any), key pairs, and cardinality, plus the remediation."""
+    name (if any), key pairs, and cardinality, plus the remediation.
+    ``source_dataset``/``target_dataset`` are identities; the message spells them by ``source_spelling``/
+    ``target_spelling``. ``lost_name``: the hop is spelled by a name the source's inherited edges carried and none
+    kept."""
 
     def __init__(
         self,
@@ -55,29 +58,55 @@ class AmbiguousRelationshipPathError(SlayerError):
         candidates: "Sequence[OrientedRelationship]",
         token: str | None = None,
         context: str | None = None,
+        source_spelling: str | None = None,
+        target_spelling: str | None = None,
+        lost_name: str | None = None,
     ) -> None:
         self.source_dataset = source_dataset
         self.target_dataset = target_dataset
         self.candidates = list(candidates)
         self.token = token
-        lines = [
-            (f"{context}: " if context else "")
-            + f"Ambiguous relationship hop {source_dataset!r} → {target_dataset!r}: "
-            f"{len(self.candidates)} edges connect these datasets and no edge "
-            f"name resolves it."
-        ]
+        self.source_spelling = source_spelling or source_dataset
+        self.target_spelling = target_spelling or target_dataset
+        self.lost_name = lost_name
+        prefix = f"{context}: " if context else ""
+        if lost_name is not None:
+            lines = [
+                f"{prefix}Ambiguous relationship hop {self.source_spelling!r} → {lost_name!r}: "
+                f"{len(self.candidates)} edges {self.source_spelling!r} inherits carry the name {lost_name!r} "
+                f"and none keeps it."
+            ]
+        else:
+            lines = [
+                f"{prefix}Ambiguous relationship hop {self.source_spelling!r} → {self.target_spelling!r}: "
+                f"{len(self.candidates)} edges connect these datasets and no edge "
+                f"name resolves it."
+            ]
         for c in self.candidates:
             pairs = ", ".join(f"{a}={b}" for a, b in c.column_pairs)
+            if lost_name is not None:
+                lines.append(f"  - to {c.target_spelling or c.to!r}: pairs [{pairs}], cardinality {c.cardinality}")
+                continue
             named = f" name={c.name!r}" if c.name else ""
             lines.append(
-                f"  - declared on {c.declaring_dataset!r}{named}: "
+                f"  - declared on {_declaring_spelling(c)!r}{named}: "
                 f"pairs [{pairs}], cardinality {c.cardinality}"
             )
         lines.append(
+            "Spell the hop by its target dataset." if lost_name is not None else
             "Give one edge a `name` and use it as the path segment to "
             "disambiguate."
         )
         super().__init__("\n".join(lines))
+
+
+def _declaring_spelling(edge: "OrientedRelationship") -> str:
+    """``edge``'s declaring dataset as its query spells it."""
+    if edge.declaring_dataset == edge.source_dataset:
+        return edge.source_spelling or edge.declaring_dataset
+    if edge.declaring_dataset == edge.to:
+        return edge.target_spelling or edge.declaring_dataset
+    return edge.declaring_dataset
 
 
 class QueryExtensionError(SlayerError):
@@ -284,6 +313,7 @@ class DerivedFieldAmbiguousError(AmbiguousRelationshipPathError):
             source_dataset=error.source_dataset, target_dataset=error.target_dataset,
             candidates=error.candidates, token=error.token,
             context=f"Derived field {field!r} on dataset {dataset!r} references {reference!r}",
+            source_spelling=error.source_spelling, target_spelling=error.target_spelling, lost_name=error.lost_name,
         )
 
 
@@ -1592,12 +1622,18 @@ class UnknownFunctionError(SlayerError, ValueError):
         self.name = name
         self.location = location
         self.suggestion = suggestion or self._DEFAULT_SUGGESTION
+        self._summary = summary
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=summary or f"Function {name!r} is not allowed in Mode B.",
             location=location,
             suggestion=self.suggestion,
         ))
+
+    def placed(self, location: str) -> "UnknownFunctionError":
+        """This error at ``location``."""
+        return type(self)(name=self.name, location=location, suggestion=self.suggestion,
+                          summary=getattr(self, "_summary", None))
 
 
 class MetricRecursionLimitError(SlayerError, ValueError):
@@ -1845,14 +1881,18 @@ class SlayerSqlError(SlayerError):
 
 
 class SlayerSqlSyntaxError(SlayerSqlError):
-    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed."""
+    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed, ``relation_word`` the
+    keyword written where a relation name stands."""
 
-    def __init__(self, *, detail: str, position: int) -> None:
+    def __init__(self, *, detail: str, position: int, relation_word: str | None = None,
+                 suggestion: str | None = None) -> None:
         self.detail = detail
         self.position = position
+        self.relation_word = relation_word
+        self.suggestion = suggestion
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"not a SLayer SQL statement: {detail}",
-            location=f"offset {position}",
+            location=f"offset {position}", suggestion=suggestion,
         ))
 
 
@@ -1868,11 +1908,13 @@ class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
     def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
-                 reason: str | None = None) -> None:
+                 reason: str | None = None, suggestion: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
         #: The name fits datasets of several semantic models, rather than none.
         self.ambiguous = ambiguous
+        #: The close match, as ``Did you mean '<name>'?``.
+        self.suggestion = suggestion
         if reason is not None:
             summary = f"the relation {name!r}: {reason}"
         elif ambiguous:
@@ -1882,7 +1924,8 @@ class SlayerSqlRelationError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,
-            suggestion="Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None,
+            suggestion=suggestion or (
+                "Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None),
         ))
 
 
@@ -1890,14 +1933,16 @@ class SlayerSqlColumnError(SlayerSqlError):
     """A column name that names no column of its relation or several, or an ordinal outside the select list."""
 
     def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None,
-                 ambiguous: bool = False) -> None:
+                 ambiguous: bool = False, suggestion: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
         #: The name fits several columns, rather than none.
         self.ambiguous = ambiguous
+        #: The close match, as ``Did you mean '<name>'?``.
+        self.suggestion = suggestion
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
-            scope=", ".join(self.candidates) or None,
+            scope=", ".join(self.candidates) or None, suggestion=suggestion,
         ))
 
 
@@ -1958,6 +2003,15 @@ class UnstorableStatementError(SlayerSqlError):
     def __init__(self, *, reason: str) -> None:
         self.reason = reason
         super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
+class StatementMismatchError(SlayerSqlError):
+    """A dataset save whose ``source_statement`` does not stand for its ``source_queries``."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"dataset {dataset!r}: {reason}"))
 
 
 class JoinedRelationError(SlayerError):

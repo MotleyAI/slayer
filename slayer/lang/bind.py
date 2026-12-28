@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.errors import MeasureTypeError, UnsupportedSlayerSqlError
+from slayer.core.errors import MeasureTypeError, SlayerSqlColumnError, UnknownFunctionError, UnsupportedSlayerSqlError
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
@@ -71,6 +71,8 @@ SubqueryHook = Callable[[Any, "Binder", Use], Awaitable[Any]]
 MetricHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
 #: A ``WITH FILL FROM (query)``'s subquery node → the native reference to its one column's values.
 FillHook = Callable[[Any], Awaitable[Any]]
+#: Raises the unplaced unknown-function error when no callable has the name.
+CallHook = Callable[[str], Awaitable[None]]
 
 
 def text_of(node: Any) -> str:
@@ -133,14 +135,14 @@ def partitioned(node: AggCall) -> bool:
 class Binder:
     """Binds expressions against one relation, the enclosing queries' relations ``outer`` behind it; ``reading`` notes
     a form only the ``slayer`` conformance accepts, ``subqueries`` lowers each subquery node, a row value ``IN`` is
-    accepted only as ``conjunct``, a top-level condition of ``WHERE`` or ``HAVING``, and ``aliases`` maps each select
-    alias a bare name may read natively to whether its item aggregates."""
+    accepted only as ``conjunct``, a top-level condition of ``WHERE`` or ``HAVING``, ``aliases`` maps each select
+    alias a bare name may read natively to whether its item aggregates, and ``calls`` refuses an unknown call name."""
 
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
                  aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None,
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
-                 strict: bool = False) -> None:
+                 strict: bool = False, calls: Optional[CallHook] = None) -> None:
         self.source = source
         #: Under the ``ossie`` conformance.
         self.strict = strict
@@ -152,6 +154,7 @@ class Binder:
         self.aliases = aliases or {}
         self.metrics = metrics
         self.fills = fills
+        self.calls = calls
         #: Handed each string literal's text as written.
         self.strings = strings
         #: The ordinary aggregate whose arguments are being bound, as written.
@@ -207,6 +210,7 @@ class Binder:
     async def _call(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         """An aggregate, transform or window call and its arguments."""
         if isinstance(node, AggCall):
+            await self.known_call(node)
             if node.per:
                 return await self._per(node, use=use, enclosing=enclosing, window=window)
             if partitioned(node):
@@ -281,6 +285,15 @@ class Binder:
             return metric_definition(definition, dataset=measure.dataset, clause=self.clause)
         return _inner(definition)
 
+    async def known_call(self, node: AggCall) -> None:
+        """Refuse a call no callable names, placed at this clause, before any check of it."""
+        if self.calls is None:
+            return
+        try:
+            await self.calls(node.agg)
+        except UnknownFunctionError as unknown:
+            raise unknown.placed(self.clause) from None
+
     def nested(self, enclosing: str) -> None:
         """An aggregate over aggregates: the native nested aggregation, under ``slayer`` only."""
         self.reading(self.aggregate or enclosing, self.clause, _NESTED, None)
@@ -300,6 +313,7 @@ class Binder:
         inner = Use()
         function = node.function
         if isinstance(function, AggCall):
+            await self.known_call(function)
             function = await self._children(function, use=inner, enclosing=enclosing, window=False)
         else:
             function = await self._node(function, use=inner, enclosing=enclosing, window=False)
@@ -401,7 +415,8 @@ class Binder:
             self.reading(written, self.clause, _PATH_READING, None)
             return await self._native(path, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
-            return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window)
+            return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window,
+                                   name=reference_names(node)[-1].name)
         if found.alias is not None:
             return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
         return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
@@ -417,10 +432,10 @@ class Binder:
         return OuterRef(value=column.value, written=written)
 
     def _evaluated(self, column: Optional[Column], *, written: str, use: Use, enclosing: Optional[str],
-                   window: bool) -> Any:
-        """``AGG(<written>)``: the measure's definition."""
+                   window: bool, name: Optional[str] = None) -> Any:
+        """``AGG(<written>)``: the measure's definition; ``name`` is the last segment of a ``written`` naming none."""
         if column is None:
-            raise unknown_column(self.source, written)
+            raise self.unknown(written, name=name)
         if column.measure is None:
             raise MeasureTypeError(construct=written, clause=self.clause, reason="AGG takes a measure, not a field",
                                    hint=f"Aggregate the field instead, e.g. SUM({written})")
@@ -520,7 +535,7 @@ class Binder:
             refuse_hidden(self.source, names, written=written)
         if qualifier is None and any(same_name(names[0], n) for n in self.source.reachable):
             return node
-        raise unknown_column(self.source, written)
+        raise self.unknown(written)
 
     def _alias(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Optional[str]:
         """The native name of the select alias bare ``name`` reads, as a native query reads it; else ``None``."""
@@ -548,11 +563,11 @@ class Binder:
             return Ref(name=native)
         dataset = self.source.dataset
         if dataset is None or self.source.population != dataset.name or not rest:
-            raise unknown_column(self.source, written)
+            raise self.unknown(written, name=rest[-1].name if rest else None)
         if len(rest) == 1:
             head = next((n for n in dataset.model_metrics if same_name(rest[0], n)), None)
             if head is None or enclosing is not None:
-                raise unknown_column(self.source, written)
+                raise self.unknown(written, name=rest[0].name)
             self.reading(written, self.clause, "a model-scoped metric is read only under the slayer conformance", None)
             use.aggregate = True
             return Ref(name=head)
@@ -560,12 +575,20 @@ class Binder:
         if head is None and qualified:
             head = self._field_path(rest[0], written=written)
         if head is None:
-            raise unknown_column(self.source, written)
+            raise self.unknown(written, name=rest[-1].name)
         self.reading(written, self.clause, _PATH_READING, None)
         path = DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])))
         if enclosing is None:
             use.fields.append((written, path))
         return path
+
+
+    def unknown(self, written: str, *, name: Optional[str] = None) -> SlayerSqlColumnError:
+        """``written`` naming nothing here, guessed among the columns, the select aliases this clause reads and the
+        relation's model-scoped metrics."""
+        dataset = self.source.dataset
+        also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
+        return unknown_column(self.source, written, name=name, also=also)
 
 
 def _merge(use: Use, inner: Use) -> None:

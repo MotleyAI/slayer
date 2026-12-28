@@ -59,12 +59,14 @@ class InheritedEdge(BaseModel):
     origin: RelationshipOrigin
     #: The edge's condition over the stage's fields and the target's, as the stage declares it.
     condition: Optional[str] = None
+    #: The source edge's name, when another inherited edge of the stage carries it too and this one gave it up.
+    lost_name: Optional[str] = None
 
     def as_relationship(self) -> DatasetRelationship:
         return DatasetRelationship(
             to=self.to, from_columns=list(self.from_columns), to_columns=list(self.to_columns), name=self.name,
             join_type=self.join_type, cardinality=self.cardinality, trusted=self.trusted, condition=self.condition,
-        ).as_inherited(self.origin)
+        ).as_inherited(origin=self.origin, lost_name=self.lost_name)
 
 
 class StageField(BaseModel):

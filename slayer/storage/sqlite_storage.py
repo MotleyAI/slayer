@@ -855,6 +855,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         entities: list[str],
         query: SlayerQuery | None,
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         """Reserve / accept an id and persist the new memory inside one
         SQLite transaction. Returns the persisted :class:`Memory`.
@@ -898,6 +899,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                     "description": description,
                     "entities": list(entities),
                     "query": query,
+                    "query_statement": query_statement,
                 }
                 if preserved_created_at is not None:
                     kwargs["created_at"] = preserved_created_at
@@ -943,6 +945,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         query: SlayerQuery | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         if id is not None:
             _validate_memory_id_charset(id)
@@ -953,6 +956,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             entities=list(entities),
             query=query,
             description=description,
+            query_statement=query_statement,
         )
 
     # ``_save_memory_row`` and ``_next_memory_seq`` are kept to satisfy

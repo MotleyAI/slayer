@@ -166,6 +166,8 @@ from slayer.core.warnings import (
     SlayerWholeListWarning,
     SlayerDateOnlyMidnightWarning,
     SlayerTimeZoneUndeclaredWarning,
+    SlayerAbsentValueWarning,
+    AbsentValueWarning,
     DateOnlyMidnightWarning,
     TimeZoneUndeclaredWarning,
     SlayerWholePeriodsWarning,
@@ -195,13 +197,17 @@ from slayer.engine.cache import (
     RefreshResult,
     _CacheEntry,
 )
+from slayer.engine import profiling
 from slayer.engine.normalization import normalize_query, stale_spelling_warnings
 from slayer.engine.legacy_references import (
     Conversions, anchor_names, convert_refinement, qualified_input, stage_naming_datasets,
 )
 from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
-from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.engine.slayer_sql import (
+    checked_statement, describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql,
+    places_absent_values,
+)
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
 from slayer.engine.population.home_reading import collect_read_notices
@@ -1088,37 +1094,31 @@ def _collect_semi_join_pushed_warnings(
     return out
 
 
-def _emit_python_warnings(response) -> None:
-    """Emit one Python ``UserWarning`` per broadcast / associated metric."""
+#: Each response warning payload type with the Python ``UserWarning`` carrying it, matched in order.
+_PYTHON_CARRIERS: Tuple[Tuple[type, Callable[[Any], Warning]], ...] = (
+    (BroadcastGrainWarningPayload, lambda w: BroadcastGrainWarning(
+        metric=w.metric, reason=w.dimensions[0].reason if w.dimensions else "")),
+    (AssociatedWarningPayload, lambda w: AssociatedGrainWarning(metric=w.metric, dimensions=", ".join(w.dimensions))),
+    (WholePeriodsNonNestingWarningPayload, SlayerWholePeriodsWarning),
+    (WholeListWarning, SlayerWholeListWarning),
+    (UnrelatedDatasetWarningPayload, SlayerUnrelatedDatasetWarning),
+    (LibraryNameShadowWarning, SlayerLibraryNameShadowWarning),
+    (NameCollisionWarning, SlayerNameCollisionWarning),
+    (DateOnlyMidnightWarning, SlayerDateOnlyMidnightWarning),
+    (TimeZoneUndeclaredWarning, SlayerTimeZoneUndeclaredWarning),
+    (AbsentValueWarning, SlayerAbsentValueWarning),
+)
 
+
+def _emit_python_warnings(response) -> None:
+    """Emit one Python ``UserWarning`` per response warning that has a carrier; a SLayer SQL statement raises its
+    absent-value warnings itself."""
     for w in response.warnings or ():
-        if isinstance(w, BroadcastGrainWarningPayload):
-            reason = w.dimensions[0].reason if w.dimensions else ""
-            _warnings_module.warn(
-                BroadcastGrainWarning(metric=w.metric, reason=reason),
-                stacklevel=outside_stacklevel(),
-            )
-        elif isinstance(w, AssociatedWarningPayload):
-            _warnings_module.warn(
-                AssociatedGrainWarning(
-                    metric=w.metric, dimensions=", ".join(w.dimensions),
-                ),
-                stacklevel=outside_stacklevel(),
-            )
-        elif isinstance(w, WholePeriodsNonNestingWarningPayload):
-            _warnings_module.warn(SlayerWholePeriodsWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, WholeListWarning):
-            _warnings_module.warn(SlayerWholeListWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, UnrelatedDatasetWarningPayload):
-            _warnings_module.warn(SlayerUnrelatedDatasetWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, LibraryNameShadowWarning):
-            _warnings_module.warn(SlayerLibraryNameShadowWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, NameCollisionWarning):
-            _warnings_module.warn(SlayerNameCollisionWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, DateOnlyMidnightWarning):
-            _warnings_module.warn(SlayerDateOnlyMidnightWarning(w), stacklevel=outside_stacklevel())
-        elif isinstance(w, TimeZoneUndeclaredWarning):
-            _warnings_module.warn(SlayerTimeZoneUndeclaredWarning(w), stacklevel=outside_stacklevel())
+        if isinstance(w, AbsentValueWarning) and places_absent_values():
+            continue
+        carrier = next((make for kind, make in _PYTHON_CARRIERS if isinstance(w, kind)), None)
+        if carrier is not None:
+            _warnings_module.warn(carrier(w), stacklevel=outside_stacklevel())
 
 
 def _projection_ordered(expected: List[str], rows: List[Dict[str, Any]]) -> List[str]:
@@ -1417,8 +1417,9 @@ class SlayerQueryEngine:
         self.save_warning_providers: List[SaveWarningProvider] = []
 
     async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
-        """``dataset`` as a query reads it: its concept queries rewritten, its unknown field types resolved."""
-        dataset = await self._read_dataset(dataset)
+        """``dataset`` as a query reads it: only the samples its caller may see, its concept queries rewritten, its
+        unknown field types resolved."""
+        dataset = await self._read_dataset(profiling.visible_samples(dataset, engine=self))
         return await self._unknown_types.resolve(dataset, storage=self.storage, client_for=self.client_for)
 
     async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
@@ -2326,6 +2327,10 @@ class SlayerQueryEngine:
         warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
         warnings.extend(w for p in plans for w in p.repeated_rows)
         warnings[:] = _metrics_as_written(warnings, plans=plans)
+        absent: Dict[Tuple[str, str], AbsentValueWarning] = {}
+        for n in (n for p in plans for n in p.absent_values):
+            absent.setdefault((n.field, n.value), n)
+        warnings.extend(absent.values())
         warnings.extend(zone_warnings)
         warnings.extend(stale_spelling_warnings(list(dict.fromkeys([
             *(s for p in plans for s in p.stale_spellings), *render_stale_spellings,
@@ -4425,7 +4430,7 @@ class SlayerQueryEngine:
         with one_document():
             stages: List[SlayerQuery | SetQuery] = [query_list_entry(q) for q in raw]
         if not save:
-            stages = await qualified_input(stages, storage=self.storage, data_source=None, deprecations_out=[])
+            stages = await self.stored_stages(stages, name=name, data_source=None)
         dataset = SlayerDataset.model_validate({
             **(attributes or {}),
             "name": name,
@@ -4521,10 +4526,10 @@ class SlayerQueryEngine:
             dataset = given_dataset(dataset.given_entity, ds_type=ds.type if ds is not None else None)
         dataset, spellings = with_canonical_spellings(dataset)
         if dataset.source_queries:
-            stages = await qualified_input(
-                list(dataset.source_queries), storage=self.storage, data_source=dataset.data_source, deprecations_out=deprecated_inputs,
-            )
+            stages = await self.stored_stages(dataset.source_queries, name=dataset.name, data_source=dataset.data_source,
+                                              deprecations_out=deprecated_inputs)
             dataset = dataset.model_copy(update={"source_queries": stages})
+            await checked_statement(self, dataset)
         if warnings_out is not None:
             warnings_out.extend([*deprecated_inputs, *spellings])
         with announced_by_caller():
@@ -4830,7 +4835,6 @@ class SlayerQueryEngine:
         if not (dataset.source_queries or []):
             return dataset
         _refuse_view_source_measures(dataset)
-        dataset = await self._pin_populations(dataset=dataset, prefer_data_source=None)
         await self._refuse_stage_filter_cycle(dataset)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
@@ -4860,15 +4864,33 @@ class SlayerQueryEngine:
         return frozenset(await self.storage.dataset_names())
 
     async def _pin_populations(self, *, dataset: SlayerDataset, prefer_data_source: Optional[str]) -> SlayerDataset:
-        """``dataset`` with each rootless stage's dimension anchor written as its ``population``, marked
-        ``population_inferred`` (a unit or undefined anchor stays unpinned)."""
-        stages: "List[SlayerQuery | SetQuery]" = list(dataset.source_queries or [])
+        """``dataset`` with its stages pinned (``_pinned_stages``)."""
+        stages = list(dataset.source_queries or [])
+        pinned = await self._pinned_stages(stages, name=dataset.name, prefer_data_source=prefer_data_source)
+        return dataset if pinned is stages else dataset.model_copy(update={"source_queries": pinned})
+
+    async def stored_stages(
+        self, stages: "Sequence[SlayerQuery | SetQuery]", *, name: str, data_source: Optional[str],
+        deprecations_out: Optional[List[DeprecatedInputWarning]] = None,
+    ) -> "List[SlayerQuery | SetQuery]":
+        """``stages`` as a save of dataset ``name`` stores them: references qualified in ``data_source``, then pinned;
+        input deprecations to ``deprecations_out``."""
+        out: List[DeprecatedInputWarning] = [] if deprecations_out is None else deprecations_out
+        qualified = await qualified_input(list(stages), storage=self.storage, data_source=data_source,
+                                          deprecations_out=out)
+        return await self._pinned_stages(qualified, name=name, prefer_data_source=None)
+
+    async def _pinned_stages(
+        self, stages: "List[SlayerQuery | SetQuery]", *, name: str, prefer_data_source: Optional[str],
+    ) -> "List[SlayerQuery | SetQuery]":
+        """Dataset ``name``'s ``stages`` with each rootless stage's dimension anchor written as its ``population``,
+        marked ``population_inferred`` (a unit or undefined anchor stays unpinned); ``stages`` itself when none is."""
         # A list holding a concept query is stored as written: its rows are inferred each time it is rewritten.
         if any(isinstance(stage, SlayerQuery) and stage.ontology for stage in stages) or all(
                 isinstance(stage, SetQuery) or stage.population is not None for stage in stages):
-            return dataset
+            return stages
         ordered = topologically_order_stages(stages, expressions=False)
-        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]) | {dataset.name})
+        entries, displays = localize_stages(ordered, taken=await self._stage_taken(ordered[:-1]) | {name})
         localized, sets = set_stand_ins(entries)
         localized, _ = await self._respell_spine(
             queries=localized, stage_names={d.name for d in displays.values()}, data_source=prefer_data_source,
@@ -4891,13 +4913,13 @@ class SlayerQueryEngine:
                     population = displays[population].name
                 elif population in stage_names:
                     raise ValueError(
-                        f"Stage {stage.name or '(final)'!r} of saved query {dataset.name!r} reads dataset "
+                        f"Stage {stage.name or '(final)'!r} of saved query {name!r} reads dataset "
                         f"{population!r}, which is also a stage name in that query; rename the stage "
                         f"{population!r} so the population can be saved."
                     )
                 stage = stage.model_copy(update={"population": population, "population_inferred": True})
             pinned.append(stage)
-        return dataset.model_copy(update={"source_queries": pinned})
+        return pinned
 
     async def _resolve_datasource(self, dataset: SlayerDataset) -> DatasourceConfig:
         ds_name = dataset.data_source

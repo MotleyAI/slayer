@@ -39,6 +39,7 @@ from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
 from slayer.lang.staged_joins import naked_aggregates, staged_join, unwrapped_query
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
+from slayer.lang.guesses import bare_listing, listed_datasets, relation_guess
 from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
 )
@@ -412,10 +413,15 @@ def _metric_columns(dataset: CatalogDataset, *, alias: str) -> List[Column]:
         ref = DottedRef(parts=(alias, m.name))
         if _aggregating_metric(dataset, m.name, known=known):
             out.append(Column(name=m.name, measure=Measure(name=m.name, definition=ref.model_copy(
-                update={"evaluated": True}), dataset=dataset)))
+                update={"evaluated": True}), dataset=dataset), unlisted=m.hidden))
         else:
-            out.append(Column(name=m.name, value=ref, metric=True))
+            out.append(Column(name=m.name, value=ref, metric=True, unlisted=m.hidden))
     return out
+
+
+def _unlisted_fields(dataset: CatalogDataset) -> Set[str]:
+    """``dataset``'s hidden fields."""
+    return {f.name for f in dataset.listed if f.hidden}
 
 
 def _alias_from(name: str, *, taken: Set[str]) -> str:
@@ -704,7 +710,7 @@ class Lowering:
             if len(sources) == 1:  # a wire name covering several datasources is narrowed as a bare name is
                 self.claim_source(sources.pop(), written=written_name(table.parts))
             return (await self.spine_source()).named(table.alias, names=[(table.parts[1],), tuple(table.parts)])
-        dataset = await self.dataset(table.parts)
+        dataset = await self.dataset(table.parts, ctes=[c.name.name for c in scope])
         self.claim(dataset, written=written_name(table.parts))
         names = self.relation_names(dataset, table.parts)
         return (await self.dataset_source(dataset)).named(table.alias, names=names)
@@ -721,7 +727,9 @@ class Lowering:
 
     async def dataset_source(self, dataset: CatalogDataset) -> Source:
         """``dataset`` as a relation: its fields and measures, and the names a native query reaches from it."""
-        columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f))) for f in dataset.fields]
+        unlisted = _unlisted_fields(dataset)
+        columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f)), unlisted=f in unlisted)
+                   for f in dataset.fields]
         columns += _metric_columns(dataset, alias=dataset.name)
         siblings = next((m.datasets for m in await self.models()
                          if m.name == dataset.model and m.data_source == dataset.data_source), [])
@@ -800,7 +808,8 @@ class Lowering:
         chosen = await self.resolver.bare_data_source(found[0][1])
         return [(m, d) for m, d in found if m.data_source == chosen] or found
 
-    async def dataset(self, parts: Sequence[SqlName]) -> CatalogDataset:
+    async def dataset(self, parts: Sequence[SqlName], *, ctes: Sequence[str] = ()) -> CatalogDataset:
+        """Dataset ``parts`` names; ``ctes`` are the CTE names in scope, a guess for a name naming nothing."""
         written = written_name(parts)
         models = await self.models()
         if len(parts) == 2:
@@ -822,11 +831,29 @@ class Lowering:
         if len(found) > 1:
             raise SlayerSqlRelationError(name=written, candidates=candidates, ambiguous=True)
         if not found:
-            raise SlayerSqlRelationError(name=written, candidates=candidates)
+            raise await self.unknown_relation(parts, ctes=ctes)
         model, name = found[0]
         dataset = await self.resolver.dataset(model=model, name=name)
         self.anchor = self.anchor or dataset.name
         return dataset
+
+    async def check_call(self, name: str) -> None:
+        """Refuse ``name`` when no callable of the statement's datasource has it."""
+        await self.resolver.check_call(name, data_source=self.data_source or self.prefer)
+
+    async def unknown_relation(self, parts: Sequence[SqlName], *, ctes: Sequence[str]) -> SlayerSqlRelationError:
+        """``parts`` naming no relation: its guess, and the datasets it lists (a ``<model>.<dataset>`` name its model's,
+        a bare name those in scope when few), all of the statement's datasource once it has one."""
+        assert self._models is not None
+        models = [m for m in self._models if self.data_source in (None, m.data_source)]
+        aliases = [m for m in self._aliases if self.data_source in (None, m.data_source)]
+        if len(parts) == 2:
+            owners = [m for m in (*models, *aliases) if same_name(parts[0], m.name)]
+            listed = await listed_datasets(owners, resolver=self.resolver)
+        else:
+            listed = await bare_listing(models, resolver=self.resolver) if len(parts) == 1 else []
+        guess = relation_guess(parts, models=[*models, *aliases], ctes=ctes)
+        return SlayerSqlRelationError(name=written_name(parts), candidates=listed, suggestion=guess)
 
     def is_stage(self, population: Any) -> bool:
         """Whether ``population`` names a stage this statement emits."""
@@ -1052,7 +1079,7 @@ class _SelectLowering:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                       subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
                       metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal,
-                      strict=self.owner.strict)
+                      strict=self.owner.strict, calls=self.owner.check_call)
 
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
@@ -2642,8 +2669,9 @@ class _Joining:
     def dataset_columns(dataset: CatalogDataset, *, alias: str, qualifiers: List[Tuple[SqlName, ...]],
                         hidden: Tuple[Tuple[SqlName, ...], ...]) -> List[Column]:
         """``dataset``'s fields and measures as the columns of ``alias``."""
+        unlisted = _unlisted_fields(dataset)
         columns = [Column(name=f, value=DottedRef(parts=(alias, f)), qualifiers=tuple(qualifiers), hidden=hidden,
-                          alias=alias) for f in dataset.fields]
+                          alias=alias, unlisted=f in unlisted) for f in dataset.fields]
         held = {"qualifiers": tuple(qualifiers), "hidden": hidden, "alias": alias}
         return [*columns, *(c.model_copy(update=held) for c in _metric_columns(dataset, alias=alias))]
 
@@ -2667,7 +2695,7 @@ class _Joining:
             if cte is not None:
                 return self.staged(cte.source, alias=table.alias or cte.name, names=[] if table.alias is None else
                                    [(cte.name,)])
-        dataset = await self.owner.dataset(table.parts)
+        dataset = await self.owner.dataset(table.parts, ctes=[c.name.name for c in self.scope])
         self.owner.claim(dataset, written=written_name(table.parts))
         dataset = await self.extended(dataset)
         names = self.owner.relation_names(dataset, table.parts)

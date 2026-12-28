@@ -12,7 +12,6 @@ aliases → ``json_value``, ``date_trunc(unit, x)`` → ``unit(x)``.
 from __future__ import annotations
 
 import datetime
-import difflib
 import math
 import re
 import threading
@@ -71,7 +70,7 @@ from slayer.core.legacy_spellings import LegacySpan, note_legacy_spellings
 from slayer.core.keys import (
     AS_OF, DATE_UNIT_ARGS, RESERVED_SCALAR_NAMES, SCALAR_FUNCTIONS, SCALAR_SPELLING_REGISTRY, SPELLING_REWRITE, check_scalar_arity,
 )
-from slayer.core.names import match_name, quoted_segment, spelled_name
+from slayer.core.names import did_you_mean, match_name, quoted_segment, spelled_name
 from slayer.core.regex_pattern import RegexPattern
 from slayer.core.scalar_args import STRING_SLOTS, check_path, check_pattern, check_replacement, slot_name
 
@@ -2731,8 +2730,8 @@ def _leaf_metric_refs(node: Ref | DottedRef | AggCall, *, scope: _MetricScope,
 
 
 def _not_a_metric(name: str, *, scope: _MetricScope) -> str:
-    match = difflib.get_close_matches(word=name, possibilities=sorted(scope.names), n=1)
-    hint = f" Did you mean '{match[0]}'?" if match else ""
+    guess = did_you_mean(name=name, candidates=sorted(scope.names))
+    hint = f" {guess}" if guess else ""
     return (
         f"'{name}' is not a saved metric.{hint} Reference a saved metric by its bare name, or "
         f"aggregate a field (e.g., 'sum({name})'). For COUNT(*), use 'count(*)'."
@@ -5102,10 +5101,12 @@ class _Token:
 
 
 class _StatementSyntax(Exception):
-    def __init__(self, detail: str, position: int) -> None:
+    def __init__(self, detail: str, position: int, *, relation_word: Optional[str] = None) -> None:
         super().__init__(detail)
         self.detail = detail
         self.position = position
+        #: The keyword written where a relation name stands.
+        self.relation_word = relation_word
 
 
 def _statement_tokens(text: str) -> List[_Token]:
@@ -5217,10 +5218,12 @@ class _StatementParser:
         token = self.peek()
         return token.start if token is not None else len(self.text)
 
-    def fail(self, detail: str) -> _StatementSyntax:
+    def fail(self, detail: str, *, relation: bool = False) -> _StatementSyntax:
+        """``relation``: a relation name stands here, so a keyword found is the error's ``relation_word``."""
         token = self.peek()
         found = f"'{token.raw}'" if token is not None else "the end of the text"
-        return _StatementSyntax(f"{detail}, found {found}", self.here())
+        word = token.raw if relation and token is not None and token.kind == "word" else None
+        return _StatementSyntax(f"{detail}, found {found}", self.here(), relation_word=word)
 
     def at(self, *words: str, ahead: int = 0) -> bool:
         token = self.peek(ahead)
@@ -5254,10 +5257,10 @@ class _StatementParser:
         following = self.tokens[i + 1] if i + 1 < len(self.tokens) else None
         return not (word in _CALLABLE_CLAUSE_WORDS and following is not None and following.raw == "(")
 
-    def name(self, what: str) -> SqlName:
+    def name(self, what: str, *, relation: bool = False) -> SqlName:
         token = self.peek()
         if token is None or token.kind not in ("word", "ident") or (token.kind == "word" and self.is_clause_word(self.pos)):
-            raise self.fail(f"expected {what}" + (f"; {_WITH_HINT}" if self.at("with") else ""))
+            raise self.fail(f"expected {what}" + (f"; {_WITH_HINT}" if self.at("with") else ""), relation=relation)
         self.pos += 1
         if token.kind == "ident":
             return SqlName(name=token.raw[1:-1].replace('""', '"'), quoted=True)
@@ -5484,10 +5487,10 @@ class _StatementParser:
             return DerivedTable(query=query, alias=self.alias(), start=start)
         if self.at("unnest") and self.at_sym("(", ahead=1):
             return self.unnest(start)
-        parts = [self.name("a relation")]
+        parts = [self.name("a relation", relation=True)]
         while self.at_sym("."):
             self.pos += 1
-            parts.append(self.name("a relation"))
+            parts.append(self.name("a relation", relation=True))
         return TableName(parts=tuple(parts), alias=self.alias(), start=start)
 
     def unnest(self, start: int) -> UnnestTable:
@@ -5942,10 +5945,10 @@ class _StatementParser:
 
     def describe(self) -> SqlDescribe:
         self.expect("describe")
-        parts = [self.name("a relation name")]
+        parts = [self.name("a relation name", relation=True)]
         while self.at_sym("."):
             self.pos += 1
-            parts.append(self.name("a relation name"))
+            parts.append(self.name("a relation name", relation=True))
         if self.peek() is not None:
             raise self.fail("DESCRIBE takes one relation name")
         return SqlDescribe(relation=tuple(parts))
@@ -6199,7 +6202,8 @@ def parse_statement(text: str) -> SqlQuery | SqlDescribe:
         parser = _StatementParser(text, tokens)
         return parser.describe() if tokens[0].word() == "describe" else parser.whole()
     except _StatementSyntax as problem:
-        raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position) from None
+        raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position,
+                                   relation_word=problem.relation_word) from None
     except RecursionError:
         raise SlayerSqlSyntaxError(detail="the statement nests too deeply to read", position=0) from None
 

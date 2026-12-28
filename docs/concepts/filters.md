@@ -288,9 +288,12 @@ passed at run time wins over the query's `variables`. Those win over the dataset
   [Time](time.md#time-bounds-do-not-clip-the-window).
 - **`not` on a to-many dataset does not mean "has none".** In a query on `customers`,
   `not tweets.content like '%jaffle%'` drops customers with no tweets. Add `or tweets.id is null` to keep them.
-- **Every `.value` condition on one list tests the same element.** `list.value = 'a' and list.value = 'b'` is never
-  true. Use `contains_all` instead.
-- **A whole list is the set of its distinct elements.** `['a', 'b', 'a']` equals `['b', 'a']`.
+- **On a list, every `.value` condition tests the same element, and a whole list is the set of its distinct
+  elements.** `list.value = 'a' and list.value = 'b'` is never true, so use `contains_all`. `['a', 'b', 'a']` equals
+  `['b', 'a']`.
+- **A filter on a value the field never held warns.** If a field's sampled values are complete and lack the value,
+  the result carries an `absent_value` warning, often with a "did you mean". The query still runs, because the
+  samples may be out of date.
 
 ## See also
 

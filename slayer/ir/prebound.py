@@ -30,7 +30,7 @@ from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_walker import resolved_terminal
 from slayer.core.keys import KeyPath, TimeTruncKey, ValueKey
 from slayer.core.models import SlayerDataset
-from slayer.core.warnings import DateOnlyMidnightWarning
+from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning
 from slayer.ir.bound import BoundFilter, DeclaredMetric, GranularityConflict, OrderSpec, WholeListRead
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -124,6 +124,7 @@ class PreboundQuery(BaseModel):
     granularity_conflicts: List[GranularityConflict] = Field(default_factory=list)
     whole_list_reads: List[WholeListRead] = Field(default_factory=list)
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
+    absent_values: List[AbsentValueWarning] = Field(default_factory=list)
     # A stage rewritten from a concept query: its population as written, which its column names drop.
     written_population: Optional[str] = None
     #: A stage whose column names a SLayer SQL statement's lowering added, not its author.

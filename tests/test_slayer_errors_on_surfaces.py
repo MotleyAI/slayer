@@ -28,6 +28,7 @@ from slayer.mcp.server import create_mcp_server
 from tests._cli_inprocess import run_cli_in_process
 from tests._ossie_l3_binding_fixtures import retail_store, routed
 from tests._slayer_sql_fixtures import run, scott_engine
+from tests._slayer_sql_suggestion_fixtures import shop_engine
 from tests._slayer_sql_surfaces import MEASURE_MISUSE, open_store, scott_store, store_dir
 
 TOP = "SELECT emp.deptno, AGG(emp.top_sal) AS t FROM scott_model.emp GROUP BY 1 ORDER BY 1"
@@ -50,6 +51,14 @@ RAISING: dict[str, tuple[str, dict[str, Any]]] = {
                            "FROM scott_model.emp", {}),
     "SubqueryCardinalityError": ("SELECT ename, (SELECT x.ename FROM scott_model.emp x WHERE x.deptno = e.deptno) "
                                  "AS other FROM scott_model.emp e", {}),
+}
+#: SLayer SQL errors carrying a guess, over the shop store: id → (statement, class, attributes it must carry).
+SUGGESTING: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "relation": ("SELECT 1 AS x FROM ordrs", "SlayerSqlRelationError", {"suggestion": "Did you mean 'orders'?"}),
+    "column": ("SELECT SUM(order_totl) FROM orders", "SlayerSqlColumnError",
+               {"suggestion": "Did you mean 'order_total'?"}),
+    "keyword relation": ("SELECT 1 AS x FROM order", "SlayerSqlSyntaxError",
+                         {"suggestion": "Did you mean 'orders'?", "relation_word": "order"}),
 }
 UNREACHED = {"population": "emp", "dimensions": ["salgrade.grade"], "metrics": ["emp.emp_count"]}
 
@@ -116,6 +125,44 @@ def test_every_slayer_sql_error_round_trips_through_the_codec(raised_errors: dic
     assert type(back) is type(error)
     assert str(back) == str(error)
     assert public(back) == public(error)
+
+
+@pytest.fixture(scope="module")
+def shop_base(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    base = tmp_path_factory.mktemp("errors_shop")
+
+    async def build() -> None:
+        async with shop_engine("duckdb", base):
+            pass
+
+    asyncio.run(build())
+    return base
+
+
+@pytest.mark.parametrize("case", sorted(SUGGESTING))
+async def test_a_guess_round_trips_through_the_codec(shop_base: Path, case: str) -> None:
+    text, name, carried = SUGGESTING[case]
+    error = await _local_error(shop_base, text)
+    assert type(error).__name__ == name
+    assert {k: getattr(error, k, None) for k in carried} == carried
+    body = json.loads(json.dumps(encode(error)))
+    back = decode(body)
+    assert type(back) is type(error)
+    assert str(back) == str(error)
+    assert public(back) == public(error)
+
+
+@pytest.mark.parametrize("case", sorted(SUGGESTING))
+async def test_a_guess_round_trips_over_http(shop_base: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    text, name, carried = SUGGESTING[case]
+    local = await _local_error(shop_base, text)
+    routed(monkeypatch, create_app(storage=open_store(shop_base)))
+    client = SlayerClient(url="http://testserver")
+    with pytest.raises(SlayerError) as remote:
+        await client.execute_slayer_sql(text)
+    assert type(remote.value).__name__ == name
+    assert {k: getattr(remote.value, k, None) for k in carried} == carried
+    assert public(remote.value) == public(local)
 
 
 def test_an_attribute_the_codec_cannot_write_goes_as_its_text() -> None:

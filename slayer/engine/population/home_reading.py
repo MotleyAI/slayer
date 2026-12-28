@@ -350,7 +350,8 @@ def _spine_route(
             if e.to == TIME_SPINE_DATASET and e.product is None]
     if len(hops) > 1:  # parallel hops to the spine are refused
         raise AmbiguousRelationshipPathError(source_dataset=home.name, target_dataset=TIME_SPINE_DATASET,
-                                             candidates=hops, token=TIME_SPINE_DATASET)
+                                             candidates=hops, token=TIME_SPINE_DATASET,
+                                             source_spelling=home.spelling)
     return home_spine_route(root_dataset=home, datasets_by_name=datasets_by_name, leaf=leaf, fanning=fanning)
 
 

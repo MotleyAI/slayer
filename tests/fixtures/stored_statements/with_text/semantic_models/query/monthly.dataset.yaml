@@ -1,0 +1,44 @@
+version: 0.3.0.dev0
+dataset:
+  name: monthly
+  source: monthly
+  description: ''
+  fields:
+  - name: m
+    expression:
+      sql: m
+    datatype: Date
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: m
+        fingerprint: fd70e5caf3d7ff5cbbd2ecb03cd0011934cbb9ed8440703312e79b9fb581d0a0
+        kind: field
+        field:
+          granularity: month
+  - name: total
+    expression:
+      sql: total
+    datatype: Decimal
+  unique_keys:
+  - - m
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: monthly
+      fingerprint: 0acfeba002914c85ed8d81d863849ec691bc64138af0c832aa1de8071e0e6dd5
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          time_dimensions:
+          - field: emp.hiredate
+            alias: m
+            granularity: month
+        source_statement: SELECT date_trunc('month', emp.hiredate) AS m, SUM(emp.sal) AS total FROM emp GROUP BY 1

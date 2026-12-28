@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import difflib
 import os
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -12,7 +11,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
+from typing import Any, Callable, Dict, Final, Iterable, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -90,7 +89,7 @@ from slayer.core.relationship_walker import (
     walk_miss,
     walk_terminal,
 )
-from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
+from slayer.core.names import did_you_mean, match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
     Aggregation,
@@ -1210,13 +1209,12 @@ def _variable_literal(name: str, value: object) -> Literal:
 
 
 def _name_suggestion(*, name: str, dataset: "SlayerDataset") -> str | None:
-    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics."""
+    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics, hidden ones included."""
     known = sorted(
         {c.name for c in dataset.fields}
         | {m.name for m in dataset.metrics if m.name is not None}
     )
-    match = difflib.get_close_matches(word=name, possibilities=known, n=1)
-    return f"Did you mean '{match[0]}'?" if match else None
+    return did_you_mean(name=name, candidates=known)
 
 
 def _resolve_ref(
@@ -1261,7 +1259,7 @@ def _resolve_ref(
     raise UnknownReferenceError(
         name=name,
         scope_kind="DatasetScope",
-        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
+        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields if not c.hidden]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
 
@@ -1932,8 +1930,8 @@ def _unresolved_dotted_error(
     """Error: a dotted leaf matching neither field nor saved metric; names
     both namespaces and offers close matches."""
     dotted = ".".join(parts)
-    fields = [c.name for c in terminal_dataset.fields]
-    metrics = [m.name for m in terminal_dataset.metrics if m.name]
+    fields = [c.name for c in terminal_dataset.fields if not c.hidden]
+    metrics = [m.name for m in terminal_dataset.metrics if m.name and not m.hidden]
     # A list child's identity is minted: name it by the list path the user wrote.
     label = ".".join(parts[:-1]) if terminal_dataset.list_of is not None else terminal_dataset.spelling
     detail = (
@@ -1964,19 +1962,9 @@ def _rerooted_bundle(
     })
 
 
-def _resolve_saved_metric(
-    *,
-    metric: DatasetMetric,
-    terminal_dataset: SlayerDataset,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    metric_ctx: MetricResolutionCtx,
-    host_path: KeyPath | Callable[[], KeyPath],
-) -> ValueKey:
-    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
-    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
-    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
-    through ``host_path``."""
+def _metric_descent(metric: DatasetMetric, *, terminal_dataset: SlayerDataset,
+                    metric_ctx: MetricResolutionCtx) -> MetricResolutionCtx:
+    """``metric_ctx`` one saved ``metric`` deeper, refusing a metric that cannot bind, a cycle or too deep a chain."""
     _check_evaluable(metric, dataset=terminal_dataset)
     if metric.binding_error is not None:
         raise metric.binding_error
@@ -1995,6 +1983,24 @@ def _resolve_saved_metric(
         raise MetricRecursionLimitError(
             chain=_fmt_metric_chain(child.chain), limit=metric_ctx.depth_limit,
         )
+    return child
+
+
+def _resolve_saved_metric(
+    *,
+    metric: DatasetMetric,
+    terminal_dataset: SlayerDataset,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    metric_ctx: MetricResolutionCtx,
+    host_path: KeyPath | Callable[[], KeyPath],
+) -> ValueKey:
+    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
+    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
+    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
+    through ``host_path``."""
+    child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
+    assert metric.name is not None  # a saved metric is named
     records = _bind_records.get()
     if records is not None:
         records.metrics[(terminal_dataset.name, metric.name)] = None
@@ -2002,10 +2008,11 @@ def _resolve_saved_metric(
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
+    stored = presence is None and metric.name not in terminal_dataset.query_local_names
     if presence is not None:
         # Read as the query reads its stage, anchored as written.
         parsed = _qualified(parsed, stage=terminal_dataset.spelling)
-    elif metric.name not in terminal_dataset.query_local_names:
+    elif stored:
         # A stored definition never sees a query's extensions.
         bundle = bundle.definition_view()
         terminal_dataset = terminal_dataset.definition_view()
@@ -2016,6 +2023,7 @@ def _resolve_saved_metric(
     if host_path == ():
         # Bare/local: metric lives on the host; bind inline at this scope.
         bound = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child)
+        bound = _stored_literals(bound) if stored else bound
         return bound if presence is None else _present_only(bound, presence=presence)
     # Cross-dataset: bind against the target, then read it from the host.
     target_scope = DatasetScope(population=terminal_dataset)
@@ -2025,7 +2033,14 @@ def _resolve_saved_metric(
         metric_ctx=child,
     )
     route = host_path if callable(host_path) else (lambda: cast(Tuple[str, ...], host_path))
-    return compose_frame(bound, frame=terminal_dataset.name, host_path=route)
+    return compose_frame(_stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host_path=route)
+
+
+def _stored_literals(key: ValueKey) -> ValueKey:
+    """``key`` with each literal (and time-point text) marked as a stored definition's."""
+    if isinstance(key, (LiteralKey, TimePointCmpKey)) and not key.stored:
+        key = key.model_copy(update={"stored": True})
+    return key if isinstance(key, LiteralKey) else cast(ValueKey, key.map_children(_stored_literals))
 
 
 def _resolve_dotted_star(
@@ -3056,20 +3071,33 @@ def _reads_a_field(key: object) -> bool:
     )
 
 
-def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+def callable_names(*, aggregations: Iterable[str], granularities: Iterable[str]) -> List[str]:
+    """Every name a call may have: ``aggregations``, the scalar functions, date parts and transforms, and the time
+    granularities plus a datasource's ``granularities``."""
+    return sorted({*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *GRANULARITY_NAMES,
+                   *granularities})
+
+
+def unknown_function_error(name: str, *, aggregations: Iterable[str],
+                           granularities: Iterable[str]) -> UnknownFunctionError:
     """Unknown callable ``name``: the callable categories and a close match."""
-    granularities = sorted(GRANULARITY_NAMES | set(bundle.granularities))
-    callable_names = [*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *granularities]
-    match = difflib.get_close_matches(word=name, possibilities=sorted(set(callable_names)), n=1)
-    hint = f" Did you mean '{match[0]}'?" if match else ""
+    aggregations = sorted(set(aggregations))
+    known_granularities = sorted(GRANULARITY_NAMES | set(granularities))
+    guess = did_you_mean(name=name, candidates=callable_names(aggregations=aggregations,
+                                                              granularities=known_granularities))
+    hint = f" {guess}" if guess else ""
     suggestion = unknown_call_hint(name) or (
-        f"Known: aggregations {sorted(aggregations)}, scalar functions "
+        f"Known: aggregations {aggregations}, scalar functions "
         f"{sorted(SCALAR_FUNCTIONS)}, transforms {sorted(ALL_TRANSFORMS)}, time "
-        f"granularities {granularities}."
+        f"granularities {known_granularities}."
     )
     return UnknownFunctionError(
         name=name, location=None, summary=f"Unknown function '{name}'.{hint}", suggestion=suggestion,
     )
+
+
+def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+    return unknown_function_error(name, aggregations=aggregations, granularities=bundle.granularities)
 
 
 def _validate_agg_eligibility(

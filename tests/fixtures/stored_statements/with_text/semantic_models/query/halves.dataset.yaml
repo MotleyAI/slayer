@@ -1,0 +1,44 @@
+version: 0.3.0.dev0
+dataset:
+  name: halves
+  source: halves
+  description: ''
+  fields:
+  - name: h
+    expression:
+      sql: h
+    datatype: Date
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: h
+        fingerprint: eaa1df1736922621d45da7b31a4f9af12a6337217b13961680e161c67bd2edb6
+        kind: field
+        field:
+          granularity: half
+  - name: total
+    expression:
+      sql: total
+    datatype: Decimal
+  unique_keys:
+  - - h
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 6
+      entity: halves
+      fingerprint: 2aedfd8c7b587a4b789c6718d10eb92ee9140a6c84efb9aa17684eaac28c42f3
+      kind: dataset
+      source:
+        source_queries:
+        - version: 26
+          population: emp
+          metrics:
+          - metric: SUM(emp.sal)
+            alias: total
+          time_dimensions:
+          - field: emp.hiredate
+            alias: h
+            granularity: half
+        source_statement: SELECT date_trunc('half', emp.hiredate) AS h, SUM(emp.sal) AS total FROM emp GROUP BY 1

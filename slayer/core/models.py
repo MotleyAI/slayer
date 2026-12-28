@@ -1573,6 +1573,8 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
+    # Runtime-only: the source name an inherited edge gave up to another edge of its stage.
+    _lost_name: str | None = PrivateAttr(default=None)
     # Runtime-only: the condition as the datasource's own SQL once resolved, or why it cannot run there.
     _native_condition: str | None = PrivateAttr(default=None)
     _native_instant: str | None = PrivateAttr(default=None)
@@ -1605,9 +1607,14 @@ class DatasetRelationship(DatasetPart):
     def inherited_from(self) -> RelationshipOrigin | None:
         return self._inherited_from
 
-    def as_inherited(self, origin: RelationshipOrigin) -> "DatasetRelationship":
+    @property
+    def lost_name(self) -> str | None:
+        return self._lost_name
+
+    def as_inherited(self, origin: RelationshipOrigin, *, lost_name: str | None = None) -> "DatasetRelationship":
         out = self.model_copy()
         out._inherited_from = origin
+        out._lost_name = lost_name
         return out
 
     @property
@@ -1956,6 +1963,9 @@ class SlayerDataset(DatasetPart):
     # Kind of DB object a table ``source`` names; only auto-ingestion sets it. ``None`` = unknown.
     source_kind: Optional[ObjectKind] = None
     source_queries: Annotated[_SourceQueries, BeforeValidator(_coerce_source_queries)] = None
+    source_statement: str | None = Field(
+        default=None,
+        description="The SLayer SQL statement source_queries was saved from, as written; saved alone, its stages.")
     composite: CompositeDefinition | None = Field(
         default=None, description="The member datasets it is composed of, and its rows. Exclusive with source.")
     primary_key: list[str] = Field(
@@ -2304,6 +2314,9 @@ class SlayerDataset(DatasetPart):
             )
         if self.source is not None and not self.source.strip():
             raise ValueError(f"Dataset '{self.name}': source must name a table or hold a query; got {self.source!r}.")
+        if self.source_statement is not None and not self.source_queries:
+            raise ValueError(f"Dataset '{self.name}': source_statement is the statement source_queries was saved from; "
+                             "save the statement as source_queries, or give both.")
         modes = (("source", self.source), ("source_queries", self.source_queries), ("composite", self.composite))
         populated = [k for k, v in modes if v]
         if len(populated) != 1:
@@ -2458,7 +2471,7 @@ class SlayerDataset(DatasetPart):
     def assign_table(self, table: str) -> None:
         """Read SLayer table name ``table`` (a deprecated ``sql_table``'s reading) as the source, spelled for the
         datasource's dialect at save; clears ``source_queries`` and ``composite``."""
-        self.assign(source=table.strip(), source_queries=None, composite=None)
+        self.assign(source=table.strip(), source_queries=None, source_statement=None, composite=None)
         self._table = vocabulary.held_table({"sql_table": table})
 
     @property
