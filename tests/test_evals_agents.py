@@ -47,7 +47,10 @@ from tests._read_only_storage_fixtures import READ_ONLY_TOOLS, changed, snapshot
 COLUMNS_SENTENCE = "Your query must return these columns, named exactly so; it may return others:"
 QUERY_CALL = {"call": "query", "arguments": {**REVENUE_QUERY, "format": "json"}}
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="process checks read /proc")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason="process checks read /proc"),
+    pytest.mark.nightly(group="evals-agents"),  # each test spawns an agent and a server: CPU-heavy for the unit shards
+]
 
 
 async def _run(tmp_path: Path, agent: dict[str, Any], *cases: dict[str, Any], env: dict[str, str] | None = None,

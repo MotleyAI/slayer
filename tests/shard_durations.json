@@ -1077,7 +1077,7 @@
  "tests/test_error_messages.py": 0.36,
  "tests/test_error_mode_association_refusal.py": 1.12,
  "tests/test_errors_hierarchy.py": 0.38,
- "tests/test_evals_agents.py": 453.42,
+ "tests/test_evals_agents.py": 1360.26,
  "tests/test_evals_command.py": 189.92,
  "tests/test_evals_declaration.py": 13.96,
  "tests/test_evals_grading.py": 63.22,
