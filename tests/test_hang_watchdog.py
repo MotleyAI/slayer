@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -25,6 +26,19 @@ _SIGNAL_PROOF_SLEEP = """
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
         time.sleep(20)
 """
+# Blocked before pytest-timeout arms its timer, so a setup slowed by host load cannot take the signal.
+_SIGNAL_PROOF_CONFTEST = textwrap.dedent("""
+    import signal
+
+    import pytest
+
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_protocol(item):
+        if item.name == "test_signal_proof":
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        return (yield)
+""")
 _FAILED_THEN_STUCK_TEARDOWN = """
     import signal
     import time
@@ -136,6 +150,7 @@ class TestStallReport:
         assert not [line for line in lines if busy in line]
 
     def test_crashed_test_leaves_the_in_flight_list(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_ok="""
             import time
 
@@ -345,6 +360,7 @@ class TestStackDump:
 
 class TestHardBound:
     def test_signal_proof_test_crashes_its_worker_alone(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_ok="""
             def test_one():
                 pass
@@ -431,6 +447,7 @@ class TestHardBound:
 
     @pytest.mark.parametrize("marker", ["timeout(1)", "timeout(timeout=1)", "timeout(timeout=1, method='signal')"])
     def test_marker_timeout_overrides_the_command_line(self, project: pytest.Pytester, marker: str) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_marked=f"""
             import signal
             import time
@@ -449,6 +466,27 @@ class TestHardBound:
         )
         assert _crashed(result, "test_marked.py::test_signal_proof"), result.outlines
         assert len(_reports(reports, r"hard-timeout-gw0-\d+\.txt")) == 1
+
+    def test_a_setup_slower_than_the_timeout_still_reaches_the_hard_bound(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
+        project.makepyfile(test_slow_setup="""
+            import time
+
+            import pytest
+
+
+            @pytest.fixture
+            def slow():
+                time.sleep(2)
+
+
+            def test_signal_proof(slow):
+                time.sleep(20)
+        """)
+        result = _run(
+            project, "-n", "1", "--timeout=1", "--hard-timeout-grace", "1", "--hang-report-dir", str(project.path / "reports"),
+        )
+        assert _crashed(result, "test_slow_setup.py::test_signal_proof"), result.outlines
 
     @pytest.mark.parametrize(("marker", "options"), [
         ("", ("--timeout=1", "-o", "timeout_func_only=true")),
@@ -561,6 +599,7 @@ class TestWorksteal:
         assert "test_block.py::test_blocks_b" in dump
 
     def test_hard_bound(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_ok="""
             def test_one():
                 pass
@@ -581,7 +620,7 @@ class TestWorksteal:
     def test_killed_worker_queue_is_redistributed_and_the_replacement_keeps_the_deadline(
         self, project: pytest.Pytester,
     ) -> None:
-        project.makeconftest("""
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST + textwrap.dedent("""
             import time
             from pathlib import Path
 
@@ -590,7 +629,7 @@ class TestWorksteal:
                 workerinput = getattr(config, "workerinput", None)
                 name = "controller" if workerinput is None else workerinput["workerid"]
                 Path(str(config.rootpath)).joinpath(f"start-{name}.txt").write_text(repr(time.time()))
-        """)
+        """))
         queued = 80
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_queue=f"""
             import time
