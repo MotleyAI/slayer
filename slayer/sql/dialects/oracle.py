@@ -34,6 +34,7 @@ from slayer.sql.naming_bijection import encode_quotes
 from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     _INTERVAL_UNITS,
     DEFAULT_DECIMAL_PRECISION,
     FALSE_WORDS,
@@ -574,6 +575,7 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 
 
 class OracleDialect(SqlDialect):
+    correlated_reads: CorrelatedReads = CorrelatedReads.JOIN_ON
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
 
     def greatest_value(self, datatype: DataType) -> Expr:
@@ -634,7 +636,7 @@ class OracleDialect(SqlDialect):
         return "SELECT MAX(version) FROM product_component_version WHERE product LIKE 'Oracle%'"
 
     def parse_server_profile(
-        self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
+        self, *, base_row: Sequence[Any] | None,
         time_row: Sequence[Any] | None = None,
     ) -> ServerProfile:
         text = base_row[0] if base_row else None

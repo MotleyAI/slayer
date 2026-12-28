@@ -12,7 +12,7 @@ slayer <command> [options]
 | --- | --- |
 | [Connect data](#connect-data) | [`datasources`](#slayer-datasources) · [`ingest`](#slayer-ingest) · [`validate-datasets`](#slayer-validate-datasets) |
 | [Model data](#model-data) | [`datasets`](#slayer-datasets) · [`semantic-models`](#slayer-semantic-models) · [`ontologies`](#slayer-ontologies) · [`ontology-mappings`](#slayer-ontology-mappings) |
-| [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) |
+| [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) · [`eval`](#slayer-eval) |
 | [Run a server](#run-a-server) | [`serve`](#slayer-serve) · [`mcp`](#slayer-mcp) · [`pg-serve`](#slayer-pg-serve) · [`flight-serve`](#slayer-flight-serve) |
 | [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-lookml`](#slayer-import-lookml) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
 | [Maintain](#maintain) | [`storage`](#slayer-storage) · [`usage-reporting`](#slayer-usage-reporting) · [`otel`](#slayer-otel) |
@@ -561,6 +561,28 @@ slayer memory save --learning <value>
 | <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON, a SLayer SQL statement, or @file. It is saved with the note, and its names link the note. Give this or `--entities`. |
 | <span style="white-space: nowrap">`--id <value>`</span> | A name for the memory, e.g. 'kb.policy.42'. Any non-empty text without ':', '/', '?', '#' or spaces. Without it, the memory gets the next number. Saving with an existing id replaces that memory. |
 | <span style="white-space: nowrap">`--description <value>`</span> | A short preview of at most 500 characters. `slayer search` and `slayer inspect` show it instead of the whole note. Without it, they show the first paragraph of `--learning`. |
+
+### `slayer eval`
+
+Run the evals of the given files: each case's question is put to each agent, which answers it with a read-only SLayer MCP server; the answer is graded. See [concepts/evals.md](../concepts/evals.md).
+
+```text
+slayer eval <FILE>... [options]
+```
+
+```bash
+slayer eval evals.yaml --storage slayer.db
+slayer eval agents.yaml evals.yaml --select 'revenue*' --agents claude
+slayer eval evals.yaml --concurrency 2 --output trials.jsonl
+```
+
+| Argument or option | Description |
+| --- | --- |
+| <span style="white-space: nowrap">`<FILE>...`</span> | Eval files (YAML) declaring agents and evals. |
+| <span style="white-space: nowrap">`--select <SELECTOR>`</span> | Evals or eval.case names to run, globs allowed (default: all). |
+| <span style="white-space: nowrap">`--agents <NAMES>`</span> | Comma-separated agent names: run each selected eval with only these of its agents. |
+| <span style="white-space: nowrap">`--concurrency <value>`</span> | Trials run at once. Default: `4`. |
+| <span style="white-space: nowrap">`--output <value>`</span> | The JSON Lines file of trial records, emptied first. Default: `eval_trials.jsonl`. |
 
 ## Run a server
 

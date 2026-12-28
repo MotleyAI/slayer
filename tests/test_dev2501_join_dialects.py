@@ -18,6 +18,7 @@ from tests._dev2243_fixtures import store_document
 from tests._dev2501_fixtures import KINDS, join, joined, self_join
 from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text, placed_model
+from tests._to_many_restrictions import outer_reads
 
 #: The datasource type each Tier-1 engine is configured as.
 DS_TYPE = {"tsql": "mssql"}
@@ -106,10 +107,10 @@ async def test_a_filter_across_aliases_reads_each_alias_row_once(tmp_path: Path,
     assert "__slayer_spine" not in tree.sql(dialect=sqlglot_name(engine))
 
 
-async def test_a_filter_across_aliases_is_an_uncorrelated_membership_on_clickhouse(tmp_path: Path) -> None:
+async def test_a_filter_across_aliases_is_uncorrelated_on_clickhouse(tmp_path: Path) -> None:
     tree = await _sql("clickhouse", tmp_path, _ACROSS_ALIASES)
     assert not list(tree.find_all(exp.Exists)), tree.sql()
-    assert any(isinstance(node.args.get("query"), exp.Subquery) for node in tree.find_all(exp.In)), tree.sql()
+    assert not outer_reads(tree.sql(dialect="clickhouse"), read="clickhouse"), tree.sql()
 
 
 async def test_clickhouse_pads_a_compound_operand_field_unwrapped(tmp_path: Path) -> None:

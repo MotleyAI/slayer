@@ -63,7 +63,7 @@ class TestParse:
         assert ORACLE.parse_server_profile(base_row=row).version is None
 
     def test_parsing_never_raises_on_extra_rows(self) -> None:
-        profile = ORACLE.parse_server_profile(base_row=("21.3.0.0.0",), correlated_row=(1,), time_row=(1,))
+        profile = ORACLE.parse_server_profile(base_row=("21.3.0.0.0",), time_row=(1,))
         assert profile.version == (21, 3, 0)
 
 

@@ -15,7 +15,6 @@ from slayer.database.client import SlayerSQLClient
 from slayer.sql.dialects.base import ServerProfile
 from tests._ch_fake_http import (
     CH_TIMEOUT_KEY,
-    CORRELATED_SQL,
     PROFILE_SQL,
     TIME_SQL,
     FakeClickHouse,
@@ -57,27 +56,8 @@ class TestProfileContents:
         with fake_ch_engine(fake) as engine:
             route_engine(monkeypatch, engine)
             profile = _profile(_client())
-        assert (profile.version, profile.readonly, profile.correlated_subqueries) == ((25, 8, 3), 1, True)
-        assert fake.statements() == [PROFILE_SQL, CORRELATED_SQL, TIME_SQL]
-
-    @pytest.mark.parametrize("version", ["24.8.14.10459", "25.3.1.1"])
-    def test_no_correlated_statement_below_25_4(self, monkeypatch: pytest.MonkeyPatch, version: str) -> None:
-        fake = FakeClickHouse(version=version, readonly=1)
-        with fake_ch_engine(fake) as engine:
-            route_engine(monkeypatch, engine)
-            profile = _profile(_client())
-        assert profile.correlated_subqueries is None
-        assert profile.readonly == 1
-        assert fake.statements() == [PROFILE_SQL]
-
-    @pytest.mark.parametrize(("version", "parsed"), [("25.4.1.1", (25, 4, 1)), ("26.1.2.3", (26, 1, 2))])
-    def test_correlated_statement_from_25_4(self, monkeypatch: pytest.MonkeyPatch, version: str, parsed: tuple[int, int]) -> None:
-        fake = FakeClickHouse(version=version, readonly=1, correlated=False)
-        with fake_ch_engine(fake) as engine:
-            route_engine(monkeypatch, engine)
-            profile = _profile(_client())
-        assert profile == ServerProfile(version=parsed, readonly=1, correlated_subqueries=False)
-        assert fake.correlated_checks() == 1
+        assert (profile.version, profile.readonly, profile.correlated_subqueries) == ((25, 8, 3), 1, None)
+        assert fake.statements() == [PROFILE_SQL, TIME_SQL]
 
     def test_profile_probes_carry_no_timeout_setting(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeClickHouse(version="25.8.3.1")
@@ -85,7 +65,6 @@ class TestProfileContents:
             route_engine(monkeypatch, engine)
             _client().execute_sync("SELECT 1", timeout_seconds=30)
         assert CH_TIMEOUT_KEY not in fake.params_for(PROFILE_SQL)[0]
-        assert CH_TIMEOUT_KEY not in fake.params_for(CORRELATED_SQL)[0]
         assert fake.params_for("SELECT 1")[0][CH_TIMEOUT_KEY] == 30
 
     def test_non_clickhouse_has_empty_profile(self) -> None:
@@ -94,47 +73,6 @@ class TestProfileContents:
             assert _profile(client) == ServerProfile()
         finally:
             client.close()
-
-
-class TestCorrelatedProbeFailure:
-    def test_field_unknown_and_timeout_still_applies(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeClickHouse(version="25.8.3.1", readonly=0, fail_correlated=True)
-        with fake_ch_engine(fake) as engine:
-            route_engine(monkeypatch, engine)
-            client = _client()
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", SlayerStatementTimeoutSkippedWarning)
-                result = client.execute_sync("SELECT 1", timeout_seconds=30)
-            profile = _profile(client)
-        assert result.warnings == []
-        assert fake.params_for("SELECT 1")[0][CH_TIMEOUT_KEY] == 30
-        assert profile.version == (25, 8, 3)
-        assert profile.readonly == 0
-        assert profile.correlated_subqueries is None
-
-    def test_time_probe_still_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeClickHouse(version="25.8.3.1", readonly=1, fail_correlated=True, time_types=True)
-        with fake_ch_engine(fake) as engine:
-            route_engine(monkeypatch, engine)
-            profile = _profile(_client())
-        assert profile.time_types is True
-        assert profile.correlated_subqueries is None
-
-    def test_sync_time_probe_still_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeClickHouse(version="25.8.3.1", fail_correlated=True, time_types=True)
-        with fake_ch_engine(fake) as engine:
-            route_engine(monkeypatch, engine)
-            _client().execute_sync("SELECT 1")
-        assert fake.params_for(TIME_SQL) != []
-
-    def test_partial_profile_is_not_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeClickHouse(version="25.8.3.1", fail_correlated=True)
-        with fake_ch_engine(fake) as engine:
-            route_engine(monkeypatch, engine)
-            client = _client()
-            for _ in range(2):
-                _profile(client)
-        assert fake.correlated_checks() == 2
 
 
 class TestCachedProfile:
@@ -171,8 +109,8 @@ class TestOneFillPerEngine:
             route_engine(monkeypatch, engine)
             _client().execute_sync("SELECT 1")
             profile = _profile(_client())
-        assert profile == ServerProfile(version=(25, 8, 3), readonly=1, correlated_subqueries=True)
-        assert (fake.permission_checks(), fake.correlated_checks()) == (1, 1)
+        assert profile == ServerProfile(version=(25, 8, 3), readonly=1)
+        assert (fake.permission_checks(), fake.correlated_checks()) == (1, 0)
 
     def test_server_profile_fill_reused_by_execution(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeClickHouse(version="25.8.3.1", readonly=1, correlated=True)
@@ -185,7 +123,7 @@ class TestOneFillPerEngine:
         assert [w.reason for w in result.warnings] == ["readonly_user"]
         assert any(isinstance(w.message, SlayerStatementTimeoutSkippedWarning) for w in record)
         assert CH_TIMEOUT_KEY not in fake.params_for("SELECT 1")[0]
-        assert (fake.permission_checks(), fake.correlated_checks()) == (1, 1)
+        assert (fake.permission_checks(), fake.correlated_checks()) == (1, 0)
 
     def test_concurrent_threads_fill_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeClickHouse(version="25.8.3.1", readonly=1, correlated=True, permission_delay=0.05)
@@ -212,7 +150,7 @@ class TestOneFillPerEngine:
                 t.join(timeout=30)
             assert not any(t.is_alive() for t in threads)
         assert errors == []
-        assert (fake.permission_checks(), fake.correlated_checks()) == (1, 1)
+        assert (fake.permission_checks(), fake.correlated_checks()) == (1, 0)
 
 
 class TestNoReentry:
@@ -222,7 +160,7 @@ class TestNoReentry:
             route_engine(monkeypatch, engine)
             client = _client()
             _within(10, lambda: client.execute_sync("SELECT 1", timeout_seconds=30))
-        assert fake.statements() == [PROFILE_SQL, CORRELATED_SQL, TIME_SQL, "SELECT 1"]
+        assert fake.statements() == [PROFILE_SQL, TIME_SQL, "SELECT 1"]
 
     def test_async_execution_fill_does_not_deadlock(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeClickHouse(version="25.8.3.1", readonly=0, correlated=False)
@@ -230,7 +168,7 @@ class TestNoReentry:
             route_engine(monkeypatch, engine)
             client = _client()
             _within(10, lambda: asyncio.run(client.execute("SELECT 1", timeout_seconds=30)))
-        assert fake.statements() == [PROFILE_SQL, CORRELATED_SQL, TIME_SQL, "SELECT 1"]
+        assert fake.statements() == [PROFILE_SQL, TIME_SQL, "SELECT 1"]
 
     def test_server_profile_fill_does_not_deadlock(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeClickHouse(version="25.8.3.1", readonly=0, correlated=False)
@@ -238,4 +176,4 @@ class TestNoReentry:
             route_engine(monkeypatch, engine)
             client = _client()
             _within(10, lambda: _profile(client))
-        assert fake.statements() == [PROFILE_SQL, CORRELATED_SQL, TIME_SQL]
+        assert fake.statements() == [PROFILE_SQL, TIME_SQL]
