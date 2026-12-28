@@ -50,7 +50,8 @@ from a file: `slayer query @list.json`.
 ### Group a stage by a related dataset
 
 A stage that returns a key as a plain dimension keeps that key's relationships. `per_customer` returns
-`orders.customer_id`, so the last stage can group by `customers.loyalty_tier`.
+`orders.customer_id`, so the last stage can group by `customers.loyalty_tier`. A relationship's name reaches its
+target from the stage, and the dataset the relationship comes from is reached by that dataset's name.
 
 ```json
 [
@@ -248,6 +249,7 @@ Columns are matched by position. The result takes the column names of the first 
 |-----|------|--------------|
 | `source_queries` | list | The saved query list. A single query is a list of one. |
 | `query_variables` | object | Default values for the `{placeholders}` in `source_queries`. |
+| `source_statement` | string | The [SLayer SQL](../interfaces/slayer-sql.md#where-a-query-is-saved) statement the query was saved from, as written. |
 
 SLayer fills in the dataset's fields when you save it, one for each column of the last stage.
 

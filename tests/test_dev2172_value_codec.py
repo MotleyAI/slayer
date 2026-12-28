@@ -19,9 +19,10 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.api.server import create_app
 from slayer.core.enums import DataType
-from slayer.core.format import JsonText, encode_json, encode_text
+from slayer.core.format import JsonText, NumberFormat, NumberFormatType, encode_json, encode_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
+from slayer.engine.response_meta import FieldMetadata, ResponseAttributes
 from slayer.mcp.server import create_mcp_server
 from slayer.pg_facade import protocol as proto
 from slayer.pg_facade.types import value_to_binary, value_to_text
@@ -53,6 +54,8 @@ class Case(BaseModel):
     wire: bool = False
     #: Reads a text form back for comparison when ``text`` is ``None``.
     read_text: Callable[[str], Any] | None = None
+    #: The column's number format.
+    format: NumberFormat | None = None
 
 
 def _ts(text: str) -> dt.datetime:
@@ -135,6 +138,25 @@ CASES: list[Case] = [
 ]
 WIRE_CASES = [c for c in CASES if c.wire]
 
+_FORMATS = {
+    "integer": NumberFormat(type=NumberFormatType.INTEGER),
+    "float": NumberFormat(type=NumberFormatType.FLOAT),
+    "currency": NumberFormat(type=NumberFormatType.CURRENCY, precision=2),
+    "percent": NumberFormat(type=NumberFormatType.PERCENT),
+}
+_FORMATTED_VALUES = [
+    Case(id="275165", value=275165, json_form=275165, text="275165"),
+    Case(id="0.13912", value=0.13912, json_form=Decimal("0.13912"), text="0.13912", raw="0.13912"),
+    Case(id="decimal", value=BIG, json_form=BIG, text=str(BIG), raw=str(BIG)),
+    Case(id="2**70", value=2**70, json_form=2**70, text=str(2**70), raw=str(2**70)),
+    Case(id="nan", value=math.nan, json_form=None, text="NaN"),
+    Case(id="infinity", value=math.inf, json_form=None, text="Infinity"),
+    Case(id="null", value=None, json_form=None, text=""),
+]
+#: Cells of a column with a number format, returned with no display-format opt-in.
+FORMATTED_CASES = [v.model_copy(update={"id": f"{name}-{v.id}", "format": fmt})
+                   for name, fmt in _FORMATS.items() for v in _FORMATTED_VALUES]
+
 
 def _expected_text(case: Case) -> Any:
     """What ``_read_text`` must give back: the text, the parsed JSON, or the temporal JSON string read back."""
@@ -151,16 +173,18 @@ def _read_text(case: Case, text: str) -> Any:
     return case.read_text(text)
 
 
-def _response(value: Any) -> SlayerResponse:
-    return SlayerResponse(data=[{COL: value}], columns=[COL])
+def _response(value: Any, fmt: NumberFormat | None = None) -> SlayerResponse:
+    attributes = ResponseAttributes(dimensions={COL: FieldMetadata(format=fmt)} if fmt is not None else {})
+    return SlayerResponse(data=[{COL: value}], columns=[COL], attributes=attributes)
 
 
 @pytest.fixture
-def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
-    """Make every engine execution return one row whose ``vals.v`` cell is the given value."""
-    def install(value: Any) -> None:
+def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Make every engine execution return one row whose ``vals.v`` cell is the given value, in a column of the given
+    number format."""
+    def install(value: Any, fmt: NumberFormat | None = None) -> None:
         async def fake_execute(self: SlayerQueryEngine, *args: Any, **kwargs: Any) -> SlayerResponse:
-            return _response(value)
+            return _response(value, fmt)
         monkeypatch.setattr(SlayerQueryEngine, "execute", fake_execute)
     return install
 
@@ -199,9 +223,12 @@ async def mcp_json(server: Any) -> tuple[str, Any]:
 async def mcp_csv(server: Any) -> str:
     text = await _mcp(server, "csv")
     body = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
-    header, row = list(csv.reader(io.StringIO(body)))[:2]
-    assert header == [COL]
-    return row[0]
+    rows = list(csv.reader(io.StringIO(body)))
+    assert rows[0] == [COL]
+    if len(rows) == 1:  # csv.reader drops a lone empty cell's blank line
+        assert await _mcp_csv_data_line(server) == ""
+        return ""
+    return rows[1][0]
 
 
 async def _mcp_csv_data_line(server: Any) -> str:
@@ -299,10 +326,10 @@ async def _json_output(path: str, *, mcp_server: Any, rest_client: TestClient, s
 
 
 @pytest.mark.parametrize("path", JSON_PATHS)
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
-async def test_json_form(case: Case, path: str, serve: Callable[[Any], None], mcp_server: Any,
+@pytest.mark.parametrize("case", CASES + FORMATTED_CASES, ids=lambda c: c.id)
+async def test_json_form(case: Case, path: str, serve: Callable[..., None], mcp_server: Any,
                          rest_client: TestClient, store_dir: str) -> None:
-    serve(case.value)
+    serve(case.value, case.format)
     raw, cell = await _json_output(path, mcp_server=mcp_server, rest_client=rest_client, store_dir=store_dir)
     assert cell == case.json_form
     assert type(cell) is type(case.json_form) or case.json_form is None
@@ -332,39 +359,39 @@ async def _text_output(path: str, value: Any, *, mcp_server: Any, store_dir: str
     return flight_cell(flight_port, value)
 
 
-TEXT_MATRIX = [(c, p) for c in CASES if c.id != "boolean" for p in TEXT_PATHS] + \
-    [(c, p) for c in WIRE_CASES for p in WIRE_PATHS]
+TEXT_CASES = [c for c in CASES if c.id != "boolean"] + FORMATTED_CASES
+TEXT_MATRIX = [(c, p) for c in TEXT_CASES for p in TEXT_PATHS] + [(c, p) for c in WIRE_CASES for p in WIRE_PATHS]
 
 
 @pytest.mark.parametrize(("case", "path"), TEXT_MATRIX, ids=lambda x: x if isinstance(x, str) else x.id)
-async def test_text_form(case: Case, path: str, serve: Callable[[Any], None], mcp_server: Any,
+async def test_text_form(case: Case, path: str, serve: Callable[..., None], mcp_server: Any,
                          store_dir: str, flight_port: int) -> None:
-    serve(case.value)
+    serve(case.value, case.format)
     text = await _text_output(path, case.value, mcp_server=mcp_server, store_dir=store_dir, flight_port=flight_port)
     assert _read_text(case, text) == _expected_text(case)
 
 
-@pytest.mark.parametrize("case", [c for c in CASES if c.id != "boolean"], ids=lambda c: c.id)
-async def test_same_text_on_every_text_path(case: Case, serve: Callable[[Any], None], mcp_server: Any,
+@pytest.mark.parametrize("case", TEXT_CASES, ids=lambda c: c.id)
+async def test_same_text_on_every_text_path(case: Case, serve: Callable[..., None], mcp_server: Any,
                                             store_dir: str, flight_port: int) -> None:
-    serve(case.value)
+    serve(case.value, case.format)
     paths = TEXT_PATHS + (WIRE_PATHS if case.wire else ())
     texts = {p: await _text_output(p, case.value, mcp_server=mcp_server, store_dir=store_dir,
                                    flight_port=flight_port) for p in paths}
     assert len(set(texts.values())) == 1, texts
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
-async def test_same_json_on_every_json_path(case: Case, serve: Callable[[Any], None], mcp_server: Any,
+@pytest.mark.parametrize("case", CASES + FORMATTED_CASES, ids=lambda c: c.id)
+async def test_same_json_on_every_json_path(case: Case, serve: Callable[..., None], mcp_server: Any,
                                             rest_client: TestClient, store_dir: str) -> None:
-    serve(case.value)
+    serve(case.value, case.format)
     cells = [(await _json_output(p, mcp_server=mcp_server, rest_client=rest_client, store_dir=store_dir))[1]
              for p in JSON_PATHS]
     assert all(c == cells[0] for c in cells), cells
 
 
 @pytest.mark.parametrize("case", [c for c in CASES if isinstance(c.value, (list, dict))], ids=lambda c: c.id)
-async def test_list_and_json_text_is_the_json_form(case: Case, serve: Callable[[Any], None],
+async def test_list_and_json_text_is_the_json_form(case: Case, serve: Callable[..., None],
                                                    mcp_server: Any) -> None:
     """Inside a list or JSON text a value takes its JSON form, the same as MCP json returns."""
     serve(case.value)
@@ -411,7 +438,7 @@ class TestScenarios:
     def test_flight_double_column_keeps_a_native_nan(self, flight_port: int) -> None:
         assert math.isnan(flight_cell(flight_port, math.nan, field_type=DataType.FLOAT))
 
-    async def test_rest_body_keeps_the_declared_response_shape(self, serve: Callable[[Any], None],
+    async def test_rest_body_keeps_the_declared_response_shape(self, serve: Callable[..., None],
                                                                rest_client: TestClient) -> None:
         serve(BIG)
         body = strict_json(rest_client.post("/query", json=QUERY).text)
@@ -421,7 +448,7 @@ class TestScenarios:
 
     @pytest.mark.parametrize("path", TEXT_PATHS)
     async def test_json_null_and_sql_null_differ_in_text_outputs(
-        self, path: str, serve: Callable[[Any], None], mcp_server: Any, store_dir: str, flight_port: int,
+        self, path: str, serve: Callable[..., None], mcp_server: Any, store_dir: str, flight_port: int,
     ) -> None:
         texts = {}
         for value in (JsonText("null"), None):

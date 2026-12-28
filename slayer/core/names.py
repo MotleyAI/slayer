@@ -3,6 +3,7 @@ the exact spelling wins."""
 
 from __future__ import annotations
 
+import difflib
 import re
 from functools import lru_cache
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
@@ -155,6 +156,26 @@ def _unique(*, name: str, hits: List[str]) -> Optional[str]:
             name, hits, suggestion="Quote the exact name: " + " or ".join(quoted_name(h) for h in sorted(hits)) + ".",
         )
     return hits[0] if hits else None
+
+
+#: How alike a written name and a candidate must be for a guess (difflib's ratio).
+GUESS_CUTOFF = 0.6
+
+
+def close_match(*, name: str, candidates: Iterable[str]) -> Optional[str]:
+    """The candidate closest to ``name`` ignoring letter case, in its declared spelling; ``None`` below the cutoff."""
+    by_folded: dict[str, str] = {}
+    for candidate in candidates:
+        by_folded.setdefault(candidate.casefold(), candidate)
+    found = difflib.get_close_matches(word=name.casefold(), possibilities=list(by_folded), n=1, cutoff=GUESS_CUTOFF)
+    return by_folded[found[0]] if found else None
+
+
+def did_you_mean(*, name: str, candidates: Iterable[str],
+                 spell: Callable[[str], str] = lambda guess: guess) -> Optional[str]:
+    """``Did you mean '<guess>'?`` for ``close_match``'s guess, written by ``spell``; ``None`` without one."""
+    guess = close_match(name=name, candidates=candidates)
+    return f"Did you mean '{spell(guess)}'?" if guess is not None else None
 
 
 def name_taken(name: str, taken: Iterable[str]) -> bool:

@@ -282,9 +282,9 @@ def shown_field(key: FieldKey | FieldSqlKey) -> str:
 
 def _leaf_display(key: ValueKey) -> str | None:
     if isinstance(key, FieldKey):
-        if key.written is not None:
+        if key.written is not None and not key.path:
             alias, field = key.written
-            return field_display((*key.path, alias), field)
+            return field_display((alias,), field)
         return field_display(key.path, key.leaf)
     if isinstance(key, FieldSqlKey):
         return field_display(key.path, key.field_name)

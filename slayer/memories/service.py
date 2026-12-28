@@ -8,7 +8,8 @@ CLI, Python client). Responsibilities:
 * Dispatch on the polymorphic ``linked_entities`` arg — ``list[str]``
   triggers strict per-token resolution; ``SlayerQuery`` / ``dict``
   triggers query-walk extraction (warnings are non-fatal, the query is
-  persisted on the memory).
+  persisted on the memory); a SLayer SQL statement is stored as its query
+  and its text.
 * Compose the typed response objects — surface layers serialise these.
 
 Memory retrieval lives in :mod:`slayer.search.service`.
@@ -20,7 +21,7 @@ wrappers catch and format them per their convention.
 
 from __future__ import annotations
 
-
+from slayer.core.errors import UnstorableStatementError
 from slayer.core.markdown import link_targets
 from slayer.core.query import SlayerQuery, broadcast_deprecations
 from slayer.help import HelpCatalog
@@ -34,13 +35,13 @@ from slayer.memories.resolver import (
     extract_entities_from_query,
     resolve_entity,
 )
-from slayer.engine.legacy_references import qualified_input
+from slayer.engine.slayer_sql import StatementQueries, StoredStatement, memory_query
 from slayer.search.service import SearchService
 from slayer.storage.base import StorageBackend
 
 
 QueryInput = SlayerQuery | dict
-LinkedEntities = list[str] | SlayerQuery | dict
+LinkedEntities = list[str] | SlayerQuery | dict | str
 
 
 def _coerce_query(query: QueryInput) -> SlayerQuery:
@@ -98,9 +99,35 @@ class MemoryService:
     Memory write-side tools (``save_memory`` / ``forget_memory``).
     Retrieval is handled by :class:`slayer.search.service.SearchService`."""
 
-    def __init__(self, storage: StorageBackend, *, help_catalog: HelpCatalog | None = None) -> None:
+    def __init__(self, storage: StorageBackend, *, help_catalog: HelpCatalog | None = None,
+                 statement_queries: StatementQueries | None = None) -> None:
+        """``statement_queries`` reads a SLayer SQL statement given as ``linked_entities``."""
         self._storage = storage
         self._help_catalog = help_catalog
+        self._statement_queries = statement_queries
+
+    async def _resolve_listed(self, references: list, *, canonical: list[str], warnings: list[str]) -> None:
+        """Each of ``references`` resolved strictly, its canonical forms and warnings appended."""
+        for raw in references:
+            if not isinstance(raw, str):
+                raise ValueError(f"linked_entities list items must be strings; got {type(raw).__name__}.")
+            result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
+            canonical.extend(result.canonical_forms)
+            warnings.extend(result.warnings)
+
+    async def _one_query(self, statement: str) -> StoredStatement:
+        """``statement`` as stored, when it converts to one JSON query; anything else is refused, nothing stored."""
+        if self._statement_queries is None:
+            raise ValueError("this surface takes no SLayer SQL statement as linked_entities; pass a query object.")
+        stored = await self._statement_queries(statement)
+        entries = stored.queries
+        if len(entries) == 1 and "operation" not in entries[0]:
+            return stored
+        shape = "a set query (UNION, INTERSECT or EXCEPT)" if any("operation" in e for e in entries) \
+            else f"{len(entries)} stages"
+        raise UnstorableStatementError(reason=(
+            f"a memory holds one query, and this statement converts to {shape}; save one SELECT without CTEs. "
+            "The statement can still be run as it is"))
 
     # ---- save_memory ---------------------------------------------------
 
@@ -121,7 +148,11 @@ class MemoryService:
         canonical: list[str] = []
         warnings: list[str] = []
         attached_query: SlayerQuery | None = None
+        statement: str | None = None
 
+        if isinstance(linked_entities, str):
+            stored = await self._one_query(linked_entities)
+            linked_entities, statement = stored.queries[0], stored.text
         linked = await canonical_text(learning, memory_id=id, storage=self._storage, help_catalog=self._help_catalog)
         if linked_entities is None or isinstance(linked_entities, list):
             if not linked_entities and not link_targets(linked.text):
@@ -129,19 +160,10 @@ class MemoryService:
                     "linked_entities must be a non-empty list of entity "
                     "references (or a SlayerQuery / dict), unless the learning links an entity."
                 )
-            for raw in linked_entities or []:
-                if not isinstance(raw, str):
-                    raise ValueError(
-                        f"linked_entities list items must be strings; "
-                        f"got {type(raw).__name__}."
-                    )
-                result = await resolve_entity(raw, storage=self._storage, help_catalog=self._help_catalog)
-                canonical.extend(result.canonical_forms)
-                warnings.extend(result.warnings)
+            await self._resolve_listed(linked_entities or [], canonical=canonical, warnings=warnings)
         else:
             conversions: list = []
-            [query] = await qualified_input([_coerce_query(linked_entities)], storage=self._storage,
-                                            data_source=None, deprecations_out=conversions)
+            query = await memory_query(self._storage, _coerce_query(linked_entities), deprecations_out=conversions)
             warnings.extend(p.human_message() for p in conversions)
             extraction = await extract_entities_from_query(query, storage=self._storage)
             canonical.extend(extraction.canonical_forms)
@@ -157,6 +179,7 @@ class MemoryService:
             query=attached_query,
             id=id,
             description=description,
+            query_statement=statement if attached_query is not None else None,
         )
         # Every registered retriever reacts; SearchService returns their failures as prefixed warnings.
         embed_warnings = await SearchService(

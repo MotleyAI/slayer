@@ -605,6 +605,8 @@ class LiteralKey(_LeafKey, frozen=True):
     """
 
     value: Scalar = None
+    #: Written by a stored definition (a saved metric), not by the query: outside identity.
+    stored: bool = Field(default=False, exclude=True, repr=False)
 
     @property
     def phase(self) -> Phase:
@@ -1175,6 +1177,8 @@ class TimePointCmpKey(_FrozenKey, frozen=True):
     point: str
     literal_on_left: bool = False
     whole_day: bool = False
+    #: ``point`` written by a stored definition, as ``LiteralKey.stored``.
+    stored: bool = Field(default=False, exclude=True, repr=False)
 
     @property
     def reads_whole_day(self) -> bool:
@@ -1193,6 +1197,17 @@ class TimePointCmpKey(_FrozenKey, frozen=True):
         m = _ChildMapper(fn)
         operand = m(self.operand)
         return self.model_copy(update={"operand": operand}) if m.changed else self
+
+    def _identity(self) -> Tuple[Any, ...]:
+        return (self.op, self.operand, self.point, self.literal_on_left, self.whole_day)
+
+    def __hash__(self) -> int:
+        return hash(("TimePointCmpKey", *self._identity()))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TimePointCmpKey):
+            return NotImplemented
+        return self._identity() == other._identity()
 
 
 class InKey(_FrozenKey, frozen=True):
@@ -1480,7 +1495,7 @@ def spelled_key_field(name: str, value: Any) -> bool:
         return False
     return not (name in DEFAULTED_KEY_FIELDS and DEFAULTED_KEY_FIELDS[name] == value)
 #: Key fields outside identity (never spelled into a name).
-NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted", "written"})
+NON_IDENTITY_KEY_FIELDS = frozenset({"builtin", "grain_defaulted", "written", "stored"})
 
 
 class KindPolicy(BaseModel):

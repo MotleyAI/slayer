@@ -91,14 +91,30 @@ than the refreshed sample values.
   runs
 - **THEN** the JSON envelope lists `jaffle_shop.nope` as unresolved and the exit status is 1
 
-### Requirement: Query table output applies number formats
-`slayer query` table output SHALL render each numeric cell through its column's or measure's number
-format when the result carries one — the same rendering as the MCP markdown output — and SHALL print
-other cells as their plain value. `--format json` output SHALL carry the raw values.
+### Requirement: Query output applies number formats only with --formatted
+`slayer query`, in its query and `--sql` forms, SHALL write each cell in its text form in table output and in its
+JSON form under `--format json` (`results/value-encoding`). With `--formatted`, each numeric cell whose column or
+measure has a number format SHALL be rendered through that format: table output SHALL show its display text, and
+`--format json` SHALL carry that text as a JSON string, in both the object shape and the positional shape of
+`--result-binding sql`. Every other cell SHALL keep its usual form.
 
 #### Scenario: Currency measure in table and JSON output
 - **WHEN** a query returns a measure whose format is currency with precision 2 and value `193647.33`
-- **THEN** the table cell shows `$193.65K` and the JSON output carries the unformatted value
+- **THEN** the table cell shows `193647.33` and the JSON output carries the number `193647.33`
+
+#### Scenario: --formatted table output
+- **WHEN** that query runs with `--formatted`, grouped by a text dimension
+- **THEN** the measure's table cell shows `$193.65K` and the text cell shows its plain value
+
+#### Scenario: --formatted JSON output
+- **WHEN** that query runs with `--formatted --format json`, once in the object shape and once with
+  `--conformance ossie --result-binding sql`
+- **THEN** the measure's value is the JSON string `"$193.65K"` in both shapes, and every other cell keeps its JSON
+  form
+
+#### Scenario: A SQL statement takes --formatted
+- **WHEN** `slayer query --sql` runs a statement returning that measure, once without and once with `--formatted`
+- **THEN** the table cell shows `193647.33` and then `$193.65K`
 
 ### Requirement: export-osi writes an Ossie document
 `slayer export-osi --datasource X --out <file>` SHALL write the datasource's semantic model as one Ossie document to `<file>` (`importers/osi-export`), as JSON when the file name ends in `.json` and as YAML otherwise, and SHALL print the export report. `--datasets` SHALL limit the export to the named datasets, and `--no-extensions` SHALL omit the `SLAYER` extensions. An unknown datasource or an unknown dataset name SHALL fail as a CLI error and write no file.
@@ -323,3 +339,22 @@ a positional JSON query.
 #### Scenario: --json with a dry run and a conformance
 - **WHEN** `slayer query --json '{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}' --conformance ossie --dry-run` runs on the Appendix B retail model
 - **THEN** it prints the SQL the positional form prints
+
+### Requirement: serve and mcp take --flavor and --toolset
+`slayer serve` and `slayer mcp` SHALL accept `--flavor json|sql` and `--toolset all|query`, which set the flavour and
+the toolset of the MCP server as `mcp/flavours` states. Their `--help` text SHALL list the accepted values and the
+environment variables `SLAYER_MCP_FLAVOR` and `SLAYER_MCP_TOOLSET`. `slayer pg-serve` and `slayer flight-serve` SHALL
+NOT take the options.
+
+#### Scenario: The flags are accepted
+- **WHEN** `slayer mcp --flavor sql --toolset query` runs on a current store
+- **THEN** the server starts in the `sql` flavour with the `query` toolset
+
+#### Scenario: The help text
+- **WHEN** `slayer serve --help` and `slayer mcp --help` run
+- **THEN** each lists `--flavor` with `json` and `sql`, `--toolset` with `all` and `query`, and the two environment
+  variables
+
+#### Scenario: The BI protocol servers do not take the options
+- **WHEN** `slayer pg-serve --flavor sql` runs
+- **THEN** the command fails as an unrecognised argument

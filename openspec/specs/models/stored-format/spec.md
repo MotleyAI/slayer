@@ -93,9 +93,9 @@ Every dataset, field, metric, relationship and model SHALL be stored with its Os
 - `datatype` as written; a list type as `Opaque` with the list type in the `SLAYER` entry;
 - a field's and a metric's display label as `display_name`, and every `extended_metadata` property (`group_labels`, `hidden`, `desired_direction`, `default_aggregation`, `default_time_granularity`) in core, as `models/extended-metadata` specifies; a field's Ossie `label` as written.
 
-SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` payload; a document whose entities carry no `SLAYER` entry SHALL read as current. Each `SLAYER` entry SHALL be `{vendor_name: SLAYER, data}` with `data` holding `version` (4), `kind`, `entity`, `fingerprint` and, by kind:
+SLayer's versioning of what it stores SHALL be the `version` of each `SLAYER` payload; a document whose entities carry no `SLAYER` entry SHALL read as current. Each `SLAYER` entry SHALL be `{vendor_name: SLAYER, data}` with `data` holding `version` (4; 5 for a payload holding `source.composite`, a condition or a range key, the first version that reads them), `kind`, `entity`, `fingerprint` and, by kind:
 - `field`: `field` with `expression`, `filter`, `datatype`, `format`, `granularity`, `time_zone`, `allowed_aggregations`, `meta`, `element_type`, `db_type`, `sampled`, `sampled_values`, `distinct_count`, `not_null`;
-- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality), `enforced_keys`, `enforced_not_null`, and `primary_key` and `unique_keys` (only the keys naming a field core does not hold; a field member carries no key flag);
+- `dataset`: `source` (`sql_table`, `source_kind`, `sql`, `filters`, `source_queries`, `query_variables`, `composite`), `hidden`, `access_tags`, `default_time_dimension`, `meta`, `aggregations`, `fields`, `metrics`, `relationships` (SLayer-only members, many-to-many and unset-cardinality relationships among them, each with its cardinality), `enforced_keys`, `enforced_not_null`, and `primary_key` and `unique_keys` (only the keys naming a field core does not hold; a field member carries no key flag);
 - `metric`: `dataset` and `metric`;
 - `relationship`: `declarations`, each a `dataset` (the relationship's `from`) and a `relationship` carrying no cardinality, its fingerprint covering the core `cardinality` (absent read as `ManyToOne`);
 - `semantic_model`: `metrics` (model-scoped metrics core cannot hold), `relationships` (relationships whose `from` dataset it holds and whose `to` dataset another model holds) and `documents` (boundaries of a merged export).
@@ -145,6 +145,10 @@ This shape SHALL NOT change without a new payload version that every later relea
 #### Scenario: Non-null evidence is stored in the SLAYER entries
 - **WHEN** a dataset whose field `email` declares `not_null: true` and which lists `phone` in `enforced_not_null` is saved in YAML and in SQLite, and loaded
 - **THEN** the field's `SLAYER` entry holds `not_null: true`, the dataset's `SLAYER` entry holds `enforced_not_null: [phone]`, both payloads are version 4, and the dataset loads with both; a document stored before this release loads with no `not_null` and no `enforced_not_null`
+
+#### Scenario: A composite's payload is version 5
+- **WHEN** a semantic-model document holding the `key` composite `customer` and its member `profiles` is saved
+- **THEN** `customer`'s `SLAYER` entry is version 5, `profiles`'s is version 4, and both load as saved
 
 ### Requirement: Names are stored as written
 Every name SHALL be stored exactly as written, as any non-empty string, with no length limit, and SHALL load live (`queries/identifier-case` › Any non-empty string is a name). A dataset, field, metric or relationship name starting with `__slayer_` SHALL be no exception: it SHALL load with no warning, queries SHALL read it, search SHALL list it, and a save SLayer authors that adds one SHALL succeed.
@@ -276,3 +280,30 @@ and no range key. A relationship's fingerprint SHALL cover its condition. The st
 - **WHEN** a relationship stored in the document's `relationships` gains a condition and its dataset is saved
 - **THEN** its entry leaves `relationships` and the relationship is held in the `SLAYER` entry; removing the condition
   and saving restores the core entry
+
+### Requirement: A dataset's statement text is stored in the SLAYER entry
+
+A query-backed dataset's statement text (`lang/stored-statements`) SHALL be held in the dataset's `SLAYER` entry, as
+`source_statement` beside `source_queries` in its `source`, exactly as given, and SHALL NOT be written to the core
+`source`, where Ossie would read it as a query of the database. A payload holding a statement text SHALL be
+version 6; every other payload SHALL be written as before this change, so that a dataset with no text is saved byte
+for byte as stored. A version-4 or version-5 payload SHALL read as version 6 with no statement text. The dataset's
+fingerprint SHALL cover the text. The stored document SHALL stay Ossie-valid. A hand edit of the dataset's core
+content that makes its `SLAYER` entry no longer apply SHALL make the text not apply with it.
+
+#### Scenario: A statement text round-trips
+
+- **WHEN** a dataset saved from a statement holding a line break and a quoted identifier is stored in YAML and in
+  SQLite, as a standalone dataset and in a model document, and loaded
+- **THEN** each `SLAYER` entry holds `source_statement` equal to the given text and is version 6, the core `source`
+  is the dataset's name, the document passes the native validity check, and the loaded dataset equals the saved one
+
+#### Scenario: A dataset with no text is unchanged
+
+- **WHEN** a query-backed dataset stored before this change is loaded and saved without edits
+- **THEN** its stored text is unchanged and its payload keeps its version
+
+#### Scenario: A text is removed
+
+- **WHEN** a dataset saved from a statement is saved again with JSON stages
+- **THEN** its `SLAYER` entry holds no `source_statement` and is written at the version of a dataset that never held one

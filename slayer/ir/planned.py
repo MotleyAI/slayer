@@ -37,7 +37,7 @@ from slayer.core.models import DatasetField, EmptyValue, JoinedColumns, SlayerDa
 from slayer.core.relationship_walker import OrientedRelationship
 from slayer.core.scope import StageSchema, StaleSpelling
 from slayer.core.time_zones import CIVIL
-from slayer.core.warnings import DateOnlyMidnightWarning
+from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning, RepeatedRowsWarning
 from slayer.ir.bound import BoundExpr, BoundFilter, GranularityConflict, WholeListRead
 from slayer.ir.prebound import ModePolicy
 from slayer.ir.source_bundle import ResolvedSourceBundle
@@ -86,7 +86,6 @@ __all__ = [
     "ValueSlot",
     "emitted_plans",
     "is_spliced",
-    "plan_has_semi_join_filters",
     "slots_in_phase",
     "validate_grain_determination",
 ]
@@ -376,11 +375,6 @@ class SemiJoinFilter(BaseModel):
     conjuncts: List[ValueKey]
     filter_texts: List[Optional[str]] = Field(default_factory=list)
 
-    @property
-    def outer_list_only(self) -> bool:
-        """A filter on the outer row's own list elements: it needs no correlated subquery of its own."""
-        return len(self.hops) == 1 and self.hops[0].lateral is not None
-
 
 class RegroupSubstitution(BaseModel):
     """One consumed aggregate: ``placeholder`` resolves to ``producer_slot_id``'s column,
@@ -649,10 +643,13 @@ class PlannedJoinedRelation(BaseModel):
 
     kind: Literal["joined"] = "joined"
     tree: JoinedTree
+    #: ``(column, identity columns)``: each joint-rows identity, one number per combination of those identities.
+    joints: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
 
 
 class PlannedAliasRelation(BaseModel):
-    """The distinct rows of one alias of joined relation ``source``: its fields, keyed by its identity."""
+    """The distinct rows of one alias of joined relation ``source``, or of several (their joint rows): its fields,
+    keyed by its identity."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -664,6 +661,8 @@ class PlannedAliasRelation(BaseModel):
     identity: str
     #: The rows' identity field.
     key: str
+    #: The identities of which one at least is present in a row (empty: ``identity``).
+    present: Tuple[str, ...] = ()
 
 
 class SetRelationInput(BaseModel):
@@ -778,11 +777,16 @@ class PlannedQuery(BaseModel):
     granularity_conflicts: List[GranularityConflict] = Field(default_factory=list)
     whole_list_reads: List[WholeListRead] = Field(default_factory=list)
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
+    #: Each duplicate-sensitive aggregation over rows a join may have repeated (queries/joined-relations).
+    repeated_rows: List[RepeatedRowsWarning] = Field(default_factory=list)
+    absent_values: List[AbsentValueWarning] = Field(default_factory=list)
     # Active-TD slot (None if none); time-needing transforms use it for the OVER ORDER BY.
     active_time_dimension_slot_id: Optional[SlotId] = None
     render_source_dataset: Optional[InstanceOf[SlayerDataset]] = None
     # Dimension / time-dimension position slots in order; ``None`` iff raw-row mode.
     grain: Optional[List[SlotId]] = Field(default_factory=list)
+    # Each grain member no column shows, with the hidden stage column a later stage reads it through.
+    stage_keys: List[Tuple[SlotId, str]] = Field(default_factory=list)
     # Hidden slots a producer joins back on that the grain determines (semantics Axiom 5), read at its cells.
     carried: List[SlotId] = Field(default_factory=list)
     # Time-dim fields where an explicit bound is a FRAME bound, not a population filter.
@@ -1208,15 +1212,6 @@ def plans_read_clock(planned_list) -> bool:
         for planned in planned_list
         for root in plan_value_keys(planned)
         for k in walk_value_keys(root)
-    )
-
-
-def plan_has_semi_join_filters(planned) -> bool:
-    """Whether any (nested) plan carries a pushed semi-join filter needing a correlated subquery."""
-    return any(
-        not group.outer_list_only
-        for plan in _iter_plans_with_producers([planned])
-        for group in getattr(plan, "semi_join_filters", None) or ()
     )
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Collection
 from decimal import Decimal
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -26,7 +26,8 @@ from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
-    parse_expr, option_key, statement_text, walk_parsed, written_conjuncts, written_date_trunc,
+    dataset_star_of, parse_expr, option_key, statement_text, walk_parsed, wildcard_ref, written_conjuncts,
+    written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
@@ -36,7 +37,9 @@ from slayer.lang.native import Native, WrittenPart
 from slayer.lang.options import ITEM_KEYS, read_extensions, read_options, read_settings
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
+from slayer.lang.staged_joins import naked_aggregates, staged_join, unwrapped_query
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
+from slayer.lang.guesses import bare_listing, listed_datasets, relation_guess
 from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, unknown_column, written_name,
 )
@@ -92,16 +95,43 @@ class Conversion(BaseModel):
     warnings: List[Any] = []
     rows: Optional[List[Dict[str, Any]]] = None
     native_named: List[str] = []
+    #: The stages whose column names the lowering added: the raw rows of a written join.
+    added_named: List[str] = []
     native_final: bool = False
     #: The statement part behind each native entry, filter and order entry.
     parts: List[WrittenPart] = []
+    #: Lowered under the ``ossie`` conformance.
+    strict: bool = False
+    #: Each column of a raw-row subquery the lowering added, by its name: the reference it holds, as written.
+    respelled: Dict[str, str] = {}
 
     def written(self, part: QueryPart) -> Optional[str]:
         """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
         ``None`` when no one part is."""
-        found = {w.text for w in self.parts if w.stage == part.stage and w.kind == str(part.kind) and (
+        found = self.written_part(part)
+        return found.text if found is not None else None
+
+    def written_part(self, part: QueryPart) -> Optional[WrittenPart]:
+        """The one statement part behind native ``part``, if one is."""
+        found = {w.text: w for w in self.parts if w.stage == part.stage and w.kind == str(part.kind) and (
             w.index == part.index if part.index is not None else part.name is not None and w.native == part.name)}
-        return found.pop() if len(found) == 1 else None
+        return next(iter(found.values())) if len(found) == 1 else None
+
+    def native_entry(self, part: QueryPart) -> Optional[Dict[str, Any]]:
+        """The native entry ``part`` places, if any."""
+        if part.stage is not None:
+            query = next((q for q in self.queries if q.get("name") == part.stage), None)
+        else:
+            query = self.queries[-1] if self.queries else None
+        entries = (query or {}).get(str(part.kind))
+        if not isinstance(entries, list) or part.index is None or part.index >= len(entries):
+            return None
+        entry = entries[part.index]
+        return entry if isinstance(entry, dict) else {"metric": entry}
+
+    def added_names(self, entry: Dict[str, Any]) -> bool:
+        """Whether native query ``entry`` is a stage whose column names the lowering added."""
+        return entry.get("name") in self.added_named
 
     def statement_values(self, entry: Dict[str, Any]) -> bool:
         """Whether native query ``entry`` reads its ``{name}`` placeholders as statement values."""
@@ -136,6 +166,11 @@ class _Item(BaseModel):
     index: int = -1
     #: Written in the statement: its entry is placed at it.
     shown: bool = True
+    #: Its duplicate-sensitive aggregates outside ``AGG(…)``, as written; ``staged`` over its join's raw rows, and
+    #: ``shown`` as written there when its alias only keeps its output name.
+    aggregates: List[str] = []
+    staged: bool = False
+    shown_as: Optional[str] = None
 
 
 class _Cte(BaseModel):
@@ -158,6 +193,8 @@ def _position(native: Native, item: _Item) -> int:
         for index, entry in enumerate(getattr(native, listed)):
             if (listed, index) == (item.entry, item.index):
                 return position
+            if listed == "dimensions" and dataset_star_of(entry.get("field", "")) is not None:
+                continue  # a dataset dimension shows no column
             key = (listed, entry.get("alias"), entry.get("field"), entry.get("granularity"), entry.get("metric"))
             if "alias" in entry or key not in seen:
                 seen.add(key)
@@ -376,10 +413,15 @@ def _metric_columns(dataset: CatalogDataset, *, alias: str) -> List[Column]:
         ref = DottedRef(parts=(alias, m.name))
         if _aggregating_metric(dataset, m.name, known=known):
             out.append(Column(name=m.name, measure=Measure(name=m.name, definition=ref.model_copy(
-                update={"evaluated": True}), dataset=dataset)))
+                update={"evaluated": True}), dataset=dataset), unlisted=m.hidden))
         else:
-            out.append(Column(name=m.name, value=ref, metric=True))
+            out.append(Column(name=m.name, value=ref, metric=True, unlisted=m.hidden))
     return out
+
+
+def _unlisted_fields(dataset: CatalogDataset) -> Set[str]:
+    """``dataset``'s hidden fields."""
+    return {f.name for f in dataset.listed if f.hidden}
 
 
 def _alias_from(name: str, *, taken: Set[str]) -> str:
@@ -405,6 +447,9 @@ class Lowering:
         #: The queries being lowered, innermost last.
         self.open_queries: List[_SelectLowering] = []
         self.native_named: Set[str] = set()
+        self.added_named: Set[str] = set()
+        #: Each raw-row subquery a ``SELECT`` over a written join was restated over.
+        self._raw_rows: List[SqlQuery] = []
         self.native_final = False
         self.written: List[WrittenPart] = []
         self.strict = conformance is Conformance.OSSIE
@@ -422,6 +467,13 @@ class Lowering:
         self._datasets: Dict[Tuple[str, str], CatalogDataset] = {}
         self._keys = 0
         self._relationships = 0
+        #: Each select item expression of a ``SELECT`` read over its join's raw rows: its naked aggregates as written;
+        #: those given an alias for their output name; each raw-row column's reference as written.
+        self._staged_aggregates: Dict[int, List[str]] = {}
+        self._staged_shown: Dict[int, str] = {}
+        self.respelled: Dict[str, str] = {}
+        #: The ``native_names`` queries whose ``AGG(<aggregate>)`` calls were read as their aggregates.
+        self._unwrapped: List[SqlQuery] = []
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
         #: pinned to; minted against the statement's names.
         self.unit = mint("unit", taken=())
@@ -429,10 +481,11 @@ class Lowering:
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
         return (len(self.stages), len(self.guards), len(self.warnings), set(self._warned), self.anchor, self.data_source,
-                dict(self._ctes), set(self.native_named), len(self.written))
+                dict(self._ctes), set(self.native_named), len(self.written), set(self.added_named))
 
     def rollback(self, mark: Tuple[Any, ...]) -> None:
-        stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written = mark
+        (stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written,
+         self.added_named) = mark
         del self.stages[stages:], self.guards[guards:], self.warnings[warnings:], self.written[written:]
         self._warned, self._ctes = warned, ctes
 
@@ -466,6 +519,55 @@ class Lowering:
         its enclosing query."""
         self._relationships += 1
         return f"_sql_{self._relationships}"
+
+    # ---- a naked aggregate over a written join -------------------------------
+    def unwrapped(self, query: SqlQuery) -> SqlQuery:
+        """``query`` with each ``AGG(<aggregate>)`` read as its aggregate, under ``native_names`` where it does not
+        read its join's raw rows."""
+        staged = unwrapped_query(query)
+        if staged is None:
+            return query
+        self._unwrapped.append(staged.query)
+        return staged.query
+
+    def staged(self, query: SqlQuery, *, column_of: Callable[[Any], Optional[int]]) -> Optional[SqlQuery]:
+        """``query`` read over its join's raw rows when it holds a naked duplicate-sensitive aggregate over it
+        (``column_of``: the join's column a reference names); else ``None``."""
+        if any(query is q for q in self._unwrapped):  # its aggregates were written inside AGG
+            return None
+        staged = staged_join(query, mint=self._rows_name, column_of=column_of)
+        if staged is None:
+            return None
+        for i, item in enumerate(staged.query.body.items):
+            if i in staged.aggregates:
+                self._staged_aggregates[id(item.expr)] = staged.aggregates[i]
+            if i in staged.shown:
+                self._staged_shown[id(item.expr)] = staged.shown[i]
+        self.respelled.update(staged.columns)
+        self._raw_rows.append(staged.rows)
+        return staged.query
+
+    def raw_rows(self, query: SqlQuery) -> bool:
+        """Whether ``query`` is a raw-row subquery the lowering wrote."""
+        return any(query is q for q in self._raw_rows)
+
+    def _rows_name(self, taken: Set[str]) -> str:
+        name, n = "_rows", 0
+        while name.casefold() in taken:
+            n += 1
+            name = f"_rows{n}"
+        return name
+
+    def aggregates_of(self, expr: SqlExpr) -> List[str]:
+        """``expr``'s duplicate-sensitive aggregates outside ``AGG(…)``, as written."""
+        return self._staged_aggregates.get(id(expr)) or naked_aggregates(expr.tree)
+
+    def is_staged(self, expr: SqlExpr) -> bool:
+        return id(expr) in self._staged_aggregates
+
+    def shown_as(self, expr: SqlExpr) -> Optional[str]:
+        """How a staged item whose text or alias the staging changed is shown: as written."""
+        return self._staged_shown.get(id(expr))
 
     # ---- the conformance -------------------------------------------------------
     def reading(self, construct: str, clause: str, reason: str, hint: Optional[str]) -> None:
@@ -520,8 +622,8 @@ class Lowering:
         guards = [g.model_copy(update={"queries": self.pinned(g.queries)}) for g in self.guards]
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
-                          native_named=sorted(self.native_named), native_final=self.native_final,
-                          parts=self.written)
+                          native_named=sorted(self.native_named), added_named=sorted(self.added_named), native_final=self.native_final,
+                          parts=self.written, strict=self.strict, respelled=self.respelled)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -545,6 +647,8 @@ class Lowering:
                     outermost: bool = False, stage: Optional[str] = None) -> Lowered:
         """``query`` lowered; ``outermost`` reads its select list as the outermost statement's (an input of its set
         operation); a ``SELECT`` that is no composed subquery is a stage named ``stage``."""
+        if outer is None:
+            query = self.unwrapped(query)
         scope = await self.ctes(query, scope=scope)
         if isinstance(query.body, SqlSelect):
             return await _SelectLowering(self, query, scope=scope, top=top, outer=outer, outermost=outermost,
@@ -606,7 +710,7 @@ class Lowering:
             if len(sources) == 1:  # a wire name covering several datasources is narrowed as a bare name is
                 self.claim_source(sources.pop(), written=written_name(table.parts))
             return (await self.spine_source()).named(table.alias, names=[(table.parts[1],), tuple(table.parts)])
-        dataset = await self.dataset(table.parts)
+        dataset = await self.dataset(table.parts, ctes=[c.name.name for c in scope])
         self.claim(dataset, written=written_name(table.parts))
         names = self.relation_names(dataset, table.parts)
         return (await self.dataset_source(dataset)).named(table.alias, names=names)
@@ -623,7 +727,9 @@ class Lowering:
 
     async def dataset_source(self, dataset: CatalogDataset) -> Source:
         """``dataset`` as a relation: its fields and measures, and the names a native query reaches from it."""
-        columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f))) for f in dataset.fields]
+        unlisted = _unlisted_fields(dataset)
+        columns = [Column(name=f, value=DottedRef(parts=(dataset.name, f)), unlisted=f in unlisted)
+                   for f in dataset.fields]
         columns += _metric_columns(dataset, alias=dataset.name)
         siblings = next((m.datasets for m in await self.models()
                          if m.name == dataset.model and m.data_source == dataset.data_source), [])
@@ -702,7 +808,8 @@ class Lowering:
         chosen = await self.resolver.bare_data_source(found[0][1])
         return [(m, d) for m, d in found if m.data_source == chosen] or found
 
-    async def dataset(self, parts: Sequence[SqlName]) -> CatalogDataset:
+    async def dataset(self, parts: Sequence[SqlName], *, ctes: Sequence[str] = ()) -> CatalogDataset:
+        """Dataset ``parts`` names; ``ctes`` are the CTE names in scope, a guess for a name naming nothing."""
         written = written_name(parts)
         models = await self.models()
         if len(parts) == 2:
@@ -724,11 +831,29 @@ class Lowering:
         if len(found) > 1:
             raise SlayerSqlRelationError(name=written, candidates=candidates, ambiguous=True)
         if not found:
-            raise SlayerSqlRelationError(name=written, candidates=candidates)
+            raise await self.unknown_relation(parts, ctes=ctes)
         model, name = found[0]
         dataset = await self.resolver.dataset(model=model, name=name)
         self.anchor = self.anchor or dataset.name
         return dataset
+
+    async def check_call(self, name: str) -> None:
+        """Refuse ``name`` when no callable of the statement's datasource has it."""
+        await self.resolver.check_call(name, data_source=self.data_source or self.prefer)
+
+    async def unknown_relation(self, parts: Sequence[SqlName], *, ctes: Sequence[str]) -> SlayerSqlRelationError:
+        """``parts`` naming no relation: its guess, and the datasets it lists (a ``<model>.<dataset>`` name its model's,
+        a bare name those in scope when few), all of the statement's datasource once it has one."""
+        assert self._models is not None
+        models = [m for m in self._models if self.data_source in (None, m.data_source)]
+        aliases = [m for m in self._aliases if self.data_source in (None, m.data_source)]
+        if len(parts) == 2:
+            owners = [m for m in (*models, *aliases) if same_name(parts[0], m.name)]
+            listed = await listed_datasets(owners, resolver=self.resolver)
+        else:
+            listed = await bare_listing(models, resolver=self.resolver) if len(parts) == 1 else []
+        guess = relation_guess(parts, models=[*models, *aliases], ctes=ctes)
+        return SlayerSqlRelationError(name=written_name(parts), candidates=listed, suggestion=guess)
 
     def is_stage(self, population: Any) -> bool:
         """Whether ``population`` names a stage this statement emits."""
@@ -953,7 +1078,8 @@ class _SelectLowering:
     def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                       subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
-                      metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal)
+                      metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal,
+                      strict=self.owner.strict, calls=self.owner.check_call)
 
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
@@ -1050,6 +1176,11 @@ class _SelectLowering:
             self.owner.extension_reading(_QUALIFY, _QUALIFY)
         mark = self.owner.mark()
         await self.read_source()
+        over_rows = self.owner.staged(self.query, column_of=self.column_of) if self.outer is None else None
+        if over_rows is not None:  # a naked aggregate over a written join: read over the join's raw rows
+            self.owner.rollback(mark)
+            return await self.owner.query(over_rows, scope=self.scope, top=self.top, outermost=self.outermost,
+                                          stage=self.stage_name)
         restated = restaged(self.query, is_column=self.is_column) if not self.native_names_setting() else None
         if restated is not None:
             return await self.restaged_lowering(restated, mark=mark)
@@ -1073,6 +1204,7 @@ class _SelectLowering:
 
     async def clauses_lowered(self) -> Lowered:
         """The select list and every clause bound, lowered as an aggregated query or as rows."""
+        self.refuse_row_keys()
         await self.select_list()
         self.aliases = {i.alias: (i.native or i.key, i.kind == "aggregate") for i in self.items if i.alias is not None}
         where = await self.where()
@@ -1101,6 +1233,12 @@ class _SelectLowering:
             out = await self.rows(filters=filters)
         self.emit_guards()
         return out
+
+    def refuse_row_keys(self) -> None:
+        """Under ``ossie``, a relation's rows (``<relation>.*``) are no grouping key."""
+        for expr in _grouping_exprs(self.group.elements if self.group is not None else ()):
+            if wildcard_ref(expr.tree):
+                self.owner.reading(expr.text, _GROUP_BY, f"a relation's rows as a grouping key {_SLAYER_ONLY}", None)
 
     def reads_tuples(self, trees: List[Any]) -> bool:
         """Whether ``trees`` read the enclosing query's tuples joined in."""
@@ -1203,6 +1341,8 @@ class _SelectLowering:
                 written_name(q) for q in named], reason="the star names no relation of FROM")
         written = f"{written_name(qualifier)}.*" if qualifier else "*"
         columns = self._starred(match)
+        if not columns:
+            raise self._empty_star(written)
         for column in sorted(columns, key=lambda c: c.measure is not None or c.metric):
             if column.measure is None:
                 self.items.append(_Item(name=column.name, text=column.name, output=column.name, tree=column.value,
@@ -1215,6 +1355,15 @@ class _SelectLowering:
                     tree=self._column_ref(column, qualifier=match), text=column.name, start=item.start))))
             else:
                 self.items.append(_Item(name=column.name, text=column.name, kind="measure", measure=column.measure))
+
+    def _empty_star(self, written: str) -> SlayerSqlColumnError:
+        """A star over a relation with no fields of its own; a composite's names a field its members expose."""
+        dataset = self.source.dataset
+        name = dataset.name if dataset is not None else "the relation"
+        members = dataset.member_fields if dataset is not None else []
+        hint = f"; select a field its members expose, such as {members[0]}, or flatten a member" if members else ""
+        return SlayerSqlColumnError(name=written, candidates=members,
+                                    reason=f"the star reads no column: {name!r} has no fields of its own{hint}")
 
     def _column_ref(self, column: Column, *, qualifier: Optional[Tuple[SqlName, ...]]) -> Ref | DottedRef:
         """A reference reading ``column`` as a star does: through its relation's qualifier in a join."""
@@ -1255,7 +1404,9 @@ class _SelectLowering:
             output = name
         of_measure = isinstance(tree, (Ref, DottedRef)) and use.aggregate and not use.fields
         return _Item(name=name, text=expr.text, alias=alias, output=output, tree=bound, kind=kind, fields=use.fields,
-                     window=use.window, partitioned=use.partitioned, options=item.options, of_measure=of_measure)
+                     window=use.window, partitioned=use.partitioned, options=item.options, of_measure=of_measure,
+                     aggregates=self.owner.aggregates_of(expr), staged=self.owner.is_staged(expr),
+                     shown_as=self.owner.shown_as(expr))
 
     @staticmethod
     def default_name(expr: SqlExpr) -> str:
@@ -1504,6 +1655,11 @@ class _SelectLowering:
         except SlayerSqlColumnError:
             return True
 
+    def column_of(self, node: Ref | DottedRef) -> Optional[int]:
+        """Which column of this query's relation ``node`` names, if one; an ambiguous name raises."""
+        column = resolve(self.source, node).column
+        return next((i for i, c in enumerate(self.source.columns) if c is column), None)
+
     def native_names_setting(self) -> bool:
         """Whether the query reads names natively: its expressions are native filters as written."""
         settings = self.query.settings.entries if self.query.settings is not None else ()
@@ -1625,7 +1781,10 @@ class _SelectLowering:
         dataset = self.source.dataset
         misread = dataset is not None and item.native is not None and any(
             f.casefold() == item.native.casefold() for f in dataset.fields)
-        return item.native if item.native is not None and not misread else text_of(item.tree)
+        # Read back from a stage under its own name: the alias is that stage's column too.
+        own = isinstance(item.tree, DottedRef) and len(item.tree.parts) == 2 and item.native is not None \
+            and item.tree.parts[1].casefold() == item.native.casefold() and self.owner.is_stage(item.tree.parts[0])
+        return item.native if item.native is not None and not misread and not own else text_of(item.tree)
 
     async def order_key(self, expr: SqlExpr) -> str:
         tree = expr.tree
@@ -1686,8 +1845,9 @@ class _SelectLowering:
         if same is None and not self.keyed_entries:
             self.settle_alias(native, item, entry=entry, listed=listed, identity=identity)
         if item.shown:
-            native.written.append(WrittenPart(kind=listed, index=len(entries), text=item.alias or item.text,
-                                              native=entry.get("alias")))
+            native.written.append(WrittenPart(kind=listed, index=len(entries), text=item.shown_as or item.alias or item.text,
+                                              native=entry.get("alias"), aggregates=item.aggregates,
+                                              staged=item.staged))
         # A repeated entry: the native query reads it as one column of the response.
         item.entry, item.index = listed, same if same is not None else len(entries)
         entries.append(entry)
@@ -1764,6 +1924,8 @@ class _SelectLowering:
         """``native`` as a stage, and its column names in order."""
         before = list(self.owner.stages)
         stage = self.owner.stage(native, name=name)
+        if self.owner.raw_rows(self.query):
+            self.owner.added_named.add(stage)
         return stage, self.owner.resolver.stage_columns(native.dump(stage), stages=before)
 
     # ---- lowering ------------------------------------------------------------------
@@ -1794,7 +1956,8 @@ class _SelectLowering:
         row_constants = [i for i in self.items if self.constant(i) and _reads_column(i.tree)]
         hidden = self.positions(native, keys=keys, row_constants=row_constants)
         self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
-        if row_constants or (hidden and self.select.distinct and not self.keyed):
+        unshown = hidden or any(wildcard_ref(k) for k in keys)
+        if row_constants or (unshown and self.select.distinct and not self.keyed):
             native = self.projected(native, row_constants=row_constants)
         if self.keyed and (_count(self.query.limit) is not None or _count(self.query.offset) is not None):
             return None, await self.per_key_window(native)
@@ -1823,6 +1986,9 @@ class _SelectLowering:
                 self.add_entry(native, item, metric=item.kind != "value" or not any(k == item.tree for k in keys))
         hidden: List[Tuple[Any, _Item]] = []
         for key in keys:
+            if wildcard_ref(key):
+                native.dimensions.append({"field": text_of(key)})  # a relation's rows: no column
+                continue
             if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
                 placed = _Item(name=text_of(key), text=text_of(key), tree=key, kind="value", shown=False)
                 self.add_entry(native, placed, metric=False)
@@ -1903,7 +2069,8 @@ class _SelectLowering:
             for (alias, _outer), (inner, _) in zip(self.correlated, self.keyed):
                 native.dimensions.append({"field": text_of(inner), "alias": alias})
             return await self.finish(native)
-        if limited or windowed:
+        # Over a written join, its rows are a stage: composed into its reader, an aggregate there would count once.
+        if limited or windowed or (self.source.joined and not self.keyed and not self.joined):
             return None, await self.raw_stage(filters=filters)
         return None, self.composed(filters=filters)
 
@@ -2152,7 +2319,8 @@ class _SelectLowering:
         aggregate = looks_aggregate(item.expr.tree, model_metrics=model_metrics)
         return _Item(name=alias or self.default_name(item.expr), text=item.expr.text, alias=alias,
                      tree=item.expr.tree, kind="aggregate" if aggregate else "value", options=item.options,
-                     written=True)
+                     written=True, aggregates=self.owner.aggregates_of(item.expr),
+                     staged=self.owner.is_staged(item.expr), shown_as=self.owner.shown_as(item.expr))
 
     def native_key(self, expr: SqlExpr) -> _Item:
         """The select item ``GROUP BY`` key ``expr`` names: by ordinal, alias or text."""
@@ -2501,8 +2669,9 @@ class _Joining:
     def dataset_columns(dataset: CatalogDataset, *, alias: str, qualifiers: List[Tuple[SqlName, ...]],
                         hidden: Tuple[Tuple[SqlName, ...], ...]) -> List[Column]:
         """``dataset``'s fields and measures as the columns of ``alias``."""
+        unlisted = _unlisted_fields(dataset)
         columns = [Column(name=f, value=DottedRef(parts=(alias, f)), qualifiers=tuple(qualifiers), hidden=hidden,
-                          alias=alias) for f in dataset.fields]
+                          alias=alias, unlisted=f in unlisted) for f in dataset.fields]
         held = {"qualifiers": tuple(qualifiers), "hidden": hidden, "alias": alias}
         return [*columns, *(c.model_copy(update=held) for c in _metric_columns(dataset, alias=alias))]
 
@@ -2526,7 +2695,7 @@ class _Joining:
             if cte is not None:
                 return self.staged(cte.source, alias=table.alias or cte.name, names=[] if table.alias is None else
                                    [(cte.name,)])
-        dataset = await self.owner.dataset(table.parts)
+        dataset = await self.owner.dataset(table.parts, ctes=[c.name.name for c in self.scope])
         self.owner.claim(dataset, written=written_name(table.parts))
         dataset = await self.extended(dataset)
         names = self.owner.relation_names(dataset, table.parts)
@@ -2558,27 +2727,63 @@ class _Joining:
         stage = inner.population if self.owner.is_stage(inner.population) and not inner.filters and all(
             c.measure is not None or (isinstance(c.value, DottedRef) and c.value.parts[:-1] == (inner.population,))
             for c in inner.columns) else None
-        keys: Dict[int, str] = {}
+        held: Dict[str, str] = {}
         if stage is None:
-            native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
-            for c in inner.columns:
-                if c.measure is None:
-                    keys[id(c)] = self.owner.key()
-                    native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
-            stage = self.owner.stage(native)
+            stage, keys = self._new_stage(inner, held=held)
         else:
             keys = {id(c): c.value.parts[-1] for c in inner.columns if c.measure is None}
         qualifiers = ((alias,),)
         columns = [
             Column(name=c.name, value=DottedRef(parts=(native_alias, keys[id(c)])), qualifiers=qualifiers,
                    hidden=tuple(names), alias=native_alias) if c.measure is None
-            else Column(name=c.name, measure=carried(carried(c.measure, population=inner.population, onto=stage),
+            else Column(name=c.name, measure=carried(carried(c.measure, population=inner.population, onto=stage,
+                                                             held=held),
                                                      population=stage, onto=native_alias),
                         qualifiers=qualifiers, hidden=tuple(names), alias=native_alias)
             for c in inner.columns
         ]
         self.columns.extend(columns)
         return _Operand(name=stage, alias=native_alias, columns=columns)
+
+    def _new_stage(self, inner: Source, *, held: Dict[str, str]) -> Tuple[str, Dict[int, str]]:
+        """A new stage of ``inner``'s fields, and each field column's key in it; ``held`` gains the key holding each
+        field its columns and measures read."""
+        keys: Dict[int, str] = {}
+        native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
+        for c in inner.columns:
+            if c.measure is not None:
+                continue
+            keys[id(c)] = self.owner.key()
+            native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
+            field = _field_of(c.value, population=inner.population)
+            if field is not None:
+                held.setdefault(field, keys[id(c)])  # the first projection of a field holds it
+        for field in _measure_reads(inner):
+            if field not in held:
+                held[field] = self.owner.key()
+                native.dimensions.append({"field": text_of(DottedRef(parts=(inner.population, field))),
+                                          "alias": held[field]})
+        return self.owner.stage(native), keys
+
+
+def _field_of(value: Any, *, population: Any) -> Optional[str]:
+    """The field of ``population`` a column ``value`` reads as itself, if any."""
+    if isinstance(value, DottedRef) and len(value.parts) == 2 and value.parts[0] == population and not value.evaluated:
+        return value.parts[1]
+    return None
+
+
+def _measure_reads(inner: Source) -> List[str]:
+    """The fields of ``inner``'s population its measures' definitions read, in order."""
+    out: List[str] = []
+    for c in inner.columns:
+        if c.measure is None or c.measure.definition is None:
+            continue
+        for node in walk_parsed(c.measure.definition):
+            field = _field_of(node, population=inner.population)
+            if field is not None and field not in out:
+                out.append(field)
+    return out
 
 
 def _shared(left: List[Column], right: List[Column]) -> List[SqlName]:

@@ -31,7 +31,9 @@ from slayer.core.stored_rewrites import collecting_rewrites
 from slayer.core.time_spine import (
     TIME_SPINE_DATASET, check_default_time_dimension, is_spine_spelling, spine_dataset, spine_variant_warnings,
 )
+from slayer.core.composite import members_first, resolve as resolve_composite
 from slayer.core.errors import (
+    CompositeDatasetInvalidError,
     AmbiguousDatasetError,
     AmbiguousReferenceError,
     BrokenDependent,
@@ -66,7 +68,8 @@ from slayer.engine.definitions import check_portable_fields
 from slayer.engine.joined import check_unnest_operands
 from slayer.engine.field_dependency import (
     check_dataset_filters, check_evaluated_metrics, check_field_agg, check_metric_filters, check_metric_fractions,
-    check_model_metric_filters, check_source_measures, validate_derived_fields, warn_broken_dependents,
+    check_model_metric_filters, check_source_measures, refuse_filter_cycle, validate_derived_fields,
+    warn_broken_dependents,
 )
 from slayer.core.relationship_condition import refuse_stray_as_of
 from slayer.engine.relationship_conditions import check_relationship_conditions
@@ -207,7 +210,7 @@ from slayer.storage.ontology_documents import (
     MAPPING_NAME, ONTOLOGY_NAME, StoredMapping, StoredOntology, broken_mappings, is_old_shape, loaded_ontology,
     stored_data,
 )
-from slayer.storage.dependents import broken_model_metrics, report_broken
+from slayer.storage.dependents import broken_composites, broken_model_metrics, report_broken
 from slayer.live_schema.type_refinement import (
     has_refineable_fields,
     has_sqlite_widenable_fields,
@@ -783,9 +786,26 @@ def without_none(value: Any) -> Any:
     return value
 
 
+_SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+
+
+def _sqlite_uri_path(remainder: str) -> str:
+    """The file a ``sqlite://`` URI names: ``///abs`` is ``/abs``, ``//rel`` is ``rel``."""
+    return remainder if remainder.startswith("/") else remainder.lstrip("/")
+
+
 def storage_base_dir(path: str) -> str:
-    """The on-disk directory for a storage path: a SQLite file's parent, else the path itself (callers colocate auxiliary files beside storage)."""
-    if path.endswith((".db", ".sqlite", ".sqlite3")):
+    """The on-disk directory for a storage path or URI, where callers colocate auxiliary files: a SQLite file's parent,
+    a YAML directory, or ``.`` for a registered scheme with no local directory."""
+    if "://" in path:
+        scheme, _, remainder = path.partition("://")
+        scheme = scheme.lower()
+        if scheme == "yaml":
+            return remainder
+        if scheme == "sqlite":
+            return os.path.dirname(_sqlite_uri_path(remainder)) or "."
+        return "."
+    if path.endswith(_SQLITE_SUFFIXES):
         return os.path.dirname(path) or "."
     return path
 
@@ -1457,7 +1477,7 @@ class StorageBackend(ABC):
     async def _save_in_turn(self, datasets: Sequence[SlayerDataset], *, failures: DocumentLoadFailures | None,
                             stop: bool) -> list[DatasetSaveFailure]:
         out: list[DatasetSaveFailure] = []
-        for dataset in datasets:
+        for dataset in members_first(datasets):
             # Each dataset's failure is reported, the rest saved.
             try:
                 await self.save_dataset(dataset, failures=failures)
@@ -1678,6 +1698,10 @@ class StorageBackend(ABC):
         identities = await self._list_all_dataset_identities()
         if is_spine_spelling(dataset.name) and (dataset.data_source, dataset.name) not in identities:
             raise ReservedDatasetNameError(name=dataset.name)
+        if dataset.composite is not None:
+            await self._check_case_collisions(dataset)
+            await self._validate_composite(dataset, failures=failures or DocumentLoadFailures())
+            return
         _refuse_colon_metrics(dataset)
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
@@ -1719,6 +1743,19 @@ class StorageBackend(ABC):
         _check_joined_populations(dataset, peers=peers)
         if failures.report:
             warn_broken_dependents(dataset=dataset, stored=stored, peers=peers, dialect=dialect)
+
+    async def _validate_composite(self, dataset: SlayerDataset, *, failures: DocumentLoadFailures) -> None:
+        """A composite refused with every problem a read through it would hit; its warnings warned."""
+        loaded, unloaded = await self._peers(data_source=dataset.data_source, exclude=dataset.name)
+        peers = {**{m.name: m for m in failures.skip((loaded, unloaded))}, dataset.name: dataset}
+        resolution = resolve_composite(dataset, peers=peers)
+        if resolution.problems:
+            raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=resolution.problems)
+        datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
+        refuse_filter_cycle(dataset=dataset, reachable=peers,
+                            dialect=dialect_for_ds_type(datasource.type) if datasource is not None else None)
+        for message in resolution.warnings:
+            warnings.warn(message, UserWarning, stacklevel=outside_stacklevel())
 
     async def _check_case_collisions(self, dataset: SlayerDataset) -> None:
         """Refuse a name that newly collides by case with another in its namespace (the datasource's dataset names
@@ -2231,6 +2268,19 @@ class StorageBackend(ABC):
         datasource = await self.get_datasource(data_source)
         check_document_sources(doc, ds_type=datasource.type if datasource is not None else None)
 
+    async def _check_document_composites(self, *, data_source: str, name: str, datasets: list[SlayerDataset]) -> None:
+        """Refuse a composite that document ``name``'s ``datasets`` add or change and that does not resolve against the
+        datasource as the document leaves it, as its own save would."""
+        before = await self._datasource_scope(data_source)
+        held = {d.name: d.model_copy(update={"semantic_model": None}) for d in before.datasets}
+        peers = {d.name: d for d in before.with_document(name, datasets).datasets}
+        for dataset in datasets:
+            if dataset.composite is None or held.get(dataset.name) == dataset.model_copy(update={"semantic_model": None}):
+                continue
+            problems = resolve_composite(dataset, peers=peers).problems
+            if problems:
+                raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=problems)
+
     async def _guard_document(self, *, change: str, data_source: str, name: str, text: str) -> None:
         """Refuse storing ``text`` as document ``name`` when that breaks a stored dependent; a text that does not
         decompose loads holding nothing."""
@@ -2240,6 +2290,7 @@ class StorageBackend(ABC):
             decomposed = None
         if decomposed is not None:
             _check_decomposed_indexes(decomposed)
+            await self._check_document_composites(data_source=data_source, name=name, datasets=decomposed.datasets)
         await self._guard_dependents(change=change, data_source=data_source, changed=lambda scope: scope.with_document(
             name, None) if decomposed is None else scope.with_document(name, decomposed.datasets, decomposed.metrics))
 
@@ -3065,6 +3116,9 @@ class StorageBackend(ABC):
         metric_source = data_source if data_source is not None and any(
             (await self._document_index(data_source)).stored_metrics.values()) else None
         broken: list[BrokenDependent] = []
+        if data_source is not None:
+            before = await self._datasource_scope(data_source)
+            broken += broken_composites(before=before, after=changed(before))
         for ds in sorted(sources | ({metric_source} if metric_source else set())):
             mappings = [(n, data) for d, n in identities if d == ds and isinstance(
                 data := stored_data(await self._get_ontology_mapping_text_impl(data_source=d, name=n)), dict)]
@@ -4244,6 +4298,7 @@ class StorageBackend(ABC):
         query: SlayerQuery | None = None,
         id: str | None = None,  # noqa: A002 — public kwarg matching MCP / REST
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         """Persist a memory. ``id=None`` allocates the next int-shaped id; a supplied id is charset-checked and upserts (original ``created_at`` preserved; a case-collision raises :class:`IdCollisionError` on YAML backends). ``description`` is an optional compact preview (capped on the model)."""
         if id is not None:
@@ -4269,6 +4324,7 @@ class StorageBackend(ABC):
             "description": description,
             "entities": list(entities),
             "query": query,
+            "query_statement": query_statement,
         }
         if preserved_created_at is not None:
             kwargs["created_at"] = preserved_created_at
@@ -4511,9 +4567,7 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
         if scheme == "sqlite":
             from slayer.storage.sqlite_storage import SQLiteStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
-            # ///abs → "/abs" (absolute); //rel → "rel" (relative)
-            db_path = remainder if remainder.startswith("/") else remainder.lstrip("/")
-            return SQLiteStorage(db_path=db_path, read_only=read_only)
+            return SQLiteStorage(db_path=_sqlite_uri_path(remainder), read_only=read_only)
         raise ValueError(
             f"Unknown storage scheme '{scheme}'. "
             f"Built-in: yaml, sqlite. "
@@ -4521,7 +4575,7 @@ def resolve_storage(path: str, *, read_only: bool = False) -> StorageBackend:
             f"Use register_storage() to add custom backends."
         )
 
-    if path.endswith((".db", ".sqlite", ".sqlite3")):
+    if path.endswith(_SQLITE_SUFFIXES):
         from slayer.storage.sqlite_storage import SQLiteStorage  # ALLOW(import-not-top): circular — backend modules import from this module
 
         return SQLiteStorage(db_path=path, read_only=read_only)

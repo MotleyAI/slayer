@@ -4,11 +4,16 @@ A dataset maps a database table (or SQL subquery) to queryable fields and metric
 Field-level schemas are in the `create_dataset` / `edit_dataset` tool docs; this page
 covers the semantics.
 
+Host a field or metric on the dataset whose row grain matches what it describes, not merely one where its inputs
+live. Choose relationship keys by the fields' descriptions; on ties take the shortest declared path (long chains
+through lookup or log tables fan out rows). Define entities in dependency order and reference defined ones by
+name; in row-level SQL parenthesise weighted sums in comparisons (`(a*w1 + b*w2) > t`).
+
 ## Source
 
-Exactly one of `source` — a table name (`"public.orders"`; quote a part to read it exactly,
-`'"Sales".orders'`) or a SQL query (`"SELECT ..."`), which becomes the FROM clause at query time — or
-`source_queries` (a query-backed dataset, see below).
+Exactly one of: `source`, a table name (`"public.orders"`; quote a part to read it exactly,
+`'"Sales".orders'`) or a SQL query (`"SELECT ..."`) that becomes the FROM clause at query time; `source_queries`
+(a query-backed dataset, see below); `composite` (see Composite datasets).
 
 ## Keys
 
@@ -47,7 +52,7 @@ each other (cycles raise). `aggregations` defines custom aggregation functions
 A semantic model is an Ossie document of one datasource: its datasets, the relationships
 between them and its own top-level metrics. Its datasets query like any other. A
 model-scoped metric belongs to the document, not to one dataset, so a query names it bare:
-`{"metrics": ["revenue_per_customer"]}`. Its definition qualifies every reference and
+`revenue_per_customer`. Its definition qualifies every reference and
 reaches a dataset metric only through `AGG(dataset.metric)`:
 `AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)` is 650 of revenue over
 4 customers, one row of 162.5 without dimensions. Each aggregate in it runs over its own
@@ -90,14 +95,27 @@ takes it out. `hidden: true` excludes the dataset from discovery while keeping i
 queryable by name. `ai_context` (a string, or `{instructions, synonyms, examples}`) on a dataset, field, metric or
 relationship feeds search and `inspect`; `null` clears it in `edit_dataset`.
 
+## Composite datasets
+
+A composite is built from other datasets, its members: `create_dataset(name=..., data_source=...,
+composite={"members": [{"dataset", "alias", "on", "fields", "metrics", "flatten"}], <one row definition>})`. `on` maps
+each key part, shared relationship or join field to the member's field. Row definitions:
+- `key: [id]`: one row per key value any member holds (an entity).
+- `shared: [{name, to, time}]`: every member's rows stacked; each member binds the shared relationships it has.
+- `base: orders`: the base member's rows; other members join from it (`from`, `type: left|inner`).
+- `relation`: a joined relation, as a query's `population` takes it; members name its aliases.
+Its own `fields`, `metrics` and `filters` read members by alias (`profiles.plan`); `{var}` defaults come from
+`query_variables`. Query `C.name`, `C.member.name`, `C.shared.name`, `count(C.*)`. A composite is a boundary: a
+query reaches only the members, fields and metrics it lists (`fields`/`metrics`: names, `'*'`, `'!name'`).
+
 ## Result keys and query-backed datasets
 
 Result columns key by the reference as written, never by the population:
 `sum(orders.revenue)` → `orders.revenue_sum`, `count(orders.*)` → `orders._count`,
 `customers.regions.name` keeps its path; expression keys are sanitized
 (`sum(orders.amount - orders.cost)` → `orders.amount_cost_sum`); an alias keys as itself. Saving a query as a
-dataset (`create_dataset` with `query=`) makes it query-backed: its stages are stored
-SlayerQuery dicts, dotted paths flatten into `__` field names (`stores.name` →
-`stores__name`), and the cached fields refresh only when the dataset is saved again.
-Run one by name with `query(query="monthly_revenue", refine={"dimensions": ["orders.status"]})` to
-merge extra dimensions, metrics, filters, order or limit into its final stage.
+dataset (`create_dataset` with `query=`, a query object, a list of stages or a statement) makes it
+query-backed: its stages are stored as query objects (a statement also as written), dotted paths flatten into `__` field names
+(`customers.name` → `customers__name`), and the cached fields refresh only when the dataset is saved again.
+Read one like any dataset, or run it by name with a refinement
+([help:json_queries](help:json_queries)).

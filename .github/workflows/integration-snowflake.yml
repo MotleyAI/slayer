@@ -14,6 +14,7 @@ on:
     paths:
       - 'slayer/sql/dialects/snowflake.py'
       - 'tests/integration/test_integration_snowflake.py'
+      - 'tests/integration/test_integration_composites.py'
       - 'tests/_reserved_alias_probe.py'
       - '.github/workflows/integration-snowflake.yml'
   push:
@@ -22,6 +23,7 @@ on:
     paths:
       - 'slayer/sql/dialects/snowflake.py'
       - 'tests/integration/test_integration_snowflake.py'
+      - 'tests/integration/test_integration_composites.py'
       - 'tests/_reserved_alias_probe.py'
       - '.github/workflows/integration-snowflake.yml'
   # Ossie compliance's nightly slot, so both runs can share one warehouse resume.
@@ -87,7 +89,6 @@ jobs:
         uses: ./.github/actions/poetry-env
         with:
           python-version: "3.11"
-          install-args: "-E snowflake"
 
       - name: Write ~/.snowflake/connections.toml and the key-pair key from secrets
         if: steps.gate.outputs.skip != 'true'
@@ -116,6 +117,15 @@ jobs:
           # The secrets are present (gate above), so an unreachable Snowflake fails rather than skips.
           SLAYER_SNOWFLAKE_REQUIRED: "1"
         run: poetry run pytest tests/integration/test_integration_snowflake.py -v -rs -m integration --timeout=300
+
+      - name: Run the composite datasets on Snowflake
+        if: steps.gate.outputs.skip != 'true'
+        timeout-minutes: 15
+        env:
+          SLAYER_SNOWFLAKE_CONNECTION: slayer_test
+          # Runs Snowflake alone; it fails if it cannot start.
+          SLAYER_GATE_ENGINES: snowflake
+        run: poetry run pytest tests/integration/test_integration_composites.py -v -rs -m integration --timeout=300
 
       - name: Wipe Snowflake credentials
         if: always()

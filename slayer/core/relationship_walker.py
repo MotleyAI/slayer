@@ -11,7 +11,8 @@ Two faces:
 * total enumeration (:func:`edges_between`, :func:`neighbors`) — never errors;
   used by route counting, closures, and rendering;
 * strict resolution (:func:`resolve_hop`, :func:`walk`) — a path token matches
-  an incident edge's name, else the opposite-endpoint dataset name; ``None`` only on
+  an incident edge's name, else the opposite-endpoint dataset name (a hop into a stage over an edge it inherits:
+  the stage first, the edge's name last); ``None`` only on
   an unknown/unloaded hop so callers keep their own errors, raises
   :class:`AmbiguousRelationshipPathError` when two or more edges span the hop; a judged walk (a definition's frame)
   raises :class:`CircularRelationshipPathError` when a hop revisits a dataset already on the path, a walk as written
@@ -138,6 +139,8 @@ class OrientedRelationship(BaseModel):
     spelling: Hop | None = None
     # A query stage's edge inherited from its population, under the name its population's own edge has.
     inherited: bool = False
+    # The source name an inherited edge gave up to another edge of its stage.
+    lost_name: str | None = None
     # The relationship's condition, read in its declared orientation; ``forward`` when traversed that way.
     condition: Expression | None = None
     forward: bool = True
@@ -239,8 +242,8 @@ def graph_memoised(
 def canonical_token(edge: OrientedRelationship) -> PathToken:
     """A hop's canonical spelling: its generated hop, else the edge name, else the target's spelling; a hop into
     a stage over an edge it inherits, the stage's spelling (its name is its population's edge's too)."""
-    if edge.inherited and edge.declaring_dataset == edge.to and edge.target_spelling:
-        return edge.target_spelling
+    if edge.inherited and edge.declaring_dataset == edge.to:
+        return edge.target_spelling or edge.to
     return edge.spelling or edge.name or edge.target_spelling or edge.to
 
 
@@ -256,23 +259,24 @@ def reverse_token(edge: OrientedRelationship) -> PathToken:
     inherits, the stage's spelling."""
     if edge.product == "anchor":
         return anchor_token(edge.source_dataset)
-    if edge.inherited and edge.declaring_dataset == edge.source_dataset and edge.source_spelling:
-        return edge.source_spelling
+    if edge.inherited and edge.declaring_dataset == edge.source_dataset:
+        return edge.source_spelling or edge.source_dataset
     return edge.name or edge.source_spelling or edge.source_dataset
 
 
 def _spellings(edge: OrientedRelationship) -> tuple[tuple[str, ...], ...]:
     """An edge's names by precedence: edge name, a query stage's spelling (it shadows a same-named dataset), dataset name
-    (never a stage's minted identity), its query-local aliases, then the spelling of a stage entered over an edge the
-    stage inherits."""
+    (never a stage's minted identity), its query-local aliases; a hop into a stage over an edge the stage inherits is
+    spelled last, by the stage's spelling or that edge's name (its population's edge's too)."""
     dataset = edge.to if edge.target_spelling is None else None
     stage = () if edge.target_spelling is None else (edge.target_spelling,)
     own = edge.inherited and edge.declaring_dataset == edge.to
+    name = tuple(n for n in (edge.name,) if n is not None and edge.spelling is None)
     return (
-        tuple(n for n in (edge.name,) if n is not None and edge.spelling is None),
+        () if own else name,
         () if own else stage,
         tuple(n for n in (dataset,) if n is not None), tuple(edge.aliases),
-        stage if own else (),
+        (*stage, *name) if own else (),
     )
 
 
@@ -323,6 +327,7 @@ def _orient(
         aliases=relationship.aliases,
         trusted=relationship.trusted,
         inherited=relationship.inherited_from is not None,
+        lost_name=relationship.lost_name,
         condition=relationship.condition,
         forward=from_dataset == declaring,
         native_condition=relationship.native_condition,
@@ -756,6 +761,7 @@ def resolve_hop(
         _refuse_self_hop(current=current, token=token, quoted=quoted)
         candidates = _unrelated_hops(current=current, token=token, datasets_by_name=datasets_by_name, quoted=quoted)
     if not candidates:
+        _refuse_lost_name(current=current, incident=incident, token=token, quoted=quoted)
         return None
     if len(candidates) > 1:
         raise AmbiguousRelationshipPathError(
@@ -763,11 +769,30 @@ def resolve_hop(
             target_dataset=candidates[0].to,
             candidates=candidates,
             token=display_token(token),
+            source_spelling=current.spelling,
+            target_spelling=candidates[0].target_spelling,
         )
     if not resolved and not isinstance(token, Hop):
         _refuse_edge_target_clash(current=current, edge=candidates[0], incident=incident, token=token, quoted=quoted)
     _observe([candidates[0].to], strict=True)
     return candidates[0]
+
+
+def _refuse_lost_name(
+    *, current: SlayerDataset, incident: list[OrientedRelationship], token: PathToken, quoted: bool,
+) -> None:
+    """Raise when ``token`` is a name the edges ``current`` inherits carried and none of them kept."""
+    if isinstance(token, Hop):
+        return
+    lost = [e for e in incident if e.lost_name is not None and e.declaring_dataset == e.source_dataset]
+    found = match_name(name=token, declared=[e.lost_name for e in lost if e.lost_name is not None], quoted=quoted)
+    if found is None:
+        return
+    carried = [e for e in lost if e.lost_name == found]
+    raise AmbiguousRelationshipPathError(
+        source_dataset=current.name, target_dataset=carried[0].to, candidates=carried, token=token,
+        source_spelling=current.spelling, target_spelling=carried[0].target_spelling, lost_name=found,
+    )
 
 
 def _refuse_edge_target_clash(
@@ -1018,7 +1043,8 @@ def _incident_named(
     if len(named) > 1:
         raise AmbiguousRelationshipPathError(
             source_dataset=current.name, target_dataset=named[0].to,
-            candidates=named, token=token,
+            candidates=named, token=token, source_spelling=current.spelling,
+            target_spelling=named[0].target_spelling,
         )
     _refuse_edge_target_clash(current=current, edge=named[0], incident=incident, token=token, quoted=False)
     _observe([named[0].to], strict=True)

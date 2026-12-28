@@ -67,7 +67,7 @@ def _exists(tree: Expr, literal: str) -> list[exp.Exists]:
 
 
 #: Dialects restricting by a keyed join: a joined derived table, never an ``EXISTS``.
-KEYED = ("trino", "presto", "spark", "snowflake", "redshift", "clickhouse")
+KEYED = ("trino", "presto", "spark", "snowflake", "redshift", "bigquery", "clickhouse")
 
 
 def _associates(tree: Expr, literal: str, *, dialect: str) -> bool:

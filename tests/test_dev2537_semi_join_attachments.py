@@ -172,7 +172,7 @@ def _attach_joins(subquery: exp.Expr) -> list[exp.Join]:
 
 
 #: The dialects whose semi-join reads the outer row in a derived table; the others: tests/test_to_many_restriction_forms.py.
-DERIVED_TABLE_DIALECTS = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck", "bigquery")
+DERIVED_TABLE_DIALECTS = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck")
 
 
 @pytest.mark.parametrize("dialect", DERIVED_TABLE_DIALECTS)

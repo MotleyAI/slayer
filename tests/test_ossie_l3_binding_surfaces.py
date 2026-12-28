@@ -192,12 +192,10 @@ async def test_the_remote_client_takes_the_result_binding(tmp_path: Path, monkey
         await asyncio.to_thread(client.explain_sync, E29, conformance=STRICT)
 
 
-async def test_the_mcp_schema_lists_the_result_binding(tmp_path: Path) -> None:
+async def test_the_mcp_schema_does_not_list_the_result_binding(tmp_path: Path) -> None:
     server = create_mcp_server(storage=await retail_store(tmp_path), _seed_help=False)
     tool = next(t for t in await server.list_tools() if t.name == "query")
-    prop = tool.input_schema["properties"]["result_binding"]
-    assert set(prop.get("enum") or next(o["enum"] for o in prop.get("anyOf", []) if "enum" in o)) == {"json", "sql"}
-    assert "result_binding" not in tool.input_schema.get("required", [])
+    assert "result_binding" not in tool.input_schema["properties"]
 
 
 def _mcp_columns_and_rows(text: str, fmt: str) -> tuple[list[str], list[list[Any]]]:
@@ -331,19 +329,19 @@ async def test_equal_names_keep_their_formats_through_the_remote_client(tmp_path
     assert response.attributes.metrics == {}
 
 
-async def test_equal_names_keep_their_formats_in_the_mcp_table(tmp_path: Path) -> None:
+async def test_equal_names_keep_their_exact_values_in_the_mcp_table(tmp_path: Path) -> None:
     server = create_mcp_server(storage=await formatted_store(tmp_path), _seed_help=False)
     result = await server.call_tool(name="query", arguments={"query": TWO_AMOUNTS, "conformance": STRICT,
                                                              "result_binding": SQL_BINDING})
     header, *rows = table_lines(text_blocks(result)[0].text, separator="|")
     assert header == ["region", "amount", "amount"]
-    assert sorted(rows) == [["EAST", "$150.00", "2"], ["WEST", "$7.00", "1"]]
+    assert sorted(rows) == [["EAST", "150", "2"], ["WEST", "7", "1"]]
 
 
 def test_equal_names_keep_their_formats_in_the_cli_table(tmp_path: Path) -> None:
     asyncio.run(formatted_store(tmp_path))
     result = run_cli_in_process(["query", json.dumps(TWO_AMOUNTS), "--storage", str(tmp_path / "store"),
-                                 "--conformance", STRICT, "--result-binding", SQL_BINDING])
+                                 "--conformance", STRICT, "--result-binding", SQL_BINDING, "--formatted"])
     assert result.returncode == 0, result.stderr
     header, *rows = table_lines(result.stdout, separator=" | ")
     assert header == ["region", "amount", "amount"]

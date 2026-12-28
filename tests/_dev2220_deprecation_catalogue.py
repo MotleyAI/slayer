@@ -51,6 +51,7 @@ from slayer.memories.help_seed import HELP_TOPICS, seed_help_memories, with_bund
 from slayer.search import graph as search_graph
 from slayer.search.service import SearchService
 from slayer.sql.dialects import get_dialect
+from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.dialects.reflection import SchemaLocation
 from slayer.sql.dialects.schema_names import read_schema_location
 from slayer.storage.base import StorageBackend
@@ -697,6 +698,17 @@ async def _help_row_id_is_refused(ctx: Ctx) -> Observed:
     return Observed()
 
 
+async def _correlated_subqueries_is_ignored(_ctx: Ctx) -> Observed:
+    assert ServerProfile.model_validate({"version": [25, 4], "correlated_subqueries": False}).version == (25, 4, 0)
+    return Observed()
+
+
+SERVER_PROFILE: tuple[Case, ...] = (
+    Case(id="attribute:ServerProfile.correlated_subqueries",
+         pinned=("slayer/sql/dialects/base.py", "ServerProfile.correlated_subqueries"), surface="attribute",
+         kind="deprecated_spelling", check=_correlated_subqueries_is_ignored),
+)
+
 HELP_SEEDING: tuple[Case, ...] = (
     Case(id="help seeding:reserved help-row ids", pinned=("slayer/memories/help_rows.py", "is reserved until 3.0"),
          surface="help seeding", kind="silent", check=_help_row_id_is_refused),
@@ -1336,6 +1348,6 @@ MCP_TRANSPORTS: tuple[Case, ...] = (
 CASES: tuple[Case, ...] = (
     *DATASET_KEYS, *DATATYPE_VALUES, *QUERY_KEYS, *REST_ROUTES, *CLI, *MCP, *SEARCH, *ENVIRONMENT, *PYTHON_NAMES,
     *ERRORS, *METHODS, *ATTRIBUTES, *STORAGE_HOOKS, *MODE_B, *STRICT_CASES, *ROOT_EXTENSIONS, *FIELD_SQL, *EXPRESSION_KEYS,
-    *ROOT_RELATIVE, *BROADCAST_CASES, *NOTICES, *STORED, *STORED_PRE_2_0, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
+    *ROOT_RELATIVE, *SERVER_PROFILE, *BROADCAST_CASES, *NOTICES, *STORED, *STORED_PRE_2_0, *SLAYER_SQL, *SCHEMA_FORMS, *MCP_TRANSPORTS,
     *SEARCH_ARGUMENTS, *HELP_SEEDING,
 )

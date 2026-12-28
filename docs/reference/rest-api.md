@@ -182,8 +182,8 @@ is left out of `/openapi.json`. See [Read-only storage](../configuration/storage
 | `POST` | `/graphql` | Runs a GraphQL query. See [GraphQL API](graphql.md). |
 | **Datasets** | | |
 | `GET` | `/datasets` | Lists datasets. `?data_source=` keeps one datasource. |
-| `GET` | `/datasets/{name}` | Returns one dataset. |
-| `POST` | `/datasets` | Creates a dataset. The body is the [dataset](../concepts/datasets.md) as JSON, such as `{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}`. |
+| `GET` | `/datasets/{name}` | Returns one dataset. A dataset saved from a SLayer SQL statement holds it as `source_statement`. |
+| `POST` | `/datasets` | Creates a dataset. The body is the [dataset](../concepts/datasets.md) as JSON, such as `{"name": "orders", "source": "public.orders", "data_source": "mydb", ...}`. A [composite dataset](../concepts/composite-datasets.md) sends `composite` in place of `source`. |
 | `PUT` | `/datasets/{name}` | Replaces a dataset. |
 | `DELETE` | `/datasets/{name}` | Deletes a dataset. |
 | `POST` | `/validate-datasets` | Lists what no longer matches the database. Changes nothing. See [Schema drift](../concepts/schema-drift.md). |
@@ -321,6 +321,7 @@ The [Python client](python-client.md) raises the same error again, by its name. 
 | `compact` | `true` (default) returns descriptions only. `false` returns full text. |
 
 The response has `results`, `resolved_input_entities` and `warnings`. Each result has a `kind`, an `id` and a `score`.
+A memory saved from a SLayer SQL statement also has it, as written, in `query_statement`.
 
 ### `POST /inspect`
 

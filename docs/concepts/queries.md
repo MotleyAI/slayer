@@ -125,6 +125,21 @@ A metric can use the names of other metrics in the same query. `change` compares
 [`partition_by=`](expressions.md#aggregate-at-a-coarser-grain-partition_by) says what to aggregate over. For example,
 `sum(orders.order_total, partition_by=orders.customer_id)` is each order's customer total.
 
+### Group by a dataset's rows
+
+<a id="dataset-dimensions"></a>A dimension written `customers.*` groups by each customer, without showing its key. Two
+customers with the same name stay two rows.
+
+```json
+{
+  "dimensions": ["customers.*", "customers.name"],
+  "metrics": ["count(orders.*)"]
+}
+```
+
+The key is the dataset's `primary_key`. It must be a field of the dataset, and it can be `hidden`. A stage's key is
+its dimensions.
+
 ### List rows
 
 <a id="raw-rows-distinct_dimension_values"></a>A query without metrics returns each distinct combination of its
@@ -185,7 +200,7 @@ A dimension is a string, or an object when it needs a name or a label.
 
 | Key | What it does |
 |-----|--------------|
-| `field` | A field, such as `stores.regions.name`, or an expression. |
+| `field` | A field, such as `stores.regions.name`, an expression, or a dataset's rows, such as `customers.*`. |
 | `alias` | The column name. |
 | `label` | A display name. It comes back in the response's `attributes`. |
 
@@ -244,6 +259,11 @@ Add `"population": "customers"` to list every customer, with 0 for those who hav
 
 A join has a `type` (`inner`, `left`, `right`, `full` or `cross`), a `dataset` and an optional `alias`. All types but
 `cross` also take `on`, `using` or `natural: true`.
+
+An aggregation counts each row of the aliases it reads once, however often the join repeats it. Over orders joined
+to their items, `sum(o.order_total)` adds each order once. `count(*)` reads no alias, so it counts the joined rows.
+To add up the joined rows themselves, list them in a [stage](saved-and-multistage-queries.md) with `distinct_dimension_values: false` and
+aggregate over that stage. The response then has a `repeated_rows` warning.
 
 A join can read a path from an alias instead of a dataset, with `unnest`:
 
@@ -307,12 +327,14 @@ The warnings you are most likely to see:
 | `associated` | A metric could not be split by a dimension. Its rows overlap and do not add up. |
 | `unrelated_dataset` | No relationship links a metric's dataset to the others, so its value repeats on every row. |
 | `semi_join_pushed` | A filter on a related dataset kept the rows with at least one match. Each still counts once. |
+| `repeated_rows` | A sum, count or average ran over rows that a join may have repeated. It names the join and the fix. |
 | `normalization` | SLayer rewrote a loosely written part of the query. |
 | `deprecated_input` | An old spelling was converted. It names the new one. |
 | `truncated` | MCP or GraphQL returned only the first rows. It says how to get more. |
 | `time_zone_undeclared` | A timestamp has no known time zone, so it was read as stored. |
 | `whole_periods_non_nesting` | `whole_periods_only` was used with periods that do not fit inside each other, such as weeks and months. |
 | `whole_list` | A [list field](filters.md#list-fields) was grouped or counted as a whole. |
+| `absent_value` | A filter compares a field with a value missing from its sampled values. It suggests the closest one. |
 | `statement_timeout_skipped` | The database did not accept SLayer's time limit, so a slow query is not stopped. It names the reason. |
 
 ## Worth knowing

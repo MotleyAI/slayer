@@ -45,7 +45,10 @@ class AmbiguousRelationshipPathError(SlayerError):
     name disambiguates it, so traversal fails closed in both directions rather
     than silently picking the first stored edge. ``candidates`` holds the
     competing oriented edges; the message names each edge's declaring dataset,
-    name (if any), key pairs, and cardinality, plus the remediation."""
+    name (if any), key pairs, and cardinality, plus the remediation.
+    ``source_dataset``/``target_dataset`` are identities; the message spells them by ``source_spelling``/
+    ``target_spelling``. ``lost_name``: the hop is spelled by a name the source's inherited edges carried and none
+    kept."""
 
     def __init__(
         self,
@@ -55,29 +58,55 @@ class AmbiguousRelationshipPathError(SlayerError):
         candidates: "Sequence[OrientedRelationship]",
         token: str | None = None,
         context: str | None = None,
+        source_spelling: str | None = None,
+        target_spelling: str | None = None,
+        lost_name: str | None = None,
     ) -> None:
         self.source_dataset = source_dataset
         self.target_dataset = target_dataset
         self.candidates = list(candidates)
         self.token = token
-        lines = [
-            (f"{context}: " if context else "")
-            + f"Ambiguous relationship hop {source_dataset!r} → {target_dataset!r}: "
-            f"{len(self.candidates)} edges connect these datasets and no edge "
-            f"name resolves it."
-        ]
+        self.source_spelling = source_spelling or source_dataset
+        self.target_spelling = target_spelling or target_dataset
+        self.lost_name = lost_name
+        prefix = f"{context}: " if context else ""
+        if lost_name is not None:
+            lines = [
+                f"{prefix}Ambiguous relationship hop {self.source_spelling!r} → {lost_name!r}: "
+                f"{len(self.candidates)} edges {self.source_spelling!r} inherits carry the name {lost_name!r} "
+                f"and none keeps it."
+            ]
+        else:
+            lines = [
+                f"{prefix}Ambiguous relationship hop {self.source_spelling!r} → {self.target_spelling!r}: "
+                f"{len(self.candidates)} edges connect these datasets and no edge "
+                f"name resolves it."
+            ]
         for c in self.candidates:
             pairs = ", ".join(f"{a}={b}" for a, b in c.column_pairs)
+            if lost_name is not None:
+                lines.append(f"  - to {c.target_spelling or c.to!r}: pairs [{pairs}], cardinality {c.cardinality}")
+                continue
             named = f" name={c.name!r}" if c.name else ""
             lines.append(
-                f"  - declared on {c.declaring_dataset!r}{named}: "
+                f"  - declared on {_declaring_spelling(c)!r}{named}: "
                 f"pairs [{pairs}], cardinality {c.cardinality}"
             )
         lines.append(
+            "Spell the hop by its target dataset." if lost_name is not None else
             "Give one edge a `name` and use it as the path segment to "
             "disambiguate."
         )
         super().__init__("\n".join(lines))
+
+
+def _declaring_spelling(edge: "OrientedRelationship") -> str:
+    """``edge``'s declaring dataset as its query spells it."""
+    if edge.declaring_dataset == edge.source_dataset:
+        return edge.source_spelling or edge.declaring_dataset
+    if edge.declaring_dataset == edge.to:
+        return edge.target_spelling or edge.declaring_dataset
+    return edge.declaring_dataset
 
 
 class QueryExtensionError(SlayerError):
@@ -284,6 +313,7 @@ class DerivedFieldAmbiguousError(AmbiguousRelationshipPathError):
             source_dataset=error.source_dataset, target_dataset=error.target_dataset,
             candidates=error.candidates, token=error.token,
             context=f"Derived field {field!r} on dataset {dataset!r} references {reference!r}",
+            source_spelling=error.source_spelling, target_spelling=error.target_spelling, lost_name=error.lost_name,
         )
 
 
@@ -450,6 +480,7 @@ class RemedyKind(StrEnum):
     RAW_ROWS_NO_METRICS = "raw_rows_no_metrics"
     RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
     RAW_ROWS_FINER = "raw_rows_finer"
+    RAW_ROWS_DATASET = "raw_rows_dataset"
     SPINE_USE = "spine_use"
     SPINE_BUCKET = "spine_bucket"
     SPINE_FILTER = "spine_filter"
@@ -523,6 +554,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: ("Either remove the metric reference, or set "
                                                  "distinct_dimension_values=True (the default) to keep the "
                                                  "auto-aggregating behaviour."),
+    RemedyKind.RAW_ROWS_DATASET: lambda r: ("Name the fields to list, or set distinct_dimension_values=True (the "
+                                            "default) to group."),
     RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
                                           "covering unique key, or set distinct_dimension_values=True (the default)."),
     RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "
@@ -645,14 +678,16 @@ class QueryTypeError(SlayerError):
         exc.__dict__.update({k: fn(v) if isinstance(v, str) else v for k, v in self.__dict__.items()})
         return exc
 
-    def restated(self, *, location: str | None, suggestion: str | None) -> Self:
-        """This error with its place and fix given another wording; its class, summary and parts kept."""
+    def restated(self, *, location: str | None, suggestion: str | None, summary: str | None = None) -> Self:
+        """This error with its place and fix (and ``summary``, when given) given another wording; its class and parts
+        kept."""
         exc = type(self).__new__(type(self))
         state = getattr(self, "__dict__", {})
-        message = _format_error_message(cls_name=type(self).__name__, summary=self.summary, location=location,
+        summary = self.summary if summary is None else summary
+        message = _format_error_message(cls_name=type(self).__name__, summary=summary, location=location,
                                         scope=self.scope, suggestion=suggestion, extras=state.get("extras"))
         Exception.__init__(exc, message)
-        exc.__dict__.update({**state, "location": location, "suggestion": suggestion})
+        exc.__dict__.update({**state, "location": location, "suggestion": suggestion, "summary": summary})
         exc.__notes__ = list(getattr(self, "__notes__", []))
         return exc
 
@@ -861,7 +896,7 @@ class PartitionKeyError(_NonCellKeyRefusal):
 
 
 class PartitionKeyWithoutPrimaryKeyError(QueryTypeError):
-    """A dataset named as a ``partition_by=`` key whose rows have no declared primary key."""
+    """A dataset named as a ``partition_by=`` key or a dimension whose rows have no row identity."""
 
 
 class UnsafeRelationshipInputError(QueryTypeError):
@@ -886,6 +921,13 @@ class ComputedDimensionError(QueryTypeError):
 
 class AssociationError(_NonCellKeyRefusal):
     """Distinct-entity association that cannot be applied, or that ``to_many_handling: "error"`` forbids."""
+
+
+class RepeatedRowsError(QueryTypeError):
+    """A duplicate-sensitive aggregation over rows a join may have repeated, which ``to_many_handling: "error"``
+    forbids; ``repeated`` is the warning it stands in for."""
+
+    repeated: Any = None
 
 
 class ParameterGrainError(QueryTypeError):
@@ -928,6 +970,10 @@ class TimeLiteralError(QueryTypeError):
 class DistinctDimensionValuesError(QueryTypeError):
     """``distinct_dimension_values=False`` (raw rows) conflicts with an aggregation, an empty projection, or a
     dimension the population does not determine."""
+
+
+class NoResultColumnError(QueryTypeError):
+    """An outermost query whose result would hold no column: only dataset dimensions, no metric."""
 
 
 class UnknownGranularityError(QueryTypeError):
@@ -1576,12 +1622,18 @@ class UnknownFunctionError(SlayerError, ValueError):
         self.name = name
         self.location = location
         self.suggestion = suggestion or self._DEFAULT_SUGGESTION
+        self._summary = summary
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=summary or f"Function {name!r} is not allowed in Mode B.",
             location=location,
             suggestion=self.suggestion,
         ))
+
+    def placed(self, location: str) -> "UnknownFunctionError":
+        """This error at ``location``."""
+        return type(self)(name=self.name, location=location, suggestion=self.suggestion,
+                          summary=getattr(self, "_summary", None))
 
 
 class MetricRecursionLimitError(SlayerError, ValueError):
@@ -1829,14 +1881,18 @@ class SlayerSqlError(SlayerError):
 
 
 class SlayerSqlSyntaxError(SlayerSqlError):
-    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed."""
+    """Text that is not one SLayer SQL statement; ``position`` is the offset where reading failed, ``relation_word`` the
+    keyword written where a relation name stands."""
 
-    def __init__(self, *, detail: str, position: int) -> None:
+    def __init__(self, *, detail: str, position: int, relation_word: str | None = None,
+                 suggestion: str | None = None) -> None:
         self.detail = detail
         self.position = position
+        self.relation_word = relation_word
+        self.suggestion = suggestion
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"not a SLayer SQL statement: {detail}",
-            location=f"offset {position}",
+            location=f"offset {position}", suggestion=suggestion,
         ))
 
 
@@ -1852,11 +1908,13 @@ class SlayerSqlRelationError(SlayerSqlError):
     """A relation name that names no dataset, or several."""
 
     def __init__(self, *, name: str, candidates: Sequence[str], ambiguous: bool = False,
-                 reason: str | None = None) -> None:
+                 reason: str | None = None, suggestion: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
         #: The name fits datasets of several semantic models, rather than none.
         self.ambiguous = ambiguous
+        #: The close match, as ``Did you mean '<name>'?``.
+        self.suggestion = suggestion
         if reason is not None:
             summary = f"the relation {name!r}: {reason}"
         elif ambiguous:
@@ -1866,7 +1924,8 @@ class SlayerSqlRelationError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=summary,
             scope=", ".join(self.candidates) or None,
-            suggestion="Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None,
+            suggestion=suggestion or (
+                "Qualify the relation as <model>.<dataset>, or pass data_source." if ambiguous else None),
         ))
 
 
@@ -1874,14 +1933,16 @@ class SlayerSqlColumnError(SlayerSqlError):
     """A column name that names no column of its relation or several, or an ordinal outside the select list."""
 
     def __init__(self, *, name: str, candidates: Sequence[str], reason: str | None = None,
-                 ambiguous: bool = False) -> None:
+                 ambiguous: bool = False, suggestion: str | None = None) -> None:
         self.name = name
         self.candidates = list(candidates)
         #: The name fits several columns, rather than none.
         self.ambiguous = ambiguous
+        #: The close match, as ``Did you mean '<name>'?``.
+        self.suggestion = suggestion
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=reason or f"no column {name!r}",
-            scope=", ".join(self.candidates) or None,
+            scope=", ".join(self.candidates) or None, suggestion=suggestion,
         ))
 
 
@@ -1934,6 +1995,23 @@ class UnsupportedSlayerSqlError(SlayerSqlError):
         super().__init__(_format_error_message(
             cls_name=type(self).__name__, summary=f"{construct}: {reason} is not supported yet",
         ))
+
+
+class UnstorableStatementError(SlayerSqlError):
+    """A statement that runs but cannot be stored where it was given."""
+
+    def __init__(self, *, reason: str) -> None:
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=reason))
+
+
+class StatementMismatchError(SlayerSqlError):
+    """A dataset save whose ``source_statement`` does not stand for its ``source_queries``."""
+
+    def __init__(self, *, dataset: str, reason: str) -> None:
+        self.dataset = dataset
+        self.reason = reason
+        super().__init__(_format_error_message(cls_name=type(self).__name__, summary=f"dataset {dataset!r}: {reason}"))
 
 
 class JoinedRelationError(SlayerError):
@@ -2575,7 +2653,7 @@ class BrokenDependent(BaseModel):
     ``entries`` are the ``concept_mappings`` entries the problems sit in (``None`` for the document level); a metric's
     ``reads`` are the datasets and metrics it reads, transitively, case-folded."""
 
-    kind: Literal["mapping", "metric"] = "mapping"
+    kind: Literal["mapping", "metric", "composite"] = "mapping"
     data_source: str
     name: str
     problems: list[str]
@@ -2587,7 +2665,59 @@ class BrokenDependent(BaseModel):
     def label(self) -> str:
         if self.kind == "metric":
             return f"model-scoped metric {self.name!r} of semantic model {self.semantic_model!r}"
+        if self.kind == "composite":
+            return f"composite dataset {self.name!r} of datasource {self.data_source!r}"
         return f"mapping {self.name!r} of datasource {self.data_source!r}"
+
+
+class DatasetSourceModeError(SlayerError):
+    """A dataset with none, or more than one, of ``source``, ``source_queries`` and ``composite``."""
+
+    def __init__(self, *, dataset: str, given: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.given = list(given)
+        named = " and ".join(f"'{m}'" for m in given) if given else "none of 'source', 'source_queries' and 'composite'"
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Dataset '{dataset}' must have exactly one of source, source_queries and composite; got {named}."))
+
+
+class CompositeDatasetInvalidError(SlayerError):
+    """A composite dataset refused when saved; ``reasons`` lists every problem."""
+
+    def __init__(self, *, dataset: str, reasons: Sequence[str]) -> None:
+        self.dataset = dataset
+        self.reasons = list(reasons)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{dataset}' cannot be saved:\n{_listed(self.reasons)}"))
+
+
+class CompositeBoundaryError(SlayerError):
+    """A reference past a composite's boundary: ``segment`` is not reachable at ``place``, which reaches
+    ``reachable``."""
+
+    def __init__(self, *, composite: str, place: str, segment: str, reachable: Sequence[str]) -> None:
+        self.composite = composite
+        self.place = place
+        self.segment = segment
+        self.reachable = list(reachable)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"'{place}.{segment}': composite '{composite}' does not reach '{segment}' at '{place}'.",
+            suggestion=f"Reachable at '{place}': {', '.join(self.reachable) or 'nothing'}."))
+
+
+class UnresolvedCompositeError(SlayerError):
+    """A read through composite ``composite``, left unresolved by a change that follows the database."""
+
+    def __init__(self, *, composite: str, problems: Sequence[str]) -> None:
+        self.composite = composite
+        self.problems = list(problems)
+        super().__init__(_format_error_message(
+            cls_name=type(self).__name__,
+            summary=f"Composite dataset '{composite}' is unresolved:\n{_listed(self.problems)}",
+            suggestion="Save it again once its members are fixed."))
 
 
 class StoredDependentBreakError(SlayerError):

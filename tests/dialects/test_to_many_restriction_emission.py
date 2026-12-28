@@ -34,11 +34,11 @@ from tests._to_many_restrictions import NULL_REJECTING, SCENARIOS, STAGE_SCENARI
 from tests.test_dev2537_semi_join_attachments import ABOVE_REGION_AVG, REGION
 
 FACT = "correlated_reads"
-WHERE_ONLY = ("trino", "presto", "spark", "snowflake", "redshift")
+WHERE_ONLY = ("trino", "presto", "spark", "snowflake", "redshift", "bigquery")
 JOIN_ON = ("mariadb", "oracle")
-DERIVED_TABLE = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck", "bigquery")
+DERIVED_TABLE = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck")
 #: The dialects whose statements this change keeps byte for byte.
-UNCHANGED = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "bigquery")
+UNCHANGED = ("postgres", "mysql", "tsql", "sqlite", "duckdb")
 SETTING = "allow_experimental_correlated_subqueries"
 GOLDEN = Path(__file__).parent.parent / "fixtures" / "to_many_restriction_statements.json"
 REGEN = os.environ.get("SLAYER_REGEN_TO_MANY_GOLDENS") == "1"
@@ -89,7 +89,7 @@ SHAPES: dict[str, Statement] = {
                           "filters": ["contractors.name = 'Bob' or assignments.id = 3 "
                                       "or contractors.skills.value = 'go'"]}),
 }
-LIST_DIALECTS = ("postgres", "duckdb", "bigquery")
+LIST_DIALECTS = ("postgres", "duckdb")
 
 
 async def _correlating(_self: Any) -> ServerProfile:
@@ -215,7 +215,9 @@ async def test_clickhouse_under_a_join_based_session_policy_holds_no_correlated_
     name: str, tmp_path: Path,
 ) -> None:
     sql = await _policy_sql(SCENARIOS[name].query, tmp_path=tmp_path)
-    assert sql is not None and "tier" in sql and "silver" in sql
+    assert sql is not None
+    assert "tier" in sql
+    assert "silver" in sql
     _assert_uncorrelated(sql)
 
 

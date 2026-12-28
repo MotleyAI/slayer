@@ -19,7 +19,8 @@ from slayer import cli
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
 
-_ENV = ("SLAYER_READ_ONLY_STORAGE", "SLAYER_MCP_ALWAYS_LOAD_QUERY", "SLAYER_INGEST_ON_STARTUP", "SLAYER_STORAGE")
+_ENV = ("SLAYER_READ_ONLY_STORAGE", "SLAYER_MCP_ALWAYS_LOAD_QUERY", "SLAYER_INGEST_ON_STARTUP", "SLAYER_STORAGE",
+        "SLAYER_MCP_FLAVOR", "SLAYER_MCP_TOOLSET")
 _HELP = {"-h", "--help"}
 
 
@@ -151,7 +152,8 @@ def test_always_load_query_reaches_the_served_query_tool() -> None:
 # One registration of the tool-config flags
 # --------------------------------------------------------------------------- #
 def test_the_report_takes_exactly_the_tool_config_flags() -> None:
-    assert _options(build_parser()) == _options(_shared_options()) == {"--always-load-query", "--read-only-storage"}
+    assert _options(build_parser()) == _options(_shared_options()) == {
+        "--always-load-query", "--read-only-storage", "--flavor", "--toolset"}
 
 
 @pytest.mark.parametrize("command", ["mcp", "serve"])
@@ -189,16 +191,20 @@ def test_server_flag_help_is_the_shared_help(command: str) -> None:
     assert {s: a.help for a in sub._actions for s in a.option_strings if s in shared} == shared
 
 
+_DEFAULTS = {"always_load_query": False, "read_only_storage": False, "flavor": "json", "toolset": "all"}
+
+
 @pytest.mark.parametrize(("argv", "env", "expected"), [
-    ([], {}, {"always_load_query": False, "read_only_storage": False}),
-    (["--always-load-query"], {}, {"always_load_query": True, "read_only_storage": False}),
-    (["--read-only-storage"], {}, {"always_load_query": False, "read_only_storage": True}),
-    ([], {"SLAYER_MCP_ALWAYS_LOAD_QUERY": "1"}, {"always_load_query": True, "read_only_storage": False}),
-    ([], {"SLAYER_READ_ONLY_STORAGE": "true"}, {"always_load_query": False, "read_only_storage": True}),
+    ([], {}, _DEFAULTS),
+    (["--always-load-query"], {}, {**_DEFAULTS, "always_load_query": True}),
+    (["--read-only-storage"], {}, {**_DEFAULTS, "read_only_storage": True}),
+    ([], {"SLAYER_MCP_ALWAYS_LOAD_QUERY": "1"}, {**_DEFAULTS, "always_load_query": True}),
+    ([], {"SLAYER_READ_ONLY_STORAGE": "true"}, {**_DEFAULTS, "read_only_storage": True}),
 ])
 def test_tool_config_maps_flags_and_env_vars(
     monkeypatch: pytest.MonkeyPatch, argv: list[str], env: dict[str, str], expected: dict[str, Any],
 ) -> None:
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    assert cli.tool_config(_shared_options().parse_args(argv)) == expected
+    config = cli.tool_config(_shared_options().parse_args(argv))
+    assert {k: getattr(v, "value", v) for k, v in config.items()} == expected

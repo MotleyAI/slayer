@@ -6,7 +6,9 @@ algebra type error raises here, each invoked at its family's original checkpoint
 
 from __future__ import annotations
 
+import difflib
 import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
@@ -50,6 +52,7 @@ from slayer.core.errors import (
     ListTypeError,
     DatasetFilterError,
     NameCollisionError,
+    NoResultColumnError,
     ParameterGrainError,
     PartitionKeyError,
     PartitionKeyWithoutPrimaryKeyError,
@@ -71,6 +74,7 @@ from slayer.core.errors import (
 from slayer.core.granularity import CustomGranularity, Granularity, nests_into, unknown_granularity_message
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.keys import (
+    BOOL_CONNECTIVE_OPS,
     FillMemberKey,
     Hop,
     Phase,
@@ -149,7 +153,7 @@ from slayer.core.relationship_walker import walk_terminal
 from slayer.core.names import folded_collisions, match_name, match_path
 from slayer.core.refs import bucket_remedy, dotted_key_display, key_display, shown_field
 from slayer.core.scope import peek_dataset_field
-from slayer.core.warnings import DateOnlyMidnightWarning
+from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning
 from slayer.core.time_zones import check_bucketed_zones
 from slayer.core.time_points import (
     TIME_OF_DAY_FORMS, TIME_POINT_FORMS, Instant, Period, TimePoint, ceil_to, floor_to, is_date_only,
@@ -445,9 +449,7 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
     """Every row-level ref of a declared metric outside aggregations is a dimension value."""
     if prebound.distinct_dimension_values is False:
         return
-    dim_keys = position_classes(
-        prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
-    ).dim_keys
+    dim_keys = position_classes(prebound.declared_metrics, grain=prebound.grain_keys).dim_keys
     for dm in prebound.declared_metrics:
         if dm.is_dimension:
             continue
@@ -608,10 +610,10 @@ class PositionClasses(BaseModel):
 
 
 def position_classes(
-    declared_metrics: Sequence[DeclaredMetric], *, n_grain: int, attached_filters: Sequence[ValueKey] = (),
+    declared_metrics: Sequence[DeclaredMetric], *, grain: Sequence[ValueKey], attached_filters: Sequence[ValueKey] = (),
 ) -> PositionClasses:
-    """The row-role keys of the computed dimensions and of the ``attached_filters`` (field-typed filter conjuncts
-    over attached constituents)."""
+    """The row-role keys of the ``grain`` members, the computed dimensions and the ``attached_filters`` (field-typed
+    filter conjuncts over attached constituents)."""
     aggs: set = set()
     troots: set = set()
     for dm in declared_metrics:
@@ -620,7 +622,7 @@ def position_classes(
         nodes = dimension_nodes(dm.bound.value_key)
         aggs.update(k for k in nodes if is_grained_aggregate(k))
         troots.update(k for k in nodes if is_dimension_transform_root(k))
-    dim_keys = frozenset(dm.bound.value_key for dm in declared_metrics[:n_grain])
+    dim_keys = frozenset(grain)
     return PositionClasses(
         dim_keys=dim_keys,
         row_aggregates=frozenset(aggs), row_transform_roots=frozenset(troots),
@@ -639,9 +641,7 @@ def attached_filter_keys(
 
 def position_typing_context(prebound: PreboundQuery) -> Tuple[frozenset, frozenset]:
     """(dim_keys, row-attached set) for position typing."""
-    pc = position_classes(
-        prebound.declared_metrics, n_grain=prebound.n_dims + prebound.n_time_dimensions,
-    )
+    pc = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
     return pc.dim_keys, pc.row_attached
 
 
@@ -672,7 +672,7 @@ def check_combined_partition_keys(
     """Every partition key of a combined-consumed partitioned aggregate — plain,
     cross-dataset or re-aggregation — is determined by the query grain; judged after typing."""
     n_grain = prebound.n_dims + prebound.n_time_dimensions
-    classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    classes = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
     consumers = _combined_consumers(
         prebound, filter_typings=filter_typings, order_texts=order_texts,
     )
@@ -716,12 +716,10 @@ def type_and_split_filters(
     masks when its conjuncts route differently; a field over attached constituents has its ungrained ones grained at
     the query grain. Returns (rebuilt prebound, typings aligned with its filters)."""
     old = list(prebound.bound_filters)
-    n_grain = prebound.n_dims + prebound.n_time_dimensions
-    classes = position_classes(prebound.declared_metrics, n_grain=n_grain)
+    classes = position_classes(prebound.declared_metrics, grain=prebound.grain_keys)
     dim_keys, row_agg_set = classes.dim_keys, classes.row_attached
     has_metric_position = prebound.distinct_dimension_values is not False
-    grain_keys = [dm.bound.value_key for dm in prebound.declared_metrics[:n_grain]]
-    query_grain = Grain.of(grain_keys)
+    query_grain = Grain.of(prebound.grain_keys)
 
     def _typed(cj: ValueKey) -> Tuple[ValueKey, ConjunctTyping]:
         if not has_metric_position:
@@ -730,8 +728,8 @@ def type_and_split_filters(
             )
         grounded = ground_filter_constituents(cj, dim_keys=dim_keys, query_grain=query_grain)
         typing = type_filter_conjunct(
-            grounded, classes=classes, projected_dim_keys=grain_keys[:prebound.n_dims],
-            projected_td_keys=grain_keys[prebound.n_dims:], active_bucket=prebound.main_time_key,
+            grounded, classes=classes, projected_dim_keys=prebound.dimension_keys,
+            projected_td_keys=prebound.time_dimension_keys, active_bucket=prebound.main_time_key,
             witness=witness, unrelated_read=unrelated_read,
         )
         return (grounded, typing) if typing.constituents else (cj, typing)
@@ -1730,6 +1728,85 @@ def date_only_notice(
                                    message=message)
 
 
+class SampledField(BaseModel):
+    """A TEXT field (or a list of TEXT's elements) by its qualified ``reference``, with its complete sample list."""
+
+    reference: str
+    values: List[str]
+
+
+#: The field whose complete samples a key's values are compared with: scalar (``False``) or list elements (``True``).
+SampledFn = Callable[[object, bool], Optional[SampledField]]
+_MEMBERSHIP_CALLS = frozenset({"contains", "contains_any", "contains_all"})
+
+
+def _folded(text: str) -> str:
+    """``text`` with case, accents and trailing spaces ignored."""
+    stripped = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return stripped.casefold().rstrip(" ")
+
+
+def _text_values(keys: Iterable[object]) -> List[str]:
+    return [k.value for k in keys if isinstance(k, LiteralKey) and isinstance(k.value, str) and not k.stored]
+
+
+def _compared(key: object, *, sampled: SampledFn) -> Tuple[Optional[SampledField], List[str], bool]:
+    """``(field, its compared text values, negated)`` for a comparison ``key``; no field for anything else."""
+    if isinstance(key, ArithmeticKey) and key.op in ("==", "!=") and len(key.operands) == 2:
+        left, right = key.operands
+        field, value = (sampled(left, False), right) if isinstance(right, LiteralKey) else (sampled(right, False), left)
+        return field, _text_values([value]), key.op == "!="
+    if isinstance(key, InKey):
+        return sampled(key.field, False), _text_values(key.values), key.negated
+    if isinstance(key, ScalarCallKey) and key.name in _MEMBERSHIP_CALLS and len(key.args) == 2:
+        listed, wanted = key.args
+        values = wanted.values if isinstance(wanted, ArrayLiteralKey) else (wanted,)
+        return sampled(listed, True), _text_values(values), False
+    return None, [], False
+
+
+def _suggestion(value: str, *, samples: Sequence[str], folds: bool) -> Optional[str]:
+    if not folds:
+        folded = next((s for s in samples if _folded(s) == _folded(value)), None)
+        if folded is not None:
+            return folded
+    return next(iter(difflib.get_close_matches(value, list(samples), n=1)), None)
+
+
+def _absent(field: SampledField, values: Sequence[str], *, folds: bool) -> List[str]:
+    """``values`` the field's samples lack under the database's text equality."""
+    held = {_folded(s) for s in field.values} if folds else set(field.values)
+    return [v for v in values if (_folded(v) if folds else v) not in held]
+
+
+def _with_negation(key: ValueKey, *, negated: bool) -> Iterator[Tuple[ValueKey, bool]]:
+    """Every key under ``key``, each with whether an odd number of ``not`` encloses it through Boolean connectives
+    alone (a ``not`` outside an aggregate negates its result, not its row conditions)."""
+    yield key, negated
+    op = key.op if isinstance(key, ArithmeticKey) else None
+    inner = (negated != (op == "not")) if op in BOOL_CONNECTIVE_OPS else False
+    for child in key.children():
+        yield from _with_negation(child, negated=inner)
+
+
+def absent_value_notices(
+    roots: Sequence[Tuple[QueryPart, ValueKey]], *, sampled: SampledFn, folds: bool,
+) -> List[AbsentValueWarning]:
+    """One notice per field and text value a comparison in ``roots`` tests that the field's complete samples lack
+    (``folds``: the database's equality ignores case, accents and trailing spaces)."""
+    out: Dict[Tuple[str, str], AbsentValueWarning] = {}
+    for part, root in roots:
+        for key, negated in _with_negation(root, negated=False):
+            field, values, flips = _compared(key, sampled=sampled)
+            for value in _absent(field, values, folds=folds) if field is not None else ():
+                assert field is not None
+                out.setdefault((field.reference, value), AbsentValueWarning.of(
+                    field=field.reference, value=value, part=part, negated=negated != flips,
+                    suggestion=_suggestion(value, samples=field.values, folds=folds),
+                ))
+    return list(out.values())
+
+
 def _time_operand(
     operand: ValueKey, *, field_type: FieldTypeFn,
 ) -> Tuple[ValueKey, Optional[DataType], Optional[Granularity]]:
@@ -1878,7 +1955,7 @@ def _non_temporal_comparison(key: TimePointCmpKey, *, units: Mapping[str, Custom
             "or compare it with a plain value.",
         )
     op = _arith_op(key.op)
-    literal = LiteralKey(value=key.point)
+    literal = LiteralKey(value=key.point, stored=key.stored)
     if key.literal_on_left:
         return ArithmeticKey(op=_MIRRORED[op], operands=(literal, key.operand))
     return ArithmeticKey(op=op, operands=(key.operand, literal))
@@ -2577,14 +2654,16 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
             )
 
 
-def check_partition_rows_keyed(*, label: QueryPart, pk: ValueKey, dataset: Optional[str]) -> None:
-    """A dataset named as a partition key stands for its primary key: a keyless one's rows are refused."""
+def check_partition_rows_keyed(
+    *, label: QueryPart, pk: ValueKey, dataset: Optional[str], what: str = "The partition_by key",
+) -> None:
+    """A dataset named as a partition key or a dimension stands for its row identity: a keyless one's is refused."""
     if isinstance(pk, StarKey):
         raise PartitionKeyWithoutPrimaryKeyError(
-            summary=f"The partition_by key names the rows of {dataset!r}, which declares no primary key.",
+            summary=f"{what} names the rows of {dataset!r}, which declares no primary key.",
             part=label,
-            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or partition by "
-            f"those fields.",
+            suggestion=f"Declare `primary_key` on the fields that identify a row of {dataset!r}, or name those "
+            f"fields.",
         )
 
 
@@ -2982,6 +3061,27 @@ def check_raw_rows_filter_metric_ref(*, offending: Optional[str]) -> None:
             "but the filter contains one.",
             part=QueryPart(kind=PartKind.FILTERS, name=offending),
             remedies=[_RAW_ROW_FIX_HINT],
+        )
+
+
+def check_raw_rows_dataset_dimension(*, entry: Optional[str], dataset: Optional[str]) -> None:
+    """Raw rows group nothing: a dataset dimension ``entry`` (over ``dataset``) is refused under them."""
+    if entry is not None:
+        raise DistinctDimensionValuesError(
+            summary=f"distinct_dimension_values=False lists rows ungrouped, but the dimension {entry!r} groups by "
+            f"the rows of {dataset!r}.",
+            part=QueryPart(kind=PartKind.DIMENSIONS, name=entry),
+            remedies=[Remedy(kind=RemedyKind.RAW_ROWS_DATASET)],
+        )
+
+
+def check_result_has_a_column(*, has_column: bool) -> None:
+    """An outermost result holds a column: dataset dimensions alone, with no metric, show none."""
+    if not has_column:
+        raise NoResultColumnError(
+            summary="The result would hold no column: every dimension is a dataset dimension and there is no "
+            "metric.",
+            suggestion="Add a dimension or a metric.",
         )
 
 

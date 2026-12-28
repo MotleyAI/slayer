@@ -11,12 +11,14 @@ same determination core backs ``recommend_population``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Iterator, Mapping
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Optional, Sequence
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
 
 from slayer.core.keys import PathToken, display_token, KeyPath
+from slayer.core.composite import is_copy
 from slayer.core.enums import JoinType
 from slayer.core.errors import (
     AmbiguousReferenceError,
@@ -32,10 +34,13 @@ from slayer.core.relationship_search import (
     HopFilter, UnaddressablePair, blocking_pairs, reachable, routes, shortest_route, unaddressable_pairs,
 )
 from slayer.core.relationship_walker import (
-    OrientedRelationship, canonical_path, provably_to_one, reverse_token, walk, walk_terminal, with_list_children,
+    OrientedRelationship, canonical_path, neighbors, provably_to_one, resolved_terminal, reverse_token, walk,
+    walk_terminal, with_list_children,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
-from slayer.core.query import JoinedRelation, SlayerQuery, extension_dataset_names, population_operands
+from slayer.core.query import (
+    JoinedRelation, SlayerQuery, extension_dataset_names, population_operands,
+)
 from slayer.core.scope import peek_dataset_member
 from slayer.core.time_spine import TIME_SPINE_DATASET, reads_spine, names_spine
 from slayer.engine.population.anchors import (
@@ -274,8 +279,11 @@ def _dimension_refs(query: SlayerQuery) -> list[list[str]]:
     root = query.population_name
     refs: list[list[str]] = []
     for dim in query.dimensions or []:
-        ref = dim.ref
-        if dim.is_computed or ref is None:
+        ref, star = dim.ref, dim.dataset_star
+        if star is not None:
+            *path, _star = drop_root_qualifier(star.parts, root, quoted=star.quoted_parts)
+            refs.append([f"{qualified_reference(*path)}.*"])
+        elif dim.is_computed or ref is None:
             refs.append(_computed_dimension_refs(dim.field, root=root))
         else:
             refs.append([qualified_reference(*drop_root_qualifier(ref.parts, root, quoted=ref.quoted_parts))])
@@ -305,7 +313,7 @@ def determination_items(
 ) -> list[str]:
     """The dimension + time dimension refs the anchor must determine; filters, metrics and order entries never
     participate. Deduped, preserving first occurrence."""
-    del datasets_by_name, dataset_scopes
+    del dataset_scopes
     items: list[str] = []
     seen: set[str] = set()
 
@@ -317,15 +325,31 @@ def determination_items(
             items.append(ref)
 
     for ref in _query_dimension_refs(query):
-        if not names_spine(ref):
-            _add(ref)
+        for item in _row_identity_items(ref, datasets_by_name=datasets_by_name):
+            if not names_spine(item):
+                _add(item)
     return items
+
+
+def _row_identity_items(ref: str, *, datasets_by_name: Mapping[str, SlayerDataset]) -> list[str]:
+    """``ref``, a dataset star ``D.*`` as ``D``'s row-identity fields (any one of its fields when it has none)."""
+    if not ref.endswith(".*"):
+        return [ref]
+    path = ref[:-2]
+    parts = name_segments(path)
+    head = find_anchor(parts[0], quoted=False, reader=None, datasets_by_name=dict(datasets_by_name))
+    found = None if head is None else resolved_terminal(root=head, path=tuple(parts[1:]),
+                                                        datasets_by_name=dict(datasets_by_name))
+    if found is None:
+        return [path]
+    keys = found.row_identity_key or [f.name for f in found.fields[:1]]
+    return [f"{path}.{spelled_name(k)}" for k in keys] or [path]
 
 
 # --------------------------------------------------------------------------- #
 # Per-candidate determination probe (design §2).
 # --------------------------------------------------------------------------- #
-def _associates(edge: Any, *, datasets_by_name: dict[str, SlayerDataset]) -> bool:
+def _associates(*, edge: Any, datasets_by_name: dict[str, SlayerDataset]) -> bool:
     """An unproven hop in its declared direction: it counts by association (semantics 12.2)."""
     return (
         edge.cardinality is None and edge.declaring_dataset == edge.source_dataset
@@ -353,7 +377,7 @@ def _walk_to_one(
         return (None, _NO_EDGE, ())
     universe = with_list_children(datasets_by_name)
     if not all(provably_to_one(edge=e, target_dataset=universe[e.to])
-               or (associate and _associates(e, datasets_by_name=universe)) for e in chain):
+               or (associate and _associates(edge=e, datasets_by_name=universe)) for e in chain):
         return (None, _UNREACHABLE, ())
     return (universe[chain[-1].to] if chain else start, _OK, canonical_path(chain))
 
@@ -492,6 +516,81 @@ def evaluate_candidates(
             unreachable_items=unreachable,
         ))
     return verdicts
+
+
+def possible_determiners(
+    *, items: list[str], candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> list[str]:
+    """``candidates`` that may determine every item: reaching its anchor along hops ``_walk_to_one`` admits, or reading
+    its first segment as their own; every viable or ambiguity-blocked candidate is among them."""
+    universe = with_list_children(datasets_by_name)
+    incident: dict[str, list[OrientedRelationship]] = {}
+
+    def hops(name: str) -> list[OrientedRelationship]:
+        if name not in incident:
+            incident[name] = neighbors(dataset=universe[name], datasets_by_name=universe)
+        return incident[name]
+
+    reach: dict[str, set[str]] = {}
+    allowed: list[Optional[set[str]]] = []
+    for item in items:
+        parts = list(name_segments(item))
+        anchor = find_anchor(parts[0], quoted=False, reader=None, datasets_by_name=datasets_by_name)
+        if anchor is not None and _route_ambiguous(anchor=anchor, parts=parts, datasets_by_name=datasets_by_name):
+            allowed.append(None)
+            continue
+        if anchor is not None and anchor.name not in reach:
+            reach[anchor.name] = _reaching_to_one(target=anchor.name, universe=universe, hops=hops, associate=associate)
+        allowed.append(set() if anchor is None else reach[anchor.name])
+
+    def kept(name: str) -> bool:
+        reader = datasets_by_name.get(name)
+        return all(
+            found is None or name in found or (reader is not None and _reads_head(reader=reader, head=name_segments(item)[0]))
+            for item, found in zip(items, allowed))
+
+    return [c for c in candidates if kept(c)]
+
+
+def _route_ambiguous(*, anchor: SlayerDataset, parts: list[str], datasets_by_name: dict[str, SlayerDataset]) -> bool:
+    """The item's explicit route after its anchor is ambiguous from it."""
+    try:
+        walk(root=anchor, path=parts[1:-1], datasets_by_name=datasets_by_name, judge_revisits=False)
+    except AmbiguousRelationshipPathError:
+        return True
+    except MissingInstantError:
+        return False
+    return False
+
+
+def _reaching_to_one(
+    *, target: str, universe: dict[str, SlayerDataset], hops: Callable[[str], list[OrientedRelationship]],
+    associate: bool,
+) -> set[str]:
+    """Every dataset reaching ``target`` along hops (``hops``: a dataset's incident edges) each provably to-one, or with
+    ``associate`` associating."""
+    def admits(edge: OrientedRelationship) -> bool:
+        return edge.to in universe and (provably_to_one(edge=edge, target_dataset=universe[edge.to])
+                                        or (associate and _associates(edge=edge, datasets_by_name=universe)))
+
+    seen = {target}
+    frontier = deque([target])
+    while frontier:
+        node = frontier.popleft()
+        for back in hops(node):
+            source = back.to
+            if source in seen or source not in universe:
+                continue
+            if any(e.to == node and admits(e) for e in hops(source)):
+                seen.add(source)
+                frontier.append(source)
+    return seen
+
+
+def _reads_head(*, reader: SlayerDataset, head: str) -> bool:
+    """``reader`` may read ``head`` as its own: a joined alias, its spelling or its name."""
+    return any(match_name(name=head, declared=[n], quoted=False) is not None
+               for n in (*reader.joined_aliases, reader.spelling, reader.name))
 
 
 def _reaches_determining(
@@ -782,11 +881,12 @@ def _spelled_paths(verdict: CandidateVerdict, *, datasets_by_name: dict[str, Sla
 # --------------------------------------------------------------------------- #
 def _entry_trees(query: SlayerQuery, *, metrics: bool) -> list[Any]:
     """The parse trees of the query's dimensions, time dimensions and filters (and metrics), unparseable ones skipped."""
-    texts = [d.field for d in query.dimensions or []] + [td.field for td in query.time_dimensions or []]
+    out: list[Any] = [star for d in query.dimensions or [] if (star := d.dataset_star) is not None]
+    texts = [d.field for d in query.dimensions or [] if d.dataset_star is None]
+    texts += [td.field for td in query.time_dimensions or []]
     texts += list(query.filter_conditions)
     if metrics:
         texts += [m.metric for m in query.metrics or []]
-    out: list[Any] = []
     for text in texts:
         try:
             out.append(parse_template(text))
@@ -810,7 +910,7 @@ async def _anchor_spellings(
 ) -> SlayerQuery:
     """``query`` with each first segment spelled as the dataset or sibling stage it anchors at; a bare name, ``count(*)``
     or a first segment naming no dataset is refused as binding refuses it."""
-    aliases = declared_names(query)
+    aliases = [*declared_names(query), *_bare_dataset_dimensions(query)]
     anchors = await _anchor_table(storage=storage, data_source=data_source, siblings=siblings)
     respell: dict[str, str] = {}
     respell_quoted: dict[str, str] = {}
@@ -824,6 +924,12 @@ async def _anchor_spellings(
             if name is not None and name != node.parts[0]:
                 (respell_quoted if node.quoted_at(0) else respell)[node.parts[0]] = name
     return _respelled_heads(query, respell=respell, respell_quoted=respell_quoted)
+
+
+def _bare_dataset_dimensions(query: SlayerQuery) -> list[str]:
+    """The bare one-segment dimensions binding may read as a dataset's star form: binding judges them."""
+    return [ref.name for d in query.dimensions or []
+            if (ref := d.ref) is not None and len(ref.parts) == 1 and d.alias is None and d.label is None]
 
 
 async def _anchor_table(
@@ -940,14 +1046,27 @@ def _ossie_anchor(items: list[str], *, datasets_by_name: dict[str, SlayerDataset
 
 def _choose_anchor(
     *, items: list[str], candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
-) -> str:
-    """The viable anchor Ossie qualifies uniquely, else the only closest viable candidate, else the reasoned
-    refusal."""
-    verdicts = evaluate_candidates(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
+) -> Optional[str]:
+    """The viable anchor Ossie qualifies uniquely, else the only closest viable candidate; ``None`` when no candidate
+    determines the items and none is blocked by ambiguity, which is refused."""
+    possible = possible_determiners(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
+                                    associate=associate)
+    verdicts = evaluate_candidates(items=items, candidates=possible, datasets_by_name=datasets_by_name,
                                    associate=associate)
     viable = [v.dataset_name for v in verdicts if v.viable]
     if viable:
         return select_anchor(items=items, viable=viable, datasets_by_name=datasets_by_name, associate=associate)
+    if any(v.ambiguous_blocked for v in verdicts):
+        raise _refusal(items=items, candidates=candidates, datasets_by_name=datasets_by_name, associate=associate)
+    return None
+
+
+def _refusal(
+    *, items: list[str], candidates: list[str], datasets_by_name: dict[str, SlayerDataset], associate: bool,
+) -> PopulationInferenceError:
+    """Why no candidate determines ``items``, judged over every candidate."""
+    verdicts = evaluate_candidates(items=items, candidates=candidates, datasets_by_name=datasets_by_name,
+                                   associate=associate)
     pairs = {
         p.describe(): None
         for v in verdicts for it in v.unreachable_items
@@ -956,7 +1075,7 @@ def _choose_anchor(
     blocked = [v for v in verdicts if v.ambiguous_blocked]
     if blocked:
         first = blocked[0]
-        raise PopulationInferenceError(
+        return PopulationInferenceError(
             PopulationErrorReason.AMBIGUOUS_PATH,
             candidates=[v.dataset_name for v in blocked],
             detail="; ".join([
@@ -965,7 +1084,7 @@ def _choose_anchor(
                 *pairs,
             ]),
         )
-    raise PopulationInferenceError(
+    return PopulationInferenceError(
         PopulationErrorReason.NO_VIABLE_CANDIDATE, candidates=sorted(candidates),
         detail="; ".join(pairs) or None,
     )
@@ -984,10 +1103,11 @@ def items_anchor(
     items: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool = False,
     stages: frozenset[str] = frozenset(),
 ) -> DimensionAnchor:
-    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` are never candidates."""
+    """The dimension anchor of determination ``items`` (``anchor[.route].leaf``); ``stages`` and members' private
+    readings are never candidates."""
     if not items:
         return DimensionAnchor()
-    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages}
+    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages and not is_copy(n)}
     groups: dict[str, list[str]] = {}
     for item in items:
         head = name_segments(item)[0]
@@ -1016,15 +1136,15 @@ def _group_anchor(
     group: list[str], *, datasets_by_name: dict[str, SlayerDataset], raw_rows: bool, candidates: list[str],
 ) -> str | LinkageAnchor:
     """A connected group's anchor: its determining dataset, else (outside raw rows) its linkage."""
-    try:
-        return _choose_anchor(items=group, datasets_by_name=datasets_by_name, associate=not raw_rows,
-                              candidates=candidates)
-    except PopulationInferenceError as e:
-        linkage = None if raw_rows or e.reason is not PopulationErrorReason.NO_VIABLE_CANDIDATE else (
-            _linkage(group, datasets_by_name=datasets_by_name))
-        if linkage is None:
-            raise
+    associate = not raw_rows
+    anchor = _choose_anchor(items=group, datasets_by_name=datasets_by_name, associate=associate,
+                            candidates=candidates)
+    if anchor is not None:
+        return anchor
+    linkage = None if raw_rows else _linkage(group, datasets_by_name=datasets_by_name)
+    if linkage is not None:
         return linkage
+    raise _refusal(items=group, candidates=candidates, datasets_by_name=datasets_by_name, associate=associate)
 
 
 # --------------------------------------------------------------------------- #

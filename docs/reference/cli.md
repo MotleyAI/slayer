@@ -14,7 +14,7 @@ slayer <command> [options]
 | [Model data](#model-data) | [`datasets`](#slayer-datasets) · [`semantic-models`](#slayer-semantic-models) · [`ontologies`](#slayer-ontologies) · [`ontology-mappings`](#slayer-ontology-mappings) |
 | [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) |
 | [Run a server](#run-a-server) | [`serve`](#slayer-serve) · [`mcp`](#slayer-mcp) · [`pg-serve`](#slayer-pg-serve) · [`flight-serve`](#slayer-flight-serve) |
-| [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
+| [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-lookml`](#slayer-import-lookml) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
 | [Maintain](#maintain) | [`storage`](#slayer-storage) · [`usage-reporting`](#slayer-usage-reporting) · [`otel`](#slayer-otel) |
 
 ## Quick start
@@ -412,6 +412,7 @@ cat statement.sql | slayer query --sql -
 | <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: the values for the statement's $1, $2, … or ? placeholders, as a JSON array. To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}. |
 | <span style="white-space: nowrap">`--data-source <value>`</span> | With `--sql`: the datasource whose tables the statement reads. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `table`. Default: `table`. |
+| <span style="white-space: nowrap">`--formatted`</span> | Show each number in its column's display format (e.g. $193.65K), in JSON output as a string. |
 | <span style="white-space: nowrap">`--dry-run`</span> | Generate SQL without executing. |
 | <span style="white-space: nowrap">`--explain`</span> | Run the database's EXPLAIN on the query. |
 | <span style="white-space: nowrap">`--conformance <value>`</span> | slayer (default) or ossie. ossie accepts only standard Ossie queries and SQL, and returns Ossie's error codes and column names. ossie-l3 and ossie-l2 are old names for ossie. One of `slayer`, `ossie`, `ossie-l3`, `ossie-l2`. Default: `slayer`. |
@@ -494,7 +495,7 @@ slayer search "paid revenue" --entity mydb.orders.amount_paid
 | --- | --- |
 | <span style="white-space: nowrap">`[<question>]`</span> | The question to search for, in your own words (same as `--question`). |
 | <span style="white-space: nowrap">`--entity <value>`</span> | A full name to search with, e.g. mydb.orders.amount (repeatable). |
-| <span style="white-space: nowrap">`--query <value>`</span> | A draft query, as JSON or @file.json. Search uses the names in it. |
+| <span style="white-space: nowrap">`--query <value>`</span> | A draft query, as JSON, a SLayer SQL statement, or @file. Search uses the names in it. |
 | <span style="white-space: nowrap">`--question <value>`</span> | The question to search for, in your own words (same as the positional question). |
 | <span style="white-space: nowrap">`--datasource <value>`</span> | Keep only hits from this datasource. A memory is kept when any name it is linked to is in this datasource. |
 | <span style="white-space: nowrap">`--max-results <int>`</span> | Maximum total number of hits to return. Default: `10`. |
@@ -557,7 +558,7 @@ slayer memory save --learning <value>
 | --- | --- |
 | <span style="white-space: nowrap">`--learning <value>`</span> | **Required.** The note, in plain text or Markdown. |
 | <span style="white-space: nowrap">`--entities <value>`</span> | Comma-separated names the note is about (e.g. mydb.orders.amount). Optional when the note links a name with a Markdown link. |
-| <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON or @file.json. It is saved with the note, and its names link the note. Give this or `--entities`. |
+| <span style="white-space: nowrap">`--query <value>`</span> | An example query, as JSON, a SLayer SQL statement, or @file. It is saved with the note, and its names link the note. Give this or `--entities`. |
 | <span style="white-space: nowrap">`--id <value>`</span> | A name for the memory, e.g. 'kb.policy.42'. Any non-empty text without ':', '/', '?', '#' or spaces. Without it, the memory gets the next number. Saving with an existing id replaces that memory. |
 | <span style="white-space: nowrap">`--description <value>`</span> | A short preview of at most 500 characters. `slayer search` and `slayer inspect` show it instead of the whole note. Without it, they show the first paragraph of `--learning`. |
 
@@ -584,6 +585,8 @@ slayer serve --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
 | <span style="white-space: nowrap">`--graphiql`</span> | Also serve the GraphiQL page at GET /graphql. |
 
 ### `slayer mcp`
@@ -607,6 +610,8 @@ slayer mcp --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
 
 ### `slayer pg-serve`
 
@@ -702,6 +707,28 @@ slayer import-cube ./cube_project/model --datasource my_postgres --report ./repo
 | <span style="white-space: nowrap">`--report <value>`</span> | Path for the JSON conversion report (default: `<storage>/cube_import_report.json`). |
 | <span style="white-space: nowrap">`--include-hidden`</span> | Also print hidden (public: false) datasets in the summary. |
 | <span style="white-space: nowrap">`--ignore-required-meta`</span> | Make every `FILTER_PARAMS` variable optional, as in Cube. By default a member with meta.required: true gets a required variable, and a query without it fails. |
+
+### `slayer import-lookml`
+
+Import a Looker LookML project's views and explores into SLayer datasets.
+
+```text
+slayer import-lookml <lookml-project-path> [options]
+```
+
+```bash
+slayer import-lookml ./looker_project --datasource my_postgres
+slayer import-lookml ./looker_project --connection warehouse=my_postgres --connection events=my_bigquery
+slayer import-lookml ./looker_project --datasource my_postgres --project-path common=../common_lookml
+```
+
+| Argument or option | Description |
+| --- | --- |
+| <span style="white-space: nowrap">`<lookml-project-path>`</span> | Path to the LookML project's root directory. |
+| <span style="white-space: nowrap">`--datasource <value>`</span> | SLayer datasource for every model of a project on one Looker connection. |
+| <span style="white-space: nowrap">`--connection <LOOKER_CONNECTION=DATASOURCE>`</span> | The SLayer datasource a Looker connection's models import to (repeatable); a model whose connection is not mapped is skipped and reported. Default: `[]`. |
+| <span style="white-space: nowrap">`--project-path <PROJECT=DIRECTORY>`</span> | The directory of another LookML project the models include (repeatable); default: the directory of that name beside the project. Default: `[]`. |
+| <span style="white-space: nowrap">`--report <value>`</span> | Path for the JSON import report (default: `<storage>/lookml_import_report.json`). |
 
 ### `slayer import-osi`
 

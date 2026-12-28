@@ -3,7 +3,7 @@
 import datetime
 import re
 from enum import Enum, EnumType
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, TypeVar
 
 
 class StrEnum(str, Enum):
@@ -85,6 +85,14 @@ class DataType(StrEnum, metaclass=_DataTypeType):
     def is_time_of_day(self) -> bool:
         """A clock time with no date: ordered, never a time axis."""
         return _KINDS[self] is TypeKind.TIME
+
+
+#: Each logical type as Mode B casts to it.
+CAST_TYPES: dict[DataType, str] = {
+    DataType.STRING: "VARCHAR", DataType.INTEGER: "INTEGER", DataType.DECIMAL: "DECIMAL", DataType.FLOAT: "DOUBLE",
+    DataType.BOOLEAN: "BOOLEAN", DataType.DATE: "DATE", DataType.TIME: "TIME", DataType.DATETIME: "TIMESTAMP",
+    DataType.DATETIME_TZ: "TIMESTAMPTZ",
+}
 
 
 #: The one wire → kind table.
@@ -210,6 +218,32 @@ class ResultBinding(StrEnum):
 
     JSON = "json"
     SQL = "sql"
+
+
+class McpFlavor(StrEnum):
+    """The query language an MCP server advertises."""
+
+    JSON = "json"
+    SQL = "sql"
+
+
+class McpToolset(StrEnum):
+    """The tools an MCP server lists."""
+
+    ALL = "all"
+    QUERY = "query"
+
+
+_Choice = TypeVar("_Choice", bound=StrEnum)
+
+
+def strict_choice(enum_cls: type[_Choice], value: object, *, name: str) -> _Choice:
+    """``value`` as a member of ``enum_cls``; anything else is refused listing the members."""
+    try:
+        return enum_cls(value)
+    except ValueError:
+        raise ValueError(f"unknown {name} {value!r}; use one of: "
+                         f"{', '.join(m.value for m in enum_cls)}") from None
 
 
 class TimeGranularity(StrEnum):
@@ -618,6 +652,18 @@ TRANSFORM_POSITIONAL_KWARGS: dict[str, tuple[str, ...]] = {
     "lag": ("periods",),
     "lead": ("periods",),
 }
+
+
+#: The aggregations a repeated row cannot change; every other one, a custom one included, is duplicate-sensitive.
+DUPLICATE_INSENSITIVE_AGGREGATIONS = frozenset({
+    "min", "max", "count_distinct", "count_distinct_approx", "sum_distinct", "avg_distinct", "first", "last",
+    "collect",
+})
+
+
+def duplicate_sensitive(name: str) -> bool:
+    """Whether aggregation ``name`` can change when one of its rows is repeated."""
+    return normalize_aggregation_name(name) not in DUPLICATE_INSENSITIVE_AGGREGATIONS
 
 
 def normalize_aggregation_name(name: str) -> str:

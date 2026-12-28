@@ -220,7 +220,7 @@ SELF_JOIN = {"population": {"dataset": "orders", "alias": "a", "joins": [
 async def test_join_aliases_beside_a_dataset_named_like_one(backend: str) -> None:
     async with engine_over(backend, [orders_dataset(), regions_dataset("__slayer_joined_0__a")]) as eng:
         got = values(await eng.execute(SELF_JOIN))
-    assert got == [("open", 1000.0), ("paid", 300.0)]
+    assert got == [("open", 500.0), ("paid", 150.0)]
 
 
 async def test_a_field_named_like_the_list_position_reads_its_own_column_on_snowflake() -> None:

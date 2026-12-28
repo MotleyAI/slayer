@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, ModelWrapValidatorHandler, model_validato
 from typing_extensions import deprecated
 
 from slayer.core import vocabulary  # a module reference: vocabulary reaches this module through deprecation
-from slayer.core.errors import NonCellKey, non_cell_keys_text
+from slayer.core.errors import NonCellKey, QueryPart, non_cell_keys_text
 
 _caller_announces: ContextVar[bool] = ContextVar("slayer_caller_announces", default=False)
 
@@ -732,6 +732,44 @@ class DateOnlyMidnightWarning(SlayerWarning):
         return self.message
 
 
+class AbsentValueWarning(SlayerWarning):
+    """A comparison at ``part`` (shown as ``location``) tests ``value``, absent from ``field``'s complete sample list;
+    ``suggestion`` is the closest sample, ``negated`` marks a comparison excluding the value."""
+
+    kind: Literal["absent_value"] = "absent_value"
+    field: str
+    value: str
+    suggestion: Optional[str] = None
+    negated: bool = False
+    location: str
+    part: Optional[QueryPart] = None
+    message: str
+
+    @classmethod
+    def of(cls, *, field: str, value: str, suggestion: Optional[str], negated: bool, part: QueryPart,
+           location: Optional[str] = None) -> AbsentValueWarning:
+        where = part.native() if location is None else location
+        return cls(field=field, value=value, suggestion=suggestion, negated=negated, location=where, part=part,
+                   message=_absent_message(field=field, value=value, suggestion=suggestion, negated=negated,
+                                           location=where))
+
+    def at(self, location: str) -> AbsentValueWarning:
+        """This warning placed at ``location``."""
+        assert self.part is not None
+        return AbsentValueWarning.of(field=self.field, value=self.value, suggestion=self.suggestion,
+                                     negated=self.negated, part=self.part, location=location)
+
+    def human_message(self) -> str:
+        return self.message
+
+
+def _absent_message(*, field: str, value: str, suggestion: Optional[str], negated: bool, location: str) -> str:
+    then = (f"the condition excluding {value!r} (at {location}) excludes nothing" if negated
+            else f"its comparison with {value!r} (at {location}) matches no row")
+    hint = f"; did you mean {suggestion!r}?" if suggestion is not None else ""
+    return _single_line(f"{field} has no value {value!r} as of its last sample, so {then}{hint}")
+
+
 class ChangedReferenceWarning(SlayerWarning):
     """A dataset-first ``reference`` now reaches its anchor by ``path``, where it once read the population's direct
     relationship, which ``spelling`` still names."""
@@ -775,6 +813,32 @@ class ReadPathChangedWarning(SlayerWarning):
 
     def human_message(self) -> str:
         return self.message
+
+
+class RepeatedRowsWarning(SlayerWarning):
+    """A duplicate-sensitive ``aggregation`` (at ``location``) over rows of alias ``alias`` that a join may have
+    repeated: the join adding ``joined`` (its ``condition`` as written) may match one of its rows more than once;
+    ``fix`` counts each row once."""
+
+    kind: Literal["repeated_rows"] = "repeated_rows"
+    aggregation: str
+    location: str
+    alias: str
+    joined: str
+    condition: str
+    fix: str
+    #: The native entry holding the aggregation, which a statement restates in its own terms.
+    entry: Optional[QueryPart] = Field(default=None, exclude=True)
+
+    def human_message(self) -> str:
+        return repeated_rows_text(aggregation=self.aggregation, location=self.location, alias=self.alias,
+                                  joined=self.joined, condition=self.condition, fix=self.fix)
+
+
+def repeated_rows_text(*, aggregation: str, location: str, alias: str, joined: str, condition: str, fix: str) -> str:
+    """The warning's sentence, which its refusal repeats."""
+    return (f"{aggregation} ({location}) reads rows of alias {alias!r} that the join adding {joined!r} ({condition}) "
+            f"may repeat, so it counts a row once per match. {fix}")
 
 
 class TimeZoneUndeclaredWarning(SlayerWarning):
@@ -864,9 +928,11 @@ AnySlayerWarning = Annotated[
         SpineRelationshipDroppedWarning,
         UnknownStoredKeyWarning,
         DateOnlyMidnightWarning,
+        AbsentValueWarning,
         ChangedReferenceWarning,
         ReturningReferenceWarning,
         ReadPathChangedWarning,
+        RepeatedRowsWarning,
         StoredUpgradeNeededWarning,
         IgnoredStoredEntityWarning,
         TimeZoneUndeclaredWarning,
@@ -1057,6 +1123,17 @@ class SlayerDateOnlyMidnightWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``DateOnlyMidnightWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: DateOnlyMidnightWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerAbsentValueWarning(UserWarning):
+    """Carrier ``UserWarning`` for an ``AbsentValueWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: AbsentValueWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

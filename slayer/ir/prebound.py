@@ -30,7 +30,7 @@ from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_walker import resolved_terminal
 from slayer.core.keys import KeyPath, TimeTruncKey, ValueKey
 from slayer.core.models import SlayerDataset
-from slayer.core.warnings import DateOnlyMidnightWarning
+from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning
 from slayer.ir.bound import BoundFilter, DeclaredMetric, GranularityConflict, OrderSpec, WholeListRead
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
@@ -110,6 +110,8 @@ class PreboundQuery(BaseModel):
     main_time_key: Optional[TimeTruncKey] = None
     n_dims: int = Field(default=0, ge=0)
     n_time_dimensions: int = Field(default=0, ge=0)
+    # Grain members with no column: each dataset dimension's row-identity keys no shown dimension already is.
+    unshown_dimensions: List[ValueKey] = Field(default_factory=list)
     limit: Optional[int] = None
     offset: Optional[int] = None
     distinct_dimension_values: bool = True
@@ -122,8 +124,11 @@ class PreboundQuery(BaseModel):
     granularity_conflicts: List[GranularityConflict] = Field(default_factory=list)
     whole_list_reads: List[WholeListRead] = Field(default_factory=list)
     date_only_notices: List[DateOnlyMidnightWarning] = Field(default_factory=list)
+    absent_values: List[AbsentValueWarning] = Field(default_factory=list)
     # A stage rewritten from a concept query: its population as written, which its column names drop.
     written_population: Optional[str] = None
+    #: A stage whose column names a SLayer SQL statement's lowering added, not its author.
+    added_names: bool = False
     # Each reference the host reaches by more than one path, read from its anchor's frame → its routing error, raised
     # where the host's own rows read it.
     unrouted: Dict[ValueKey, UnresolvableDimensionRelationshipError] = Field(default_factory=dict)
@@ -164,6 +169,20 @@ class PreboundQuery(BaseModel):
                 f"declared metrics for them to be a prefix of.",
             )
         return self
+
+    @property
+    def dimension_keys(self) -> List[ValueKey]:
+        """Every dimension grain member: the shown dimensions' keys, then the unshown ones."""
+        return [*(dm.bound.value_key for dm in self.declared_metrics[:self.n_dims]), *self.unshown_dimensions]
+
+    @property
+    def time_dimension_keys(self) -> List[ValueKey]:
+        return [dm.bound.value_key for dm in self.declared_metrics[self.n_dims:self.n_dims + self.n_time_dimensions]]
+
+    @property
+    def grain_keys(self) -> List[ValueKey]:
+        """The query's grain: every dimension member, then the time dimensions."""
+        return [*self.dimension_keys, *self.time_dimension_keys]
 
     @property
     def grain_declared_metrics(self) -> List[DeclaredMetric]:

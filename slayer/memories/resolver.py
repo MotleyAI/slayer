@@ -67,7 +67,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.names import entity_reference, match_name
 from slayer.core.vocabulary import deprecated_spelling
-from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog
+from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog, topic_id
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
@@ -85,7 +85,7 @@ def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool
         if topic is None:
             raise EntityResolutionError(f"No help topic {raw!r}; known topics: "
                                         f"{', '.join(t.reference for t in catalog.topics)}.")
-        return topic, False
+        return topic, topic_id(raw) != topic.id
     if not raw.startswith(_OLD_HELP_PREFIX):
         return None
     old = raw[len(_OLD_HELP_PREFIX):]
@@ -328,7 +328,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
     # silently get tagged as the dataset and corrupt the canonical-entity
     # index, so reject them explicitly.
     if prefix == "*":
-        if agg != "count":
+        if not _counts(agg):
             raise EntityResolutionError(
                 f"'{raw}' is not a valid entity reference; use 'count(*)' "
                 "to refer to a dataset's row count."
@@ -348,7 +348,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
     # Detect ``count(<dataset>.*)`` shape — collapse to the dataset.
     # Same wildcard rule as above: only ``count`` is valid here.
     if prefix.endswith(".*"):
-        if agg != "count":
+        if not _counts(agg):
             raise EntityResolutionError(
                 f"'{raw}' is not a valid entity reference; use the "
                 f"'count(<dataset>.*)' form."
@@ -499,6 +499,11 @@ def _ref_token(node: Ref | DottedRef) -> str:
     return ref_text(node)
 
 
+def _counts(agg: str | None) -> bool:
+    """Whether aggregation ``agg`` is ``count``, in any case."""
+    return agg is not None and agg.casefold() == "count"
+
+
 #: An entity token: a reference's text, or an aggregation's ``(source, agg)``.
 EntityToken = str | tuple[str, str]
 
@@ -611,7 +616,7 @@ class _ExtensionScope(BaseModel):
         routed from it, else a dataset the query extends — or ``None``."""
         star = source.endswith(".*")
         segments = list(name_segments(source.removesuffix(".*")))
-        if (star and agg != "count") or (not star and len(segments) < 2):
+        if (star and not _counts(agg)) or (not star and len(segments) < 2):
             return None
         if star:
             dataset = self._dataset(segments, host=host)

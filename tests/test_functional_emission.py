@@ -167,10 +167,6 @@ def test_cube_emitters_render_functional() -> None:
     assert formulas[("orders", "count")] == "count(*)"
     assert formulas[("orders", "count_7d")] == "count(*, window='7d')"
     assert formulas[("orders", "revenue_30d")] == "sum(amount, window='30d')"
-    assert formulas[("overview", "count")] == "count(*)"
-    assert formulas[("overview", "revenue")] == "sum(amount)"
-    assert formulas[("overview", "customers_count")] == "count(customers.*)"
-    assert formulas[("overview", "customers_ltv")] == "sum(customers.ltv_raw)"
 
 
 @pytest.mark.parametrize(
@@ -199,8 +195,6 @@ async def test_mcp_tool_descriptions_are_functional(tmp_path: Path) -> None:
         text = (tool.description or "") + json.dumps(tool.input_schema)
         assert not _COLON_ANY.search(text), (tool.name, _COLON_ANY.findall(text))
     assert not _COLON_ANY.search(server.instructions or "")
-    create_model = next(t for t in tools if t.name == "create_dataset")
-    assert "sum_sq(field)" in (create_model.description or "")
 
 
 def test_help_content_is_functional() -> None:

@@ -57,8 +57,11 @@ def conflict(exc: BaseException) -> SpellingConflictError:
 
 
 def advertised_keys(model: type[BaseModel]) -> set[str]:
-    """The keys ``model``'s input schema advertises."""
-    return set(model.model_json_schema(mode="validation").get("properties", {}))
+    """The keys ``model``'s input schema advertises; a recursive model's schema is a ``$ref`` into its ``$defs``."""
+    schema = model.model_json_schema(mode="validation")
+    if "$ref" in schema:
+        schema = schema["$defs"][schema["$ref"].rsplit("/", 1)[-1]]
+    return set(schema.get("properties", {}))
 
 
 def hidden_keys(model: type[BaseModel]) -> set[str]:

@@ -24,8 +24,8 @@ Your agent calls `query` and gets rows back. To pick the right names, it reads d
     | orders.status | orders._count |
     | --- | --- |
     | cancelled | 8300 |
-    | completed | 248K |
-    | refunded | 19K |
+    | completed | 247716 |
+    | refunded | 19149 |
 
     Dimension attributes:
       orders.status: label=Status
@@ -126,10 +126,9 @@ Label: Status
 Sample values: ["completed", "refunded", "cancelled"]
 ```
 
-### Get exact numbers
+### Get rows as JSON
 
-The default `markdown` format shows numbers in their display format, such as `248K`. Ask for `json` to get exact
-values.
+The default `markdown` format returns a table. Ask for `json` to get the rows as JSON.
 
 ```json
 {"query": {"dimensions": ["orders.status"], "metrics": ["count(orders.*)"]}, "format": "json"}
@@ -170,8 +169,8 @@ Your agent can pass a [SLayer SQL](../interfaces/slayer-sql.md) statement as `sq
 | status | orders |
 | --- | --- |
 | cancelled | 8300 |
-| completed | 248K |
-| refunded | 19K |
+| completed | 247716 |
+| refunded | 19149 |
 ```
 
 ### Connect a database
@@ -287,6 +286,19 @@ tunnel. See
 [OpenAI's guide](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
 The **Add custom MCP server** dialog in the desktop app works the same way: it takes only a public HTTPS address.
 
+### Choose the query language
+
+`--flavor json` (the default) describes queries to your agent as JSON query objects. `--flavor sql` describes them
+as [SLayer SQL](../interfaces/slayer-sql.md) statements and sends a much smaller `query` tool. Either way the server
+accepts both. On a `sql` server, `inspect` and `search` show a saved query as a statement: one saved as a statement
+exactly as written.
+
+### Serve only the query tools
+
+`--toolset query` lists only `query`, `inspect`, `search`, `datasets_summary`, `recommend_population`,
+`save_memory` and `forget_memory`. Use it for an agent that answers questions but does not set up datasources or
+datasets.
+
 ### Let the agent only read
 
 `--read-only-storage` lists only the read-only tools and writes nothing to the store. Use it for an agent that should
@@ -304,11 +316,14 @@ query but not change datasets or memories. See [Read-only storage](../configurat
 | `--ingest-on-startup` | `SLAYER_INGEST_ON_STARTUP=1` | Ingests every datasource at startup. This also brings back datasets you deleted. See [Ingesting at startup](../concepts/ingestion.md#ingesting-at-startup). |
 | `--read-only-storage` | `SLAYER_READ_ONLY_STORAGE=1` | Offers only the read-only tools and writes nothing. |
 | `--always-load-query` | `SLAYER_MCP_ALWAYS_LOAD_QUERY=1` | Makes Claude Code always show your agent the `query` tool. Without it, the agent may have to search for the tool first. |
+| `--flavor` | `SLAYER_MCP_FLAVOR` | `json` (default) or `sql`: the query language the tools describe. Both are accepted. |
+| `--toolset` | `SLAYER_MCP_TOOLSET` | `all` (default) or `query`: only the tools for answering questions. |
 | `--demo` | | Creates the bundled Jaffle Shop demo before starting. |
 | `--debug` | | Shows the full traceback when the command fails. |
 | | `SLAYER_NOW` | Fixes "now" for relative dates such as `last 3 months`. See [Time](../concepts/time.md#relative-tokens). |
 
-`--read-only-storage` cannot be combined with `--demo` or `--ingest-on-startup`. `slayer serve` also takes `--host`,
+An unknown `--flavor` or `--toolset` value stops the server before it opens the store. `--read-only-storage` cannot
+be combined with `--demo` or `--ingest-on-startup`. `slayer serve` also takes `--host`,
 `--port` and `--graphiql`. See the [CLI reference](cli.md).
 
 ### Tool hints
@@ -349,7 +364,9 @@ text, with no structured content.
 | `conformance` | `slayer` | `ossie` accepts only [Ossie Layer 3](../interfaces/ossie-layer-3.md) queries, or Ossie Layer 2 statements with `sql`. |
 | `result_binding` | `json` | With `query` under `ossie`, how columns are named: `json` or `sql`. |
 
-An argument that does not fit the call, such as `refine` with `sql`, is ignored with a warning.
+A `json` server lists `query`, `refine` and the output options; a `sql` server lists `sql`, `parameters` and the
+output options. Every argument works on both. An argument that does not fit the call, such as `refine` with `sql`,
+is ignored with a warning.
 
 A list of queries runs as stages. Every stage but the last has a `name`, and later stages read earlier ones as their
 `population`. See [Saved and multistage queries](../concepts/saved-and-multistage-queries.md).
@@ -376,7 +393,7 @@ A reference can be a full name (`jaffle_shop.orders.status`), a bare name, a pat
 |-----------|---------|--------------|
 | `question` | | Free text, matched against descriptions and memories. |
 | `entities` | | Names to match, such as `jaffle_shop.orders.status`. `concept:<Concept>` finds the fields and datasets mapped to an ontology concept. |
-| `query` | | A query object. Its names are searched like `entities`. |
+| `query` | | A query object or a SLayer SQL statement. Its names are searched like `entities`. |
 | `datasource` | | Keeps only hits in this datasource. |
 | `max_results` | `10` | The most hits to return. |
 | `kinds` | all but `help` | Keeps only these kinds of hit: `datasource`, `dataset`, `field`, `metric`, `aggregation`, `semantic_model`, `memory`, `help`. |
@@ -451,7 +468,8 @@ field's type to match the database. [Ingestion](../concepts/ingestion.md) explai
 | | `primary_key`, `unique_keys` | The fields that identify a row, and other sets of fields unique on each row. |
 | | `ai_context` | [Agent context](../concepts/datasets.md#agent-context): instructions, synonyms and examples. |
 | | `meta`, `nonportable_extensions` | Your own metadata, and other tools' entries, kept as written. |
-| | `query`, `variables` | A query as the source, instead of a table, with default variables. |
+| | `query`, `variables` | A query object or a SLayer SQL statement as the source, instead of a table, with default variables. |
+| | `composite` | Other datasets as the source, instead of a table or a query. See [Composite datasets](../concepts/composite-datasets.md). |
 | | `access_tags` | The access groups that can see it. |
 | | `semantic_model` | Adds it to this semantic model. |
 | `edit_dataset` | `dataset_name` | Required. |
@@ -463,13 +481,14 @@ field's type to match the database. [Ingestion](../concepts/ingestion.md) explai
 | | `primary_key`, `unique_keys` | Replace the keys. `[]` clears them. |
 | | `ai_context` | New agent context. `null` clears it. |
 | | `source`, `source_queries`, `query_variables` | A new source: a table or `SELECT`, or a query. |
+| | `composite` | A new composite definition. It replaces the whole definition. |
 | | `new_data_source` | Moves the dataset to another datasource. |
 | `delete_dataset` | `name`, `data_source` | The dataset to delete. |
 
 `remove` also takes `aggregations`, `relationship_edges` and `enforced_keys`. Removing a field also removes the keys it
 belongs to. A field, metric or relationship in `fields`, `metrics` or `relationships` takes `ai_context` too, and a
 field takes `dimension`, its [time role](../concepts/datasets.md#the-time-role). A delete is refused when a
-model-scoped metric or an ontology mapping still uses the dataset.
+model-scoped metric, an ontology mapping or a composite dataset still uses the dataset.
 
 ### Semantic model tools
 
@@ -518,7 +537,7 @@ name with a Markdown link, such as `[completed](jaffle_shop.orders.status)`, `[s
 | Tool | Parameter | What it does |
 |------|-----------|--------------|
 | `save_memory` | `learning` | Required. The note. |
-| | `linked_entities` | The names it is about, or a query object to keep as an example. Can be left out when the note links a name. |
+| | `linked_entities` | The names it is about, or a query object or SLayer SQL statement to keep as an example. Can be left out when the note links a name. |
 | | `id` | A fixed id, such as `kb.paid-revenue`. Saving with the same id replaces the memory. |
 | | `description` | A one-line preview that `search` shows. |
 | `forget_memory` | `id` | Required. Also removes links to it from other memories. |
@@ -538,8 +557,10 @@ only when `kinds` has `help`.
 | `help:transforms` | Every transform, ranking and the time axis. |
 | `help:time` | Dates, `date_range` and periods. |
 | `help:relationships` | Paths through related datasets, and choosing the dataset to count. |
-| `help:queries` | Query shapes, stages, raw rows, variables and debugging. |
-| `help:sql` | SLayer SQL statements as `sql`: placeholders, parameter types, conformance and the row cap. |
+| `help:json_queries` | Query objects: stages, set queries, refinement, extensions, raw rows, variables. |
+| `help:sql_queries` | SLayer SQL statements: `FROM`, metrics, CTEs, `EXTEND`, placeholders, parameters, conformance. |
+
+A topic's examples are in the server's query language.
 
 An app that embeds SLayer can serve its own topics. See [The query engine](python-client.md#the-query-engine).
 
@@ -547,7 +568,6 @@ An app that embeds SLayer can serve its own topics. See [The query engine](pytho
 
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more. A `sql` statement without
   its own `LIMIT` is capped the same way.
-- **`markdown` rounds big numbers**, such as `248K`. Use `json` or `csv` for exact values.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
   `Host` with HTTP 421. The default bind address, `0.0.0.0`, accepts every host.

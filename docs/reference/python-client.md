@@ -335,7 +335,7 @@ Each row lists the async method first, then its `_sync` twin when there is one.
 | Method | What it does |
 |--------|--------------|
 | `list_datasets`, `list_datasets_sync` | Lists the datasets. The sync form calls a server, even in local mode. |
-| `get_dataset`, `get_dataset_sync` | Returns one dataset. The sync form calls a server, even in local mode. |
+| `get_dataset`, `get_dataset_sync` | Returns one dataset, with `source_statement` when it was saved from a SLayer SQL statement. The sync form calls a server, even in local mode. |
 | `create_dataset` | Saves a dataset from a dict. |
 | `list_datasources` | Lists the datasources. Calls a server, even in local mode. |
 | `create_datasource` | Adds a datasource. Calls a server, even in local mode. |
@@ -449,7 +449,7 @@ All are keywords. See [Search](../concepts/search.md) for what each does.
 | `forget_memory` | The memory's id. |
 | `recommend_population` | A list of fields and metrics, optional `data_source` and `root_hint`. |
 | `list_datasets`, `get_dataset` | Optional `data_source`. `get_dataset` also takes the name. |
-| `create_dataset`, `create_datasource` | A dict in the same shape as the YAML. |
+| `create_dataset`, `create_datasource` | A dict in the same shape as the YAML. A [composite dataset](../concepts/composite-datasets.md)'s dict holds `composite`. |
 | `set_datasource_priority` | A list of datasource names, most preferred first. |
 
 ## Worth knowing

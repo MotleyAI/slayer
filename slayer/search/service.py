@@ -16,7 +16,7 @@ import os
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from slayer.core.deprecation import deprecated_input
 from slayer.core.document_text import parse_document_text
@@ -32,6 +32,7 @@ from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.profiling import ensure_samples_fresh, refresh_table_backed_dataset_sampled
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import StatementQueries
 from slayer.help import HELP_KIND, HELP_PREFIX, HelpCatalog, HelpTopic, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX
 from slayer.memories.models import Memory
@@ -191,10 +192,20 @@ class SearchHit(BaseModel):
     instructions: str | None = None
     matched_entities: list[str] = Field(default_factory=list)
     query: SlayerQuery | None = None
+    #: The SLayer SQL statement a memory hit's ``query`` was saved from, as written.
+    query_statement: str | None = None
     #: A memory or help hit's best section, ``<id>#<anchor>``; ``None`` when that section has no anchor.
     section: str | None = None
     #: The headings above and including the hit's best section.
     heading_trail: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _statement_when_held(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A hit without a stored statement dumps without ``query_statement``."""
+        out = handler(self)
+        if out.get("query_statement") is None:
+            out.pop("query_statement", None)
+        return out
 
 
 # --- Named-entity lookup results ---
@@ -339,6 +350,7 @@ def _build_memory_hit(
         description=description,
         matched_entities=matched,
         query=mem.query,
+        query_statement=mem.query_statement,
         section=best.section,
         heading_trail=best.heading_trail,
     )
@@ -682,11 +694,14 @@ class SearchService:
         retrievers: list[Retriever] | None = None,
         help_catalog: HelpCatalog | None = None,
         fusion: str | None = None,
+        statement_queries: StatementQueries | None = None,
     ) -> None:
         """``engine`` is optional; without one the post-fusion field-hit refresh is a no-op. ``help_catalog`` defaults
-        to the process default; ``fusion`` to ``SLAYER_SEARCH_FUSION``."""
+        to the process default; ``fusion`` to ``SLAYER_SEARCH_FUSION``; ``statement_queries`` reads a SLayer SQL
+        statement given as ``query``."""
         self._storage = storage
         self._engine = engine
+        self._statement_queries = statement_queries
         self._help_catalog = help_catalog
         self._fusion = fusion_method(fusion)
         self._retrievers: list[Retriever] = (
@@ -788,7 +803,7 @@ class SearchService:
         self,
         *,
         entities: list[str] | None = None,
-        query: SlayerQuery | dict | None = None,
+        query: SlayerQuery | dict | str | None = None,
         question: str | None = None,
         datasource: str | None = None,
         cypher_filter: str | None = None,
@@ -796,7 +811,10 @@ class SearchService:
         max_results: int = 10,
         compact: bool = True,
     ) -> SearchResponse:
-        """``kinds`` restricts the hits (unset: every kind but ``help``); ``cypher_filter`` is deprecated."""
+        """``kinds`` restricts the hits (unset: every kind but ``help``); ``query`` may be a SLayer SQL statement;
+        ``cypher_filter`` is deprecated."""
+        if isinstance(query, str):
+            query = await self._statement_query(query)
         failures = DocumentLoadFailures()
         response = await self._search(
             entities=entities, query=query, question=question, datasource=datasource,
@@ -804,6 +822,16 @@ class SearchService:
         )
         skipped = [w.human_message() for w in failures.warnings]
         return response.model_copy(update={"warnings": _dedup([*response.warnings, *skipped])}) if skipped else response
+
+    async def _statement_query(self, statement: str) -> dict[str, Any]:
+        """The one JSON query ``statement`` converts to; a statement of several stages is refused."""
+        if self._statement_queries is None:
+            raise ValueError("this surface takes no SLayer SQL statement as query; pass a query object.")
+        entries = (await self._statement_queries(statement)).queries
+        if len(entries) != 1 or "operation" in entries[0]:
+            raise ValueError(f"a search takes one query, and this statement converts to {len(entries)} stages; "
+                             "search by one SELECT without CTEs or set operations.")
+        return entries[0]
 
     async def _search(  # NOSONAR(S3776) — single orchestrator entry point; stages are linear and named
         self,

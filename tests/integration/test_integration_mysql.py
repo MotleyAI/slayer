@@ -61,7 +61,7 @@ from tests._dev2000_fixtures import (
     orders_naive_instant_dataset,
     row_values,
 )
-from tests._engine_helpers import disposable_engine
+from tests._engine_helpers import disposable_engine, owned_query_engine
 from tests._dotted_schema import TABLE_COMMENT, DottedSchemaChecks, Seed
 from tests._non_null_ingestion import NonNullIngestionChecks, non_null_ddl
 from tests._reserved_alias_probe import keyword_universe, unquoted_alias_failures
@@ -677,6 +677,36 @@ class TestMySQLQueries:
         assert float(result.data[0]["orders.total_sum"]) == pytest.approx(200.0)
         assert float(result.data[0]["prev"]) == pytest.approx(300.0)
         assert float(result.data[0]["next"]) == pytest.approx(375.0)
+
+
+@pytest.mark.integration
+class TestAbsentValue:
+    """A case-only mismatch is no absent value on a case-insensitive database (spec: queries/string-matching)."""
+
+    STATUSES = ["completed", "pending", "cancelled"]
+
+    async def _absent(self, storage: YAMLStorage, tmp_path, value: str) -> tuple[int, list[dict[str, Any]]]:
+        datasource = await storage.get_datasource("testmysql")
+        orders = await storage.get_dataset("orders", data_source="testmysql")
+        assert datasource is not None
+        assert orders is not None
+        fresh = YAMLStorage(base_dir=str(tmp_path))
+        sample = {"sampled": ", ".join(self.STATUSES), "sampled_values": self.STATUSES, "distinct_count": 3}
+        await fresh.save_dataset(orders.model_copy(update={"fields": [
+            f.model_copy(update=sample) if f.name == "status" else f for f in orders.fields]}), _validate=False)
+        query = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}],
+                 "filters": [f"orders.status = '{value}'"]}
+        async with owned_query_engine(storage=fresh, datasources=[datasource]) as engine:
+            resp = await engine.execute(query)
+        return int(resp.data[0]["n"]), [w.model_dump() for w in resp.warnings if w.kind == "absent_value"]
+
+    async def test_a_case_only_mismatch_is_quiet(self, _mysql_env_storage, tmp_path) -> None:
+        assert await self._absent(_mysql_env_storage, tmp_path, "Completed") == (3, [])
+
+    async def test_a_missing_value_warns(self, _mysql_env_storage, tmp_path) -> None:
+        n, found = await self._absent(_mysql_env_storage, tmp_path, "returned")
+        assert n == 0
+        assert [(w["field"], w["value"], w["negated"]) for w in found] == [("orders.status", "returned", False)]
 
 
 # ---------------------------------------------------------------------------

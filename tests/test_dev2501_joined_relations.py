@@ -337,15 +337,15 @@ async def test_filters_restrict_jointly(scott: SlayerQueryEngine, backend: str) 
 
 
 # --------------------------------------------------------------------------- #
-# A plain aggregate over a joined relation counts its rows
+# An aggregation counts the rows of the aliases it reads once
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
 @pytest.mark.parametrize(("kind", "metrics", "row"), [
-    ("inner", ["sum(m.sal)", "m.sum_sal"], (43650, 19275)),
-    ("cross", ["sum(e.sal)", "e.sum_sal"], (406350, 29025)),
+    ("inner", ["sum(m.sal)", "m.sum_sal"], (19275, 19275)),
+    ("cross", ["sum(e.sal)", "e.sum_sal"], (29025, 29025)),
 ], ids=["beside a metric", "a cross join"])
-async def test_a_plain_aggregate_counts_the_joined_rows(scott: SlayerQueryEngine, backend: str, kind: str,
-                                                        metrics: list[str], row: tuple) -> None:
+async def test_a_plain_aggregate_counts_its_aliases_rows_once(scott: SlayerQueryEngine, backend: str, kind: str,
+                                                              metrics: list[str], row: tuple) -> None:
     assert_rows(await scott.execute(_q(self_join(kind), metrics=metrics)), [row], backend=backend)
 
 

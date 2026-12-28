@@ -65,6 +65,10 @@ class CatalogDataset(BaseModel):
     hidden: bool = False
     #: Defined by SQL text or by queries, not read from one table.
     view: bool = False
+    #: A composite's: the path heads a native query reaches only through it (its members, its shared relationships).
+    members: List[str] = []
+    #: A composite's: each field its members expose, as ``<member>.<field>``.
+    member_fields: List[str] = []
 
 
 class CatalogModel(BaseModel):
@@ -104,4 +108,13 @@ class CatalogResolver(Protocol):
     async def listed(self, dataset: CatalogDataset) -> CatalogDataset:
         """``dataset`` as discovery lists it: each measure stored without a datatype typed as its value is, and no
         relationship to a hidden or absent dataset."""
+        ...
+
+    async def unlisted(self, model: CatalogModel) -> List[str]:
+        """Those of ``model``'s datasets no listing names: hidden ones, and any it cannot read."""
+        ...
+
+    async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
+        """Raise the native unknown-function error, unplaced, when no callable of ``data_source`` (of every
+        datasource when ``None``) has ``name``."""
         ...

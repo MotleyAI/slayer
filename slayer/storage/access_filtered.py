@@ -145,6 +145,7 @@ class _Withheld(BaseModel):
     entities: list[str]
     links: list[str] = []
     query: SlayerQuery | None = None
+    query_statement: str | None = None
 
 
 class _View(BaseModel):
@@ -268,7 +269,9 @@ class AccessFilteredStorage(StorageBackend):
                 "entities": [e for e in memory.entities if e not in dropped],
             }).withholding(frozenset(links), query=withheld_query is not None)
             if dropped or links or withheld_query is not None:
-                view.withheld[memory.id] = _Withheld(entities=dropped, links=links, query=withheld_query)
+                view.withheld[memory.id] = _Withheld(
+                    entities=dropped, links=links, query=withheld_query,
+                    query_statement=memory.query_statement if withheld_query is not None else None)
         return view
 
     async def _hidden_metric_ids(self, *, hidden: frozenset[Identity], datasets: set[Identity]) -> frozenset[str]:
@@ -779,13 +782,16 @@ class AccessFilteredStorage(StorageBackend):
         query: SlayerQuery | None = None,
         id: str | None = None,  # noqa: A002 — mirrors the base signature
         description: str | None = None,
+        query_statement: str | None = None,
     ) -> Memory:
         if self._bypass or id is None:
             return await self._inner.save_memory(
                 learning=learning, entities=entities, query=query, id=id, description=description,
+                query_statement=query_statement,
             )
         return await super().save_memory(
             learning=learning, entities=entities, query=query, id=id, description=description,
+            query_statement=query_statement,
         )
 
     async def _save_memory_row(self, memory: Memory) -> None:
@@ -801,9 +807,11 @@ class AccessFilteredStorage(StorageBackend):
             raise HiddenContentConflictError(kind="memory", name=memory.id)
         withheld = view.withheld.get(memory.id)
         if withheld is not None:
+            restored = memory.query is None and withheld.query is not None
             memory = memory.model_copy(update={
                 "entities": [*memory.entities, *(e for e in withheld.entities if e not in memory.entities)],
-                "query": memory.query if memory.query is not None else withheld.query,
+                "query": withheld.query if restored else memory.query,
+                "query_statement": withheld.query_statement if restored else memory.query_statement,
             })
         await self._inner._save_memory_row(memory)
 

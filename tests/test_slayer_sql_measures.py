@@ -14,6 +14,7 @@ from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_gate_fixtures import QUERY_DS, Placement, Table
+from tests._repeated_rows import assert_one
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_roundtrip import round_trip_problem
 from tests._slayer_sql_fixtures import (
@@ -127,6 +128,14 @@ CASES = {
 async def test_measure_evaluation(scott: SlayerQueryEngine, backend: str, name: str, conformance: str) -> None:
     text, rows = CASES[name]
     assert_rows(await run(scott, text, conformance=conformance), rows, backend=backend, ordered="ORDER BY" in text)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+async def test_an_ordinary_aggregate_over_the_joined_rows_is_warned(scott: SlayerQueryEngine,
+                                                                    conformance: str) -> None:
+    text = CASES["an ordinary aggregate counts the joined rows"][0]
+    assert_one((await run(scott, text, conformance=conformance)).warnings, alias="m", texts=("SUM(m.sal)",))
 
 
 @MODULE_LOOP

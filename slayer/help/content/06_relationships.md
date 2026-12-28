@@ -15,7 +15,17 @@ A relationship name never starts a reference; a role is a route from its dataset
 condition removes it. Rooted at `orders` and enriched from `customers`, customers
 without orders are absent; rooted at `customers` they appear with counts of 0 and
 other aggregates NULL. When the question lists entities ("every region", "all
-customers"), root the query at that dataset. Omit `population` and the rows are every
+customers"), root the query at that dataset. Every region with its number of orders, 0 included:
+
+```json flavor:json
+{"population": "regions", "dimensions": ["regions.name"],
+ "metrics": [{"metric": "count(customers.orders.id)", "alias": "orders"}]}
+```
+
+```sql flavor:sql
+SELECT regions.name, COUNT(customers.orders.id) AS orders FROM regions GROUP BY 1
+```
+ Omit `population` and the rows are every
 dimension combination some metric's rows reach — the dimension values alone with no
 metrics, one row with no dimensions (reported back). A metric that cannot reach every
 dimension adds the combinations of a dimension's own dataset that alone reaches every other
@@ -47,16 +57,14 @@ To repeat the total on every row instead, give the aggregate a coarser grain:
 - Rows without a match (anti-join): rooted at `customers`, the condition
   `orders.id is null` keeps customers without orders.
 - Conditional counts over a joined dataset: from `regions`,
-  `{"metric": "sum(iif(customers.orders.order_date >= '2025-01-01', 1, 0))",
-  "alias": "orders_2025"}`; NULL where a region has no orders, so add a `count(...)`
-  beside it when a 0 matters.
+  `sum(iif(customers.orders.order_date >= '2025-01-01', 1, 0))`, aliased; NULL where a region has no orders, so
+  add a `count(...)` beside it when a 0 matters.
 - A list field `orders.tags` is a child with one row per element, `orders.tags.value`: the
   condition `orders.tags.value = 'x'` keeps the rows having element x; it as a dimension with
   `associate` counts the rows per element. Every `orders.tags.value` condition reads the same
   element, so `= 'x'` with `= 'y'` matches nothing: write
   `contains_all(orders.tags, ['x', 'y'])`; `not contains(orders.tags, 'x')` keeps the rows without x.
-- A per-query field: an expression where it is used, e.g. the computed dimension
-  `{"field": "orders.amount > 100", "alias": "is_big"}`. A per-query relationship, on any dataset the
-  query reads: `extensions: [{"dataset": "orders", "relationships": [...]}]`; repeating a stored
-  relationship's `from_columns` / `to_columns` reuses that edge, and `"join_type": "inner"` keeps only the rows with
-  a match.
+- A per-query field: an expression where it is used, e.g. the computed dimension `orders.amount > 100`,
+  aliased `is_big`. A per-query metric or relationship: a query object's `extensions`
+  ([help:json_queries](help:json_queries)), a statement's `EXTEND`
+  ([help:sql_queries](help:sql_queries)).

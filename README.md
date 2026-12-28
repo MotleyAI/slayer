@@ -116,7 +116,7 @@ The [Quickstart](https://docs.motley.ai/slayer/getting-started/) walks through a
 
 Agents, apps and humans can talk to SLayer via [MCP](https://docs.motley.ai/slayer/reference/mcp/), [REST API](https://docs.motley.ai/slayer/reference/rest-api/), [GraphQL](https://docs.motley.ai/slayer/reference/graphql/), [CLI](https://docs.motley.ai/slayer/reference/cli/), [Python](https://docs.motley.ai/slayer/reference/python-client/), [Flight SQL](https://docs.motley.ai/slayer/interfaces/flight-sql/), or Postgres-based [SQL API](https://docs.motley.ai/slayer/interfaces/pg-facade/). SLayer runs as a standalone server or as a Python library inside your app.
 
-SLayer [supports](https://docs.motley.ai/slayer/database-support/) most popular databases. SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/) and [Cube](https://docs.motley.ai/slayer/cube/cube_import/) configs, and loads [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) documents natively.
+SLayer [supports](https://docs.motley.ai/slayer/database-support/) most popular databases. SLayer fits next to your existing data stack. It also provides importers for [dbt](https://docs.motley.ai/slayer/dbt/dbt_import/), [Cube](https://docs.motley.ai/slayer/cube/cube_import/) and [Looker](https://docs.motley.ai/slayer/lookml/lookml_import/) configs, and loads [Ossie](https://docs.motley.ai/slayer/osi/osi_import/) documents natively.
 
 **See [docs](https://docs.motley.ai/slayer/) for more.**
 

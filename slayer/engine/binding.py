@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import difflib
 import os
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -12,7 +11,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, cast
+from typing import Any, Callable, Dict, Final, Iterable, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -90,7 +89,7 @@ from slayer.core.relationship_walker import (
     walk_miss,
     walk_terminal,
 )
-from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
+from slayer.core.names import did_you_mean, match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
     Aggregation,
@@ -121,7 +120,7 @@ from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
 from slayer.core.query import TimeDimension
 from slayer.core.scope import (
-    DatasetScope, is_anchored, peek_dataset_field, peek_dataset_member, record_metric_read, record_stale_spelling,
+    DatasetScope, StaleSpelling, is_anchored, peek_dataset_field, peek_dataset_member, record_metric_read, record_stale_spelling,
     resolve_dataset_member, root_spelling,
 )
 from slayer.core.time_points import TIME_OF_DAY_FORMS, is_time_point, parse_temporal_value, parse_time_of_day
@@ -129,6 +128,7 @@ from slayer.core.time_zones import CIVIL
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.core.syntax import (
+    name_segments,
     AsOf,
     sql_array_agg,
     wildcard_ref,
@@ -204,9 +204,11 @@ __all__ = [
     "bind_dataset_expression",
     "bind_filter",
     "bind_time_dimension",
+    "bind_dataset_dimension",
     "collect_bind_records",
+    "or_bare_dataset",
+    "dataset_star_spellings",
     "deferring_routes",
-    "dataset_key_spellings",
 ]
 
 
@@ -1207,13 +1209,12 @@ def _variable_literal(name: str, value: object) -> Literal:
 
 
 def _name_suggestion(*, name: str, dataset: "SlayerDataset") -> str | None:
-    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics."""
+    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics, hidden ones included."""
     known = sorted(
         {c.name for c in dataset.fields}
         | {m.name for m in dataset.metrics if m.name is not None}
     )
-    match = difflib.get_close_matches(word=name, possibilities=known, n=1)
-    return f"Did you mean '{match[0]}'?" if match else None
+    return did_you_mean(name=name, candidates=known)
 
 
 def _resolve_ref(
@@ -1258,7 +1259,7 @@ def _resolve_ref(
     raise UnknownReferenceError(
         name=name,
         scope_kind="DatasetScope",
-        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
+        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields if not c.hidden]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
 
@@ -1281,10 +1282,14 @@ def _joined_metric_owner(
     return owners[0] if owners else None
 
 
+def _reads_own_fields(scope: DatasetScope) -> bool:
+    """``alias.field`` reads the scope's own column: in a join's ``on``, and over an alias set's joint rows."""
+    return scope.operands or (scope.population is not None and bool(scope.population.joint_members))
+
+
 def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
                   quoted: Tuple[bool, ...]) -> Optional[FieldKey | FieldSqlKey]:
-    """``alias.field`` of a joined population, its row identity included: the joined relation's own column (semantics
-    Axiom 16), never read back through the alias's rows."""
+    """``alias.field`` of a joined relation or joint rows, its row identity included: their own column."""
     if not host.joined_aliases or len(parts) != 2:
         return None
     alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
@@ -1798,7 +1803,7 @@ def _resolve_anchored(
         return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
-    own = _joined_field(parts, host=host, quoted=quoted)
+    own = _joined_field(parts, host=host, quoted=quoted) if _reads_own_fields(scope) else None
     if own is not None:
         return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
@@ -1925,8 +1930,8 @@ def _unresolved_dotted_error(
     """Error: a dotted leaf matching neither field nor saved metric; names
     both namespaces and offers close matches."""
     dotted = ".".join(parts)
-    fields = [c.name for c in terminal_dataset.fields]
-    metrics = [m.name for m in terminal_dataset.metrics if m.name]
+    fields = [c.name for c in terminal_dataset.fields if not c.hidden]
+    metrics = [m.name for m in terminal_dataset.metrics if m.name and not m.hidden]
     # A list child's identity is minted: name it by the list path the user wrote.
     label = ".".join(parts[:-1]) if terminal_dataset.list_of is not None else terminal_dataset.spelling
     detail = (
@@ -1957,19 +1962,9 @@ def _rerooted_bundle(
     })
 
 
-def _resolve_saved_metric(
-    *,
-    metric: DatasetMetric,
-    terminal_dataset: SlayerDataset,
-    scope: DatasetScope,
-    bundle: ResolvedSourceBundle,
-    metric_ctx: MetricResolutionCtx,
-    host_path: KeyPath | Callable[[], KeyPath],
-) -> ValueKey:
-    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
-    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
-    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
-    through ``host_path``."""
+def _metric_descent(metric: DatasetMetric, *, terminal_dataset: SlayerDataset,
+                    metric_ctx: MetricResolutionCtx) -> MetricResolutionCtx:
+    """``metric_ctx`` one saved ``metric`` deeper, refusing a metric that cannot bind, a cycle or too deep a chain."""
     _check_evaluable(metric, dataset=terminal_dataset)
     if metric.binding_error is not None:
         raise metric.binding_error
@@ -1988,6 +1983,24 @@ def _resolve_saved_metric(
         raise MetricRecursionLimitError(
             chain=_fmt_metric_chain(child.chain), limit=metric_ctx.depth_limit,
         )
+    return child
+
+
+def _resolve_saved_metric(
+    *,
+    metric: DatasetMetric,
+    terminal_dataset: SlayerDataset,
+    scope: DatasetScope,
+    bundle: ResolvedSourceBundle,
+    metric_ctx: MetricResolutionCtx,
+    host_path: KeyPath | Callable[[], KeyPath],
+) -> ValueKey:
+    """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
+    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
+    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
+    through ``host_path``."""
+    child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
+    assert metric.name is not None  # a saved metric is named
     records = _bind_records.get()
     if records is not None:
         records.metrics[(terminal_dataset.name, metric.name)] = None
@@ -1995,10 +2008,11 @@ def _resolve_saved_metric(
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
+    stored = presence is None and metric.name not in terminal_dataset.query_local_names
     if presence is not None:
         # Read as the query reads its stage, anchored as written.
         parsed = _qualified(parsed, stage=terminal_dataset.spelling)
-    elif metric.name not in terminal_dataset.query_local_names:
+    elif stored:
         # A stored definition never sees a query's extensions.
         bundle = bundle.definition_view()
         terminal_dataset = terminal_dataset.definition_view()
@@ -2009,6 +2023,7 @@ def _resolve_saved_metric(
     if host_path == ():
         # Bare/local: metric lives on the host; bind inline at this scope.
         bound = _bind(parsed, scope=scope, bundle=bundle, in_filter=False, metric_ctx=child)
+        bound = _stored_literals(bound) if stored else bound
         return bound if presence is None else _present_only(bound, presence=presence)
     # Cross-dataset: bind against the target, then read it from the host.
     target_scope = DatasetScope(population=terminal_dataset)
@@ -2018,7 +2033,14 @@ def _resolve_saved_metric(
         metric_ctx=child,
     )
     route = host_path if callable(host_path) else (lambda: cast(Tuple[str, ...], host_path))
-    return compose_frame(bound, frame=terminal_dataset.name, host_path=route)
+    return compose_frame(_stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host_path=route)
+
+
+def _stored_literals(key: ValueKey) -> ValueKey:
+    """``key`` with each literal (and time-point text) marked as a stored definition's."""
+    if isinstance(key, (LiteralKey, TimePointCmpKey)) and not key.stored:
+        key = key.model_copy(update={"stored": True})
+    return key if isinstance(key, LiteralKey) else cast(ValueKey, key.map_children(_stored_literals))
 
 
 def _resolve_dotted_star(
@@ -2150,9 +2172,9 @@ def _partition_key(
     elem: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
     metric_ctx: MetricResolutionCtx,
 ) -> List[ValueKey]:
-    """One ``partition_by`` key bound: a dataset's rows as its primary-key fields."""
+    """One ``partition_by`` key bound: a dataset's rows as its row identity."""
     if wildcard_ref(elem):
-        return _dataset_partition_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+        return _dataset_row_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     try:
         with _undeferred():
             return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
@@ -2163,51 +2185,91 @@ def _partition_key(
                 exc, UnresolvableDimensionRelationshipError) else None
         if anchored is not None:
             return [anchored]
-        star = _slack_dataset_key(elem, scope=scope, bundle=bundle)
-        if star is None:
+        keys = _bare_dataset_keys(elem, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+        if keys is None:
             if isinstance(exc, UnresolvableDimensionRelationshipError) and _unrouted.get() is not None:
                 return [_bind(parsed=elem, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
                               names=names)]
             raise
+        return keys
+
+
+_BoundT = TypeVar("_BoundT")
+
+
+def bind_dataset_dimension(star: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> List[ValueKey]:
+    """A dataset dimension ``D.*``'s grain members: ``D``'s row-identity fields."""
+    return _dataset_row_keys(star, scope=scope, bundle=bundle, metric_ctx=_root_metric_ctx())
+
+
+def or_bare_dataset(
+    bind: Callable[[], _BoundT], parsed: Optional[ParsedExpr], *, scope: DatasetScope, bundle: ResolvedSourceBundle,
+) -> _BoundT | List[ValueKey]:
+    """``bind()``; when it binds ``parsed`` as no reference and ``parsed`` names a dataset, that dataset's row keys,
+    its star form recorded."""
+    try:
+        return bind()
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError) as err:
+        # A declared member failing on a reference of its own keeps its error.
+        own = isinstance(err, UnknownReferenceError) and parsed is not None and not _names_itself(err, parsed)
+        found = None if parsed is None or own else _bare_dataset_keys(parsed, scope=scope, bundle=bundle,
+                                                                       metric_ctx=_root_metric_ctx())
+        if found is None:
+            raise
+        return found
+
+
+def _names_itself(err: UnknownReferenceError, parsed: ParsedExpr) -> bool:
+    """``err`` is about ``parsed`` itself, not a reference inside a member it names."""
+    if isinstance(parsed, Ref):
+        parts: Tuple[str, ...] = (parsed.name,)
+    elif isinstance(parsed, DottedRef):
+        parts = tuple(parsed.parts)
+    else:
+        return False
+    return name_segments(err.name) == parts
+
+
+def _bare_dataset_keys(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
+) -> Optional[List[ValueKey]]:
+    """A bare dataset's row keys, its star form recorded; ``None`` when it names no dataset."""
+    star = _slack_dataset_key(parsed, scope=scope, bundle=bundle)
+    if star is None:
+        return None
     written = ".".join(star.parts[:-1])
     record_stale_spelling(original=written, normalized=f"{written}.*", rule_id=DATASET_PARTITION_KEY)
-    return _dataset_partition_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
+    return _dataset_row_keys(star, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
 
 
-def dataset_key_spellings(
-    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames] = None,
-) -> ParsedExpr:
-    """``parsed`` with each ``partition_by=`` key that binds as a dataset's star form spelled as that form."""
-    grain_scope, grain_bundle = scope.grain_scope, _grain_bundle(scope=scope, bundle=bundle)
-    return map_partition_keys(parsed, spell=lambda key: _dataset_key_spelling(
-        key, scope=grain_scope, bundle=grain_bundle, names=names))
+def dataset_star_spellings(parsed: ParsedExpr, *, recorded: Sequence[StaleSpelling]) -> ParsedExpr:
+    """``parsed`` with each ``partition_by=`` key ``recorded`` as a bare dataset spelled as its star form."""
+    stars = {s.original for s in recorded if s.rule_id == DATASET_PARTITION_KEY}
+
+    def spell(value: Any) -> Any:
+        if isinstance(value, tuple):
+            return tuple(spell(v) for v in value)
+        if not isinstance(value, (Ref, DottedRef)):
+            return value
+        parts, quoted = ((value.name,), (value.quoted,)) if isinstance(value, Ref) else (
+            value.parts, dotted_quoting(value))
+        if ".".join(parts) not in stars:
+            return value
+        return DottedRef(parts=(*parts, "*"), quoted_parts=(*quoted, False), quoted=any(quoted))
+
+    return map_partition_keys(parsed, spell=spell) if stars else parsed
 
 
-def _dataset_key_spelling(
-    value: Any, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames],
-) -> Any:
-    if isinstance(value, tuple):
-        return tuple(_dataset_key_spelling(v, scope=scope, bundle=bundle, names=names) for v in value)
-    if not isinstance(value, (Ref, DottedRef)):
-        return value
-    try:
-        with _undeferred():
-            _bind(value, scope=scope, bundle=bundle, in_filter=False, metric_ctx=_root_metric_ctx(), names=names)
-    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        return _slack_dataset_key(value, scope=scope, bundle=bundle) or value
-    return value
-
-
-def _dataset_partition_keys(
+def _dataset_row_keys(
     star: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
 ) -> List[ValueKey]:
-    """``D.*`` as a partition key: ``D``'s primary-key fields, each reached by the star's path; a keyless ``D``'s row
-    identity, which the checker refuses (queries/partitioned-aggregates)."""
+    """``D.*``: ``D``'s row-identity fields, each reached by the star's path; a keyless ``D``'s rows, which the
+    checker refuses (queries/partitioned-aggregates)."""
     quoted = dotted_quoting(star)
     rows = _resolve_dotted_star(star.parts, scope=scope, bundle=bundle, quoted=quoted)
     dataset = resolved_terminal(root=scope.population, path=rows.path, datasets_by_name=bundle.datasets_by_name) \
         if scope.population is not None else None
-    keys = list(dataset.primary_key) if dataset is not None else []
+    keys = dataset.row_identity_key if dataset is not None else []
     if not keys:
         return [rows]
     return [
@@ -2339,7 +2401,7 @@ def _source_anchors(
             continue
         if not isinstance(node, DottedRef):
             return None
-        if scope.population is not None and _joined_field(
+        if _reads_own_fields(scope) and scope.population is not None and _joined_field(
                 node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
             found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
             continue
@@ -2371,6 +2433,20 @@ def _frame_spelling(
     return canonical_metric_text(map_refs(parsed.source, respell))
 
 
+def _joint_rows(anchors: Sequence[SlayerDataset], *, host: SlayerDataset,
+                bundle: ResolvedSourceBundle) -> Optional[SlayerDataset]:
+    """The joint rows of the aliases of joined population ``host`` whose rows ``anchors`` are (semantics Axiom 16):
+    their distinct combinations its rows reach; ``None`` unless ``anchors`` are two or more of its aliases."""
+    if not host.joint_rows:
+        return None
+    rows = {j.to: j.name for j in host.relationships if j.name in host.joined_aliases}
+    members = {rows.get(a.name) for a in anchors}
+    if None in members or len(members) < 2:
+        return None
+    name = host.joint_rows.get(frozenset(m for m in members if m is not None))
+    return None if name is None else bundle.datasets_by_name.get(name)
+
+
 def _aggregation_frame(
     parsed: AggCall, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
 ) -> Optional[SlayerDataset]:
@@ -2381,6 +2457,9 @@ def _aggregation_frame(
         anchors = _source_anchors(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if anchors is None:
         return None
+    joint = _joint_rows(anchors, host=scope.population, bundle=bundle)
+    if joint is not None:
+        return joint
     return source_frame(
         anchors, datasets_by_name={**bundle.datasets_by_name, scope.population.name: scope.population},
         spell=lambda d: _frame_spelling(parsed, frame=d, bundle=bundle),
@@ -2992,20 +3071,33 @@ def _reads_a_field(key: object) -> bool:
     )
 
 
-def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+def callable_names(*, aggregations: Iterable[str], granularities: Iterable[str]) -> List[str]:
+    """Every name a call may have: ``aggregations``, the scalar functions, date parts and transforms, and the time
+    granularities plus a datasource's ``granularities``."""
+    return sorted({*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *GRANULARITY_NAMES,
+                   *granularities})
+
+
+def unknown_function_error(name: str, *, aggregations: Iterable[str],
+                           granularities: Iterable[str]) -> UnknownFunctionError:
     """Unknown callable ``name``: the callable categories and a close match."""
-    granularities = sorted(GRANULARITY_NAMES | set(bundle.granularities))
-    callable_names = [*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *granularities]
-    match = difflib.get_close_matches(word=name, possibilities=sorted(set(callable_names)), n=1)
-    hint = f" Did you mean '{match[0]}'?" if match else ""
+    aggregations = sorted(set(aggregations))
+    known_granularities = sorted(GRANULARITY_NAMES | set(granularities))
+    guess = did_you_mean(name=name, candidates=callable_names(aggregations=aggregations,
+                                                              granularities=known_granularities))
+    hint = f" {guess}" if guess else ""
     suggestion = unknown_call_hint(name) or (
-        f"Known: aggregations {sorted(aggregations)}, scalar functions "
+        f"Known: aggregations {aggregations}, scalar functions "
         f"{sorted(SCALAR_FUNCTIONS)}, transforms {sorted(ALL_TRANSFORMS)}, time "
-        f"granularities {granularities}."
+        f"granularities {known_granularities}."
     )
     return UnknownFunctionError(
         name=name, location=None, summary=f"Unknown function '{name}'.{hint}", suggestion=suggestion,
     )
+
+
+def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+    return unknown_function_error(name, aggregations=aggregations, granularities=bundle.granularities)
 
 
 def _validate_agg_eligibility(

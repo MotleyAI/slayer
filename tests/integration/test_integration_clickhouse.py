@@ -3088,6 +3088,9 @@ class TestClickHouseOffsetsPastTheEdge:
 
 #: The dataset filter and the null-extended query filter.
 _TO_MANY_GATED = ("dataset-filter", "null-extended")
+#: The scenarios reading only ``customers`` and ``orders``, whose rows hold no NULL.
+_TO_MANY_NON_NULL = ("dataset-filter", "dataset-filter-absence", "null-extended")
+_NON_NULLABLE = {"INT": "Int32", "DOUBLE": "Float64", "TEXT": "String"}
 #: Each table's rows by shard: every order on the other shard from its customer.
 _TO_MANY_SHARD_ROWS = {
     "customers": ([(1, "gold"), (3, "silver")], [(2, "silver"), (4, "silver")]),
@@ -3143,8 +3146,23 @@ def to_many_sharded_db(clickhouse_container):
         _drop_module_db(clickhouse_container, db_name)
 
 
+@pytest.fixture(scope="module")
+def to_many_non_nullable(clickhouse_container):
+    """``customers`` and ``orders`` with non-Nullable columns: an outer join pads them with their types' defaults."""
+    db_name = _create_module_db(clickhouse_container)
+    _to_many_seed(clickhouse_container, db_name, to_many_statements(
+        "clickhouse", tables=[t for t in TO_MANY_TABLES if t.name in ("customers", "orders")], types=_NON_NULLABLE))
+    yield db_name
+    _drop_module_db(clickhouse_container, db_name)
+
+
 @pytest.mark.integration
 class TestClickHouseToManyRestrictions:
+    @pytest.mark.parametrize("name", _TO_MANY_NON_NULL)
+    async def test_non_nullable_columns_pad_as_null(self, clickhouse_container, to_many_non_nullable,
+                                                    name: str) -> None:
+        await run_scenario(_to_many_engine(_ds_config(clickhouse_container, to_many_non_nullable)), name)
+
     @pytest.mark.parametrize("name", [*sorted(TO_MANY_SCENARIOS), "stage"])
     async def test_a_restriction_across_a_to_many_relationship(self, to_many_clickhouse, name: str) -> None:
         container, db_name = to_many_clickhouse
@@ -3155,7 +3173,8 @@ class TestClickHouseToManyRestrictions:
         container, db_name = to_many_clickhouse
         with _user_datasource(container, db_name, settings="readonly = 1") as ds:
             resp = await run_scenario(_to_many_engine(ds), name)
-        assert resp.sql is not None and _CORRELATED_SETTING not in resp.sql
+        assert resp.sql is not None
+        assert _CORRELATED_SETTING not in resp.sql
 
     @pytest.mark.parametrize("name", _TO_MANY_GATED)
     async def test_distributed_tables_under_deny(self, clickhouse_container, to_many_sharded_db, name: str) -> None:

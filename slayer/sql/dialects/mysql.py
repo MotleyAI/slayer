@@ -30,6 +30,7 @@ from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.keys import CastKey, ScalarCallKey, WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     trimmed_fraction,
     NativeFn,
     TransactionMode,
@@ -147,7 +148,9 @@ def _is_double(node: Expression) -> bool:
 
 
 class MysqlDialect(SqlDialect):
+    correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     enforces_unique_keys: ClassVar[bool] = True
+    folds_text_equality: ClassVar[bool] = True
     sqlglot_name: str = "mysql"
     varchar_cast_truncates: ClassVar[bool] = True
     unsigned_cast_types: ClassVar[frozenset[DType]] = frozenset({
@@ -266,7 +269,7 @@ class MysqlDialect(SqlDialect):
         return operation == "union" or (version is not None and version >= (8, 0, 31))
 
     def parse_server_profile(
-        self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
+        self, *, base_row: Sequence[Any] | None,
         time_row: Sequence[Any] | None = None,
     ) -> ServerProfile:
         match = _VERSION.match(str(base_row[0])) if base_row and base_row[0] is not None else None
@@ -630,7 +633,7 @@ class MariadbDialect(MysqlDialect):
     sa_backend_names: frozenset[str] = frozenset({"mariadb"})
     regex_flavour: ClassVar[Optional[RegexFlavour]] = PCRE
     # An outer reference inside a derived table is error 1109 here.
-    spine_carries_outer_keys: ClassVar[bool] = False
+    correlated_reads: CorrelatedReads = CorrelatedReads.JOIN_ON
 
     def statement_timeout(self, timeout_seconds: int) -> Expression | None:
         return set_statement(name="max_statement_time", value=timeout_seconds)

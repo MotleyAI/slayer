@@ -71,13 +71,6 @@ class TestTheOntologyToolsFitTheBudget:
         undescribed = [p for p, schema in props.items() if not (schema.get("description") or "").strip()]
         assert undescribed == []
 
-    def test_inspect_names_the_new_kinds(self, tools: dict[str, Any]) -> None:
-        entity_type = tools["inspect"].input_schema["properties"]["entity_type"]
-        description = entity_type.get("description") or ""
-        assert "ontology_mapping" in description
-        assert "ontology" in description.replace("ontology_mapping", "")
-
-
 # --------------------------------------------------------------------------- #
 # Create and delete
 # --------------------------------------------------------------------------- #

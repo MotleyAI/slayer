@@ -500,6 +500,8 @@ def check_definition_ambiguity(
                     source_dataset=exc.source_dataset, target_dataset=exc.target_dataset,
                     candidates=exc.candidates, token=exc.token,
                     context=f"Dataset filter {fragment[0]!r} on dataset {dataset.name!r} references {reference!r}",
+                    source_spelling=exc.source_spelling, target_spelling=exc.target_spelling,
+                    lost_name=exc.lost_name,
                 ) from exc
 
 
@@ -708,6 +710,11 @@ def _stage_leg(
     return cache[dataset.name]
 
 
+def _reads_stages(dataset: SlayerDataset) -> bool:
+    """Whether ``dataset``'s rows read stages: a query-backed dataset's, or a composite's reading."""
+    return bool(dataset.source_queries) or dataset.composite is not None
+
+
 def _row_read_chains(
     start: str, *, reachable: dict[str, SlayerDataset], dialect: SqlDialect | None, stages: bool,
 ) -> Iterator[tuple[list[str], set[str], bool]]:
@@ -725,7 +732,7 @@ def _row_read_chains(
             return {}
         reads = {dep: (columns, True) for dep, columns in
                  _dataset_reads(current, windowed=windowed, reachable=reachable, dialect=dialect).items()}
-        if stages and current.source_queries:
+        if stages and _reads_stages(current):
             for dep in sorted(_stage_leg(current, reachable=reachable, cache=stage_reads)):
                 reads.setdefault(dep, (set(), False))
         return reads
