@@ -24,6 +24,11 @@ def mint(base: str, *, taken: Iterable[str], fit: Callable[[str], str] = _as_is,
     return next(name for name in map(fit, _candidates(base)) if name.casefold() not in folded and not avoid(name))
 
 
+def may_be_minted(name: str) -> bool:
+    """Whether ``name`` is spelled as ``mint`` spells, so may be a minted name; never its role."""
+    return name.startswith(_PREFIX)
+
+
 def _candidates(base: str) -> Iterable[str]:
     yield _PREFIX + base
     for n in count(1):

@@ -110,7 +110,11 @@ def apply_field_entry(field: DatasetField, entry: Entry | None, *, notes: list[E
 
 
 def loadable_keys(values: Mapping[str, Any], *, notes: list[ExtensionNote]) -> dict[str, Any]:
-    """``values``' ``primary_key`` and ``unique_keys`` without a key naming a field the dataset does not load (noted)."""
+    """``values``' ``primary_key`` and ``unique_keys`` without a key naming a field the dataset does not load (noted);
+    a composite's keys name its resolved names, so it keeps them."""
+    if values.get("composite") is not None:
+        return {"primary_key": list(values.get("primary_key") or []),
+                "unique_keys": [list(k) for k in values.get("unique_keys") or []]}
     names = [f.name for f in values.get("fields") or []]
 
     def loads(key: list[str]) -> bool:

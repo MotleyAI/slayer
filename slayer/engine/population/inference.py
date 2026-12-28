@@ -1107,7 +1107,8 @@ def items_anchor(
     readings are never candidates."""
     if not items:
         return DimensionAnchor()
-    component = {n: c for n, c in _components(datasets_by_name).items() if n not in stages and not is_copy(n)}
+    component = {n: c for n, c in _components(datasets_by_name).items()
+                 if n not in stages and not is_copy(datasets_by_name[n])}
     groups: dict[str, list[str]] = {}
     for item in items:
         head = name_segments(item)[0]
