@@ -1,4 +1,4 @@
-"""Every dialect renders a dataset's filtered dataset: a derived table, inlined to-one joins, an ``EXISTS`` association."""
+"""Every dialect renders a dataset's filtered dataset: a derived table, inlined to-one joins, an association in its form."""
 
 from __future__ import annotations
 
@@ -66,6 +66,18 @@ def _exists(tree: Expr, literal: str) -> list[exp.Exists]:
     return [e for e in tree.find_all(exp.Exists) if _mentions(e, literal)]
 
 
+#: Dialects restricting by a keyed join: a joined derived table, never an ``EXISTS``.
+KEYED = ("trino", "presto", "spark", "snowflake", "redshift", "bigquery", "clickhouse")
+
+
+def _associates(tree: Expr, literal: str, *, dialect: str) -> bool:
+    """``literal``'s association is ``dialect``'s form: a keyed join, else an ``EXISTS``."""
+    if dialect not in KEYED:
+        return bool(_exists(tree, literal))
+    joined = any(isinstance(j.this, exp.Subquery) and _mentions(j.this, literal) for j in tree.find_all(exp.Join))
+    return joined and not _exists(tree, literal)
+
+
 @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
 @pytest.mark.parametrize("shape", list(SHAPES))
 def test_renders_valid_sql(shape, dialect):
@@ -86,10 +98,10 @@ class TestShapes:
         assert any(isinstance(j.parent_select.parent, exp.Subquery) for j in joins if j.parent_select is not None)
 
     def test_unproven_filter_read_is_an_association(self, dialect):
-        assert _exists(_tree("association-filter", dialect), "ups")
+        assert _associates(_tree("association-filter", dialect), "ups", dialect=dialect)
 
     def test_forced_association_of_a_to_one_read(self, dialect):
-        assert _exists(_tree("forced-association", dialect), "done")
+        assert _associates(_tree("forced-association", dialect), "done", dialect=dialect)
 
     def test_join_target_restricted_before_the_join(self, dialect):
         tree = _tree("join-target", dialect)
@@ -98,7 +110,7 @@ class TestShapes:
 
     def test_association_join_target(self, dialect):
         tree = _tree("association-join-target", dialect)
-        assert _exists(tree, "ups")
+        assert _associates(tree, "ups", dialect=dialect)
         assert any(isinstance(j.this, exp.Subquery) and _mentions(j.this, "ups") for j in tree.find_all(exp.Join))
 
     def test_pushed_down_filter_reads_the_filtered_target(self, dialect):

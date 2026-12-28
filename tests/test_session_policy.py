@@ -19,7 +19,7 @@ from slayer.core.policy import (
 from slayer.sql.scope_check import assert_scope_closed
 from slayer.sql.session_policy import ScopedTable, _build_in, apply_session_policy
 from slayer.sql.dialects import SqlDialect, get_dialect
-from slayer.sql.dialects.clickhouse import ClickhouseDialect, _attach_ch_correlated_setting
+from slayer.sql.dialects.clickhouse import ClickhouseDialect
 
 
 def _apply(sql: str, *, dialect: str, policy: SessionPolicy, has_column) -> str:
@@ -790,13 +790,13 @@ def test_clickhouse_multi_hop_exact_shape():
     assert out == _norm(_CH_MULTI_HOP, "clickhouse")
 
 
-class _GatedOnly(SqlDialect):
-    correlated_subqueries_gated: bool = True
+#: A plain dialect that emits no correlated subquery.
+_UNCORRELATED = SqlDialect().model_copy(update={"correlated_reads": "nowhere"})
 
 
 def test_in_takes_set_key_and_globalness_from_the_dialect():
     ruleset = _join_ruleset(joins=[_LINE_ITEMS_RULE])
-    plain = _build_in(_LINE_ITEMS_RULE, ruleset=ruleset, sql_dialect=_GatedOnly())
+    plain = _build_in(_LINE_ITEMS_RULE, ruleset=ruleset, sql_dialect=_UNCORRELATED)
     ch = _build_in(_LINE_ITEMS_RULE, ruleset=ruleset, sql_dialect=ClickhouseDialect())
     assert not plain.args.get("is_global")
     assert not any(j.args.get("global_") for j in plain.args["query"].this.args["joins"])
@@ -884,17 +884,6 @@ def test_other_dialects_keep_correlated_exists_byte_for_byte(dialect):
     ]:
         out = _apply(sql, dialect=dialect, policy=policy, has_column=_boom_probe)
         assert out == expected
-
-
-def test_clickhouse_correlated_setting_forced_on_when_disabled():
-    ast = sqlglot.parse_one(
-        "SELECT * FROM t SETTINGS allow_experimental_correlated_subqueries = 0",
-        dialect="clickhouse",
-    )
-    _attach_ch_correlated_setting(ast)
-    out = ast.sql(dialect="clickhouse")
-    assert "allow_experimental_correlated_subqueries = 1" in out
-    assert out.count("SETTINGS") == 1
 
 
 def test_non_clickhouse_join_no_settings():

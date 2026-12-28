@@ -20,6 +20,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    CorrelatedReads,
     ArrayAggOrder,
     fresh_name,
     CONSTANT_INPUT,
@@ -212,6 +213,7 @@ def _cast_reading(to: exp.DataType) -> ClockReading:
 
 
 class PostgresDialect(SqlDialect):
+    correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
     greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMPTZ 'infinity'"
@@ -347,7 +349,7 @@ class PostgresDialect(SqlDialect):
         return anon("MOD", exp.Cast(this=left.copy(), to=numeric), exp.Cast(this=right.copy(), to=numeric))
 
     def parse_server_profile(
-        self, *, base_row: Sequence[Any] | None, correlated_row: Sequence[Any] | None = None,
+        self, *, base_row: Sequence[Any] | None,
         time_row: Sequence[Any] | None = None,
     ) -> ServerProfile:
         number = base_row[0] if base_row else None

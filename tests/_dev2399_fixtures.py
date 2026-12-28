@@ -254,8 +254,9 @@ def agg_columns(sql: str) -> list[str]:
 
 def ordinary_aggregates_over(sql: str, column: str) -> list[str]:
     """The non-``AGG`` aggregate calls of ``sql`` reading ``column``: a per-entity pick or re-aggregation."""
+    agg = getattr(exp, "Agg", None)
     return [type(n).__name__ for n in parsed(sql).find_all(exp.AggFunc)
-            if any(c.name == column for c in n.find_all(exp.Column))]
+            if not (agg is not None and isinstance(n, agg)) and any(c.name == column for c in n.find_all(exp.Column))]
 
 
 def assert_reads_measure(sql: str, *, measure: str = MEASURE, count: int | None = 1) -> None:
