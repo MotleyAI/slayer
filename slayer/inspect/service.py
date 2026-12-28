@@ -62,7 +62,7 @@ from slayer.core.markdown import section_anchors, section_subtree, split_anchor
 from slayer.help import HELP_KIND, HelpCatalog, current_anchor, default_catalog, help_links, retired_links
 from slayer.memories.links import LinkedEntity, linked_entities
 from slayer.memories.models import Memory
-from slayer.memories.resolver import help_spelling, named_help_topic, resolve_entity
+from slayer.memories.resolver import help_form, help_spelling, named_help_topic, resolve_entity
 from slayer.core.syntax import entity_segments
 from slayer.core.names import entity_reference, match_name, qualified_reference
 from slayer.search.render import (
@@ -784,7 +784,7 @@ class InspectService:
         ``#<anchor>``; ``memory:help.<topic>`` reads it, deprecated."""
         catalog = self.help_catalog
         reference, anchor = split_anchor(reference)
-        if catalog.redirected(reference):
+        if catalog.redirected(help_form(reference)):
             anchor = None
         try:
             spelled = help_spelling(reference, catalog=catalog)

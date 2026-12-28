@@ -91,13 +91,15 @@ app = create_app(storage=storage, help_catalog=catalog)         # slayer.api.ser
 A server with `flavor="sql"` needs a catalog built with `builtin_catalog(flavor="sql", ...)`. Given a catalog of
 the other flavour, it refuses to start and names both. That catalog has two topics, `sql_queries` and `datasets`.
 An override of any other topic, such as `time`, is refused: override one of the two, or add your own topic. On a
-`sql` server, `help:time` and the other topics only the `json` catalog has read as `help:sql_queries`.
+`sql` server, `help:time` and the other topics only the `json` catalog has read as `help:sql_queries`. A memory
+saved there with such a link stores `help:sql_queries`, without its section, and the reply warns.
 
 The topics `queries` and `sql` are now `json_queries` and `sql_queries`:
 
 - `help:queries` and `help:sql` still read as the new topics, with a deprecation warning. This holds in `inspect`,
   `search`, a memory's links and your own topics' links.
 - An override keyed `queries` or `sql` still replaces the renamed topic, with the same warning. Key it by the new id.
+  A `sql` catalog has no `json_queries`, so it refuses an override keyed `queries`.
 
 - `seed_help_memories` writes nothing now. It makes its topics the default for every server given no catalog, and
   warns.

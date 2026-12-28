@@ -37,8 +37,9 @@ def seeded_help_ids(catalog: HelpCatalog) -> frozenset[str]:
 def help_links(catalog: HelpCatalog | None = None) -> dict[str, str]:
     """Each old ``memory:help.<topic>`` link to a topic ``catalog`` (the default when ``None``) still holds, and its
     ``help:`` spelling."""
-    topics = _seeded_topics(catalog or default_catalog())
-    return {f"{MEMORY_CANONICAL_PREFIX}{i}": ref for i, ref in topics.items() if ref is not None}
+    held = catalog or default_catalog()
+    return {f"{MEMORY_CANONICAL_PREFIX}{i}": ref for i, ref in _seeded_topics(held).items()
+            if ref is not None and held.get(ref) is not None}
 
 
 async def stored_help_rows(storage: StorageBackend, *, catalog: HelpCatalog | None = None) -> list[str]:

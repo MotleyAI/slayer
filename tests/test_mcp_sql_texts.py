@@ -69,7 +69,7 @@ async def _json(server: Any, sql: str) -> tuple[list[dict[str, Any]], list[Any]]
 # Descriptions
 # --------------------------------------------------------------------------- #
 def test_the_sql_argument_carries_no_description() -> None:
-    assert not (surface("sql", "query").tools["query"].input_schema["properties"]["sql"].get("description") or "")
+    assert not surface("sql", "query").tools["query"].input_schema["properties"]["sql"].get("description")
 
 
 @pytest.mark.parametrize(("tool", "argument"), [

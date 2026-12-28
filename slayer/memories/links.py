@@ -10,7 +10,7 @@ from slayer.core.syntax import entity_segments
 from slayer.core.vocabulary import deprecated_spelling
 from slayer.help import HELP_PREFIX, HelpCatalog, current_anchor, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX, RewrittenLink
-from slayer.memories.resolver import resolve_entity
+from slayer.memories.resolver import help_form, resolve_entity
 from slayer.storage.base import StorageBackend
 
 
@@ -80,7 +80,7 @@ async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings
         return None
     canonical, found = await _resolved(target, link=link.destination, storage=ctx.storage, catalog=ctx.catalog)
     warnings.extend(w for w in found if w not in warnings)
-    if ctx.catalog.redirected(target):
+    if canonical.startswith(HELP_PREFIX) and ctx.catalog.redirected(help_form(target)):
         anchor = None
     if anchor is not None and canonical.startswith(HELP_PREFIX) and current_anchor(canonical, anchor) != anchor:
         current = current_anchor(canonical, anchor)

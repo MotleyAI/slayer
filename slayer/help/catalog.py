@@ -130,10 +130,9 @@ class HelpCatalog(BaseModel):
 
     @model_validator(mode="after")
     def _links_resolve(self) -> HelpCatalog:
-        by_id = {t.id: t for t in self.topics}
         for t in self.topics:
             for link in markdown_links(t.body):
-                problem = _link_problem(link.value, kind=link.kind, topic=t, topics=by_id)
+                problem = _link_problem(link.value, kind=link.kind, topic=t, catalog=self)
                 if problem is not None:
                     raise ValueError(f"help topic '{t.id}' links '{link.destination}': {problem}.")
             for old, new in retired_links(t):
@@ -156,8 +155,9 @@ class HelpCatalog(BaseModel):
 
     def redirected(self, reference: str) -> bool:
         """Whether ``reference`` names a topic only the ``json`` set holds, read here as ``sql_queries``."""
-        wanted = current_topic_id(split_anchor(reference)[0])
-        return (self.flavor is McpFlavor.SQL and wanted not in self.ids
+        target = topic_id(split_anchor(reference)[0])
+        wanted = current_topic_id(target)
+        return (self.flavor is McpFlavor.SQL and target not in self.ids and wanted not in self.ids
                 and wanted in _set_ids(McpFlavor.JSON) and wanted not in _set_ids(McpFlavor.SQL))
 
     def read_as(self, reference: str) -> str:
@@ -226,8 +226,8 @@ def retired_links(topic: HelpTopic) -> list[tuple[str, str]]:
     return out
 
 
-def _link_problem(destination: str, *, kind: str, topic: HelpTopic, topics: Mapping[str, HelpTopic]) -> str | None:
-    """Why the link ``destination`` of ``topic`` does not resolve in ``topics``; ``None`` when it does."""
+def _link_problem(destination: str, *, kind: str, topic: HelpTopic, catalog: HelpCatalog) -> str | None:
+    """Why the link ``destination`` of ``topic`` does not resolve in ``catalog``; ``None`` when it does."""
     if kind == "external":
         return None
     if kind == "anchor":
@@ -235,10 +235,11 @@ def _link_problem(destination: str, *, kind: str, topic: HelpTopic, topics: Mapp
     target, anchor = split_anchor(destination)
     if not target.startswith(HELP_PREFIX):
         return "a help topic links only help topics, its own sections and external pages"
-    linked = topics.get(current_topic_id(target))
+    linked = catalog.get(target)
     if linked is None:
         return "no help topic of that id"
-    if anchor is not None and current_anchor(linked.id, anchor) not in section_anchors(linked.body):
+    if anchor is not None and not catalog.redirected(target) \
+            and current_anchor(linked.id, anchor) not in section_anchors(linked.body):
         return f"'{linked.reference}' has no section '{anchor}'"
     return None
 

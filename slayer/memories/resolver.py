@@ -65,6 +65,7 @@ from slayer.core.syntax import (
     split_entity_agg_ref,
     walk_parsed_refs,
 )
+from slayer.core.markdown import split_anchor
 from slayer.core.names import entity_reference, match_name
 from slayer.core.vocabulary import deprecated_spelling
 from slayer.help import (
@@ -90,9 +91,17 @@ def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool
         return topic, topic_id(raw) in RETIRED_TOPIC_IDS
     if not raw.startswith(_OLD_HELP_PREFIX):
         return None
-    old = raw[len(_OLD_HELP_PREFIX):]
-    topic = catalog.get(RENAMED_TOPICS.get(old, old))
+    topic = catalog.get(split_anchor(help_form(raw))[0])
     return (topic, True) if topic is not None else None
+
+
+def help_form(raw: str) -> str:
+    """``raw`` spelled ``help:<topic>``: ``memory:help.<topic>``, a renamed topic as its replacement, anchor kept."""
+    if not raw.startswith(_OLD_HELP_PREFIX):
+        return raw
+    old, anchor = split_anchor(raw[len(_OLD_HELP_PREFIX):])
+    new = f"{HELP_PREFIX}{RENAMED_TOPICS.get(old, old)}"
+    return new if anchor is None else f"{new}#{anchor}"
 
 
 def help_spelling(raw: str, *, catalog: HelpCatalog) -> tuple[str, list[str]] | None:

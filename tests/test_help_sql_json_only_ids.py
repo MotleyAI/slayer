@@ -13,7 +13,11 @@ from typing import Any
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from slayer.help.catalog import RETIRED_TOPIC_IDS
+from slayer.help.catalog import RETIRED_TOPIC_IDS, HelpCatalog, HelpTopic
+from slayer.help.catalog import help_links as core_help_links
+from slayer.memories.help_rows import help_links, seeded_help_ids
+from slayer.memories.models import Memory
+from slayer.search.service import _read_on
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._deprecated_input_helpers import recorded
 from tests._help_fixtures import tail, topic
@@ -67,12 +71,46 @@ def test_an_unknown_id_stays_unknown() -> None:
     assert catalog("sql").get("help:nope") is None
 
 
+def test_a_host_topic_of_a_retired_id_is_not_redirected() -> None:
+    hosted = catalog("sql").compose(extra=[HelpTopic(id="queries", description="Host.", body="## Details\n\nx")])
+    assert hosted.read_as("help:queries#details") == "help:queries#details"
+
+
+@pytest.mark.parametrize("link", ["help:queries", "help:json_queries", "help:time#time-zones"])
+def test_a_host_topic_links_a_json_only_id_on_a_sql_catalog(link: str) -> None:
+    extra = HelpTopic(id="motley.x", description="Host.", body=f"See [x]({link}).")
+    with recorded():
+        hosted = catalog("sql").compose(extra=[extra])
+    assert [t.id for t in core_help_links(topic(hosted, "motley.x"), catalog=hosted)] == ["sql_queries"]
+
+
+def test_a_host_topic_linking_an_unknown_id_is_refused() -> None:
+    extra = HelpTopic(id="motley.x", description="Host.", body="See [x](help:nope).")
+    served = catalog("sql")
+    with pytest.raises(ValueError, match="help:nope"):
+        served.compose(extra=[extra])
+
+
+def test_old_links_name_only_topics_the_catalog_holds() -> None:
+    subset = HelpCatalog(topics=(HelpTopic(id="datasets", description="Host.", body="x"),))
+    assert "memory:help.time" not in help_links(subset)
+    assert "help.time" in seeded_help_ids(subset)
+
+
 # --------------------------------------------------------------------------- #
 # inspect and search on a SQL-flavour server
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("reference", ["help:time", "help:intro", "help:time#time-zones", "help:json_queries"])
 async def test_inspected_on_a_sql_server(tmp_path: Path, reference: str) -> None:
     text = await _on(YAMLStorage(base_dir=str(tmp_path)), "sql", "inspect", reference=reference, entity_type="help")
+    assert REFERENCE in text, text[:300]
+
+
+@pytest.mark.parametrize("reference", ["memory:help.time#time", "memory:help.joins#anchor"])
+async def test_an_old_spelling_with_an_anchor_on_a_sql_server(tmp_path: Path, reference: str) -> None:
+    with recorded():
+        text = await _on(YAMLStorage(base_dir=str(tmp_path)), "sql", "inspect", reference=reference,
+                         entity_type="memory")
     assert REFERENCE in text, text[:300]
 
 
@@ -108,6 +146,37 @@ async def test_a_memory_stored_by_a_json_server(tmp_path: Path) -> None:
     found = json.loads(await _on(storage, "sql", "search", entities=["help:sql_queries"]))
     assert MEMORY in [hit["id"] for hit in found["results"]], found
     assert await storage.get_memory_row(MEMORY) == before
+
+
+async def test_a_memory_linking_only_in_its_text_is_found_on_a_sql_server(tmp_path: Path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    saved = await _on(storage, "json", "save_memory", learning=LEARNING, id=MEMORY)
+    assert not saved.startswith("Error"), saved
+    found = json.loads(await _on(storage, "sql", "search", entities=["help:time"]))
+    assert MEMORY in [hit["id"] for hit in found["results"]], found
+
+
+@pytest.mark.parametrize(("flavour", "wanted"), [("json", "help:time"), ("sql", "help:sql_queries")])
+def test_an_old_spelling_tag_reads_as_its_topic(flavour: str, wanted: str) -> None:
+    memory = Memory(id=MEMORY, learning="Old note.", entities=["memory:help.time", "memory:help.notes"])
+    entities = _read_on(memory=memory, catalog=catalog(flavour)).effective_entities
+    assert wanted in entities
+    assert "memory:help.notes" in entities
+
+
+def test_a_bare_link_named_like_a_topic_is_no_help_link() -> None:
+    memory = Memory(id=MEMORY, learning="See [t](time).")
+    assert "help:sql_queries" not in _read_on(memory=memory, catalog=catalog("sql")).effective_entities
+
+
+async def test_an_old_spelling_link_saved_on_a_sql_server(tmp_path: Path) -> None:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    with recorded():
+        reply = await _on(storage, "sql", "save_memory", learning="See [z](memory:help.time#time-zones).", id=MEMORY)
+    assert not reply.startswith("Error"), reply
+    stored = await storage.get_memory(MEMORY)
+    assert stored is not None
+    assert "(help:sql_queries)" in stored.learning, stored.learning
 
 
 async def test_a_memory_saved_on_a_sql_server(tmp_path: Path) -> None:
