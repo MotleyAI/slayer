@@ -1988,6 +1988,19 @@ class SlayerDataset(DatasetPart):
 
     _deprecated_inputs: tuple[DeprecatedInputWarning, ...] = PrivateAttr(default=())
     _unknown_stored_keys: UnknownStoredKeyWarning | None = PrivateAttr(default=None)
+    #: Runtime only, never stored: a composite's private reading of a member.
+    _private_reading: bool = PrivateAttr(default=False)
+
+    @property
+    def private_reading(self) -> bool:
+        """Whether this is a composite's private reading of a member, reached only through that composite."""
+        return self._private_reading
+
+    def as_private_reading(self) -> "SlayerDataset":
+        """A copy of this dataset marked as a composite's private reading."""
+        out = self.model_copy()
+        out._private_reading = True
+        return out
 
     def __eq__(self, other: object) -> bool:
         """Equal whatever pre-2.0 spellings either was read from."""

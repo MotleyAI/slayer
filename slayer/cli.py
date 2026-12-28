@@ -663,6 +663,67 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive integer")
+    return value
+
+
+def _add_eval_parser(subparsers) -> None:
+    """``slayer eval``: questions with graded answers, answered by coding agents over SLayer's MCP tools."""
+    parser = subparsers.add_parser(
+        "eval",
+        help="Run agent evals: questions with graded answers, answered by coding agents over SLayer's tools",
+        description="Run the evals of the given files: each case's question is put to each agent, which answers it "
+                    "with a read-only SLayer MCP server; the answer is graded. See docs/concepts/evals.md.",
+        epilog="""\
+examples:
+  slayer eval evals.yaml --storage slayer.db
+  slayer eval agents.yaml evals.yaml --select 'revenue*' --agents claude
+  slayer eval evals.yaml --concurrency 2 --output trials.jsonl
+""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("files", nargs="+", metavar="FILE", help="Eval files (YAML) declaring agents and evals")
+    parser.add_argument("--select", nargs="+", default=None, metavar="SELECTOR",
+                        help="Evals or eval.case names to run, globs allowed (default: all)")
+    parser.add_argument("--agents", default=None, metavar="NAMES",
+                        help="Comma-separated agent names: run each selected eval with only these of its agents")
+    parser.add_argument("--concurrency", type=_positive_int, default=4, help="Trials run at once (default: 4)")
+    parser.add_argument("--output", default="eval_trials.jsonl",
+                        help="The JSON Lines file of trial records, emptied first (default: eval_trials.jsonl)")
+    _add_storage_arg(parser)
+
+
+def _run_eval(args) -> None:
+    try:
+        from slayer.evals.declaration import DeclarationProblems  # ALLOW(import-not-top): optional evals extra — slayer/cli.py loads on every command
+        from slayer.evals.runner import run_evals  # ALLOW(import-not-top): optional evals extra — slayer/cli.py loads on every command
+    except ImportError as exc:
+        if (exc.name or "").partition(".")[0] not in ("acp", "litellm"):
+            raise
+        _fail("slayer eval needs the evals extra: pip install 'motley-slayer[evals]'")
+    agents = None if args.agents is None else [a.strip() for a in args.agents.split(",") if a.strip()]
+    try:
+        code = run_sync(run_evals(
+            files=[Path(f) for f in args.files], storage=os.path.abspath(_storage_path(args)),
+            selectors=args.select, agents=agents, concurrency=args.concurrency, output=Path(args.output),
+        ))
+    except DeclarationProblems as exc:
+        for problem in exc.problems:
+            print(f"Error: {_one_line(str(problem))}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print(f"Interrupted; the finished trials are in {args.output}", file=sys.stderr)
+        sys.exit(130)
+    if code:
+        sys.exit(code)
+
+
 def _add_compile_parser(subparsers) -> None:
     """``slayer compile``: Ossie models and one query to SQL, with no store and no connection."""
     parser = subparsers.add_parser(
@@ -943,6 +1004,7 @@ examples:
     )
 
     _add_compile_parser(subparsers)
+    _add_eval_parser(subparsers)
 
     # ── ingest ────────────────────────────────────────────────────────
     ingest_parser = subparsers.add_parser(
@@ -1854,6 +1916,8 @@ def _dispatch(parser: argparse.ArgumentParser, args) -> None:  # NOSONAR(S3776) 
         _run_query(args)
     elif args.command == "compile":
         _run_compile(args)
+    elif args.command == "eval":
+        _run_eval(args)
     elif args.command == "ingest":
         _run_ingest(args)
     elif args.command == "validate-datasets":
