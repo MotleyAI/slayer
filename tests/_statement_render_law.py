@@ -89,9 +89,12 @@ class LawGuards:
         for attr in attrs:
             value = values.get(attr)
             entry = self._copyable.get(id(value))
+            held = self._originals.get(id(value))
             if entry is not None and entry[0] is value:
                 mp.setattr(module, attr, entry[1])
-                self._copies.setdefault(name, (module, set()))[1].add(attr)
+            elif held is None or held[0] is not value:
+                continue
+            self._copies.setdefault(name, (module, set()))[1].add(attr)  # a site already holding a guard too
 
     def guard_copies(self, mp: pytest.MonkeyPatch) -> None:
         """Re-guard known copy sites, then scan the ``slayer.`` modules new or replaced since the last call."""

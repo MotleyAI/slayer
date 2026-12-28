@@ -217,6 +217,7 @@ class Probe(BaseModel):
     owner: str
     copy_: str
     late: str
+    held: str
 
     def guarded(self, name: str) -> bool:
         return getattr(vars(sys.modules[name])["target"], self.law.GUARD_MARK, None) is not None
@@ -226,10 +227,11 @@ class Probe(BaseModel):
 def probe(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Probe]:
     law, targets = request.param
     stem = f"_law_probe_{uuid.uuid4().hex[:8]}"
-    owner, copy_, late = (f"slayer.{stem}_{role}" for role in ("owner", "copy", "late"))
+    owner, copy_, late, held = (f"slayer.{stem}_{role}" for role in ("owner", "copy", "late", "held"))
     (tmp_path / f"{stem}_owner.py").write_text(_OWNER)
     for role in ("copy", "late"):
         (tmp_path / f"{stem}_{role}.py").write_text(f"from {owner} import original as target\n")
+    (tmp_path / f"{stem}_held.py").write_text(f"from {owner} import target\n")  # the guard, once installed
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(slayer, "__path__", [*slayer.__path__, str(tmp_path)])
         mp.setattr(law, targets, (*getattr(law, targets), (owner, "target")))
@@ -237,9 +239,9 @@ def probe(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Probe]:
         importlib.import_module(copy_)  # holds the original before the law sees its owner
         try:
             assert law.install(mp) == []
-            yield Probe(law=law, owner=owner, copy_=copy_, late=late)
+            yield Probe(law=law, owner=owner, copy_=copy_, late=late, held=held)
         finally:
-            for name in (owner, copy_, late):
+            for name in (owner, copy_, late, held):
                 sys.modules.pop(name, None)
     with pytest.MonkeyPatch.context() as mp:
         assert law.install(mp) == []  # its vanished sites are tolerated
@@ -294,6 +296,17 @@ class TestByNameCopies:
         probe.law.install(monkeypatch)
         assert probe.guarded(probe.owner)
         assert probe.guarded(probe.copy_)
+
+    def test_a_copy_imported_holding_the_guard_stays_guarded_across_reloads(
+        self, probe: Probe, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        importlib.import_module(probe.held)
+        probe.law.install(monkeypatch)
+        importlib.reload(sys.modules[probe.owner])
+        importlib.reload(sys.modules[probe.held])
+        assert not probe.guarded(probe.held)
+        probe.law.install(monkeypatch)
+        assert probe.guarded(probe.held)
 
     @pytest.mark.parametrize("law", LAWS, ids=LAW_IDS)
     def test_a_guarded_target_is_not_wrapped_again(self, law: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

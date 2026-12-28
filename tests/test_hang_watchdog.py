@@ -671,6 +671,7 @@ _PRINTED_REPORTS = {
     "hard-timeout-gw3-500.txt": _HEADER.format("d") + "Timeout (0:02:30)!\n",
     "hard-timeout-gw4-600.txt": _HEADER.format("e") + "Timeout (0:02:30)!\nThread 0x00007f0000000005 (most",
     "hard-timeout-gw5-700.txt": _HEADER.format("f") + "Timeout (0:02:30)!\nThread 0x00007f0000000006 (most recent call first):\n",
+    "hard-timeout-gw6-800.txt": "",
 }
 _LABELS = {
     "hard-timeout-gw0-200.txt": "in flight when the step stopped",
@@ -679,6 +680,7 @@ _LABELS = {
     "hard-timeout-gw3-500.txt": "hard timeout (dump truncated)",
     "hard-timeout-gw4-600.txt": "hard timeout (dump truncated)",
     "hard-timeout-gw5-700.txt": "hard timeout (dump truncated)",
+    "hard-timeout-gw6-800.txt": "no test in flight",
 }
 
 

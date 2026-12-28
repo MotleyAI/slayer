@@ -296,6 +296,8 @@ def _label(path: Path, text: str) -> str | None:
     """What a hard-timeout file records; ``None`` for other reports."""
     if not path.name.startswith("hard-timeout-"):
         return None
+    if not text:
+        return "no test in flight"
     timeout = text.find("Timeout (")
     if timeout < 0:
         return "in flight when the step stopped"
