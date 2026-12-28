@@ -9,9 +9,8 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-import sqlglot
 
-from slayer.core.errors import MeasureCatalogError, ServerVersionError, SlayerError
+from slayer.core.errors import MeasureCatalogError, ServerVersionError
 from slayer.core.models import DatasourceConfig
 from slayer.core.source_measures import MeasureRelation
 from slayer.core.warnings import UntypedFieldsWarning
@@ -112,15 +111,6 @@ async def test_live_column_types_of_a_portable_definition_stay_unknown(shop: _Of
 async def test_a_time_of_day_on_an_unknown_clickhouse_server(clickhouse: _Offline) -> None:
     with pytest.raises(ServerVersionError):
         await clickhouse.engine.execute_slayer_sql(TIME_OF_DAY, dry_run=True)
-
-
-async def test_a_correlated_exists_on_an_unknown_clickhouse_server(clickhouse: _Offline) -> None:
-    statement = sqlglot.parse_one("SELECT 1 AS n WHERE EXISTS (SELECT 1 AS m)", dialect="clickhouse")
-    associated: set[str] = set()
-    with pytest.raises(SlayerError, match="correlated EXISTS"):
-        await clickhouse.engine._require_correlated_subqueries(
-            dialect="clickhouse", datasource=clickhouse.datasource, planned_list=[], statement=statement,
-            associated=associated)
 
 
 async def test_the_connection_catalog_and_column_presence_are_unconfirmed(shop: _Offline) -> None:

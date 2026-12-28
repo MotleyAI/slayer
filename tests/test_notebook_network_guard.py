@@ -22,6 +22,7 @@ _URL = f"https://{_HOST}/npm/vega-datasets@2/data/seattle-weather.csv"
         f"HTTP Error: HTTP GET error on '{_URL}' (HTTP 408 Request Timeout)",
         f"HTTP Error: HTTP GET error on '{_URL}' (HTTP 429 Too Many Requests)",
         f"HTTP Error: HTTP GET error on '{_URL}' (HTTP 503 Service Unavailable)",
+        f"HTTP Error: HTTP GET error on '{_URL}' (HTTP 0 Internal Server Error)",
         f"IO Error: Could not resolve host: {_HOST}",
         "curl: (22) The requested URL returned error: 403 install.duckdb.org",
         f'HTTP Error: ETag on reading file "{_URL}" was initially W/"a" and now it returned W/"b", '

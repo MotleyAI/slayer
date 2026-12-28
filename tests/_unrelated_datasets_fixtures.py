@@ -298,7 +298,7 @@ def _row_inputs(scope: Scope, physical: frozenset[str], memo: dict[int, frozense
                 found |= _row_inputs(source, physical, memo)
         elif isinstance(source, exp.Table) and source.name in physical:
             found.add(source.name)
-    for union_branch in scope.union_scopes:
+    for union_branch in scope.set_operation_scopes:
         found |= _row_inputs(union_branch, physical, memo)
     memo[id(scope)] = frozenset(found)
     return memo[id(scope)]
@@ -310,7 +310,7 @@ def _correlated(scope: Scope) -> bool:
 
 
 def _nested_scopes(scope: Scope) -> Iterable[Scope]:
-    for child in (*scope.subquery_scopes, *scope.derived_table_scopes, *scope.cte_scopes, *scope.union_scopes):
+    for child in (*scope.subquery_scopes, *scope.derived_table_scopes, *scope.cte_scopes, *scope.set_operation_scopes):
         yield child
         yield from _nested_scopes(child)
 
