@@ -127,8 +127,9 @@ class TestComposition:
     @pytest.mark.parametrize("key", ["time", "intro", "json_queries"])
     def test_a_sql_catalog_refuses_an_override_of_a_json_only_topic(self, key: str) -> None:
         override = HelpTopic(id=key, description="Host.", body="Host body.")
+        served = catalog("sql")
         with pytest.raises(ValueError, match=key):
-            catalog("sql").compose(override={key: override})
+            served.compose(override={key: override})
 
 
 # --------------------------------------------------------------------------- #

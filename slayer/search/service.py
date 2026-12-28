@@ -287,6 +287,12 @@ def _filter_memories_by_datasource(
     ]
 
 
+def _read_on(memory: Memory, *, catalog: HelpCatalog) -> Memory:
+    """``memory`` with each help entity as ``catalog`` reads it."""
+    entities = list(dict.fromkeys(catalog.read_as(e) if e.startswith(HELP_PREFIX) else e for e in memory.entities))
+    return memory if entities == memory.entities else memory.model_copy(update={"entities": entities})
+
+
 def _collect_memory_canonicals(memories: list[Memory]) -> set:
     return {f"{_MEMORY_PREFIX}{m.id}" for m in memories}
 
@@ -901,12 +907,12 @@ class SearchService:
 
         # Datasource filter precedes cypher narrowing so each dropped ref gets the right warning.
         live = await self._live_canonical_set(datasource=datasource, failures=failures)
-        all_memories: list[Memory] = (
-            _filter_memories_by_datasource(
+        all_memories: list[Memory] = [
+            _read_on(m, catalog=catalog) for m in _filter_memories_by_datasource(
                 memories=await self._storage.list_memories(entities=None, failures=failures),
                 datasource=datasource, live=live,
             )
-        )
+        ]
         warnings = _dedup(
             warnings + _memory_id_off_datasource_warnings(
                 canonical_input_entities=canonical_input_entities,

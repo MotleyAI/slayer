@@ -80,6 +80,8 @@ async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings
         return None
     canonical, found = await _resolved(target, link=link.destination, storage=ctx.storage, catalog=ctx.catalog)
     warnings.extend(w for w in found if w not in warnings)
+    if ctx.catalog.redirected(target):
+        anchor = None
     if anchor is not None and canonical.startswith(HELP_PREFIX) and current_anchor(canonical, anchor) != anchor:
         current = current_anchor(canonical, anchor)
         note = deprecated_spelling(f"{canonical}#{anchor}", f"{canonical}#{current}").human_message()
@@ -155,6 +157,8 @@ async def linked_entity(canonical: str, *, anchors: set[str], storage: StorageBa
     """``canonical`` as it reads now: dangling when it names no live entity, or a section its target lacks."""
     if canonical.startswith(HELP_PREFIX):
         topic = catalog.get(canonical)
+        if topic is not None and catalog.redirected(canonical):
+            return LinkedEntity(id=topic.reference, kind="help", description=topic.description)
         if topic is None or not anchors <= set(section_anchors(topic.body)):
             return LinkedEntity(id=canonical, dangling=True)
         return LinkedEntity(id=canonical, kind="help", description=topic.description)
@@ -171,8 +175,12 @@ async def linked_entities(text: str, *, tags: list[str], storage: StorageBackend
     """The entities ``text`` links, after ``tags``, each as it reads now."""
     catalog = help_catalog or default_catalog()
     targets = _anchored(text)
-    return [await linked_entity(e, anchors=targets.get(e, set()), storage=storage, catalog=catalog)
-            for e in [*tags, *(t for t in targets if t not in tags)] if e]
+    out: list[LinkedEntity] = []
+    for e in [*tags, *(t for t in targets if t not in tags)]:
+        entity = await linked_entity(e, anchors=targets.get(e, set()), storage=storage, catalog=catalog) if e else None
+        if entity is not None and entity.id not in {o.id for o in out}:
+            out.append(entity)
+    return out
 
 
 __all__ = ["CanonicalText", "LinkedEntity", "canonical_text", "linked_entities", "linked_entity"]

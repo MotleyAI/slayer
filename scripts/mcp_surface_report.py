@@ -18,12 +18,32 @@ from pathlib import Path
 from mcp.types import Tool
 from pydantic import BaseModel
 
-from scripts.gen_mcp_reference import TOOL_GROUPS
 from slayer.cli import add_tool_config_args, tool_config
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.base import resolve_storage
 
 Groups = Sequence[tuple[str, Sequence[str]]]
+#: The report's sections; a served tool left out of them is an error.
+TOOL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Query and explore", ("query", "inspect", "search", "datasets_summary", "recommend_population")),
+    (
+        "Datasources",
+        (
+            "list_datasources", "describe_datasource", "create_datasource", "edit_datasource", "delete_datasource",
+            "ingest_datasource", "validate_datasets", "get_datasource_priority", "set_datasource_priority",
+        ),
+    ),
+    ("Datasets", ("create_dataset", "edit_dataset", "delete_dataset")),
+    ("Semantic models", ("create_semantic_model", "edit_semantic_model", "delete_semantic_model")),
+    (
+        "Ontologies",
+        (
+            "create_ontology", "edit_ontology", "delete_ontology",
+            "create_ontology_mapping", "edit_ontology_mapping", "delete_ontology_mapping",
+        ),
+    ),
+    ("Memories", ("save_memory", "forget_memory")),
+)
 
 
 class ToolSize(BaseModel):

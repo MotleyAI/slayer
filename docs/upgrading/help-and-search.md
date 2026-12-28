@@ -88,8 +88,10 @@ app = create_app(storage=storage, help_catalog=catalog)         # slayer.api.ser
 
 `InspectService` and `SearchService` take the same `help_catalog` argument.
 
-A server with `flavor="sql"` needs a catalog built with `builtin_catalog(flavor="sql", ...)`, so its examples are
-SLayer SQL. Given a catalog of the other flavour, it refuses to start and names both.
+A server with `flavor="sql"` needs a catalog built with `builtin_catalog(flavor="sql", ...)`. Given a catalog of
+the other flavour, it refuses to start and names both. That catalog has two topics, `sql_queries` and `datasets`.
+An override of any other topic, such as `time`, is refused: override one of the two, or add your own topic. On a
+`sql` server, `help:time` and the other topics only the `json` catalog has read as `help:sql_queries`.
 
 The topics `queries` and `sql` are now `json_queries` and `sql_queries`:
 

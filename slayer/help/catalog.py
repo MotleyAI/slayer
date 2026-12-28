@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
+from importlib.abc import Traversable
 from importlib.resources import files
 from types import MappingProxyType
 
@@ -35,11 +36,9 @@ DEFAULT_CONTEXT: dict[str, str] = {"product": "SLayer"}
 
 _CONTENT_DIR = "content"
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
-#: An example in both languages: two adjacent fenced blocks tagged ``flavor:<flavour>``.
-_PAIR = re.compile(r"^```(\w+) flavor:(\w+)\n(.*?)^```[ \t]*\n\s*^```(\w+) flavor:(\w+)\n(.*?)^```[ \t]*$",
-                   re.S | re.M)
-_TAG = re.compile(r"^```\w* flavor:", re.M)
-_DESCRIPTIONS: dict[str, str] = {
+#: The topic a JSON-only topic id reads as on a ``sql`` catalog.
+SQL_REFERENCE = "sql_queries"
+_JSON_DESCRIPTIONS: dict[str, str] = {
     "intro": "Start here: what {{product}} is, the judgment calls queries require, and the deep-dive topics.",
     "datasets": "Read before creating or editing a dataset: fields, saved metrics, custom aggregations, semantic "
                 "models, relationships, filters, query-backed datasets, keys.",
@@ -57,6 +56,13 @@ _DESCRIPTIONS: dict[str, str] = {
     "sql_queries": "Read when writing a SLayer SQL statement: FROM and paths, metrics, CTEs, EXTEND, {name} "
                    "variables and $N / ? parameters, conformance, DESCRIBE, the row cap.",
 }
+_SQL_DESCRIPTIONS: dict[str, str] = {
+    "sql_queries": "Read when writing a statement: paths and AGG, saved metrics, time and period comparisons, "
+                   "windows, PER and WITH FILL, CTEs and EXTEND, list fields, the functions outside standard SQL.",
+    "datasets": "Read before creating or editing a dataset: fields, saved metrics, custom aggregations, semantic "
+                "models, relationships, filters, query-backed datasets, keys.",
+}
+_DESCRIPTIONS: dict[McpFlavor, dict[str, str]] = {McpFlavor.JSON: _JSON_DESCRIPTIONS, McpFlavor.SQL: _SQL_DESCRIPTIONS}
 
 
 class UnknownHelpTopicError(SlayerError):
@@ -105,21 +111,6 @@ def current_anchor(topic: str, anchor: str) -> str:
     return RETIRED_ANCHORS.get((current_topic_id(topic), anchor), anchor)
 
 
-def flavoured(text: str, flavor: McpFlavor) -> str:
-    """``text`` with each example pair reduced to its ``flavor`` block, untagged; an unpaired tag is refused."""
-    def keep(match: re.Match[str]) -> str:
-        first, second = (match.group(1, 2, 3), match.group(4, 5, 6))
-        if {first[1], second[1]} != {f.value for f in McpFlavor}:
-            raise ValueError(f"an example pair must hold one block per flavour; got {first[1]} and {second[1]}")
-        language, _, body = first if first[1] == flavor.value else second
-        return f"```{language}\n{body}```"
-
-    out = _PAIR.sub(keep, text)
-    if _TAG.search(out):
-        raise ValueError("a flavour-tagged example block has no adjacent partner")
-    return out
-
-
 class HelpCatalog(BaseModel):
     """An ordered set of help topics with unique ids, its flavour, and the context host topics render with."""
 
@@ -154,13 +145,24 @@ class HelpCatalog(BaseModel):
         return [t.id for t in self.topics]
 
     def get(self, reference: str) -> HelpTopic | None:
-        """The topic ``reference`` (``help:<topic>`` or bare, a retired id read as its replacement) names, else
-        ``None``."""
+        """The topic ``reference`` (``help:<topic>`` or bare, a retired id read as its replacement, a JSON-only id
+        as ``sql_queries`` on a ``sql`` catalog) names, else ``None``."""
         wanted = topic_id(reference)
         exact = next((t for t in self.topics if t.id == wanted), None)
-        if exact is not None or wanted not in RETIRED_TOPIC_IDS:
+        if exact is not None:
             return exact
-        return next((t for t in self.topics if t.id == RETIRED_TOPIC_IDS[wanted]), None)
+        current = SQL_REFERENCE if self.redirected(wanted) else RETIRED_TOPIC_IDS.get(wanted)
+        return None if current is None else next((t for t in self.topics if t.id == current), None)
+
+    def redirected(self, reference: str) -> bool:
+        """Whether ``reference`` names a topic only the ``json`` set holds, read here as ``sql_queries``."""
+        wanted = current_topic_id(split_anchor(reference)[0])
+        return (self.flavor is McpFlavor.SQL and wanted not in self.ids
+                and wanted in _set_ids(McpFlavor.JSON) and wanted not in _set_ids(McpFlavor.SQL))
+
+    def read_as(self, reference: str) -> str:
+        """``reference`` as this catalog reads it: a redirected one as ``help:sql_queries``, its anchor dropped."""
+        return f"{HELP_PREFIX}{SQL_REFERENCE}" if self.redirected(reference) else reference
 
     def require(self, reference: str) -> HelpTopic:
         found = self.get(reference)
@@ -256,26 +258,34 @@ def _strip_order(stem: str) -> str:
     return stem[3:] if len(stem) >= 3 and stem[:2].isdigit() and stem[2] == "_" else stem
 
 
+def _entries(flavor: McpFlavor) -> list[Traversable]:
+    """The topic files of ``flavor``'s built-in set, in teaching order."""
+    folder = files("slayer.help") / _CONTENT_DIR / flavor.value
+    return sorted((e for e in folder.iterdir() if e.name.endswith(".md")), key=lambda e: e.name)
+
+
+@lru_cache(maxsize=2)
+def _set_ids(flavor: McpFlavor) -> frozenset[str]:
+    return frozenset(_strip_order(e.name[: -len(".md")]) for e in _entries(flavor))
+
+
 @lru_cache(maxsize=16)
 def _builtin(context: tuple[tuple[str, str], ...], flavor: McpFlavor) -> HelpCatalog:
     ctx = dict(context)
     topics: list[HelpTopic] = []
-    for entry in sorted((files("slayer.help") / _CONTENT_DIR).iterdir(), key=lambda e: e.name):
-        if not entry.name.endswith(".md"):
-            continue
+    for entry in _entries(flavor):
         key = _strip_order(entry.name[: -len(".md")])
-        description = _DESCRIPTIONS.get(key)
+        description = _DESCRIPTIONS[flavor].get(key)
         if description is None:
             raise ValueError(f"help topic {key!r} has no authored description; add one to _DESCRIPTIONS.")
-        body = flavoured(entry.read_text(encoding="utf-8"), flavor)
+        body = entry.read_text(encoding="utf-8")
         topics.append(HelpTopic(id=key, description=render(description, ctx), body=render(body, ctx)))
     return HelpCatalog(topics=tuple(topics), context=ctx, flavor=flavor)
 
 
 def builtin_catalog(*, context: Mapping[str, str] | None = None,
                     flavor: McpFlavor | str = McpFlavor.JSON) -> HelpCatalog:
-    """The built-in topics in teaching order, examples in ``flavor``'s language; ``context`` overrides
-    ``DEFAULT_CONTEXT``."""
+    """``flavor``'s built-in topics in teaching order; ``context`` overrides ``DEFAULT_CONTEXT``."""
     return _builtin(tuple(sorted({**DEFAULT_CONTEXT, **(context or {})}.items())),
                     strict_choice(McpFlavor, flavor, name="flavor"))
 

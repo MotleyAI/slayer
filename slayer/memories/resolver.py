@@ -67,7 +67,9 @@ from slayer.core.syntax import (
 )
 from slayer.core.names import entity_reference, match_name
 from slayer.core.vocabulary import deprecated_spelling
-from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog, topic_id
+from slayer.help import (
+    HELP_PREFIX, RENAMED_TOPICS, RETIRED_TOPIC_IDS, HelpCatalog, HelpTopic, default_catalog, topic_id,
+)
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
@@ -85,7 +87,7 @@ def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool
         if topic is None:
             raise EntityResolutionError(f"No help topic {raw!r}; known topics: "
                                         f"{', '.join(t.reference for t in catalog.topics)}.")
-        return topic, topic_id(raw) != topic.id
+        return topic, topic_id(raw) in RETIRED_TOPIC_IDS
     if not raw.startswith(_OLD_HELP_PREFIX):
         return None
     old = raw[len(_OLD_HELP_PREFIX):]
@@ -99,7 +101,11 @@ def help_spelling(raw: str, *, catalog: HelpCatalog) -> tuple[str, list[str]] | 
     if named is None:
         return None
     topic, deprecated = named
-    return topic.reference, [deprecated_spelling(raw, topic.reference).human_message()] if deprecated else []
+    if deprecated:
+        return topic.reference, [deprecated_spelling(raw, topic.reference).human_message()]
+    if catalog.redirected(raw):
+        return topic.reference, [f"{raw} is not a topic of this server's help; it reads as {topic.reference}."]
+    return topic.reference, []
 
 
 def canonical_id_rooted_at(canonical_id: str, datasource: str) -> bool:

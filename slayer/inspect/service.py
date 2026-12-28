@@ -784,6 +784,8 @@ class InspectService:
         ``#<anchor>``; ``memory:help.<topic>`` reads it, deprecated."""
         catalog = self.help_catalog
         reference, anchor = split_anchor(reference)
+        if catalog.redirected(reference):
+            anchor = None
         try:
             spelled = help_spelling(reference, catalog=catalog)
         except EntityResolutionError as exc:

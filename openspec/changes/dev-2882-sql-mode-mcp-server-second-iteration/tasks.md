@@ -13,24 +13,24 @@
 
 ## 2. The SQL `query` function and listed arguments
 
-- [ ] 2.1 Register a separate `query` function for the `sql` flavour taking `sql` (required) and the wrapper arguments, running through the same statement runner; verify 1.2 passes and 1.9's usage test passes
-- [ ] 2.2 Add a per-flavour listed-argument set for each of the six companion tools and pass it at registration, recording the full accepted set before narrowing; verify 1.3 passes
-- [ ] 2.3 Write the SQL flavour's instructions and `query` description as design.md decision 10 gives them, and one or two sentences for each companion tool, describing a listed argument only where its name and type do not say it; drop the `sql` argument's description and the stale "AGG takes a saved metric only"; verify 1.4's surface part passes and `poetry run python scripts/mcp_surface_report.py --flavor sql --toolset query` prints the new sizes
-- [ ] 2.4 Make `recommend_population`'s description and markdown result speak of `FROM` on a SQL server; verify 1.4's recommendation scenario passes
+- [x] 2.1 Register a separate `query` function for the `sql` flavour taking `sql` (required) and the wrapper arguments, running through the same statement runner; verify 1.2 passes and 1.9's usage test passes
+- [x] 2.2 Add a per-flavour listed-argument set for each of the six companion tools and pass it at registration, recording the full accepted set before narrowing; verify 1.3 passes
+- [x] 2.3 Write the SQL flavour's instructions and `query` description as design.md decision 10 gives them, and one or two sentences for each companion tool, describing a listed argument only where its name and type do not say it; drop the `sql` argument's description and the stale "AGG takes a saved metric only"; verify 1.4's surface part passes and `poetry run python scripts/mcp_surface_report.py --flavor sql --toolset query` prints the new sizes
+- [x] 2.4 Make `recommend_population`'s description and markdown result speak of `FROM` on a SQL server; verify 1.4's recommendation scenario passes
 
 ## 3. Help sets
 
-- [ ] 3.1 Move the nine topic files to `slayer/help/content/json/` with their paired examples resolved to the JSON block, and remove the pairing mechanism; verify 1.1's topic golden still passes
-- [ ] 3.2 Write `slayer/help/content/sql/sql_queries.md` to the section list of `help/topics` "The SQL set's statement reference", using design.md decision 7's wording for joins and `AGG`; verify 1.5 passes
-- [ ] 3.3 Write `slayer/help/content/sql/datasets.md` from the JSON set's, with statement examples and links only to the SQL set; verify 1.5 passes
-- [ ] 3.4 Add the standard-SQL function-name set beside the engine's function sets and write the reference's function section; verify 1.7 passes
-- [ ] 3.5 Read a JSON-only topic id as `sql_queries` on a `sql` catalog in the catalog's lookup, the memory link canonicaliser and linked-entity resolution, with the non-deprecation warning on save; verify 1.6 passes
-- [ ] 3.6 Hide and refuse the seeded help rows of both built-in sets whatever the catalog; verify 1.8 passes
+- [x] 3.1 Move the nine topic files to `slayer/help/content/json/` with their paired examples resolved to the JSON block, and remove the pairing mechanism; verify 1.1's topic golden still passes
+- [x] 3.2 Write `slayer/help/content/sql/sql_queries.md` to the section list of `help/topics` "The SQL set's statement reference", using design.md decision 7's wording for joins and `AGG`; verify 1.5 passes
+- [x] 3.3 Write `slayer/help/content/sql/datasets.md` from the JSON set's, with statement examples and links only to the SQL set; verify 1.5 passes
+- [x] 3.4 Add the standard-SQL function-name set beside the engine's function sets and write the reference's function section; verify 1.7 passes
+- [x] 3.5 Read a JSON-only topic id as `sql_queries` on a `sql` catalog in the catalog's lookup, the memory link canonicaliser and linked-entity resolution, with the non-deprecation warning on save; verify 1.6 passes
+- [x] 3.6 Hide and refuse the seeded help rows of both built-in sets whatever the catalog; verify 1.8 passes
 
 ## 4. Docs, budgets and gates
 
-- [ ] 4.1 Add to `docs/reference/mcp.md` a section for the SQL flavour's seven tools (the arguments each lists; the help set `sql_queries`, `datasets`) and update the flag table's "Both are accepted"; verify `poetry run pytest tests/test_docs_guards.py`
-- [ ] 4.1a Delete `scripts/gen_mcp_reference.py`, moving `TOOL_GROUPS` into `scripts/mcp_surface_report.py`; verify `tests/test_mcp_surface_report.py` (which imports it from there) passes
-- [ ] 4.2 Update `docs/upgrading/help-and-search.md` (a SQL catalog has `sql_queries` and `datasets`; overriding another topic is refused) and any doc naming the shared topics per flavour; verify `poetry run pytest tests/test_docs_guards.py`
-- [ ] 4.3 Re-pin the SQL total-surface budget to the measured size plus about 1%, leaving the JSON budget as it is; verify `tests/test_mcp_flavour_budget.py` passes
-- [ ] 4.4 Run the local test scope (`la-affected-tests --base main` plus the MCP and help suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `openspec validate dev-2882-sql-mode-mcp-server-second-iteration --strict`; verify all pass
+- [x] 4.1 Add to `docs/reference/mcp.md` a section for the SQL flavour's seven tools (the arguments each lists; the help set `sql_queries`, `datasets`) and update the flag table's "Both are accepted"; verify `poetry run pytest tests/test_docs_guards.py`
+- [x] 4.1a Delete `scripts/gen_mcp_reference.py`, moving `TOOL_GROUPS` into `scripts/mcp_surface_report.py`; verify `tests/test_mcp_surface_report.py` (which imports it from there) passes
+- [x] 4.2 Update `docs/upgrading/help-and-search.md` (a SQL catalog has `sql_queries` and `datasets`; overriding another topic is refused) and any doc naming the shared topics per flavour; verify `poetry run pytest tests/test_docs_guards.py`
+- [x] 4.3 Re-pin the SQL total-surface budget to the measured size plus about 1%, leaving the JSON budget as it is; verify `tests/test_mcp_flavour_budget.py` passes
+- [x] 4.4 Run the local test scope (`la-affected-tests --base main` plus the MCP and help suites), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`, `poetry run la-arch-check` and `openspec validate dev-2882-sql-mode-mcp-server-second-iteration --strict`; verify all pass
