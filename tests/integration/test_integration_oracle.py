@@ -103,6 +103,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._dotted_schema import DottedSchemaChecks, Seed, seed_statements as dotted_seed_statements
 from tests._engine_helpers import disposable_engine
@@ -2345,3 +2351,19 @@ class TestOracleConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, _oracle_conditioned) -> None:
         await check_boundary(SlayerQueryEngine(storage=_oracle_conditioned))
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _oracle_to_many(oracle: _Server, tmp_path_factory):
+    with _seeded_user(oracle, to_many_statements("oracle")) as ds:
+        yield _storage(str(tmp_path_factory.mktemp("ora_to_many")), ds, to_many_datasets(data_source=_DS))
+
+
+class TestOracleToManyRestrictions:
+    @pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+    async def test_a_restriction_across_a_to_many_relationship(self, _oracle_to_many, name: str) -> None:
+        await run_scenario(SlayerQueryEngine(storage=_oracle_to_many), name)

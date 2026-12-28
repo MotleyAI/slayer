@@ -605,34 +605,29 @@ only in the filter.
   conjunct, naming the aggregate and the filter, with no Python-level warning and no
   error in any mode
 
-#### Scenario: ClickHouse below 25.4 fails closed
+#### Scenario: ClickHouse below 25.4 runs a semi-join pushdown
 - **WHEN** a semi-join pushdown query targets a ClickHouse server older than 25.4 or of
   undeterminable version
-- **THEN** the query fails with a clear error naming the version requirement instead of
-  executing with different semantics; on 25.4+, when the user may enable it, the required
-  correlated-subquery setting is applied automatically and the query executes — except that
-  before 25.8 a query that also reads a list's elements fails naming 25.8
+- **THEN** the query executes and returns the association-restricted result: its SQL holds no correlated subquery
+  and no `allow_experimental_correlated_subqueries` setting, and a query that also reads a list's elements runs
+  before 25.8 too
 
-#### Scenario: ClickHouse readonly user who cannot enable correlated subqueries
+#### Scenario: ClickHouse readonly user with correlated subqueries off
 - **WHEN** a semi-join pushdown query (dry run, EXPLAIN, or execution) runs for a
   `readonly = 1` ClickHouse user whose effective
   `allow_experimental_correlated_subqueries` is 0
-- **THEN** the query fails before reaching the database with a SLayer error naming the
-  pushed filters, the setting, and the user's read-only level, and listing the remedies:
-  enable the setting in the user's profile, use `readonly = 2`, and — on servers older
-  than 25.8 — upgrade to 25.8 or later
+- **THEN** the query executes and returns the association-restricted result, sending no setting
 
 #### Scenario: ClickHouse readonly user with correlated subqueries already on
 - **WHEN** a semi-join pushdown query runs for a `readonly = 1` ClickHouse user whose
   effective `allow_experimental_correlated_subqueries` is already 1
-- **THEN** the query executes and returns the association-restricted result
+- **THEN** the query executes and returns the association-restricted result, by the same statement as for a user
+  whose setting is 0
 
-#### Scenario: Undeterminable correlated-subquery setting fails closed
-- **WHEN** a semi-join pushdown query runs on ClickHouse 25.4+ and SLayer cannot read
-  the user's read-only level, or cannot read a `readonly = 1` user's correlated-subquery
-  setting
-- **THEN** the query fails with a clear error instead of executing, and the next query
-  checks again
+#### Scenario: Undeterminable correlated-subquery setting does not matter
+- **WHEN** a semi-join pushdown query runs on ClickHouse and SLayer cannot read
+  the user's read-only level or correlated-subquery setting
+- **THEN** the query executes and returns the association-restricted result: neither is read to decide it
 
 #### Scenario: Genuinely unreachable filter keeps the established behavior
 - **WHEN** a filter references a model with no resolvable join path from the query root
@@ -672,10 +667,11 @@ only in the filter.
 #### Scenario: Existing semi-join shapes keep byte-identical SQL
 - **WHEN** any query whose pushed conjuncts already restricted by semi-join before this
   change is planned again
-- **THEN** its generated SQL is byte-identical on every Tier-1 dialect — every hop of every
-  correlation tree renders as the inner correlation it rendered before — and only a conjunct
-  whose predicate can hold on a hop's null-extended row renders that hop as a left join from
-  a one-row spine
+- **THEN** its generated SQL is byte-identical on Postgres, MySQL, SQL Server, SQLite and DuckDB — every hop of
+  every correlation tree renders as the inner correlation it rendered before — and only a conjunct whose predicate
+  can hold on a hop's null-extended row renders that hop as a left join from a one-row spine; on every other Tier-1
+  dialect it returns the same rows in that dialect's form (sql/statement-assembly › A restriction across a to-many
+  relationship runs on every database)
 
 ### Requirement: Empty cells take the aggregation's empty value
 A result cell whose attached aggregate has no home rows SHALL take the aggregation's

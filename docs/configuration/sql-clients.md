@@ -113,6 +113,8 @@ Every method is `async` except `close()`. `datasource` is a property.
 | `close()` | `None` | Releases everything. Safe to call twice. |
 | `describe_measure_relation(relation)` | `list[MeasureRelationColumn]` | Optional. The columns of a BigQuery `GRAPH_EXPAND` source. |
 
+`ServerProfile.correlated_subqueries` is deprecated: SLayer accepts it and ignores it.
+
 `ExecutionResult.rows` is a list of `{column: value}` dicts. A table is named by
 `TableLocation(name, schema_name=None, catalog=None)`, and a schema by `SchemaLocation(name, catalog=None)`. A part
 left as `None` means the connection's current one.

@@ -317,8 +317,6 @@ short form.
 
 - A [relationship condition](concepts/datasets.md#relationship-conditions) needs server 24.12 or later. A relationship
   with a condition and no key fields does not run on any version.
-- A filter across a to-many relationship needs server 25.4. So does a filter on a list in a related dataset.
-- A query that reads a list's items and filters across a to-many relationship needs 25.8.
 - `json_value` reads `JSON` and `Object` columns directly. Re-ingest datasets ingested before this was added.
 - ClickHouse has no NULL list or map. In a [joined population](concepts/queries.md#joined-population), a missing row
   reads as `[]` or `{}`.

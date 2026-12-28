@@ -1,10 +1,9 @@
 """MariaDB's semi-join spine carries no outer column; each first-level hop correlates in its ``ON`` (spec:
-sql/statement-assembly › A filter that holds on a null-extended related row)."""
+sql/statement-assembly › A restriction across a to-many relationship runs on every database)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextvars import ContextVar
 from typing import Any, Optional
 
 import pytest
@@ -16,10 +15,9 @@ from sqlglot import exp
 from slayer.core.models import SlayerDataset
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
-from slayer.sql.dialects import SQLGLOT_NAMES, dialect_for_ds_type, get_dialect
-from slayer.sql.dialects.base import ServerProfile, SqlDialect
+from slayer.sql.dialects import SQLGLOT_NAMES, dialect_for_ds_type
+from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.dialects.mysql import MariadbDialect, MysqlDialect
-from slayer.sql.generator import SQLGenerator
 
 from tests._dev1737_fixtures import seed_backend
 from tests._dev1840_fixtures import dev1840_datasets
@@ -37,7 +35,6 @@ from tests._dev2120_fixtures import contractors_dataset, contractors_statements
 from tests._dev2137_fixtures import assignments_dataset, assignments_statements, metric
 from tests._dev2212_fixtures import q, rows, seed_datasets, seed_tables, table
 from tests._engine_helpers import _engine_generate, seeded_exec_engine
-from tests._ossie_gate import TIER1_DIALECTS
 from tests._pg_helpers import client_datasource, pg_query_engine
 from tests.test_dev2243_relationship_shapes import _K_TABLES, _k_customers, _k_orders
 from tests.test_dev2537_semi_join_attachments import ABOVE_REGION_AVG, REGION
@@ -45,7 +42,8 @@ from tests.test_dev2537_semi_join_attachments import ABOVE_REGION_AVG, REGION
 postgresql_proc = factories.postgresql_proc(port=None)
 postgresql = factories.postgresql("postgresql_proc")
 
-CAPABILITY = "spine_carries_outer_keys"
+#: The dialect fact naming where a correlated subquery may read the outer row.
+FACT = "correlated_reads"
 SPINE = "__slayer_spine"
 SPEND = {"metric": "sum(customers.spend)", "alias": "sp"}
 #: gold {c1,c3,c6,c7} = 245, plus c2 (an order at the NYC store) = 395.
@@ -138,10 +136,8 @@ LIST_SHAPES: dict[str, Shape] = {
         datasets=lambda: [assignments_dataset(data_source="pg"), contractors_dataset(data_source="pg")],
         outer="assignments", first_level=("contractors",), keys=("n",)),
 }
-MEMBERSHIP_SHAPES = ("first-level", "absence")
-DEFAULT_DIALECTS = tuple(d for d in TIER1_DIALECTS if d != "mariadb")
-
-_IN_SEMI_JOIN: ContextVar[bool] = ContextVar("_IN_SEMI_JOIN", default=False)
+#: The dialects whose spine projects the outer row's keys.
+DERIVED_TABLE_DIALECTS = ("postgres", "mysql", "tsql", "sqlite", "duckdb", "motherduck")
 
 
 # --------------------------------------------------------------------------- #
@@ -199,34 +195,15 @@ def _assert_constant_spine(tree: exp.Expr, *, shape: Shape) -> None:
             assert any(c.table == shape.outer for c in on.find_all(exp.Column)), on.sql()
 
 
-def _membership_on(monkeypatch: pytest.MonkeyPatch, ds_type: str) -> None:
-    """``ds_type``'s dialect wants a membership, and every semi-join hop reads a joined relation."""
-    monkeypatch.setitem(dialect_for_ds_type(ds_type).__dict__, "joined_membership", True)
-    plain = SlayerDataset.joined_aliases.fget
-    assert plain is not None
-    monkeypatch.setattr(SlayerDataset, "joined_aliases",
-                        property(lambda self: ("_j",) if _IN_SEMI_JOIN.get() else plain(self)))
-    build = SQLGenerator._semi_join_exists
-
-    def scoped(self: SQLGenerator, **kw: Any) -> exp.Expr:
-        token = _IN_SEMI_JOIN.set(True)
-        try:
-            return build(self, **kw)
-        finally:
-            _IN_SEMI_JOIN.reset(token)
-
-    monkeypatch.setattr(SQLGenerator, "_semi_join_exists", scoped)
-
-
 async def _correlating(_self: Any) -> ServerProfile:
     return ServerProfile(version=(25, 8), readonly=0, correlated_subqueries=True)
 
 
 async def _both_shapes(engine: SlayerQueryEngine, *, shape: Shape, ds_type: str,
                        monkeypatch: pytest.MonkeyPatch) -> tuple[SlayerResponse, SlayerResponse]:
-    """``shape`` run with the capability at its default, then off on ``ds_type``'s dialect."""
+    """``shape`` run in ``ds_type``'s own form, then with its dialect reading the outer row only in a join's ``ON``."""
     default = await engine.execute(q(**shape.query))
-    monkeypatch.setattr(type(dialect_for_ds_type(ds_type)), CAPABILITY, False)
+    monkeypatch.setitem(dialect_for_ds_type(ds_type).__dict__, FACT, "join_on")
     engine.clear_cache()
     constant = await engine.execute(q(**shape.query))
     assert constant.sql is not None
@@ -235,13 +212,12 @@ async def _both_shapes(engine: SlayerQueryEngine, *, shape: Shape, ds_type: str,
 
 
 # --------------------------------------------------------------------------- #
-# The capability
+# The fact
 # --------------------------------------------------------------------------- #
-def test_the_capability_is_on_by_default_and_off_on_mariadb() -> None:
-    assert getattr(SqlDialect, CAPABILITY) is True
-    assert getattr(MysqlDialect, CAPABILITY) is True
-    assert getattr(MariadbDialect, CAPABILITY) is False
-    assert getattr(dialect_for_ds_type("mariadb"), CAPABILITY) is False
+def test_mariadb_reads_the_outer_row_in_a_joins_on() -> None:
+    assert getattr(MysqlDialect(), FACT) == "derived_table"
+    assert getattr(MariadbDialect(), FACT) == "join_on"
+    assert getattr(dialect_for_ds_type("mariadb"), FACT) == "join_on"
 
 
 # --------------------------------------------------------------------------- #
@@ -253,16 +229,6 @@ async def test_mariadb_spine_reads_no_outer_column(name: str) -> None:
     _assert_constant_spine(await _emit(shape, dialect="mariadb"), shape=shape)
 
 
-@pytest.mark.parametrize("name", MEMBERSHIP_SHAPES)
-async def test_mariadb_spine_under_the_membership_lowering(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    _membership_on(monkeypatch, "mariadb")
-    flat = await _emit(SHAPES["first-level"].model_copy(update={"query": _spend("orders.status = 'ok'")}),
-                       dialect="mariadb")
-    assert not list(flat.find_all(exp.Exists)), flat.sql()
-    assert list(flat.find_all(exp.In)), flat.sql()
-    _assert_constant_spine(await _emit(SHAPES[name], dialect="mariadb"), shape=SHAPES[name])
-
-
 # --------------------------------------------------------------------------- #
 # Executed: the constant spine returns the default spine's rows
 # --------------------------------------------------------------------------- #
@@ -270,16 +236,6 @@ async def test_mariadb_spine_under_the_membership_lowering(name: str, monkeypatc
 async def test_sqlite_constant_spine_returns_the_same_rows(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     shape = SHAPES[name]
     assert shape.seed is not None
-    async with seeded_exec_engine(dialect="sqlite", seed=shape.seed, datasets=shape.datasets()) as (engine, _):
-        default, constant = await _both_shapes(engine, shape=shape, ds_type="sqlite", monkeypatch=monkeypatch)
-    assert table(constant, *shape.keys) == table(default, *shape.keys) == shape.oracle
-
-
-@pytest.mark.parametrize("name", MEMBERSHIP_SHAPES)
-async def test_sqlite_constant_spine_under_the_membership_lowering(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    shape = SHAPES[name]
-    assert shape.seed is not None
-    _membership_on(monkeypatch, "sqlite")
     async with seeded_exec_engine(dialect="sqlite", seed=shape.seed, datasets=shape.datasets()) as (engine, _):
         default, constant = await _both_shapes(engine, shape=shape, ds_type="sqlite", monkeypatch=monkeypatch)
     assert table(constant, *shape.keys) == table(default, *shape.keys) == shape.oracle
@@ -306,10 +262,10 @@ async def test_postgres_constant_spine_over_a_list_hop_returns_the_same_rows(
 
 
 # --------------------------------------------------------------------------- #
-# Every other dialect keeps the default spine
+# The derived-table dialects keep the spine projecting the outer keys
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("dialect", DEFAULT_DIALECTS)
-async def test_every_other_dialect_projects_the_outer_keys(dialect: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("dialect", DERIVED_TABLE_DIALECTS)
+async def test_every_derived_table_dialect_projects_the_outer_keys(dialect: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _correlating)
     # dev1840's graph carries no per-dialect field, so every dialect can emit it.
     shape = SHAPES["first-level"].model_copy(update={"datasets": dev1840_datasets})
@@ -319,4 +275,4 @@ async def test_every_other_dialect_projects_the_outer_keys(dialect: str, monkeyp
         assert [c for c in spine.this.find_all(exp.Column) if c.table == "customers"], spine.sql()
         on = _joins(select)["orders"].args["on"]
         assert any(c.table == spine.alias for c in on.find_all(exp.Column)), on.sql()
-    assert getattr(type(get_dialect(_read(dialect))), CAPABILITY) is True
+    assert getattr(dialect_for_ds_type(dialect), FACT) == "derived_table"

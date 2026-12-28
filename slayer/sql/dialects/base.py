@@ -25,7 +25,8 @@ from sqlglot.dialects.dialect import Dialect as _SqlglotDialect
 from sqlglot.errors import SqlglotError
 from sqlglot.generator import Generator as _SqlglotGenerator
 
-from slayer.core.enums import DataType, DatePart, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
+from slayer.core.deprecation import outside_stacklevel, warn_deprecated
+from slayer.core.enums import DataType, DatePart, StrEnum, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
 from slayer.core.errors import (
     CastTypeError,
     ExplainUnsupportedError,
@@ -906,9 +907,18 @@ class ServerProfile(BaseModel):
 
     version: tuple[int, ...] | None = None
     readonly: int | None = None
+    #: Deprecated and ignored.
     correlated_subqueries: bool | None = None
     #: The time-type setting is on for this user (unknown reads as off).
     time_types: bool = False
+
+    @field_validator("correlated_subqueries", mode="after")
+    @classmethod
+    def _ignored(cls, value: bool | None) -> bool | None:
+        if value is not None:
+            warn_deprecated("ServerProfile.correlated_subqueries is ignored and will be removed in SLayer 3.0.",
+                            removal="3.0", stacklevel=outside_stacklevel())
+        return value
 
     @field_validator("version", mode="before")
     @classmethod
@@ -1066,6 +1076,15 @@ _WINDOW_STATS: dict[str, StatAgg1Name] = {"stddev": "stddev_samp", "stddev_samp"
 _HOLISTIC_WINDOWS = {"count_distinct": "COUNT(DISTINCT …)", "median": "MEDIAN", "percentile_cont": "PERCENTILE_CONT"}
 
 
+class CorrelatedReads(StrEnum):
+    """Where a correlated subquery may read the outer row."""
+
+    NOWHERE = "nowhere"
+    WHERE = "where"  # a subquery's WHERE only
+    JOIN_ON = "join_on"  # also a join's ON inside the subquery
+    DERIVED_TABLE = "derived_table"  # also a derived table inside the subquery
+
+
 #: A name most databases read unquoted: a letter or ``_``, then letters, digits or ``_``.
 GENERIC_UNQUOTED_NAME = re.compile(r"[^\W\d]\w*")
 
@@ -1112,13 +1131,8 @@ class SqlDialect(BaseModel):
     # A rejected ``statement_timeout_sql`` is rolled back and reported instead of raised.
     statement_timeout_best_effort: bool = False
 
-    # Correlated subqueries need a server setting this user may be unable to set.
-    correlated_subqueries_gated: bool = False
-    # A semi-join into a joined relation, correlated by key equalities alone, runs as the outer keys ``IN`` its keys.
-    joined_membership: bool = False
-    #: Whether a semi-join's spine projects the outer row's keys; else it projects a constant and each first-level hop
-    #: correlates in its ``ON`` (an engine rejecting an outer reference inside a derived table).
-    spine_carries_outer_keys: ClassVar[bool] = True
+    #: Where a correlated subquery may read the outer row; it selects a to-many restriction's form.
+    correlated_reads: CorrelatedReads = CorrelatedReads.WHERE
 
     # Whether setting the statement timeout depends on the server profile (probed only then).
     timeout_reads_profile: bool = False
@@ -3276,10 +3290,6 @@ class SqlDialect(BaseModel):
         """Hook: probe whose one row ``parse_server_profile`` reads as ``base_row``, or ``None``."""
         return None
 
-    def correlated_setting_probe(self, profile: ServerProfile) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
-        """Hook: follow-up probe for the correlated-subquery setting (its row is ``correlated_row``), or ``None``."""
-        return None
-
     def time_setting_probe(self, profile: ServerProfile) -> Expression | None:  # NOSONAR(S1172) — no-op hook default
         """Hook: follow-up probe for the time-type setting (its row is ``time_row``), or ``None``."""
         return None
@@ -3310,7 +3320,6 @@ class SqlDialect(BaseModel):
         self,
         *,
         base_row: Sequence[Any] | None,  # NOSONAR(S1172) — no-op hook default; overrides use it
-        correlated_row: Sequence[Any] | None = None,  # NOSONAR(S1172) — no-op hook default
         time_row: Sequence[Any] | None = None,  # NOSONAR(S1172) — no-op hook default
     ) -> ServerProfile:
         """Hook: probe rows → profile; tolerant, never raises."""
@@ -3319,16 +3328,6 @@ class SqlDialect(BaseModel):
     def timeout_permitted(self, profile: ServerProfile) -> bool:  # NOSONAR(S1172) — no-op hook default
         """Hook: whether this user may set the statement timeout."""
         return True
-
-    def correlated_subquery_refusal(
-        self, profile: ServerProfile, *, statement: Expr,  # NOSONAR(S1172) — no-op hook default
-    ) -> str | None:
-        """Hook: why this user cannot run ``statement``'s correlated subquery, or ``None``."""
-        return None
-
-    def attach_correlated_setting(self, statement: Expression) -> None:  # NOSONAR(S1172) — no-op hook default
-        """Hook: enable correlated subqueries on ``statement`` in place."""
-        return None
 
     #: The greatest date and timestamp the database's types hold, as literals in its own SQL (sql/conditioned-joins).
     greatest_date_sql: ClassVar[str] = "DATE '9999-12-31'"

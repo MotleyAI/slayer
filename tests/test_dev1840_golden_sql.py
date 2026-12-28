@@ -124,7 +124,7 @@ bind_golden_tests(
 
 
 def test_exists_cases_carry_an_exists(baseline) -> None:
-    """Feature-missing tripwire: every pushdown case must emit a semi-join;
+    """Feature-missing tripwire: every pushdown case must emit a semi-join (a correlated ``EXISTS``, or a keyed join);
     inline cases must not; the ambiguous case must be the recorded fail-closed
     raise (divergence class (d))."""
     for key, value in baseline.items():
@@ -137,6 +137,7 @@ def test_exists_cases_carry_an_exists(baseline) -> None:
         assert "__regroup__" not in value, f"{key} leaked a placeholder"
         # The mixed disjunction pushes too (boolean-total pushdown).
         if case_id.startswith("exists/") or case_id == "excluded/mixed_or":
-            assert "EXISTS" in value.upper(), f"{key} lacks the semi-join"
+            assert "EXISTS" in value.upper() or "_SJ_KEYED" in value.upper(), f"{key} lacks the semi-join"
         else:
             assert "EXISTS" not in value.upper(), f"{key} grew an EXISTS"
+            assert "_SJ_KEYED" not in value.upper(), f"{key} grew a keyed join"
