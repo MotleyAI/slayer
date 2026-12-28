@@ -505,6 +505,8 @@ carve_outs:
   - {name: stage_columns, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's relation column"}
   - {name: from_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: to_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
+  - {name: model, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
