@@ -891,6 +891,11 @@ examples:
         default="table",
         help="Output format (default: table)",
     )
+    query_parser.add_argument(
+        "--formatted",
+        action="store_true",
+        help="Show each number in its column's display format (e.g. $193.65K), in JSON output as a string",
+    )
     query_parser.add_argument("--dry-run", action="store_true", help="Generate SQL without executing")
     query_parser.add_argument("--explain", action="store_true", help="Run the database's EXPLAIN on the query")
     query_parser.add_argument(
@@ -2391,6 +2396,8 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
         print(result.sql)
         return
 
+    if args.formatted:
+        result = result.displayed()
     if args.format == "json":
         positional = getattr(args, "result_binding", None) == ResultBinding.SQL.value
         print(encode_json({"columns": result.columns, "rows": result.rows} if positional else result.data, indent=2))
@@ -2405,7 +2412,7 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
         separator = " | ".join("-" * len(c) for c in result.columns)
         print(header)
         print(separator)
-        for cells in result.formatted_rows():
+        for cells in result.text_rows():
             print(" | ".join(cells))
         if not args.explain:
             print(f"\n{result.row_count} row(s)")
