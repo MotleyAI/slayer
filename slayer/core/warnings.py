@@ -815,6 +815,32 @@ class ReadPathChangedWarning(SlayerWarning):
         return self.message
 
 
+class RepeatedRowsWarning(SlayerWarning):
+    """A duplicate-sensitive ``aggregation`` (at ``location``) over rows of alias ``alias`` that a join may have
+    repeated: the join adding ``joined`` (its ``condition`` as written) may match one of its rows more than once;
+    ``fix`` counts each row once."""
+
+    kind: Literal["repeated_rows"] = "repeated_rows"
+    aggregation: str
+    location: str
+    alias: str
+    joined: str
+    condition: str
+    fix: str
+    #: The native entry holding the aggregation, which a statement restates in its own terms.
+    entry: Optional[QueryPart] = Field(default=None, exclude=True)
+
+    def human_message(self) -> str:
+        return repeated_rows_text(aggregation=self.aggregation, location=self.location, alias=self.alias,
+                                  joined=self.joined, condition=self.condition, fix=self.fix)
+
+
+def repeated_rows_text(*, aggregation: str, location: str, alias: str, joined: str, condition: str, fix: str) -> str:
+    """The warning's sentence, which its refusal repeats."""
+    return (f"{aggregation} ({location}) reads rows of alias {alias!r} that the join adding {joined!r} ({condition}) "
+            f"may repeat, so it counts a row once per match. {fix}")
+
+
 class TimeZoneUndeclaredWarning(SlayerWarning):
     """Under a query zone, ``dataset.field`` (reached by ``path``) has no source zone, so it is read as stored."""
 
@@ -906,6 +932,7 @@ AnySlayerWarning = Annotated[
         ChangedReferenceWarning,
         ReturningReferenceWarning,
         ReadPathChangedWarning,
+        RepeatedRowsWarning,
         StoredUpgradeNeededWarning,
         IgnoredStoredEntityWarning,
         TimeZoneUndeclaredWarning,

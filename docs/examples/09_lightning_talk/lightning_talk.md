@@ -49,10 +49,10 @@ stores  — Physical Jaffle Shop locations, each in one region.
 
 | stores.name | revenue | avg_order |
 |-------------|---------|-----------|
-| Brooklyn | $1.45M | $10.95 |
-| Philadelphia | $1.30M | $11.04 |
-| Chicago | $149.11K | $11.17 |
-| San Francisco | $121.97K | $11.24 |
+| Brooklyn | 1454657.90 | 10.951275314311527 |
+| Philadelphia | 1303962.44 | 11.037620748616025 |
+| Chicago | 149107.18 | 11.170750674258317 |
+| San Francisco | 121970.28 | 11.242536639321596 |
 
 ## 3. Ask a complex question
 
@@ -79,9 +79,9 @@ You get the ten fastest-growing store-months. Your months differ, because the de
 
 | stores.name | orders.ordered_at | revenue | mom_growth | yoy_growth |
 |-------------|-------------------|---------|------------|------------|
-| Brooklyn | 2025-07-01 | $39.41K | 13.6 | |
-| San Francisco | 2026-09-01 | $31.42K | 3.78 | |
-| Philadelphia | 2025-01-01 | $21.76K | 1.89 | |
+| Philadelphia | 2025-01-01 | 20466.58 | 7.861218870146515 |  |
+| Chicago | 2026-09-01 | 33739.85 | 3.3509240918985275 |  |
+| Philadelphia | 2025-03-01 | 33777.39 | 0.5211093878345078 |  |
 | ... | | | | |
 
 Run it with `slayer query --dry-run` to see the SQL SLayer writes for you.
@@ -111,10 +111,10 @@ those monthly sums per store.
 
 | monthly_store_revenue.stores__name | monthly_store_revenue.order_total_sum_avg |
 |------------------------------------|-------------------------------------------|
-| Brooklyn | $76.56K |
-| Philadelphia | $52.16K |
-| Chicago | $29.82K |
-| San Francisco | $24.39K |
+| Brooklyn | 80814.32777777778 |
+| Philadelphia | 52158.4976 |
+| San Francisco | 30492.57 |
+| Chicago | 29821.436 |
 
 ## 5. Save business context
 

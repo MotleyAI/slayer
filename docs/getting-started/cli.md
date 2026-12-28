@@ -26,10 +26,10 @@ slayer query '{"metrics": ["orders.total_revenue"], "dimensions": ["stores.name"
 ```text
 stores.name | orders.total_revenue
 ----------- | --------------------
-Brooklyn | $1.45M
-Chicago | $149.11K
-Philadelphia | $1.30M
-San Francisco | $121.97K
+Brooklyn | 1454657.9
+Chicago | 149107.18
+Philadelphia | 1303962.44
+San Francisco | 121970.28
 
 4 row(s)
 ```

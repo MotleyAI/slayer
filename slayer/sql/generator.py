@@ -1081,7 +1081,8 @@ class _SemiJoinOps:
         relation, kind = self.table(hop, False)
         if hop.lateral is not None:
             return _apply_joins(select=inner, joins=[(relation, None, kind)])
-        on = exp.and_(*eqs) if len(eqs) > 1 else eqs[0]
+        # A keyless hop (a singleton's) meets every row.
+        on = exp.and_(*eqs) if eqs else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
         return inner.join(relation, on=on, join_type="left" if hop.null_extended else "inner")
 
 
@@ -5571,10 +5572,15 @@ class SQLGenerator:
         assert host is not None, planned.source_relation
         owners: Dict[str, str] = {}
         select = self._joined_tree(relation.tree, host=host, bundle=bundle, owners=owners)
-        return select.select(*(
-            exp.alias_(_qualified(c.name, table=owners[c.name]), c.name, quoted=True)
-            for c in host.fields
-        ), append=False)
+        joints = dict(relation.joints)
+
+        def column(name: str) -> Expression:
+            if name not in joints:
+                return _qualified(name, table=owners[name])
+            return exp.Window(this=exp.DenseRank(), order=exp.Order(expressions=[
+                exp.Ordered(this=_qualified(i, table=owners[i])) for i in joints[name]]))
+
+        return select.select(*(exp.alias_(column(c.name), c.name, quoted=True) for c in host.fields), append=False)
 
     def _joined_tree(self, tree: JoinedTree, *, host: SlayerDataset, bundle, owners: Dict[str, str]) -> exp.Select:
         """``SELECT FROM`` the tree's operands joined left to right; ``owners`` maps each column to its relation. A
@@ -5742,14 +5748,17 @@ class SQLGenerator:
 
     @staticmethod
     def _alias_rows(relation: PlannedAliasRelation) -> exp.Select:
-        """``SELECT DISTINCT`` one alias's columns of its joined relation, keyed by its identity, where it is present."""
+        """``SELECT DISTINCT`` one alias's (or an alias set's) columns of its joined relation, keyed by its identity,
+        where it is present."""
         source = exp.Table(this=exp.to_identifier(relation.source), alias=exp.TableAlias(
             this=exp.to_identifier("_rows")))
         identity = _qualified(relation.identity, table="_rows")
+        present = exp.or_(*(exp.Not(this=exp.Is(this=_qualified(p, table="_rows"), expression=exp.Null()))
+                            for p in relation.present or (relation.identity,)))
         return exp.Select(distinct=exp.Distinct()).select(
             exp.alias_(identity.copy(), relation.key, quoted=True),
             *(exp.alias_(_qualified(c, table="_rows"), f, quoted=True) for c, f in relation.columns),
-        ).from_(source).where(exp.Not(this=exp.Is(this=identity, expression=exp.Null())))
+        ).from_(source).where(present)
 
     def _list_relation(
         self, *, parent: SlayerDataset, field: str, parent_alias: str, alias: str, bundle, leading: bool,

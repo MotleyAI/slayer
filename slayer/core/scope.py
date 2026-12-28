@@ -19,14 +19,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple, TypeVar
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
 from slayer.core.ossie_content import Dimension
-from slayer.core.models import DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, SlayerDataset
+from slayer.core.models import (
+    Aggregation, DatasetField, DatasetMetric, DatasetRelationship, RelationshipOrigin, RepeatedRows, SlayerDataset,
+)
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import OrientedRelationship
 
@@ -107,6 +109,9 @@ class StageField(BaseModel):
     respellings: Tuple[str, ...] = ()
     #: Set only for an untransformed public row-level output.
     pass_through: Optional[PassThrough] = None
+    #: Under a name its query's author did not write: the joined relation's field it passes through, as written
+    #: (``(alias, field)``); messages name it so.
+    written: Optional[Tuple[str, str]] = None
     #: A timestamp output's zone state under the stage's zone: that zone, ``civil``, or ``None`` (undeclared, or no
     #: zone); a reader in another zone converts a zoned one.
     time_zone: Optional[str] = None
@@ -177,6 +182,10 @@ class StageSchema(BaseModel):
     #: A restricted raw-row stage's hidden column marking its rows: each carried metric counts only the rows associated
     #: with them (semantics Axiom 14).
     presence: Optional[str] = None
+    #: A raw-row stage's columns reading rows a join may have repeated (queries/joined-relations); planned, never stored.
+    repeated: Dict[str, RepeatedRows] = Field(default_factory=dict)
+    #: A raw-row stage's population's custom aggregations (a joined one's aliases'), read over its rows.
+    aggregations: Tuple[Aggregation, ...] = ()
 
     @property
     def display_name(self) -> str:
@@ -243,6 +252,8 @@ class DatasetScope(BaseModel):
     anchored: bool = False
     #: Inside an aggregation read from its own frame: the query's scope, where grain references bind.
     grain: Optional["DatasetScope"] = None
+    #: A join's ``on``: ``alias.field`` reads the joined relation's own column, not the alias's rows.
+    operands: bool = False
 
     @property
     def grain_scope(self) -> "DatasetScope":

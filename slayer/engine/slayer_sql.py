@@ -13,8 +13,8 @@ from pydantic import BaseModel, ValidationError
 from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
 from slayer.core.enums import BUILTIN_AGGREGATIONS, CAST_TYPES, RESERVED_NAMES, Conformance, DataType, normalize_aggregation_name
 from slayer.core.errors import (
-    AmbiguousDatasetError, QueryTypeError, SlayerSqlSyntaxError, SlayerSqlValueError, StatementMismatchError,
-    SubqueryCardinalityError, UnstorableStatementError,
+    AmbiguousDatasetError, QueryTypeError, SlayerError, SlayerSqlSyntaxError, SlayerSqlValueError,
+    StatementMismatchError, SubqueryCardinalityError, UnstorableStatementError,
 )
 from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
@@ -36,8 +36,8 @@ from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, suggested_syntax_error, to_slayer_sql,
-    with_defaults,
+    ADDED_NAMES_KEY, STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, respelled,
+    suggested_syntax_error, to_slayer_sql, warning_in_sql, with_defaults,
 )
 
 if TYPE_CHECKING:
@@ -446,6 +446,8 @@ def _refused_in_sql(conversion: Conversion) -> Generator[None]:
         yield
     except QueryTypeError as error:
         raise in_sql(error, conversion).with_traceback(error.__traceback__) from None
+    except SlayerError as error:
+        raise respelled(error, conversion).with_traceback(error.__traceback__) from None
 
 
 async def _typed(engine: "SlayerQueryEngine", conversion: Conversion, *, data_source: Optional[str]) -> List[OutputColumn]:
@@ -578,7 +580,7 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
             queries = _engine_queries(conversion, limited)
             response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
                                             data_source=source)
-    placed = _placed(response.warnings, conversion=conversion)
+    placed = _placed([warning_in_sql(w, conversion) for w in response.warnings], conversion=conversion)
     for w in placed:
         if isinstance(w, AbsentValueWarning):
             _python_warnings.warn(SlayerAbsentValueWarning(w), stacklevel=outside_stacklevel())
@@ -603,11 +605,13 @@ def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -
     out: List[SlayerQuery | dict] = []
     with one_document():
         for entry in entries:
-            if "operation" in entry or not conversion.statement_values(entry):
+            values, added = conversion.statement_values(entry), conversion.added_names(entry)
+            if "operation" in entry or not (values or added):
                 out.append(entry)
                 continue
             query = SlayerQuery.model_validate(entry)
-            setattr(query, STATEMENT_VALUES_KEY, True)
+            setattr(query, STATEMENT_VALUES_KEY, values)
+            setattr(query, ADDED_NAMES_KEY, added)
             out.append(query)
     return out
 
