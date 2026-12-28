@@ -1,8 +1,8 @@
-"""A help catalog has a flavour; the shape topics are renamed with their old ids and retired anchors still resolving;
-shared topics show their examples in the catalog's flavour.
+"""A help catalog has a flavour and its own topic set; the shape topics are renamed with their old ids and retired
+anchors still resolving.
 
 Spec: help/topics › Help topics are a read-only kind served from a catalog; › Surfaces serve the catalog they are
-given; › Renamed topics and sections keep resolving; › Shared topics show their examples in the catalog's flavour.
+given; › Renamed topics and sections keep resolving.
 """
 
 from __future__ import annotations
@@ -25,17 +25,16 @@ from tests._help_fixtures import topic
 from tests._mcp_flavours import (
     FLAVOURS,
     NINE_TOPICS,
-    SHARED_TOPICS,
+    SQL_TOPICS,
     call,
     catalog,
-    fences,
     flavoured_server,
     query_object_fences,
     statement_fences,
-    without_fences,
 )
 
 RENAMES = {"queries": "json_queries", "sql": "sql_queries"}
+TOPICS = {"json": NINE_TOPICS, "sql": SQL_TOPICS}
 #: Every section anchor of the built-in topics before the rewrite, so a stored link to any of them still resolves.
 ANCHORS_BEFORE: dict[str, tuple[str, ...]] = {
     "intro": ("deep-dives", "judgment-calls-the-tool-docs-cant-make-for-you", "slayer--conceptual-help"),
@@ -73,8 +72,8 @@ def _destination(old_topic: str, anchor: str) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 class TestCatalogFlavour:
     @pytest.mark.parametrize("flavour", FLAVOURS)
-    def test_nine_topics_in_order(self, flavour: str) -> None:
-        assert tuple(catalog(flavour).ids) == NINE_TOPICS
+    def test_the_topics_in_order(self, flavour: str) -> None:
+        assert tuple(catalog(flavour).ids) == TOPICS[flavour]
 
     def test_the_default_flavour_is_json(self) -> None:
         assert str(builtin_catalog().flavor) == str(builtin_catalog(flavor="json").flavor)
@@ -84,16 +83,13 @@ class TestCatalogFlavour:
     def test_a_catalog_records_its_flavour(self, flavour: str) -> None:
         assert flavour in str(catalog(flavour).flavor)
 
-    @pytest.mark.parametrize("shape", ["json_queries", "sql_queries"])
-    def test_the_shape_topics_are_the_same_in_both_flavours(self, shape: str) -> None:
-        assert topic(catalog("json"), shape).body == topic(catalog("sql"), shape).body
-
     def test_compose_keeps_the_flavour(self) -> None:
         extra = HelpTopic(id="motley.x", description="Host topic.", body="Decks in {{product}}.")
         composed = builtin_catalog(flavor="sql", context={"product": "Motley"}).compose(
-            override={"time": HelpTopic(id="time", description="Host time.", body="Host time.")}, extra=[extra])
+            override={"datasets": HelpTopic(id="datasets", description="Host datasets.", body="Host datasets.")},
+            extra=[extra])
         assert composed.flavor == catalog("sql").flavor
-        assert composed.ids == [*NINE_TOPICS, "motley.x"]
+        assert composed.ids == [*SQL_TOPICS, "motley.x"]
         assert all("{{product}}" not in t.body for t in composed.topics)
 
     @pytest.mark.parametrize("factory", ["mcp", "rest"])
@@ -132,8 +128,8 @@ class TestRenames:
         assert dict(RETIRED_TOPIC_IDS) == RENAMES
 
     @pytest.mark.parametrize(("old", "new"), sorted(RENAMES.items()))
-    @pytest.mark.parametrize("flavour", FLAVOURS)
-    async def test_an_old_id_is_inspected(self, tmp_path: Path, flavour: str, old: str, new: str) -> None:
+    async def test_an_old_id_is_inspected(self, tmp_path: Path, old: str, new: str) -> None:
+        flavour = "json"
         server = flavoured_server(YAMLStorage(base_dir=str(tmp_path)), flavor=flavour)
         try:
             payload = json.loads(await call(server, "inspect", reference=f"help:{old}", entity_type="help",
@@ -192,7 +188,7 @@ class TestRenames:
     @pytest.mark.parametrize("link", ["help:queries", "help:sql#rows"])
     def test_a_host_topic_linking_an_old_name_warns(self, link: str) -> None:
         extra = HelpTopic(id="motley.x", description="Host topic.", body=f"See [shapes]({link}).")
-        served = catalog("sql")
+        served = catalog("json")
         with pytest.warns((DeprecationWarning, FutureWarning), match="_queries"):
             served.compose(extra=[extra])
 
@@ -200,20 +196,24 @@ class TestRenames:
         extra = HelpTopic(id="motley.x", description="Host topic.", body="See [shapes](help:sql#rows).")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            composed = catalog("sql").compose(extra=[extra])
+            composed = catalog("json").compose(extra=[extra])
         assert [t.id for t in help_links(topic(composed, "motley.x"), catalog=composed)] == ["sql_queries"]
 
     @pytest.mark.parametrize("flavour", FLAVOURS)
-    def test_every_retired_name_has_a_destination(self, flavour: str) -> None:
+    def test_every_retired_id_has_a_destination(self, flavour: str) -> None:
         served = catalog(flavour)
-        for old, new in RETIRED_TOPIC_IDS.items():
-            assert served.get(new) is not None, old
+        for old in RETIRED_TOPIC_IDS:
+            found = served.get(old)
+            assert found is not None, old
+            assert found.id in served.ids, old
+
+    def test_every_retired_anchor_has_a_destination(self) -> None:
+        served = catalog("json")
         for (topic_id, old_anchor), new_anchor in RETIRED_ANCHORS.items():
             assert new_anchor in section_anchors(topic(served, topic_id).body), (topic_id, old_anchor)
 
-    @pytest.mark.parametrize("flavour", FLAVOURS)
-    def test_every_anchor_before_the_rewrite_still_resolves(self, flavour: str) -> None:
-        served = catalog(flavour)
+    def test_every_anchor_before_the_rewrite_still_resolves(self) -> None:
+        served = catalog("json")
         lost = []
         for old_topic, anchors in ANCHORS_BEFORE.items():
             for anchor in anchors:
@@ -277,26 +277,3 @@ class TestRenames:
             await getattr(server, "_slayer_engine").aclose()
         assert "nowhere" in text
         assert all(anchor in text for anchor in section_anchors(topic(catalog("json"), "time").body))
-
-
-# --------------------------------------------------------------------------- #
-# Shared topics show their flavour's examples
-# --------------------------------------------------------------------------- #
-class TestSharedTopics:
-    @pytest.mark.parametrize("topic_id", SHARED_TOPICS)
-    def test_one_language_per_catalog(self, topic_id: str) -> None:
-        json_body = topic(catalog("json"), topic_id).body
-        sql_body = topic(catalog("sql"), topic_id).body
-        assert statement_fences(json_body) == [], topic_id
-        assert query_object_fences(sql_body) == [], topic_id
-
-    @pytest.mark.parametrize("topic_id", SHARED_TOPICS)
-    def test_the_text_outside_the_examples_is_the_same(self, topic_id: str) -> None:
-        json_body = topic(catalog("json"), topic_id).body
-        sql_body = topic(catalog("sql"), topic_id).body
-        assert without_fences(json_body) == without_fences(sql_body), topic_id
-        assert len(fences(json_body)) == len(fences(sql_body)), topic_id
-
-    def test_the_shared_topics_hold_examples_in_both_languages(self) -> None:
-        assert any(query_object_fences(topic(catalog("json"), t).body) for t in SHARED_TOPICS)
-        assert any(statement_fences(topic(catalog("sql"), t).body) for t in SHARED_TOPICS)

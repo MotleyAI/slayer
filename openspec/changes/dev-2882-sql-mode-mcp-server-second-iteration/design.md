@@ -102,8 +102,9 @@ No arc42 or model edit: `slayer.help` and `slayer.mcp` keep their nodes and thei
     `query` does today. (codex)
 16. **Seeded help rows of either built-in set are hidden whatever the server's flavour**, so an old store's
     `help.time` row does not surface as a memory on a SQL server. (codex)
-17. **The generated MCP reference gains a section for the SQL flavour's seven tools**; the generator takes a
-    flavour. (codex)
+17. **`docs/reference/mcp.md` gains a section for the SQL flavour's seven tools**, written by hand like the rest of
+    the page: the arguments each lists and the help set. `scripts/gen_mcp_reference.py` feeds no page and is deleted;
+    its `TOOL_GROUPS` table moves to `scripts/mcp_surface_report.py`, its one user. (codex; deletion: user)
 18. **Regression tests for the other surfaces and for usage reporting**: REST, CLI and Python client output
     unchanged; the SQL `query` keeps the usage operation name, dry-run accounting, warnings and error classes.
     (codex)

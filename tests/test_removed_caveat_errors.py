@@ -49,7 +49,9 @@ async def _error(base: Path, flavour: str, **arguments: object) -> str:
 @pytest.mark.parametrize(("query_object", "statement", "named"), CAVEATS)
 async def test_the_mistake_is_answered_by_its_error(scott_base: Path, flavour: str, query_object: dict,
                                                     statement: str, named: tuple[str, ...]) -> None:
-    for message in (await _error(scott_base, flavour, query=query_object),
-                    await _error(scott_base, flavour, sql=statement)):
+    messages = [await _error(scott_base, flavour, sql=statement)]
+    if flavour == "json":  # a SQL-flavour server takes no query object
+        messages.append(await _error(scott_base, flavour, query=query_object))
+    for message in messages:
         for token in named:
             assert token in message, (token, message)

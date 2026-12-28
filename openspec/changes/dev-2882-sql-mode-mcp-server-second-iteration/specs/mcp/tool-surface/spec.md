@@ -87,3 +87,26 @@ is answered by one statement; it SHALL explain no other construct of the stateme
   `customers.regions.name` by its path
 - **THEN** the bare sum counts an order once per item with a warning naming `AGG`, the `AGG` sum counts each order
   once with no warning, and the path statement returns the region of each order's customer with no join written
+
+### Requirement: Each language token has one owning field
+In the `json` flavour, each construct of the query language that an agent writes as a token (a keyword argument such
+as `partition_by=` or `window=`, a clause such as `FILTER (WHERE`, a placeholder form) SHALL be explained in exactly
+one description across the `query` tool description and the descriptions in its input schema: the field where the
+agent writes it. A field that reuses another field's syntax (a refinement's clauses, a query-scoped metric's
+`expression`) SHALL point to the owning field. What a field cannot hold SHALL be cited by the `inspect` call of the
+help topic that holds it. In the `sql` flavour no description of the `query` tool or of its input schema SHALL explain
+such a token (`window=`, `FILTER (WHERE`, `WITH FILL`, `QUALIFY`, `PARTITION BY EXCLUDING`, `PER (`);
+`help:sql_queries` explains each.
+
+#### Scenario: A token has one owner
+- **WHEN** the `query` tool description and every description in its input schema are collected, for each flavour
+- **THEN** in the `json` flavour each token of the owner table occurs in the description of its owning field and in no
+  other, and in the `sql` flavour none of the listed tokens occurs, and `help:sql_queries` holds each
+
+#### Scenario: A refinement clause points to the query field
+- **WHEN** a client reads the `refine` argument's `metrics` description in the `json` flavour
+- **THEN** it refers to the query object's `metrics` and is at most 120 characters
+
+#### Scenario: Examples group by readable columns
+- **WHEN** the same texts and every help topic body are collected
+- **THEN** no example groups, partitions or flattens by a column whose name ends in `_id`
