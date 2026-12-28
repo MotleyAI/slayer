@@ -147,12 +147,19 @@ async def test_a_fields_bucket_fills_from_its_own_values(scott: SlayerQueryEngin
 
 
 @MODULE_LOOP
+async def test_with_fill_from_an_expressions_own_values(scott: SlayerQueryEngine) -> None:
+    response = await run(scott, "SELECT AVG(COALESCE(AGG(emp_count), 0) PER (dept.deptno * 1 WITH FILL)) AS a "
+                                "FROM scott_model.emp")
+    assert _rounded(response) == [(3.5,)]
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("text", "name"), [
-    ("SELECT AVG(COALESCE(AGG(emp_count), 0) PER (sal * 2 WITH FILL)) AS a FROM scott_model.emp", BASE_ERROR),
+    ("SELECT AVG(COALESCE(AGG(emp_count), 0) PER (1 WITH FILL)) AS a FROM scott_model.emp", BASE_ERROR),
     (FILL.format(fill="SELECT deptno, dname FROM scott_model.dept"), SUBQUERY_ERROR),
     ("SELECT AVG(COALESCE(AGG(e.emp_count), 0) PER (e.deptno WITH FILL FROM (SELECT d.deptno FROM scott_model.dept d "
      "WHERE d.deptno > e.sal))) AS a FROM scott_model.emp e", BASE_ERROR),
-], ids=["no from on an expression", "two columns", "correlated"])
+], ids=["no home", "two columns", "correlated"])
 async def test_a_refused_fill(scott: SlayerQueryEngine, text: str, name: str) -> None:
     refusal = _not_syntax(await refused(scott, text, name))
     assert "FILL" in str(refusal).upper()

@@ -236,15 +236,30 @@ class TestFillFromValues:
         err = await refused(engine, query(bad), error=PartitionKeyError)
         assert "population" in str(err)
 
-    @pytest.mark.parametrize("position", ["measure", "dimension"])
+    @pytest.mark.parametrize("position", ["measure", "rank"])
     async def test_a_fill_outside_an_inner_level_is_refused(self, engine, position: str) -> None:
         q = {
             "measure": query(f"sum(orders.amount, partition_by=[{FILL_CUSTOMERS}])", dimensions=["orders.customer_id"]),
-            "dimension": query("count(orders.*)", dimensions=[{"field": FILL_CUSTOMERS, "alias": "f"}]),
+            "rank": query("rank(sum(orders.amount), partition_by=[fill(orders.customer_id)], direction='desc')",
+                          dimensions=["orders.customer_id"]),
         }[position]
         err = await refused(engine, q)
         assert not isinstance(err, UnknownFunctionError)
-        assert "population" in str(err)
+        remedy = getattr(err, "suggestion", None) or ""
+        assert "fill(" in remedy, remedy
+        assert "population" in remedy, remedy
+
+    async def test_an_inner_level_filled_from_its_own_values(self, engine) -> None:
+        own = "avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id))), 0))"
+        assert await by_months(engine, own) == {"2025-01": 75.0, "2025-02": 35.0}
+
+    async def test_an_expression_key_on_an_inner_level(self, engine) -> None:
+        scaled = "avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id * 10))), 0))"
+        assert await by_months(engine, scaled) == {"2025-01": 75.0, "2025-02": 35.0}
+        aggregate = "count(orders.*, partition_by=[orders.customer_id])"
+        bad = f"avg(sum(orders.amount, partition_by=plus(fill({aggregate}))))"
+        err = await refused(engine, query(bad, time_dimensions=[MONTH_TD]))
+        assert aggregate in str(err), err
 
 
 @MODULE_LOOP
