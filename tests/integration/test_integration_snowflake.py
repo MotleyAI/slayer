@@ -1729,6 +1729,11 @@ async def test_a_column_with_a_space_is_summed(column_names, tmp_path) -> None:
     await column_names_fixture.check_unit_price_column(column_names[0], path=str(tmp_path))
 
 
+async def test_keys_on_a_quoted_twin_key_its_field(column_names, tmp_path) -> None:
+    """Spec: models/field-expressions › Every writer stores a field that reads back as its live column."""
+    await column_names_fixture.check_keyed_quoted_twin(column_names[0], path=str(tmp_path))
+
+
 async def test_dropping_a_quoted_twin_column(column_names, tmp_path) -> None:
     """Spec: models/schema-drift › Dropping a quoted twin."""
     ds, run = column_names

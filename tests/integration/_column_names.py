@@ -12,21 +12,26 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import owned_query_engine
 from tests.integration._dollar_names import drift, ingest, new_storage
 
-TWIN, LONE, DROP = "cn_twin", "cn_lone", "cn_drop"
+TWIN, LONE, DROP, TARGET, KEYED = "cn_twin", "cn_lone", "cn_drop", "cn_target", "cn_keyed"
+TABLES = [TWIN, LONE, DROP, TARGET, KEYED]
 
 #: Each table's rows; values tell which live column a query read.
 _ROWS = {
     TWIN: [(1, 10, 100, 1000, 7, 3), (2, 20, 200, 2000, 8, 4)],
     LONE: [(1, 5), (2, 6)],
     DROP: [(1, 100, 1000), (2, 200, 2000)],
+    TARGET: [(1, 5), (2, 6)],
+    KEYED: [(1, 2, 1), (2, 1, 2)],
 }
 _COLUMNS = {
     TWIN: 'id INTEGER PRIMARY KEY, A$B INTEGER, FOO INTEGER, "foo" INTEGER, "c$d" INTEGER, "Unit Price" INTEGER',
     LONE: 'id INTEGER PRIMARY KEY, "foo" INTEGER',
     DROP: 'id INTEGER PRIMARY KEY, FOO INTEGER, "foo" INTEGER',
+    TARGET: 'id INTEGER PRIMARY KEY, v INTEGER',
+    KEYED: f'id INTEGER PRIMARY KEY, FOO INTEGER, "foo" INTEGER NOT NULL UNIQUE REFERENCES {TARGET}(id)',
 }
 
-#: Creates and fills the three tables, one row per statement.
+#: Creates and fills the tables, one row per statement.
 DDL = [
     *(f"CREATE TABLE {t} ({cols})" for t, cols in _COLUMNS.items()),
     *(f"INSERT INTO {t} VALUES ({', '.join(map(str, row))})" for t, rows in _ROWS.items() for row in rows),
@@ -36,7 +41,7 @@ DROP_QUOTED_TWIN = f'ALTER TABLE {DROP} DROP COLUMN "foo"'
 
 async def _ingested(ds: DatasourceConfig, path: str) -> YAMLStorage:
     storage = await new_storage(ds, path)
-    result = await ingest(ds, storage, include_tables=[TWIN, LONE, DROP])
+    result = await ingest(ds, storage, include_tables=TABLES)
     assert result.errors == [], result.errors
     return storage
 
@@ -59,7 +64,7 @@ async def _values(storage: YAMLStorage, query: dict[str, Any]) -> list[Any]:
 
 async def _unchanged_by_reingest(ds: DatasourceConfig, storage: YAMLStorage, *names: str) -> None:
     before = [(await _dataset(storage, n)).model_dump() for n in names]
-    again = await ingest(ds, storage, include_tables=[TWIN, LONE, DROP])
+    again = await ingest(ds, storage, include_tables=TABLES)
     assert again.errors == []
     assert [a.dataset_name for a in again.additions if a.created or a.has_changes] == []
     assert again.to_delete == []
@@ -103,6 +108,19 @@ async def check_unit_price_column(ds: DatasourceConfig, *, path: str) -> None:
     assert _expressions(await _dataset(storage, TWIN))["Unit Price"] is None
     assert await _values(storage, {"dimensions": [f'{TWIN}."Unit Price"']}) == [3, 4]
     assert await _values(storage, {"metrics": [f'sum({TWIN}."Unit Price")']}) == [7]
+
+
+async def check_keyed_quoted_twin(ds: DatasourceConfig, *, path: str) -> None:
+    """A unique key and a foreign key on the quoted twin ``"foo"`` key its field ``foo_2``, not ``foo``."""
+    storage = await _ingested(ds, path)
+    keyed = await _dataset(storage, KEYED)
+    assert keyed.unique_keys == [["foo_2"]]
+    assert [(r.from_columns, r.to_columns) for r in keyed.relationships] == [(["foo_2"], ["id"])]
+    # Row 1 reaches ``TARGET`` row 1 through ``"foo"`` and row 2 through ``FOO``.
+    assert await _values(storage, {"population": KEYED, "dimensions": [f"{KEYED}.{TARGET}.v"],
+                                   "filters": [f"{KEYED}.id = 1"]}) == [5]
+    assert await drift(storage, ds=ds, dataset=KEYED) == []
+    await _unchanged_by_reingest(ds, storage, KEYED)
 
 
 async def check_dropped_quoted_twin(ds: DatasourceConfig, *, path: str, run: Callable[[str], None]) -> None:

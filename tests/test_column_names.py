@@ -202,6 +202,50 @@ async def test_reserved_words_leading_digits_and_mixed_case_on_postgres(postgres
             await _assert_odd_names(engine)
 
 
+RENAMED_KEYS = (
+    'CREATE TABLE p (id INTEGER PRIMARY KEY, "Code" TEXT, code TEXT UNIQUE, region TEXT)',
+    'CREATE TABLE t (id INTEGER PRIMARY KEY, "Ref" INTEGER, ref INTEGER REFERENCES p(id), '
+    'code_ref TEXT REFERENCES p(code))',
+    "INSERT INTO p VALUES (1, 'X', 'a', 'north'), (2, 'Y', 'b', 'south')",
+    "INSERT INTO t VALUES (10, 2, 1, 'b')",
+)
+
+
+async def test_a_foreign_key_on_a_renamed_column_keys_its_field(postgresql_proc: Any, tmp_path: Path) -> None:
+    with pg_database(postgresql_proc, statements=RENAMED_KEYS, name=DS) as ds:
+        async with engine_over(ds, tmp_path) as (storage, engine):
+            await ingest(ds, storage)
+            t = await must_get(storage, "t")
+            assert sorted((r.from_columns, r.to_columns) for r in t.relationships) == [
+                (["code_ref"], ["code_2"]), (["ref_2"], ["id"])]
+            # ``ref`` = 1 and ``code_ref`` = 'b' reach different rows than ``"Ref"`` = 2 and ``"Code"`` would.
+            assert await values(engine, {"dimensions": ["t.ref_2.region"]}) == ["north"]
+            assert await values(engine, {"dimensions": ["t.code_ref.region"]}) == ["south"]
+            await assert_reingest_changes_nothing(ds, storage, "t")
+            assert await engine.validate_datasets(data_source=DS) == []
+
+
+class _UnreadableTable(DelegatingSqlClient):
+    """Test double: a client whose column reads of table ``p`` fail."""
+
+    async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
+        if location.name == "p":
+            raise RuntimeError("columns of p cannot be read")
+        return await super().reflect_columns(location)
+
+
+async def test_an_unreadable_foreign_key_target_does_not_stop_its_source(tmp_path: Path) -> None:
+    ds = local_datasource(tmp_path, "duckdb", ("CREATE TABLE p (id INTEGER PRIMARY KEY)",
+                                               "CREATE TABLE t (id INTEGER PRIMARY KEY, ref INTEGER REFERENCES p(id))"))
+    async with engine_over(ds, tmp_path) as (storage, engine):
+        result = await ingest_datasource_idempotent(
+            datasource=ds, storage=storage, client=_UnreadableTable(inner=engine.client_for(ds)))
+        assert [s.table_name for s in result.skipped] == ["p"]
+        t = await must_get(storage, "t")
+        assert [f.name for f in t.fields] == ["id", "ref"]
+        assert t.relationships == []
+
+
 async def test_a_dotted_column_name(tmp_path: Path) -> None:
     ds = local_datasource(tmp_path, "duckdb", ('CREATE TABLE t (id INTEGER PRIMARY KEY, "tax.rate" DOUBLE)',
                                                "INSERT INTO t VALUES (1, 0.1), (2, 0.3)"))

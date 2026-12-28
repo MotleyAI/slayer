@@ -198,10 +198,10 @@ class ResultColumnType(BaseModel):
 
 
 class ReflectedForeignKey(BaseModel):
-    columns: list[str]
+    columns: list[LiveName]
     referred_schema: str | None = None
     referred_table: LiveName
-    referred_columns: list[str]
+    referred_columns: list[LiveName]
 
 
 class KeyReadFailure(BaseModel):

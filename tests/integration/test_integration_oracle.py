@@ -2293,6 +2293,11 @@ async def test_a_column_with_a_space_is_summed(column_names: DatasourceConfig, t
     await column_names_fixture.check_unit_price_column(column_names, path=str(tmp_path))
 
 
+async def test_keys_on_a_quoted_twin_key_its_field(column_names: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/field-expressions › Every writer stores a field that reads back as its live column."""
+    await column_names_fixture.check_keyed_quoted_twin(column_names, path=str(tmp_path))
+
+
 # ---------------------------------------------------------------------------
 # Shapes whose SQL holds SLayer's minted `_`-leading names
 # ---------------------------------------------------------------------------
