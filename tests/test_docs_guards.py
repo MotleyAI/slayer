@@ -209,12 +209,13 @@ NAV_SECTIONS: dict[str, set[str]] = {
     },
     "Agent context": {"concepts/memories.md", "concepts/search.md", "configuration/search.md"},
     "Import and export": {
-        "dbt/dbt_import.md", "dbt/slayer_vs_dbt.md", "cube/cube_import.md", "osi/osi_import.md", "osi/osi_export.md",
+        "dbt/dbt_import.md", "dbt/slayer_vs_dbt.md", "cube/cube_import.md", "lookml/lookml_import.md",
+        "osi/osi_import.md", "osi/osi_export.md",
     },
     "Operate": {
         "configuration/storage.md", "reference/opentelemetry.md",
         "upgrading/2.0.md", "upgrading/stored-format.md", "upgrading/sql-interfaces.md",
-        "upgrading/help-and-search.md",
+        "upgrading/help-and-search.md", "upgrading/joined-populations.md",
     },
     "Build with Python": {
         "reference/python-client.md", "concepts/row-level-security.md", "concepts/query-cache.md",

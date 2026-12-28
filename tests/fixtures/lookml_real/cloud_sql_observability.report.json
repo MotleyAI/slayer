@@ -1,0 +1,584 @@
+[
+  {
+    "category": "include",
+    "file": "mysql_observability.model.lkml",
+    "message": "include '/dashboards/mysql_observability.dashboard.lookml' of mysql_observability.model.lkml matches no file.",
+    "model": "mysql_observability",
+    "severity": "info"
+  },
+  {
+    "category": "include",
+    "file": "operational_intelligence_cloud_sql.model.lkml",
+    "message": "include '/dashboards/database_observability.dashboard.lookml' of operational_intelligence_cloud_sql.model.lkml matches no file.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info"
+  },
+  {
+    "category": "include",
+    "file": "postgres_observability.model.lkml",
+    "message": "include '/dashboards/postgres_observability.dashboard.lookml' of postgres_observability.model.lkml matches no file.",
+    "model": "postgres_observability",
+    "severity": "info"
+  },
+  {
+    "category": "variables",
+    "field": "pop_compare_to",
+    "message": "Parameter 'pop_compare_to' of view 'events_statements_summary_by_digest' is the variable events_statements_summary_by_digest_pop_compare_to, as global_status, host_cache, threads declares 'pop_compare_to' too.",
+    "severity": "info",
+    "view": "events_statements_summary_by_digest"
+  },
+  {
+    "category": "variables",
+    "field": "pop_compare_to",
+    "message": "Parameter 'pop_compare_to' of view 'global_status' is the variable global_status_pop_compare_to, as events_statements_summary_by_digest, host_cache, threads declares 'pop_compare_to' too.",
+    "severity": "info",
+    "view": "global_status"
+  },
+  {
+    "category": "variables",
+    "field": "pop_compare_to",
+    "message": "Parameter 'pop_compare_to' of view 'host_cache' is the variable host_cache_pop_compare_to, as events_statements_summary_by_digest, global_status, threads declares 'pop_compare_to' too.",
+    "severity": "info",
+    "view": "host_cache"
+  },
+  {
+    "category": "variables",
+    "field": "pop_compare_to",
+    "message": "Parameter 'pop_compare_to' of view 'threads' is the variable threads_pop_compare_to, as events_statements_summary_by_digest, global_status, host_cache declares 'pop_compare_to' too.",
+    "severity": "info",
+    "view": "threads"
+  },
+  {
+    "category": "variables",
+    "field": "pop_date_filter",
+    "message": "Parameter 'pop_date_filter' of view 'events_statements_summary_by_digest' is the variable events_statements_summary_by_digest_pop_date_filter, as global_status, host_cache, statement_history_snapshot, threads declares 'pop_date_filter' too.",
+    "severity": "info",
+    "view": "events_statements_summary_by_digest"
+  },
+  {
+    "category": "variables",
+    "field": "pop_date_filter",
+    "message": "Parameter 'pop_date_filter' of view 'global_status' is the variable global_status_pop_date_filter, as events_statements_summary_by_digest, host_cache, statement_history_snapshot, threads declares 'pop_date_filter' too.",
+    "severity": "info",
+    "view": "global_status"
+  },
+  {
+    "category": "variables",
+    "field": "pop_date_filter",
+    "message": "Parameter 'pop_date_filter' of view 'host_cache' is the variable host_cache_pop_date_filter, as events_statements_summary_by_digest, global_status, statement_history_snapshot, threads declares 'pop_date_filter' too.",
+    "severity": "info",
+    "view": "host_cache"
+  },
+  {
+    "category": "variables",
+    "field": "pop_date_filter",
+    "message": "Parameter 'pop_date_filter' of view 'statement_history_snapshot' is the variable statement_history_snapshot_pop_date_filter, as events_statements_summary_by_digest, global_status, host_cache, threads declares 'pop_date_filter' too.",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "variables",
+    "field": "pop_date_filter",
+    "message": "Parameter 'pop_date_filter' of view 'threads' is the variable threads_pop_date_filter, as events_statements_summary_by_digest, global_status, host_cache, statement_history_snapshot declares 'pop_date_filter' too.",
+    "severity": "info",
+    "view": "threads"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "events_statements_summary_by_digest_view",
+    "file": "views/raw/events_statements_summary_by_digest.view.lkml",
+    "fragment": "view: events_statements_summary_by_digest { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      public.pg_stat_statements\n    {% else %}\n      performance_schema.events_statements_summary_by_digest\n    {% endif %} ;; }",
+    "message": "View 'events_statements_summary_by_digest' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      public.pg_stat_statements\\n    {% else %}\\n      performance_schema.events_statements_summary_by_digest\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "mysql_observability",
+    "severity": "dropped",
+    "view": "events_statements_summary_by_digest"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "global_status_view",
+    "file": "views/raw/global_status.view.lkml",
+    "fragment": "view: global_status { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      (\n        SELECT 'Threads_connected' AS VARIABLE_NAME, CAST(count(*) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_activity\n        UNION ALL\n        SELECT 'Aborted_connects' AS VARIABLE_NAME, '0' AS VARIABLE_VALUE\n        UNION ALL\n        SELECT 'Innodb_buffer_pool_read...",
+    "message": "View 'global_status' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      (\\n        SELECT 'Threads_connected' AS VARIABLE_NAME, CAST(count(*) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_activity\\n        UNION ALL\\n        SELECT 'Aborted_connects' AS VARIABLE_NAME, '0' AS VARIABLE_VALUE\\n        UNION ALL\\n        SELECT 'Innodb_buffer_pool_reads' AS VARIABLE_NAME, CAST(COALESCE(sum(blks_read), 0) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_database\\n        UNION ALL\\n        SELECT 'Innodb_buffer_pool_read_requests' AS VARIABLE_NAME, CAST(COALESCE(sum(blks_hit) + sum(blks_read), 1) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_database\\n      )\\n    {% else %}\\n      performance_schema.global_status\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "mysql_observability",
+    "severity": "dropped",
+    "view": "global_status"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "host_cache_view",
+    "file": "views/raw/host_cache.view.lkml",
+    "fragment": "view: host_cache { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' or 'mysql' == 'postgres' %}\n      (\n        SELECT DISTINCT\n          CAST(client_addr AS VARCHAR) AS IP,\n          COALESCE(client_hostname, CAST(client_addr AS VARCHAR)) AS HOST\n        FROM pg_stat_activity\n        WHERE client_addr IS NOT NULL\n      )\n    {% else %}\n      (\n   ...",
+    "message": "View 'host_cache' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' or 'mysql' == 'postgres' %}\\n      (\\n        SELECT DISTINCT\\n          CAST(client_addr AS VARCHAR) AS IP,\\n          COALESCE(client_hostname, CAST(client_addr AS VARCHAR)) AS HOST\\n        FROM pg_stat_activity\\n        WHERE client_addr IS NOT NULL\\n      )\\n    {% else %}\\n      (\\n        SELECT DISTINCT\\n          SUBSTRING_INDEX(PROCESSLIST_HOST, ':', 1) AS IP,\\n          SUBSTRING_INDEX(PROCESSLIST_HOST, ':', 1) AS HOST\\n        FROM performance_schema.threads\\n        WHERE PROCESSLIST_HOST IS NOT NULL AND PROCESSLIST_HOST != ''\\n      )\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "mysql_observability",
+    "severity": "dropped",
+    "view": "host_cache"
+  },
+  {
+    "category": "persistence",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { datagroup_trigger: hourly_telemetry_datagroup }",
+    "message": "View 'statement_history_snapshot' declares datagroup_trigger; SLayer reads the derived table's query each time, so persistence changes nothing.",
+    "model": "mysql_observability",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "persistence",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { create_process: { sql_steps: [{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n          CREATE TABLE ${SQL_TABLE_NAME} (\n            pk VARCHAR(255) PRIMARY KEY,\n            instance_id VARCHAR(64),\n            engine_type VARCHAR(32),\n            database_name VARCHAR(128),\n            digest VARCHAR(64),\n            query_t...",
+    "message": "View 'statement_history_snapshot' declares create_process; SLayer reads the derived table's query each time, so persistence changes nothing.",
+    "model": "mysql_observability",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { derived_table: { datagroup_trigger: hourly_telemetry_datagroup create_process: { sql_steps: [{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n          CREATE TABLE ${SQL_TABLE_NAME} (\n            pk VARCHAR(255) PRIMARY KEY,\n            instance_id VARCHAR(64),\n            engine_type VARCHAR(32),\n            database_name VA...",
+    "message": "View 'statement_history_snapshot' was not imported: its derived table is built by create_process, which SLayer has no form for.",
+    "model": "mysql_observability",
+    "severity": "dropped",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "threads_view",
+    "file": "views/raw/threads.view.lkml",
+    "fragment": "view: threads { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      (\n        SELECT\n          pid AS THREAD_ID,\n          pid AS PROCESSLIST_ID,\n          application_name AS NAME,\n          backend_type AS TYPE,\n          usename AS PROCESSLIST_USER,\n          client_addr AS PROCESSLIST_HOST,\n          datname AS PROCESSLIST_DB,\n          s...",
+    "message": "View 'threads' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      (\\n        SELECT\\n          pid AS THREAD_ID,\\n          pid AS PROCESSLIST_ID,\\n          application_name AS NAME,\\n          backend_type AS TYPE,\\n          usename AS PROCESSLIST_USER,\\n          client_addr AS PROCESSLIST_HOST,\\n          datname AS PROCESSLIST_DB,\\n          state AS PROCESSLIST_COMMAND,\\n          CAST(EXTRACT(epoch FROM (clock_timestamp() - query_start)) AS INTEGER) AS PROCESSLIST_TIME,\\n          state AS PROCESSLIST_STATE\\n        FROM pg_stat_activity\\n      )\\n    {% else %}\\n      performance_schema.threads\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "mysql_observability",
+    "severity": "dropped",
+    "view": "threads"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "events_statements_summary_by_digest_view",
+    "file": "views/raw/events_statements_summary_by_digest.view.lkml",
+    "fragment": "view: events_statements_summary_by_digest { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      public.pg_stat_statements\n    {% else %}\n      performance_schema.events_statements_summary_by_digest\n    {% endif %} ;; }",
+    "message": "View 'events_statements_summary_by_digest' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      public.pg_stat_statements\\n    {% else %}\\n      performance_schema.events_statements_summary_by_digest\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped",
+    "view": "events_statements_summary_by_digest"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "global_status_view",
+    "file": "views/raw/global_status.view.lkml",
+    "fragment": "view: global_status { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      (\n        SELECT 'Threads_connected' AS VARIABLE_NAME, CAST(count(*) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_activity\n        UNION ALL\n        SELECT 'Aborted_connects' AS VARIABLE_NAME, '0' AS VARIABLE_VALUE\n        UNION ALL\n        SELECT 'Innodb_buffer_pool_read...",
+    "message": "View 'global_status' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      (\\n        SELECT 'Threads_connected' AS VARIABLE_NAME, CAST(count(*) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_activity\\n        UNION ALL\\n        SELECT 'Aborted_connects' AS VARIABLE_NAME, '0' AS VARIABLE_VALUE\\n        UNION ALL\\n        SELECT 'Innodb_buffer_pool_reads' AS VARIABLE_NAME, CAST(COALESCE(sum(blks_read), 0) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_database\\n        UNION ALL\\n        SELECT 'Innodb_buffer_pool_read_requests' AS VARIABLE_NAME, CAST(COALESCE(sum(blks_hit) + sum(blks_read), 1) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_database\\n      )\\n    {% else %}\\n      performance_schema.global_status\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped",
+    "view": "global_status"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "host_cache_view",
+    "file": "views/raw/host_cache.view.lkml",
+    "fragment": "view: host_cache { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' or 'mysql' == 'postgres' %}\n      (\n        SELECT DISTINCT\n          CAST(client_addr AS VARCHAR) AS IP,\n          COALESCE(client_hostname, CAST(client_addr AS VARCHAR)) AS HOST\n        FROM pg_stat_activity\n        WHERE client_addr IS NOT NULL\n      )\n    {% else %}\n      (\n   ...",
+    "message": "View 'host_cache' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' or 'mysql' == 'postgres' %}\\n      (\\n        SELECT DISTINCT\\n          CAST(client_addr AS VARCHAR) AS IP,\\n          COALESCE(client_hostname, CAST(client_addr AS VARCHAR)) AS HOST\\n        FROM pg_stat_activity\\n        WHERE client_addr IS NOT NULL\\n      )\\n    {% else %}\\n      (\\n        SELECT DISTINCT\\n          SUBSTRING_INDEX(PROCESSLIST_HOST, ':', 1) AS IP,\\n          SUBSTRING_INDEX(PROCESSLIST_HOST, ':', 1) AS HOST\\n        FROM performance_schema.threads\\n        WHERE PROCESSLIST_HOST IS NOT NULL AND PROCESSLIST_HOST != ''\\n      )\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped",
+    "view": "host_cache"
+  },
+  {
+    "category": "persistence",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { datagroup_trigger: hourly_telemetry_datagroup }",
+    "message": "View 'statement_history_snapshot' declares datagroup_trigger; SLayer reads the derived table's query each time, so persistence changes nothing.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "persistence",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { create_process: { sql_steps: [{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n          CREATE TABLE ${SQL_TABLE_NAME} (\n            pk VARCHAR(255) PRIMARY KEY,\n            instance_id VARCHAR(64),\n            engine_type VARCHAR(32),\n            database_name VARCHAR(128),\n            digest VARCHAR(64),\n            query_t...",
+    "message": "View 'statement_history_snapshot' declares create_process; SLayer reads the derived table's query each time, so persistence changes nothing.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { derived_table: { datagroup_trigger: hourly_telemetry_datagroup create_process: { sql_steps: [{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n          CREATE TABLE ${SQL_TABLE_NAME} (\n            pk VARCHAR(255) PRIMARY KEY,\n            instance_id VARCHAR(64),\n            engine_type VARCHAR(32),\n            database_name VA...",
+    "message": "View 'statement_history_snapshot' was not imported: its derived table is built by create_process, which SLayer has no form for.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "threads_view",
+    "file": "views/raw/threads.view.lkml",
+    "fragment": "view: threads { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      (\n        SELECT\n          pid AS THREAD_ID,\n          pid AS PROCESSLIST_ID,\n          application_name AS NAME,\n          backend_type AS TYPE,\n          usename AS PROCESSLIST_USER,\n          client_addr AS PROCESSLIST_HOST,\n          datname AS PROCESSLIST_DB,\n          s...",
+    "message": "View 'threads' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      (\\n        SELECT\\n          pid AS THREAD_ID,\\n          pid AS PROCESSLIST_ID,\\n          application_name AS NAME,\\n          backend_type AS TYPE,\\n          usename AS PROCESSLIST_USER,\\n          client_addr AS PROCESSLIST_HOST,\\n          datname AS PROCESSLIST_DB,\\n          state AS PROCESSLIST_COMMAND,\\n          CAST(EXTRACT(epoch FROM (clock_timestamp() - query_start)) AS INTEGER) AS PROCESSLIST_TIME,\\n          state AS PROCESSLIST_STATE\\n        FROM pg_stat_activity\\n      )\\n    {% else %}\\n      performance_schema.threads\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped",
+    "view": "threads"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "events_statements_summary_by_digest_view",
+    "file": "views/raw/events_statements_summary_by_digest.view.lkml",
+    "fragment": "view: events_statements_summary_by_digest { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      public.pg_stat_statements\n    {% else %}\n      performance_schema.events_statements_summary_by_digest\n    {% endif %} ;; }",
+    "message": "View 'events_statements_summary_by_digest' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      public.pg_stat_statements\\n    {% else %}\\n      performance_schema.events_statements_summary_by_digest\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "postgres_observability",
+    "severity": "dropped",
+    "view": "events_statements_summary_by_digest"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "global_status_view",
+    "file": "views/raw/global_status.view.lkml",
+    "fragment": "view: global_status { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      (\n        SELECT 'Threads_connected' AS VARIABLE_NAME, CAST(count(*) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_activity\n        UNION ALL\n        SELECT 'Aborted_connects' AS VARIABLE_NAME, '0' AS VARIABLE_VALUE\n        UNION ALL\n        SELECT 'Innodb_buffer_pool_read...",
+    "message": "View 'global_status' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      (\\n        SELECT 'Threads_connected' AS VARIABLE_NAME, CAST(count(*) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_activity\\n        UNION ALL\\n        SELECT 'Aborted_connects' AS VARIABLE_NAME, '0' AS VARIABLE_VALUE\\n        UNION ALL\\n        SELECT 'Innodb_buffer_pool_reads' AS VARIABLE_NAME, CAST(COALESCE(sum(blks_read), 0) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_database\\n        UNION ALL\\n        SELECT 'Innodb_buffer_pool_read_requests' AS VARIABLE_NAME, CAST(COALESCE(sum(blks_hit) + sum(blks_read), 1) AS VARCHAR) AS VARIABLE_VALUE FROM pg_stat_database\\n      )\\n    {% else %}\\n      performance_schema.global_status\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "postgres_observability",
+    "severity": "dropped",
+    "view": "global_status"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "host_cache_view",
+    "file": "views/raw/host_cache.view.lkml",
+    "fragment": "view: host_cache { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' or 'mysql' == 'postgres' %}\n      (\n        SELECT DISTINCT\n          CAST(client_addr AS VARCHAR) AS IP,\n          COALESCE(client_hostname, CAST(client_addr AS VARCHAR)) AS HOST\n        FROM pg_stat_activity\n        WHERE client_addr IS NOT NULL\n      )\n    {% else %}\n      (\n   ...",
+    "message": "View 'host_cache' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' or 'mysql' == 'postgres' %}\\n      (\\n        SELECT DISTINCT\\n          CAST(client_addr AS VARCHAR) AS IP,\\n          COALESCE(client_hostname, CAST(client_addr AS VARCHAR)) AS HOST\\n        FROM pg_stat_activity\\n        WHERE client_addr IS NOT NULL\\n      )\\n    {% else %}\\n      (\\n        SELECT DISTINCT\\n          SUBSTRING_INDEX(PROCESSLIST_HOST, ':', 1) AS IP,\\n          SUBSTRING_INDEX(PROCESSLIST_HOST, ':', 1) AS HOST\\n        FROM performance_schema.threads\\n        WHERE PROCESSLIST_HOST IS NOT NULL AND PROCESSLIST_HOST != ''\\n      )\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "postgres_observability",
+    "severity": "dropped",
+    "view": "host_cache"
+  },
+  {
+    "category": "persistence",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { datagroup_trigger: hourly_telemetry_datagroup }",
+    "message": "View 'statement_history_snapshot' declares datagroup_trigger; SLayer reads the derived table's query each time, so persistence changes nothing.",
+    "model": "postgres_observability",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "persistence",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { create_process: { sql_steps: [{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n          CREATE TABLE ${SQL_TABLE_NAME} (\n            pk VARCHAR(255) PRIMARY KEY,\n            instance_id VARCHAR(64),\n            engine_type VARCHAR(32),\n            database_name VARCHAR(128),\n            digest VARCHAR(64),\n            query_t...",
+    "message": "View 'statement_history_snapshot' declares create_process; SLayer reads the derived table's query each time, so persistence changes nothing.",
+    "model": "postgres_observability",
+    "severity": "info",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "statement_history_snapshot_view",
+    "file": "views/raw/statement_history_snapshot.view.lkml",
+    "fragment": "view: statement_history_snapshot { derived_table: { datagroup_trigger: hourly_telemetry_datagroup create_process: { sql_steps: [{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n          CREATE TABLE ${SQL_TABLE_NAME} (\n            pk VARCHAR(255) PRIMARY KEY,\n            instance_id VARCHAR(64),\n            engine_type VARCHAR(32),\n            database_name VA...",
+    "message": "View 'statement_history_snapshot' was not imported: its derived table is built by create_process, which SLayer has no form for.",
+    "model": "postgres_observability",
+    "severity": "dropped",
+    "view": "statement_history_snapshot"
+  },
+  {
+    "category": "view_dropped",
+    "dataset_name": "threads_view",
+    "file": "views/raw/threads.view.lkml",
+    "fragment": "view: threads { sql_table_name: {% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\n      (\n        SELECT\n          pid AS THREAD_ID,\n          pid AS PROCESSLIST_ID,\n          application_name AS NAME,\n          backend_type AS TYPE,\n          usename AS PROCESSLIST_USER,\n          client_addr AS PROCESSLIST_HOST,\n          datname AS PROCESSLIST_DB,\n          s...",
+    "message": "View 'threads' was not imported: its sql_table_name \"{% if _dialect._name == 'google_cloud_postgres' or _dialect._name == 'postgres' %}\\n      (\\n        SELECT\\n          pid AS THREAD_ID,\\n          pid AS PROCESSLIST_ID,\\n          application_name AS NAME,\\n          backend_type AS TYPE,\\n          usename AS PROCESSLIST_USER,\\n          client_addr AS PROCESSLIST_HOST,\\n          datname AS PROCESSLIST_DB,\\n          state AS PROCESSLIST_COMMAND,\\n          CAST(EXTRACT(epoch FROM (clock_timestamp() - query_start)) AS INTEGER) AS PROCESSLIST_TIME,\\n          state AS PROCESSLIST_STATE\\n        FROM pg_stat_activity\\n      )\\n    {% else %}\\n      performance_schema.threads\\n    {% endif %}\" is chosen by Liquid or a reference, which SLayer has no form for in a table name.",
+    "model": "postgres_observability",
+    "severity": "dropped",
+    "view": "threads"
+  },
+  {
+    "category": "names",
+    "explore": "events_statements_summary_by_digest",
+    "message": "Explore 'events_statements_summary_by_digest' is declared by several models, so model 'mysql_observability''s imports as 'mysql_observability_events_statements_summary_by_digest'.",
+    "model": "mysql_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "mysql_observability_events_statements_summary_by_digest",
+    "explore": "events_statements_summary_by_digest",
+    "file": "explores/events_statements_summary_by_digest.explore.lkml",
+    "fragment": "explore: events_statements_summary_by_digest { from: events_statements_summary_by_digest }",
+    "message": "Explore 'events_statements_summary_by_digest' was not imported: its base view 'events_statements_summary_by_digest' did not import.",
+    "model": "mysql_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "global_status",
+    "message": "Explore 'global_status' is declared by several models, so model 'mysql_observability''s imports as 'mysql_observability_global_status'.",
+    "model": "mysql_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "mysql_observability_global_status",
+    "explore": "global_status",
+    "file": "explores/global_status.explore.lkml",
+    "fragment": "explore: global_status { from: global_status }",
+    "message": "Explore 'global_status' was not imported: its base view 'global_status' did not import.",
+    "model": "mysql_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "host_cache",
+    "message": "Explore 'host_cache' is declared by several models, so model 'mysql_observability''s imports as 'mysql_observability_host_cache'.",
+    "model": "mysql_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "mysql_observability_host_cache",
+    "explore": "host_cache",
+    "file": "explores/host_cache.explore.lkml",
+    "fragment": "explore: host_cache { from: host_cache }",
+    "message": "Explore 'host_cache' was not imported: its base view 'host_cache' did not import.",
+    "model": "mysql_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "statement_history_snapshot",
+    "message": "Explore 'statement_history_snapshot' is declared by several models, so model 'mysql_observability''s imports as 'mysql_observability_statement_history_snapshot'.",
+    "model": "mysql_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "mysql_observability_statement_history_snapshot",
+    "explore": "statement_history_snapshot",
+    "file": "explores/statement_history_snapshot.explore.lkml",
+    "fragment": "explore: statement_history_snapshot { from: statement_history_snapshot }",
+    "message": "Explore 'statement_history_snapshot' was not imported: its base view 'statement_history_snapshot' did not import.",
+    "model": "mysql_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "threads",
+    "message": "Explore 'threads' is declared by several models, so model 'mysql_observability''s imports as 'mysql_observability_threads'.",
+    "model": "mysql_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "mysql_observability_threads",
+    "explore": "threads",
+    "file": "explores/threads.explore.lkml",
+    "fragment": "explore: threads { from: threads }",
+    "message": "Explore 'threads' was not imported: its base view 'threads' did not import.",
+    "model": "mysql_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "events_statements_summary_by_digest",
+    "message": "Explore 'events_statements_summary_by_digest' is declared by several models, so model 'operational_intelligence_cloud_sql''s imports as 'operational_intelligence_cloud_sql_events_statements_summary_by_digest'.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "operational_intelligence_cloud_sql_events_statements_summary_by_digest",
+    "explore": "events_statements_summary_by_digest",
+    "file": "explores/events_statements_summary_by_digest.explore.lkml",
+    "fragment": "explore: events_statements_summary_by_digest { from: events_statements_summary_by_digest }",
+    "message": "Explore 'events_statements_summary_by_digest' was not imported: its base view 'events_statements_summary_by_digest' did not import.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "global_status",
+    "message": "Explore 'global_status' is declared by several models, so model 'operational_intelligence_cloud_sql''s imports as 'operational_intelligence_cloud_sql_global_status'.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "operational_intelligence_cloud_sql_global_status",
+    "explore": "global_status",
+    "file": "explores/global_status.explore.lkml",
+    "fragment": "explore: global_status { from: global_status }",
+    "message": "Explore 'global_status' was not imported: its base view 'global_status' did not import.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "host_cache",
+    "message": "Explore 'host_cache' is declared by several models, so model 'operational_intelligence_cloud_sql''s imports as 'operational_intelligence_cloud_sql_host_cache'.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "operational_intelligence_cloud_sql_host_cache",
+    "explore": "host_cache",
+    "file": "explores/host_cache.explore.lkml",
+    "fragment": "explore: host_cache { from: host_cache }",
+    "message": "Explore 'host_cache' was not imported: its base view 'host_cache' did not import.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "statement_history_snapshot",
+    "message": "Explore 'statement_history_snapshot' is declared by several models, so model 'operational_intelligence_cloud_sql''s imports as 'operational_intelligence_cloud_sql_statement_history_snapshot'.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "operational_intelligence_cloud_sql_statement_history_snapshot",
+    "explore": "statement_history_snapshot",
+    "file": "explores/statement_history_snapshot.explore.lkml",
+    "fragment": "explore: statement_history_snapshot { from: statement_history_snapshot }",
+    "message": "Explore 'statement_history_snapshot' was not imported: its base view 'statement_history_snapshot' did not import.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "threads",
+    "message": "Explore 'threads' is declared by several models, so model 'operational_intelligence_cloud_sql''s imports as 'operational_intelligence_cloud_sql_threads'.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "operational_intelligence_cloud_sql_threads",
+    "explore": "threads",
+    "file": "explores/threads.explore.lkml",
+    "fragment": "explore: threads { from: threads }",
+    "message": "Explore 'threads' was not imported: its base view 'threads' did not import.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "events_statements_summary_by_digest",
+    "message": "Explore 'events_statements_summary_by_digest' is declared by several models, so model 'postgres_observability''s imports as 'postgres_observability_events_statements_summary_by_digest'.",
+    "model": "postgres_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "postgres_observability_events_statements_summary_by_digest",
+    "explore": "events_statements_summary_by_digest",
+    "file": "explores/events_statements_summary_by_digest.explore.lkml",
+    "fragment": "explore: events_statements_summary_by_digest { from: events_statements_summary_by_digest }",
+    "message": "Explore 'events_statements_summary_by_digest' was not imported: its base view 'events_statements_summary_by_digest' did not import.",
+    "model": "postgres_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "global_status",
+    "message": "Explore 'global_status' is declared by several models, so model 'postgres_observability''s imports as 'postgres_observability_global_status'.",
+    "model": "postgres_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "postgres_observability_global_status",
+    "explore": "global_status",
+    "file": "explores/global_status.explore.lkml",
+    "fragment": "explore: global_status { from: global_status }",
+    "message": "Explore 'global_status' was not imported: its base view 'global_status' did not import.",
+    "model": "postgres_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "host_cache",
+    "message": "Explore 'host_cache' is declared by several models, so model 'postgres_observability''s imports as 'postgres_observability_host_cache'.",
+    "model": "postgres_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "postgres_observability_host_cache",
+    "explore": "host_cache",
+    "file": "explores/host_cache.explore.lkml",
+    "fragment": "explore: host_cache { from: host_cache }",
+    "message": "Explore 'host_cache' was not imported: its base view 'host_cache' did not import.",
+    "model": "postgres_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "statement_history_snapshot",
+    "message": "Explore 'statement_history_snapshot' is declared by several models, so model 'postgres_observability''s imports as 'postgres_observability_statement_history_snapshot'.",
+    "model": "postgres_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "postgres_observability_statement_history_snapshot",
+    "explore": "statement_history_snapshot",
+    "file": "explores/statement_history_snapshot.explore.lkml",
+    "fragment": "explore: statement_history_snapshot { from: statement_history_snapshot }",
+    "message": "Explore 'statement_history_snapshot' was not imported: its base view 'statement_history_snapshot' did not import.",
+    "model": "postgres_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "names",
+    "explore": "threads",
+    "message": "Explore 'threads' is declared by several models, so model 'postgres_observability''s imports as 'postgres_observability_threads'.",
+    "model": "postgres_observability",
+    "severity": "info"
+  },
+  {
+    "category": "explore_dropped",
+    "dataset_name": "postgres_observability_threads",
+    "explore": "threads",
+    "file": "explores/threads.explore.lkml",
+    "fragment": "explore: threads { from: threads }",
+    "message": "Explore 'threads' was not imported: its base view 'threads' did not import.",
+    "model": "postgres_observability",
+    "severity": "dropped"
+  },
+  {
+    "category": "presentation",
+    "dataset_name": "instance_dimension_lookup_view",
+    "field": "total_monitored_instances",
+    "file": "views/raw/instance_dimension_lookup.view.lkml",
+    "fragment": "measure: total_monitored_instances { type: count_distinct sql: ${instance_id} ;; description: Total number of distinct monitored Cloud SQL instances. ;; value_format_name: decimal_0 }",
+    "message": "Measure instance_dimension_lookup.total_monitored_instances keeps value_format_name in meta; SLayer has no such setting.",
+    "model": "mysql_observability",
+    "severity": "info",
+    "view": "instance_dimension_lookup"
+  },
+  {
+    "category": "presentation",
+    "dataset_name": "instance_dimension_lookup_view",
+    "field": "total_monitored_instances",
+    "file": "views/raw/instance_dimension_lookup.view.lkml",
+    "fragment": "measure: total_monitored_instances { type: count_distinct sql: ${instance_id} ;; description: Total number of distinct monitored Cloud SQL instances. ;; value_format_name: decimal_0 }",
+    "message": "Measure instance_dimension_lookup.total_monitored_instances keeps value_format_name in meta; SLayer has no such setting.",
+    "model": "operational_intelligence_cloud_sql",
+    "severity": "info",
+    "view": "instance_dimension_lookup"
+  },
+  {
+    "category": "presentation",
+    "dataset_name": "instance_dimension_lookup_view",
+    "field": "total_monitored_instances",
+    "file": "views/raw/instance_dimension_lookup.view.lkml",
+    "fragment": "measure: total_monitored_instances { type: count_distinct sql: ${instance_id} ;; description: Total number of distinct monitored Cloud SQL instances. ;; value_format_name: decimal_0 }",
+    "message": "Measure instance_dimension_lookup.total_monitored_instances keeps value_format_name in meta; SLayer has no such setting.",
+    "model": "postgres_observability",
+    "severity": "info",
+    "view": "instance_dimension_lookup"
+  }
+]

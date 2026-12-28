@@ -21,7 +21,7 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Model data", ("datasets", "semantic-models", "ontologies", "ontology-mappings")),
     ("Query and explore", ("query", "compile", "inspect", "search", "recommend-population", "memory")),
     ("Run a server", ("serve", "mcp", "pg-serve", "flight-serve")),
-    ("Import and export", ("import-dbt", "import-cube", "import-osi", "export-osi", "ossie-roundtrip")),
+    ("Import and export", ("import-dbt", "import-cube", "import-lookml", "import-osi", "export-osi", "ossie-roundtrip")),
     ("Maintain", ("storage", "usage-reporting", "otel")),
 )
 # Options documented once under "Common options" and left out of every per-command table.

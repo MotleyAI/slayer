@@ -1345,6 +1345,53 @@ class JoinedColumns(BaseModel):
     identity: str
 
 
+class RepeatedRows(BaseModel):
+    """Rows of ``alias`` a joined relation may repeat: the join adding ``joined`` (its ``condition`` as written) may
+    match one of its rows more than once; ``read`` is how a column reading them is written over the joined relation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    alias: str
+    joined: str
+    condition: str
+    read: str = ""
+
+
+class RowRepetition(BaseModel):
+    """Which aliases' rows a joined relation's joins may repeat (semantics Axiom 16): each rule ``(alias, by)`` says the
+    aliases ``by`` match at most one row of ``alias``; ``joins`` is each alias's join as written."""
+
+    model_config = ConfigDict(frozen=True)
+
+    aliases: tuple[str, ...]
+    rules: tuple[tuple[str, frozenset[str]], ...] = ()
+    joins: dict[str, str] = {}
+
+    def _reached(self, read: frozenset[str]) -> set[str]:
+        reached = set(read)
+        grew = True
+        while grew:
+            grew = False
+            for alias, by in self.rules:
+                if alias not in reached and by <= reached:
+                    reached.add(alias)
+                    grew = True
+        return reached
+
+    def repeated(self, read: frozenset[str]) -> RepeatedRows | None:
+        """How rows of the aliases ``read`` may be repeated: ``None`` when every other alias matches at most one."""
+        if not read:
+            return None
+        reached = self._reached(read)
+        other = next((a for a in self.aliases if a not in reached), None)
+        if other is None:
+            return None
+        alias = next((a for a in self.aliases if a in read and len(self._reached(frozenset({a}))) < len(self.aliases)),
+                     next(a for a in self.aliases if a in read))
+        joined = other if other in self.joins else alias
+        return RepeatedRows(alias=alias, joined=joined, condition=self.joins.get(joined, ""))
+
+
 def empty_value(*, agg: str, definition: Aggregation | None, element_type: DataType | None = None) -> EmptyValue:
     """``agg``'s value over no rows (``element_type``: a list aggregation's input type); a declared ``expression``
     overrides the built-in's."""
@@ -1526,6 +1573,8 @@ class DatasetRelationship(DatasetPart):
     _query_local: bool = PrivateAttr(default=False)
     # Runtime-only: a stage edge inherited on pass-through keys, with the edge it derives from.
     _inherited_from: RelationshipOrigin | None = PrivateAttr(default=None)
+    # Runtime-only: the source name an inherited edge gave up to another edge of its stage.
+    _lost_name: str | None = PrivateAttr(default=None)
     # Runtime-only: the condition as the datasource's own SQL once resolved, or why it cannot run there.
     _native_condition: str | None = PrivateAttr(default=None)
     _native_instant: str | None = PrivateAttr(default=None)
@@ -1558,9 +1607,14 @@ class DatasetRelationship(DatasetPart):
     def inherited_from(self) -> RelationshipOrigin | None:
         return self._inherited_from
 
-    def as_inherited(self, origin: RelationshipOrigin) -> "DatasetRelationship":
+    @property
+    def lost_name(self) -> str | None:
+        return self._lost_name
+
+    def as_inherited(self, origin: RelationshipOrigin, *, lost_name: str | None = None) -> "DatasetRelationship":
         out = self.model_copy()
         out._inherited_from = origin
+        out._lost_name = lost_name
         return out
 
     @property
@@ -2081,6 +2135,12 @@ class SlayerDataset(DatasetPart):
     _restricts_rows: bool = PrivateAttr(default=False)
     # Runtime-only: a joined population's aliases (each its edge to that alias's rows) and their columns.
     _joined_columns: dict[str, JoinedColumns] = PrivateAttr(default_factory=dict)
+    # Runtime-only: a joined population's joint rows, each alias set's dataset by its aliases.
+    _joint_rows: dict[frozenset[str], str] = PrivateAttr(default_factory=dict)
+    # Runtime-only: which aliases' rows a joined population's joins may repeat.
+    _repetition: RowRepetition | None = PrivateAttr(default=None)
+    # Runtime-only: each column of a stage that reads rows a join may have repeated.
+    _repeated_rows: dict[str, RepeatedRows] = PrivateAttr(default_factory=dict)
     # Runtime-only: a raw-row stage's carried aliases (each its edge), their rows, and each one's identity column and
     # ``(column, field)`` pairs.
     _carried_aliases: tuple[str, ...] = PrivateAttr(default=())
@@ -2510,6 +2570,41 @@ class SlayerDataset(DatasetPart):
     def with_joined_columns(self, columns: dict[str, JoinedColumns]) -> "SlayerDataset":
         out = self.model_copy()
         out._joined_columns = dict(columns)
+        return out
+
+    @property
+    def repetition(self) -> RowRepetition | None:
+        """A joined population's repetition rules; ``None`` for any other dataset."""
+        return self._repetition
+
+    def with_repetition(self, repetition: RowRepetition) -> "SlayerDataset":
+        out = self.model_copy()
+        out._repetition = repetition
+        return out
+
+    @property
+    def repeated_rows(self) -> dict[str, RepeatedRows]:
+        """A stage's columns reading rows a join may have repeated, by column."""
+        return self._repeated_rows
+
+    def with_repeated_rows(self, repeated: dict[str, RepeatedRows]) -> "SlayerDataset":
+        out = self.model_copy()
+        out._repeated_rows = dict(repeated)
+        return out
+
+    @property
+    def joint_members(self) -> tuple[str, ...]:
+        """The aliases whose joint rows this dataset is, holding their fields as its own; empty for any other."""
+        return self.joined_aliases if self._alias_key is not None else ()
+
+    @property
+    def joint_rows(self) -> dict[frozenset[str], str]:
+        """A joined population's joint rows: the dataset of each set of two or more aliases, by those aliases."""
+        return self._joint_rows
+
+    def with_joint_rows(self, joints: dict[frozenset[str], str]) -> "SlayerDataset":
+        out = self.model_copy()
+        out._joint_rows = dict(joints)
         return out
 
     @property

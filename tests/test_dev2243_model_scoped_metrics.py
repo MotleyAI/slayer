@@ -588,6 +588,7 @@ AGG_QUERY_REFUSALS = [
     pytest.param("AGG(orders.amount)", "AggArgumentError", "AGG takes a dataset metric", id="field"),
     pytest.param("AGG(orders.total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric",
                  id="other-expression"),
+    pytest.param("AGG(sum(orders.amount))", "AggArgumentError", "AGG takes a dataset metric", id="aggregate"),
 ]
 
 
@@ -617,7 +618,8 @@ async def test_agg_of_a_model_scoped_metric_in_a_query_is_refused(shop: SlayerQu
     ("AGG(orders.amount)", "AggArgumentError", "AGG takes a dataset metric"),
     (f"AGG({RPC})", "AggArgumentError", "AGG takes a dataset metric"),
     ("AGG(orders.total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric"),
-], ids=["field", "model-scoped-metric", "other-expression"])
+    ("AGG(SUM(orders.amount))", "AggArgumentError", "AGG takes a dataset metric"),
+], ids=["field", "model-scoped-metric", "other-expression", "aggregate"])
 async def test_an_agg_refusal_in_a_model_scoped_metric_at_save(shop: SlayerQueryEngine, sql: str, error_name: str,
                                                                phrase: str) -> None:
     """Every AGG refusal at save."""
@@ -628,7 +630,8 @@ async def test_an_agg_refusal_in_a_model_scoped_metric_at_save(shop: SlayerQuery
 @pytest.mark.parametrize(("expression", "error_name", "phrase"), [
     ("AGG(amount)", "AggArgumentError", "AGG takes a dataset metric"),
     ("AGG(total_revenue + 1)", "AggArgumentError", "AGG takes a dataset metric"),
-], ids=["field", "other-expression"])
+    ("AGG(SUM(amount))", "AggArgumentError", "AGG takes a dataset metric"),
+], ids=["field", "other-expression", "aggregate"])
 async def test_an_agg_refusal_in_a_stored_dataset_metric_at_save(standalone: SlayerQueryEngine, expression: str,
                                                                  error_name: str, phrase: str) -> None:
     bad = orders_dataset(metrics=[DatasetMetric(name="bad_agg", expression=expression)])

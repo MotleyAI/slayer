@@ -496,6 +496,7 @@ carve_outs:
   - {name: measure_hint, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _aggregate_measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogMeasure, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogModel, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: measures, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
@@ -505,7 +506,10 @@ carve_outs:
   - {name: stage_columns, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's relation column"}
   - {name: from_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: to_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
+  - {name: model, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_of, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
@@ -523,6 +527,12 @@ carve_outs:
   - {name: _metric_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: dataset_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: is_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _measure_reads, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _reads_a_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: columns, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
+  - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: _column_name, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
@@ -558,6 +568,45 @@ carve_outs:
   - {name: joins, file: slayer/live_schema/schema_drift.py, reason: "SQL JOIN as an operation"}
   - {name: live_columns, file: slayer/live_schema/schema_drift.py, reason: "physical database or result-set column"}
   - {name: live_columns, file: slayer/live_schema/type_refinement.py, reason: "physical database or result-set column"}
+  - {name: model, file: slayer/lookml/converter.py, reason: "LookML's own word (foreign format)"}
+  - {name: model_builds, file: slayer/lookml/converter.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/converter.py, reason: "LookML's own word (foreign format)"}
+  - {name: _derived_column, file: slayer/lookml/derived.py, reason: "LookML's own word (foreign format)"}
+  - {name: column, file: slayer/lookml/derived.py, reason: "LookML's own word (foreign format)"}
+  - {name: columns, file: slayer/lookml/derived.py, reason: "LookML's own word (foreign format)"}
+  - {name: _JOIN_TYPES, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _drop_join, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _join_field, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _join_marker, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _join_view, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _joins, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: _readable_join, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: column, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: join, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: join_type, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: joins, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: measure, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/explores.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/importer.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/importer.py, reason: "LookML's own word (foreign format)"}
+  - {name: models_by_datasource, file: slayer/lookml/importer.py, reason: "LookML's own word (foreign format)"}
+  - {name: LookmlModel, file: slayer/lookml/models.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/models.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/models.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/report.py, reason: "LookML's own word (foreign format)"}
+  - {name: _MODEL_SUFFIX, file: slayer/lookml/resolver.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/resolver.py, reason: "LookML's own word (foreign format)"}
+  - {name: models, file: slayer/lookml/resolver.py, reason: "LookML's own word (foreign format)"}
+  - {name: _measure, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: _measure_expression, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: _measure_order, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: _single_measure, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: column, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: columns, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: derived_columns, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: measure, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: measures, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
+  - {name: model, file: slayer/lookml/views.py, reason: "LookML's own word (foreign format)"}
   - {name: columns, file: slayer/mcp/server.py, reason: "physical database or result-set column"}
   - {name: _columns, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/ontology/rewrite.py, reason: "physical database or result-set column"}

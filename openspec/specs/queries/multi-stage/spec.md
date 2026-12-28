@@ -159,8 +159,16 @@ edge on a path the stage reads. Each source edge at a position SHALL be inherite
 pass-through of `D.dᵢ` taking precedence over one of `T.tᵢ`, and an edge reaching a stage
 through several upstream stages SHALL still be inherited once.
 
-An inherited edge SHALL keep the source edge's name and target dataset (never re-resolved
-to a same-named stage), keep a stored edge's join type, and be a LEFT edge when inherited
+An inherited edge SHALL keep the source edge's target dataset (never re-resolved
+to a same-named stage) and its name, unless another edge the stage inherits carries that name:
+the one inherited in its declared direction SHALL then keep it when it is the only such edge,
+and every other SHALL be inherited unnamed, its hop spelled by its target dataset and its
+condition, if it has one, written with that spelling. Each stage SHALL judge this from the
+source relationships' own names and directions, whatever an earlier stage named its copies,
+and before any declared edge is considered. A hop out of the stage spelled by a name no
+inherited edge kept SHALL be refused as ambiguous, naming each edge that carried it and the
+stage as the query spells it. An inherited edge SHALL keep a stored edge's join type, and be
+a LEFT edge when inherited
 from a query-declared relationship. A hop into a stage over an edge the stage inherits SHALL
 be spelled by the stage's name; that edge's name, which its population's edge also carries,
 SHALL spell the hop only where no other edge incident to the dataset the hop leaves does.
@@ -204,6 +212,38 @@ model wherever it is consumed. They are derived on every read and never stored.
 #### Scenario: A hop into a stage over an inherited named edge is spelled by the stage
 - **WHEN** `orders` relates to `customers` by the relationship named `buyer`, a saved query-backed dataset `v1` over `orders` passes `orders.buyer.id` through as `id` and `orders.buyer.tier` as `tier` with the filter `orders.buyer.tier = 'gold'`, and a query over `orders` groups by `v1.tier` and counts `orders.*`
 - **THEN** it returns `(gold, 2)` and `(NULL, 2)`, `orders.buyer.tier` in the same query still reaches `customers`, and no hop is refused as ambiguous
+
+#### Scenario: A stage keyed through a named relationship reaches its target
+- **WHEN** `orders` relates to `customers` by the relationship named `customers`, stage `s1` (population `orders`) groups by `orders.customers.id` with `sum(orders.amount)` aliased `spend`, and the next stage (population `s1`) measures `sum(s1.spend)` grouped by `customers.region`, and separately by `s1.customers.region`
+- **THEN** each returns the totals the same stages return with the relationship unnamed, and no hop is refused as ambiguous
+
+#### Scenario: The name spells the declared direction, the dataset the other
+- **WHEN** the relationship is named `buyer`, `s1` groups by `orders.buyer.id`, and the next stage groups by `s1.buyer.region`, by `s1.customers.region`, and by `s1.orders.status`
+- **THEN** the first two reach `customers` and the third reaches `orders`, each with the values the unnamed relationship gives
+
+#### Scenario: A hop from the population into a stage keyed through a named relationship
+- **WHEN** the relationship is named `buyer`, `s1` groups by `orders.buyer.id` with `sum(orders.amount)` aliased `spend`, and the next stage (population `orders`) groups by `s1.spend` and counts `orders.*`
+- **THEN** it returns the rows the same stages return with the relationship unnamed
+
+#### Scenario: A reverse-inherited named edge keeps its name when alone
+- **WHEN** `orders` relates to `customers` by the relationship named `buyer`, stage `c` over `customers` has dimensions `id` and `region`, and the next stage (population `c`) measures `sum(orders.amount)`, and separately `sum(c.buyer.amount)`, by `c.region`
+- **THEN** both return the hand-computed totals
+
+#### Scenario: Two relationships sharing a name
+- **WHEN** `orders` relates to `customers` and `regions` relates to `calendar`, both by a relationship named `owner`, `orders` relates to `regions` by the relationship `ship_region`, `customers` relates to no dataset, stage `s` over `orders` has dimensions `orders.customer_id` and `orders.ship_region.id`, and the next stage (population `s`) reads `s.customers.name`, `s.calendar.is_holiday` and `s.owner.name`
+- **THEN** the first two resolve, and `s.owner.name` is refused as ambiguous, the error naming both edges and the stage as `s`, never an internal identity
+
+#### Scenario: Names survive a chain of stages
+- **WHEN** the relationship is named `buyer`, `s1` groups by `orders.buyer.id`, `s2` (population `s1`) passes that key through, and a third stage (population `s2`) groups by `s2.buyer.region`, and separately by `s2.orders.status`
+- **THEN** each returns the values the unnamed relationship gives
+
+#### Scenario: A declared edge taking the name leaves the unnamed copy reachable
+- **WHEN** stage `s` extends `orders` with a relationship named `zone` to `regions` on `region_id`, groups by `orders.zone.id` with `count(orders.*)` aliased `n`, and the next stage declares, in an extension of `s`, a relationship named `zone` to `regions` on `n` = `id`, and groups by `s.zone.name`, and separately by `s.orders.status`
+- **THEN** `s.zone.name` reads the declared relationship, and `s.orders.status` reaches `orders`
+
+#### Scenario: A named conditioned relationship is inherited in both directions
+- **WHEN** the relationship named `buyer` carries a condition reading `orders.status`, `s1` groups by `orders.buyer.id` and `orders.status`, and the next stage groups by `s1.buyer.region`, and separately by `s1.orders.amount`
+- **THEN** each returns the rows the same stages return with the relationship unnamed
 
 #### Scenario: An edge is inherited in the reverse direction
 - **WHEN** a stage over `customers` has dimensions `customer_id` and `region`, `orders` stores the relationship to `customers`, and the next stage over that stage measures `sum(orders.amount)` by `region`

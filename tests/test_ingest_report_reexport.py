@@ -1,4 +1,4 @@
-"""The conversion-report classes move to a neutral module (DEV-1643).
+"""The conversion-report classes move to a neutral module.
 
 ``ConversionResult`` / ``ConversionWarning`` are extracted from
 ``slayer.dbt.converter`` into ``slayer.ingest_report`` so the OSI importer can
@@ -40,3 +40,14 @@ def test_render_report_and_tally() -> None:
     assert "m1" in report
     assert "cannot convert" in report
     assert result.tally() == (1, 1)  # (unconverted, dropped)
+
+
+def test_an_adapted_entry_is_counted_and_rendered() -> None:
+    report = ConversionResult(warnings=[
+        ConversionWarning(dataset_name="orders", message="imported in its order-free form", severity="adapted"),
+        ConversionWarning(dataset_name="orders", message="dropped a thing", severity="dropped"),
+        ConversionWarning(dataset_name="orders", message="a caveat", severity="info"),
+    ])
+    assert report.counts() == {"unconverted": 0, "dropped": 1, "adapted": 1, "info": 1}
+    assert report.tally() == (0, 1)
+    assert "[adapted] orders: imported in its order-free form" in report.render_report()

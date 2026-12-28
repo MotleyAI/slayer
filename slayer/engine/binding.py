@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import difflib
 import os
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -12,7 +11,7 @@ from contextvars import ContextVar
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from typing import Any, Callable, Dict, Final, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
+from typing import Any, Callable, Dict, Final, Iterable, Iterator, List, Mapping, Optional, Tuple, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, InstanceOf
 
@@ -90,7 +89,7 @@ from slayer.core.relationship_walker import (
     walk_miss,
     walk_terminal,
 )
-from slayer.core.names import match_name, match_path, qualified_reference, spelled_name
+from slayer.core.names import did_you_mean, match_name, match_path, qualified_reference, spelled_name
 from slayer.core.models import (
     VALUE_PLACEHOLDER,
     Aggregation,
@@ -1210,13 +1209,12 @@ def _variable_literal(name: str, value: object) -> Literal:
 
 
 def _name_suggestion(*, name: str, dataset: "SlayerDataset") -> str | None:
-    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics."""
+    """A ``Did you mean 'X'?`` clause over the dataset's fields + named metrics, hidden ones included."""
     known = sorted(
         {c.name for c in dataset.fields}
         | {m.name for m in dataset.metrics if m.name is not None}
     )
-    match = difflib.get_close_matches(word=name, possibilities=known, n=1)
-    return f"Did you mean '{match[0]}'?" if match else None
+    return did_you_mean(name=name, candidates=known)
 
 
 def _resolve_ref(
@@ -1261,7 +1259,7 @@ def _resolve_ref(
     raise UnknownReferenceError(
         name=name,
         scope_kind="DatasetScope",
-        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields]}",
+        scope_summary=f"{_dataset_label(dataset, bundle=bundle)} fields: {[c.name for c in dataset.fields if not c.hidden]}",
         suggestion=_name_suggestion(name=name, dataset=dataset),
     )
 
@@ -1284,10 +1282,14 @@ def _joined_metric_owner(
     return owners[0] if owners else None
 
 
+def _reads_own_fields(scope: DatasetScope) -> bool:
+    """``alias.field`` reads the scope's own column: in a join's ``on``, and over an alias set's joint rows."""
+    return scope.operands or (scope.population is not None and bool(scope.population.joint_members))
+
+
 def _joined_field(parts: Tuple[str, ...], *, host: SlayerDataset,
                   quoted: Tuple[bool, ...]) -> Optional[FieldKey | FieldSqlKey]:
-    """``alias.field`` of a joined population, its row identity included: the joined relation's own column (semantics
-    Axiom 16), never read back through the alias's rows."""
+    """``alias.field`` of a joined relation or joint rows, its row identity included: their own column."""
     if not host.joined_aliases or len(parts) != 2:
         return None
     alias = match_name(name=parts[0], declared=host.joined_aliases, quoted=quoted[0])
@@ -1801,7 +1803,7 @@ def _resolve_anchored(
         return _deferred_or_raised(parts, error=error, scope=scope, bundle=bundle, metric_ctx=metric_ctx, quoted=quoted)
     if metric is not None:
         return metric
-    own = _joined_field(parts, host=host, quoted=quoted)
+    own = _joined_field(parts, host=host, quoted=quoted) if _reads_own_fields(scope) else None
     if own is not None:
         return own
     anchor = _anchor_of(parts, scope=scope, bundle=bundle, quoted=quoted)
@@ -1928,8 +1930,8 @@ def _unresolved_dotted_error(
     """Error: a dotted leaf matching neither field nor saved metric; names
     both namespaces and offers close matches."""
     dotted = ".".join(parts)
-    fields = [c.name for c in terminal_dataset.fields]
-    metrics = [m.name for m in terminal_dataset.metrics if m.name]
+    fields = [c.name for c in terminal_dataset.fields if not c.hidden]
+    metrics = [m.name for m in terminal_dataset.metrics if m.name and not m.hidden]
     # A list child's identity is minted: name it by the list path the user wrote.
     label = ".".join(parts[:-1]) if terminal_dataset.list_of is not None else terminal_dataset.spelling
     detail = (
@@ -2399,7 +2401,7 @@ def _source_anchors(
             continue
         if not isinstance(node, DottedRef):
             return None
-        if scope.population is not None and _joined_field(
+        if _reads_own_fields(scope) and scope.population is not None and _joined_field(
                 node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
             found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
             continue
@@ -2431,6 +2433,20 @@ def _frame_spelling(
     return canonical_metric_text(map_refs(parsed.source, respell))
 
 
+def _joint_rows(anchors: Sequence[SlayerDataset], *, host: SlayerDataset,
+                bundle: ResolvedSourceBundle) -> Optional[SlayerDataset]:
+    """The joint rows of the aliases of joined population ``host`` whose rows ``anchors`` are (semantics Axiom 16):
+    their distinct combinations its rows reach; ``None`` unless ``anchors`` are two or more of its aliases."""
+    if not host.joint_rows:
+        return None
+    rows = {j.to: j.name for j in host.relationships if j.name in host.joined_aliases}
+    members = {rows.get(a.name) for a in anchors}
+    if None in members or len(members) < 2:
+        return None
+    name = host.joint_rows.get(frozenset(m for m in members if m is not None))
+    return None if name is None else bundle.datasets_by_name.get(name)
+
+
 def _aggregation_frame(
     parsed: AggCall, *, scope: DatasetScope, bundle: ResolvedSourceBundle, metric_ctx: MetricResolutionCtx,
 ) -> Optional[SlayerDataset]:
@@ -2441,6 +2457,9 @@ def _aggregation_frame(
         anchors = _source_anchors(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if anchors is None:
         return None
+    joint = _joint_rows(anchors, host=scope.population, bundle=bundle)
+    if joint is not None:
+        return joint
     return source_frame(
         anchors, datasets_by_name={**bundle.datasets_by_name, scope.population.name: scope.population},
         spell=lambda d: _frame_spelling(parsed, frame=d, bundle=bundle),
@@ -3052,20 +3071,33 @@ def _reads_a_field(key: object) -> bool:
     )
 
 
-def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+def callable_names(*, aggregations: Iterable[str], granularities: Iterable[str]) -> List[str]:
+    """Every name a call may have: ``aggregations``, the scalar functions, date parts and transforms, and the time
+    granularities plus a datasource's ``granularities``."""
+    return sorted({*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *GRANULARITY_NAMES,
+                   *granularities})
+
+
+def unknown_function_error(name: str, *, aggregations: Iterable[str],
+                           granularities: Iterable[str]) -> UnknownFunctionError:
     """Unknown callable ``name``: the callable categories and a close match."""
-    granularities = sorted(GRANULARITY_NAMES | set(bundle.granularities))
-    callable_names = [*aggregations, *SCALAR_FUNCTIONS, *DATE_PART_ALIASES, *ALL_TRANSFORMS, *granularities]
-    match = difflib.get_close_matches(word=name, possibilities=sorted(set(callable_names)), n=1)
-    hint = f" Did you mean '{match[0]}'?" if match else ""
+    aggregations = sorted(set(aggregations))
+    known_granularities = sorted(GRANULARITY_NAMES | set(granularities))
+    guess = did_you_mean(name=name, candidates=callable_names(aggregations=aggregations,
+                                                              granularities=known_granularities))
+    hint = f" {guess}" if guess else ""
     suggestion = unknown_call_hint(name) or (
-        f"Known: aggregations {sorted(aggregations)}, scalar functions "
+        f"Known: aggregations {aggregations}, scalar functions "
         f"{sorted(SCALAR_FUNCTIONS)}, transforms {sorted(ALL_TRANSFORMS)}, time "
-        f"granularities {granularities}."
+        f"granularities {known_granularities}."
     )
     return UnknownFunctionError(
         name=name, location=None, summary=f"Unknown function '{name}'.{hint}", suggestion=suggestion,
     )
+
+
+def _unknown_function_error(name: str, *, aggregations, bundle: ResolvedSourceBundle) -> UnknownFunctionError:
+    return unknown_function_error(name, aggregations=aggregations, granularities=bundle.granularities)
 
 
 def _validate_agg_eligibility(
