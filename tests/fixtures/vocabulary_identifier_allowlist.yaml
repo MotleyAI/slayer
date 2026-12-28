@@ -1141,3 +1141,14 @@ carve_outs:
   - {name: check_result_has_a_column, file: slayer/engine/elaborate_env.py, reason: "physical database or result-set column"}
   - {name: has_column, file: slayer/engine/elaborate_env.py, reason: "physical database or result-set column"}
   - {name: _stage_key_columns, file: slayer/sql/generator.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: COLUMNS_SENTENCE, file: slayer/evals/agents.py, reason: "physical database or result-set column"}
+  - {name: Column, file: slayer/evals/declaration.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/evals/declaration.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/evals/declaration.py, reason: "physical database or result-set column"}
+  - {name: ai_model, file: slayer/evals/declaration.py, reason: "an LLM model, not a semantic model"}
+  - {name: model, file: slayer/evals/declaration.py, reason: "an LLM model, not a semantic model"}
+  - {name: _repeated_column, file: slayer/evals/grading.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/evals/grading.py, reason: "physical database or result-set column"}
+  - {name: declared_columns, file: slayer/evals/grading.py, reason: "physical database or result-set column"}
+  - {name: missing_columns, file: slayer/evals/grading.py, reason: "physical database or result-set column"}
+  - {name: ai_model, file: slayer/evals/records.py, reason: "an LLM model, not a semantic model"}

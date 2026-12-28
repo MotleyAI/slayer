@@ -36,11 +36,13 @@ BOUNDARY = (
     "slayer/database/sqlite_introspect.py",
     "slayer/sql/dialects/",
 )
-#: SLayer's own databases: storage's SQLite, the facade-local catalog DuckDB, demo data generation.
+#: SLayer's own databases: storage's SQLite, the facade-local catalog DuckDB, demo data generation, the eval grader's
+#: in-memory DuckDB.
 EXEMPT = (
     "slayer/storage/sqlite_conn.py",
     "slayer/facade/catalog_sql.py",
     "slayer/demo/",
+    "slayer/evals/grading.py",
 )
 
 _FACTORY_DOORS = {"get_engine", "build_in_memory_sqlite_engine"}

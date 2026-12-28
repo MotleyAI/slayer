@@ -195,7 +195,10 @@ OSSIE_PR_CLAUSES: dict[str, tuple[list[str], bool]] = {
 
 #: An ordinary SQLite/DuckDB pair: shows the tier is in effect, so the guards below are not vacuous.
 _CONTROL = "tests/test_dev1865_typing_errors.py"
-_WHOLE_GROUP_MODULES = ("tests/test_upgrade_corpus_v0_10_2.py", "tests/test_hang_watchdog.py", "tests/test_release_gate.py")
+_WHOLE_GROUP_MODULES = (
+    "tests/test_upgrade_corpus_v0_10_2.py", "tests/test_hang_watchdog.py", "tests/test_release_gate.py",
+    "tests/test_evals_agents.py",
+)
 _V0_10_2_PARAM_MODULES = (
     "tests/test_law_load_never_writes.py",
     "tests/test_ossie_vocabulary_stored_migration.py",
