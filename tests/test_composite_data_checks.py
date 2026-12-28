@@ -90,6 +90,24 @@ def test_the_complete_member_checks_names_take_no_members_name() -> None:
     assert not generated & declared, generated & declared
 
 
+def test_the_complete_member_checks_names_take_no_name_of_a_composite_member() -> None:
+    definitions = plain_definitions()
+    acquisition = definitions["acquisition"]
+    acquisition = {**acquisition, "fields": [*acquisition["fields"], {"name": "__slayer_missing", "datatype": "Integer"},
+                                             {"name": "__slayer_complete", "datatype": "Integer"}]}
+    peers = {d.name: d for d in plain_datasets(acquisition=acquisition)}
+    peers["acq"] = composite({"name": "acq", "data_source": SHOP_DS, "primary_key": ["customer_id"],
+                              "composite": {"base": {"dataset": "acquisition", "flatten": True}, "members": []}})
+    customer = _complete_customer()
+    member(customer, "acquisition").update({"dataset": "acq", "alias": "acquisition"})
+    peers["customer"] = composite(customer)
+    queries = complete_member_queries(peers["customer"], peers=peers)
+    assert queries is not None
+    generated = {q["name"] for q in queries if q.get("name")} | {
+        r["name"] for q in queries for e in q.get("extensions", []) for r in e["relationships"]}
+    assert not generated & {"__slayer_missing", "__slayer_complete"}, generated
+
+
 async def test_the_complete_member_finding_changes_no_model(backend: Backend, tmp_path: Path) -> None:
     async with shop_engine(backend, tmp_path, composites=[_complete_customer()]) as engine:
         before = await _stored_dumps(engine.storage)

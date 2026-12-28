@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
-from slayer.core.composite import expression_text, is_composite, resolve
+from slayer.core.composite import declared_names, expression_text, is_composite, resolve
 from slayer.core.minting import mint
 from slayer.core.models import SlayerDataset
 from slayer.core.names import qualified_reference
@@ -30,10 +30,11 @@ def _plain_key(dataset: SlayerDataset, *, entry: Any, parts: Sequence[str],
     return [v for v in values if v is not None]
 
 
-def _declared(dataset: SlayerDataset) -> list[str]:
-    """``dataset``'s field, metric and relationship names."""
-    return [*(f.name for f in dataset.fields), *(m.name for m in dataset.metrics if m.name),
-            *(r.name or r.to for r in dataset.relationships)]
+def _declared(dataset: SlayerDataset, *, peers: dict[str, SlayerDataset]) -> list[str]:
+    """``dataset``'s field, metric and relationship names; a composite's resolved names too."""
+    own = [*(f.name for f in dataset.fields), *(m.name for m in dataset.metrics if m.name),
+           *(r.name or r.to for r in dataset.relationships)]
+    return [*own, *declared_names(resolve(dataset, peers=peers))] if is_composite(dataset) else own
 
 
 def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDataset]) -> list[dict[str, Any]] | None:
@@ -49,7 +50,8 @@ def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDa
     held = _plain_key(peers[complete.dataset], entry=complete, parts=parts, peers=peers)
     if held is None:
         return None
-    taken = {*peers, *parts, *(n for m in definition.members if m.dataset in peers for n in _declared(peers[m.dataset]))}
+    taken = {*peers, *parts, *(n for m in definition.members if m.dataset in peers
+                               for n in _declared(peers[m.dataset], peers=peers))}
     stages: list[dict[str, Any]] = []
     for entry in (m for m in definition.members if not m.complete):
         member = peers.get(entry.dataset or "")
