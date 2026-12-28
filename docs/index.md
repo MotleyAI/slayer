@@ -80,9 +80,9 @@ SLayer writes the SQL, runs it on your database and returns the rows.
 
 | orders.status | orders.total_revenue |
 |---------------|----------------------|
-| cancelled | $92.08K |
-| completed | $2.73M |
-| refunded | $212.19K |
+| cancelled | 92078.95 |
+| completed | 2725433.72 |
+| refunded | 212185.13 |
 
 That is the whole product. The rest is more of the same.
 
@@ -103,10 +103,10 @@ Store names are in the `stores` table. Your agent names the field, and SLayer ad
 
 | stores.name | orders.total_revenue |
 |-------------|----------------------|
-| Brooklyn | $1.45M |
-| Chicago | $149.11K |
-| Philadelphia | $1.30M |
-| San Francisco | $121.97K |
+| Brooklyn | 1454657.9 |
+| Chicago | 149107.18 |
+| Philadelphia | 1303962.44 |
+| San Francisco | 121970.28 |
 
 ### Follow it over time
 
@@ -125,10 +125,10 @@ This query returns revenue for each month, and the change from the month before.
 
 | orders.ordered_at | orders.total_revenue | orders.change_pct_total_revenue |
 |-------------------|----------------------|---------------------------------|
-| 2026-08-01 | $210.20K | 0.139 |
-| 2026-09-01 | $237.81K | 0.131 |
-| 2026-10-01 | $204.49K | -0.140 |
-| 2026-11-01 | $207.83K | 0.016 |
+| 2026-08-01 | 190066.34 | 0.016900062752935822 |
+| 2026-09-01 | 238227.17 | 0.25338957965939685 |
+| 2026-10-01 | 217948.77 | -0.08512211264567346 |
+| 2026-11-01 | 202534.48 | -0.07072437252112045 |
 
 ## How SLayer is different
 
