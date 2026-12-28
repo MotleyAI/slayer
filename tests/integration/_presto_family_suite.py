@@ -104,6 +104,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._dev2457_matrix import CASE_IDS as WINDOW_CASE_IDS, CASES as WINDOW_CASES, WindowCase, check_case
 from tests._non_null_ingestion import NonNullIngestionChecks, NonNullSeed
 from tests._dotted_schema import (
@@ -1982,3 +1988,20 @@ def non_null_ds(server: Server) -> Iterator[DatasourceConfig]:
 
 class FamilyNonNullIngestionChecks(NonNullIngestionChecks):
     seed: ClassVar[NonNullSeed] = NonNullSeed(keys=False)
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def to_many_storage(server: Server, tmp_path_factory) -> Iterator[YAMLStorage]:
+    with seeded_schema(server, to_many_statements(server.family.name)) as schema:
+        yield _storage(str(tmp_path_factory.mktemp("pf_to_many")), server.datasource(schema),
+                       to_many_datasets(data_source=DS))
+
+
+class ToManyRestrictionsChecks:
+    @pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+    async def test_a_restriction_across_a_to_many_relationship(self, to_many_storage, name: str) -> None:
+        await run_scenario(SlayerQueryEngine(storage=to_many_storage), name)

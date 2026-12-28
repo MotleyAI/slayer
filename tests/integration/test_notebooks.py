@@ -156,6 +156,7 @@ _DUCKDB_REMOTE_HOSTS = (
 # curl transport failures surface as the connection/DNS messages below.
 _DUCKDB_TRANSIENT_SIGNATURES = (
     r"http (?:403|408|429|5\d\d)",
+    r"\(http 0 ",  # httpfs got no HTTP response at all (a transport failure)
     r"returned error: (?:403|408|429|5\d\d)",
     r"could not resolve host",
     r"temporary failure in name resolution",

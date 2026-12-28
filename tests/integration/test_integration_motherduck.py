@@ -37,6 +37,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -203,3 +209,23 @@ async def test_conditioned_boundary_instant(md_conditioned: YAMLStorage) -> None
 
 async def test_conditioned_native_and_generic_as_of_parity(md_conditioned: YAMLStorage) -> None:
     await check_parity(SlayerQueryEngine(storage=md_conditioned), read="duckdb")
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def md_to_many(family: MotherDuckFamily, tmp_path_factory: pytest.TempPathFactory) -> YAMLStorage:
+    family.run("md_tm", to_many_statements("motherduck"))
+    ds = family.datasource("md_tm", name="md_tm")
+    storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("md_to_many")))
+    run_sync(storage.save_datasource(ds))
+    for model in to_many_datasets(data_source=ds.name):
+        run_sync(storage.save_dataset(model))
+    return storage
+
+
+@pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+async def test_a_restriction_across_a_to_many_relationship(md_to_many: YAMLStorage, name: str) -> None:
+    await run_scenario(SlayerQueryEngine(storage=md_to_many), name)

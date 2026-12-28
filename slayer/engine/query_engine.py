@@ -216,10 +216,8 @@ from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, Phase, TimeTruncKey, ValueKey
 from slayer.ir.planned import (
     PlannedQuery,
-    _iter_plans_with_producers,
     _walk_regroup_attaches,
     emitted_plans,
-    plan_has_semi_join_filters,
     plans_read_clock,
     planned_keys,
     slots_in_phase,
@@ -892,17 +890,6 @@ def _stage_labels(*, stages, displays=None) -> List[str]:
     ]
 
 
-def _semi_join_filter_texts(planned_list) -> List[str]:
-    """Distinct user filter texts pushed as semi-joins, for diagnostics."""
-    texts: List[str] = []
-    for plan in _iter_plans_with_producers(planned_list):
-        for group in getattr(plan, "semi_join_filters", None) or ():
-            for text in group.filter_texts:
-                if text and text not in texts:
-                    texts.append(text)
-    return texts
-
-
 def _collect_broadcast_warnings(
     *, planned_list, stages=None, displays=None, labels=None,
 ) -> List[BroadcastGrainWarningPayload]:
@@ -1285,8 +1272,6 @@ class _Rendered(BaseModel):
     dataset: InstanceOf[SlayerDataset]
     # Datasets whose relations the final statement contains, plus the spliced ones.
     reads: Set[str] = PydanticField(default_factory=set)
-    # Datasets whose filters the statement restricts by a correlated subquery.
-    associated: Set[str] = PydanticField(default_factory=set)
     element_reads: StatementReads = PydanticField(default_factory=StatementReads)
     warnings: List[Any] = PydanticField(default_factory=list)
     population: Optional[str] = None
@@ -1672,33 +1657,6 @@ class SlayerQueryEngine:
         except Exception:  # noqa: BLE001 — an unknown server gets the plain cast
             profile = ServerProfile()
         return sql_dialect.model_copy(update={"server_profile": profile})
-
-    async def _require_correlated_subqueries(
-        self, *, dialect: str, datasource: DatasourceConfig, planned_list, statement: Expr, associated: Set[str],
-    ) -> None:
-        """Fail closed when this user cannot run a correlated ``EXISTS``: a semi-join pushdown, or a
-        dataset filter read across an unproven hop."""
-        sql_dialect = get_dialect(dialect)
-        if not sql_dialect.correlated_subqueries_gated or not any(statement.find_all(exp.Exists)):
-            # No EXISTS emitted: each semi-join ran as a membership.
-            return
-        texts = _semi_join_filter_texts(planned_list)
-        named = f" (filter(s): {', '.join(repr(t) for t in texts)})" if texts else ""
-        lead = (
-            f"This query pushes a filter into a related dataset as a correlated EXISTS semi-join{named}."
-            if texts or not associated else
-            f"This query reads dataset(s) {sorted(associated)} whose filters read a joined dataset across a hop not "
-            f"proven to-one, restricted by a correlated EXISTS."
-        )
-        try:
-            profile = await self.client_for(datasource).server_profile()
-        except Exception as exc:
-            # An unreadable profile is refused like an empty one; the next query re-probes.
-            reason = sql_dialect.correlated_subquery_refusal(ServerProfile(), statement=statement)
-            raise SlayerError(f"{lead} {reason}") from exc
-        reason = sql_dialect.correlated_subquery_refusal(profile, statement=statement)
-        if reason is not None:
-            raise SlayerError(f"{lead} {reason} Alternatively, restructure the filter.")
 
     async def _require_conditioned_joins(self, *, dialect: str, datasource: DatasourceConfig, built: Any) -> None:
         """Fail closed where the database cannot run the statement's conditioned hops (sql/conditioned-joins)."""
@@ -2104,11 +2062,6 @@ class SlayerQueryEngine:
         built, dialect, datasource = rendered.built, rendered.dialect, rendered.datasource
         planned_list = rendered.planned_list
         root_planned = planned_list[-1]
-        if rendered.associated or any(plan_has_semi_join_filters(p) for p in rendered.emitted_list):
-            await self._require_correlated_subqueries(
-                dialect=dialect, datasource=datasource, planned_list=rendered.emitted_list,
-                statement=built.statement, associated=rendered.associated,
-            )
         if built.conditioned:
             await self._require_conditioned_joins(dialect=dialect, datasource=datasource, built=built)
         # Forced-filter rewrite before dry-run / explain / execute so all three
@@ -2376,7 +2329,7 @@ class SlayerQueryEngine:
         warnings.extend(broadcast_deprecations(read_stages))
         return _Rendered(
             built=built, dialect=dialect, datasource=datasource, bundle=bundle,
-            planned_list=planned_list, emitted_list=plans, dataset=dataset, reads=reads, associated=built.associated,
+            planned_list=planned_list, emitted_list=plans, dataset=dataset, reads=reads,
             warnings=warnings, population=population, population_inferred=population_inferred,
             row_sources=_row_sources(inference, planned=planned_list[-1], displays=stage_displays,
                                      root=query.name or ROOT_STAGE),

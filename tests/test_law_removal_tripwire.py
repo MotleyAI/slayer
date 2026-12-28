@@ -106,6 +106,8 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/memories/help_seed.py", "with_bundled_help"): "3.0",
     # The seeded help-row ids, hidden and unwritable until help.* is an ordinary memory id.
     ("slayer/memories/help_rows.py", "is reserved until 3.0"): "3.0",
+    # `ServerProfile.correlated_subqueries`, accepted and ignored.
+    ("slayer/sql/dialects/base.py", "ServerProfile.correlated_subqueries"): "3.0",
     **STORED_UPGRADE_PATHS,
 }
 

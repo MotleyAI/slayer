@@ -103,7 +103,7 @@ class _Good(SqlDialect):
 
 
 def test_session_and_probe_hooks_are_ast_hooks() -> None:
-    assert {"statement_timeout", "correlated_setting_probe", "type_probe"} <= _ast_hooks(SqlDialect)
+    assert {"statement_timeout", "type_probe"} <= _ast_hooks(SqlDialect)
 
 
 class _BadOptional(SqlDialect):

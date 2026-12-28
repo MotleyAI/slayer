@@ -35,6 +35,7 @@ from slayer.core.policy import (
     _validate_join_rule_anchor,
 )
 from slayer.sql.dialects import SqlDialect
+from slayer.sql.dialects.base import CorrelatedReads
 from slayer.sql.physical_tables import physical_tables
 
 # Any other statement root (INSERT / UPDATE / DDL / …) fails closed.
@@ -233,7 +234,7 @@ def _wrap_table_join_rules(
     for rule in rules:
         semi_join = (
             _build_in(rule, ruleset=ruleset, sql_dialect=sql_dialect)
-            if sql_dialect.correlated_subqueries_gated
+            if sql_dialect.correlated_reads == CorrelatedReads.NOWHERE
             else _build_exists(rule, ruleset=ruleset)
         )
         inner = inner.where(semi_join)

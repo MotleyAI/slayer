@@ -10,6 +10,8 @@ from sqlglot.errors import SqlglotError
 from sqlglot.expressions.core import Expression
 from sqlglot.optimizer.scope import ScopeType, traverse_scope
 
+from slayer.core.errors import SlayerError
+
 __all__ = ["fragment_references", "qualified_siblings", "reference_sites", "respelled_columns", "respelled_qualifier",
            "root_scope_field_ids"]
 
@@ -90,6 +92,7 @@ def root_scope_field_ids(*, parsed: Expression) -> set[int]:
     """
     if not isinstance(parsed, Expression):
         return set()
+    _refuse_bare_set_operations(parsed)
     wrapper = exp.Select(expressions=[exp.Alias(this=parsed.copy(), alias="_")])
     scope_node_ids: dict[int, ScopeType] = {}
     for scope in traverse_scope(wrapper):
@@ -125,6 +128,13 @@ def root_scope_field_ids(*, parsed: Expression) -> set[int]:
         if scope_type == ScopeType.ROOT:
             root_ids.add(id(p_col))
     return root_ids - bound
+
+
+def _refuse_bare_set_operations(parsed: Expression) -> None:
+    """A set operation with an operand that is no query is no scalar expression."""
+    for operation in parsed.find_all(exp.SetOperation):
+        if not (isinstance(operation.this, exp.Query) and isinstance(operation.expression, exp.Query)):
+            raise SlayerError(f"A SQL fragment is a scalar expression, not a set operation: {parsed.sql()!r}.")
 
 
 def _comprehension_bound_ids(parsed: exp.Expr) -> set[int]:

@@ -195,3 +195,12 @@ class TestPeriodKeywordRejected:
         assert type(info.value) is type(twin.value), str(info.value)
         assert "keyword argument 'period'" not in str(info.value)
         assert "==" not in str(info.value)
+
+
+async def test_clickhouse_reads_the_previous_bucket_in_frame() -> None:
+    """``lag`` / ``lead`` are absent from older ClickHouse servers; the in-frame forms run on all."""
+    models = calendar_datasets()
+    sql = await _engine_generate(query=orders_query(expression=_STREAK), dataset=models[0],
+                                 extra_datasets=models[1:], dialect="clickhouse")
+    assert "lagInFrame(" in sql, sql
+    assert "lag(" not in sql, sql
