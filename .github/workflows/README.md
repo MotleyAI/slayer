@@ -40,7 +40,7 @@ Exceptions, all accepted:
 | `full-tier.yml` | `workflow_call` (input `python-version`) | `unit-tests` (4 duration-balanced shards), `integration-tests` (in-process engines) | the caller decides |
 | `tested-tree-gate.yml` | `workflow_call` (inputs `tier`, `python-version`) | `gate` | outputs `run` ('false' only on a live record of the key) and `key` |
 | `expensive-job-gate.yml` | `workflow_call` (inputs `workflow`, `jobs`) | `gate` | billed jobs on a PR: run when the PR opened, a job never finished, last failed, or the PR's own change was archived since |
-| `nightly.yml` | nightly; by hand; every PR push | `changes`, the `nightly`-marker groups (`upgrade-corpus`, `hang-watchdog`, `release-gate`, `sqlite-twins`), `sqlglot-latest`, each with `<group>-gate` and `record-<group>`, `py314-gate`, `full-tier-py314`, `record-tested-tree-py314` | a group, and `sqlglot-latest` (the AGG-shape tests on the newest sqlglot, unbounded by `pyproject.toml`), runs on PRs only when they touch its paths and its key (tier `nightly-<group>`) is unrecorded; on schedule and by hand the four groups skip a recorded tree, `sqlglot-latest` always runs; the 3.14 full tier nightly and by hand, skipped when `main`'s tree already passed it |
+| `nightly.yml` | nightly; by hand; every PR push | `changes`, the `nightly`-marker groups (`upgrade-corpus`, `hang-watchdog`, `release-gate`, `sqlite-twins`, `evals-agents`), `sqlglot-latest`, each with `<group>-gate` and `record-<group>`, `py314-gate`, `full-tier-py314`, `record-tested-tree-py314` | a group, and `sqlglot-latest` (the AGG-shape tests on the newest sqlglot, unbounded by `pyproject.toml`), runs on PRs only when they touch its paths and its key (tier `nightly-<group>`) is unrecorded; on schedule and by hand the five groups skip a recorded tree, `sqlglot-latest` always runs; the 3.14 full tier nightly and by hand, skipped when `main`'s tree already passed it |
 | `integration-mysql.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-clickhouse.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
 | `integration-sqlserver.yml` | PR and push to `main` (path-gated); by hand | `tested-tree`, `pytest`, `record-tested-tree` | key gate, tier = the file name |
@@ -98,7 +98,7 @@ below records its key after it passed on a branch of this repository, and skips 
 - **The outside-input rule.** A job whose result depends on input outside the tree (the newest releases, upstream
   images: `sqlglot-latest`, `examples.yml`, `graphql-core.yml`, `latest-deps.yml`) skips on its record only on a PR;
   its scheduled, by-hand and push runs always run. The billed push and nightly runs never read their keys either. Jobs
-  that read only the tree, such as the four `nightly`-marker groups, skip on any trigger.
+  that read only the tree, such as the five `nightly`-marker groups, skip on any trigger.
 - **Conditions.** A gated job checks `needs.<gate>.result == 'success' && needs.<gate>.outputs.run == 'true'` (a
   skipped gate has empty outputs). A record job requires `!cancelled()`, every needed job's `success` (a matrix's
   aggregate result, so one failed leg records nothing), a non-empty key and the same-repository guard.

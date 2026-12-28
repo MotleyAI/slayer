@@ -1064,7 +1064,7 @@ def test_the_integration_job_keeps_loadscope() -> None:
 # --- the nightly tier ----------------------------------------------------------------------------------------------
 
 NIGHTLY = "nightly.yml"
-NIGHTLY_GROUPS = ("upgrade-corpus", "hang-watchdog", "release-gate", "sqlite-twins")
+NIGHTLY_GROUPS = ("upgrade-corpus", "hang-watchdog", "release-gate", "sqlite-twins", "evals-agents")
 #: The gate paths design D2 names literally (the rest are named by role).
 NIGHTLY_GATE_PATHS = (
     "slayer/storage/", "tests/fixtures/upgrade/",
