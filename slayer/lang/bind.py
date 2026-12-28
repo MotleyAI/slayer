@@ -27,6 +27,9 @@ _HAVING = "HAVING"
 _NESTED = "an aggregate over aggregates is read only under the slayer conformance"
 _EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
 _PATH_READING = "a relationship path is read only under the slayer conformance"
+_SLAYER_READ = "is read only under the slayer conformance"
+#: Calls that aggregate nothing of their own.
+_NOT_AGGREGATIONS = frozenset({"METRIC", "GROUPING"})
 
 
 class Use(BaseModel):
@@ -76,6 +79,11 @@ def text_of(node: Any) -> str:
     return canonical_metric_text(node)
 
 
+def _agg_text(node: Any) -> str:
+    """``node`` as written, an ``AGG`` call included."""
+    return f"AGG({_agg_text(node.argument)})" if isinstance(node, AggOf) else text_of(node)
+
+
 def measure_hint(argument: Any) -> str:
     """``argument`` with each reference evaluated: how ``AGG`` of an expression over measures is written."""
     return text_of(map_refs(argument, lambda ref: ref.model_copy(update={"evaluated": True})))
@@ -91,6 +99,31 @@ def _inner(definition: Any) -> Any:
     if isinstance(definition, (Ref, DottedRef)) and definition.evaluated:
         return definition.model_copy(update={"evaluated": False})
     return definition
+
+
+def aggregate_expression(node: Any) -> bool:
+    """Whether ``node`` is an aggregate expression: an aggregation call, or scalar operators over such calls."""
+    calls, loose = _aggregate_parts(node)
+    return calls and not loose
+
+
+def _aggregate_parts(node: Any) -> Tuple[bool, bool]:
+    """Whether ``node`` holds an aggregation call, and whether it holds anything else read per row."""
+    if isinstance(node, AggCall):
+        return node.agg.upper() not in _NOT_AGGREGATIONS, node.agg.upper() in _NOT_AGGREGATIONS
+    if isinstance(node, (Ref, DottedRef, AggOf, WindowCall, TransformCall, *SUBQUERY_NODES)):
+        return False, True
+    if isinstance(node, (tuple, list)):
+        children = node
+    elif isinstance(node, BaseModel):
+        children = [getattr(node, f) for f in type(node).model_fields]
+    else:
+        children = []
+    calls = loose = False
+    for child in children:
+        c, n = _aggregate_parts(child)
+        calls, loose = calls or c, loose or n
+    return calls, loose
 
 
 def partitioned(node: AggCall) -> bool:
@@ -109,8 +142,10 @@ class Binder:
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
                  aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None,
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
-                 calls: Optional[CallHook] = None) -> None:
+                 strict: bool = False, calls: Optional[CallHook] = None) -> None:
         self.source = source
+        #: Under the ``ossie`` conformance.
+        self.strict = strict
         self.clause = clause
         self.reading = reading
         self.outer = outer
@@ -157,8 +192,20 @@ class Binder:
         metric = next((n for n in _walk(node.argument) if _call(n, "METRIC")), None)
         if metric is not None:
             await self._node(metric, use=use, enclosing=enclosing, window=window)
-        raise MeasureTypeError(construct=text_of(node.argument), clause=self.clause, reason="AGG takes one measure",
+        if aggregate_expression(node.argument):
+            return await self._aggregate_measure(node, use=use, enclosing=enclosing, window=window)
+        raise MeasureTypeError(construct=_agg_text(node.argument), clause=self.clause, reason="AGG takes one measure",
                                hint=f"Write {measure_hint(node.argument)}")
+
+    async def _aggregate_measure(self, node: AggOf, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """``AGG(<aggregate expression>)``, under ``slayer``: the measure it defines on the relations it reads, which a
+        native aggregation over them is (lang/measures)."""
+        if self.strict:
+            raise MeasureTypeError(construct=text_of(node.argument), clause=self.clause,
+                                   reason=f"AGG of an aggregate expression {_SLAYER_READ}",
+                                   hint="Define it with METRIC(<aggregate>) AS name in a subquery on the relation it "
+                                        "reads, and read it with AGG(name)")
+        return await self._node(node.argument, use=use, enclosing=enclosing, window=window)
 
     async def _call(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         """An aggregate, transform or window call and its arguments."""

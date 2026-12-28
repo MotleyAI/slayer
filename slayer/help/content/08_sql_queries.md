@@ -13,13 +13,15 @@ FROM orders GROUP BY 1 ORDER BY 2 DESC
 `FROM` takes the bare dataset name, `<model>.<dataset>`, or `<datasource>.<dataset>`, the id `search` and
 `inspect` show. A path reads a related dataset's field with no join: `customers.regions.name` in a statement
 `FROM orders`. Each aggregate over a path runs over its own dataset's rows, so it never double counts; a `SUM`
-over a `JOIN` you write counts the joined rows, as SQL does. Joins (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`,
+over a `JOIN` you write counts the joined rows, as SQL does, and the reply warns (`repeated_rows`) when the join
+may repeat them. `AGG(SUM(x))` counts each row of the tables it reads once; `to_many_handling = 'error'` refuses
+the plain form. Joins (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`,
 with `ON`, `USING` or `NATURAL`), subqueries, `EXISTS` and `IN` work as in SQL.
 
 ## Metrics
 
-A saved metric is a metric column: `AGG(orders.revenue)`, or the bare name. `AGG` takes a saved metric only:
-write `AGG(a) / AGG(b)`, never `AGG(a + b)`. Ad-hoc aggregates work as in SQL: `SUM(orders.amount)`, `COUNT(*)`,
+A saved metric is a metric column: `AGG(orders.revenue)`, or the bare name. `AGG` takes a saved metric or an
+aggregate: write `AGG(a) / AGG(b)`, never `AGG(a + b)`. Ad-hoc aggregates work as in SQL: `SUM(orders.amount)`, `COUNT(*)`,
 `COUNT(DISTINCT orders.customer_id)`. An aggregate over aggregates (`AVG(SUM(x))`) takes the inner value per
 group, then the outer over those. `FILTER (WHERE c)` after an aggregate or a metric keeps the rows passing `c`.
 A keyword argument works as in a query object: `SUM(orders.amount, window='90d')`.
