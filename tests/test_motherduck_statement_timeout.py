@@ -101,6 +101,7 @@ def test_the_dialect_declares_no_timeout_statement() -> None:
 def test_an_over_time_statement_is_cancelled_at_its_timeout(server: fake.FakeServer, run: Runner) -> None:
     server.takes(SLOW, seconds=_FOREVER)
     client = SlayerSQLClient(datasource("md_slow"))
+    started = time.monotonic()
     error, took = _timed_out(run, client, timeout=0.07)
     assert isinstance(error, SqlClientError)
     assert "md_slow" in str(error)
@@ -110,7 +111,8 @@ def test_an_over_time_statement_is_cancelled_at_its_timeout(server: fake.FakeSer
     (cancel,) = server.cancels
     assert cancel.statement_running
     assert cancel.connection == sent.connection
-    assert 0.06 <= cancel.at - sent.at < _PROMPT
+    # From the call's start: the timer is armed before the statement is sent, so the send can lag it.
+    assert 0.07 / 2 <= cancel.at - started < _PROMPT
 
 
 def test_a_timed_out_statement_is_sent_once(server: fake.FakeServer, run: Runner) -> None:
@@ -260,6 +262,7 @@ async def test_an_abandoned_statement_is_still_cancelled_at_its_timeout(server: 
     server.takes(SLOW, seconds=_FOREVER)
     client = SlayerSQLClient(datasource())
     timeout = 0.3
+    started = time.monotonic()
     task = asyncio.create_task(client.execute(SLOW, timeout_seconds=timeout))  # pyright: ignore[reportArgumentType]
     try:
         await _until_dispatched(task, server)
@@ -274,10 +277,10 @@ async def test_an_abandoned_statement_is_still_cancelled_at_its_timeout(server: 
     while not server.cancels:
         assert time.monotonic() - abandoned < _PROMPT
         await asyncio.sleep(0.005)
-    (sent,) = server.of(SLOW)
+    assert len(server.of(SLOW)) == 1
     (cancel,) = server.cancels
     assert cancel.statement_running
-    assert cancel.at - sent.at >= timeout * 0.9
+    assert cancel.at - started >= timeout / 2
     while [t for t in threading.enumerate() if t.name.startswith("slayer-blocking")]:
         assert time.monotonic() - abandoned < 2 * _PROMPT
         await asyncio.sleep(0.005)

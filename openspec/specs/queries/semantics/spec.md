@@ -187,7 +187,7 @@ related row.
   local `sum(spend)`, in any `to_many_handling` mode, and one customer has two `ok` orders
 - **THEN** by executed values the metric equals the spend of the distinct customers with at
   least one `ok` order, each once (420 on the reference dataset, never 520); the base query
-  restricts `customers` by a correlated semi-join and does not join `orders`; the response
+  restricts `customers` by a semi-join and does not join `orders`; the response
   carries a `semi_join_pushed` entry naming the filter with no aggregate; no Python-level
   warning is emitted
 

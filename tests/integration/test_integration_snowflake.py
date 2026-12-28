@@ -91,6 +91,14 @@ from tests.integration._conditioned_suite import (
     suite_datasets as conditioned_datasets,
     suite_tables as conditioned_tables,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    TABLE_PREFIX as TO_MANY_PREFIX,
+    TABLES as TO_MANY_TABLES,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
 from tests.integration import _column_names as column_names_fixture
 from tests.integration._dollar_names import (
@@ -1889,3 +1897,43 @@ def test_conditioned_boundary_instant(sf_conditioned: SlayerQueryEngine) -> None
 
 def test_conditioned_native_and_generic_as_of_parity(sf_conditioned: SlayerQueryEngine) -> None:
     run_sync(check_parity(sf_conditioned, read="snowflake"))
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _sf_to_many_tables(sf_transient_schema: str):
+    """The to-many restriction tables, seeded once per module; tests only read them."""
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in to_many_statements("snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield cur
+    finally:
+        try:
+            for table in TO_MANY_TABLES:
+                cur.execute(f"DROP TABLE IF EXISTS {TO_MANY_PREFIX}{table.name}")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.fixture
+def sf_to_many(_sf_to_many_tables, sf_datasource: DatasourceConfig, tmp_path) -> SlayerQueryEngine:
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    for base in to_many_datasets(data_source="sf_test"):
+        run_sync(storage.save_dataset(base.model_copy(update={"fields": [
+            c if c.expression is not None else c.model_copy(update={"expression": c.name}) for c in base.fields]})))
+    return SlayerQueryEngine(storage=storage)
+
+
+@pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+def test_a_restriction_across_a_to_many_relationship(sf_to_many: SlayerQueryEngine, name: str) -> None:
+    run_sync(run_scenario(sf_to_many, name))

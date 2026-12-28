@@ -1,7 +1,7 @@
-"""Consumers of a finished statement read its tree: result columns, cache tables, the ClickHouse refusal.
+"""Consumers of a finished statement read its tree: result columns, cache tables.
 
 Spec: sql/statement-assembly — "Result columns and cache tables match the rendered statement",
-"ClickHouse list refusal is decided from the statement".
+"A list read beside a restriction runs on ClickHouse".
 """
 
 from __future__ import annotations
@@ -13,15 +13,13 @@ from typing import Any, Optional
 import pytest
 import sqlglot
 
-from slayer.core.errors import SlayerError
 from slayer.core.models import DatasourceConfig
 from slayer.core.query import SlayerQuery
 from slayer.engine.cache import CacheConfig, NormalizedTable, QueryCache
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.database.client import SlayerSQLClient
-from slayer.sql.dialects import SqlDialect, get_dialect
+from slayer.sql.dialects import get_dialect
 from slayer.sql.dialects.base import ServerProfile
-from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.physical_tables import physical_tables
 from tests._dev2120_fixtures import emit_contractors
 from tests._dev2137_fixtures import all_datasets, metric, query
@@ -35,6 +33,7 @@ from tests._dev2189_fixtures import (
     parsed_query,
     shape_supported,
 )
+from tests._to_many_restrictions import outer_reads
 
 DIALECTS = ("sqlite", "duckdb", "postgres", *EMITTED_DIALECTS)
 
@@ -162,7 +161,7 @@ async def test_executed_rows_carry_the_canonical_keys_in_projection_order() -> N
 
 
 # --------------------------------------------------------------------------- #
-# The ClickHouse refusal
+# A list read beside a restriction on ClickHouse
 # --------------------------------------------------------------------------- #
 def _profile(version: tuple[int, int]):
     async def _probe(_self: Any) -> ServerProfile:
@@ -175,31 +174,12 @@ UNNEST_BESIDE_SEMI_JOIN = query(dimensions=["contractors.team"], filters=["assig
                                 metrics=[metric("count(contractors.skills.*)", "n")])
 
 
-async def test_unnest_beside_a_semi_join_is_refused_before_25_8(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_unnest_beside_a_semi_join_runs_on_25_4(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _profile((25, 4)))
-    models = all_datasets()
-    with pytest.raises(SlayerError, match="25.8") as exc:
-        await emit_contractors(UNNEST_BESIDE_SEMI_JOIN, dialect="clickhouse", datasets=models)
-    assert "ARRAY JOIN" in str(exc.value)
+    sql = await emit_contractors(UNNEST_BESIDE_SEMI_JOIN, dialect="clickhouse", datasets=all_datasets())
+    assert not outer_reads(sql, read="clickhouse"), sql
 
 
 async def test_unnest_beside_a_semi_join_runs_from_25_8(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SlayerSQLClient, "server_profile", _profile((25, 8)))
     assert await emit_contractors(UNNEST_BESIDE_SEMI_JOIN, dialect="clickhouse", datasets=all_datasets())
-
-
-_EXISTS = "EXISTS(SELECT 1 FROM a WHERE a.c = p.id)"
-_ARRAY_JOIN_BELOW_EXISTS = f"SELECT x.value FROM (SELECT s.value FROM p ARRAY JOIN p.l AS s) AS x WHERE {_EXISTS}"
-
-
-def test_unnest_and_semi_join_in_different_selects_run_from_25_4() -> None:
-    statement = sqlglot.parse_one(_ARRAY_JOIN_BELOW_EXISTS, read="clickhouse")
-    profile = ServerProfile(version=(25, 4), readonly=0, correlated_subqueries=None)
-    assert ClickhouseDialect().correlated_subquery_refusal(profile, statement=statement) is None
-
-
-@pytest.mark.parametrize("dialect", [SqlDialect(), ClickhouseDialect()], ids=["default", "clickhouse"])
-def test_the_refusal_hook_takes_the_statement_as_a_required_keyword(dialect: SqlDialect) -> None:
-    profile = ServerProfile()
-    with pytest.raises(TypeError):
-        dialect.correlated_subquery_refusal(profile)  # type: ignore[call-arg]

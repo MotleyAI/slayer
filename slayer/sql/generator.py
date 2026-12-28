@@ -115,9 +115,7 @@ from slayer.ir.planned import (
     StageKind,
     TrailingWindowProducerKernel,
     ValueSlot,
-    emitted_plans,
     is_spliced,
-    plan_has_semi_join_filters,
     regroup_producer_identity,
     validate_grain_determination,
 )
@@ -127,7 +125,7 @@ from slayer.sql import staged_plan
 from slayer.sql.staged_plan import sole_aggregate_slot
 from slayer.sql.dialects import SqlDialect, get_dialect
 from slayer.sql.dialects.base import (
-    COMPARISON_NODES, LIST_POSITION, LIST_VALUE, ArrayAggOrder, bare_comparands, stating_nulls,
+    COMPARISON_NODES, LIST_POSITION, LIST_VALUE, ArrayAggOrder, CorrelatedReads, bare_comparands, stating_nulls,
 )
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.conditioned_joins import (
@@ -1231,18 +1229,82 @@ def _semi_join_flat(*, ops: _SemiJoinOps, hops, inner) -> Tuple[exp.Select, List
     return inner, correlation
 
 
-def _as_membership(inner: exp.Select, correlation: Sequence[Any], *, outer: str) -> Optional[Expression]:
-    """``EXISTS (inner)`` correlated by ``correlation`` (outer key = inner key) alone, as the outer keys ``IN`` its
-    keys; ``None`` when ``inner`` reads the outer row otherwise."""
-    if not correlation or any(not isinstance(eq.this, exp.Column) or eq.this.table != outer for eq in correlation):
-        return None
-    if any(c.table == outer for c in inner.find_all(exp.Column)):
-        return None
-    keyed = inner.copy()
-    keyed.set("expressions", [eq.expression.copy() for eq in correlation])
-    outer_keys = [eq.this.copy() for eq in correlation]
-    return exp.In(this=outer_keys[0] if len(outer_keys) == 1 else exp.Tuple(expressions=outer_keys),
-                  query=exp.Subquery(this=keyed))
+#: The form a to-many restriction is emitted in.
+SemiJoinForm = Literal["flat", "spine", "constant_spine", "keyed"]
+
+
+class _SemiJoinParts(BaseModel):
+    """One restriction rendered at a root alias: its hops, its conjuncts, the attached values it joins, and the
+    to-one paths above its hops it reads."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    ops: InstanceOf[_SemiJoinOps]
+    hops: List[SemiJoinHop]
+    conditions: List[Any]
+    attach_joins: List[Tuple[Any, Optional[Any]]] = Field(default_factory=list)
+    #: ``attach_joins``' ``ON``s with their outer reads rebound to spine columns, and those columns.
+    rebound: List[Optional[Any]] = Field(default_factory=list)
+    outer_reads: List[Any] = Field(default_factory=list)
+    root_paths: List[KeyPath] = Field(default_factory=list)
+    #: The ``root_paths`` whose rows the root row does not determine: joined back on, as the outer row joins them.
+    unbound_paths: List[KeyPath] = Field(default_factory=list)
+    #: The dataset joined at an alias.
+    dataset_at: Callable[[str], Optional[SlayerDataset]] = lambda _alias: None
+
+    def needs_spine(self) -> bool:
+        """Whether it holds on a null-extended row or reads the outer row inside its joins."""
+        return bool(self.outer_reads) or any(
+            h.null_extended and (self.ops.is_attached(h) or h.edge is not None) for h in self.hops)
+
+
+class _KeyedRestriction(BaseModel):
+    """A restriction of a root's rows: ``relation`` holds the distinct values of the root columns it reads."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    relation: InstanceOf[exp.Select]
+    reads: List[Tuple[str, str, bool, str]]  # (outer alias, column, quoted, projected name)
+    #: Joined after the body's joins (a list child's rows are its parent's joined to its list), not to its FROM.
+    after_joins: bool = False
+
+
+def _root_columns(select: exp.Select, *, root: str) -> List[Tuple[str, bool]]:
+    """The distinct columns of ``root`` that ``select`` reads, in reading order."""
+    seen: Dict[str, Tuple[str, bool]] = {}
+    for column in select.find_all(exp.Column):
+        if column.table == root and not isinstance(column.this, exp.Star):
+            seen.setdefault(column.name, (column.name, bool(column.this.args.get("quoted"))))
+    return list(seen.values())
+
+
+def _unique_names(names: Sequence[str]) -> List[str]:
+    """``names``, each repeat suffixed ``_2``, ``_3``, …, never onto another of them."""
+    taken = {n.lower() for n in names}
+    out: List[str] = []
+    for name in names:
+        candidate, suffix = name, 2
+        while candidate.lower() in {o.lower() for o in out} or (candidate != name and candidate.lower() in taken):
+            candidate, suffix = f"{name}_{suffix}", suffix + 1
+        out.append(candidate)
+    return out
+
+
+def _realiased(relation: Expression, *, alias: str) -> Expression:
+    """A second read of ``relation`` at ``alias``."""
+    read = relation.copy()
+    read.set("alias", exp.TableAlias(this=exp.to_identifier(alias)))
+    return read
+
+
+def _globalized(select: exp.Select) -> exp.Select:
+    """``select`` with each keyed join ``GLOBAL``: run once on the initiator, exact over shards."""
+    for join in select.args.get("joins") or []:
+        if join.args.get("on") is not None and "ARRAY" not in str(join.args.get("kind") or ""):
+            join.set("global_", True)
+            if not join.args.get("side") and not join.args.get("kind"):
+                join.set("kind", "INNER")
+    return select
 
 
 class RenderState(BaseModel):
@@ -1868,11 +1930,10 @@ class SQLGenerator:
 
         if where_clause is not None:
             base_select = base_select.where(where_clause)
-        for cond in self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=source_dataset,
+        base_select = self._semi_join_restricted(
+            base_select, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
-        ):
-            base_select = base_select.where(cond)
+        )
 
         # dim-only dedup emits GROUP BY before LIMIT so unique dim tuples aren't dropped past row N;
         # raw-row mode opts out.
@@ -3169,11 +3230,10 @@ class SQLGenerator:
                 src_select = src_select.join(_cte_table(_cte_name), on=_condition, join_type="LEFT")
         if src_where is not None:
             src_select = src_select.where(src_where)
-        for cond in self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=source_dataset,
+        src_select = self._semi_join_restricted(
+            src_select, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
-        ):
-            src_select = src_select.where(cond)
+        )
         return src_select
 
     def _window_entity_rows(
@@ -3462,6 +3522,10 @@ class SQLGenerator:
             inner = inner.where(
                 exp.and_(*where_parts) if len(where_parts) > 1 else where_parts[0],
             )
+        inner = self._semi_join_restricted(
+            inner, planned_query=planned_query, source_dataset=root_dataset, source_relation=root_relation,
+            bundle=bundle,
+        )
         value_type = aggregation_source_type(local_key.source, field_type=ranked_scope.field_type)
         if association is not None:
             for e in entity_exprs:
@@ -3550,10 +3614,6 @@ class SQLGenerator:
         )
         if routed is not None:
             parts.append(routed)
-        parts.extend(self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=root_dataset,
-            source_relation=root_relation, bundle=bundle,
-        ))
         return parts
 
     def _render_kernel_producer_body(
@@ -3689,11 +3749,10 @@ class SQLGenerator:
             for eexpr in entity_exprs:
                 inner = inner.where(
                     exp.Not(this=exp.Is(this=eexpr, expression=exp.Null())))
-        for cond in self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=source_dataset,
+        inner = self._semi_join_restricted(
+            inner, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
-        ):
-            inner = inner.where(cond)
+        )
         return inner
 
     def _render_association_producer_body(  # NOSONAR(S3776) — one cohesive two-level association body: level-1 dedup SELECT (grain × entity key, picked value) wrapped as ``_base``, level-2 aggregate over the picked rows. The two arms share the grain-alias / scope state.
@@ -4082,11 +4141,10 @@ class SQLGenerator:
                 )
         if where is not None:
             base = base.where(where)
-        for cond in self._semi_join_exists_conditions(
-            planned_query=planned_query, source_dataset=source_dataset,
+        base = self._semi_join_restricted(
+            base, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
-        ):
-            base = base.where(cond)
+        )
         for g in group:
             base = base.group_by(g)
         return base
@@ -4232,11 +4290,10 @@ class SQLGenerator:
                 )
                 if base_where is not None:
                     base_select = base_select.where(base_where)
-                for cond in self._semi_join_exists_conditions(
-                    planned_query=planned_query, source_dataset=source_dataset,
+                base_select = self._semi_join_restricted(
+                    base_select, planned_query=planned_query, source_dataset=source_dataset,
                     source_relation=source_relation, bundle=bundle,
-                ):
-                    base_select = base_select.where(cond)
+                )
                 base_select = base_select.limit(1)
             else:
                 base_select = exp.Select().select(
@@ -4283,11 +4340,10 @@ class SQLGenerator:
             )
             if base_where is not None:
                 base_select = base_select.where(base_where)
-            for cond in self._semi_join_exists_conditions(
-                planned_query=planned_query, source_dataset=source_dataset,
+            base_select = self._semi_join_restricted(
+                base_select, planned_query=planned_query, source_dataset=source_dataset,
                 source_relation=source_relation, bundle=bundle,
-            ):
-                base_select = base_select.where(cond)
+            )
             base_dim_only_dedup = (
                 planned_query.grain is not None
                 and bool(base_group_by)
@@ -6733,22 +6789,37 @@ class SQLGenerator:
                     render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
                                      ctx=ctx).as_(base_identifier(extended.get_field(c), name=c, dialect=self._dialect))
                     for k, c in columns.items() if depth[k] == level))
-                conditions: List[Expression] = []
-                if level == 1:
-                    conditions = [render_value_key(key=bf.value_key, ctx=ctx) for bf in layer.conjuncts]
-                    conditions += [self._build_semi_join_exists(
-                        group=g, source_dataset=extended, source_relation=alias, bundle=rows, allocator=allocator,
-                    ) for g in layer.semi_joins]
+                conditions, keyed = self._layer_restrictions(
+                    layer, ctx=ctx, dataset=extended, alias=alias, bundle=rows, allocator=allocator,
+                ) if level == 1 else ([], [])
                 _, joins = self._build_from_and_joins(
                     source_dataset=extended, source_relation=alias, joined_paths=frame.relationship_paths.as_list(),
                     bundle=rows)
                 select = _apply_joins(select=select.from_(relation), joins=joins)
                 if conditions:
                     select = select.where(exp.and_(*conditions))
+                if keyed:
+                    select = self._restricted_root(select, alias=alias, keyed=keyed, allocator=allocator)
                 relation = exp.Subquery(this=select, alias=exp.TableAlias(this=exp.to_identifier(alias)))
         finally:
             self._gen_population_windows = held
         return relation
+
+    def _layer_restrictions(
+        self, layer: PopulationWindows, *, ctx: RenderContext, dataset: SlayerDataset, alias: str, bundle,
+        allocator: AliasAllocator,
+    ) -> Tuple[List[Expression], List[_KeyedRestriction]]:
+        """``layer``'s ``WHERE`` conjuncts, and the keyed restrictions of its root rows."""
+        conditions: List[Expression] = [render_value_key(key=bf.value_key, ctx=ctx) for bf in layer.conjuncts]
+        keyed: List[_KeyedRestriction] = []
+        for group in layer.semi_joins:
+            restriction = self._build_semi_join_exists(
+                group=group, source_dataset=dataset, source_relation=alias, bundle=bundle, allocator=allocator)
+            if isinstance(restriction, _KeyedRestriction):
+                keyed.append(restriction)
+            else:
+                conditions.append(restriction)
+        return conditions, keyed
 
     def _emit_relation(
         self, *, dataset: SlayerDataset, alias: str, bundle, windows: Optional[AbstractSet[str]] = None,
@@ -6981,10 +7052,14 @@ class SQLGenerator:
         associated: Dict[KeyPath, list] = {}
         conditions: List[Expression] = []
         association: List[Expression] = []
+        texts: List[str] = []
+
+        def location(text: str) -> str:
+            return f"dataset filter {text!r} on dataset {dataset.name!r}"
+
         for text in filters:
             frame = self._scope_frame(dataset=dataset, relation=rows, bundle=bundle, allocator=allocator)
-            predicate = self._dialect.typed_comparisons(
-                frame.enter_predicate(text, location=f"dataset filter {text!r} on dataset {dataset.name!r}"))
+            predicate = self._dialect.typed_comparisons(frame.enter_predicate(text, location=location(text)))
             paths = _prefix_closed(frame.relationship_paths.as_list())
             chains = {p: self._oriented_hop_chain(source_dataset=dataset, path=p, bundle=bundle) for p in paths}
             proven = all(
@@ -6994,30 +7069,53 @@ class SQLGenerator:
             if paths and (self._force_association_filters or not proven):
                 associated.update(chains)
                 association.append(_grouped(predicate))
+                texts.append(text)
                 continue
             inlined.update(chains)
             conditions.append(_grouped(predicate))
-        associated_predicate = _conjunction(association)
-        if associated_predicate is not None:
-            conditions.append(_stamp_association(self._association_exists(
-                dataset=dataset, chains=associated, predicate=associated_predicate,
-                path_alias=path_alias, bundle=bundle, allocator=allocator,
-            ), dataset=dataset))
+
+        def predicate_at(root: str) -> Expression:
+            parts = association
+            if root != rows:
+                frame = self._scope_frame(dataset=dataset, relation=root, bundle=bundle, allocator=allocator)
+                parts = [_grouped(self._dialect.typed_comparisons(frame.enter_predicate(t, location=location(t))))
+                         for t in texts]
+            predicate = _conjunction(parts)
+            assert predicate is not None
+            return predicate
+
+        select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(rows))).from_(backing)
+        if association:
+            restriction = self._restriction(
+                parts_at=lambda root, keyed: self._association_parts(
+                    dataset=dataset, chains=associated, predicate=predicate_at(root), root=root, bundle=bundle,
+                    allocator=allocator),
+                root=rows, keyed_root=lambda root, _paths: (_realiased(backing, alias=root), []),
+                allocator=allocator, spine_always=True,
+            )
+            if isinstance(restriction, _KeyedRestriction):
+                select = self._join_keyed(select, keyed=restriction, allocator=allocator)
+            else:
+                conditions.append(restriction)
         joins = []
         for path, chain in inlined.items():
             joins.append(self._hop_join(
                 hops=_placed_chain(chain, root=dataset, path=path, alias_at=path_alias, read_paths=False),
                 bundle=bundle, context=STORED,
             ))
-        select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(rows))).from_(backing)
         select = _apply_joins(select=select, joins=joins).where(_conjunction(conditions))
         return exp.Subquery(this=select, alias=exp.to_identifier(alias))
 
-    def _association_exists(
+    def _association_parts(
         self, *, dataset: SlayerDataset, chains: Dict[KeyPath, List[Tuple[OrientedRelationship, SlayerDataset]]],
-        predicate: Expression, path_alias: Callable[[KeyPath], str], bundle, allocator: AliasAllocator,
-    ) -> Expression:
-        """``EXISTS`` over the null-extending joins the associated filter entries read, keyed on the row's own columns."""
+        predicate: Expression, root: str, bundle, allocator: AliasAllocator,
+    ) -> _SemiJoinParts:
+        """A dataset filter's associated entries at ``root``: the null-extending joins they read."""
+        limit = self._dialect.max_identifier_bytes
+
+        def path_alias(path: KeyPath) -> str:
+            return allocator.alias_for(root=root, path=path, limit=limit)
+
         hops = []
         for path, chain in chains.items():
             edge, target = chain[-1]
@@ -7059,9 +7157,161 @@ class SQLGenerator:
             condition=lambda hop: self._semi_join_condition(
                 hop=hop, hops=hops, alias_at=path_alias, dataset_at=by_alias.get, bundle=bundle, context=STORED),
         )
-        inner = _semi_join_spine(ops=ops, hops=hops, inner=exp.select(exp.Literal.number(1)),
-                                 carries_outer_keys=self._dialect.spine_carries_outer_keys, allocator=allocator)
-        return exp.Exists(this=inner.where(predicate))
+        return _SemiJoinParts(ops=ops, hops=hops, conditions=[predicate], dataset_at=by_alias.get)
+
+    def _semi_join_form(self, *, spine: bool, spine_always: bool) -> SemiJoinForm:
+        """The form a restriction takes here (``spine``: it holds on a null-extended row or reads the outer row inside
+        its joins; ``spine_always``: its correlated form is always a spine)."""
+        reads = self._dialect.correlated_reads
+        if reads == CorrelatedReads.NOWHERE:
+            return "keyed"
+        if not spine and (reads == CorrelatedReads.WHERE or not spine_always):
+            return "flat"
+        if reads == CorrelatedReads.WHERE:
+            return "keyed"
+        return "constant_spine" if reads == CorrelatedReads.JOIN_ON else "spine"
+
+    def _restriction(
+        self, *, parts_at: "Callable[[str, bool], _SemiJoinParts | Expression]", root: str,
+        keyed_root: "Callable[[str, List[KeyPath]], Tuple[Expression, List[Any]]]", allocator: AliasAllocator,
+        spine_always: bool = False, list_parent: "Callable[[str], str] | None" = None,
+    ) -> "Expression | _KeyedRestriction":
+        """A to-many restriction of ``root``'s rows in this dialect's form: a ``WHERE`` conjunct, or a keyed join.
+
+        ``parts_at(alias, keyed)`` renders it at a root alias; ``keyed_root(alias, paths)`` is a second read of the
+        root's rows at ``alias`` with the to-one ``paths`` joined; ``list_parent(alias)`` is a list child root's
+        parent alias."""
+        parts = parts_at(root, False)
+        if not isinstance(parts, _SemiJoinParts):
+            return parts
+        form = self._semi_join_form(spine=parts.needs_spine(), spine_always=spine_always)
+        if form != "keyed":
+            return self._correlated(parts, form=form, allocator=allocator)
+        rows = allocator.allocate("_sj_rows")
+        keyed = parts_at(rows, True)
+        assert isinstance(keyed, _SemiJoinParts)
+        outer = {rows: root} if list_parent is None else {list_parent(rows): list_parent(root), rows: root}
+        outer.update({keyed.ops.alias(path): parts.ops.alias(path) for path in keyed.unbound_paths})
+        return self._keyed(keyed, outer=outer, source=keyed_root(rows, keyed.root_paths),
+                           after_joins=list_parent is not None or bool(keyed.unbound_paths))
+
+    def _correlated(self, parts: _SemiJoinParts, *, form: SemiJoinForm, allocator: AliasAllocator) -> Expression:
+        """``EXISTS`` correlated to the outer row: ``flat`` in its ``WHERE``; a ``spine`` through a derived table of
+        the outer keys; a ``constant_spine`` in its joins' ``ON``s."""
+        ops, hops = parts.ops, parts.hops
+        attach_joins = parts.attach_joins
+        correlation: List[Any] = []
+        inner = exp.select(exp.Literal.number(1))
+        if form == "flat":
+            inner, correlation = _semi_join_flat(ops=ops, hops=hops, inner=inner)
+        else:
+            carries = form == "spine"
+            if carries and parts.attach_joins:
+                attach_joins = [(table, on) for (table, _), on in zip(parts.attach_joins, parts.rebound)]
+            inner = _semi_join_spine(ops=ops, hops=hops, inner=inner, outer_reads=parts.outer_reads,
+                                     carries_outer_keys=carries, allocator=allocator)
+        for table, on in attach_joins:
+            inner = inner.join(table, on=on, join_type="LEFT")
+        for eq in [*correlation, *parts.conditions]:
+            inner = inner.where(eq)
+        return exp.Exists(this=inner)
+
+    def _keyed(
+        self, parts: _SemiJoinParts, *, outer: Dict[str, str], source: Tuple[Expression, List[Any]],
+        after_joins: bool = False,
+    ) -> "Expression | _KeyedRestriction":
+        """``SELECT DISTINCT`` of the columns ``parts`` reads of each relation ``outer`` maps to its outer alias, over
+        ``source`` with every hop joined on its parent; a non-correlated ``EXISTS`` when it reads none."""
+        relation, root_joins = source
+        inner = _apply_joins(select=exp.select(exp.Literal.number(1)).from_(relation), joins=root_joins)
+        for hop in parts.hops:
+            eqs = parts.ops.eqs(hop=hop, parent=parts.ops.alias(tuple(hop.node_path[:-1])))
+            inner = parts.ops.join(inner=inner, hop=hop, eqs=eqs)
+        for table, on in parts.attach_joins:
+            inner = inner.join(table, on=on, join_type="LEFT")
+        for condition in parts.conditions:
+            inner = inner.where(condition)
+        self._nullable_pads(inner, parts=parts)
+        if self._dialect.global_in_subqueries:
+            inner = _globalized(inner)
+        columns = [(table, name, quoted) for table in outer for name, quoted in _root_columns(inner, root=table)]
+        if not columns:
+            return exp.Exists(this=inner)
+        projected = _unique_names([name for _, name, _ in columns])
+        inner.set("expressions", [
+            exp.alias_(exp.Column(this=exp.to_identifier(name, quoted=quoted), table=exp.to_identifier(table)),
+                       exp.to_identifier(out, quoted=quoted))
+            for (table, name, quoted), out in zip(columns, projected)
+        ])
+        inner.set("distinct", exp.Distinct())
+        return _KeyedRestriction(relation=inner, after_joins=after_joins, reads=[
+            (outer[table], name, quoted, out) for (table, name, quoted), out in zip(columns, projected)])
+
+    def _nullable_pads(self, inner: exp.Select, *, parts: _SemiJoinParts) -> None:
+        """Each null-extended hop of ``inner`` (and every hop below one) read through its read columns as the dialect
+        reads an outer join's pad, so the pad reads NULL; in place."""
+        null_extended = [tuple(h.node_path) for h in parts.hops if h.null_extended and h.lateral is None]
+        padded = {parts.ops.alias(tuple(h.node_path)) for h in parts.hops if h.lateral is None
+                  and any(tuple(h.node_path[: len(p)]) == p for p in null_extended)}
+        for join in inner.args.get("joins") or []:
+            if join.this.alias_or_name in padded:
+                read = self._padded_relation(join.this, inner=inner, parts=parts)
+                if read is not None:
+                    join.set("this", read)
+
+    def _padded_relation(self, relation: Expression, *, inner: exp.Select,
+                         parts: _SemiJoinParts) -> Optional[exp.Subquery]:
+        """``relation`` projecting the columns ``inner`` reads of it as an outer join's pad reads; ``None`` when that
+        reads them unchanged."""
+        alias = relation.alias_or_name
+        own = {id(n) for n in relation.walk()}
+        reads = {(c.name, bool(c.this.args.get("quoted"))): c for c in inner.find_all(exp.Column)
+                 if c.table == alias and not isinstance(c.this, exp.Star) and id(c) not in own}
+        dataset = parts.dataset_at(alias)
+        projections, changed = [], False
+        for (name, quoted), column in reads.items():
+            field = dataset.get_field(name) if dataset is not None else None
+            compound = field is not None and self._dialect.compound_type(field.datatype, field.db_type)
+            read = self._dialect.joined_operand_column(column.copy(), compound=compound)
+            changed = changed or read != column
+            projections.append(exp.alias_(read, exp.to_identifier(name, quoted=quoted)))
+        if not changed:
+            return None
+        return exp.Subquery(this=exp.select(*projections).from_(relation.copy()),
+                            alias=exp.TableAlias(this=exp.to_identifier(alias)))
+
+    def _join_keyed(self, select: exp.Select, *, keyed: _KeyedRestriction, allocator: AliasAllocator) -> exp.Select:
+        """``select`` inner-joined to ``keyed`` on its columns, NULL matching NULL."""
+        name = allocator.allocate("_sj_keyed")
+
+        def column(table: str, column_name: str, quoted: bool) -> exp.Column:
+            return exp.Column(this=exp.to_identifier(column_name, quoted=quoted), table=exp.to_identifier(table))
+
+        on = build_grain_joinback_condition(pairs=[
+            (column(table, n, q), None, column(name, out, q), None) for table, n, q, out in keyed.reads
+        ], dialect=self._dialect)
+        relation = exp.Subquery(this=keyed.relation, alias=exp.TableAlias(this=exp.to_identifier(name)))
+        return select.join(exp.Join(this=relation, on=on, kind="INNER",
+                                    global_=self._dialect.global_in_subqueries or None))
+
+    def _restricted_root(
+        self, select: exp.Select, *, alias: str, keyed: Sequence[_KeyedRestriction], allocator: AliasAllocator,
+    ) -> exp.Select:
+        """``select`` with its root relation ``alias`` restricted by each of ``keyed``."""
+        for restriction in (k for k in keyed if k.after_joins):
+            select = self._join_keyed(select, keyed=restriction, allocator=allocator)
+        keyed = [k for k in keyed if not k.after_joins]
+        if not keyed:
+            return select
+        from_ = select.args.get("from_")
+        relation = from_.this if from_ is not None else None
+        if relation is None or relation.alias_or_name != alias:
+            raise ValueError(f"A keyed restriction of {alias!r} needs it as the statement's FROM.")
+        rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias))).from_(relation.copy())
+        for restriction in keyed:
+            rows = self._join_keyed(rows, keyed=restriction, allocator=allocator)
+        relation.replace(exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier(alias))))
+        return select
 
     def _spine_relation(self, *, alias: str) -> Expression:
         """The spine as its bucket series: one row per bucket overlapping the bounds."""
@@ -7650,23 +7900,28 @@ class SQLGenerator:
         passing = render_value_key(key=condition, ctx=RenderContext(scope=scope, dialect=self._dialect))
         return exp.Case(ifs=[exp.If(this=passing, true=value)])
 
-    def _semi_join_exists_conditions(
-        self, *, planned_query, source_dataset, source_relation: str, bundle,
-    ) -> "List[Expression]":
-        """One correlated ``EXISTS`` per semi-join group pushed into this
-        producer plan; empty for plans without pushdown."""
+    def _semi_join_restricted(
+        self, select: exp.Select, *, planned_query, source_dataset, source_relation: str, bundle,
+    ) -> exp.Select:
+        """``select`` restricted by each semi-join group pushed into this producer plan: a ``WHERE`` conjunct, or a
+        keyed join of its root relation."""
         groups = getattr(planned_query, "semi_join_filters", None) or []
         if not groups:
-            return []
+            return select
         allocator = self._gen_allocator or self._new_allocator()
-        return [
-            self._build_semi_join_exists(
-                group=group, source_dataset=source_dataset,
-                source_relation=source_relation, bundle=bundle,
+        keyed: List[_KeyedRestriction] = []
+        for group in groups:
+            restriction = self._build_semi_join_exists(
+                group=group, source_dataset=source_dataset, source_relation=source_relation, bundle=bundle,
                 allocator=allocator,
             )
-            for group in groups
-        ]
+            if isinstance(restriction, _KeyedRestriction):
+                keyed.append(restriction)
+            else:
+                select = select.where(restriction)
+        if keyed:
+            select = self._restricted_root(select, alias=source_relation, keyed=keyed, allocator=allocator)
+        return select
 
     def _hop_dataset(self, *, name: str, bundle: ResolvedSourceBundle) -> SlayerDataset:
         dataset = bundle.get_referenced_dataset(name)
@@ -7684,18 +7939,30 @@ class SQLGenerator:
     def _build_semi_join_exists(
         self, *, group: SemiJoinFilter, source_dataset: SlayerDataset, source_relation: str,
         bundle: ResolvedSourceBundle, allocator,
-    ) -> Expression:
-        """Build one correlated EXISTS lowering the group's join product:
-        outer-attached hops (parent outside the group) correlate to the outer
-        body — the flat shape when none is null-extended, else the spine shape (a
-        correlated LEFT JOIN ON is rejected by DuckDB; a derived table carrying the
-        outer keys is not)."""
+    ) -> "Expression | _KeyedRestriction":
+        """One semi-join group lowering its join product, in this dialect's form (``_restriction``)."""
+        list_of = source_dataset.list_of
+        return self._restriction(
+            parts_at=lambda root, keyed: self._pushed_parts(
+                group=group, source_dataset=source_dataset, root=root, keyed=keyed, bundle=bundle,
+                allocator=allocator),
+            root=source_relation,
+            keyed_root=lambda root, paths: self._build_from_and_joins(
+                source_dataset=source_dataset, source_relation=root, joined_paths=paths, bundle=bundle),
+            allocator=allocator,
+            list_parent=None if list_of is None else (lambda root: self._join_alias(root=root, path=(list_of[1],))),
+        )
+
+    def _pushed_parts(
+        self, *, group: SemiJoinFilter, source_dataset: SlayerDataset, root: str, keyed: bool,
+        bundle: ResolvedSourceBundle, allocator,
+    ) -> "_SemiJoinParts | Expression":
+        """``group`` at ``root``: outer-attached hops (parent outside the group) hang off ``root``; ``keyed`` joins every
+        attached value it reads inside. A group over the root's own list alone is a plain condition."""
         limit = self._dialect.max_identifier_bytes
 
         def _alias(path) -> str:
-            return allocator.alias_for(
-                root=source_relation, path=tuple(path), limit=limit,
-            )
+            return allocator.alias_for(root=root, path=tuple(path), limit=limit)
 
         in_group = {tuple(h.node_path) for h in group.hops}
         node_datasets = {(): source_dataset.name, **{tuple(h.node_path): h.to for h in group.hops}}
@@ -7715,20 +7982,20 @@ class SQLGenerator:
             return relation.relation, relation.join_kind
 
         # An attached value a conjunct reads joins inside the subquery, on its members at their hop aliases, after every
-        # attached value its members read.
+        # attached value its members read; one on the outer row reads the outer row's join, unless ``keyed``.
         reads = _grain_dependency_order(
             k for c in group.conjuncts for k in walk_value_keys(c) if isinstance(k, AttachedKey))
         attached = [
             (key, allocator.allocate("_sj_attached"), self._gen_attached_ctes[key.attach])
-            for key in reads if _joined_in_semi_join(key)
+            for key in reads if keyed or _joined_in_semi_join(key)
         ]
-        # One on the outer row reads the outer row's join.
-        outer = {key: self._gen_attached_ctes[key.attach].answer.value() for key in reads if not _joined_in_semi_join(key)}
+        outer = {} if keyed else {
+            key: self._gen_attached_ctes[key.attach].answer.value() for key in reads if not _joined_in_semi_join(key)}
         # Conjunct refs carry tree-node paths, so the same allocator resolves
-        # them to the hop aliases; root-local refs correlate to the outer body.
+        # them to the hop aliases; root-local refs read ``root``.
         ctx = RenderContext(
             scope=self._scope_frame(
-                dataset=source_dataset, relation=source_relation,
+                dataset=source_dataset, relation=root,
                 bundle=bundle, allocator=allocator, node_datasets=node_datasets,
                 attached_fields={
                     **outer,
@@ -7756,7 +8023,7 @@ class SQLGenerator:
                                               pinned=[on for _, on in attach_joins])
         conditions = [*plain, *(
             self._element_test(hop=hop, predicates=predicates, node_datasets=node_datasets,
-                               source_relation=source_relation, bundle=bundle, alias=_alias)
+                               source_relation=root, bundle=bundle, alias=_alias)
             for hop, predicates in leaves
         )]
         rest = [h for h in group.hops if all(h is not hop for hop, _ in leaves)]
@@ -7787,43 +8054,37 @@ class SQLGenerator:
                 outer=lambda path: self._outer_hops(
                     path=path, in_group=in_group, source_dataset=source_dataset, alias_at=_alias, bundle=bundle)),
         )
-        inner = exp.select(exp.Literal.number(1))
+        if keyed:
+            root_paths = self._paths_above(group=group, attached=[k for k, _, _ in attached],
+                                           source_dataset=source_dataset, root=root, bundle=bundle)
+            unbound = [p for p in root_paths if not all(
+                not is_lateral_edge(edge) and trusted_to_one(edge=edge, target_dataset=target)
+                for edge, target in self._oriented_hop_chain(source_dataset=source_dataset, path=p, bundle=bundle))]
+            return _SemiJoinParts(ops=ops, hops=rest, conditions=conditions, attach_joins=attach_joins,
+                                  root_paths=root_paths, unbound_paths=unbound, dataset_at=hop_dataset)
         # Outer reads share the spine with its correlation columns, which are named after source keys.
         allocator.reserve(*_spine_projection(ops=ops, hops=rest)[0].values())
         rebound, outer_reads = _spine_outer_reads(
             ons=[on for _, on in attach_joins], spine=_alias(CORRELATION_PATH), allocator=allocator,
             inner_aliases={*(_alias(h.node_path) for h in rest), *(alias for _, alias, _ in attached)},
         )
-        if self._dialect.spine_carries_outer_keys:
-            attach_joins = [(table, on) for (table, _), on in zip(attach_joins, rebound)]
-        return self._semi_join_exists(ops=ops, hops=rest, inner=inner, outer_reads=outer_reads,
-                                      attach_joins=attach_joins, conditions=conditions, outer=_alias(()), bundle=bundle,
-                                      allocator=allocator)
+        return _SemiJoinParts(ops=ops, hops=rest, conditions=conditions, attach_joins=attach_joins, rebound=rebound,
+                              outer_reads=outer_reads)
 
-    def _semi_join_exists(
-        self, *, ops: "_SemiJoinOps", hops: List[SemiJoinHop], inner: exp.Select, outer_reads,
-        attach_joins: Sequence[Tuple[Expression, Optional[Expression]]], conditions: List[Expression], outer: str,
-        bundle: ResolvedSourceBundle, allocator: AliasAllocator,
-    ) -> Expression:
-        """The semi-join over ``hops`` correlated to ``outer``: a membership test when a hop reads a joined
-        relation and the dialect wants one, else ``EXISTS``."""
-        correlation: List[Any] = []
-        # A null-extended conditioned hop may read the outer row (its instant): only the spine rebinds such reads.
-        if outer_reads or any(h.null_extended and (ops.is_attached(h) or h.edge is not None) for h in hops):
-            inner = _semi_join_spine(ops=ops, hops=hops, inner=inner, outer_reads=outer_reads,
-                                     carries_outer_keys=self._dialect.spine_carries_outer_keys, allocator=allocator)
-        else:
-            inner, correlation = _semi_join_flat(ops=ops, hops=hops, inner=inner)
-        for table, on in attach_joins:
-            inner = inner.join(table, on=on, join_type="LEFT")
-        if self._dialect.joined_membership and any(
-                self._hop_dataset(name=h.to, bundle=bundle).joined_aliases for h in hops):
-            membership = _as_membership(inner.where(*conditions) if conditions else inner, correlation, outer=outer)
-            if membership is not None:
-                return membership
-        for eq in [*correlation, *conditions]:
-            inner = inner.where(eq)
-        return exp.Exists(this=inner)
+    def _paths_above(
+        self, *, group: SemiJoinFilter, attached: Sequence[AttachedKey], source_dataset: SlayerDataset, root: str,
+        bundle,
+    ) -> List[KeyPath]:
+        """The relationship paths above ``group``'s hops that it reads: its conjuncts', its attached values' members'
+        and its first hops' parents."""
+        in_group = {tuple(h.node_path) for h in group.hops}
+        paths: Set[KeyPath] = set()
+        for key in [*group.conjuncts, *(member for k in attached for _, member in k.on)]:
+            paths.update(self._value_key_relationship_paths(
+                key=key, source_dataset=source_dataset, source_relation=root, bundle=bundle))
+        paths.update(tuple(h.node_path[:i]) for h in group.hops for i in range(1, len(h.node_path)))
+        above = [p for p in paths if not any(p[:i] in in_group for i in range(1, len(p) + 1))]
+        return _prefix_closed(sorted(above, key=lambda p: (len(p), path_order(p))))
 
     def _aliased_hop_dataset(
         self, *, name: Optional[str], source_dataset: SlayerDataset, bundle: ResolvedSourceBundle,
@@ -8547,23 +8808,6 @@ def read_datasets(statement: Expression) -> Set[str]:
     }
 
 
-_ASSOCIATION_STAMP = "slayer_association"
-
-
-def _stamp_association(exists: Expression, *, dataset) -> Expression:
-    """Mark ``exists`` as restricting ``dataset``'s rows by a correlated subquery."""
-    exists.meta[_ASSOCIATION_STAMP] = dataset.name
-    return exists
-
-
-def association_datasets(statement: Expression) -> Set[str]:
-    """Datasets whose filters ``statement`` restricts by a correlated ``EXISTS``."""
-    return {
-        stamp for node in statement.find_all(exp.Exists)
-        if (stamp := node.meta.get(_ASSOCIATION_STAMP)) is not None
-    }
-
-
 def _holds_equality(condition: Expression, *, right: Set[str]) -> bool:
     """Whether a join condition's conjuncts hold an equality of a column of each side."""
     conjuncts = list(condition.flatten()) if isinstance(condition, exp.And) else [condition]
@@ -8604,8 +8848,6 @@ class PlannedStatement(BaseModel):
     aliases: List[str] = Field(default_factory=list)
     exempt: FrozenSet[str] = frozenset()
     kept_stages: Set[str] = Field(default_factory=set)
-    #: Datasets whose filters the statement restricts by a correlated subquery.
-    associated: Set[str] = Field(default_factory=set)
     #: The column names composing the statement minted.
     minted: FrozenSet[str] = frozenset()
     #: The relationships it joins by a condition, and those of them with no key pair.
@@ -8657,24 +8899,18 @@ def build_planned_statement(
     conditioned, keyless = conditioned_hops(statement)
     maybe_check_zoned_reads(statement, datasets=_statement_datasets(planned_queries, bundle=bundle),
                             stamp=_DATASET_STAMP)
-    filter_associations = association_datasets(statement)
     if type_probe:
         statement = _as_dialect(dialect).type_probe(statement)
     spine_sizes = [p.spine.size for p in planned_queries if p.spine is not None]
     if spine_sizes:
         _as_dialect(dialect).attach_sequence_setting(statement, size=max(spine_sizes))
-    # Semi-join pushdown emits a correlated EXISTS; attached unconditionally so SQL never depends on server state.
-    if filter_associations or any(
-        plan_has_semi_join_filters(p) for p in emitted_plans(planned_queries, kept_stages=kept)
-    ):
-        _as_dialect(dialect).attach_correlated_setting(statement)
     _as_dialect(dialect).attach_time_setting(statement)
     # Length-fit over-limit projection aliases from the plan-derived canonical keys, not parsed off the SQL —
     # BigQuery can't parse a backticked dotted alias.
     return PlannedStatement(
         statement=statement, dialect=dialect, aliases=list(projection_aliases),
         exempt=_user_authored_exemptions(bundle=bundle, dialect=dialect), kept_stages=kept,
-        associated=filter_associations, minted=frozenset(minted), conditioned=tuple(conditioned),
+        minted=frozenset(minted), conditioned=tuple(conditioned),
         keyless=tuple(keyless),
     )
 
@@ -8741,11 +8977,9 @@ def generate_planned_stages(
     projection_aliases: "Sequence[str]" = (),
     kept_stages: "Optional[Set[str]]" = None,
     read_set: "Optional[Set[str]]" = None,
-    associated: "Optional[Set[str]]" = None,
 ) -> str:
     """Render a multi-stage DAG (``plan_stages`` output) to one SQL string; the stage relations
-    emitted land in ``kept_stages``, the datasets the statement reads in ``read_set``, those whose
-    filters it restricts by a correlated subquery in ``associated``."""
+    emitted land in ``kept_stages``, the datasets the statement reads in ``read_set``."""
     built = build_planned_statement(
         planned_queries, bundle=bundle, dialect=dialect, projection_aliases=projection_aliases,
     )
@@ -8753,8 +8987,6 @@ def generate_planned_stages(
         kept_stages.update(built.kept_stages)
     if read_set is not None:
         read_set.update(read_datasets(built.statement))
-    if associated is not None:
-        associated.update(built.associated)
     return built.render()
 
 

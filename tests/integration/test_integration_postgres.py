@@ -44,6 +44,12 @@ from tests.integration._conditioned_suite import (
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
 )
+from tests._to_many_restrictions import (
+    SCENARIOS as TO_MANY_SCENARIOS,
+    run_scenario,
+    server_statements as to_many_statements,
+    suite_datasets as to_many_datasets,
+)
 
 pytest.importorskip("pytest_postgresql")
 
@@ -1748,3 +1754,42 @@ class TestPostgresConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, pg_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(pg_conditioned)
+
+# ---------------------------------------------------------------------------
+# A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
+# relationship runs on every database)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def _pg_to_many_storage(postgresql_proc, tmp_path_factory):
+    conn, db_name = _create_module_db(postgresql_proc)
+    try:
+        cur = conn.cursor()
+        for stmt in to_many_statements("postgres"):
+            cur.execute(cast(LiteralString, stmt))
+        conn.commit()
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("pg_to_many")))
+        info = postgresql_proc
+        run_sync(storage.save_datasource(DatasourceConfig(
+            name="testpg", type="postgres", host=info.host, port=info.port,
+            database=db_name, username=info.user, password="",
+        )))
+        for model in to_many_datasets(data_source="testpg"):
+            run_sync(storage.save_dataset(model))
+        yield storage
+    finally:
+        conn.close()
+        _drop_module_db(postgresql_proc, db_name)
+
+
+@pytest.fixture
+async def pg_to_many(_pg_to_many_storage) -> AsyncIterator[SlayerQueryEngine]:
+    async with owned_query_engine(storage=_pg_to_many_storage) as engine:
+        yield engine
+
+
+@pytest.mark.integration
+class TestPostgresToManyRestrictions:
+    @pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
+    async def test_a_restriction_across_a_to_many_relationship(self, pg_to_many: SlayerQueryEngine, name: str) -> None:
+        await run_scenario(pg_to_many, name)

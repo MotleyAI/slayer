@@ -8,8 +8,7 @@ server version.
 ## Requirements
 
 ### Requirement: Join rules scope without changing server settings
-On a database whose correlated subqueries need a server setting the user may be
-unable to change (ClickHouse), a join rule SHALL scope its target table with a
+On a database for which SLayer emits no correlated subquery (ClickHouse), a join rule SHALL scope its target table with a
 non-correlated semi-join that sends no setting and needs no minimum server
 version. The scoped rows SHALL be exactly those whose join path reaches an anchor
 row matching the tenant value: a target row whose join key is NULL, or whose key
