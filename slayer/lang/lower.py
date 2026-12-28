@@ -1266,7 +1266,7 @@ class _SelectLowering:
         sets = grouping_sets(self.group.elements)
         if len(sets) > 1:
             return False
-        self.group = GroupBy(elements=_key_elements(sets[0], group=self.group), start=self.group.start)
+        self.group = GroupBy(elements=_key_elements(keys=sets[0], group=self.group), start=self.group.start)
         return True
 
     def concept_source(self) -> Optional[Source]:
@@ -1527,12 +1527,25 @@ class _SelectLowering:
                 continue
             key = await self.key(element.expr)
             if element.fill:
-                self.owner.extension_reading(WITH_FILL, _GROUP_BY)
-                values = None if element.fill_from is None else await self.fill_stage(
-                    element.fill_from, construct=f"{element.expr.text} {WITH_FILL} FROM (…)")
-                self.filled.append((key, values))
+                self.owner.extension_reading(construct=WITH_FILL, clause=_GROUP_BY)
+                self.filled.append((key, await self.filled_values(element)))
             keys.append(key)
         return keys, True
+
+    async def filled_values(self, element: GroupingElement) -> Any:
+        """A filled key's ``V``: its ``FROM`` field read as the statement reads it, its ``FROM`` query's one column as a
+        stage, else ``None`` (its own values)."""
+        assert element.expr is not None
+        if element.fill_field is not None:
+            bound, use = await self.bind(element.fill_field, _GROUP_BY)
+            if use.aggregate or use.outer or not isinstance(bound, (Ref, DottedRef)):
+                raise MeasureTypeError(construct=f"{element.expr.text} {WITH_FILL} FROM {element.fill_field.text}",
+                                       clause=_GROUP_BY, reason="a fill field is a column the statement reads",
+                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
+            return bound
+        if element.fill_from is None:
+            return None
+        return await self.fill_stage(element.fill_from, construct=f"{element.expr.text} {WITH_FILL} FROM (…)")
 
     async def key(self, expr: SqlExpr) -> Any:
         tree = expr.tree
@@ -1707,7 +1720,7 @@ class _SelectLowering:
         select = self.select.model_copy(update={"items": (*self.select.items, *hidden)})
         width = 0
         for in_set in sets:
-            group = GroupBy(elements=_key_elements(in_set, group=self.group), start=self.group.start)
+            group = GroupBy(elements=_key_elements(keys=in_set, group=self.group), start=self.group.start)
             branch = _SelectLowering(self.owner, SqlQuery(body=select), scope=self.scope, top=False,
                                      outer=self.outer, outermost=self.outermost, empty=self.empty, group_by=group,
                                      absent=every, keyed=self._args.keyed, decorrelated=self.decorrelated,

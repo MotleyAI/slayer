@@ -2404,8 +2404,8 @@ class SlayerQueryEngine:
 
         row_sources = [stage_displays[s].name if s in stage_displays else s for s in main.row_sources]
         return _Inference(
-            query=main.query, named_queries=rewritten, population=_filled_population(_reported_population(
-                main.reported, query=query, displays=stage_displays), query=query),
+            query=main.query, named_queries=rewritten, population=_filled_population(population=_reported_population(
+                reported=main.reported, query=query, displays=stage_displays), query=query),
             population_inferred=main.supply is not None, data_source=inferred_data_source,
             row_sources=row_sources, supplies=supplies, anchors=anchors, pins=pins,
         )

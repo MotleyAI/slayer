@@ -25,8 +25,7 @@ JOBS = ("ANALYST", "CLERK", "MANAGER", "PRESIDENT", "SALESMAN")
 
 
 def _rows(response: SlayerResponse) -> list[tuple[Any, ...]]:
-    return [tuple(int(v) if isinstance(v, (int, float)) or hasattr(v, "as_tuple") else v for v in row)
-            for row in result_rows(response)]
+    return [tuple(row) for row in result_rows(response)]
 
 
 @MODULE_LOOP
@@ -42,6 +41,14 @@ async def test_every_department_as_a_row(scott: SlayerQueryEngine) -> None:
 @MODULE_LOOP
 async def test_a_fields_own_values(scott: SlayerQueryEngine) -> None:
     assert _rows(await run(scott, BY_DEPT.format(fill="WITH FILL"))) == EVERY_DEPT[:3]
+
+
+@MODULE_LOOP
+async def test_a_fill_from_a_field_takes_the_statements_filters(scott: SlayerQueryEngine) -> None:
+    text = ("SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp WHERE dept.loc <> 'BOSTON' "
+            "GROUP BY deptno {fill} ORDER BY deptno")
+    assert _rows(await run(scott, text.format(fill="WITH FILL FROM dept.deptno"))) == EVERY_DEPT[:3]
+    assert _rows(await run(scott, text.format(fill=FROM_DEPTS))) == EVERY_DEPT
 
 
 @MODULE_LOOP
@@ -85,6 +92,8 @@ MALFORMED = {
     "a bare with": ("SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno WITH", SYNTAX_ERROR),
     "from without parentheses": (f"SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno "
                                  f"WITH FILL FROM {DEPTS}", SYNTAX_ERROR),
+    "from a literal": ("SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno WITH FILL FROM 1",
+                       SYNTAX_ERROR),
     "two columns": ("SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY deptno WITH FILL FROM "
                     "(SELECT deptno, dname FROM scott_model.dept)", SUBQUERY_ERROR),
     "correlated": ("SELECT e.deptno, AGG(e.emp_count) AS n FROM scott_model.emp e GROUP BY e.deptno WITH FILL FROM "

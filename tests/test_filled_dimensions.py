@@ -17,19 +17,22 @@ from pytest_postgresql import factories
 from slayer.core.enums import DataType
 from slayer.core.errors import DistinctDimensionValuesError, QueryTypeError, UnknownFunctionError
 from slayer.core.models import SlayerDataset
-from slayer.core.query import SlayerQuery, query_stages
+from slayer.core.query import SlayerQuery, query_stages, unfilled_query
+from slayer.core.syntax import parse_statement
 from slayer.database.client import SlayerSQLClient
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import convert
 from slayer.lang import to_slayer_sql
 
-from tests._dev1737_fixtures import seed_backend, server_table_statements
+from tests._dev1737_fixtures import TableSpec, seed_backend, server_table_statements
 from tests._dev2015_fixtures import NOW, num
 from tests._engine_helpers import seeded_exec_engine
 from tests._filled_dimension_fixtures import (
     CID,
+    EMPTY_FILL_SOURCE,
     FILL_CUSTOMERS,
     FULL_MATRIX,
+    HOP_TABLES,
     LAST,
     N,
     OBSERVED,
@@ -42,6 +45,7 @@ from tests._filled_dimension_fixtures import (
     TIER_MATRIX,
     cells,
     filled_datasets,
+    hop_datasets,
     matrix,
 )
 from tests._module_engines import MODULE_LOOP, checked
@@ -58,17 +62,18 @@ BY_CUSTOMER: dict[str, Any] = {"dimensions": [FILL_CUSTOMERS], "metrics": [ORDER
 
 
 @contextlib.asynccontextmanager
-async def _engine(request: pytest.FixtureRequest, *, datasets: list[SlayerDataset]) -> AsyncGenerator[SlayerQueryEngine]:
+async def _engine(request: pytest.FixtureRequest, *, datasets: list[SlayerDataset],
+                  tables: list[TableSpec] = TABLES) -> AsyncGenerator[SlayerQueryEngine]:
     backend = request.param
     clock = PinnedClock(NOW)
     if backend != "postgres":
-        async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, TABLES),
+        async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, tables),
                                       datasets=datasets, clock=clock) as (engine, _db):
             yield engine
         return
     info = request.getfixturevalue("pg_proc")
     base = request.getfixturevalue("tmp_path_factory").mktemp("filled_pg")
-    statements = [s for t in TABLES for s in server_table_statements(t, backend="postgres")]
+    statements = [s for t in tables for s in server_table_statements(t, backend="postgres")]
     with pg_database(info, statements=statements, name="test") as ds:
         async with pg_query_engine(ds, base_dir=str(base / "store"), datasets=datasets, validate=False,
                                    clock=clock) as engine:
@@ -89,6 +94,13 @@ async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEng
 async def scoped(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
     """``engine`` with the dataset filter ``region <> 'E'`` on ``customers``."""
     async with checked(_engine(request, datasets=filled_datasets(customer_filters=["region <> 'E'"]))) as eng:
+        yield eng
+
+
+@SHARED
+async def hops(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """``staff`` with its two to-one hops, ``teams`` and ``sites``."""
+    async with checked(_engine(request, datasets=hop_datasets(), tables=HOP_TABLES)) as eng:
         yield eng
 
 
@@ -196,6 +208,25 @@ class TestFilledDimension:
         })
         assert cells(resp, ["r", THIS]) == {(r.lower(), t): v for (r, t), v in BY_REGION_TIER.items()}
 
+    async def test_a_comment_inside_the_fill(self, engine) -> None:
+        commented = {**BY_CUSTOMER, "dimensions": [f"fill({CID} /* x, y */, customers.id)"]}
+        assert cells(await engine.execute(commented), [CID], ["n", "s"]) == {1: (2, 170), 2: (1, 50), 3: (0, None)}
+
+    async def test_a_key_over_two_to_one_hops(self, hops) -> None:
+        key = "staff.teams.factor + staff.sites.factor"
+        resp = await hops.execute({"dimensions": [{"field": f"fill({key})", "alias": "k"}],
+                                   "metrics": [{"metric": "count(staff.*)", "alias": "n"}]})
+        assert cells(resp, ["k"]) == {1001: 1, 2002: 2}
+
+    async def test_a_shifted_value_reads_an_empty_filled_cell(self, engine) -> None:
+        resp = await engine.execute({
+            "time_dimensions": [{"field": "fill(orders.order_date, calendar.date)", "granularity": "month"}],
+            "filters": ["calendar.date < '2025-05-01'"],
+            "metrics": [ORDER_COUNT, {"metric": "time_shift(count(orders.*), -1)", "alias": "p"}],
+        })
+        assert cells(resp, ["orders.order_date"], ["n", "p"]) == {
+            "2025-01": (2, None), "2025-02": (1, 2), "2025-03": (0, 1), "2025-04": (0, 0)}
+
     async def test_with_the_spine(self, engine) -> None:
         resp = await engine.execute(SPINE_FILL)
         assert cells(resp, [CID, SPINE], ["n", "c"]) == SPINE_FILL_ROWS
@@ -286,13 +317,17 @@ class TestFilledDimension:
         assert (stage.population, stage.population_inferred) == ("transitions", True)
         assert matrix(await engine.execute("saved_matrix")) == FULL_MATRIX
 
-    @pytest.mark.parametrize("name", ["raw rows", "filled and unfilled", "aggregate-valued", "no home", "incomparable"])
+    @pytest.mark.parametrize("name", ["raw rows", "filled and unfilled", "filled and unfilled buckets",
+                                      "aggregate-valued", "no home", "incomparable"])
     async def test_refused_filled_dimensions(self, engine, name: str) -> None:
         control = BY_CUSTOMER if name == "incomparable" else {"dimensions": ["fill(transitions.region)"], "metrics": [N]}
         assert (await engine.execute(control)).data
         q = {
             "raw rows": {"dimensions": ["fill(transitions.region)"], "distinct_dimension_values": False},
             "filled and unfilled": {"dimensions": ["transitions.region", "fill(transitions.region)"], "metrics": [N]},
+            "filled and unfilled buckets": {"time_dimensions": [
+                {"field": "orders.order_date", "granularity": "month"},
+                {"field": "fill(orders.order_date, calendar.date)", "granularity": "month"}], "metrics": [ORDER_COUNT]},
             "aggregate-valued": {"dimensions": [
                 {"field": "fill(count(transitions.*, partition_by=[transitions.region]))", "alias": "k"}],
                 "metrics": [N]},
@@ -343,11 +378,47 @@ class TestGroupByWithFill:
         assert len(resp.data) == 16
         assert got == FULL_MATRIX
 
-    async def test_a_json_fill_prints_as_sql(self, engine) -> None:
-        text = to_slayer_sql(TIER_MATRIX)
-        assert f"GROUP BY {LAST} WITH FILL, {THIS} WITH FILL" in text, text
+    @pytest.mark.parametrize("name", ["tier matrix", "customers of region N"])
+    async def test_a_json_fill_prints_as_sql(self, engine, name: str) -> None:
+        q, held = {
+            "tier matrix": (TIER_MATRIX, f"GROUP BY {LAST} WITH FILL, {THIS} WITH FILL"),
+            "customers of region N": ({"dimensions": [FILL_CUSTOMERS], "metrics": [ORDER_COUNT],
+                                       "filters": ["customers.region = 'N'"]},
+                                      f"GROUP BY {CID} WITH FILL FROM customers.id"),
+        }[name]
+        text = to_slayer_sql(q)
+        assert held in text, text
         (back,) = (await convert(engine, text, conformance="slayer", data_source=None)).queries
         dump = SlayerQuery.model_validate(back).model_dump(mode="json", exclude_none=True)
-        assert dump["dimensions"] == SlayerQuery.model_validate(TIER_MATRIX).model_dump(
+        assert dump["dimensions"] == SlayerQuery.model_validate(q).model_dump(
             mode="json", exclude_none=True)["dimensions"]
-        assert matrix(await engine.execute(back)) == FULL_MATRIX
+        rows = cells(await engine.execute(back), [LAST, THIS] if name == "tier matrix" else [CID])
+        assert rows == cells(await engine.execute(q), [LAST, THIS] if name == "tier matrix" else [CID])
+        assert rows == (FULL_MATRIX if name == "tier matrix" else {1: 2})
+
+    async def test_a_fill_from_a_stage_prints_as_sql(self, engine) -> None:
+        text = to_slayer_sql(EMPTY_FILL_SOURCE)
+        assert f"GROUP BY {CID} WITH FILL FROM first.id" in text, text
+        back = (await convert(engine, text, conformance="slayer", data_source=None)).queries
+        assert cells(await engine.execute(list(back)), [CID]) == {1: 2, 2: 1}
+
+    async def test_a_fill_without_metrics_prints_as_sql(self, engine) -> None:
+        q = {"population": "orders", "dimensions": [FILL_CUSTOMERS]}
+        text = to_slayer_sql(q)
+        assert f"GROUP BY {CID} WITH FILL FROM customers.id" in text, text
+        back = (await convert(engine, text, conformance="slayer", data_source=None)).queries
+        rows = {r[CID] for r in (await engine.execute(list(back))).data}
+        assert rows == {r[CID] for r in (await engine.execute(q)).data} == {1, 2, 3}
+
+
+def test_a_fill_from_a_quoted_field_prints_as_sql() -> None:
+    text = to_slayer_sql({"dimensions": [f'fill({CID}, customers."customer.id")'], "metrics": ["count(orders.*)"]})
+    assert 'WITH FILL FROM customers."customer.id"' in text, text
+    parse_statement(text)
+
+
+def test_an_order_literal_naming_a_filled_dimension_keeps_its_text() -> None:
+    literal = f"count(orders.*) FILTER (WHERE orders.channel = '{FILL_CUSTOMERS}')"
+    q = SlayerQuery.model_validate({**BY_CUSTOMER, "order": [
+        {"field": FILL_CUSTOMERS, "direction": "asc"}, {"field": literal, "direction": "desc"}]})
+    assert [o.field for o in unfilled_query(q).order or []] == [CID, literal]

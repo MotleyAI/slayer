@@ -25,3 +25,7 @@
 - [x] 3.6 SLayer SQL: `GROUP BY` key `WITH FILL [FROM (…)]` in the grammar, told apart from trailing `WITH (…)`; grouping-set expansion fills per set; `WITH FILL` without `FROM` on any homed expression key (PER and GROUP BY); typed refusals; `ossie` refusal; verify the `lang/extensions` scenarios
 - [x] 3.7 Docs: `docs/concepts/queries.md` (a section on listing every value as a row), `docs/concepts/expressions.md` (replace "`fill` works only on an inner level"); help topics `slayer/help/content/03_aggregations.md`, `07_json_queries.md`, `08_sql_queries.md`; MCP texts (`slayer/mcp/texts.py` SQL clause; the JSON `dimensions` field description, within its budget test); verify `tests/test_docs_guards.py`, `tests/test_doc_examples*.py` and the MCP text budget tests
 - [x] 3.8 Run the change's tests, the tests pinning fills, row supplies, `row_sources`, grouping sets, the printer and the docs (the full `la-affected-tests` set, 2166 files, is CI's), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (baseline ratchet), `poetry run la-arch-check`, and the LikeC4 model validation; fix until green
+
+## 4. Review fixes (review stage)
+
+- [x] 4.1 SLayer SQL: `WITH FILL FROM <field>` (PER and GROUP BY) parses and lowers to `fill(k, V)`; the printer prints `fill(k, V)` for a field `V` as `k WITH FILL FROM V`; docs and help (`08_sql_queries.md`) name the form; verify the `lang/extensions` scenarios

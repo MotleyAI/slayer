@@ -937,9 +937,13 @@ def _check_filled_entries(query: SlayerQuery) -> None:
         return
     if query.distinct_dimension_values is False:
         raise filled_raw_rows_error(filled[0][1].written)
-    keys = Counter(quote_blind_metric_text(parse_expr(d.field)) for d in query.dimensions or [])
+    def key(e: QueryDimension | TimeDimension) -> Tuple[str, Any]:
+        bucket = None if isinstance(e, QueryDimension) else e.granularity
+        return quote_blind_metric_text(parse_expr(e.field)), bucket
+
+    keys = Counter(key(e) for e in [*(query.dimensions or []), *(query.time_dimensions or [])])
     for e, fill in filled:
-        if isinstance(e, QueryDimension) and keys[quote_blind_metric_text(parse_expr(e.field))] > 1:
+        if keys[key(e)] > 1:
             raise filled_dimension_error(fill.written, problem=f"{e.field} is also listed unfilled; list it once")
 
 

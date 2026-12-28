@@ -264,6 +264,14 @@ class Binder:
             refuse_correlation(written, f"a correlated {PER} key")
         if not key.fill:
             return bound
+        if key.values is not None and not isinstance(key.values, SUBQUERY_NODES):
+            field_use = Use()
+            values = await self._node(key.values, use=field_use, enclosing=None, window=False)
+            if field_use.aggregate or field_use.outer or not isinstance(values, (Ref, DottedRef)):
+                raise MeasureTypeError(construct=f"{written} {WITH_FILL} FROM {text_of(key.values)}", clause=self.clause,
+                                       reason="a fill field is a column the statement reads",
+                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
+            return FillKey(key=bound, values=values)
         if key.values is not None:
             if self.fills is None:
                 raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")

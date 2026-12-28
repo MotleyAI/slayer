@@ -91,6 +91,8 @@ from slayer.core.syntax import (
     TransformCall,
     call_source,
     canonical_metric_text,
+    code_replaced,
+    comments_blanked,
     dataset_star_of,
     drop_root_qualifier,
     has_bindings,
@@ -831,7 +833,7 @@ def fill_call_parts(text: str) -> tuple[str, str | None] | None:
             and parsed.filter is None and not parsed.distinct and not parsed.order and len(parsed.args) <= 1
             and not any(isinstance(a, NamedArg) for a in parsed.args)):
         return None
-    body = text.strip()
+    body = comments_blanked(text).strip()
     args = _top_level_args(body[body.index("(") + 1:-1])
     if len(args) != 1 + len(parsed.args):
         return None
@@ -874,7 +876,7 @@ def unfilled_query(query: "SlayerQuery") -> "SlayerQuery":
 def _unfilled_order_item(item: "OrderItem", *, keys: Mapping[str, str]) -> "OrderItem":
     field = item.field
     for written, key in keys.items():
-        field = field.replace(written, key)
+        field = code_replaced(field, old=written, new=key)
     if field == item.field:
         return item
     return item.model_copy(update={"field": field, "raw_expression": _order_expression_candidate(field)})

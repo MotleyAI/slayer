@@ -89,6 +89,10 @@ Decisions log (each entry: decision; options weighed; who took it).
     every Tier 1 dialect as for the inner level. (codex, partly)
 28. **Seed regions (Codex: scenario 7 unverifiable)**: rejected (codex) — the contributor's `transitions` seed carries
     `region`; the summary Codex saw omitted it.
+29. **`WITH FILL FROM <field>` is SQL's `fill(k, V)`** (CodeRabbit: the print of `fill(k, V)` dropped the filters on
+    `V`'s dataset). Options: a field spelling / a bare one-field subquery read as `fill(k, V)` / refuse printing a fill
+    a filter may restrict / drop JSON's filter rule. Taken: the field spelling — the print round trip is exact, a
+    subquery keeps only its own `WHERE`, and each spelling has one meaning in `PER` and `GROUP BY`. (user)
 
 ## Risks / Trade-offs
 

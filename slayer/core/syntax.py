@@ -190,7 +190,7 @@ class AggCall(_BaseNode):
 
 
 class PerKey(_BaseNode):
-    """A statement's ``PER`` key: ``key [WITH FILL [FROM (query)]]``; ``values`` is the ``FROM`` subquery."""
+    """A statement's ``PER`` key: ``key [WITH FILL [FROM (query) | FROM field]]``; ``values`` is what ``FROM`` reads."""
 
     key: Any
     fill: bool = False
@@ -514,6 +514,23 @@ def comments_blanked(text: str) -> str:
     except _Problem:
         return text
     return _blanked(text, regions)
+
+
+def code_replaced(text: str, *, old: str, new: str) -> str:
+    """``text`` with each ``old`` that starts in code, never in a literal, quoted name or comment, as ``new``."""
+    try:
+        regions = _regions(text)
+    except _Problem:
+        return text
+    out, i = [], 0
+    while (j := text.find(old, i)) >= 0:
+        if any(r.kind == "code" and r.start <= j < r.end for r in regions):
+            out.append(text[i:j] + new)
+            i = j + len(old)
+        else:
+            out.append(text[i:j + 1])
+            i = j + 1
+    return "".join(out) + text[i:]
 
 
 class StringLiteralSpan(BaseModel):
@@ -902,8 +919,8 @@ _ORDER = _on(
     lambda toks: ("order", tuple(toks[0])),
 )
 
-_PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>)]]."
-_GROUP_FILL_FORM = "a WITH after a GROUP BY key is WITH FILL [FROM (<query>)]"
+_PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>) | FROM <field>]]."
+_GROUP_FILL_FORM = "a WITH after a GROUP BY key is WITH FILL [FROM (<query>) | FROM <field>]"
 _FILL = _on(pp.Suppress(_kw("with")) + _need(pp.Suppress(_kw("fill")), _PER_FORM)
             + pp.Optional(pp.Suppress(_kw("from")) + _need(expr, _PER_FORM)),
             lambda toks: ("fill", toks[0] if toks else None))
@@ -4896,14 +4913,15 @@ class JoinedTable(_BaseNode):
 
 class GroupingElement(_BaseNode):
     """One ``GROUP BY`` element: a ``key`` (``expr``), ``()`` (``empty``), a parenthesised ``composite`` of keys, or
-    ``ROLLUP`` / ``CUBE`` / ``GROUPING SETS`` over its ``members``; a key ``WITH FILL`` (``fill``) from its own values
-    or ``FROM`` the one column of ``fill_from``."""
+    ``ROLLUP`` / ``CUBE`` / ``GROUPING SETS`` over its ``members``; a key ``WITH FILL`` (``fill``) from its own values,
+    ``FROM`` the one column of ``fill_from``, or ``FROM`` the field ``fill_field``."""
 
     kind: str
     expr: Optional[SqlExpr] = None
     members: Tuple["GroupingElement", ...] = ()
     fill: bool = False
     fill_from: Optional["SqlQuery"] = None
+    fill_field: Optional[SqlExpr] = None
 
 
 class GroupBy(_BaseNode):
@@ -5563,9 +5581,14 @@ class _StatementParser:
         self.pos += 2
         if not self.take("from"):
             return key.model_copy(update={"fill": True})
-        if not self.at_sym("("):
+        if self.at_sym("("):
+            return key.model_copy(update={"fill": True, "fill_from": self.parenthesised_query()})
+        if self.at(*_QUERY_START):
             raise self.fail(_GROUP_FILL_FORM)
-        return key.model_copy(update={"fill": True, "fill_from": self.parenthesised_query()})
+        field = self.expression("a fill field")
+        if not isinstance(field.tree, (Ref, DottedRef)):
+            raise self.fail(_GROUP_FILL_FORM)
+        return key.model_copy(update={"fill": True, "fill_field": field})
 
     def grouping_list(self) -> Tuple[GroupingElement, ...]:
         self.expect_sym("(")
@@ -6176,9 +6199,11 @@ def _grouping_text(element: GroupingElement) -> str:
 
 
 def _fill_text(element: GroupingElement) -> str:
-    """A grouping key's ``WITH FILL [FROM (<query>)]``, else nothing."""
+    """A grouping key's ``WITH FILL [FROM (<query>) | FROM <field>]``, else nothing."""
     if not element.fill:
         return ""
+    if element.fill_field is not None:
+        return f" WITH FILL FROM {element.fill_field.text}"
     if element.fill_from is None:
         return " WITH FILL"
     return f" WITH FILL FROM ({render_statement(element.fill_from)})"

@@ -46,6 +46,12 @@ ORDERS = TableSpec(
     rows=[(1, 1, "2025-01-10", 100.0, "web"), (2, 2, "2025-01-20", 50.0, "store"), (3, 1, "2025-02-05", 70.0, "web")],
 )
 TABLES = [TRANSITIONS, NULLABLE_EVENTS, CUSTOMERS, ORDERS, RETURNS, calendar_table()]
+#: Staff reaching ``teams`` and ``sites`` each over its own to-one hop.
+STAFF = TableSpec(name="staff", columns=[("id", "INT"), ("team_id", "INT"), ("site_id", "INT")],
+                  rows=[(1, 1, 1), (2, 2, 2), (3, 2, 2)])
+TEAMS = TableSpec(name="teams", columns=[("id", "INT"), ("factor", "INT")], rows=[(1, 1000), (2, 2000)])
+SITES = TableSpec(name="sites", columns=[("id", "INT"), ("factor", "INT")], rows=[(1, 1), (2, 2)])
+HOP_TABLES = [STAFF, TEAMS, SITES]
 
 TIERS = ("bronze", "silver", "gold", "plat")
 LAST = "transitions.tier_last_year"
@@ -126,6 +132,21 @@ def filled_datasets(*, customer_filters: Optional[list[str]] = None) -> list[Sla
     customers = customers_dataset().model_copy(update={"filters": customer_filters or []})
     return [transitions_dataset(), nullable_events_dataset(), customers, channel_orders_dataset(), returns_dataset(),
             calendar_dataset()]
+
+
+def hop_datasets() -> list[SlayerDataset]:
+    """``staff`` → ``teams`` and ``staff`` → ``sites``, both many-to-one."""
+    def factored(name: str) -> SlayerDataset:
+        return SlayerDataset(name=name, source=name, data_source="test", primary_key=["id"], fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER), DatasetField(name="factor", datatype=DataType.INTEGER)])
+
+    staff = SlayerDataset(
+        name="staff", source="staff", data_source="test", primary_key=["id"],
+        fields=[DatasetField(name=n, datatype=DataType.INTEGER) for n in ("id", "team_id", "site_id")],
+        relationships=[DatasetRelationship(to="teams", from_columns=["team_id"], to_columns=["id"]),
+                       DatasetRelationship(to="sites", from_columns=["site_id"], to_columns=["id"])],
+    )
+    return [staff, factored("teams"), factored("sites")]
 
 
 def _key(v: Any) -> Any:

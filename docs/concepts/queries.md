@@ -162,9 +162,9 @@ every value of `k`, or `fill(k, V)` to list every value of the field `V`, from a
 | San Francisco | 10849 |
 
 Without `fill`, Los Angeles and New Orleans are missing. Several filled dimensions give the full grid, such as every
-loyalty tier by every store. Your numbers depend on the day you built the demo.
+loyalty tier by every store. Your months and numbers depend on the day you built the demo.
 
-- Each filled value is crossed with the rows of the other dimensions; a row the query returns without `fill` is kept.
+- Each filled value is crossed with the rows of the other dimensions. A row the query returns without `fill` is kept.
 - An empty cell takes each aggregation's empty value: 0 for counts, `[]` for `collect`, NULL otherwise. For another
   value, write `coalesce(sum(orders.amount), 0)`.
 - Filters on `V`'s dataset, or on a dataset it reaches many-to-one, restrict the values. Other filters never do.

@@ -4892,7 +4892,7 @@ class SQLGenerator:
         ]), dialect=self._dialect)
         key_values = {slots_by_id[sid].key: relation_column(key_names[sid], relation=keys) for sid in dims}
         base_select, locals_ = self._supplied_locals(
-            local, base_select=base_select, host=host, cell=key_values, carried=planned_query.carried,
+            local=local, base_select=base_select, host=host, cell=key_values, carried=planned_query.carried,
             slots_by_id=slots_by_id, bundle=bundle, allocator=allocator)
         wrapped = exp.Select().select(
             *(relation_column(key_names[sid], relation=keys).as_(alias, quoted=True)
@@ -5064,7 +5064,7 @@ class SQLGenerator:
             filled[column] = _wrap_cast_for_type(
                 dialect=self._dialect, expr=value, dt=self._dialect.declared_cast_type(slot.type))
             sources.append(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
-        return exp.union(union, _crossed(union, columns=columns, filled=filled, sources=sources), distinct=True)
+        return exp.union(union, _crossed(union=union, columns=columns, filled=filled, sources=sources), distinct=True)
 
     def _spine_crossed(
         self, *, union: Expression, tuple_names: List[str], buckets: List[Tuple[str, Any]],
@@ -5092,13 +5092,13 @@ class SQLGenerator:
         """Each host value of a row-supply cell, read where the host has the cell, else as the cell's empty value; and
         the host's base, marking its cells present when a value needs it."""
         empties = {sid: e for sid, _ in local if (e := self._empty_cell_value(
-            slots_by_id[sid], cell=cell, bundle=bundle)) is not None}
+            slot=slots_by_id[sid], cell=cell, bundle=bundle)) is not None}
         present = allocator.allocate("_present") if empties else ""
         if empties:
             base_select = base_select.select(exp.Literal.number(1).as_(present, quoted=True), copy=True)
         out: List[Expression] = []
         for sid, alias in local:
-            value = self._row_supply_local(slots_by_id[sid], column=relation_column(alias, relation=host),
+            value = self._row_supply_local(slot=slots_by_id[sid], column=relation_column(alias, relation=host),
                                            carried=sid in carried, cell=cell, bundle=bundle)
             if sid in empties:
                 absent = exp.Is(this=relation_column(present, relation=host), expression=exp.Null())

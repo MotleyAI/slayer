@@ -13,7 +13,7 @@ from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
     GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings,
-    canonical_metric_text, parse_expr, parse_statement, render_statement, walk_parsed,
+    canonical_metric_text, parse_expr, render_statement, walk_parsed,
 )
 from slayer.lang.lower import looks_aggregate
 
@@ -107,14 +107,11 @@ def _unfilled(entry: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Tuple[Opt
     return {**entry, "field": parts[0]}, (parts[1],)
 
 
-def _fill_query(values: str) -> SqlQuery:
-    """``FROM (SELECT V FROM <V's dataset>)``'s query."""
-    tree = _parsed(values)
-    if not isinstance(tree, DottedRef) or len(tree.parts) < 2:
+def _fill_field(values: str) -> SqlExpr:
+    """``FROM V``'s field."""
+    if not isinstance(_parsed(values), (Ref, DottedRef)):
         raise UnsupportedSlayerSqlError(construct=values, reason="printing a fill whose values are no field")
-    query = parse_statement(f"SELECT {values} FROM {values.rsplit('.', 1)[0]}")
-    assert isinstance(query, SqlQuery)
-    return query
+    return _expr(values)
 
 
 class _Printed:
@@ -122,13 +119,13 @@ class _Printed:
 
     def __init__(self, dump: Dict[str, Any]) -> None:
         self.dump = dump
-        dims = [_unfilled(_entry(d, "field")) for d in dump.get("dimensions") or []]
+        dims = [_unfilled(_entry(value=d, key="field")) for d in dump.get("dimensions") or []]
         tds = [_unfilled(t) for t in dump.get("time_dimensions") or []]
         self.dimensions = [d for d, _ in dims]
         self.time_dimensions = [t for t, _ in tds]
         #: Each grouping key's fill, by position.
         self.fills = [f for _, f in [*dims, *tds]]
-        self.metrics = [_entry(m, "metric") for m in dump.get("metrics") or []]
+        self.metrics = [_entry(value=m, key="metric") for m in dump.get("metrics") or []]
         self.filters = [dump["filters"]] if isinstance(dump.get("filters"), str) else list(dump.get("filters") or [])
         self.order = list(dump.get("order") or [])
 
@@ -197,18 +194,18 @@ class _Printed:
 
     def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
-        if not self.metrics:
-            # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
-            pinned = native_names and any(looks_aggregate(_parsed(d["field"]), model_metrics=()) for d in self.dimensions)
-            return _ordinals(keys) if pinned else None
         if keys and any(self.fills):
             texts = [*(d["field"] for d in self.dimensions),
                      *(f"date_trunc('{t['granularity']}', {t['field']})" for t in self.time_dimensions)]
             return GroupBy(elements=tuple(
                 GroupingElement(kind="key", expr=_expr(str(i)))
                 if fill is None else GroupingElement(kind="key", expr=_expr(text), fill=True,
-                                                     fill_from=None if fill[0] is None else _fill_query(fill[0]))
+                                                     fill_field=None if fill[0] is None else _fill_field(fill[0]))
                 for i, (text, fill) in enumerate(zip(texts, self.fills), start=1)))
+        if not self.metrics:
+            # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
+            pinned = native_names and any(looks_aggregate(_parsed(d["field"]), model_metrics=()) for d in self.dimensions)
+            return _ordinals(keys) if pinned else None
         if keys:
             return _ordinals(keys)
         unread = not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=()) for m in self.metrics)
