@@ -429,7 +429,8 @@ def _bind_inner_restriction(
     except AmbiguousRelationshipPathError as exc:
         raise AmbiguousRelationshipPathError(
             source_dataset=exc.source_dataset, target_dataset=exc.target_dataset, candidates=exc.candidates,
-            token=exc.token, context=f"The {restriction.label}",
+            token=exc.token, context=f"The {restriction.label}", source_spelling=exc.source_spelling,
+            target_spelling=exc.target_spelling, lost_name=exc.lost_name,
         ) from exc
     except UnresolvableDimensionRelationshipError as exc:
         raise UnresolvableDimensionRelationshipError(

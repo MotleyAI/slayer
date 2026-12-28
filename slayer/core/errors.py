@@ -45,7 +45,10 @@ class AmbiguousRelationshipPathError(SlayerError):
     name disambiguates it, so traversal fails closed in both directions rather
     than silently picking the first stored edge. ``candidates`` holds the
     competing oriented edges; the message names each edge's declaring dataset,
-    name (if any), key pairs, and cardinality, plus the remediation."""
+    name (if any), key pairs, and cardinality, plus the remediation.
+    ``source_dataset``/``target_dataset`` are identities; the message spells them by ``source_spelling``/
+    ``target_spelling``. ``lost_name``: the hop is spelled by a name the source's inherited edges carried and none
+    kept."""
 
     def __init__(
         self,
@@ -55,29 +58,55 @@ class AmbiguousRelationshipPathError(SlayerError):
         candidates: "Sequence[OrientedRelationship]",
         token: str | None = None,
         context: str | None = None,
+        source_spelling: str | None = None,
+        target_spelling: str | None = None,
+        lost_name: str | None = None,
     ) -> None:
         self.source_dataset = source_dataset
         self.target_dataset = target_dataset
         self.candidates = list(candidates)
         self.token = token
-        lines = [
-            (f"{context}: " if context else "")
-            + f"Ambiguous relationship hop {source_dataset!r} → {target_dataset!r}: "
-            f"{len(self.candidates)} edges connect these datasets and no edge "
-            f"name resolves it."
-        ]
+        self.source_spelling = source_spelling or source_dataset
+        self.target_spelling = target_spelling or target_dataset
+        self.lost_name = lost_name
+        prefix = f"{context}: " if context else ""
+        if lost_name is not None:
+            lines = [
+                f"{prefix}Ambiguous relationship hop {self.source_spelling!r} → {lost_name!r}: "
+                f"{len(self.candidates)} edges {self.source_spelling!r} inherits carry the name {lost_name!r} "
+                f"and none keeps it."
+            ]
+        else:
+            lines = [
+                f"{prefix}Ambiguous relationship hop {self.source_spelling!r} → {self.target_spelling!r}: "
+                f"{len(self.candidates)} edges connect these datasets and no edge "
+                f"name resolves it."
+            ]
         for c in self.candidates:
             pairs = ", ".join(f"{a}={b}" for a, b in c.column_pairs)
+            if lost_name is not None:
+                lines.append(f"  - to {c.target_spelling or c.to!r}: pairs [{pairs}], cardinality {c.cardinality}")
+                continue
             named = f" name={c.name!r}" if c.name else ""
             lines.append(
-                f"  - declared on {c.declaring_dataset!r}{named}: "
+                f"  - declared on {_declaring_spelling(c)!r}{named}: "
                 f"pairs [{pairs}], cardinality {c.cardinality}"
             )
         lines.append(
+            "Spell the hop by its target dataset." if lost_name is not None else
             "Give one edge a `name` and use it as the path segment to "
             "disambiguate."
         )
         super().__init__("\n".join(lines))
+
+
+def _declaring_spelling(edge: "OrientedRelationship") -> str:
+    """``edge``'s declaring dataset as its query spells it."""
+    if edge.declaring_dataset == edge.source_dataset:
+        return edge.source_spelling or edge.declaring_dataset
+    if edge.declaring_dataset == edge.to:
+        return edge.target_spelling or edge.declaring_dataset
+    return edge.declaring_dataset
 
 
 class QueryExtensionError(SlayerError):
@@ -284,6 +313,7 @@ class DerivedFieldAmbiguousError(AmbiguousRelationshipPathError):
             source_dataset=error.source_dataset, target_dataset=error.target_dataset,
             candidates=error.candidates, token=error.token,
             context=f"Derived field {field!r} on dataset {dataset!r} references {reference!r}",
+            source_spelling=error.source_spelling, target_spelling=error.target_spelling, lost_name=error.lost_name,
         )
 
 
