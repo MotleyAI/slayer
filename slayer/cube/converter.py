@@ -72,6 +72,7 @@ from slayer.importers.physical import (
 )
 from slayer.database.client import SqlClient
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.naming import as_sql_dialect, column_spelling
 from slayer.sql.ossie_source import ossie_source
 
 logger = logging.getLogger(__name__)
@@ -1275,7 +1276,8 @@ class CubeToSlayerConverter:
             return side.name, f"no field of {dataset.name!r} can read the physical column {side.name!r}", None
         taken = {*(c.name for c in dataset.fields), *(m.name for m in dataset.metrics)}
         name = raw_name(side.name, taken=taken) if side.name in taken else side.name
-        reader = DatasetField(name=name, expression=side.name if name != side.name else None, hidden=True)
+        spelled = column_spelling(side.name, dialect=as_sql_dialect(self._dialect))
+        reader = DatasetField(name=name, expression=spelled if name != side.name else None, hidden=True)
         live = self._live_sources.get(dataset.name)
         typed = live.field(ident) if live is not None else None
         if typed is not None:

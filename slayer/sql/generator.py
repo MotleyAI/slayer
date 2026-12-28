@@ -1597,8 +1597,8 @@ class SQLGenerator:
         field: Optional[DatasetField] = None,
     ) -> Expression:
         """Resolve an enriched SQL expression to a sqlglot AST node; a base ``field``'s column as it is spelled."""
-        if field is not None and field.is_base and field.physical_quoted:
-            return exp.Column(this=base_identifier(field, name=name), table=exp.to_identifier(dataset_name))
+        if field is not None and field.is_base:
+            return exp.Column(this=field.column(self._dialect), table=exp.to_identifier(dataset_name))
         if sql is None:
             return exp.Column(this=self._to_ident(name), table=exp.to_identifier(dataset_name))
         if sql.isidentifier():
@@ -3300,7 +3300,7 @@ class SQLGenerator:
             )
         else:
             expr = self._read(self._resolve_sql(
-                sql=col.definition_sql or col.name, name=col.name,
+                sql=col.definition_sql, name=col.name,
                 dataset_name=root_relation, type=col.datatype, field=col,
             ), field=col, dataset=root_dataset, bundle=bundle)
         for p in self._joined_paths_in_sql(
@@ -5784,8 +5784,7 @@ class SQLGenerator:
         if derived is not None:
             return self._computed_key(key=derived, dataset=dataset, alias=alias, bundle=bundle, context=context,
                                       path=path)
-        key = exp.Column(this=key_identifier(field.physical_name, quoted=field.physical_quoted),
-                         table=exp.to_identifier(alias))
+        key = exp.Column(this=field.column(self._dialect), table=exp.to_identifier(alias))
         return self._read(key, field=field, dataset=dataset, bundle=bundle, context=context, path=path)
 
     def _computed_key(
@@ -6723,7 +6722,7 @@ class SQLGenerator:
                 read: Dict[ValueKey, ValueKey] = {k: FieldKey(leaf=c) for k, c in columns.items() if depth[k] < level}
                 select = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(alias)), *(
                     render_value_key(key=k.map_children(lambda child, read=read: substitute_value_keys(child, read)),
-                                     ctx=ctx).as_(base_identifier(extended.get_field(c), name=c))
+                                     ctx=ctx).as_(base_identifier(extended.get_field(c), name=c, dialect=self._dialect))
                     for k, c in columns.items() if depth[k] == level))
                 conditions: List[Expression] = []
                 if level == 1:
@@ -6798,7 +6797,7 @@ class SQLGenerator:
         for f in fields:
             frame = self._scope_frame(dataset=dataset, relation=rows, bundle=bundle, allocator=allocator)
             window = frame.enter_expression(
-                f.definition_sql or f.name, location=f"definition of field {f.name!r} on dataset {dataset.name!r}",
+                f.running_sql(self._dialect), location=f"definition of field {f.name!r} on dataset {dataset.name!r}",
             )
             if f.states_nulls:
                 window = stating_nulls(window, dialect=self._dialect)
@@ -7087,7 +7086,7 @@ class SQLGenerator:
             for cte in with_node.expressions:
                 self._gen_spine_ctes.append(cte_entry(cte=cte, name=cte.alias_or_name, depends_on=[]))
             with_node.pop()
-        series = exp.select(start.as_(base_identifier(spine_field(), name=TIME_SPINE_FIELD))).from_(
+        series = exp.select(start.as_(base_identifier(spine_field(), name=TIME_SPINE_FIELD, dialect=self._dialect))).from_(
             exp.Subquery(this=sequence, alias=exp.to_identifier("_seq")),
         ).where(exp.and_(
             d.build_temporal_comparison(op="<", operand=start.copy(), value=factor.upper),
@@ -7536,7 +7535,7 @@ class SQLGenerator:
                 sql_text = None
                 field_type = None
             else:
-                sql_text = col.definition_sql or col.name
+                sql_text = col.definition_sql
                 field_type = col.datatype
                 read_value = self._resolve_sql(sql=sql_text, name=col.name, dataset_name=source_relation,
                                                type=field_type, field=col)
@@ -7944,8 +7943,7 @@ class SQLGenerator:
         if not instant and (field.datatype is not DataType.DATETIME or source in (None, CIVIL) or is_spine(owner)):
             return None
         alias = self._join_alias(root=source_relation, path=tuple(key.path)) if key.path else source_relation
-        column = exp.Column(this=key_identifier(field.physical_name, quoted=field.physical_quoted),
-                            table=exp.to_identifier(alias))
+        column = exp.Column(this=field.column(self._dialect), table=exp.to_identifier(alias))
         return self._read(column, field=field, dataset=owner, bundle=bundle, path=tuple(key.path),
                           context=STORED, reads_naive=False), instant
 

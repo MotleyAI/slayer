@@ -39,7 +39,7 @@ from slayer.core.scope import resolve_generated_field
 from slayer.core.syntax import drop_root_hop
 from slayer.core.vocabulary import old_keywords
 from slayer.ir.source_bundle import ResolvedSourceBundle
-from slayer.sql.naming import base_identifier, windowed_column
+from slayer.sql.naming import as_sql_dialect, windowed_column
 from slayer.sql.render.clock import mark_clock_reads
 from slayer.sql.reserved_keywords import prequote_reserved_identifiers
 from slayer.sql.root_scope import root_scope_field_ids
@@ -358,7 +358,7 @@ def _requalify(node: Expression, *, alias: str, leaf: str, field: Optional[Datas
         if node.name != leaf:  # a respelled stale leaf
             node.set("this", exp.to_identifier(leaf))
         if field is not None and field.is_base and field.physical_quoted:
-            node.set("this", base_identifier(field, name=leaf))
+            node.set("this", field.column(None))
         return node
     tail = (
         node.expression.copy()
@@ -740,11 +740,15 @@ def expand_field_definition_parts_ast(
 def _qualified_base_ast(
     *, field: DatasetField, dataset: SlayerDataset, alias_path: str, dialect: str, path: Path, sinks: ExpansionSinks,
 ) -> Expression:
-    """A trivial-base field as ``alias.leaf`` through the read path, keeping its own spelling's quoting."""
-    raw = prequote_reserved_identifiers(field.definition_sql or field.name, dialect=dialect)
-    node = exp.maybe_parse(raw, dialect=dialect)
-    return _read(_requalify(node=node, alias=alias_path, leaf=field.name, field=field), sinks=sinks, dataset=dataset,
-                 field=field, path=path)
+    """A trivial-base field as ``alias.<its column>`` through the read path (a guessed form re-qualified as written)."""
+    reader = as_sql_dialect(dialect)
+    if field.is_base:
+        node: Expression = exp.Column(this=field.column(reader), table=exp.to_identifier(alias_path))
+    else:
+        parsed = exp.maybe_parse(prequote_reserved_identifiers(field.running_sql(reader), dialect=dialect),
+                                 dialect=dialect)
+        node = _requalify(node=parsed, alias=alias_path, leaf=field.name, field=field)
+    return _read(node, sinks=sinks, dataset=dataset, field=field, path=path)
 
 
 def windowed_column_ast(*, field: DatasetField, dataset: SlayerDataset, alias_path: str) -> Expression:

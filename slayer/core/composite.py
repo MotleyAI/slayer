@@ -15,7 +15,7 @@ from slayer.core.models import (
     RelationshipBinding, SharedRelationship, SlayerDataset,
 )
 from slayer.core.query import SlayerQuery, reference_field_name, relation_names
-from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, walk_parsed
+from slayer.core.syntax import AggCall, DottedRef, Ref, parse_expr, reference_reading, walk_parsed
 
 #: The prefix of a member's private reading: no stored dataset's name starts with it.
 COPY_PREFIX = "_slayer_member__"
@@ -543,7 +543,7 @@ class _Resolver:
     # -- expressions ---------------------------------------------------------------------------------------------
     def check_own(self) -> None:
         for field in self.dataset.fields:
-            self.check_definition(field.expression if field.expression is not None else field.name,
+            self.check_definition(field.expression if field.expression is not None else field.running_sql(None),
                                   label=f"field '{field.name}'", field=field)
         for metric in self.dataset.metrics:
             self.check_definition(metric.expression, label=f"metric '{metric.name}'", metric=True)
@@ -569,7 +569,7 @@ class _Resolver:
             self.check_home(field, [r for r in read if r is not None])
             if field.datatype is not None:
                 self.types[field.name] = field.datatype
-            elif len(paths) == 1 and text.strip() == ".".join(paths[0]):
+            elif len(paths) == 1 and (reading := reference_reading(text)) is not None and reading.parts == paths[0]:
                 self.types[field.name] = self.path_type(paths[0])
 
     def reached(self, path: tuple[str, ...], *, label: str, metric: bool = False) -> ResolvedMember | None:

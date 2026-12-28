@@ -1198,6 +1198,8 @@ class SqlDialect(BaseModel):
     # The names the database reads unquoted; any other is emitted quoted (``None``: ``GENERIC_UNQUOTED_NAME``, and
     # sqlglot's quoting alone).
     unquoted_name: ClassVar[re.Pattern[str] | None] = None
+    # Whether reflection reports a STRUCT's subfields as ``parent.child`` columns after the parent.
+    reflects_struct_subfields: ClassVar[bool] = False
 
     # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
     select_needs_from: ClassVar[bool] = False

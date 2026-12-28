@@ -336,7 +336,7 @@ class ScopeFrame(BaseModel):
             )
             self.register_path_prefixes(ref.path)
             column = quote_mixed_case_identifiers(exp.Column(
-                this=base_identifier(declared, name=ref.leaf), table=exp.to_identifier(alias),
+                this=base_identifier(declared, name=ref.leaf, dialect=self.dialect), table=exp.to_identifier(alias),
             ))
             owner = self._plain_owner(ref)
             if owner is None or not isinstance(column, exp.Column):

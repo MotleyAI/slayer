@@ -13,20 +13,20 @@
 
 ## 3. One column spelling
 
-- [ ] 3.1 The identifier text of a column name in `core.syntax` (bare when Mode B reads it back as itself, else double-quoted with `""`) and the `DatasetField` accessor for the text a field runs, taking the dialect by a type-only import (no new runtime arrow); verify `la-arch-check` passes
-- [ ] 3.2 Replace every `definition_sql or name` fallback (`sql/generator.py`, `sql/field_expansion.py`, `engine/query_engine.py`, `engine/unknown_types.py`, `inspect/dataset_render.py`, `dbt/converter.py`, `ir/planned.py`) with the accessor; verify the position scenarios and the guard test pass
+- [x] 3.1 The column a field's name denotes on a dialect in `core.models` (`DatasetField.column` / `running_sql`, the dialect passed in, no new runtime arrow) and its Ossie spelling in `sql.naming` (bare when a plain, unreserved name, else double-quoted with `""`); verify `la-arch-check` passes
+- [x] 3.2 Replace every `definition_sql or name` fallback (`sql/generator.py`, `sql/field_expansion.py`, `engine/query_engine.py`, `engine/unknown_types.py`, `inspect/dataset_render.py`, `dbt/converter.py`, `ir/planned.py`) with the accessor; verify the position scenarios and the guard test pass
 
 ## 4. Writers and loader
 
-- [ ] 4.1 Ingestion: `_fields_to_dataset` and `_case_free_new_fields` store no expression or the quoted spelling per decision 4; keep dotted columns, skip BigQuery STRUCT subfields per probe 1.2; verify the ingestion scenarios pass
-- [ ] 4.2 Importers: `importers/physical.py` and `cube/converter.py` physical readers use the spelling; the OSI scenario passes
-- [ ] 4.3 Ossie writer (`storage/document_mapping.py`, `storage/ossie_render.py`) writes the column's Ossie spelling; loader (`named_as_unset`) reads it, and the bare name, as no expression; verify the stored-format scenarios pass
+- [x] 4.1 Ingestion: `_fields_to_dataset` and `_case_free_new_fields` store no expression or the quoted spelling per decision 4; keep dotted columns, skip BigQuery STRUCT subfields per probe 1.2; verify the ingestion scenarios pass
+- [x] 4.2 Importers: `importers/physical.py` and `cube/converter.py` physical readers use the spelling; the OSI scenario passes
+- [x] 4.3 Ossie writer (`storage/document_mapping.py`, `storage/ossie_render.py`) writes the column's Ossie spelling; loader (`named_as_unset`) reads it, and the bare name, as no expression; verify the stored-format scenarios pass
 
 ## 5. Drift and re-ingest
 
-- [ ] 5.1 `live_schema/schema_drift.py` and the additive merge compare by name and exactness under the database's name equality; verify the schema-drift scenarios and the twin re-ingest scenarios pass
+- [x] 5.1 `live_schema/schema_drift.py` and the additive merge compare by name and exactness under the database's name equality; verify the schema-drift scenarios and the twin re-ingest scenarios pass
 
 ## 6. Docs and gates
 
-- [ ] 6.1 `docs/concepts/ingestion.md` › Worth knowing: one bullet on quoted column names linking `references.md`; verify `tests/test_docs_guards.py` passes
-- [ ] 6.2 Local test scope, `ruff`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all pass
+- [x] 6.1 `docs/concepts/ingestion.md` › Worth knowing: one bullet on quoted column names linking `references.md`; verify `tests/test_docs_guards.py` passes
+- [x] 6.2 Local test scope, `ruff`, `basedpyright` (no new errors vs baseline), `la-arch-check`; verify all pass

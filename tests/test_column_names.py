@@ -226,9 +226,12 @@ async def test_every_database_writes_the_column_in_its_own_quotes(dialect: str, 
     query = SlayerQuery.model_validate({"dimensions": ['t."Unit Price"'], "metrics": ['sum(t."Unit Price")']})
     sql = await _engine_generate(query=query, dataset=unit_price, dialect=dialect)
     tree = sqlglot.parse_one(sql, read=dialect)
+    assert isinstance(tree, exp.Select), sql
     summed = [s.this for s in tree.find_all(exp.Sum)]
     grouped = list((tree.find(exp.Group) or exp.Group()).expressions)
-    for read in (summed, grouped):
+    # BigQuery groups by the output alias; its projection reads the column.
+    projected = [s.this for s in tree.selects if isinstance(s, exp.Alias) and not s.find(exp.Sum)]
+    for read in (summed, projected if dialect == "bigquery" else grouped):
         assert [c.this.sql(dialect=dialect) for c in read if isinstance(c, exp.Column)] == [spelled], sql
 
 
@@ -313,7 +316,9 @@ async def test_the_displayed_definition_reads_the_column(tmp_path: Path) -> None
     (row,) = [line for line in text.splitlines() if line.startswith("| Unit Price |")]
     shown = row.split(" | ")[2]
     read = sqlglot.parse_one(shown, read="duckdb")
-    assert isinstance(read, exp.Column) and read.name == "Unit Price" and read.this.quoted, shown
+    assert isinstance(read, exp.Column), shown
+    assert read.name == "Unit Price", shown
+    assert read.this.quoted, shown
 
 
 # --------------------------------------------------------------------------- #
@@ -495,7 +500,8 @@ async def test_a_quoted_expression_that_is_not_the_fields_own_column_stays(tmp_p
     sql = await _engine_generate(query=SlayerQuery.model_validate({"dimensions": ["t.foo"]}), dataset=loaded,
                                  dialect="snowflake")
     reads = columns_named(sql, dialect="snowflake", name="foo")
-    assert reads and all(c.this.quoted for c in reads), sql
+    assert reads, sql
+    assert all(c.this.quoted for c in reads), sql
 
 
 EARLIER = ('CREATE TABLE t (id INTEGER PRIMARY KEY, "a-b" INTEGER, "Unit Price" INTEGER)',

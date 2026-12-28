@@ -53,7 +53,8 @@ When ingestion or an importer creates a field for a live column, the field SHALL
 position. A field named after its column, whose name denotes that column by "A field reads its own column the same
 way in every position", SHALL have no `expression`. Any other field for a live column — one renamed to keep names
 distinct, or one whose name would denote another column (a quoted lower-case Snowflake or Oracle name) — SHALL have
-the column's name as its `expression`, double-quoted, each double quote in the name written twice. A field's name
+its column's spelling as its `expression`: a quoted live name double-quoted, any other bare when it is a plain,
+unreserved name, else double-quoted, each double quote in the name written twice. A field's name
 SHALL be its live column's name, changed only to keep it distinct from another field. Ingestion SHALL keep a column
 whose name holds a dot as a field of that name; a BigQuery STRUCT subfield SHALL NOT become a field.
 

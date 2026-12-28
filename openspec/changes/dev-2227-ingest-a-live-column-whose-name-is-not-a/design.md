@@ -61,7 +61,8 @@ live_schema principle 2: sql-mode datasets get the same treatment. No arc42 or m
    confirm the facts.
 4. **(default, amended by codex)** Ingestion writes no expression for a field whose name, read by the column rule,
    denotes exactly its live column; every other field for a live column (a renamed twin `foo_2`, `_count` →
-   `count_col`, a lone quoted lower-case Snowflake/Oracle `"foo"` or `"c$d"`) carries the column's double-quoted name.
+   `count_col`, a lone quoted lower-case Snowflake/Oracle `"foo"` or `"c$d"`) carries its column's spelling
+   (`foo_2` → `"foo"`, `count_col` → `_count`).
    Rationale: the unset form is the form a field reloads in, so fresh equals reloaded; the quoted form keeps every
    exact name exact. `tests/test_table_names.py::test_ingested_quoted_column_reads_itself_exactly` pins
    `("bar", "bar", …)`; its alignment with the plan is asked for at pr-tests.
