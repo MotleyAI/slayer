@@ -146,7 +146,8 @@ supply all those rows whatever the query reads; with no `population`, the rows S
 
 A `base` composite's rows SHALL be its base member's rows. An `inner` member SHALL restrict them to the rows it
 matches and SHALL never multiply them; a `left` member SHALL never restrict them. Every aggregate SHALL be counted
-over its member's rows once, an aggregate over fields included.
+over its member's rows once, an aggregate over fields included. This SHALL hold whatever dataset the base and each
+member are, a composite included, and when a member is a dataset the composite's joins already reach.
 
 #### Scenario: An inner member
 - **WHEN** `order_desk` is queried for `sum(order_desk.orders.amount)` by `order_desk.customers.tier`
@@ -173,6 +174,12 @@ over its member's rows once, an aggregate over fields included.
 - **WHEN** a query without `population` selects `sum(order_desk.orders.amount)` by `order_desk.orders.customer_id`,
   and again `count(order_desk.customers.*)` by `order_desk.customers.tier`
 - **THEN** the first returns `(1, 150)`, `(2, 70)` and the second `(gold, 1)`, `(silver, 1)`
+
+#### Scenario: A composite as the base and as an inner member
+- **WHEN** `people`, a `base` composite over `customers` that flattens it and declares `primary_key: [id]`, is the base
+  of a composite that lists `people` again as an `inner` member `referrer` on `region_id` = `id`, and the composite is
+  queried by `people.name` and `referrer.name`
+- **THEN** it returns `(Ann, Ann)`, `(Bob, Bob)`, `(Cy, Ann)`
 
 ### Requirement: A relation composite reads as its joined relation
 
@@ -307,3 +314,20 @@ Every reading scenario of this capability SHALL return the same rows on every Ti
 #### Scenario: The shop scenarios across databases
 - **WHEN** the key, shared, base and filter scenarios above run on each Tier-1 database
 - **THEN** each returns the rows stated
+
+### Requirement: A composite's reading takes no declared name
+
+A read through a composite SHALL read every name its members and the datasource declare as that name, whatever its
+spelling. No name SLayer generates to read a composite SHALL equal a declared name it can meet, and no dataset SHALL
+be taken for a member's private reading because of its name.
+
+#### Scenario: A flattened field named like an internal column
+- **WHEN** a `base` composite flattens a grouped base that groups `orders` by `customer_id` and has `sum` of `amount`
+  as `_slayer_reached`, as `_slayer_row_0` and as `__slayer_reached`, and is queried for those three by `customer_id`
+- **THEN** it returns `(1, 150, 150, 150)`, `(2, 70, 70, 70)`, `(NULL, 5, 5, 5)`
+
+#### Scenario: A dataset named like a member's private reading
+- **WHEN** the datasource holds a dataset `_slayer_member__10_order_desk__customers` over `customers`, and a query
+  reads `count` of it while another queries `order_desk` for `sum(order_desk.orders.amount)` by
+  `order_desk.customers.tier`
+- **THEN** the first returns 3 and the second `(gold, 150)`, `(silver, 70)`

@@ -15,11 +15,13 @@ from pydantic import ValidationError
 import slayer.core.composite as composite_core
 from slayer.core.errors import SlayerError
 from slayer.core.models import SlayerDataset
+from slayer.engine.composite_queries import CompositeReadView
+from slayer.engine.composite_reading import reduced
 from slayer.engine.dataset_reads import datasets_read_by, stages_read_by
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._composite_shop import (
-    INVALID_ERROR, ORDERS, SHOP_DS, SOURCE_MODE_ERROR, Backend, composite, customer_def, edited, member, order_desk_def,
-    plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
+    COPY_NAMESAKE, INVALID_ERROR, ORDERS, SHOP_DS, SOURCE_MODE_ERROR, Backend, composite, copy_namesake, customer_def,
+    edited, member, order_desk_def, people_def, plain_datasets, plain_definitions, sales_def, shop_engine, shop_fixtures,
 )
 from tests._dataset_access_fixtures import mcp_text
 from tests._dev2501_fixtures import JOINED_RELATION_ERROR, join, joined, raise_inside
@@ -548,6 +550,107 @@ def test_a_composite_is_placed_after_its_own_datasources_member() -> None:
     desk = composite({"name": "desk", "data_source": "a", "composite": {"base": "orders", "members": []}})
     placed = [(d.data_source, d.name) for d in composite_core.members_first([desk, orders("b"), orders("a")])]
     assert placed.index(("a", "orders")) < placed.index(("a", "desk")), placed
+
+
+_GROUPINGS = {
+    "one_column_in_another_case": (["orders.CUSTOMER_ID"], ["customer_id"]),
+    "several_columns_one_unaliased": ([{"field": "orders.customer_id", "alias": "customer_id"}, "orders.payer_id + 0"],
+                                      ["customer_id", "payer_id_0"]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_GROUPINGS))
+async def test_a_grouped_datasets_grain_is_its_derived_key(backend: Backend, tmp_path: Path, case: str) -> None:
+    dimensions, grain = _GROUPINGS[case]
+    grouped = SlayerDataset.model_validate({"name": "g", "data_source": SHOP_DS, "source_queries": [{
+        "population": "orders", "dimensions": dimensions,
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]}]})
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(grouped)
+        saved = await engine.storage.get_dataset("g", data_source=SHOP_DS)
+    assert saved is not None
+    assert composite_core.grain_key(saved) == grain
+    assert composite_core.row_key(saved) == grain
+
+
+def test_a_keyed_copys_added_stage_takes_no_stage_name_of_its_member() -> None:
+    peers = {d.name: d for d in plain_datasets()}
+    copy = composite_core.copy_name(composite="k", alias="m", taken=peers)
+    member = SlayerDataset.model_validate({"name": "m", "data_source": SHOP_DS, "fields": [
+        {"name": "customer_id", "datatype": "Integer"}], "source_queries": [
+        {"name": f"{copy}__keyed", "population": "orders", "dimensions": ["orders.customer_id"]},
+        {"population": f"{copy}__keyed", "dimensions": [f"{copy}__keyed.customer_id"]}]})
+    keyed = composite({"name": "k", "data_source": SHOP_DS,
+                       "composite": {"key": ["id"], "members": [{"dataset": "m", "on": {"id": "customer_id + 0"}}]}})
+    peers |= {"m": member, "k": keyed}
+    resolution = composite_core.resolve(keyed, peers=peers)
+    assert resolution.problems == []
+    read = next(d for d in reduced(resolution, peers=peers) if d.name == copy)
+    names = [q.name for q in read.source_queries or []]
+    assert len(names) == len(set(names)), names
+
+
+def _twin_alias_desk() -> tuple[SlayerDataset, dict[str, SlayerDataset]]:
+    """A composite with members ``x`` and ``x_1``, beside a stored dataset named as ``x``'s first copy name."""
+    desk = composite({"name": "desk", "data_source": SHOP_DS, "composite": {"base": "customers", "members": [
+        {"dataset": "regions", "alias": alias, "on": {"region_id": "id"}} for alias in ("x", "x_1")]}})
+    peers = {d.name: d for d in plain_datasets()}
+    namesake = composite_core.copy_name(composite="desk", alias="x", taken=())
+    peers[namesake] = peers["regions"].model_copy(update={"name": namesake, "relationships": []})
+    peers["desk"] = desk
+    return desk, peers
+
+
+def test_twin_aliased_members_read_through_their_own_copies() -> None:
+    desk, peers = _twin_alias_desk()
+    read = reduced(composite_core.resolve(desk, peers=peers), peers=peers)
+    edges = {r.name: r.to for r in read[0].relationships if r.name in ("x", "x_1")}
+    assert len(set(edges.values())) == 2, edges
+    assert not set(edges.values()) & set(peers), edges
+
+
+def test_twin_aliased_members_reach_their_own_boundaries() -> None:
+    _, peers = _twin_alias_desk()
+    routed = composite_core.as_routed_tables(list(peers.values()))
+    desk = next(d for d in routed if d.name == "desk")
+    edges = {r.name: r.to for r in desk.relationships if r.name in ("x", "x_1")}
+    assert len(set(edges.values())) == 2, edges
+    assert len({d.name for d in routed}) == len(routed)
+
+
+def test_a_table_and_a_composite_over_one_have_no_nullable_key() -> None:
+    peers = {d.name: d for d in plain_datasets()}
+    people = composite(people_def())
+    peers["people"] = people
+    assert composite_core.nullable_key(peers["orders"], peers=peers) == set()
+    assert composite_core.nullable_key(people, peers=peers) == set()
+
+
+def test_a_dataset_whose_last_stage_does_not_group_has_no_grain() -> None:
+    orders = next(d for d in plain_datasets() if d.name == "orders")
+    totals = SlayerDataset.model_validate({"name": "t", "data_source": SHOP_DS, "primary_key": [],
+                                           "source_queries": [{"population": "orders",
+                                                               "metrics": ["sum(orders.amount)"]}]})
+    assert composite_core.grain_key(orders) == []
+    assert composite_core.grain_key(totals) == []
+
+
+async def test_a_member_copy_carries_the_copy_marker_and_a_stored_namesake_does_not(backend: Backend,
+                                                                                    tmp_path: Path) -> None:
+    namesake = SlayerDataset.model_validate(copy_namesake())
+    async with shop_engine(backend, tmp_path, composites=[order_desk_def()],
+                           datasets=[*plain_datasets(), namesake]) as engine:
+        stored = set(await engine.storage.list_datasets(SHOP_DS))
+        view = CompositeReadView(engine.storage)
+        loaded, _ = await view.load_datasets(data_source=SHOP_DS)
+        found = await view.get_dataset(COPY_NAMESAKE, data_source=SHOP_DS)
+    copies = [d for d in loaded if d.name not in stored]
+    assert copies, sorted(d.name for d in loaded)
+    assert all(composite_core.is_copy(d) for d in copies)
+    assert not any(composite_core.is_copy(d) for d in loaded if d.name in stored)
+    assert found is not None
+    assert (found.source, composite_core.is_copy(found)) == ("customers", False)
+    assert all(set(d.model_dump()) <= set(SlayerDataset.model_fields) for d in copies)
 
 
 def test_a_member_resolved_under_another_stack_is_not_reused() -> None:
