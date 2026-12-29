@@ -101,6 +101,17 @@ def _decoded_legacy_entries(legacy: Any, *, owner: str) -> list[dict[str, Any]]:
     return entries
 
 
+def _list_shapes(node: dict[str, Any], *, owner: str) -> None:
+    """Refuse ``node`` when a member list of it, at any depth, is no list."""
+    for key in _EXTENSIBLE:
+        items = node.get(key)
+        if items is not None and not isinstance(items, list):
+            raise _Refused(f"{owner}: `{key}` is a {type(items).__name__}, not a list")
+        for item in items or []:
+            if isinstance(item, dict):
+                _list_shapes(item, owner=f"{key[:-1]} {item.get('name')!r}")
+
+
 def _legacy_extensions(node: dict[str, Any], *, owner: str) -> bool:
     """Move ``node``'s and its members' legacy ``custom_extensions`` into ``nonportable_extensions``; ``True`` when any
     was found. Raises ``_Refused`` for a legacy entry whose string is not a JSON object."""
@@ -426,6 +437,7 @@ class _Importer:
         self.result.refused.append(ImportRefusal(file=str(file), reasons=refused.reasons))
 
     async def _semantic_model(self, file: Path, text: str, data: dict[str, Any]) -> None:
+        _list_shapes(data, owner=f"semantic model {data.get('name')!r}")
         if "datasets" in data and "semantic_model" in data:
             raise _Refused("the document mixes the flat shape (`datasets` at its root) with a legacy `semantic_model` "
                            "wrapper")
@@ -544,6 +556,7 @@ class _Importer:
         for model in models:
             doc = {"version": OSSIE_VERSION, **{k: v for k, v in model.items() if k != "version"}}
             name = str(doc.get("name"))
+            _list_shapes(doc, owner=f"semantic model {name!r}")
             respelled = await self._respelled(doc)
             if respelled is not None:
                 doc = respelled

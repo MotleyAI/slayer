@@ -35,7 +35,11 @@ def warn_deprecated(message: str, *, removal: str, stacklevel: int = 2) -> None:
     counts from the caller, as in ``warnings.warn``.
     """
     del removal  # read statically by the tripwire
-    warnings.warn(message, FutureWarning, stacklevel=stacklevel + 1)
+    warnings.warn(message, SlayerFutureWarning, stacklevel=stacklevel + 1)
+
+
+class SlayerFutureWarning(FutureWarning):
+    """A SLayer deprecation without a payload."""
 
 
 class DeprecationFutureWarning(FutureWarning):
@@ -89,12 +93,7 @@ def deprecated_stored_upgrade(payload: payloads.StoredUpgradeNeededWarning, *, r
     warnings.warn(carrier(payload.model_copy(update={"removal": removal})), stacklevel=outside_stacklevel())
 
 
-def _deprecation_payloads() -> tuple[type[payloads.SlayerWarning], ...]:
-    """Read at use, not import: this module loads while ``payloads`` is still initialising."""
-    return (payloads.DeprecatedInputWarning, payloads.DeprecatedSpellingWarning, payloads.DateOnlyMidnightWarning,
-            payloads.ChangedReferenceWarning, payloads.ReadPathChangedWarning)
-
-# The texts the innermost ``deprecations_on_one_line`` block has shown or let through.
+# The texts the innermost ``warnings_on_one_line`` block has shown or let through.
 _shown: ContextVar[set[str] | None] = ContextVar("slayer_shown_deprecations", default=None)
 
 
@@ -151,9 +150,20 @@ def scheduled_notice(message: str, *, removal: str) -> str:
     return message
 
 
+def _slayer_defined(category: type[Warning]) -> bool:
+    return category.__module__ == "slayer" or category.__module__.startswith("slayer.")
+
+
+def _warning_text(message: Warning | str) -> str:
+    """A carrier's payload text, else the warning's own."""
+    payload = getattr(message, "payload", None)
+    return payload.human_message() if isinstance(payload, payloads.SlayerWarning) else str(message)
+
+
 @contextlib.contextmanager
-def deprecations_on_one_line() -> Generator[None]:
-    """Within the block, show each deprecation once, as one ``Deprecated: …`` line on the current stderr."""
+def warnings_on_one_line() -> Generator[None]:
+    """Within the block, show each SLayer warning once on the current stderr: a deprecation as ``Deprecated: …``,
+    any other as ``warning: …``; other libraries' warnings keep Python's form."""
     seen: set[str] = set()
     token = _shown.set(seen)
     try:
@@ -161,11 +171,12 @@ def deprecations_on_one_line() -> Generator[None]:
             shown = warnings.showwarning
 
             def _show(message, category, filename, lineno, file=None, line=None) -> None:  # noqa: ANN001 — showwarning's signature
-                if not issubclass(category, FutureWarning):
+                if not _slayer_defined(category):
                     shown(message, category, filename, lineno, file, line)
-                elif (text := str(message)) not in seen:
+                elif (text := _warning_text(message)) not in seen:
                     seen.add(text)
-                    print(f"Deprecated: {text}", file=sys.stderr)
+                    prefix = "Deprecated" if issubclass(category, FutureWarning) else "warning"
+                    print(f"{prefix}: {text}", file=sys.stderr)
 
             warnings.showwarning = _show
             yield
@@ -182,8 +193,8 @@ def deprecations_ignored() -> Generator[None]:
 
 
 def unshown(items: Iterable[str | payloads.SlayerWarning]) -> list[str]:
-    """The texts of ``items`` the enclosing ``deprecations_on_one_line`` block has not shown; deprecation payloads
-    returned count as shown."""
+    """The texts of ``items`` the enclosing ``warnings_on_one_line`` block has not shown; those returned count as
+    shown."""
     seen = _shown.get()
     out: list[str] = []
     for item in items:
@@ -192,6 +203,5 @@ def unshown(items: Iterable[str | payloads.SlayerWarning]) -> list[str]:
             out.append(text)
         elif text not in seen:
             out.append(text)
-            if isinstance(item, _deprecation_payloads()):
-                seen.add(text)
+            seen.add(text)
     return out

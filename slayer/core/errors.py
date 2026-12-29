@@ -16,6 +16,7 @@ from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
     from slayer.core.relationship_walker import OrientedRelationship  # noqa: F401
+    from slayer.core.warnings import AssociatedWarningPayload, BroadcastGrainWarningPayload
     from slayer.live_schema.schema_drift import ToDeleteEntry
 
 
@@ -322,11 +323,15 @@ class MissingDriverError(SlayerError, ImportError):
 
     def __init__(
         self, *, datasource_name: str, ds_type: str | None, missing: str, hint: str, detail: str,
+        install_extra: str | None = None,
     ) -> None:
         self.datasource_name = datasource_name
         self.ds_type = ds_type
         self.missing = missing
         self.hint = hint
+        self.detail = detail
+        #: The SLayer extra installing the missing driver, when one does.
+        self.install_extra = install_extra
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=(
@@ -336,6 +341,16 @@ class MissingDriverError(SlayerError, ImportError):
             suggestion=hint,
         ))
         self.name = missing
+
+
+class UnresolvedEnvironmentVariableError(SlayerError):
+    """A datasource reads ``${…}`` environment variables that are unset."""
+
+    def __init__(self, *, datasource_name: str, variables: Sequence[str]) -> None:
+        self.datasource_name = datasource_name
+        self.variables = list(variables)
+        super().__init__(f"Datasource {datasource_name!r}: unresolved environment variable(s): "
+                         f"{', '.join(self.variables)}")
 
 
 class DatasourceFieldError(SlayerError):
@@ -1682,10 +1697,11 @@ class UnresolvedPlaceholderError(SlayerError):
 class BroadcastGrainWarning(UserWarning):
     """A cross-dataset aggregate's implicit grain lost a dimension (not attributable from its root) to broadcasting; result grain unchanged. Visibility warning, not an error."""
 
-    def __init__(self, metric: str, reason: str) -> None:
+    def __init__(self, metric: str, reason: str, *, payload: BroadcastGrainWarningPayload | None = None) -> None:
         super().__init__(metric, reason)  # args mirror params so cls(*w.args) reconstructs across pytest-xdist
         self.metric = metric
         self.reason = reason
+        self.payload = payload
 
     def __str__(self) -> str:
         return (
@@ -1697,10 +1713,11 @@ class BroadcastGrainWarning(UserWarning):
 class AssociatedGrainWarning(UserWarning):
     """An aggregate resolved by distinct-entity association over unattributable dimension(s); cells' populations may overlap and are not additive. Visibility warning, not an error."""
 
-    def __init__(self, metric: str, dimensions: str) -> None:
+    def __init__(self, metric: str, dimensions: str, *, payload: AssociatedWarningPayload | None = None) -> None:
         super().__init__(metric, dimensions)  # args mirror params so cls(*w.args) reconstructs across pytest-xdist
         self.metric = metric
         self.dimensions = dimensions
+        self.payload = payload
 
     def __str__(self) -> str:
         return (

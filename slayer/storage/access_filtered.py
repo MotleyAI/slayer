@@ -187,11 +187,12 @@ def _prior_tags(dataset: SlayerDataset, *, view: _View) -> list[str]:
 
 
 def _visible_identities(
-    *, full: dict[Identity, SlayerDataset], known: list[SlayerDataset], tags: frozenset[str],
+    *, full: dict[Identity, SlayerDataset], known: list[SlayerDataset],
+    admits: Callable[[Identity, SlayerDataset], bool],
 ) -> set[Identity]:
-    """Accessible datasets whose reads, resolved over ``known`` (loaded plus placeholders), are all visible, transitively."""
+    """Admitted datasets whose reads, resolved over ``known`` (loaded plus placeholders), are all visible, transitively."""
     reads = {key: datasets_read_by(m, datasets=known) - {key} for key, m in full.items()}
-    visible = {key for key, m in full.items() if can_access(m, tags=tags)}
+    visible = {key for key, m in full.items() if admits(key, m)}
     while blocked := {key for key in visible if not reads[key] <= visible}:
         visible -= blocked
     return visible
@@ -215,6 +216,10 @@ class AccessFilteredStorage(StorageBackend):
         return self._opened_read_only or self._inner.opened_read_only()
 
     # ---- the view ---------------------------------------------------------
+
+    def _admits(self, identity: Identity, dataset: SlayerDataset) -> bool:  # noqa: ARG002 — a view's hook
+        """Whether the caller may see ``dataset`` in itself, its reads aside."""
+        return can_access(dataset, tags=self._tags)
 
     async def _inner_fingerprint(self) -> str | None:
         try:
@@ -243,7 +248,7 @@ class AccessFilteredStorage(StorageBackend):
         loaded, _ = await inner.load_datasets()
         full = {(m.data_source, m.name): m for m in loaded}
         known = [*loaded, *(placeholder(i) for i in identities if i not in full)]
-        visible = _visible_identities(full=full, known=known, tags=self._tags)
+        visible = _visible_identities(full=full, known=known, admits=self._admits)
         hidden = frozenset((set(identities) | set(full)) - visible)
         hidden_metrics = await self._hidden_metric_ids(hidden=hidden, datasets=set(identities) | set(full))
         rows, unloadable = await inner._list_memories_rows(entities=None)
