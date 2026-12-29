@@ -261,3 +261,22 @@ async def test_derived_of_derived_executes_on_duckdb() -> None:
         rows = con.execute(sql).fetchall()
     # regions.population = 50 -> pop_x2 = 100
     assert rows == [(100.0, 10.0)], f"unexpected rows {rows!r} for SQL:\n{sql}"
+
+
+_SPELLED = SlayerDataset(name="orders", source="orders", data_source="ds", fields=[
+    DatasetField(name="ts", datatype=DataType.DATETIME),
+    DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
+], primary_key=["ts"])
+
+
+# The reference closure reads a definition through Postgres: each construct comes back in Postgres's own spelling.
+@pytest.mark.parametrize(("sql", "expanded"), [
+    ("TIMESTAMP_ADD(ts, INTERVAL 1 HOUR)", "orders.ts + INTERVAL '1 HOUR'"),
+    ("DATETIME_ADD(ts, INTERVAL 1 HOUR)", "orders.ts + INTERVAL '1 HOUR'"),
+    ("ARRAY_LENGTH(tags)", "CARDINALITY(orders.tags)"),
+])
+def test_a_postgres_expansion_spells_the_construct_natively(sql: str, expanded: str) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    out = expand_derived_refs_sync(sql=sql, dataset=_SPELLED, alias_path="orders", datasets_by_name={"orders": _SPELLED},
+                                   dialect="postgres")
+    assert out == expanded

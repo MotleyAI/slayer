@@ -9,7 +9,9 @@ from sqlglot.expressions.core import Expression
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.query import SlayerQuery
 from slayer.sql.field_expansion import expand_derived_refs_sync, root_scope_field_ids
+from tests._dev2120_fixtures import contractors_dataset, contractors_engine
 
 DATASET = SlayerDataset(name="orders", source="orders", data_source="ds", fields=[
     DatasetField(name="id", datatype=DataType.INTEGER),
@@ -38,3 +40,36 @@ def test_expansion_qualifies_only_the_list(sql: str) -> None:
     assert out is not None
     assert "orders.tags" in out
     assert "orders.e" not in out
+
+
+async def test_a_comprehension_field_counts_each_rows_non_null_elements() -> None:
+    """Spec: compatibility/sqlglot-releases › A list comprehension's variable is not a field."""
+    dataset = contractors_dataset()
+    dataset.fields.append(DatasetField.model_validate({"name": "kept", "datatype": DataType.INTEGER, "expression": {
+        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "LEN([e FOR e IN skills IF e IS NOT NULL])"}]}}))
+    async with contractors_engine("duckdb", datasets=[dataset]) as engine:
+        resp = await engine.execute(SlayerQuery.model_validate(
+            {"population": "contractors", "dimensions": ["contractors.name", "contractors.kept"]}))
+    assert {r["contractors.name"]: r["contractors.kept"] for r in resp.data} == {
+        "Ann": 3, "Bob": 1, "Cid": 0, "Dee": None, "Eve": 1}
+
+
+def test_a_duckdb_lambda_keeps_its_arrow() -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    # DuckDB 1.1, the lowest ``pyproject.toml`` allows, parses ``e -> …`` but not ``LAMBDA e : …``.
+    out = expand_derived_refs_sync(sql="LIST_FILTER(tags, e -> e IS NOT NULL)", dataset=DATASET, alias_path="orders",
+                                   datasets_by_name={"orders": DATASET}, dialect="duckdb")
+    assert out == "LIST_FILTER(orders.tags, e -> NOT e IS NULL)"
+
+
+async def test_a_lambda_field_runs_on_duckdb() -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    dataset = contractors_dataset()
+    dataset.fields.append(DatasetField.model_validate({"name": "kept", "datatype": DataType.INTEGER, "expression": {
+        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "LEN(LIST_FILTER(skills, e -> e IS NOT NULL))"}]}}))
+    async with contractors_engine("duckdb", datasets=[dataset]) as engine:
+        resp = await engine.execute(SlayerQuery.model_validate(
+            {"population": "contractors", "dimensions": ["contractors.name", "contractors.kept"]}))
+    assert "LAMBDA" not in (resp.sql or "").upper(), resp.sql
+    assert {r["contractors.name"]: r["contractors.kept"] for r in resp.data} == {
+        "Ann": 3, "Bob": 1, "Cid": 0, "Dee": None, "Eve": 1}

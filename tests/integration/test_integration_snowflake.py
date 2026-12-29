@@ -63,6 +63,15 @@ from tests._dotted_schema import (
     sql_client,
 )
 from tests._engine_helpers import owned_query_engine
+from tests._dev1737_fixtures import (
+    DT,
+    DateCase,
+    assert_case,
+    dt_dataset,
+    matrix_cases,
+    matrix_query,
+    server_table_statements,
+)
 from tests._dev2120_fixtures import (
     DOCS_ROWS,
     LIB,
@@ -1527,6 +1536,44 @@ def test_window_offset_functions(sf_windows: SlayerQueryEngine, case: WindowCase
                          ids=lambda c: c.__name__)
 def test_window_frames(sf_windows: SlayerQueryEngine, check) -> None:
     run_sync(check(sf_windows))
+
+
+# --------------------------------------------------------------------------- #
+# Spec: compatibility/sqlglot-releases — a sub-day or week difference divides whole units.
+# --------------------------------------------------------------------------- #
+_DIFF_CASES = [c for c in matrix_cases() if c.case_id.split("|") in (
+    ["diff", "hour", "t1-t2"], ["diff", "minute", "t1-t2"], ["diff", "week", "t1-t2"], ["diff", "week_sunday", "t1-t2"])]
+
+
+@pytest.fixture(scope="module")
+def _sf_diff_table(sf_transient_schema: str):
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+    try:
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for stmt in server_table_statements(DT.model_copy(update={"name": "diff_dt"}), backend="snowflake"):
+            cur.execute(stmt)
+        conn.commit()
+        yield
+    finally:
+        try:
+            cur.execute("DROP TABLE IF EXISTS diff_dt")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+
+@pytest.mark.parametrize("case", _DIFF_CASES, ids=[c.case_id for c in _DIFF_CASES])
+def test_a_difference_counts_whole_units(_sf_diff_table, sf_datasource: DatasourceConfig, tmp_path,
+                                         case: DateCase) -> None:
+    """The whole units between the truncated operands, negative spans included."""
+    storage = YAMLStorage(base_dir=str(tmp_path))
+    run_sync(storage.save_datasource(sf_datasource))
+    model = dt_dataset(data_source=sf_datasource.name)
+    run_sync(storage.save_dataset(model.model_copy(update={
+        "source": "diff_dt", "fields": [c.model_copy(update={"expression": c.name}) for c in model.fields]})))
+    assert_case(run_sync(SlayerQueryEngine(storage=storage).execute(matrix_query(case))).data, case)
 
 
 # ---------------------------------------------------------------------------

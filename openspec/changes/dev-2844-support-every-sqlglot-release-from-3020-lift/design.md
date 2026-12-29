@@ -13,7 +13,7 @@ is byte-identical from its first release on.
 | # | From | Change | Tests that pin it today |
 |---|------|--------|-------------------------|
 | E1 | 30.21 | ClickHouse `VAR_POP` → `varPop` | `test_dev1934_dialect_hooks[var_pop-clickhouse]` |
-| E2 | 30.22 | integer division: MySQL/MariaDB `CAST(x / n AS SIGNED)` → `x DIV n`; Snowflake `CAST(x / n AS INT)` → `TRUNC(x / n)`; ClickHouse `Int32` → `Int64`; T-SQL `INTEGER` → `BIGINT` | 56 `test_date_functions` goldens (diff hour/minute/week/week_sunday), `test_dev2015_golden_sql[tsql-spine/quarter_hour]` |
+| E2 | 30.22 | integer division: MySQL/MariaDB `CAST(x / n AS SIGNED)` → `x DIV n`; Snowflake `CAST(x / n AS INT)` → `TRUNC(x / n)`; Oracle `CAST(x / n AS INT)` → `CAST(TRUNC(x / n) AS INT)` (the 30.20 cast rounds); Redshift `DIV(x, n)` → `CAST(TRUNC(CAST(x AS DOUBLE PRECISION) / n) AS BIGINT)`; ClickHouse `Int32` → `Int64`; T-SQL `INTEGER` → `BIGINT` | 56 `test_date_functions` goldens (diff hour/minute/week/week_sunday), `test_dev2015_golden_sql[tsql-spine/quarter_hour]`; none for Oracle and Redshift |
 | E3 | 30.22 | BigQuery `VAR_SAMP` → `VARIANCE` | `test_dev1934_dialect_hooks[var_samp-bigquery]`, `test_dev1915_golden_sql[bigquery-var_samp]` |
 | E4 | 30.22 | Trino typed timestamp literal `CAST(… AS TIMESTAMP)` → `TIMESTAMP(0)` | `test_quoted_aggregation_placeholders[trino-TIMESTAMP]` |
 | E5 | 30.25 | Oracle JSON type probe path `'$.a.type()'` | `test_oracle_library::test_a_fractional_json_number_reads_into_an_integer` |
@@ -27,9 +27,28 @@ is byte-identical from its first release on.
 | R3 | 30.30 | Postgres `TABLE t` parses as `SELECT * FROM t` (30.20 misparses it as a column `TABLE` aliased `t`) | `test_write_statement_refused[postgres-TABLE t]` |
 | R4 | 30.34 | parameter binding of unanalysable Mode A text resolves a reference | `test_dev1901_param_binding::test_default[wbad_var]` |
 | R5 | 30.36 | `SET x = +5` wraps the literal in `exp.Pos` | `facade/test_translator[postgres-SET x = +5-x-5]` |
+| E11 | 30.21 | control characters in string literals (LIKE placeholder bytes, the regex `\s` class): BigQuery, ClickHouse, Snowflake raw byte → `\x01`; Redshift, Spark → octal `\001`; MySQL/MariaDB `\f\v` → raw bytes (30.20's `\f`, `\v` read as letters on MySQL and Spark) | none |
+| E12 | 30.25 | SQLite `CAST(x AS TIMESTAMP)` → `DATETIME(x)` (the cast has NUMERIC affinity: `'2024-01-02'` reads as `2024`) | none |
+| E13 | 30.25 | DuckDB lambda `e -> x` → `LAMBDA e : x` | none |
+| E14 | 30.26 | DuckDB, Postgres: a date addition inside a comparison gains parentheses (LookML durations) | none |
+| E15 | 30.26 | DuckDB quotes the aliases `generated` and `columns` (BI catalog SQL) | none |
+| E16 | 30.26 | Postgres `DATETIME_ADD(…)` / `TIMESTAMP_ADD(…)` → `x + INTERVAL '1 HOUR'` in reference-closure text, never sent to a database | none |
+| E17 | 30.26 | DuckDB Ossie export: `MAX(DATE_TRUNC('HOUR', …))` gains `CAST(… AS TIMESTAMP)` | none |
+| E18 | 30.22 | BigQuery `SUM(x) FILTER (WHERE p)` → `SUM(IF(p, x, NULL))` in the Ossie render and the expression digest | none |
+| E19 | 30.32 | LookML import, BigQuery → DuckDB `TIMESTAMP_DIFF(a, b, DAY)`: `DATE_DIFF('DAY', b, a)` → `DATE_SUB('HOUR', b, a) // 24` | none |
+| E20 | 30.33 | SQLite date addition with a time unit in the Ossie render: `DATE(x, '1 HOUR')` → `DATETIME(x, '1 HOUR')` (`DATE` drops the time) | none |
+| E21 | 30.33 | Postgres `ARRAY_LENGTH(a, 1)` → `CARDINALITY(a)` in reference-closure text, never sent to a database | none |
+| E22 | 30.38 | Postgres `STRUCT(1 AS a)` → `ROW(1)` in the expression digest and export | none |
+| E23 | 30.41 | a bare `exp.Bracket` is no longer re-based on 1-based dialects: Postgres `regexp_extract` reads group g − 1 (`[g+1]` → `[g]`) | none |
+| R6 | 30.41 | Postgres parses `x[1]` with its written index (was 0), so the catalog's `current_schemas(true)[1]` rewrite stops matching and emits `(LIST_VALUE('public'))[1]` | none |
+| R7 | 30.39 | ClickHouse types an integer literal `UTINYINT` (was `INT`); both read as `Integer` | none |
 
 E-rows are listed by what their tests observe; E5 and E8 may turn out to be readings (a test re-parsing emitted
 SQL). Implementation classifies each by its cause, and decision 1 covers both kinds the same way.
+
+E11–E23, R6 and R7 were found by the emission diff probe (decision 18); no unit test pins them. The probe's other
+differences are its own artifacts: Hypothesis examples drawn without `CI` (byte-identical with `CI=1`), and first
+renders cached on whichever test an xdist worker runs first.
 
 **Below the floor.** No `sqlglotc` wheels exist before 30.11, and `sqlglot[c]` cannot be installed before 30.7.
 30.11–30.13 mistranslate list functions and `ARRAY_AGG` (wrong results); 30.14 changes percentile and median

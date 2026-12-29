@@ -1,41 +1,45 @@
 ## 1. Base and range
 
-- [ ] 1.1 Once DEV-2804 (PR #855) has merged, merge `origin/main` into this branch. Verify: `pyproject.toml` on HEAD
+- [x] 1.1 Once DEV-2804 (PR #855) has merged, merge `origin/main` into this branch. Verify: `pyproject.toml` on HEAD
   reads `sqlglot >=30.20,<30.21`, and DEV-2804's tests pass on its locked 30.20. If DEV-2804 has not merged, stop and
   ask; never write tests on a base without it.
-- [ ] 1.2 `pyproject.toml`: `sqlglot = {version = ">=30.20", extras = ["c"]}`, dropping the cap comment; `poetry lock`
+- [x] 1.2 `pyproject.toml`: `sqlglot = {version = ">=30.20", extras = ["c"]}`, dropping the cap comment; `poetry lock`
   to the newest `sqlglot` / `sqlglotc`. Verify: `poetry.lock` pins the newest PyPI release, and on it the measured
   failure set (design › Context) reproduces with no other failure beyond the probe-venv artifacts.
   Calibration: a probe venv per release is `python3.12 -m venv --without-pip`, with
   `pip install --no-deps --only-binary :all: --target <venv site-packages> sqlglot==V sqlglotc==V` from the project
   venv, and a `.pth` naming the project venv's site-packages and the worktree root. The release-gate tests and the
   basedpyright-backed tests fail in such a venv by construction.
-- [ ] 1.3 Emission diff probe (design decision 18): a scratch script, not committed, that captures every statement
+- [x] 1.3 Emission diff probe (design decision 18): a scratch script, not committed, that captures every statement
   the unit suite renders, keyed by test id, on 30.20 and on the newest release, and diffs them. Verify: every
   difference maps to an E- or R-row; for any that does not, add the row to design.md's table with my approval of the
   edit, then handle it like the others.
 
 ## 2. Tests (pr-tests stage)
 
-- [ ] 2.1 The goldens and emission tests already pinned in design › Context fail on the newest release and pass on
+- [x] 2.1 The goldens and emission tests already pinned in design › Context fail on the newest release and pass on
   30.20. Verify: each named test fails on the lock from 1.2.
-- [ ] 2.2 Readings: a unit test per R-row, run on the lock. R1: `LEN([e FOR e IN tags IF e IS NOT NULL])` is
+- [x] 2.2 Readings: a unit test per R-row, run on the lock. R1: `LEN([e FOR e IN tags IF e IS NOT NULL])` is
   queried on DuckDB and returns each row's count of non-NULL tags. R3: `TABLE t` is refused naming `TABLE`.
   R5: `SET x = +5` captures `5`. R2 and R4 per their cause. Verify: each fails on the lock before the fix.
-- [ ] 2.3 Live tests (design decision 17), one per E-row on its Tier-1 suite, with exact expected rows, citing an
+- [x] 2.3 Live tests (design decision 17), one per E-row on its Tier-1 suite, with exact expected rows, citing an
   existing live test that already covers a row exactly instead of adding one. Rows by suite: MySQL (E2), Snowflake
   (E2), ClickHouse (E1, E2, E10), SQL Server (E2), BigQuery (E3, E6, E7, E9: a running total ascending over a column
   holding NULLs, NULLs last), Trino (E4: a typed timestamp with fractional seconds keeps them), Oracle (E5, E8).
   Verify: each runs on its database; the newest-release spelling of E9 fails.
-- [ ] 2.4 A test per generator `TRANSFORMS` pin: the construct renders unchanged on every other dialect (design
+  New rows: a unit emission test per E11–E23, R6, R7 that fails on the lock's spelling where it differs; a live test
+  per row that can change a result, on its Tier-1 database, each one query on the suite's existing fixtures: Oracle
+  and Redshift (E2), MySQL and Spark (E11), BigQuery (E18), Postgres (E23) through pytest-postgresql; SQLite and
+  DuckDB rows (E12, E13, E19, E20, R6) execute in-process.
+- [x] 2.4 A test per generator `TRANSFORMS` pin: the construct renders unchanged on every other dialect (design
   decision 16). Verify: it fails if the pin is installed on the wrong sqlglot dialect.
-- [ ] 2.5 `tests/test_ci_workflows.py`: the floor leg (per supported Python, installs `sqlglot[c]` at the
+- [x] 2.5 `tests/test_ci_workflows.py`: the floor leg (per supported Python, installs `sqlglot[c]` at the
   `pyproject.toml` floor, runs the full unit suite); the dispatch input `sqlglot` with its discovery job (final,
   non-yanked releases with wheels for the job's Python, from the floor), the `fromJSON` matrix and the summary job;
   `sqlglot-latest` absent from `nightly.yml`, `ci.yml` and the README. The retired `sqlglot-latest` tests and
   `test_ossie_schema_drift::test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot` go. Verify: the new tests fail
   on the current workflows.
-- [ ] 2.6 `AGG` single shape: `tests/_dev2394_fixtures.py::force_agg_shape` and the both-shapes parametrisations in
+- [x] 2.6 `AGG` single shape: `tests/_dev2394_fixtures.py::force_agg_shape` and the both-shapes parametrisations in
   `tests/test_dev2394_agg_shapes.py` / `tests/test_dev2394_validity.py` keep only `exp.Agg`. Verify: they pass on 30.20
   and on the newest release.
 

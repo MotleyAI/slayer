@@ -91,6 +91,20 @@ def test_async_refuses_and_sends_nothing(kind: str, sql: str, keyword: str) -> N
         asyncio.run(executing)
 
 
+_TABLE_REFUSAL = "The SQL client refuses this text: it refuses this TABLE statement and sends only statements that read."
+
+
+@pytest.mark.usefixtures("nothing_sent")
+def test_a_table_lead_is_refused_naming_table() -> None:
+    """Spec: compatibility/sqlglot-releases › TABLE t is refused on every release."""
+    client = SlayerSQLClient(_datasource("postgres"))
+    with pytest.raises(_write_refused()) as sync_refusal:
+        client.execute_sync("TABLE t")
+    with pytest.raises(_write_refused()) as async_refusal:
+        asyncio.run(client.execute("TABLE t"))
+    assert str(sync_refusal.value) == str(async_refusal.value) == _TABLE_REFUSAL
+
+
 # ---------------------------------------------------------------------------
 # Write keywords in literals, quoted names and comments do not count
 # ---------------------------------------------------------------------------

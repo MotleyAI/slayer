@@ -24,6 +24,7 @@ from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.trino import PrestoFamilyDialect, TrinoDialect
 
 from tests._dev1737_fixtures import dt_dataset
+from tests._dev2101_fixtures import emit
 from tests._engine_helpers import _engine_generate
 
 TG = TimeGranularity
@@ -502,3 +503,16 @@ class TestBuildEngineScheme:
         assert built.password == "p@ss/w+rd"
         assert kwargs["connect_args"] == {"http_scheme": "https"}
         assert _real_connection(built, kwargs["connect_args"]).auth._password == "p@ss/w+rd"
+
+
+_MICROS = "TIMESTAMP '2024-01-02 10:00:00.123456'"
+
+
+@pytest.mark.parametrize("item", [
+    {"dimensions": [{"field": _MICROS, "alias": "t"}]},
+    {"metrics": [{"metric": f"max({_MICROS})", "alias": "t"}]},
+], ids=["dimension", "metric"])
+async def test_a_typed_timestamp_literal_keeps_its_microseconds(item: dict[str, Any]) -> None:
+    """Spec: compatibility/sqlglot-releases › A Trino timestamp literal renders the same."""
+    sql = await emit(SlayerQuery.model_validate({"population": "orders", **item}), dialect="trino")
+    assert "CAST('2024-01-02 10:00:00.123456' AS TIMESTAMP(6))" in sql, sql

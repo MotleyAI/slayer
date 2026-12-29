@@ -123,6 +123,7 @@ VERSION_READERS: tuple[str, ...] = (
     "tests/test_redshift_connection.py",
     "tests/test_release_gate.py",
     "tests/test_sqlalchemy_async_dependency.py",
+    "tests/test_sqlglot_releases_script.py",
     "tests/test_usage_reporting_features.py",
     "tests/test_usage_reporting_vocabulary.py",
 )

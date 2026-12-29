@@ -10,10 +10,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
-import pytest
-import sqlglot
 import yaml
-from sqlglot import exp, parser
 
 from slayer.core import slayer_extension as ext
 from slayer.core.models import DatasourceConfig
@@ -25,21 +22,7 @@ from tests._dev2243_fixtures import DS, SALES, make_storage, metric, semantic_mo
 from tests._engine_helpers import owned_query_engine
 from tests._mcp_results import text_blocks
 
-AGG_SHAPES = ("anonymous", "agg")
 MEASURE_REASON = "measure of its source"
-
-
-def force_agg_shape(monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
-    """Make the default sqlglot reader parse ``AGG(...)`` as ``shape``; skips ``agg`` where sqlglot lacks ``exp.Agg``."""
-    if shape == "anonymous":
-        monkeypatch.delitem(parser.Parser.FUNCTIONS, "AGG", raising=False)
-        expected: type = exp.Anonymous
-    else:
-        agg = getattr(exp, "Agg", None)
-        if agg is None:
-            pytest.skip("this sqlglot has no exp.Agg; the sqlglot-latest CI job runs this shape")
-        expected = agg
-    assert type(sqlglot.parse_one("AGG(a.b)")) is expected
 
 
 def validity_errors(doc: dict[str, Any]) -> list[str]:

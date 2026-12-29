@@ -1,0 +1,152 @@
+"""A construct pinned as a sqlglot generator transform renders the pinned form on its own dialect only (spec:
+compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from typing import Any, ClassVar
+
+import pytest
+import sqlglot
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.generator import _DISPATCH_CACHE, Generator
+
+import slayer.sql.dialects as dialects
+from slayer.sql.dialects import SQLGLOT_NAMES, PostgresDialect, SqlDialect, get_dialect
+
+#: Pinned node → a statement holding it, rendered on every other dialect. Every pin needs one.
+SAMPLES: dict[type[exp.Expr], str] = {}
+PROBE_SQL = "SELECT POWER(a, 2) AS p FROM t"
+
+
+def _pins() -> list[tuple[SqlDialect, type[exp.Expr], Any]]:
+    return [(d, node, pin) for d in map(get_dialect, SQLGLOT_NAMES) for node, pin in d.generator_pins.items()]
+
+
+def _generator(name: str) -> type[Generator]:
+    return Dialect.get_or_raise(name).generator_class
+
+
+def _pins_in(transform: Any) -> Iterator[Any]:
+    while transform is not None:
+        pin = getattr(transform, "_slayer_pin", None)
+        if pin is not None:
+            yield pin
+        transform = getattr(transform, "__wrapped__", None)
+
+
+def _unpinned(name: str) -> dict[type[exp.Expr], Any]:
+    """``name``'s generator transforms with every SLayer pin taken out."""
+    out: dict[type[exp.Expr], Any] = {}
+    for node, transform in _generator(name).TRANSFORMS.items():
+        while getattr(transform, "_slayer_pin", None) is not None:
+            transform = getattr(transform, "__wrapped__", None)
+        if transform is not None:
+            out[node] = transform
+    return out
+
+
+def test_every_pin_has_a_sample() -> None:
+    missing = sorted(f"{d.sqlglot_name}:{node.__name__}" for d, node, _ in _pins() if node not in SAMPLES)
+    assert not missing, f"add a statement holding each pinned node to SAMPLES: {missing}"
+
+
+@pytest.mark.parametrize("pinned", _pins(), ids=lambda p: f"{p[0].sqlglot_name}-{p[1].__name__}")
+def test_a_pin_is_installed_on_its_own_dialect_only(pinned: tuple[SqlDialect, type[exp.Expr], Any]) -> None:
+    owner, node, pin = pinned
+    assert pin in _pins_in(_generator(owner.sqlglot_name).TRANSFORMS.get(node))
+    for name in SQLGLOT_NAMES:
+        if name != owner.sqlglot_name:
+            assert all(pin not in _pins_in(t) for t in _generator(name).TRANSFORMS.values()), name
+
+
+@pytest.mark.parametrize("pinned", _pins(), ids=lambda p: f"{p[0].sqlglot_name}-{p[1].__name__}")
+def test_a_pinned_construct_renders_unchanged_on_every_other_dialect(
+    pinned: tuple[SqlDialect, type[exp.Expr], Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, node, _ = pinned
+    tree = sqlglot.parse_one(SAMPLES[node])
+    others = [n for n in SQLGLOT_NAMES if n != owner.sqlglot_name]
+    emitted = {n: tree.sql(dialect=n) for n in others}
+    for name in others:
+        monkeypatch.setattr(_generator(name), "TRANSFORMS", _unpinned(name))
+        _DISPATCH_CACHE.pop(_generator(name), None)
+    try:
+        assert {n: tree.sql(dialect=n) for n in others} == emitted
+    finally:
+        monkeypatch.undo()
+        for name in others:
+            _DISPATCH_CACHE.pop(_generator(name), None)
+
+
+# ── the installer, through a probe pin on Postgres ─────────────────────────
+
+
+def _probe_pin(_gen: Generator, _expression: exp.Expr, _original: Callable[..., str]) -> str:
+    return "PINNED"
+
+
+class _ProbeDialect(PostgresDialect):
+    generator_pins: ClassVar[dict[type[exp.Expr], Any]] = {exp.Pow: _probe_pin}
+
+
+@pytest.fixture
+def probe_installed() -> Iterator[type[Generator]]:
+    gen = _generator("postgres")
+    before = gen.TRANSFORMS
+    tree = sqlglot.parse_one(PROBE_SQL)
+    assert tree.sql(dialect="postgres") == "SELECT POWER(a, 2) AS p FROM t"
+    try:
+        dialects.install_generator_pins([_ProbeDialect()])
+        yield gen
+    finally:
+        gen.TRANSFORMS = before
+        _DISPATCH_CACHE.pop(gen, None)
+
+
+def test_an_installed_pin_applies_after_an_earlier_render(probe_installed: type[Generator]) -> None:
+    assert sqlglot.parse_one(PROBE_SQL).sql(dialect="postgres") == "SELECT PINNED AS p FROM t"
+
+
+def test_an_installed_pin_leaves_other_dialects_unchanged(probe_installed: type[Generator]) -> None:
+    for name in SQLGLOT_NAMES:
+        if name != "postgres":
+            assert "PINNED" not in sqlglot.parse_one(PROBE_SQL).sql(dialect=name), name
+
+
+def test_installing_twice_wraps_once(probe_installed: type[Generator]) -> None:
+    installed = probe_installed.TRANSFORMS[exp.Pow]
+    dialects.install_generator_pins([_ProbeDialect()])
+    assert probe_installed.TRANSFORMS[exp.Pow] is installed
+    assert list(_pins_in(installed)) == [_probe_pin]
+
+
+def test_a_pin_receives_sqlglots_own_rendering() -> None:
+    gen = _generator("postgres")
+    before = gen.TRANSFORMS
+    seen: list[str] = []
+
+    def wrapping(g: Generator, expression: exp.Expr, original: Callable[..., str]) -> str:
+        seen.append(original(g, expression))
+        return seen[-1]
+
+    class _Wrapping(PostgresDialect):
+        generator_pins: ClassVar[dict[type[exp.Expr], Any]] = {exp.Pow: wrapping}
+
+    try:
+        dialects.install_generator_pins([_Wrapping()])
+        assert sqlglot.parse_one(PROBE_SQL).sql(dialect="postgres") == "SELECT POWER(a, 2) AS p FROM t"
+    finally:
+        gen.TRANSFORMS = before
+        _DISPATCH_CACHE.pop(gen, None)
+    assert seen == ["POWER(a, 2)"]
+
+
+def test_the_dialects_refuse_to_import_without_sqlglots_dispatch_cache() -> None:
+    script = "import sqlglot.generator as g; del g._DISPATCH_CACHE; import slayer.sql.dialects"
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert done.returncode != 0
+    assert "_DISPATCH_CACHE" in done.stderr

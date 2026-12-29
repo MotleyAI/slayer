@@ -75,6 +75,7 @@ from tests.integration._json_cells import check_json_cells
 from tests.integration._one_request import PATHS, assert_one_request_each, run_three
 from tests.integration import _dev2458_matrix as dev2458
 from tests import _dev2530_fixtures as dev2530
+from tests._dev2457_fixtures import column as window_column, ints
 from tests import _dev2399_fixtures as dev2399
 from tests._dev2243_fixtures import metric as dev2243_metric
 from tests._dev2243_fixtures import store_document
@@ -797,6 +798,15 @@ async def test_distinct_and_percentiles(bq_dev2458, check) -> None:
     await dev2458.run_check(check, storage=bq_dev2458)
 
 
+async def test_var_samp_is_the_sample_variance(bq_dev2458) -> None:
+    """Groups a (10, 20, 30, 40, 60, NULL), b (5, 5, 7, 9), all-NULL c and NULL (50, 70)."""
+    resp = await SlayerQueryEngine(storage=bq_dev2458).execute(SlayerQuery.model_validate({
+        "population": "pq", "dimensions": ["pq.grp"], "metrics": [{"metric": "var_samp(pq.amount)", "alias": "v"}]}))
+    got = {r["pq.grp"]: r["v"] for r in resp.data}
+    assert got == {"a": pytest.approx(370.0), "b": pytest.approx(11 / 3), "c": None, None: pytest.approx(200.0)}, \
+        resp.sql
+
+
 # --------------------------------------------------------------------------- #
 # Spec: queries/window-functions — BigQuery runs or refuses every window shape it rejects.
 # --------------------------------------------------------------------------- #
@@ -817,6 +827,21 @@ def bq_windows_storage(bq_dataset, tmp_path_factory):
                          ids=lambda c: c.__name__)
 async def test_window_frames(bq_windows_storage, check) -> None:
     await check(SlayerQueryEngine(storage=bq_windows_storage))
+
+
+async def test_a_running_total_keeps_its_null_placement(bq_windows_storage) -> None:
+    """Spec scenario "A BigQuery running total keeps its null placement": scores 5, 10, then the NULL."""
+    running = "SUM(scores.score) OVER (ORDER BY scores.score ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+    got = ints(await window_column(SlayerQueryEngine(storage=bq_windows_storage), "scores", running))
+    assert got == {3: 5, 1: 15, 2: 15}
+
+
+async def test_a_name_holding_a_backtick_stays_one_identifier(bq_windows_storage) -> None:
+    """An alias holding a backtick names one relation; result keys are plain."""
+    resp = await SlayerQueryEngine(storage=bq_windows_storage).execute(SlayerQuery.model_validate({
+        "population": {"dataset": "scores", "alias": "s`x", "joins": []}, "distinct_dimension_values": False,
+        "dimensions": [{"field": '"s`x".id', "alias": "id"}, {"field": '"s`x".score', "alias": "score"}]}))
+    assert {int(r["id"]): r["score"] for r in resp.data} == {1: 10, 2: None, 3: 5}, resp.sql
 
 
 # ---------------------------------------------------------------------------
