@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import PartitionKeyError, UnrelatedDatasetError
+from slayer.core.errors import PartitionKeyError, PositionTypingError, UnrelatedDatasetError
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows, scott_fixtures
 
@@ -208,6 +208,17 @@ async def test_no_dimensions_over_an_empty_population_still_returns_one_row(scot
         "population": "emp", "filters": ["emp.deptno = 99"],
         "metrics": [{"metric": "s.v", "alias": "t"}, {"metric": "emp.emp_count", "alias": "n"}]}])
     assert _rounded(response, "t", "n") == [(2073.21, 0)]
+
+
+@MODULE_LOOP
+async def test_a_singleton_through_a_keyed_relationship_is_no_constant(scott: SlayerQueryEngine) -> None:
+    """Only the product hop reads a singleton once per cell; a keyed one matches some groups and not others."""
+    keyed = {"name": "s", "population": "emp", "metrics": [
+        {"metric": "emp.avg_sal", "alias": "v"}, {"metric": "min(emp.deptno)", "alias": "d"}]}
+    with pytest.raises(PositionTypingError) as raised:
+        await scott.execute([keyed, {**BY_DEPT, "metrics": [RATIO], "extensions": [{"dataset": "emp", "relationships": [
+            {"to": "s", "from_columns": ["deptno"], "to_columns": ["d"], "cardinality": "many_to_one"}]}]}])
+    assert "s.v" in str(raised.value)
 
 
 @MODULE_LOOP

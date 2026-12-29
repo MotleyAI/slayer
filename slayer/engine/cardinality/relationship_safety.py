@@ -1074,10 +1074,7 @@ def _grain_leaves(*, grain: Grain, at: KeyPath) -> set:
 
 
 def _entity_seeded(*, grain: Grain, dataset: SlayerDataset, at: KeyPath) -> bool:
-    """The grain pins ``dataset`` at ``at`` iff it is a singleton or the grain's leaves there cover a cell key
-    (Axiom 5)."""
-    if dataset.singleton:
-        return True
+    """The grain pins ``dataset`` at ``at`` iff its leaves there cover a cell key (Axiom 5)."""
     here = _grain_leaves(grain=grain, at=at)
     return any(ks and set(ks) <= here for ks in dataset.cell_keys)
 
@@ -1116,15 +1113,16 @@ def _hop_pins(
     *, edge: OrientedRelationship, tgt: SlayerDataset, grain: Grain,
     path: KeyPath, i: int, pinned_before: bool,
 ) -> bool:
-    """The to-one target of ``edge`` stays pinned iff its own entity key is seeded,
-    its host-side FK fields are grain members, or the source was pinned and the hop
-    is provably to-one."""
+    """The to-one target of ``edge`` stays pinned iff it is a singleton read across its product hop (Axiom 3.1), its
+    own entity key is seeded, its host-side FK fields are grain members, or the source was pinned and the hop is
+    provably to-one."""
     to_one = provably_to_one(edge=edge, target_dataset=tgt)
     src_leaves = _grain_leaves(grain=grain, at=path[:i])
     fk_seed = to_one and bool(edge.column_pairs) and all(
         src in src_leaves for src, _ in edge.column_pairs)
     return (
-        _entity_seeded(grain=grain, dataset=tgt, at=path[: i + 1])
+        edge.product == "singleton"
+        or _entity_seeded(grain=grain, dataset=tgt, at=path[: i + 1])
         or fk_seed
         or (pinned_before and to_one)
     )
@@ -1142,7 +1140,7 @@ def _path_grain_determined(
         return False
     if path and chain is None:
         return False
-    pinned = _entity_seeded(grain=grain, dataset=host_dataset, at=())
+    pinned = host_dataset.singleton or _entity_seeded(grain=grain, dataset=host_dataset, at=())
     for i, e in enumerate(chain or []):
         tgt = datasets_by_name.get(e.to)
         if tgt is None:

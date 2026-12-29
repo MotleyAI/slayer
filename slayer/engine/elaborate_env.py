@@ -348,20 +348,21 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitne
         if k in dim_keys or isinstance(k, AggregateKey):
             return
         if is_row_leaf(k):
-            if not every_grain_determines(k, witness=witness):
-                blockers.append(k)
+            blockers.extend(() if every_grain_determines(k, witness=witness) else (k,))
             return
-        if isinstance(k, TransformKey):
-            for o in k.operands:  # partition/time keys are transform machinery, not refs
-                _walk(o)
-            return
-        if is_transform(k):
-            return  # its keys and operands are judged against its operand grain
-        for c in k.children():
+        for c in _row_ref_children(k):
             _walk(c)
 
     _walk(cj)
     return blockers
+
+
+def _row_ref_children(k: ValueKey) -> Sequence[ValueKey]:
+    if isinstance(k, TransformKey):
+        return k.operands  # partition/time keys are transform machinery, not refs
+    if is_transform(k):
+        return ()  # its keys and operands are judged against its operand grain
+    return k.children()
 
 
 def _key_display(k: ValueKey) -> str:
