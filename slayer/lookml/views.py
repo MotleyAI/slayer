@@ -860,7 +860,7 @@ class ViewBuild:
 
     def native_of_field(self, name: str) -> str | None:
         found = next((f for f in self.fields if f.name == name), None)
-        return found.definition_sql or found.name if found is not None else None
+        return found.running_sql(self.ctx.dialect) if found is not None else None
 
     def operand(self, measure: str, sql: str, *, suffix: str = "_col") -> str:
         """The field a measure's ``sql`` aggregates: the dimension it names, a physical reader, or a helper."""

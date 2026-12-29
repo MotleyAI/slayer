@@ -34,6 +34,11 @@ def denoted_live(name: str, *, dialect: Optional[SqlDialect]) -> str:
     return denoted_identifier(exp.Identifier(this=str(name), quoted=exact), dialect=dialect)
 
 
+def denoted_live_column(name: str, *, quoted: bool, dialect: Optional[SqlDialect]) -> str:
+    """The exact name of a reflected column; ``quoted`` is SQLAlchemy's flag, carried apart from ``name``."""
+    return denoted_live(quoted_name(name, True) if quoted else name, dialect=dialect)
+
+
 def catalog_name_key(name: str, *, dialect: Optional[SqlDialect], equality: NameEquality) -> str:
     """A live catalog name's key under ``equality``: two names are one catalog exactly when their keys are equal."""
     return equality.catalog_key(denoted_live(name, dialect=dialect))
