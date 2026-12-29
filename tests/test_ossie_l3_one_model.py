@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from slayer.core.enums import DataType
+from slayer.core.errors import ReadOnlyStorageError
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.storage.model_scope import ModelScopedStorage
@@ -173,8 +174,10 @@ async def test_a_models_view_reads_that_model_alone(tmp_path: Path) -> None:
         metrics = await view.list_model_scoped_metrics("wide_table")
         assert await view.get_dataset("tickets", data_source="wide_table") is None
         assert await view.cache_identity() != await engine.storage.cache_identity()
-        with pytest.raises(PermissionError):
+        with pytest.raises(ReadOnlyStorageError):
             await view.save_dataset(held)
+        with pytest.raises(ReadOnlyStorageError):
+            await view.delete_dataset("orders", data_source="wide_table")
     assert sorted(d.name for d in loaded) == ["customers", "orders"]
     assert orders is not None
     assert orders.relationships == []

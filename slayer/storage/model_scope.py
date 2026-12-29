@@ -10,15 +10,15 @@ from slayer.core.semantic_model import ModelScopedMetric
 from slayer.engine.dataset_reads import Identity
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend
-from slayer.storage.document_loading import DocumentLoadFailures
 
 
 class ModelScopedStorage(AccessFilteredStorage):
     """``backend`` with every dataset but model ``model``'s ``datasets`` of ``data_source`` read as deleted, and every
-    other model's metrics absent; it never writes or closes ``backend``."""
+    other model's metrics absent; it refuses every write and never closes ``backend``."""
 
     def __init__(self, backend: StorageBackend, *, data_source: str, model: str, datasets: Iterable[str]) -> None:
         super().__init__(backend, tags=(), bypass=False)
+        self._opened_read_only = f"view of the model {model!r}"
         self._model = model
         self._members = frozenset((data_source, name) for name in datasets)
 
@@ -37,11 +37,3 @@ class ModelScopedStorage(AccessFilteredStorage):
 
     async def aclose(self) -> None:
         """No-op: the backend outlives the view."""
-
-    async def save_dataset(
-        self, dataset: SlayerDataset, *, _validate: bool = True, failures: DocumentLoadFailures | None = None,
-    ) -> None:
-        raise PermissionError(f"a model's view is read-only: cannot save {dataset.name!r}")
-
-    async def _save_dataset_impl(self, dataset: SlayerDataset) -> None:
-        raise PermissionError(f"a model's view is read-only: cannot save {dataset.name!r}")
