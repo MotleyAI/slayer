@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 from collections import Counter
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from datetime import date, datetime, time as time_of_day, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -2268,40 +2268,57 @@ async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_names: _S
 
 
 # ---------------------------------------------------------------------------
-# Column names (spec: models/field-expressions)
+# Column names (spec: models/field-expressions, models/schema-drift)
 # ---------------------------------------------------------------------------
+
+_ColumnNames = tuple[DatasourceConfig, Callable[[str], None]]
 
 
 @pytest.fixture(scope="module")
-def column_names(oracle: _Server) -> Iterator[DatasourceConfig]:
-    """A datasource connected as a user owning ``column_names.DDL``'s tables."""
+def column_names(oracle: _Server) -> Iterator[_ColumnNames]:
+    """A datasource connected as a user owning ``column_names.DDL``'s tables, and a statement runner."""
     with _seeded_user(oracle, column_names_fixture.DDL) as ds:
-        yield ds
+        connect = {"user": ds.username, "password": _PASSWORD, **oracle.target}
+
+        def run(statement: str) -> None:
+            _run_all([statement], **connect)
+            if not oracle.session_read_only:
+                tables = [t for (t,) in oracle.system_rows("SELECT table_name FROM all_tables WHERE owner = :o",
+                                                           o=ds.username)]
+                _await_read_only_reads(tables=tables, **connect)
+
+        yield ds, run
 
 
-async def test_a_folded_dollar_column_reads_its_column(column_names: DatasourceConfig, tmp_path) -> None:
+async def test_a_folded_dollar_column_reads_its_column(column_names: _ColumnNames, tmp_path) -> None:
     """Spec: models/field-expressions › A folded name holding a dollar sign; › A dollar-sign column is ingested."""
-    await column_names_fixture.check_dollar_columns(column_names, path=str(tmp_path))
+    await column_names_fixture.check_dollar_columns(column_names[0], path=str(tmp_path))
 
 
-async def test_a_folded_column_and_its_quoted_twin(column_names: DatasourceConfig, tmp_path) -> None:
+async def test_a_folded_column_and_its_quoted_twin(column_names: _ColumnNames, tmp_path) -> None:
     """Spec: models/field-expressions › A folded name and its quoted twin."""
-    await column_names_fixture.check_folded_and_quoted_twin(column_names, path=str(tmp_path))
+    await column_names_fixture.check_folded_and_quoted_twin(column_names[0], path=str(tmp_path))
 
 
-async def test_a_lone_quoted_lower_case_column_stays_exact(column_names: DatasourceConfig, tmp_path) -> None:
+async def test_a_lone_quoted_lower_case_column_stays_exact(column_names: _ColumnNames, tmp_path) -> None:
     """Spec: models/field-expressions › A lone quoted lower-case name stays exact."""
-    await column_names_fixture.check_lone_quoted_name(column_names, path=str(tmp_path))
+    await column_names_fixture.check_lone_quoted_name(column_names[0], path=str(tmp_path))
 
 
-async def test_a_column_with_a_space_is_summed(column_names: DatasourceConfig, tmp_path) -> None:
+async def test_a_column_with_a_space_is_summed(column_names: _ColumnNames, tmp_path) -> None:
     """Spec: models/field-expressions › A field reads its own column the same way in every position."""
-    await column_names_fixture.check_unit_price_column(column_names, path=str(tmp_path))
+    await column_names_fixture.check_unit_price_column(column_names[0], path=str(tmp_path))
 
 
-async def test_keys_on_a_quoted_twin_key_its_field(column_names: DatasourceConfig, tmp_path) -> None:
+async def test_keys_on_a_quoted_twin_key_its_field(column_names: _ColumnNames, tmp_path) -> None:
     """Spec: models/field-expressions › Every writer stores a field that reads back as its live column."""
-    await column_names_fixture.check_keyed_quoted_twin(column_names, path=str(tmp_path))
+    await column_names_fixture.check_keyed_quoted_twin(column_names[0], path=str(tmp_path))
+
+
+async def test_adding_a_quoted_twin_column(column_names: _ColumnNames, tmp_path) -> None:
+    """Spec: models/schema-drift › Adding a quoted twin."""
+    ds, run = column_names
+    await column_names_fixture.check_added_quoted_twin(ds, path=str(tmp_path), run=run)
 
 
 # ---------------------------------------------------------------------------
