@@ -19,13 +19,14 @@ from slayer.core.query import SlayerQuery
 from slayer.mcp.server import create_mcp_server
 from slayer.search.service import SearchHit, SearchResponse, SearchService
 from slayer.storage.base import StorageBackend, resolve_storage
+from tests._mcp_results import text_blocks
 
 FLAVOURS = ("json", "sql")
 #: The fields a compact entity hit with nothing to show leaves out.
 EMPTY_ON_A_BARE_HIT = ("text", "description", "instructions", "query", "query_statement", "section",
                        "matched_entities", "heading_trail")
 TOP_LEVEL = {"results", "resolved_input_entities", "warnings"}
-QUERY = SlayerQuery(population="revenue", dimensions=["revenue.id"])
+QUERY = SlayerQuery.model_validate({"population": "revenue", "dimensions": ["revenue.id"]})
 
 
 @pytest_asyncio.fixture
@@ -43,7 +44,7 @@ async def storage(tmp_path: Path) -> AsyncIterator[StorageBackend]:
 async def _search(storage: StorageBackend, flavor: str, **arguments: Any) -> dict[str, Any]:
     server = create_mcp_server(storage=storage, flavor=flavor)
     try:
-        return json.loads((await server.call_tool(name="search", arguments=arguments)).content[0].text)
+        return json.loads(text_blocks(await server.call_tool(name="search", arguments=arguments))[0].text)
     finally:
         await getattr(server, "_slayer_engine").aclose()
 

@@ -30,6 +30,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from slayer import usage_reporting
 from slayer import otel
 from slayer.mcp.server import check_opened_read_only, create_mcp_server
+from slayer.mcp.texts import check_ablation_switches
 from slayer.core.deprecation import warn_deprecated
 from slayer.core.enums import Conformance, McpFlavor, McpToolset, ResultBinding, strict_choice
 from slayer.core.errors import (
@@ -561,13 +562,16 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     help_catalog: HelpCatalog | None = None,
     flavor: McpFlavor | str = McpFlavor.JSON,
     toolset: McpToolset | str = McpToolset.ALL,
+    function_names: bool | None = None,
+    capability_list: bool | None = None,
 ) -> FastAPI:
     """The REST app with the MCP server at ``/mcp`` over Streamable HTTP, and over SSE at ``/mcp/sse`` (deprecated);
     a loopback ``host`` keeps its DNS-rebinding check. ``read_only_storage`` serves no write route; ``flavor`` and
-    ``toolset`` shape the MCP server; ``help_catalog`` (default: the built-in one of ``flavor``) serves the help
-    topics on both."""
+    ``toolset`` shape the MCP server, and in the SQL flavour its ablation switches ``function_names`` and
+    ``capability_list``; ``help_catalog`` (default: the built-in one of ``flavor``) serves the help topics on both."""
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
     toolset = strict_choice(McpToolset, toolset, name="toolset")
+    check_ablation_switches(flavor, {"function_names": function_names, "capability_list": capability_list})
     help_catalog = surface_catalog(help_catalog, flavor=flavor)
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")
@@ -627,7 +631,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     mcp = create_mcp_server(
         storage=storage, always_load_query=always_load_query, client_factory=client_factory,
         save_warning_providers=list(engine.save_warning_providers), read_only_storage=read_only_storage,
-        help_catalog=help_catalog, flavor=flavor, toolset=toolset,
+        help_catalog=help_catalog, flavor=flavor, toolset=toolset, function_names=function_names,
+        capability_list=capability_list,
     )
     security = _transport_security(host)
     streamable = _StreamableHttp(mcp._lowlevel_server, security=security)

@@ -57,7 +57,8 @@ async def test_an_operand_that_is_no_field(lists: SlayerQueryEngine) -> None:
     refused = await list_refusal(lists, "SELECT MAX(coalesce(tags, tags)) AS m FROM customers")
     fix = fix_text(refused)
     assert "element" in fix.lower(), fix
-    assert "UNNEST(" not in fix and ".value" not in fix, fix
+    assert "UNNEST(" not in fix, fix
+    assert ".value" not in fix, fix
 
 
 @MODULE_LOOP

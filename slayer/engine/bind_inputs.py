@@ -616,16 +616,13 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     ]
     if any(o.implied for o in query.order or []):
         order_specs += [OrderSpec(bound=BoundExpr(value_key=k)) for k in unshown]
-    check_list_operands(
-        roots=[
-            *(dm.bound.value_key for dm in declared_metrics),
-            *(bf.value_key for bf in bound_filters),
-            *(spec.bound.value_key for spec in order_specs),
-        ],
-        typing=lists,
-    )
-    for spec in order_specs:
-        check_list_order_key(key=spec.bound.value_key, typing=lists)
+    for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
+                                      filter_texts=bound_filter_texts, order_specs=order_specs):
+        with located(entry):
+            check_list_operands(roots=[root], typing=lists)
+    for i, spec in enumerate(order_specs):
+        with located(QueryPart(kind=PartKind.ORDER, index=i)):
+            check_list_order_key(key=spec.bound.value_key, typing=lists)
     check_date_operands(
         roots=[
             *(dm.bound.value_key for dm in declared_metrics),

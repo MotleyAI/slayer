@@ -88,18 +88,22 @@ def served_names(*, toolset: str, read_only: bool) -> frozenset[str]:
 
 
 def flavoured_server(storage: StorageBackend, *, flavor: str = "json", toolset: str = "all",
-                     read_only: bool = False, help_catalog: HelpCatalog | None = None, **switches: bool) -> Any:
-    """``switches``: the ablation switches, passed only when given."""
+                     read_only: bool = False, help_catalog: HelpCatalog | None = None,
+                     function_names: bool | None = None, capability_list: bool | None = None) -> Any:
+    """``function_names`` and ``capability_list``: the ablation switches, unset unless given."""
     return create_mcp_server(storage=storage, flavor=flavor, toolset=toolset, read_only_storage=read_only,
-                             help_catalog=help_catalog, **switches)
+                             help_catalog=help_catalog, function_names=function_names,
+                             capability_list=capability_list)
 
 
 async def _listed(flavor: str, toolset: str, read_only: bool, switches: tuple[tuple[str, bool], ...]) -> Surface:
     with tempfile.TemporaryDirectory() as scratch:
         path = str(Path(scratch) / "store")
         resolve_storage(path)
+        given = dict(switches)
         server = flavoured_server(resolve_storage(path, read_only=read_only), flavor=flavor, toolset=toolset,
-                                  read_only=read_only, **dict(switches))
+                                  read_only=read_only, function_names=given.get("function_names"),
+                                  capability_list=given.get("capability_list"))
         try:
             async with Client(server, mode="legacy") as client:
                 tools = (await client.list_tools()).tools

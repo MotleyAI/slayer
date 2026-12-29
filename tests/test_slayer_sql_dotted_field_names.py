@@ -74,7 +74,8 @@ async def test_a_qualified_fields_date_part(lists: SlayerQueryEngine) -> None:
 @pytest.mark.parametrize(("field", "member"), NO_FIX, ids=[f"{f}.{m}" for f, m in NO_FIX])
 async def test_a_time_of_day_member_of_a_date(lists: SlayerQueryEngine, field: str, member: str) -> None:
     shown = await _column_refusal(lists, f"SELECT {field}.{member} AS h FROM orders", name=f"{field}.{member}")
-    assert "date_trunc" not in shown and "date_part" not in shown, shown
+    assert "date_trunc" not in shown, shown
+    assert "date_part" not in shown, shown
 
 
 @MODULE_LOOP
@@ -84,7 +85,9 @@ async def test_a_time_of_day_member_of_a_date(lists: SlayerQueryEngine, field: s
 ], ids=["another member", "a member that is also a column"])
 async def test_another_fields_member(lists: SlayerQueryEngine, text: str, name: str) -> None:
     shown = await _column_refusal(lists, text, name=name)
-    assert "UNNEST" not in shown and "date_trunc" not in shown and "date_part" not in shown, shown
+    assert "UNNEST" not in shown, shown
+    assert "date_trunc" not in shown, shown
+    assert "date_part" not in shown, shown
 
 
 @MODULE_LOOP

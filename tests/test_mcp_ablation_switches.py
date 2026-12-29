@@ -154,8 +154,9 @@ def test_instructions_within_the_limit_with_every_switch(toolset: str, read_only
 def test_a_json_flavour_factory_refuses_a_switch(tmp_path: Path, factory: Any, argument: str, value: bool,
                                                  flavor: str | None) -> None:
     flavoured = {} if flavor is None else {"flavor": flavor}
+    storage = YAMLStorage(base_dir=str(tmp_path))
     with pytest.raises(ValueError) as raised:  # noqa: PT011 — the message is asserted
-        factory(storage=YAMLStorage(base_dir=str(tmp_path)), **flavoured, **{argument: value})
+        factory(storage=storage, **flavoured, **{argument: value})
     assert argument in str(raised.value)
 
 

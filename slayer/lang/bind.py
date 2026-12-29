@@ -6,7 +6,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from slayer.core.errors import MeasureTypeError, SlayerSqlColumnError, UnknownFunctionError, UnsupportedSlayerSqlError
+from slayer.core.enums import DataType
+from slayer.core.errors import MeasureTypeError, MisplacedConstructError, SlayerSqlColumnError, UnknownFunctionError, UnsupportedSlayerSqlError
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
@@ -15,7 +16,7 @@ from slayer.core.syntax import (
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
-    Column, Measure, OuterScope, Resolved, Source, qualifier_of, reference_names, refuse_hidden, resolve,
+    Column, Measure, OuterScope, Resolved, Source, field_member, qualifier_of, reference_names, refuse_hidden, resolve,
     resolve_outer, same_name, unknown_column, written_name,
 )
 
@@ -286,7 +287,13 @@ class Binder:
         return _inner(definition)
 
     async def known_call(self, node: AggCall) -> None:
-        """Refuse a call no callable names, placed at this clause, before any check of it."""
+        """Refuse a call no callable names, placed at this clause, before any check of it; ``UNNEST`` as a ``FROM``
+        item."""
+        if node.agg.casefold() == "unnest":
+            argument = ", ".join(text_of(a) for a in (node.source, *node.args) if a is not None)
+            raise MisplacedConstructError(construct=f"UNNEST({argument})", clause=self.clause,
+                                          reason="UNNEST is a FROM item, not a function",
+                                          hint=f"Add CROSS JOIN UNNEST({argument}) AS e to FROM and read e")
         if self.calls is None:
             return
         try:
@@ -551,6 +558,9 @@ class Binder:
     def _field_path(self, name: SqlName, *, written: str) -> Optional[str]:
         """The relation's field ``name`` heads a path into, as a native query reads it (a list's elements)."""
         dataset = self.source.dataset
+        listed = next((f for f in dataset.listed if same_name(name, f.name)), None) if dataset is not None else None
+        if listed is not None and listed.datatype not in (None, DataType.ARRAY.value):
+            return None
         field = next((f for f in dataset.fields if same_name(name, f)), None) if dataset is not None else None
         if field is not None:
             self.reading(written, self.clause, "a path into a field is read only under the slayer conformance", None)
@@ -561,9 +571,10 @@ class Binder:
         native = self._alias(rest[0], written=written, use=use, enclosing=enclosing) if isinstance(node, Ref) else None
         if native is not None:
             return Ref(name=native)
+        names = reference_names(node)
         dataset = self.source.dataset
         if dataset is None or self.source.population != dataset.name or not rest:
-            raise self.unknown(written, name=rest[-1].name if rest else None)
+            raise self.unknown(written, name=rest[-1].name if rest else None, names=names)
         if len(rest) == 1:
             head = next((n for n in dataset.model_metrics if same_name(rest[0], n)), None)
             if head is None or enclosing is not None:
@@ -575,7 +586,7 @@ class Binder:
         if head is None and qualified:
             head = self._field_path(rest[0], written=written)
         if head is None:
-            raise self.unknown(written, name=rest[-1].name)
+            raise self.unknown(written, name=rest[-1].name, names=names)
         self.reading(written, self.clause, _PATH_READING, None)
         path = DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])))
         if enclosing is None:
@@ -583,9 +594,13 @@ class Binder:
         return path
 
 
-    def unknown(self, written: str, *, name: Optional[str] = None) -> SlayerSqlColumnError:
-        """``written`` naming nothing here, guessed among the columns, the select aliases this clause reads and the
-        relation's model-scoped metrics."""
+    def unknown(self, written: str, *, name: Optional[str] = None,
+                names: Tuple[SqlName, ...] = ()) -> SlayerSqlColumnError:
+        """``written`` naming nothing here: a member of the field ``names`` leads with, else guessed among the columns,
+        the select aliases this clause reads and the relation's model-scoped metrics."""
+        member = field_member(self.source, names)
+        if member is not None:
+            return member
         dataset = self.source.dataset
         also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
         return unknown_column(self.source, written, name=name, also=also)

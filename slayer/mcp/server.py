@@ -113,7 +113,8 @@ from slayer.mcp.schema_compaction import advertised_schema, compact_schema, desc
 from slayer.mcp.texts import (
     ADVERTISED_QUERY_ARGUMENTS, DATASET_QUERY_ARGUMENT, LINKED_ENTITIES_ARGUMENT, QUERY_ARGUMENT, QUERY_DESCRIPTION,
     RECOMMEND_DESCRIPTION, REFINE_ARGUMENT, SAVE_MEMORY_DESCRIPTION, SEARCH_QUERY_ARGUMENT, SOURCE_QUERIES_ARGUMENT,
-    SQL_ARGUMENT, SQL_ARGUMENT_DESCRIPTIONS, SQL_LISTED, SQL_TOOL_DESCRIPTIONS, served, server_description,
+    FUNCTION_NAMES_ARGUMENT, SQL_ARGUMENT, SQL_ARGUMENT_DESCRIPTIONS, SQL_LISTED, SQL_TOOL_DESCRIPTIONS,
+    check_ablation_switches, served, server_description,
     server_instructions,
 )
 from slayer.memories.service import MemoryService
@@ -140,6 +141,9 @@ def _unset() -> Any:
 
 # Response row cap when the caller passes no limit; an explicit limit is trusted verbatim.
 _MCP_ROW_CAP = 20
+#: The longest ``query`` reply, in characters, rows cut to fit.
+_MCP_MAX_CHARS = 20_000
+_SIZE_HINT = "aggregate, bucket the time, select fewer columns, or page with {}"
 _CAP_HINT = "pass a higher 'limit' to get more rows"
 _DS_LOAD_FAILED = "Failed to load datasource '%s': %s"
 _NESTED_CAP_HINT = "pass a higher 'limit' on the root query to get more rows"
@@ -881,12 +885,16 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     help_catalog: HelpCatalog | None = None,
     flavor: McpFlavor | str = McpFlavor.JSON,
     toolset: McpToolset | str = McpToolset.ALL,
+    function_names: bool | None = None,
+    capability_list: bool | None = None,
 ):
     """``flavor`` is the query language the texts and the ``query`` schema advertise; ``toolset`` the tools listed;
     ``read_only_storage`` lists only the read-only tools. No text names an unlisted tool. ``help_catalog`` (default:
-    the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored."""
+    the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored. ``function_names`` and
+    ``capability_list`` are the SQL flavour's ablation switches, off when unset."""
     del _seed_help
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
+    check_ablation_switches(flavor, {"function_names": function_names, "capability_list": capability_list})
     sql_flavour = flavor is McpFlavor.SQL
     toolset = strict_choice(McpToolset, toolset, name="toolset")
     if read_only_storage and (ingest_on_startup or demo_setup is not None):
@@ -950,7 +958,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     query_tool = tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None,
                       advertised=ADVERTISED_QUERY_ARGUMENTS[flavor], description=QUERY_DESCRIPTION[flavor],
-                      name="query", listed_descriptions=SQL_ARGUMENT_DESCRIPTIONS["query"] if sql_flavour else None,
+                      name="query", listed_descriptions={**SQL_ARGUMENT_DESCRIPTIONS["query"], **(
+                          {"sql": FUNCTION_NAMES_ARGUMENT} if function_names else {})} if sql_flavour else None,
                       required=frozenset({"sql"}) if sql_flavour else frozenset())
 
     async def query(
@@ -1035,14 +1044,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
         if dry_run:
             return _format_dry_run(result=result, fmt=fmt)
-        if explain:
-            output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
-            output += _format_output(result=result, fmt=fmt)
-            return output
-        output = _format_output(result=result, fmt=fmt)
-        if show_sql and result.sql:
-            output = f"SQL:\n{result.sql}\n\n{output}"
-        return output
+        return _fitted(result, render=lambda r: _reply(r, fmt=fmt, explain=explain, show_sql=show_sql),
+                       hint=_SIZE_HINT.format("OFFSET" if sql is not None else "offset"))
 
     async def _run_statement(*, sql: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
                              data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,
@@ -2593,19 +2596,30 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         except (SlayerError, ValueError) as exc:
             return _format_resolution_error(exc)
         if flavor is McpFlavor.JSON:
-            return response.model_copy(update={"results": [
-                h.model_copy(update={"query_statement": None}) for h in response.results]}).model_dump_json(indent=2)
-        return json.dumps(await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine), indent=2,
-                          ensure_ascii=False)
+            payload = response.model_copy(update={"results": [
+                h.model_copy(update={"query_statement": None}) for h in response.results]}).model_dump(mode="json")
+        else:
+            payload = await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine)
+        return json.dumps(_without_empty_fields(payload), indent=2, ensure_ascii=False)
 
-    _describe_server(mcp, flavor=flavor, read_only=read_only_storage)
+    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=bool(capability_list))
     return mcp
 
 
-def _describe_server(mcp: "MCPServer", *, flavor: McpFlavor, read_only: bool) -> None:
+def _empty(value: Any) -> bool:
+    return value is None or (isinstance(value, (str, list, dict)) and not value)
+
+
+def _without_empty_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """A search reply whose hits leave out their null and empty top-level fields."""
+    return {**payload, "results": [{k: v for k, v in hit.items() if not _empty(v)} for hit in payload["results"]]}
+
+
+def _describe_server(mcp: "MCPServer", *, flavor: McpFlavor, read_only: bool, capability_list: bool) -> None:
     """Set the server's instructions and description from the tools it lists; over-long instructions fail."""
     tools = frozenset(t.name for t in mcp._tool_manager.list_tools())  # pyright: ignore[reportPrivateUsage] -- the registered tools
-    instructions = server_instructions(flavor=flavor, tools=tools, read_only=read_only)
+    instructions = server_instructions(flavor=flavor, tools=tools, read_only=read_only,
+                                       capability_list=capability_list)
     if len(instructions) >= MAX_INSTRUCTIONS_CHARS:
         raise ValueError(f"The MCP server instructions are {len(instructions)} chars; they must stay under "
                          f"{MAX_INSTRUCTIONS_CHARS}.")
@@ -2753,6 +2767,40 @@ def _apply_mcp_row_cap(
         capped_root, capped = cap_leaf(stages[-1], rows=_MCP_ROW_CAP)
         return [*stages[:-1], capped_root], capped, _NESTED_CAP_HINT
     return stages, False, _CAP_HINT
+
+
+def _reply(result: SlayerResponse, *, fmt: str, explain: bool, show_sql: bool) -> str:
+    """``result`` as a ``query`` reply: its plan or rows per ``fmt``, after its SQL when asked."""
+    output = _format_output(result=result, fmt=fmt)
+    if explain:
+        return f"SQL:\n{result.sql}\n\nQuery Plan:\n{output}"
+    return f"SQL:\n{result.sql}\n\n{output}" if show_sql and result.sql else output
+
+
+def _fitted(result: SlayerResponse, *, render: Callable[[SlayerResponse], str], hint: str) -> str:
+    """``render(result)`` within ``_MCP_MAX_CHARS``: else the most leading rows whose reply fits with one truncation
+    notice, or none."""
+    whole = render(result)
+    if len(whole) <= _MCP_MAX_CHARS:
+        return whole
+    total = max(len(result.data), len(result.rows))
+    capped = any(isinstance(w, ResponseTruncationWarning) for w in result.warnings)
+    kept = [w for w in result.warnings if not isinstance(w, ResponseTruncationWarning)]
+
+    def cut(rows: int) -> str:
+        notice = ResponseTruncationWarning(returned_rows=rows, hint=hint, total_rows=None if capped else total,
+                                           max_chars=_MCP_MAX_CHARS)
+        return render(result.model_copy(update={"data": result.data[:rows], "rows": result.rows[:rows],
+                                                "warnings": [*kept, notice]}))
+    low, high, best = 0, total - 1, cut(0)
+    while low < high:
+        mid = (low + high + 1) // 2
+        text = cut(mid)
+        if len(text) <= _MCP_MAX_CHARS:
+            low, best = mid, text
+        else:
+            high = mid - 1
+    return best
 
 
 def _csv_warning_comments(result: SlayerResponse) -> str:

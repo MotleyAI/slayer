@@ -207,7 +207,7 @@ from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
 from slayer.engine.slayer_sql import (
     checked_statement, describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql,
-    places_absent_values,
+    restates_warnings,
 )
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
@@ -1098,9 +1098,9 @@ _PYTHON_CARRIERS: Tuple[Tuple[type, Callable[[Any], Warning]], ...] = (
 
 def _emit_python_warnings(response) -> None:
     """Emit one Python ``UserWarning`` per response warning that has a carrier; a SLayer SQL statement raises its
-    absent-value warnings itself."""
+    absent-value and whole-list warnings itself."""
     for w in response.warnings or ():
-        if isinstance(w, AbsentValueWarning) and places_absent_values():
+        if isinstance(w, (AbsentValueWarning, WholeListWarning)) and restates_warnings():
             continue
         carrier = next((make for kind, make in _PYTHON_CARRIERS if isinstance(w, kind)), None)
         if carrier is not None:
