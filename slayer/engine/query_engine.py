@@ -1662,13 +1662,14 @@ class SlayerQueryEngine:
     async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
         """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
         name equality (unreadable: no), and its spelling as reads take it."""
+        client = self.client_for(datasource)
         try:
-            ctx = await SchemaContext.read(self.client_for(datasource))
+            ctx = await SchemaContext.read(client)
         except Exception:  # noqa: BLE001 — unknown: fail closed
             logger.debug("Reading the connection's catalog failed", exc_info=True)
             return False, None
         if ctx.current_catalog is None:
-            ctx = ctx.model_copy(update={"current_catalog": datasource.database})
+            ctx = ctx.model_copy(update={"current_catalog": client.datasource.database})
         if ctx.current_catalog is None or ctx.catalog_key(catalog) is not None:
             return False, None
         return True, ctx.readable(SchemaLocation(name="", catalog=catalog)).catalog
@@ -1681,6 +1682,9 @@ class SlayerQueryEngine:
         column: str,
     ) -> bool | None:
         """Whether ``column`` exists on ``scoped_table``: ``True``/``False``/``None`` (only confirmed results cached)."""
+        client = self.client_for(datasource)
+        if not self.offline:
+            datasource = client.datasource
         default = persisted_schema_location(
             datasource.schema_name, dialect=dialect_for_ds_type(datasource.type), catalog=datasource.database,
         )
@@ -1703,7 +1707,7 @@ class SlayerQueryEngine:
             return self._column_presence_cache[key]
         try:
             # Carry the catalog so a same-named twin in another catalog never unions in.
-            cols = await self.client_for(datasource).reflect_columns(
+            cols = await client.reflect_columns(
                 TableLocation(name=scoped_table.name, schema_name=schema, catalog=catalog),
             )
         except Exception as exc:  # introspection failed -> cannot confirm
@@ -2503,11 +2507,12 @@ class SlayerQueryEngine:
         the one offline client."""
         if self._offline_client is not None:
             return self._offline_client
-        key = self._client_key(datasource)
+        connected = datasource.resolve_env_vars()
+        key = self._client_key(connected)
         client = self._sql_clients.get(key)
         if client is None:
             factory = self._client_factory
-            client = factory(datasource) if factory is not None else SlayerSQLClient(datasource=datasource)
+            client = factory(connected) if factory is not None else SlayerSQLClient(datasource=connected)
             self._sql_clients[key] = client
         return client
 

@@ -62,7 +62,7 @@ from slayer.sql.dialects.base import (
     TransactionMode,
     set_statement,
 )
-from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
+from slayer.sql.dialects.connection import referenced, refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
 from slayer.core.enums import DataType, DatePart, TimeGranularity
 from slayer.core.json_path import JsonPath
@@ -864,6 +864,8 @@ class RedshiftDialect(SqlDialect):
         """A host, database, user and password; a URL on a supported driver that verifies the server."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
+            if referenced(datasource, "connection_string"):
+                return warnings
             url = make_url(self.driver_facts(datasource.type).pin_default_driver(datasource.connection_string))
             refuse_unsupported_driver(datasource, url, dialect=self)
             weakened = _weakened_tls(url)

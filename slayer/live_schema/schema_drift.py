@@ -1850,8 +1850,9 @@ async def _live_schema_refs(
     listed = await listed_schema_locations(client)
     by_identity = {ctx.identity(found): found for found in listed or []}
     named = list(locations)
-    if datasource.schema_name:
-        named.append(ctx.read_spelling(datasource.schema_name).location)
+    schema_name = client.datasource.schema_name
+    if schema_name:
+        named.append(ctx.read_spelling(schema_name).location)
     refs: dict[SchemaIdentity, SchemaRef] = {}
     default_location = ctx.default_location()
     if default_location is None or not ctx.is_system_location(default_location):
@@ -2501,7 +2502,8 @@ async def _sqlite_probe_drifts_for_datasets(
     if not dialect_for_ds_type(datasource.type).probes_integer_affinity:
         return []
     dialect = dialect_for_ds_type(datasource.type)
-    default = persisted_schema_location(datasource.schema_name, dialect=dialect, catalog=datasource.database)
+    connected = client.datasource
+    default = persisted_schema_location(connected.schema_name, dialect=dialect, catalog=connected.database)
     default_schema = default.name if default is not None else None
     return [
         f for m in sql_table_datasets

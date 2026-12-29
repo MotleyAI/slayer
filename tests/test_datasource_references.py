@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import SlayerError
+from slayer.core.errors import SlayerError, UnresolvedEnvironmentVariableError
 from slayer.core.models import DatasourceConfig
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
@@ -194,6 +194,15 @@ async def test_an_edited_copy_is_refused(
     await _assert_refused(storage, ds=make(handout), tmp_path=tmp_path)
 
 
+def test_a_variable_holding_a_reference_is_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PW", "${INNER_PW}")
+    monkeypatch.delenv("INNER_PW", raising=False)
+    ds = _referenced()
+    with pytest.raises(UnresolvedEnvironmentVariableError) as raised:
+        ds.resolve_env_vars()
+    assert raised.value.variables == ["INNER_PW"]
+
+
 async def test_nothing_substituted(storage: StorageBackend) -> None:
     ds = _referenced(password="literal-pw")
     await storage.save_datasource(ds.resolve_env_vars())
@@ -242,7 +251,7 @@ def test_assignment_refuses_a_reference(field: str, value: str) -> None:
 async def test_a_referenced_type_is_refused(storage: StorageBackend, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DB_TYPE", "postgres")
     with pytest.raises(ValueError) as raised:
-        await storage.save_datasource(DatasourceConfig(name="pg", type="${DB_TYPE}", host="h", database="d"))
+        DatasourceConfig(name="pg", type="${DB_TYPE}", host="h", database="d")
     assert _names_field(str(raised.value), "type")
     assert await storage.list_datasources() == []
 

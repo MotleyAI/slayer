@@ -271,6 +271,7 @@ async def _captured_engine_probe(ds_type: str) -> str:
         ds.get_connection_string.return_value = "sqlite://"
         ds.type = ds_type
         ds.credentials_json = None
+        ds.resolve_env_vars.return_value = ds
         with patch.object(engine, "_resolve_datasource", new_callable=AsyncMock, return_value=ds):
             client = MagicMock()
             client.get_result_column_types = capture

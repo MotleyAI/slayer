@@ -178,7 +178,8 @@ class TestListingWithAnUnsetVariable:
         ]
 
     def test_mcp_inspect_the_datasource(self, unset_store: str) -> None:
-        out = _mcp(location=unset_store, tool="inspect", arguments={"entity_type": "datasource", "reference": "locked"})
+        out = _mcp(location=unset_store, tool="inspect",
+                   arguments={"entity_type": "datasource", "reference": "locked", "compact": False})
         assert "locked" in out
         assert "invalid config" not in out
 

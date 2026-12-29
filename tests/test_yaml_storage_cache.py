@@ -667,7 +667,7 @@ async def test_datasource_unresolved_var_kept_until_connect(storage: YAMLStorage
     assert loaded is not None
     assert loaded.database == "${SLAYER_TEST_MISSING}"
     with pytest.raises(UnresolvedEnvironmentVariableError, match="SLAYER_TEST_MISSING"):
-        SlayerSQLClient(datasource=loaded).connection_url()
+        SlayerSQLClient(datasource=loaded)
 
 
 # ---- smoke through the resolve_storage factory path -----------------------

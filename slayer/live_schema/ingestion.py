@@ -1021,7 +1021,7 @@ async def _fetch_schema_description(
 ) -> str | None:
     """The schema's own description (a BigQuery dataset's), or None."""
     try:
-        return await client.schema_description(schema=schema, configured_schema=datasource.schema_name)
+        return await client.schema_description(schema=schema, configured_schema=client.datasource.schema_name)
     except Exception:  # noqa: BLE001 — a description is optional
         return None
 
@@ -1185,7 +1185,7 @@ async def ingest_datasource_report_async(
         client=client,
         requested=requested,
         all_schemas=all_schemas,
-        datasource_schema=datasource.schema_name,
+        datasource_schema=client.datasource.schema_name,
     )
     scanned = await _scan_scope(client=client, scope=scope, include_views=include_views,
                                 include_tables=include_tables, exclude_tables=exclude_tables)

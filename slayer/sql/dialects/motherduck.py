@@ -20,7 +20,7 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects._motherduck_cells import NESTED_OIDS, cell_reader
 from slayer.sql.dialects.base import LocalDatabase, ReadOnlyEngineArgs
-from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_option
+from slayer.sql.dialects.connection import referenced, refusal, require, unverified_tls, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
 from slayer.sql.dialects.duckdb import DuckdbDialect
 from slayer.sql.dialects.postgres import describe_pg_cursor_column
@@ -73,13 +73,15 @@ class MotherDuckDialect(DuckdbDialect):
         """A region, a token and a database; a URL that names psycopg (or no driver) and fully verifies the server."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
+            if referenced(datasource, "connection_string"):
+                return warnings
             url = make_url(datasource.connection_string)
             refuse_unsupported_driver(datasource, url, dialect=self)
             if (url_option(url, "sslmode") or "").lower() != _VERIFY_FULL:
                 raise unverified_tls(datasource, reason=f"does not set sslmode={_VERIFY_FULL}")
             return warnings
         require(datasource, "region", "password", "database")
-        if not _REGION.fullmatch(datasource.region or ""):
+        if not referenced(datasource, "region") and not _REGION.fullmatch(datasource.region or ""):
             raise refusal(datasource, "region", reason="region must be a MotherDuck region name such as us-east-1")
         return warnings
 

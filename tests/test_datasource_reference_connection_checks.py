@@ -161,8 +161,9 @@ async def _stored(storage: StorageBackend, name: str) -> dict[str, Any]:
 
 async def _save_error(ds: DatasourceConfig, *, tmp_path: Path) -> Exception:
     """What a save of ``ds`` raises."""
+    store = YAMLStorage(base_dir=str(tmp_path / "expected"))
     with pytest.raises(Exception) as raised:
-        await YAMLStorage(base_dir=str(tmp_path / "expected")).save_datasource(ds)
+        await store.save_datasource(ds)
     return raised.value
 
 
@@ -205,8 +206,9 @@ async def test_a_malformed_resolved_value_is_refused_at_connect(
 ) -> None:
     expected = await _save_error(_ds(check, check.malformed), tmp_path=tmp_path)
     monkeypatch.setenv(check.variable, check.malformed)
+    ds, connect_to = _ds(check, _reference(check)), CONNECT_POINTS[connect]
     with pytest.raises(type(expected)) as raised:
-        CONNECT_POINTS[connect](_ds(check, _reference(check)))
+        connect_to(ds)
     _assert_same_error(raised.value, expected=expected)
 
 
@@ -223,8 +225,9 @@ def test_a_well_formed_resolved_value_passes_the_check_at_connect(
         raise _Reached
 
     monkeypatch.setattr(engine_factory, "_build_engine", _spy)
+    ds = _ds(check, _reference(check))
     with pytest.raises(_Reached):
-        engine_factory.get_engine(_ds(check, _reference(check)))
+        engine_factory.get_engine(ds)
     (call,) = built
     assert call["connection_string"] == expected_url
     assert getattr(call["datasource"], check.field) == check.well_formed

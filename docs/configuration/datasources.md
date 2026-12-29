@@ -93,7 +93,8 @@ curl -X POST http://localhost:5143/datasources -H 'Content-Type: application/jso
 
 ### Keep secrets out of the file
 
-`${NAME}` in any value is read from the environment each time SLayer uses the datasource.
+`${NAME}` in a value is read from the environment only when SLayer connects; an unset variable fails there, naming
+the datasource and the variable.
 
 ```yaml
 name: shop
@@ -103,6 +104,15 @@ database: shop
 username: ${DB_USER}
 password: ${DB_PASSWORD}
 ```
+
+- **Saving keeps the reference.** Creating, editing (`edit_datasource`) and ingesting store `${DB_PASSWORD}`, never
+  its value.
+- **Not in `name`, `type` or `description`.** `name` and `type` refuse a reference; `description` is kept as written.
+- **Showing a datasource** (`slayer datasources show`, `GET /datasources/{name}`) prints a secret that is one whole
+  reference as written, and masks every other secret: `password`, `connection_string`, `credentials_json`,
+  `oauth_credentials_json`, `client_secret` and `ca_certificate`.
+- **A referenced value's form is checked on connect.** A `${DB_URL}` connection string saves on every type; a
+  malformed URL in `DB_URL` is refused when SLayer connects.
 
 ### One connection string
 

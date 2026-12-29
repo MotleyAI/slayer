@@ -396,7 +396,7 @@ class TestDatasourceStorage:
         assert loaded is not None
         assert loaded.host == "${NONEXISTENT_VAR_12345}"
         with pytest.raises(UnresolvedEnvironmentVariableError, match="NONEXISTENT_VAR_12345"):
-            SlayerSQLClient(datasource=loaded).connection_url()
+            SlayerSQLClient(datasource=loaded)
 
     async def test_malformed_datasource_does_not_break_list(self, storage: YAMLStorage) -> None:
         path = os.path.join(storage.datasources_dir, "bad.yaml")

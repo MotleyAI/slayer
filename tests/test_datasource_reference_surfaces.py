@@ -6,9 +6,7 @@ is made.
 
 from __future__ import annotations
 
-import contextlib
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,6 +19,7 @@ from slayer.core.models import DatasourceConfig
 from slayer.database.client import SlayerSQLClient
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.base import StorageBackend
+from slayer.storage.sqlite_conn import open_connection, transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import run_cli_in_process
@@ -60,7 +59,7 @@ class _Store:
         """The datasource as stored, read past the backend."""
         if self.kind == "yaml":
             return yaml.safe_load((self.root / "datasources" / f"{name}.yaml").read_text(encoding="utf-8"))
-        with contextlib.closing(sqlite3.connect(self.location)) as conn:
+        with open_connection(self.location, read_only=True) as conn:
             row = conn.execute("SELECT data FROM datasources WHERE name = ?", (name,)).fetchone()
         return json.loads(row[0])
 
@@ -89,7 +88,7 @@ def yaml_store(tmp_path: Path) -> _Store:
 def shop_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A SQLite database with one table; ``DB_PATH`` names it and ``PW`` is set."""
     path = tmp_path / "shop.db"
-    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+    with transaction(str(path)) as conn:
         conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, amount REAL)")
         conn.execute("INSERT INTO orders VALUES (1, 9.5)")
     monkeypatch.setenv("DB_PATH", str(path))
@@ -220,7 +219,8 @@ async def test_describe_reports_a_failed_connection(yaml_store: _Store, shop_db:
     assert f"Database: {shop_db}" in reply, reply
     _, sep, failure = reply.partition("Connection: FAILED")
     assert sep, reply
-    assert DS in failure and "UNSET_PW" in failure, reply
+    assert DS in failure, reply
+    assert "UNSET_PW" in failure, reply
 
 
 async def test_ingest_over_rest_through_sqlite_storage(tmp_path: Path, shop_db: Path, unset_pw: None) -> None:
@@ -232,7 +232,8 @@ async def test_ingest_over_rest_through_sqlite_storage(tmp_path: Path, shop_db: 
     resp = TestClient(create_app(storage=store.backend)).post("/ingest", json={"datasource": DS})
     assert resp.status_code == 422, resp.text
     detail = resp.json()["detail"]
-    assert DS in detail and "UNSET_PW" in detail, detail
+    assert DS in detail, detail
+    assert "UNSET_PW" in detail, detail
 
 
 async def test_datasources_test_reports_an_unset_variable_as_failed(
@@ -245,7 +246,8 @@ async def test_datasources_test_reports_an_unset_variable_as_failed(
     result = run_cli_in_process(["datasources", "--storage", yaml_store.location, "test", DS])
     assert result.returncode != 0, (result.stdout, result.stderr)
     assert "FAILED" in result.stderr, result.stderr
-    assert DS in result.stderr and "UNSET_PW" in result.stderr, result.stderr
+    assert DS in result.stderr, result.stderr
+    assert "UNSET_PW" in result.stderr, result.stderr
 
 
 def test_compile_connect_names_the_file_and_every_unset_variable(
@@ -263,6 +265,7 @@ def test_compile_connect_names_the_file_and_every_unset_variable(
                          "--json", json.dumps({"metrics": ["orders.revenue"]}))
     line = one_error_line(result)
     assert "--datasource warehouse.yaml" in line, line
-    assert "UNSET_HOST" in line and "UNSET_PW" in line, line
+    assert "UNSET_HOST" in line, line
+    assert "UNSET_PW" in line, line
     assert error_lines(result) == [line]
 

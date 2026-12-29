@@ -10,7 +10,7 @@ from sqlalchemy.engine.url import URL, make_url
 from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import SqlDialect
-from slayer.sql.dialects.connection import refusal, require, require_one
+from slayer.sql.dialects.connection import referenced, refusal, require, require_one
 from slayer.sql.dialects.drivers import import_driver
 from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.reflection import NameEquality
@@ -52,6 +52,8 @@ class AthenaDialect(PrestoDialect):
         """Both keys always, never a profile or a role; a results location or a workgroup."""
         warnings = super(PrestoDialect, self).check_connection_fields(datasource)
         if datasource.connection_string:
+            if referenced(datasource, "connection_string"):
+                return warnings
             url = make_url(datasource.connection_string)
             for option in _FOREIGN_IDENTITY:
                 if option in url.query:

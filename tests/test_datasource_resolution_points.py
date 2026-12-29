@@ -236,7 +236,8 @@ class TestASchemaReferenceNamesTheVariablesSchema:
                 datasource=_tenant_ref(tenant_db),
             )
         reflected = factory.args_of("reflect_columns")
-        assert reflected and all(isinstance(at, TableLocation) and at.schema_name == "tenant" for at in reflected)
+        assert reflected
+        assert all(isinstance(at, TableLocation) and at.schema_name == "tenant" for at in reflected)
         assert "org = 'a'" in scoped.sql(dialect="duckdb")
 
     async def test_a_query_under_a_column_policy_finds_the_column(
@@ -383,8 +384,9 @@ class TestAnUnsetVariableFailsWhereAConnectionIsMade:
         monkeypatch.delenv("UNSET_PW", raising=False)
         factory = RecordingFactory()
         engine = SlayerQueryEngine(storage=YAMLStorage(base_dir=str(tmp_path / "store")), client_factory=factory)
+        ds = _pg(password="${UNSET_PW}")
         with no_direct_access() as guard, pytest.raises(UnresolvedEnvironmentVariableError) as raised:
-            engine.client_for(_pg(password="${UNSET_PW}"))
+            engine.client_for(ds)
         assert raised.value.datasource_name == "pg"
         assert raised.value.variables == ["UNSET_PW"]
         assert factory.received == []

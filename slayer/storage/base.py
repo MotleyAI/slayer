@@ -52,6 +52,7 @@ from slayer.core.errors import (
     OssieDocumentInvalidError,
     ReadOnlyStorageError,
     RelationshipTargetCaseError,
+    ResolvedDatasourceSaveError,
     UndeterminedDatasourceError,
     UnreadableDocumentError,
     SemanticModelNotFoundError,
@@ -1845,12 +1846,28 @@ class StorageBackend(ABC):
                 data_source=dataset.data_source,
             )
 
+    async def loadable_datasources(self) -> dict[str, DatasourceConfig]:
+        """Every stored datasource that loads, by name; one whose document fails to load is left out."""
+        loaded: dict[str, DatasourceConfig] = {}
+        for name in await self.list_datasources():
+            try:
+                datasource = await self.get_datasource(name)
+            except ValueError:
+                continue
+            if datasource is not None:
+                loaded[name] = datasource
+        return loaded
+
     async def builtin_datasets(
         self, data_source: str, *, detailed: bool = False, failures: DocumentLoadFailures | None = None,
     ) -> list[SlayerDataset]:
         """The datasource's built-in datasets (the time spine, unless a stored dataset shadows it);
-        ``detailed`` describes its wiring, else its description points at ``inspect``. Empty for an unknown datasource."""
-        if await self.get_datasource(data_source) is None:
+        ``detailed`` describes its wiring, else its description points at ``inspect``. Empty for an unknown datasource,
+        or one that fails to load."""
+        try:
+            if await self.get_datasource(data_source) is None:
+                return []
+        except ValueError:
             return []
         if (data_source, TIME_SPINE_DATASET) in await self._list_all_dataset_identities():
             return []
@@ -4033,6 +4050,8 @@ class StorageBackend(ABC):
 
     async def save_datasource(self, datasource: DatasourceConfig) -> None:
         """Persist a datasource config (upsert by exact name), keeping the stored granularity rename records, once it re-validates and its custom granularities pass the save-time rules. Backends must NOT override this."""
+        if datasource.is_resolved_copy:
+            raise ResolvedDatasourceSaveError(datasource_name=datasource.name)
         check_whole(datasource)
         for message in datasource.check_connection():
             warnings.warn(SlayerUnreadConnectionFieldWarning(message), stacklevel=2)
@@ -4373,8 +4392,8 @@ class StorageBackend(ABC):
             return None
         ds, rest = segments[0], segments[1:]
         if not rest:
-            config = await self.get_datasource(ds)
-            return "datasource", config.description if config is not None else None
+            config = (await self.loadable_datasources()).get(ds)
+            return None if config is None else ("datasource", config.description)
         dataset = await self.get_dataset_or_builtin(rest[0], data_source=ds)
         if dataset is None:
             return await self._live_model_scoped_metric(ds, name=rest[0]) if len(rest) == 1 else None

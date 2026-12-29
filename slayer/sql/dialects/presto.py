@@ -24,7 +24,7 @@ from slayer.sql.dialects.base import (
     INT64_BOUNDS, PORTABLE_LIBRARY, NativeFn, TextFn, anon, as_text, case, is_null, lit, literal_int, trimmed_fraction,
     zone_name,
 )
-from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
+from slayer.sql.dialects.connection import referenced, refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.reflection import (
     CatalogConnection, ObjectListing, ReflectedColumn, SchemaLocation, TableLocation, all_of, clean_comment, col,
     eq_literal, fetch, relation,
@@ -168,11 +168,13 @@ class PrestoDialect(PrestoFamilyDialect):
         """A user always; a password only over TLS; a URL that verifies the server."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            url = make_url(datasource.connection_string)
-            if url.password and not _over_https(url):
-                raise refusal(datasource, "password", "tls", reason="its connection_string sends a password without https")
-            if _over_https(url) and url_flag(url, "verify") is not True and "verify" in url.query:
-                raise unverified_tls(datasource, reason="turns certificate checks off")
+            if not referenced(datasource, "connection_string"):
+                url = make_url(datasource.connection_string)
+                if url.password and not _over_https(url):
+                    raise refusal(datasource, "password", "tls",
+                                  reason="its connection_string sends a password without https")
+                if _over_https(url) and url_flag(url, "verify") is not True and "verify" in url.query:
+                    raise unverified_tls(datasource, reason="turns certificate checks off")
             return warnings
         require(datasource, "host", "username")
         if datasource.password and not datasource.tls:

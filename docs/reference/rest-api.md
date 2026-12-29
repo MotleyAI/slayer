@@ -189,8 +189,8 @@ is left out of `/openapi.json`. See [Read-only storage](../configuration/storage
 | `POST` | `/validate-datasets` | Lists what no longer matches the database. Changes nothing. See [Schema drift](../concepts/schema-drift.md). |
 | `POST` | `/ingest` | Creates or updates datasets from a datasource's tables. See [Ingestion](../concepts/ingestion.md). |
 | **Datasources** | | |
-| `GET` | `/datasources` | Lists datasources. |
-| `GET` | `/datasources/{name}` | Returns one datasource, with credentials masked. |
+| `GET` | `/datasources` | Lists datasources; one whose stored document fails to load is `{"name": …, "error": "invalid config"}`. |
+| `GET` | `/datasources/{name}` | Returns one datasource, each secret masked as `***` unless it is one whole `${NAME}` reference. |
 | `POST` | `/datasources` | Creates a datasource. The body is the [datasource](../configuration/datasources.md) as JSON. |
 | `DELETE` | `/datasources/{name}` | Deletes a datasource. |
 | `GET` | `/datasources/priority` | Returns the datasource order, most preferred first. |
