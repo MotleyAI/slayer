@@ -97,10 +97,10 @@ class PopulationRecommendation(BaseModel):
         self.population = value
 
 
-def _render_item_paths(rec: PopulationRecommendation) -> list[str]:
+def _render_item_paths(rec: PopulationRecommendation, *, root: str) -> list[str]:
     lines = [
-        f"Recommended root dataset: `{rec.population}`" if rec.population is not None
-        else f"Recommended root dataset: _none needed_ — {rec.message}",
+        f"Recommended {root}: `{rec.population}`" if rec.population is not None
+        else f"Recommended {root}: _none needed_ — {rec.message}",
         "",
         "| Input item | Path from root |",
         "|------------|----------------|",
@@ -111,8 +111,8 @@ def _render_item_paths(rec: PopulationRecommendation) -> list[str]:
     return lines
 
 
-def _render_coverage(rec: PopulationRecommendation) -> list[str]:
-    lines = ["Recommended root dataset: _none_ — no single dataset reaches every item."]
+def _render_coverage(rec: PopulationRecommendation, *, root: str) -> list[str]:
+    lines = [f"Recommended {root}: _none_ — no single dataset reaches every item."]
     if rec.message:
         lines.extend(["", rec.message])
     if rec.coverage:
@@ -130,13 +130,15 @@ def _render_coverage(rec: PopulationRecommendation) -> list[str]:
     return lines
 
 
-def render_recommendation_markdown(rec: PopulationRecommendation) -> str:
-    """Render a recommendation as human-readable markdown (MCP / CLI)."""
+def render_recommendation_markdown(rec: PopulationRecommendation, *, statement: bool = False) -> str:
+    """Render a recommendation as human-readable markdown (MCP / CLI); ``statement`` names the root the FROM
+    dataset."""
+    root = "FROM dataset" if statement else "root dataset"
     lines = [f"Datasource: `{rec.data_source}`"]
     if rec.reachable:
-        lines.extend(_render_item_paths(rec))
+        lines.extend(_render_item_paths(rec, root=root))
     else:
-        lines.extend(_render_coverage(rec))
+        lines.extend(_render_coverage(rec, root=root))
     if rec.warnings:
         lines.append("")
         lines.append("Warnings:")

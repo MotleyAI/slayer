@@ -53,14 +53,16 @@ async def seeded(request, tmp_path: Path) -> tuple[str, Path]:
 
 
 class TestReadAsDeleted:
+    @pytest.mark.parametrize("flavor", ["json", "sql"])
     async def test_a_store_seeded_by_an_earlier_version(self, seeded: tuple[str, Path], tmp_path: Path,
-                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+                                                        monkeypatch: pytest.MonkeyPatch, flavor: str) -> None:
         kind, path = seeded
         stub_embeddings(monkeypatch, vector_for=lambda _t: [1.0, 0.0, 0.0], query_vector=[1.0, 0.0, 0.0], model=MODEL)
         storage = writable(kind, path)
         before = snapshot(store_root(kind, tmp_path))
-        found = json.loads(await mcp_call(storage, "search", question="ZEBRAFLUX windows", kinds=["memory"]))
-        listed = json.loads(await mcp_call(storage, "search", max_results=50))
+        found = json.loads(await mcp_call(storage, "search", question="ZEBRAFLUX windows", kinds=["memory"],
+                                          flavor=flavor))
+        listed = json.loads(await mcp_call(storage, "search", max_results=50, flavor=flavor))
         assert [h["id"] for h in found["results"] if h["id"].startswith("help.")] == []
         assert [h["id"] for h in listed["results"] if h["id"].startswith("help.")] == []
         assert USER_MEMORY in [h["id"] for h in listed["results"]]
@@ -182,6 +184,14 @@ class TestUnwritable:
         assert "reserved until 3.0" in reply, reply
         assert named in reply, reply
         assert memory_id not in asyncio.run(storage._raw_memory_dicts())
+
+    @pytest.mark.parametrize("memory_id", ["help.time", "help.joins", "help.formulas"])
+    async def test_a_help_row_id_cannot_be_written_on_a_sql_server(self, tmp_path: Path, memory_id: str) -> None:
+        storage = await warehouse(tmp_path)
+        reply = await mcp_call(storage, "save_memory", learning="Mine.", linked_entities=["warehouse.orders"],
+                               id=memory_id, flavor="sql")
+        assert "reserved until 3.0" in reply, reply
+        assert memory_id not in await storage._raw_memory_dicts()
 
     async def test_another_help_id_stays_writable(self, tmp_path: Path) -> None:
         storage = await warehouse(tmp_path)

@@ -17,13 +17,9 @@ without orders are absent; rooted at `customers` they appear with counts of 0 an
 other aggregates NULL. When the question lists entities ("every region", "all
 customers"), root the query at that dataset. Every region with its number of orders, 0 included:
 
-```json flavor:json
+```json
 {"population": "regions", "dimensions": ["regions.name"],
  "metrics": [{"metric": "count(customers.orders.id)", "alias": "orders"}]}
-```
-
-```sql flavor:sql
-SELECT regions.name, COUNT(customers.orders.id) AS orders FROM regions GROUP BY 1
 ```
  Omit `population` and the rows are every
 dimension combination some metric's rows reach — the dimension values alone with no
