@@ -36,6 +36,7 @@ SAMPLES: dict[type[exp.Expr], str] = {
     exp.VariancePop: "SELECT VAR_POP(x) FROM t",
     exp.Stddev: "SELECT STDDEV(x) FROM t",
     exp.ApproxDistinct: "SELECT APPROX_DISTINCT(x) FROM t",
+    exp.Identifier: 'SELECT "a`b", "c\\d", "e\x01f", select_, "1x" FROM "T"',
 }
 PROBE_SQL = "SELECT POWER(a, 2) AS p FROM t"
 

@@ -103,3 +103,22 @@ def test_the_dialects_refuse_to_import_without_a_pinned_builder() -> None:
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert done.returncode != 0
     assert "TIMESTAMP_DIFF" in done.stderr
+
+
+def test_a_bigquery_name_holding_an_escaped_backtick_is_one_identifier() -> None:
+    """Spec: compatibility/sqlglot-releases › Parsed text reads the same on every sqlglot release."""
+    table = sqlglot.parse_one("SELECT a FROM `ev\\`il`", read="bigquery").find(exp.Table)
+    assert table is not None and table.name == "ev`il"
+
+
+def test_each_declared_identifier_escape_is_installed() -> None:
+    for name in SQLGLOT_NAMES:
+        escapes = Dialect.get_or_raise(name).tokenizer_class.IDENTIFIER_ESCAPES
+        pinned = set(get_dialect(name).identifier_escapes)
+        assert pinned <= set(escapes), name
+
+
+def test_installing_the_tokenizer_pins_twice_adds_nothing() -> None:
+    before = {n: list(Dialect.get_or_raise(n).tokenizer_class.IDENTIFIER_ESCAPES) for n in SQLGLOT_NAMES}
+    dialects.install_tokenizer_pins([get_dialect(n) for n in SQLGLOT_NAMES])
+    assert {n: list(Dialect.get_or_raise(n).tokenizer_class.IDENTIFIER_ESCAPES) for n in SQLGLOT_NAMES} == before

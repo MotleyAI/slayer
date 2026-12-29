@@ -91,7 +91,9 @@ client's read check hits on every DEV-2804 ClickHouse keyed restriction.
    parser in range marks a node with a flag its generators read (Snowflake's type-preserving `DATE_TRUNC`, a
    boundary-counting `TIMESTAMPDIFF`, DuckDB's written `LAMBDA e :`), a parser pin sets that flag on every release, so
    an emission pin sees one tree. Likewise, where a release in range misreads the dialect (30.20 reads Postgres `@x`,
-   the absolute-value operator, as a bind parameter), a parse pin rewrites the node to what the dialect means. (user)
+   the absolute-value operator, as a bind parameter), a parse pin rewrites the node to what the dialect means. A
+   tokenizer pin likewise sets an escape the newest tokenizer reads where an older one does not (BigQuery's `` \` ``
+   inside a quoted name), so the text SLayer writes is text it reads on every release. (user)
 7. **`TABLE t` is refused on every release**: 30.20 cannot classify it, and the client fails closed (sql §3.9).
    The refusal names the leading keyword, like the other refused leads. (default)
 8. **Pinned-form rule.** The newest release's spelling when a live run on the dialect's Tier-1 database shows it

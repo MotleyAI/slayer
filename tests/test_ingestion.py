@@ -261,9 +261,9 @@ class TestBaseColumnsFallback:
         )
 
         (sql,) = engine.statements
-        # The payload stays inside ONE quoted identifier, its backticks doubled.
+        # The payload stays inside ONE quoted identifier, its backticks escaped.
         assert (
-            "FROM `evil`` UNION SELECT 1,2 FROM ``x`.INFORMATION_SCHEMA.COLUMNS"
+            "FROM `evil\\` UNION SELECT 1,2 FROM \\`x`.INFORMATION_SCHEMA.COLUMNS"
             in sql
         ), sql
         assert len(list(sqlglot.parse_one(sql, read="bigquery").find_all(exp.Table))) == 1

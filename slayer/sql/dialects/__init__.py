@@ -13,7 +13,7 @@ from sqlglot.generator import _DISPATCH_CACHE, Generator
 
 from slayer.core.minting import mint
 from slayer.sql.dialects.athena import AthenaDialect
-from slayer.sql.dialects.base import BuilderPin, GeneratorPin, ParsePin, SqlDialect
+from slayer.sql.dialects.base import BuilderPin, GeneratorPin, ParsePin, SqlDialect, install_explicit_nulls
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.dialects.databricks import DatabricksDialect
@@ -69,6 +69,7 @@ __all__ = [
     "install_select_needs_from",
     "install_generator_pins",
     "install_parser_pins",
+    "install_tokenizer_pins",
 ]
 
 
@@ -303,9 +304,25 @@ def install_parser_pins(dialects: Iterable[SqlDialect]) -> None:
             glot.parse = _parsed(glot.parse, pin)
 
 
+def install_tokenizer_pins(dialects: Iterable[SqlDialect]) -> None:
+    """Make each dialect's sqlglot tokenizer read the escapes it declares inside a quoted name; idempotent."""
+    for dialect in dialects:
+        if not dialect.identifier_escapes:
+            continue
+        tokenizer = Dialect.get_or_raise(dialect.sqlglot_name).tokenizer_class
+        if not hasattr(tokenizer, "IDENTIFIER_ESCAPES") or not hasattr(tokenizer, "_IDENTIFIER_ESCAPES"):
+            raise RuntimeError(f"sqlglot's {tokenizer.__name__} has no identifier escapes to pin")
+        missing = [e for e in dialect.identifier_escapes if e not in tokenizer.IDENTIFIER_ESCAPES]
+        if missing:
+            tokenizer.IDENTIFIER_ESCAPES = [*tokenizer.IDENTIFIER_ESCAPES, *missing]
+            tokenizer._IDENTIFIER_ESCAPES = {*tokenizer._IDENTIFIER_ESCAPES, *missing}  # noqa: SLF001 — the set it reads
+
+
 # Quote reserved-word identifiers in every dialect's emission; runs at import, idempotent.
 install_reserved_keywords(SQLGLOT_NAMES)
 install_unquoted_name_rules(_ALL_DIALECTS)
 install_select_needs_from(_ALL_DIALECTS)
+install_explicit_nulls([Generator, *(Dialect.get_or_raise(name).generator_class for name in SQLGLOT_NAMES)])
 install_generator_pins(_ALL_DIALECTS)
 install_parser_pins(_ALL_DIALECTS)
+install_tokenizer_pins(_ALL_DIALECTS)

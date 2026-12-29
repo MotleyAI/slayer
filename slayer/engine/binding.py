@@ -150,6 +150,7 @@ from slayer.core.syntax import (
     NamedArg,
     ParsedExpr,
     Placeholder,
+    Positional,
     Ref,
     ScalarCall,
     StarSource,
@@ -3166,6 +3167,8 @@ def _bind_quoted_arg(
     except ValueError as exc:
         raise QuotedArgumentRefused(f"it is not a SLayer expression: {exc}") from exc
     nodes = list(walk_parsed(parsed))
+    if any(isinstance(node, Positional) for node in nodes):
+        raise QuotedArgumentRefused("it contains a positional parameter")
     if any(isinstance(node, WindowCall) for node in nodes):
         raise QuotedArgumentRefused("it contains a window function")
     if any(isinstance(node, (AggCall, TransformCall, Filtered)) for node in nodes):

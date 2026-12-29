@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import math
 import re
@@ -23,7 +24,7 @@ from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
 from sqlglot.dialects.dialect import Dialect as _SqlglotDialect
 from sqlglot.errors import SqlglotError
-from sqlglot.generator import Generator as _SqlglotGenerator
+from sqlglot.generator import _DISPATCH_CACHE, Generator as _SqlglotGenerator
 
 from slayer.core.deprecation import outside_stacklevel, warn_deprecated
 from slayer.core.enums import DataType, DatePart, StrEnum, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
@@ -334,6 +335,23 @@ def string_escapes(*, letters: str, numeric: Callable[[int], str] | None = None)
     else ``numeric`` (else raw)."""
     spelled = {c: numeric(ord(c)) for c in _CONTROL_CHARACTERS} if numeric is not None else {}
     return {"\\": "\\\\", **spelled, **{_LETTERED[letter]: f"\\{letter}" for letter in letters}}
+
+
+def escaped_identifiers(escapes: Mapping[str, str], *, end: str) -> GeneratorPin:
+    """A pin spelling each character of a quoted name by ``escapes``, its closing quote as ``end``."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        assert isinstance(expression, exp.Identifier)
+        text, quoted = expression.name, expression.quoted
+        lower = text.lower()
+        text = lower if gen.normalize and not quoted else text
+        text = "".join(escapes.get(ch, ch) for ch in text)
+        closing = gen.dialect.IDENTIFIER_END
+        text = text.replace(closing, end)
+        if (quoted or gen.dialect.can_quote(expression, gen.identify) or lower in gen.RESERVED_KEYWORDS
+                or (not gen.dialect.IDENTIFIERS_CAN_START_WITH_DIGIT and text[:1].isdigit())):
+            text = f"{gen.dialect.IDENTIFIER_START}{gen._replace_line_breaks(text)}{closing}"  # noqa: SLF001 — sqlglot's own
+        return text
+    return pin
 
 
 def escaped_strings(escapes: Mapping[str, str]) -> GeneratorPin:
@@ -1172,18 +1190,29 @@ class DriverFacts(BaseModel):
 #: Meta flag on an ``exp.Ordered`` whose ``NULLS FIRST`` / ``NULLS LAST`` is always written, whatever the dialect's
 #: assumed default: a session can change that default.
 EXPLICIT_NULLS = "slayer_explicit_nulls"
-_ordered_sql = _SqlglotGenerator.ordered_sql
+_STATES_NULLS = "_slayer_states_nulls"
 
 
-def _explicit_ordered_sql(self: _SqlglotGenerator, expression: exp.Ordered) -> str:
-    if not expression.meta.get(EXPLICIT_NULLS) or self.NULL_ORDERING_SUPPORTED is None:
-        return _ordered_sql(self, expression)
-    desc = " DESC" if expression.args.get("desc") else " ASC"
-    return f"{self.sql(expression, 'this')}{desc} NULLS {'FIRST' if expression.args.get('nulls_first') else 'LAST'}"
+def _explicit_ordered(ordered_sql: Callable[[_SqlglotGenerator, Expr], str]) -> Callable[[_SqlglotGenerator, Expr], str]:
+    @functools.wraps(ordered_sql)
+    def wrapper(self: _SqlglotGenerator, expression: Expr) -> str:
+        if not expression.meta.get(EXPLICIT_NULLS) or self.NULL_ORDERING_SUPPORTED is None:
+            return ordered_sql(self, expression)
+        desc = " DESC" if expression.args.get("desc") else " ASC"
+        return f"{self.sql(expression, 'this')}{desc} NULLS {'FIRST' if expression.args.get('nulls_first') else 'LAST'}"
+
+    setattr(wrapper, _STATES_NULLS, True)
+    return wrapper
 
 
-# sqlglot writes a placement only where it differs from its assumed default; a flagged item always states it.
-_SqlglotGenerator.ordered_sql = _explicit_ordered_sql  # type: ignore[method-assign]
+def install_explicit_nulls(generators: Iterable[type[_SqlglotGenerator]]) -> None:
+    """Make each generator write a flagged order item's NULL placement, whatever it assumes; idempotent."""
+    # sqlglot writes a placement only where it differs from its assumed default.
+    for gen in generators:
+        ordered_sql = gen.TRANSFORMS.get(exp.Ordered) or gen.ordered_sql
+        if not getattr(ordered_sql, _STATES_NULLS, False):
+            gen.TRANSFORMS = {**gen.TRANSFORMS, exp.Ordered: _explicit_ordered(ordered_sql)}
+            _DISPATCH_CACHE.pop(gen, None)
 
 
 def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
@@ -1376,6 +1405,8 @@ class SqlDialect(BaseModel):
     builder_pins: ClassVar[dict[str, BuilderPin]] = {}
     # Marks, after this dialect's sqlglot parse, what only some releases' parser records.
     parse_pin: ClassVar[ParsePin | None] = None
+    # Escapes inside a quoted name this dialect's sqlglot tokenizer reads on every release.
+    identifier_escapes: ClassVar[tuple[str, ...]] = ()
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
