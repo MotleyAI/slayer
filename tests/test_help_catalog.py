@@ -6,6 +6,8 @@ Spec: help/topics â€º Help topics are a read-only kind served from a catalog; â€
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import warnings
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -222,3 +224,15 @@ class TestDeprecatedSeeding:
         for name in ("HelpTopic", "load_help_topics", "merge_help_topics", "HELP_TOPICS", "DEFAULT_HELP_CONTEXT",
                      "seed_help_memories", "with_bundled_help"):
             assert hasattr(help_seed, name), name
+
+
+# Removed in 3.14; on older Pythons the import warns, so the warning stands in for the removal.
+_REMOVED_IN_314 = r"error:'importlib.abc.Traversable' is deprecated:DeprecationWarning"
+
+
+def test_the_help_catalog_uses_no_import_removed_in_python_3_14() -> None:
+    done = subprocess.run(
+        [sys.executable, "-W", _REMOVED_IN_314, "-c", "import slayer.help.catalog"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert done.returncode == 0, done.stderr

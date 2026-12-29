@@ -271,30 +271,53 @@ def _enable_zoned_read_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SLAYER_VALIDATE_ZONED_READS", "1")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _statement_laws_patched() -> Iterator[pytest.MonkeyPatch]:
+    """The statement laws' guards, patched in for the session; each test arms them."""
+    with pytest.MonkeyPatch.context() as mp:
+        for law in (statement_render_law, emitted_reparse_law, one_relation_law):
+            law.install(mp)
+        yield mp
+
+
 @pytest.fixture(autouse=True)
-def _no_statement_render_during_composition(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_statement_render_during_composition(_statement_laws_patched: pytest.MonkeyPatch) -> Iterator[None]:
     """python.sql.arc42.md §3.1: rendering a statement inside an AST builder fails the test."""
-    statement_render_law.install(monkeypatch)
+    statement_render_law.install(_statement_laws_patched)
+    statement_render_law.arm()
+    try:
+        yield
+    finally:
+        statement_render_law.disarm()
 
 
 @pytest.fixture(autouse=True)
 def _no_emitted_statement_reparse(
-    monkeypatch: pytest.MonkeyPatch, _no_statement_render_during_composition: None,
+    _statement_laws_patched: pytest.MonkeyPatch, _no_statement_render_during_composition: None,
 ) -> Iterator[None]:
     """python.sql.arc42.md §3.1: an execution parsing a statement it rendered fails the test."""
-    emitted_reparse_law.install(monkeypatch)
-    yield
+    emitted_reparse_law.install(_statement_laws_patched)
+    emitted_reparse_law.take_violations()
+    emitted_reparse_law.arm()
+    try:
+        yield
+    finally:
+        emitted_reparse_law.disarm()
     found = emitted_reparse_law.take_violations()
     if found:
         pytest.fail("\n\n".join(found), pytrace=False)
 
 
 @pytest.fixture(autouse=True)
-def _one_relation_per_statement(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _one_relation_per_statement(_statement_laws_patched: pytest.MonkeyPatch) -> Iterator[None]:
     """python.sql.arc42.md §3.11: a statement emitting one relation twice fails the test."""
+    one_relation_law.install(_statement_laws_patched)
     one_relation_law.take_violations()
-    one_relation_law.install(monkeypatch)
-    yield
+    one_relation_law.arm()
+    try:
+        yield
+    finally:
+        one_relation_law.disarm()
     found = one_relation_law.take_violations()
     if found:
         pytest.fail("\n\n".join(found), pytrace=False)
