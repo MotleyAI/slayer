@@ -193,6 +193,44 @@ MathFn = Literal["div", "pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan
 ExtremumFn = Literal["greatest", "least"]
 AngleFn = Literal["radians", "degrees"]
 
+#: ``(generator, node, sqlglot's own rendering) → SQL``.
+GeneratorPin = Callable[[_SqlglotGenerator, Expr, Callable[[_SqlglotGenerator, Expr], str]], str]
+
+#: The control characters: 0x00–0x1F and DEL.
+_CONTROL_CHARACTERS = (*map(chr, range(0x20)), "\x7f")
+
+
+def hex_escape(code: int) -> str:
+    return f"\\x{code:02x}"
+
+
+def octal_escape(code: int) -> str:
+    return f"\\{code:03o}"
+
+
+#: The control characters a backslash and a letter (or ``0``) can spell.
+_LETTERED = {"0": "\x00", "a": "\x07", "b": "\b", "t": "\t", "n": "\n", "v": "\x0b", "f": "\x0c", "r": "\r",
+             "Z": "\x1a", "e": "\x1b"}
+
+
+def string_escapes(*, letters: str, numeric: Callable[[int], str] | None = None) -> dict[str, str]:
+    """A string literal's escapes: a backslash doubled, each control character as ``\\<letter>`` for ``letters``,
+    else ``numeric`` (else raw)."""
+    spelled = {c: numeric(ord(c)) for c in _CONTROL_CHARACTERS} if numeric is not None else {}
+    return {"\\": "\\\\", **spelled, **{_LETTERED[letter]: f"\\{letter}" for letter in letters}}
+
+
+def escaped_strings(escapes: Mapping[str, str]) -> GeneratorPin:
+    """A pin spelling each character of a string literal by ``escapes``."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        if not (isinstance(expression, exp.Literal) and expression.is_string):
+            return original(gen, expression)
+        text = "".join(escapes.get(ch, ch) for ch in expression.this or "")
+        quote = gen.dialect.QUOTE_END
+        body = gen._replace_line_breaks(text).replace(quote, gen._escaped_quote_end)  # noqa: SLF001 — sqlglot's own escaping
+        return f"{gen.dialect.QUOTE_START}{body}{quote}"
+    return pin
+
 
 #: Functions a database may declare native (``native_functions``), spelled as named.
 NativeFn = Literal[
@@ -1215,6 +1253,9 @@ class SqlDialect(BaseModel):
 
     # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
     select_needs_from: ClassVar[bool] = False
+
+    # Node → how this dialect's sqlglot generator renders it on every sqlglot release, given sqlglot's own rendering.
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {}
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()

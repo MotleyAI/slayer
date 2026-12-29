@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections.abc import Sequence
@@ -296,6 +297,20 @@ class PrestoFamilyDialect(SqlDialect):
         return select.where(exp.LT(this=value(), expression=exp.Literal.number(size)))
 
 
+_FRACTION = re.compile(r":\d\d\.(\d+)$")
+
+
+def _fraction_precision(cast: exp.Cast) -> None:
+    """In place: a string literal cast to ``TIMESTAMP`` at least as precise as its fraction, bare at 0."""
+    value, to = cast.this, cast.to
+    if not (isinstance(value, exp.Literal) and value.is_string and to.this is exp.DataType.Type.TIMESTAMP):
+        return
+    fraction = _FRACTION.search(value.this.strip())
+    written = int(to.expressions[0].name) if to.expressions else 0
+    precision = max(written, len(fraction[1]) if fraction else 0)
+    cast.set("to", exp.DataType.build(f"TIMESTAMP({precision})" if precision else "TIMESTAMP", dialect="trino"))
+
+
 class TrinoDialect(PrestoFamilyDialect):
     greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '294247-01-10 04:00:54.775807'"
@@ -313,6 +328,13 @@ class TrinoDialect(PrestoFamilyDialect):
     time_of_day_parts: ClassVar[bool] = True
     # A bare ``TIME`` is ``TIME(3)`` here.
     time_of_day_precision: ClassVar[Optional[int]] = 6
+
+    def rewrite_statement(self, statement: Expression) -> Expression:
+        """Each timestamp literal at the precision of its fraction: a bare ``TIMESTAMP`` keeps milliseconds."""
+        rewritten = super().rewrite_statement(statement)
+        for node in rewritten.find_all(exp.Cast):
+            _fraction_precision(node)
+        return rewritten
 
     def current_catalog_sql(self) -> str | None:
         return "SELECT current_catalog"

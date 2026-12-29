@@ -122,20 +122,8 @@ DATE_PARTS = frozenset({"year", "quarter", "month", "week", "day", "hour", "minu
                         "microsecond", "dayofweek", "dayofyear", "isoweek", "isoyear"})
 
 
-def _is_agg_call(node: exp.Expr) -> bool:
-    return type(node).__name__ == "Agg" or (isinstance(node, exp.Anonymous) and node.name.upper() == "AGG")
-
-
-def _agg_argument(node: exp.Expr) -> exp.Expr | None:
-    """An ``AGG`` call's single argument, in either sqlglot shape."""
-    if type(node).__name__ == "Agg":
-        return node.this
-    args = node.expressions if isinstance(node, exp.Anonymous) else []
-    return args[0] if len(args) == 1 else None
-
-
 def _agg_columns(tree: exp.Expr) -> list[exp.Column]:
-    return [a for n in tree.walk() if _is_agg_call(n) and isinstance(a := _agg_argument(n), exp.Column)]
+    return [n.this for n in tree.find_all(exp.Agg) if isinstance(n.this, exp.Column)]
 
 
 def _evaluates_source_measure(tree: exp.Expr) -> bool:
@@ -164,7 +152,7 @@ def _windowed_call(node: exp.Expr) -> bool:
 
 
 def _is_aggregate(node: exp.Expr) -> bool:
-    return _is_agg_call(node) or (isinstance(node, exp.AggFunc) and not isinstance(node, WINDOW_ONLY)
+    return isinstance(node, exp.Agg) or (isinstance(node, exp.AggFunc) and not isinstance(node, WINDOW_ONLY)
                                   and not _windowed_call(node))
 
 
@@ -207,7 +195,7 @@ def _model_scoped_rejection(tree: exp.Expr, *, metric_names: set[str]) -> str | 
         elif column.name.casefold() not in metric_names:
             return "unqualified field"
     for aggregate in tree.find_all(exp.AggFunc):
-        if _is_aggregate(aggregate) and not _is_agg_call(aggregate) and not _aggregated(aggregate) and not any(
+        if _is_aggregate(aggregate) and not isinstance(aggregate, exp.Agg) and not _aggregated(aggregate) and not any(
                 c.table for c in aggregate.find_all(exp.Column)):
             return "aggregate over no dataset"
     return None

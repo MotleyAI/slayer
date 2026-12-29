@@ -21,6 +21,7 @@ from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
+from sqlglot.generator import Generator
 
 from slayer.core.enums import DataType, DatePart, TEMPORAL_DATATYPES, TimeGranularity, TypeKind
 from slayer.core.granularity import bucket_type
@@ -31,6 +32,7 @@ from slayer.core.regex_pattern import RegexGroupRef, RegexPattern, RegexReplacem
 from slayer.core.time_points import parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import from_zone
 from slayer.sql.dialects.base import (
+    GeneratorPin,
     CorrelatedReads,
     COMPARISON_NODES,
     DecimalAggregateName,
@@ -971,7 +973,58 @@ _NOW_FUNCTIONS = (exp.Date, exp.TsOrDsToDate, exp.TsOrDsToTimestamp, exp.TimeStr
 _NOW_CALLS = frozenset({"date", "time", "datetime", "julianday", "unixepoch", "strftime", "timediff"})
 
 
+_DATETIME_TYPES = (DType.DATETIME, DType.TIMESTAMP, DType.TIMESTAMPNTZ, DType.TIMESTAMPTZ, DType.TIMESTAMPLTZ)
+#: The function a cast to each type is: a ``CAST`` to any of them has NUMERIC affinity.
+_CAST_FUNCTIONS = (((DType.DATE,), "DATE"), (_DATETIME_TYPES, "DATETIME"), ((DType.TIME,), "TIME"),
+                   ((DType.JSON, DType.JSONB), "JSON"))
+
+
+def _cast_as_function(gen: Generator, expression: Expr, original: Callable[[Generator, Expr], str]) -> str:
+    """``DATE(x)``, ``DATETIME(x)``, ``TIME(x)`` or ``JSON(x)`` for a cast to that type."""
+    assert isinstance(expression, exp.Cast)
+    for types, function in _CAST_FUNCTIONS:
+        if expression.is_type(*types):
+            return gen.func(function, expression.this)
+    return original(gen, expression)
+
+
+def _date_modifiers(gen: Generator, expression: exp.DateAdd) -> tuple[str, list[Expr]]:
+    """A date addition's unit and its date-function modifiers (``'<n> <unit>'``; months clamped by ``'floor'``)."""
+    unit, modifier = expression.args.get("unit"), expression.expression
+    if isinstance(modifier, exp.Interval):
+        unit, modifier = unit or modifier.unit, modifier.this
+    unit_name = unit.name.upper().removesuffix("S") if unit else ""
+    if unit_name in ("WEEK", "QUARTER"):
+        modifier, unit = modifier * (7 if unit_name == "WEEK" else 3), exp.var("DAY" if unit_name == "WEEK" else "MONTH")
+    modifier = modifier.unnest()
+    if unit and not isinstance(modifier, exp.Literal) and not (isinstance(modifier, exp.Neg) and modifier.this.is_number):
+        spelled: Expr = exp.DPipe(this=exp.paren(modifier), expression=exp.Literal.string(f" {unit.name}"))
+    else:
+        value = modifier.name if modifier.is_string else gen.sql(modifier)
+        spelled = exp.Literal.string(f"{value} {unit.name}" if unit else value)
+    # SQLite otherwise rolls an overflowing day into the next month.
+    return unit_name, [spelled, *([exp.Literal.string("floor")] if unit_name in ("MONTH", "QUARTER", "YEAR") else [])]
+
+
+def _date_addition(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:
+    """``DATE``, ``TIME`` or ``DATETIME(base, modifiers…)`` by the result's type and unit: ``DATE`` drops the time."""
+    assert isinstance(expression, exp.DateAdd)
+    base = expression.this
+    unit_name, modifiers = _date_modifiers(gen, expression)
+    if expression.is_type(DType.DATE, DType.DATE32):
+        function = "DATE"
+    elif expression.is_type(DType.TIME, DType.TIMETZ):
+        function = "TIME"
+    elif (expression.is_type(*exp.DataType.TEMPORAL_TYPES) or unit_name in ("HOUR", "MINUTE", "SECOND")
+          or isinstance(base, exp.CurrentTimestamp) or base.is_type(*_DATETIME_TYPES)):
+        function = "DATETIME"
+    else:
+        function = "DATE"
+    return gen.func(function, base, *modifiers)
+
+
 class SqliteDialect(SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {exp.Cast: _cast_as_function, exp.DateAdd: _date_addition}
     correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "'9999-12-31'"
     greatest_timestamp_sql: ClassVar[str] = "'9999-12-31 23:59:59.999999'"

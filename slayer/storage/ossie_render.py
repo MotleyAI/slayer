@@ -1065,9 +1065,9 @@ class OssieRenderer:
         for literal in tree.find_all(exp.Literal):
             if (hit := aggs.get(literal.this)) is not None:
                 dataset, name = hit
-                literal.replace(exp.Anonymous(this="AGG", expressions=[exp.Column(
+                literal.replace(exp.Agg(this=exp.Column(
                     this=self._ident(name, list(self.osi_datasets[dataset].osi_fields)),
-                    table=self._ident(dataset, self.osi_datasets.twins(dataset)))]))
+                    table=self._ident(dataset, self.osi_datasets.twins(dataset)))))
         return tree
 
     def _metric_tree(self, metric: RenderedMetric) -> exp.Expr:

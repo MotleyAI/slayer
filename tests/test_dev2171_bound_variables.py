@@ -56,7 +56,7 @@ async def test_a_comprehension_field_counts_each_rows_non_null_elements() -> Non
 
 def test_a_duckdb_lambda_keeps_its_arrow() -> None:
     """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
-    # DuckDB 1.1, the lowest ``pyproject.toml`` allows, parses ``e -> …`` but not ``LAMBDA e : …``.
+    # DuckDB 1.1, the oldest SLayer supports, parses ``e -> …`` but not ``LAMBDA e : …``.
     out = expand_derived_refs_sync(sql="LIST_FILTER(tags, e -> e IS NOT NULL)", dataset=DATASET, alias_path="orders",
                                    datasets_by_name={"orders": DATASET}, dialect="duckdb")
     assert out == "LIST_FILTER(orders.tags, e -> NOT e IS NULL)"

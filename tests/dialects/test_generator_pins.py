@@ -18,7 +18,11 @@ import slayer.sql.dialects as dialects
 from slayer.sql.dialects import SQLGLOT_NAMES, PostgresDialect, SqlDialect, get_dialect
 
 #: Pinned node → a statement holding it, rendered on every other dialect. Every pin needs one.
-SAMPLES: dict[type[exp.Expr], str] = {}
+SAMPLES: dict[type[exp.Expr], str] = {
+    exp.Literal: "SELECT 'a\x00\x01\x07\x08\t\n\x0b\x0c\r\x1a\x1b\x7f\\b''c' AS s",
+    exp.Cast: "SELECT CAST(a AS TIMESTAMP), CAST(b AS DATE), CAST(c AS TIME), CAST(d AS JSON), CAST(e AS INT) FROM t",
+    exp.DateAdd: "SELECT DATE_ADD(a, INTERVAL 1 HOUR), DATE_ADD(b, INTERVAL 2 WEEK), DATE_ADD(c, INTERVAL n MONTH) FROM t",
+}
 PROBE_SQL = "SELECT POWER(a, 2) AS p FROM t"
 
 
@@ -38,11 +42,13 @@ def _pins_in(transform: Any) -> Iterator[Any]:
         transform = getattr(transform, "__wrapped__", None)
 
 
-def _unpinned(name: str) -> dict[type[exp.Expr], Any]:
-    """``name``'s generator transforms with every SLayer pin taken out."""
+def _unpinned(name: str, pin: Any) -> dict[type[exp.Expr], Any]:
+    """``name``'s generator transforms with ``pin`` taken out wherever it wraps one."""
     out: dict[type[exp.Expr], Any] = {}
     for node, transform in _generator(name).TRANSFORMS.items():
-        while getattr(transform, "_slayer_pin", None) is not None:
+        if pin in _pins_in(transform):
+            while getattr(transform, "_slayer_pin", None) is not pin:
+                transform = getattr(transform, "__wrapped__", None)
             transform = getattr(transform, "__wrapped__", None)
         if transform is not None:
             out[node] = transform
@@ -67,12 +73,12 @@ def test_a_pin_is_installed_on_its_own_dialect_only(pinned: tuple[SqlDialect, ty
 def test_a_pinned_construct_renders_unchanged_on_every_other_dialect(
     pinned: tuple[SqlDialect, type[exp.Expr], Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    owner, node, _ = pinned
+    owner, node, pin = pinned
     tree = sqlglot.parse_one(SAMPLES[node])
     others = [n for n in SQLGLOT_NAMES if n != owner.sqlglot_name]
     emitted = {n: tree.sql(dialect=n) for n in others}
     for name in others:
-        monkeypatch.setattr(_generator(name), "TRANSFORMS", _unpinned(name))
+        monkeypatch.setattr(_generator(name), "TRANSFORMS", _unpinned(name, pin))
         _DISPATCH_CACHE.pop(_generator(name), None)
     try:
         assert {n: tree.sql(dialect=n) for n in others} == emitted

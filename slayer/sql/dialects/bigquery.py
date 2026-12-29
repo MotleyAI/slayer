@@ -31,6 +31,7 @@ from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    GeneratorPin, escaped_strings, string_escapes, hex_escape,
     AngleFn,
     DEFAULT_DECIMAL_PRECISION,
     NativeFn,
@@ -340,6 +341,8 @@ _NEEDS_ORDER = frozenset({
 
 class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     """BigQuery dialect."""
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Literal: escaped_strings(string_escapes(letters="abtnvfr", numeric=hex_escape))}
     greatest_timestamp_sql: ClassVar[str] = "DATETIME '9999-12-31 23:59:59.999999'"
     greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMP '9999-12-31 23:59:59.999999+00'"
     enforces_unique_keys: ClassVar[bool] = False

@@ -404,7 +404,8 @@ class PostgresDialect(SqlDialect):
     ) -> Expression:
         match = anon("REGEXP_MATCH", value, self.regex_text(pattern, wrap=True),
                      *([lit("i")] if case_insensitive else []))
-        picked = exp.Bracket(this=exp.Paren(this=match), expressions=[lit(group)])
+        # Element group + 1, the wrap being group 1 and the array 1-based: written so, sqlglot shifts no index.
+        picked = exp.Bracket(this=exp.Paren(this=match), expressions=[lit(group + 1)], offset=1)
         return self.skipped_group_empty(value, pattern, group, picked)
 
     def build_regexp_replace(

@@ -27,6 +27,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.errors import ServerVersionError
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    GeneratorPin, escaped_strings, string_escapes, hex_escape,
     CorrelatedReads,
     AngleFn,
     DecimalArithmeticOp,
@@ -279,6 +280,9 @@ def _nullable(value: Expression) -> bool:
 
 
 class ClickhouseDialect(SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Literal: escaped_strings(string_escapes(letters="0abtnvfre", numeric=hex_escape))}
+
     greatest_date_sql: ClassVar[str] = "toDate32('2299-12-31')"
     greatest_timestamp_sql: ClassVar[str] = "toDateTime64('2299-12-31 23:59:59.999999', 6)"
     native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = "join_type"

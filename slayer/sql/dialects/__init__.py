@@ -12,7 +12,7 @@ from sqlglot.generator import _DISPATCH_CACHE, Generator
 
 from slayer.core.minting import mint
 from slayer.sql.dialects.athena import AthenaDialect
-from slayer.sql.dialects.base import SqlDialect
+from slayer.sql.dialects.base import GeneratorPin, SqlDialect
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.dialects.databricks import DatabricksDialect
@@ -66,6 +66,7 @@ __all__ = [
     "dialect_for_sa_backend",
     "install_unquoted_name_rules",
     "install_select_needs_from",
+    "install_generator_pins",
 ]
 
 
@@ -220,7 +221,52 @@ def install_select_needs_from(dialects: Iterable[SqlDialect]) -> None:
             _DISPATCH_CACHE.pop(gen, None)
 
 
+_PIN_ATTR = "_slayer_pin"
+_Render = Callable[[Generator, exp.Expr], str]
+
+
+def _pinned(original: _Render, pin: GeneratorPin) -> _Render:
+    @functools.wraps(original)
+    def wrapper(self: Generator, expression: exp.Expr) -> str:
+        return pin(self, expression, original)
+
+    setattr(wrapper, _PIN_ATTR, pin)
+    return wrapper
+
+
+def _holds_pin(render: object, pin: GeneratorPin) -> bool:
+    while render is not None:
+        if getattr(render, _PIN_ATTR, None) is pin:
+            return True
+        render = getattr(render, "__wrapped__", None)
+    return False
+
+
+def _sqlglot_render(gen: type[Generator], node: type[exp.Expr]) -> _Render:
+    """How ``gen`` renders ``node``, in sqlglot's own dispatch order."""
+    render = gen.TRANSFORMS.get(node) or getattr(gen, f"{node.key}_sql", None)
+    if render is None and issubclass(node, exp.Func):
+        render = gen.function_fallback_sql
+    if render is None and issubclass(node, exp.Property):
+        render = gen.property_sql
+    if render is None:
+        raise RuntimeError(f"sqlglot's {gen.__name__} renders no {node.__name__} to pin")
+    return render
+
+
+def install_generator_pins(dialects: Iterable[SqlDialect]) -> None:
+    """Render each node a dialect pins through its pin on that dialect's sqlglot generator; idempotent."""
+    for dialect in dialects:
+        gen = Dialect.get_or_raise(dialect.sqlglot_name).generator_class
+        for node, pin in dialect.generator_pins.items():
+            original = _sqlglot_render(gen, node)
+            if not _holds_pin(original, pin):
+                gen.TRANSFORMS = {**gen.TRANSFORMS, node: _pinned(original, pin)}
+                _DISPATCH_CACHE.pop(gen, None)
+
+
 # Quote reserved-word identifiers in every dialect's emission; runs at import, idempotent.
 install_reserved_keywords(SQLGLOT_NAMES)
 install_unquoted_name_rules(_ALL_DIALECTS)
 install_select_needs_from(_ALL_DIALECTS)
+install_generator_pins(_ALL_DIALECTS)
