@@ -607,7 +607,7 @@ slayer serve --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
-| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements only) (env: `SLAYER_MCP_FLAVOR`). |
 | <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
 | <span style="white-space: nowrap">`--graphiql`</span> | Also serve the GraphiQL page at GET /graphql. |
 
@@ -632,7 +632,7 @@ slayer mcp --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
-| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements only) (env: `SLAYER_MCP_FLAVOR`). |
 | <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
 
 ### `slayer pg-serve`

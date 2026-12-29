@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 from mcp.types import Tool
 
-from scripts.gen_mcp_reference import TOOL_GROUPS
-from scripts.mcp_surface_report import build_parser, estimated_tokens, main, report, served_tools, surface_size
+from scripts.mcp_surface_report import (
+    TOOL_GROUPS, build_parser, estimated_tokens, main, report, served_tools, surface_size,
+)
 from slayer import cli
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage

@@ -258,14 +258,14 @@ async def test_the_topic_is_reachable(scott_base: Path) -> None:
     server = create_mcp_server(storage=open_store(scott_base), flavor="sql")
     tool = next(t for t in await server.list_tools() if t.name == "query")
     assert "help:sql_queries" in (tool.description or "")
-    topic = _sql_topic()
+    topic = _sql_topic(flavor="sql")
     reply = text_blocks(await server.call_tool(name="inspect", arguments={"reference": "help:sql_queries",
                                                                            "entity_type": "help"}))[0].text
     assert topic.strip() in reply
 
 
-def _sql_topic() -> str:
-    found = builtin_catalog().get("sql_queries")
+def _sql_topic(*, flavor: str = "json") -> str:
+    found = builtin_catalog(flavor=flavor).get("sql_queries")
     assert found is not None
     return found.body
 

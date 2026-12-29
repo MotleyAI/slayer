@@ -73,9 +73,9 @@ async def warehouse(base: Path) -> YAMLStorage:
 # Surfaces
 # --------------------------------------------------------------------------- #
 async def mcp_call(storage: StorageBackend, tool: str, *, catalog: HelpCatalog | None = None,
-                   read_only: bool = False, **arguments: Any) -> str:
-    """One MCP ``tool`` call on a fresh server over ``storage``; the text reply."""
-    server = create_mcp_server(storage=storage, read_only_storage=read_only, help_catalog=catalog)
+                   read_only: bool = False, flavor: str = "json", **arguments: Any) -> str:
+    """One MCP ``tool`` call on a fresh server of ``flavor`` over ``storage``; the text reply."""
+    server = create_mcp_server(storage=storage, read_only_storage=read_only, help_catalog=catalog, flavor=flavor)
     try:
         blocks = text_blocks(await server.call_tool(name=tool, arguments=arguments))
     finally:
