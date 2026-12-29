@@ -327,11 +327,14 @@ query but not change datasets or memories. See [Read-only storage](../configurat
 | `--always-load-query` | `SLAYER_MCP_ALWAYS_LOAD_QUERY=1` | Makes Claude Code always show your agent the `query` tool. Without it, the agent may have to search for the tool first. |
 | `--flavor` | `SLAYER_MCP_FLAVOR` | `json` (default) or `sql`: the query language the tools take. A `sql` server takes only statements. |
 | `--toolset` | `SLAYER_MCP_TOOLSET` | `all` (default) or `query`: only the tools for answering questions. |
+| `--function-names` | | `sql` flavour only: lists every function name on the `query` tool's `sql` argument. Off by default. |
+| `--capability-list` | | `sql` flavour only: adds a line to the instructions on what one statement can compute. Off by default. |
 | `--demo` | | Creates the bundled Jaffle Shop demo before starting. |
 | `--debug` | | Shows the full traceback when the command fails. |
 | | `SLAYER_NOW` | Fixes "now" for relative dates such as `last 3 months`. See [Time](../concepts/time.md#relative-tokens). |
 
-An unknown `--flavor` or `--toolset` value stops the server before it opens the store. `--read-only-storage` cannot
+An unknown `--flavor` or `--toolset` value stops the server before it opens the store, and so does
+`--function-names` or `--capability-list`, on or off, on a `json` server. `--read-only-storage` cannot
 be combined with `--demo` or `--ingest-on-startup`. `slayer serve` also takes `--host`,
 `--port` and `--graphiql`. See the [CLI reference](cli.md).
 
@@ -605,6 +608,8 @@ with a link to one stores it as `help:sql_queries`.
 
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more. A `sql` statement without
   its own `LIMIT` is capped the same way.
+- **A `query` reply is at most 20,000 characters, even with a `limit`.** Rows are cut from the end to fit, and a
+  warning says how many it shows.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
   `Host` with HTTP 421. A server on `0.0.0.0` accepts every host.

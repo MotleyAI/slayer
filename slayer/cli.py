@@ -27,6 +27,7 @@ from slayer import otel
 from slayer.async_utils import run_sync
 from slayer.api.query_runner import run_statement
 from slayer.core.enums import Conformance, McpFlavor, McpToolset, ResultBinding, strict_choice
+from slayer.mcp.texts import ABLATION_SWITCHES
 from slayer.core.deprecation import (
     DeprecatedInputFutureWarning,
     deprecated_input,
@@ -198,6 +199,8 @@ class ToolConfig(TypedDict):
     read_only_storage: bool
     flavor: McpFlavor
     toolset: McpToolset
+    function_names: bool | None
+    capability_list: bool | None
 
 
 class _ServerFlags(ToolConfig):
@@ -212,16 +215,28 @@ def add_tool_config_args(parser: argparse.ArgumentParser) -> None:
                         help=_FLAVOR_HELP)
     parser.add_argument("--toolset", type=_choice_arg(_toolset), default=None, metavar="{all,query}",
                         help=_TOOLSET_HELP)
+    parser.add_argument("--function-names", action=argparse.BooleanOptionalAction, default=None,
+                        help="sql flavour only: list the function names on the `sql` argument (default off).")
+    parser.add_argument("--capability-list", action=argparse.BooleanOptionalAction, default=None,
+                        help="sql flavour only: add the capability list to the server instructions (default off).")
 
 
 def tool_config(args: argparse.Namespace) -> ToolConfig:
-    """``create_mcp_server``'s tool-config keyword arguments, each from its CLI flag or env var."""
-    return {
+    """``create_mcp_server``'s tool-config keyword arguments, each from its CLI flag or env var; an ablation switch
+    outside the sql flavour fails."""
+    config: ToolConfig = {
         "always_load_query": getattr(args, "always_load_query", False) or _env_flag("SLAYER_MCP_ALWAYS_LOAD_QUERY"),
         "read_only_storage": getattr(args, "read_only_storage", False) or _env_flag("SLAYER_READ_ONLY_STORAGE"),
         "flavor": getattr(args, "flavor", None) or _env_choice(_flavor, _FLAVOR_ENV, McpFlavor.JSON),
         "toolset": getattr(args, "toolset", None) or _env_choice(_toolset, _TOOLSET_ENV, McpToolset.ALL),
+        "function_names": getattr(args, "function_names", None),
+        "capability_list": getattr(args, "capability_list", None),
     }
+    switches = {"function_names": config["function_names"], "capability_list": config["capability_list"]}
+    given = [ABLATION_SWITCHES[name] for name, value in switches.items() if value is not None]
+    if given and config["flavor"] is not McpFlavor.SQL:
+        _fail(f"{', '.join(given)}: an ablation switch of --flavor sql only.")
+    return config
 
 
 def _server_flags(args) -> _ServerFlags:

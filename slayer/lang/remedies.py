@@ -7,8 +7,8 @@ from collections.abc import Callable
 from typing import Any, Optional
 
 from slayer.core.errors import QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
-from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr
-from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload
+from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, statement_text
+from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload, WholeListWarning
 from slayer.lang.lower import Conversion
 from slayer.lang.native import WrittenPart
 from slayer.lang.staged_joins import naked_aggregates
@@ -18,6 +18,10 @@ _ADDED_RELATIONS = ("sql_stage_", "_rows")
 _BUCKET = "a date_trunc('<unit>', <date>) item in GROUP BY"
 _SPLIT = "split the condition into AND-ed conditions that each resolve in one typing"
 _RAW_ROWS = "aggregate the statement with GROUP BY"
+
+
+def _unnest(remedy: Remedy, element: str) -> str:
+    return f"add CROSS JOIN UNNEST({_subject(remedy)}) AS {element} to FROM"
 
 
 def _subject(remedy: Remedy) -> str:
@@ -72,10 +76,29 @@ _SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_subject(r)}.",
 }
 
+#: Each list remedy as a statement's fix, the list's elements read as the element alias given.
+_SQL_LIST_REMEDIES: dict[RemedyKind, Callable[[Remedy, str], str]] = {
+    RemedyKind.LIST_AGGREGATE: lambda r, e: (f"Aggregate its elements: {_unnest(r, e)}, then "
+                                             f"{r.reference(index=1, default='op').upper()}({e})."),
+    RemedyKind.LIST_ORDERED_COMPARISON: lambda r, e: (f"Compare whole lists with = or <>, or its elements: "
+                                                      f"{_unnest(r, e)}, then compare {e}."),
+    RemedyKind.LIST_MEMBERSHIP: lambda r, e: (f"Test membership with {r.reference(index=1, default='contains')}("
+                                              f"{_subject(r)}, x), compare it with another list, or compare its "
+                                              f"elements: {_unnest(r, e)}, then compare {e}."),
+    RemedyKind.LIST_ELEMENT_COMPARISON: lambda r, e: f"Compare its elements: {_unnest(r, e)}, then compare {e}.",
+    RemedyKind.LIST_IN: lambda r, e: (f"Use contains_any({_subject(r)}, [...]), compare whole lists with {_subject(r)} "
+                                      f"IN ([...], [...]), or filter its elements: {_unnest(r, e)}, then filter {e} IN "
+                                      f"(...)."),
+    RemedyKind.LIST_ARGUMENT: lambda r, e: f"Pass its elements: {_unnest(r, e)}, then pass {e}; or use contains / length.",
+    RemedyKind.LIST_ORDER_KEY: lambda r, e: (f"Order by a scalar field, by length({_subject(r)}), or by its elements: "
+                                             f"{_unnest(r, e)}, then order by {e}."),
+}
 
-def remedy_sql(remedy: Remedy) -> str:
-    """``remedy`` as a statement's fix."""
-    return _SQL_REMEDIES[remedy.kind](remedy)
+
+def remedy_sql(remedy: Remedy, *, element: str = "e") -> str:
+    """``remedy`` as a statement's fix, a list's elements read as ``element``."""
+    listed = _SQL_LIST_REMEDIES.get(remedy.kind)
+    return listed(remedy, element) if listed is not None else _SQL_REMEDIES[remedy.kind](remedy)
 
 
 def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -> RepeatedRowsWarning:
@@ -112,9 +135,14 @@ def _named_part(entry: QueryPart, conversion: Conversion) -> Optional[WrittenPar
 
 def warning_in_sql(warning: Any, conversion: Conversion) -> Any:
     """``warning``, on a native query of ``conversion``, in the statement's terms: a repeated-rows warning restated,
-    a pushed filter named as written."""
+    a whole-list one reading the elements with ``UNNEST``, a pushed filter named as written."""
     if isinstance(warning, RepeatedRowsWarning):
         return repeated_rows_in_sql(warning, conversion)
+    if isinstance(warning, WholeListWarning):
+        shown = _field_written(warning.list, conversion=conversion, stage=None, entry=None)
+        element = conversion.element
+        return warning.model_copy(update={"list": shown, "elements": element,
+                                          "elements_from": f"CROSS JOIN UNNEST({shown}) AS {element}"})
     if isinstance(warning, SemiJoinPushedWarningPayload):
         written = {p.text for p in conversion.parts if p.kind == "filters" and p.native == warning.filter_text}
         if len(written) == 1:
@@ -145,9 +173,10 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     entry = getattr(error, "entry", None)
     place = conversion.written(entry) if entry is not None else None
     stage = entry.stage if entry is not None else None
-    remedies = [r.spelled(lambda ref: _respelled(_written(ref, conversion=conversion, stage=stage), conversion))
+    remedies = [r.spelled(lambda ref: _respelled(_written(ref, conversion=conversion, stage=stage, entry=entry),
+                                                 conversion))
                 for r in getattr(error, "remedies", [])]
-    fix = remedies_text(remedies, remedy_sql) if remedies else error.suggestion
+    fix = remedies_text(remedies, lambda r: remedy_sql(r, element=conversion.element)) if remedies else error.suggestion
     return error.restated(location=place, suggestion=fix, summary=_respelled(error.summary, conversion))
 
 
@@ -189,10 +218,41 @@ def _added_relation(name: str) -> bool:
     return any(name.startswith(p) and (name[len(p):].isdigit() or name == "_rows") for p in _ADDED_RELATIONS)
 
 
-def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None) -> str:
-    """``reference`` as the statement spells it: its entry's part as written."""
+def _written(reference: RemedyReference, *, conversion: Conversion, stage: str | None,
+             entry: Optional[QueryPart] = None) -> str:
+    """``reference`` as the statement spells it: its entry's part as written, or a field as the refused ``entry``'s
+    statement (or its stage) writes it."""
+    if reference.field:
+        return _field_written(reference.native, conversion=conversion, stage=stage, entry=entry)
     if reference.entry is not None:
         written = conversion.written(reference.entry.model_copy(update={"stage": stage}))
         if written is not None:
             return written
     return reference.native
+
+
+def _field_written(native: str, *, conversion: Conversion, stage: str | None, entry: Optional[QueryPart]) -> str:
+    """Field ``native`` spelled as the one spelling of its name in ``entry``'s part, else in its stage's parts."""
+    held = conversion.written_part(entry) if entry is not None else None
+    own = [p.expression or p.text for p in conversion.parts if p.stage == stage]
+    for texts in ([held.expression or held.text] if held is not None else [], own):
+        spellings = _spellings(native.rsplit(".", 1)[-1], texts)
+        if len(spellings) == 1:
+            return spellings.pop()
+    return native
+
+
+def _spellings(leaf: str, texts: list[str]) -> set[str]:
+    """Each spelling of a column named ``leaf`` the expressions ``texts`` read."""
+    found: set[str] = set()
+
+    def note(ref: Any) -> Any:
+        if (ref.name if isinstance(ref, Ref) else ref.parts[-1]).lower() == leaf.lower():
+            found.add(statement_text(ref))
+        return ref
+    for text in texts:
+        try:
+            map_refs(parse_expr(text), note)
+        except ValueError:
+            continue
+    return found
