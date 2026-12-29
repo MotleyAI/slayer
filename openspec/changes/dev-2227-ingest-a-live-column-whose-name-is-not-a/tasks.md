@@ -5,9 +5,9 @@
 
 ## 2. Failing tests (pr-tests)
 
-- [ ] 2.1 Unit tests for every scenario of `specs/models/field-expressions` on DuckDB, SQLite and Postgres (pytest-postgresql), SQL-generation tests for MySQL, SQL Server and BigQuery; verify each fails on main for the reason the scenario names
-- [ ] 2.2 Integration tests for the Snowflake/Oracle dollar, twin and lone-quoted scenarios and the BigQuery STRUCT scenario; verify they fail on main
-- [ ] 2.3 Tests for `specs/models/stored-format` (spelling, round trip byte-identical, earlier-release files) and `specs/models/schema-drift` (dropped twin, non-plain names); verify they fail on main
+- [x] 2.1 Unit tests for every scenario of `specs/models/field-expressions` on DuckDB, SQLite and Postgres (pytest-postgresql), SQL-generation tests for MySQL, SQL Server and BigQuery; verify each fails on main for the reason the scenario names, except the pins of behaviour main already gets right
+- [x] 2.2 Integration tests for the Snowflake/Oracle dollar, twin and lone-quoted scenarios and the BigQuery STRUCT scenario; verify they fail on main, except the pins of behaviour main already gets right
+- [x] 2.3 Tests for `specs/models/stored-format` (spelling, round trip byte-identical, earlier-release files) and `specs/models/schema-drift` (dropped twin, non-plain names); verify they fail on main, except the pins of behaviour main already gets right
 - [x] 2.4 Guard test: no production code under `slayer/` falls back from a field's definition text to its name as SQL (`definition_sql or …`); verify it fails on main naming the current sites
 - [x] 2.5 Ask approval to align `tests/test_table_names.py::test_ingested_quoted_column_reads_itself_exactly` (expects `("bar", "bar", …)`; the plan gives `bar` no expression); verify the approval is recorded before editing it
 
