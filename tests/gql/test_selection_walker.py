@@ -11,9 +11,11 @@ from graphql import parse
 from graphql.validation.rules import overlapping_fields_can_be_merged
 from fastapi.testclient import TestClient
 
+from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.graphql import route, selection
-from tests._graphql_fixtures import gql
+from slayer.storage.yaml_storage import YAMLStorage
+from tests._graphql_fixtures import gql, serving
 
 
 def _refused(response: Any, *, says: str | None = None) -> None:
@@ -171,12 +173,15 @@ def test_the_walker_uses_the_budget_of_graphql_core_3_3() -> None:
 
 
 def test_an_abort_of_graphql_core_validation_is_the_same_refusal(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    shop: YAMLStorage, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     if not hasattr(overlapping_fields_can_be_merged, "MAX_COMPLEXITY_BUDGET"):
         pytest.skip("only graphql-core 3.3 aborts its validation on the budget")
     monkeypatch.setattr(selection, "OVERLAP_BUDGET", 10**9)
-    response = gql(client, "{ shop { orders { " + "status " * 900 + "} } }")
+    monkeypatch.setenv("SLAYER_GRAPHQL_MAX_FIELDS", "2000")
+    client = serving(create_app(storage=shop))
+    # Repeated composite fields: graphql-core 3.3.3 no longer compares repeated simple leaves.
+    response = gql(client, "{ shop { " + "orders { status } " * 900 + "} }")
     _refused(response, says="too many fields to validate")
     assert len(response.json()["errors"]) == 1
 
