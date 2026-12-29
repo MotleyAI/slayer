@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from slayer.core.enums import McpFlavor, McpToolset
+from collections.abc import Mapping
+
+from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS, McpFlavor, McpToolset
+from slayer.core.keys import SCALAR_SPECS
 
 #: The tools of the ``query`` toolset.
 QUERY_TOOLSET: frozenset[str] = frozenset({
@@ -34,22 +37,51 @@ def served(name: str, *, toolset: McpToolset, read_only_hint: bool, read_only: b
     return toolset is McpToolset.ALL or name in QUERY_TOOLSET
 
 
-def server_instructions(*, flavor: McpFlavor, tools: frozenset[str], read_only: bool) -> str:
-    """The cross-tool workflow and the one-query rule, naming only ``tools``."""
-    lines = [
-        "SLayer is a semantic layer: describe the data you want, and it writes and runs the SQL, joins included.",
-        "To answer a question: search(question='...') finds datasets and saved learnings; inspect the dataset; then "
-        "make one query call with a query object as `query`.",
-        "One question is one query: a single query puts several grains on one row (shares of a total, ranks, top N "
-        "per group), compares periods, nests aggregates and aggregates joined datasets without double counting. "
-        "Never split an answer into several queries or combine their results yourself.",
-        "Help: inspect(reference=['help:intro', 'help:aggregations', 'help:transforms', 'help:time', "
-        f"'help:relationships', '{SHAPE_TOPIC[flavor]}'], entity_type='help').",
-    ] if flavor is McpFlavor.JSON else [
-        "SLayer answers questions over datasets that know their relationships and metrics. search(question='…') "
-        "finds datasets and saved notes; inspect a dataset for its fields; then answer with one query(sql=…) "
-        "statement.",
-    ]
+#: The SQL flavour's ablation switches: each factory argument and its CLI flag.
+ABLATION_SWITCHES: dict[str, str] = {"function_names": "--function-names", "capability_list": "--capability-list"}
+#: The instructions line the capability-list switch adds.
+CAPABILITY_LINE = (
+    "One statement puts several grains on one row (shares of a total, ranks, top N per group), compares periods, "
+    "nests aggregates and aggregates joined datasets without double counting: never split a question into several "
+    "statements or combine their results yourself."
+)
+#: The ``sql`` argument's description under the function-names switch.
+FUNCTION_NAMES_ARGUMENT = (
+    f"Aggregations: {' '.join(sorted(BUILTIN_AGGREGATIONS))}. Transforms: {' '.join(sorted(ALL_TRANSFORMS))}. "
+    f"Scalar functions: {' '.join(sorted(SCALAR_SPECS))}."
+)
+
+
+def check_ablation_switches(*, flavor: McpFlavor, switches: Mapping[str, bool | None]) -> None:
+    """Refuse an ablation switch, on or off, on a server not of the ``sql`` flavour."""
+    given = [name for name, value in switches.items() if value is not None]
+    if given and flavor is not McpFlavor.SQL:
+        raise ValueError(f"{', '.join(given)}: an ablation switch of the sql flavour only.")
+
+
+def server_instructions(*, flavor: McpFlavor, tools: frozenset[str], read_only: bool,
+                        capability_list: bool = False) -> str:
+    """The cross-tool workflow and the one-query rule, naming only ``tools``; with ``capability_list``, the SQL
+    flavour's capability line."""
+    if flavor is McpFlavor.JSON:
+        lines = [
+            "SLayer is a semantic layer: describe the data you want, and it writes and runs the SQL, joins included.",
+            "To answer a question: search(question='...') finds datasets and saved learnings; inspect the dataset; then "
+            "make one query call with a query object as `query`.",
+            "One question is one query: a single query puts several grains on one row (shares of a total, ranks, top N "
+            "per group), compares periods, nests aggregates and aggregates joined datasets without double counting. "
+            "Never split an answer into several queries or combine their results yourself.",
+            "Help: inspect(reference=['help:intro', 'help:aggregations', 'help:transforms', 'help:time', "
+            f"'help:relationships', '{SHAPE_TOPIC[flavor]}'], entity_type='help').",
+        ]
+    else:
+        lines = [
+            "SLayer answers questions over datasets that know their relationships and metrics. search(question='…') "
+            "finds datasets and saved notes; inspect a dataset for its fields; then answer with one query(sql=…) "
+            "statement.",
+        ]
+        if capability_list:
+            lines.append(CAPABILITY_LINE)
     if set(_CONNECT) <= tools:
         lines.append(f"To connect a database: {' → '.join(_CONNECT)}.")
     if read_only:
