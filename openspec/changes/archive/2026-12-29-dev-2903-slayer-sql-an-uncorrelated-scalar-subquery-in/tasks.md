@@ -55,7 +55,7 @@
 
 ## 5. Gates
 
-- [ ] 5.1 The local test scope (`la-affected-tests --base main` plus the two test files) passes.
+- [ ] ~~5.1 The local test scope (`la-affected-tests --base main` plus the two test files) passes.~~ Covered by the full tier on PR #874 (this PR merged into DEV-2775 before its own full-tier run).
 - [x] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
   `poetry run la-arch-check` pass.
 - [x] 5.3 `openspec validate dev-2903-slayer-sql-an-uncorrelated-scalar-subquery-in --strict` passes.
