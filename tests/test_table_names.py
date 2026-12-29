@@ -358,7 +358,7 @@ def test_ingested_quoted_column_reads_itself_exactly() -> None:
     model = _fields_to_dataset(name="t", data_source=DS, sql_table="t", fields=[
         IntrospectedColumn(name="foo", type=DataType.INTEGER, quoted=True), IntrospectedColumn(name="bar", type=DataType.INTEGER)])
     assert [(c.name, c.expression, c.physical_name, c.physical_quoted) for c in model.fields] == [
-        ("foo", '"foo"', "foo", True), ("bar", "bar", "bar", False)]
+        ("foo", '"foo"', "foo", True), ("bar", None, "bar", False)]
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "tsql"])

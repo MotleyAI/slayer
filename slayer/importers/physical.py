@@ -12,10 +12,10 @@ from sqlglot.errors import SqlglotError
 from sqlglot.expressions.core import Expression
 
 from slayer.core.field_expression import DialectEntry, ExpressionObject, unquoted_identifier
-from slayer.core.models import DatasetField, is_base_field_sql
+from slayer.core.models import DatasetField, column_identifier, is_base_field_sql
 from slayer.core.names import name_taken
 from slayer.sql.field_expansion import root_scope_field_ids
-from slayer.sql.naming import as_sql_dialect, denoted_live_name, denoted_name
+from slayer.sql.naming import as_sql_dialect, column_spelling, denoted_live_name, denoted_name
 from slayer.sql.root_scope import respelled_columns
 
 
@@ -39,7 +39,7 @@ def physical_identifier(col: DatasetField, *, dialect: str | None) -> exp.Identi
         node = None
     if isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier):
         return node.this
-    return exp.to_identifier(col.physical_name)
+    return col.column(as_sql_dialect(dialect))
 
 
 def case_insensitive(dialect: str | None) -> bool:
@@ -87,7 +87,7 @@ class PhysicalIndex:
         return self._matches(ident, self._known) or [self._spelling(ident)[0]]
 
     def _named(self, ident: exp.Identifier, col: DatasetField) -> bool:
-        return bool(self._matches(ident, {self._spelling(exp.to_identifier(col.name))[0]: True}))
+        return bool(self._matches(ident, {self._spelling(column_identifier(col.name, dialect=self._sql_dialect))[0]: True}))
 
     def reader(self, ident: exp.Identifier) -> DatasetField | None:
         """The unfiltered base field reading ``ident``'s physical column, a same-named one first."""
@@ -176,7 +176,8 @@ def _masked_read_by_path(fields: list[DatasetField], *, dataset: str, dialect: s
         if name not in readers:
             found = PhysicalIndex(out, dialect=dialect).reader(exp.to_identifier(name))
             if found is None:
-                found = DatasetField(name=raw_name(name, taken={c.name for c in out}), expression=name, hidden=True)
+                found = DatasetField(name=raw_name(name, taken={c.name for c in out}),
+                                     expression=column_spelling(name, dialect=as_sql_dialect(dialect)), hidden=True)
                 out.append(found)
             readers[name] = found.name
         return readers[name]

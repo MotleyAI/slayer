@@ -127,6 +127,7 @@ from tests._reserved_alias_probe import (
     sa_statement_fails,
     unquoted_alias_failures,
 )
+from tests.integration import _column_names as column_names_fixture
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._consecutive_periods_calendar import (
     CALENDAR_CASES,
@@ -2264,6 +2265,43 @@ async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_names: _S
     ds = dollar_names.reader(schema_name=_DOLLAR.dollar_schema.lower())
     assert _values(ds, _CURRENT_SCHEMA) == [_DOLLAR.dollar_schema]
     await check_dollar_default_schema(ds, path=str(tmp_path), seed=_DOLLAR)
+
+
+# ---------------------------------------------------------------------------
+# Column names (spec: models/field-expressions)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def column_names(oracle: _Server) -> Iterator[DatasourceConfig]:
+    """A datasource connected as a user owning ``column_names.DDL``'s tables."""
+    with _seeded_user(oracle, column_names_fixture.DDL) as ds:
+        yield ds
+
+
+async def test_a_folded_dollar_column_reads_its_column(column_names: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/field-expressions › A folded name holding a dollar sign; › A dollar-sign column is ingested."""
+    await column_names_fixture.check_dollar_columns(column_names, path=str(tmp_path))
+
+
+async def test_a_folded_column_and_its_quoted_twin(column_names: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/field-expressions › A folded name and its quoted twin."""
+    await column_names_fixture.check_folded_and_quoted_twin(column_names, path=str(tmp_path))
+
+
+async def test_a_lone_quoted_lower_case_column_stays_exact(column_names: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/field-expressions › A lone quoted lower-case name stays exact."""
+    await column_names_fixture.check_lone_quoted_name(column_names, path=str(tmp_path))
+
+
+async def test_a_column_with_a_space_is_summed(column_names: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/field-expressions › A field reads its own column the same way in every position."""
+    await column_names_fixture.check_unit_price_column(column_names, path=str(tmp_path))
+
+
+async def test_keys_on_a_quoted_twin_key_its_field(column_names: DatasourceConfig, tmp_path) -> None:
+    """Spec: models/field-expressions › Every writer stores a field that reads back as its live column."""
+    await column_names_fixture.check_keyed_quoted_twin(column_names, path=str(tmp_path))
 
 
 # ---------------------------------------------------------------------------
