@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -23,6 +26,19 @@ _SIGNAL_PROOF_SLEEP = """
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
         time.sleep(20)
 """
+# Blocked before pytest-timeout arms its timer, so a setup slowed by host load cannot take the signal.
+_SIGNAL_PROOF_CONFTEST = textwrap.dedent("""
+    import signal
+
+    import pytest
+
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_protocol(item):
+        if item.name == "test_signal_proof":
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        return (yield)
+""")
 _FAILED_THEN_STUCK_TEARDOWN = """
     import signal
     import time
@@ -134,6 +150,7 @@ class TestStallReport:
         assert not [line for line in lines if busy in line]
 
     def test_crashed_test_leaves_the_in_flight_list(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_ok="""
             import time
 
@@ -343,6 +360,7 @@ class TestStackDump:
 
 class TestHardBound:
     def test_signal_proof_test_crashes_its_worker_alone(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_ok="""
             def test_one():
                 pass
@@ -429,6 +447,7 @@ class TestHardBound:
 
     @pytest.mark.parametrize("marker", ["timeout(1)", "timeout(timeout=1)", "timeout(timeout=1, method='signal')"])
     def test_marker_timeout_overrides_the_command_line(self, project: pytest.Pytester, marker: str) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_marked=f"""
             import signal
             import time
@@ -447,6 +466,27 @@ class TestHardBound:
         )
         assert _crashed(result, "test_marked.py::test_signal_proof"), result.outlines
         assert len(_reports(reports, r"hard-timeout-gw0-\d+\.txt")) == 1
+
+    def test_a_setup_slower_than_the_timeout_still_reaches_the_hard_bound(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
+        project.makepyfile(test_slow_setup="""
+            import time
+
+            import pytest
+
+
+            @pytest.fixture
+            def slow():
+                time.sleep(2)
+
+
+            def test_signal_proof(slow):
+                time.sleep(20)
+        """)
+        result = _run(
+            project, "-n", "1", "--timeout=1", "--hard-timeout-grace", "1", "--hang-report-dir", str(project.path / "reports"),
+        )
+        assert _crashed(result, "test_slow_setup.py::test_signal_proof"), result.outlines
 
     @pytest.mark.parametrize(("marker", "options"), [
         ("", ("--timeout=1", "-o", "timeout_func_only=true")),
@@ -559,6 +599,7 @@ class TestWorksteal:
         assert "test_block.py::test_blocks_b" in dump
 
     def test_hard_bound(self, project: pytest.Pytester) -> None:
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST)
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_ok="""
             def test_one():
                 pass
@@ -579,7 +620,7 @@ class TestWorksteal:
     def test_killed_worker_queue_is_redistributed_and_the_replacement_keeps_the_deadline(
         self, project: pytest.Pytester,
     ) -> None:
-        project.makeconftest("""
+        project.makeconftest(_SIGNAL_PROOF_CONFTEST + textwrap.dedent("""
             import time
             from pathlib import Path
 
@@ -588,7 +629,7 @@ class TestWorksteal:
                 workerinput = getattr(config, "workerinput", None)
                 name = "controller" if workerinput is None else workerinput["workerid"]
                 Path(str(config.rootpath)).joinpath(f"start-{name}.txt").write_text(repr(time.time()))
-        """)
+        """))
         queued = 80
         project.makepyfile(test_a_hang=_SIGNAL_PROOF_SLEEP, test_b_queue=f"""
             import time
@@ -653,3 +694,54 @@ def test_without_options_the_watchdog_is_inert(project: pytest.Pytester) -> None
         threads.append(json.loads((project.path / "threads.json").read_text()))
     assert threads[0] == threads[1]
     assert not [p for p in project.path.rglob("*.txt")]
+
+
+_HEADER = "Hard timeout: test_x.py::test_{}\n\n"
+_FRAMES = '  File "/repo/test_x.py", line 3 in test_{}\n'
+_PRINTED_REPORTS = {
+    "controller-100.txt": "In flight:\n  test_x.py::test_a (4.0s)\n\nThread 0x00007f0000000001 (most recent call first):\n"
+                          + _FRAMES.format("a"),
+    "gw0-200.txt": "Thread 0x00007f0000000002 (most recent call first):\n" + _FRAMES.format("a"),
+    "hard-timeout-gw0-200.txt": _HEADER.format("a"),
+    "hard-timeout-gw1-300.txt": _HEADER.format("b") + "Timeout (0:02:30)!\nThread 0x00007f0000000003 (most recent call first):\n"
+                                + _FRAMES.format("b"),
+    "hard-timeout-gw2-400.txt": _HEADER.format("c") + "Timeout (0:02:30)!\nCurrent thread 0x00007f0000000004 (most recent call first):\n"
+                                + _FRAMES.format("c"),
+    "hard-timeout-gw3-500.txt": _HEADER.format("d") + "Timeout (0:02:30)!\n",
+    "hard-timeout-gw4-600.txt": _HEADER.format("e") + "Timeout (0:02:30)!\nThread 0x00007f0000000005 (most",
+    "hard-timeout-gw5-700.txt": _HEADER.format("f") + "Timeout (0:02:30)!\nThread 0x00007f0000000006 (most recent call first):\n",
+    "hard-timeout-gw6-800.txt": "",
+}
+_LABELS = {
+    "hard-timeout-gw0-200.txt": "in flight when the step stopped",
+    "hard-timeout-gw1-300.txt": "hard timeout",
+    "hard-timeout-gw2-400.txt": "hard timeout",
+    "hard-timeout-gw3-500.txt": "hard timeout (dump truncated)",
+    "hard-timeout-gw4-600.txt": "hard timeout (dump truncated)",
+    "hard-timeout-gw5-700.txt": "hard timeout (dump truncated)",
+    "hard-timeout-gw6-800.txt": "no test in flight",
+}
+
+
+def _print_reports(directory: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "tests._hang_watchdog", "print", str(directory)],
+        cwd=_REPO_ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+
+class TestPrintedReports:
+    def test_each_report_is_printed_under_its_label(self, tmp_path: Path) -> None:
+        for name, text in _PRINTED_REPORTS.items():
+            (tmp_path / name).write_text(text)
+        done = _print_reports(tmp_path)
+        assert done.returncode == 0, done.stderr
+        expected = "".join(
+            f"===== {tmp_path / name}{f' [{_LABELS[name]}]' if name in _LABELS else ''}\n{text}"
+            for name, text in sorted(_PRINTED_REPORTS.items())
+        )
+        assert done.stdout == expected
+
+    def test_a_missing_directory_prints_nothing(self, tmp_path: Path) -> None:
+        done = _print_reports(tmp_path / "absent")
+        assert (done.returncode, done.stdout) == (0, ""), done.stderr

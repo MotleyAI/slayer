@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import warnings
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Generator, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import FrameType
@@ -32,11 +32,12 @@ from slayer.core.deprecation import (
     DeprecatedInputFutureWarning,
     deprecated_input,
     deprecations_ignored,
-    deprecations_on_one_line,
+    warnings_on_one_line,
     unshown,
 )
 from slayer.core.document_text import parse_document_text
-from slayer.core.errors import OssieQueryError, SlayerError
+from slayer.core.errors import MissingDriverError, OssieQueryError, SlayerError, UnresolvedEnvironmentVariableError
+from slayer.core.minting import mint
 from slayer.core.markdown import link_targets
 from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
 from slayer.core.format import encode_json, read_parameters
@@ -45,7 +46,9 @@ from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
 from slayer.core.vocabulary import ENTITY_KINDS, respelled_token
 from slayer.core.warnings import DeprecatedInputWarning, SlayerWarning
-from slayer.database.offline import compile_targets, offline_datasource, offline_document, require_driver
+from slayer.database.offline import (
+    compile_targets, offline_datasource, offline_document, require_driver, require_driver_as_written,
+)
 from slayer.cube.converter import CubeToSlayerConverter
 from slayer.cube.parser import parse_cube_project
 from slayer.cube.report import CubeConversionIssue, CubeConversionResult, CubeIssueCategory
@@ -92,7 +95,7 @@ from slayer.live_schema.schema_drift import (
 from slayer.inspect.service import InspectService
 from slayer.memories.service import MemoryService
 from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology_mapping, export_osi
-from slayer.osi.importer import import_osi
+from slayer.osi.importer import OsiImportResult, import_osi
 from slayer.ontology.documents import document_name
 from slayer.ontology.findings import OntologyFinding
 from slayer.live_schema.range_key_check import RangeKeyFinding
@@ -381,6 +384,8 @@ def _validation_error_line(exc: ValidationError) -> str:
 def _error_line(exc: Exception) -> str:
     """One stderr line: a strict refusal as its own message, a validation error's fields, a SLayer error's message
     after ``Error:``, else class + message + the ``--debug`` hint."""
+    if isinstance(exc, _RenderedFailure):
+        return str(exc)
     if isinstance(exc, OssieQueryError):
         return _one_line(str(exc))
     if isinstance(exc, ValidationError):
@@ -433,7 +438,7 @@ def main():
     parser = _build_parser()
     _assign_usage_tokens(parser)
     _add_debug_flags(parser)
-    with deprecations_on_one_line():
+    with warnings_on_one_line():
         args = parser.parse_args(_respelled_argv(sys.argv[1:]))
         token = getattr(args, "usage_token", None)
         guard = _TerminationGuard(token=token) if args.command in _SERVER_COMMANDS else None
@@ -2497,7 +2502,9 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
             print(f"\n{result.row_count} row(s)")
 
 
+#: What a scratch datasource name is minted from.
 _COMPILE_DATASOURCE = "compile"
+_STDIN = "standard input"
 
 
 def _check_compile_forms(args: argparse.Namespace) -> None:
@@ -2526,28 +2533,49 @@ def _holds_a_document(text: str) -> bool:
         return True
 
 
-def _model_documents(paths: Sequence[str]) -> list[str]:
-    """The text of each ``--model`` document; ``-`` is standard input, split at its ``---`` separators."""
-    out: list[str] = []
+class _ModelInput(BaseModel):
+    """One ``--model`` document: how the user gave it, its text, and their file (``None`` for standard input)."""
+
+    label: str
+    text: str
+    path: str | None = None
+
+
+def _model_inputs(paths: Sequence[str]) -> list[_ModelInput]:
+    """Each ``--model`` document; ``-`` is standard input, split at its ``---`` separators."""
+    out: list[_ModelInput] = []
     for path in paths:
         if path != "-":
-            out.append(_read_document(path))
+            out.append(_ModelInput(label=path, text=_read_document(path), path=path))
             continue
         documents = [d for d in _DOCUMENT_SEPARATOR.split(_statement_text("-")) if _holds_a_document(d)]
         if not documents:
             _fail("--model - read no document from standard input")
-        out += documents
+        out += [_ModelInput(label=_STDIN if len(documents) == 1 else f"{_STDIN} (document {n})", text=text)
+                for n, text in enumerate(documents, start=1)]
     return out
 
 
-def _declared_name(text: str) -> str | None:
-    """The ``name`` a document declares; ``None`` for one that does not read (its import reports why)."""
+def _document_data(text: str) -> dict:
+    """A document's top level; empty for one that does not read (its import reports why)."""
     try:
         data = parse_document_text(text)
     except ValueError:
-        return None
-    name = data.get("name") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _declared_name(text: str) -> str | None:
+    name = _document_data(text).get("name")
     return name if isinstance(name, str) else None
+
+
+def _declared_names(text: str) -> list[str]:
+    """The model and dataset names a document declares."""
+    data = _document_data(text)
+    datasets = data.get("datasets")
+    entries = [data, *(d for d in datasets if isinstance(d, dict))] if isinstance(datasets, list) else [data]
+    return [n for e in entries if isinstance(n := e.get("name"), str)]
 
 
 def _datasource_document(path: str) -> dict:
@@ -2564,48 +2592,124 @@ def _datasource_document(path: str) -> dict:
     return data
 
 
-def _write_datasource_document(*, data: dict, storage: YAMLStorage) -> None:
+def _write_datasource_document(*, data: dict, name: str, storage: YAMLStorage) -> None:
     os.makedirs(storage.datasources_dir, exist_ok=True)
-    with open(os.path.join(storage.datasources_dir, f"{_COMPILE_DATASOURCE}.yaml"), "w", encoding="utf-8") as fh:
-        yaml.safe_dump({**data, "name": _COMPILE_DATASOURCE}, fh, sort_keys=False, allow_unicode=True)
+    with open(os.path.join(storage.datasources_dir, f"{name}.yaml"), "w", encoding="utf-8") as fh:
+        yaml.safe_dump({**data, "name": name}, fh, sort_keys=False, allow_unicode=True)
 
 
-async def _stored_datasource(data: dict, *, storage: YAMLStorage) -> DatasourceConfig:
-    """``data`` stored as the scratch store's datasource document, read back as a YAML store reads its datasources."""
-    await asyncio.to_thread(_write_datasource_document, data=data, storage=storage)
-    with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
-        read = await storage.get_datasource(_COMPILE_DATASOURCE)
+async def _stored_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> DatasourceConfig:
+    """``data`` stored as the scratch store's datasource ``name``, read back as a YAML store reads its datasources."""
+    await asyncio.to_thread(_write_datasource_document, data=data, name=name, storage=storage)
+    try:
+        with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
+            read = await storage.get_datasource(name)
+    except UnresolvedEnvironmentVariableError as exc:
+        _fail(f"--datasource {path}: unresolved environment variable(s): {', '.join(exc.variables)}")
     if read is None:
-        _fail("--datasource holds no datasource document")
+        _fail(f"--datasource {path} holds no datasource document")
     return read
 
 
-async def _compile_store(args: argparse.Namespace, *, storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
-    """The scratch store filled: the target's datasource, then every ``--model`` document under its own name."""
-    if args.dialect is not None:
-        await storage.save_datasource(offline_datasource(name=_COMPILE_DATASOURCE, ds_type=args.dialect))
-    else:
-        data = _datasource_document(args.datasource)
-        read = await _stored_datasource(
-            data if args.connect else offline_document(data, name=_COMPILE_DATASOURCE), storage=storage)
-        if args.connect:
+@contextlib.contextmanager
+def _compile_driver(path: str) -> Generator[None]:
+    """A missing driver re-raised naming the ``--datasource`` file, hinting the ``uvx`` run that installs it."""
+    try:
+        yield
+    except MissingDriverError as exc:
+        hint = f"uvx --from 'motley-slayer[{exc.install_extra}]' slayer compile …" if exc.install_extra else exc.hint
+        raise MissingDriverError(datasource_name=path, ds_type=exc.ds_type, missing=exc.missing, hint=hint,
+                                 detail=exc.detail, install_extra=exc.install_extra) from exc
+
+
+async def _connected_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> None:
+    """``--connect``'s datasource stored, its driver checked first from the document as written."""
+    with _compile_driver(path):
+        probed = require_driver_as_written(document=data, name=name)
+    read = await _stored_datasource(data=data, name=name, path=path, storage=storage)
+    if not probed:
+        with _compile_driver(path):
             require_driver(read)
-        else:
-            await storage.save_datasource(offline_datasource(
-                name=_COMPILE_DATASOURCE, ds_type=data["type"], settings=read.model_dump(exclude_none=True)))
-    documents = _model_documents(args.model)
-    names = [_declared_name(text) for text in documents]
-    clashes = sorted({n for n in names if n is not None and names.count(n) > 1})
+
+
+async def _compile_store(args: argparse.Namespace, *, data: dict | None, inputs: Sequence[_ModelInput], name: str,
+                         storage: YAMLStorage, scratch: str, engine: SlayerQueryEngine) -> None:
+    """The scratch store filled: the target's datasource ``name``, then every ``--model`` document under its own
+    name, imported from the user's file (standard input's from a scratch copy)."""
+    if data is None:
+        await storage.save_datasource(offline_datasource(name=name, ds_type=args.dialect))
+    elif args.connect:
+        await _connected_datasource(data=data, name=name, path=args.datasource, storage=storage)
+    else:
+        read = await _stored_datasource(data=offline_document(document=data, name=name), name=name, path=args.datasource,
+                                        storage=storage)
+        await storage.save_datasource(offline_datasource(
+            name=name, ds_type=data["type"], settings=read.model_dump(exclude_none=True)))
+    names = [n for i in inputs if (n := _declared_name(i.text)) is not None]
+    clashes = sorted({n for n in names if names.count(n) > 1})
     if clashes:
         _fail(f"two --model documents are named {', '.join(repr(n) for n in clashes)}")
-    folder = Path(scratch, "models")
-    folder.mkdir()
-    for n, text in enumerate(documents):
-        path = folder / f"model_{n}.ossie.yaml"
-        path.write_text(text, encoding="utf-8")
-        result = await import_osi(storage=engine.storage, path=path, data_source=_COMPILE_DATASOURCE, engine=engine)
+    folder = Path(scratch, "stdin")
+    for n, model in enumerate(inputs):
+        path = Path(model.path) if model.path is not None else folder / f"stdin_{n}.ossie.yaml"
+        if model.path is None:
+            folder.mkdir(exist_ok=True)
+            path.write_text(model.text, encoding="utf-8")
+        result = await import_osi(storage=engine.storage, path=path, data_source=name, engine=engine)
         if result.refused or not result.stored:
-            _fail(result.render_report())
+            _fail(_import_failure(result=result, label=model.label, copy=None if model.path is not None else path.name))
+
+
+def _import_failure(*, result: OsiImportResult, label: str, copy: str | None) -> str:
+    """A refused ``--model`` document's reasons, named as the user gave it; ``copy``, its scratch file's name, never
+    shown."""
+    reasons = [r.replace(copy, label) if copy is not None else r for refusal in result.refused for r in refusal.reasons]
+    if not reasons:
+        return f"--model {label}: {result.render_report()}"
+    return f"--model {label} is refused: " + "; ".join(reasons)
+
+
+class _ShownAs(BaseModel):
+    """Internal names, each shown to the user as the text given for it."""
+
+    names: dict[str, str]
+
+    def __call__(self, text: str) -> str:
+        for name, shown in self.names.items():
+            text = text.replace(repr(name), shown).replace(f'"{name}"', shown)
+        return text
+
+
+class _ShownStream:
+    """A text stream writing through ``shown``."""
+
+    def __init__(self, inner: Any, shown: _ShownAs) -> None:
+        self._inner, self._shown = inner, shown
+
+    def write(self, text: str) -> int:
+        return self._inner.write(self._shown(text))
+
+    def __getattr__(self, attribute: str) -> Any:
+        return getattr(self._inner, attribute)
+
+
+class _RenderedFailure(SlayerError):
+    """A failure whose error line is already rendered."""
+
+
+@contextlib.contextmanager
+def _output_shown_as(*, shown: _ShownAs, debug: bool) -> Generator[None]:
+    """Within the block, stderr and the command's error line show names through ``shown``."""
+    inner = sys.stderr
+    sys.stderr = _ShownStream(inner=inner, shown=shown)
+    try:
+        yield
+    except Exception as exc:
+        if debug:
+            raise
+        raise _RenderedFailure(shown(_error_line(exc))) from exc
+    finally:
+        sys.stderr = inner
 
 
 def _compile_query_args(args: argparse.Namespace) -> argparse.Namespace:
@@ -2622,11 +2726,17 @@ def _run_compile(args: argparse.Namespace) -> None:
     """``slayer compile``: the documents in a scratch store, removed on exit, then ``slayer query``'s dry run on an
     offline engine (a connected one with ``--connect``); the configured storage is never opened."""
     variables = _parse_cli_variables(args)
-    with tempfile.TemporaryDirectory(prefix="slayer-compile-") as scratch:
+    data = _datasource_document(args.datasource) if args.datasource is not None else None
+    inputs = _model_inputs(args.model)
+    name = mint(base=_COMPILE_DATASOURCE, taken=[n for i in inputs for n in _declared_names(i.text)])
+    target = f"--datasource {args.datasource}" if data is not None else f"--dialect {args.dialect}"
+    with tempfile.TemporaryDirectory(prefix="slayer-compile-") as scratch, \
+            _output_shown_as(shown=_ShownAs(names={name: target}), debug=args.debug):
         storage = YAMLStorage(base_dir=os.path.join(scratch, "store"), embeddings=False)
         engine = SlayerQueryEngine(storage=storage, offline=not args.connect)
         try:
-            engine.run_sync(_compile_store(args, storage=storage, scratch=scratch, engine=engine))
+            engine.run_sync(_compile_store(args, data=data, inputs=inputs, name=name, storage=storage,
+                                           scratch=scratch, engine=engine))
             _query_on(_compile_query_args(args), engine=engine, variables=variables)
         finally:
             engine.close()

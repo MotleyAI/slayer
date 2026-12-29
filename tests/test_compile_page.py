@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from tests._cli_inprocess import run_cli_in_process
 from tests._compile_fixtures import TYPED_SHOP_MODEL
 from tests._compile_page import checked_commands, page_failures
 
@@ -63,3 +65,31 @@ def test_a_command_with_no_output_block_fails_the_check() -> None:
     page = f'```yaml title="shop.ossie.yaml"\n{TYPED_SHOP_MODEL}```\n\n```bash\nslayer compile --model x\n```\n'
     [failure] = page_failures("docs/x.md", page)
     assert "no sql or text block follows" in failure
+
+
+def test_a_command_marked_no_output_is_not_run() -> None:
+    page = (f'```yaml title="shop.ossie.yaml"\n{TYPED_SHOP_MODEL}```\n\n<!-- compile-check: no-output -->\n'
+            "```bash\nslayer compile --model x\n```\n")
+    assert page_failures("docs/x.md", page) == []
+    assert checked_commands(page) == []
+
+
+def test_a_marked_command_followed_by_output_fails_the_check() -> None:
+    command = f"slayer compile --model shop.ossie.yaml --dialect duckdb --json {QUERY}"
+    page = _page(command, "sql", "SELECT 1").replace("Run it:\n\n", "Run it:\n\n<!-- compile-check: no-output -->\n")
+    [failure] = page_failures("docs/x.md", page)
+    assert "marked no-output, but an output block follows" in failure
+
+
+
+def test_a_quoted_argument_may_span_lines(tmp_path: Path) -> None:
+    model = tmp_path / "shop.ossie.yaml"
+    model.write_text(TYPED_SHOP_MODEL, encoding="utf-8")
+    expected = run_cli_in_process(["compile", "--model", str(model), "--dialect", "duckdb", "--json",
+                                   json.dumps({"dimensions": ["orders.id"], "metrics": ["orders.order_count"]})])
+    assert expected.returncode == 0, expected.stderr
+    spanning = ("slayer compile --model shop.ossie.yaml --dialect duckdb --json '{\n"
+                '  "dimensions": ["orders.id"],\n  "metrics": ["orders.order_count"]\n}\'')
+    page = _page(spanning, "sql", expected.stdout.strip())
+    assert page_failures("docs/x.md", page) == []
+    assert len(checked_commands(page)) == 1

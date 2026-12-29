@@ -103,7 +103,7 @@ NATIVE = {
 OSSIE_L2_TEXT = ("OssieL2RefusalError: sum_sal: a bare measure is evaluated as AGG of it only under the slayer "
                  "conformance\n  at SELECT\n  suggestion: AGG(sum_sal)")
 OSSIE_L3_TEXT = ("OssieQueryError: E_NAME_NOT_FOUND: 'orders.no_such_metric' names no field or metric of the model "
-                 "'wide_table'\n  suggestion: reference a field or metric as dataset.name, or a model-scoped metric by "
+                 "'retail_model'\n  suggestion: reference a field or metric as dataset.name, or a model-scoped metric by "
                  "its bare name")
 
 

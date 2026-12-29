@@ -280,7 +280,7 @@ def test_an_unreachable_target_is_settled_without_walking_every_path() -> None:
         steps += [_Step(source=f"n{i}", target=f"l{i}", name=f"a{i}"), _Step(source=f"n{i}", target=f"r{i}", name=f"b{i}"),
                   _Step(source=f"l{i}", target=f"n{i + 1}", name=f"c{i}"),
                   _Step(source=f"r{i}", target=f"n{i + 1}", name=f"d{i}")]
-    model = _Model(data_source=DS, datasets={}, metrics=[], steps=steps)
+    model = _Model(name=DS, data_source=DS, datasets={}, metrics=[], steps=steps)
     start = time.monotonic()
     assert model.paths("n0", "elsewhere") == []
     left = [f"{x}{i}" for i in range(n - 1) for x in ("a", "c")]
@@ -297,7 +297,7 @@ def test_a_cycle_back_to_the_source_is_not_walked() -> None:
                   _Step(source=f"l{i}", target=f"n{i + 1}", name=f"c{i}"),
                   _Step(source=f"r{i}", target=f"n{i + 1}", name=f"d{i}")]
     steps += [_Step(source=f"n{n}", target="n0", name="back"), _Step(source="n0", target="goal", name="direct")]
-    model = _Model(data_source=DS, datasets={}, metrics=[], steps=steps)
+    model = _Model(name=DS, data_source=DS, datasets={}, metrics=[], steps=steps)
     start = time.monotonic()
     assert model.paths("n0", "goal") == [["direct"]]
     assert time.monotonic() - start < 1

@@ -13,7 +13,6 @@ import contextlib
 import contextvars
 import functools
 import inspect
-import sys
 from collections.abc import Generator
 from typing import Any, Callable, Optional
 
@@ -54,6 +53,19 @@ _IN_VALUE_LAYER: contextvars.ContextVar[bool] = contextvars.ContextVar("in_value
 
 _VIOLATIONS: list[str] = []
 _OBSERVERS: list[list[tuple[str, str]]] = []
+_GUARDS = render_law.LawGuards()
+
+
+def armed() -> bool:
+    return _GUARDS.armed
+
+
+def arm() -> None:
+    _GUARDS.armed = True
+
+
+def disarm() -> None:
+    _GUARDS.armed = False
 
 
 class StatementReparsed(AssertionError):
@@ -99,7 +111,7 @@ def outside_execution() -> Generator[None]:
 
 def _record(text: Any, *, kind: str) -> None:
     rendered = _RENDERED.get()
-    if rendered is None or _IN_VALUE_LAYER.get() or not isinstance(text, str):
+    if rendered is None or not _GUARDS.armed or _IN_VALUE_LAYER.get() or not isinstance(text, str):
         return
     rendered.add(text)
     for seen in _OBSERVERS:
@@ -108,7 +120,7 @@ def _record(text: Any, *, kind: str) -> None:
 
 def _check(sql: Any) -> None:
     rendered = _RENDERED.get()
-    if rendered is None or _IN_VALIDATOR.get() or not isinstance(sql, str) or sql not in rendered:
+    if rendered is None or not _GUARDS.armed or _IN_VALIDATOR.get() or not isinstance(sql, str) or sql not in rendered:
         return
     message = f"an execution parsed SQL it rendered; read or rewrite the statement tree instead:\n{sql}"
     _VIOLATIONS.append(message)
@@ -125,7 +137,7 @@ def guard_entry(fn: Callable) -> Callable:
     """``fn`` as an execution: nested entries share the outermost one's record."""
     if inspect.iscoroutinefunction(fn):
         async def async_entry(*args, **kwargs):
-            if _RENDERED.get() is not None:
+            if not _GUARDS.armed or _RENDERED.get() is not None:
                 return await fn(*args, **kwargs)
             token = _RENDERED.set(set())
             try:
@@ -135,7 +147,7 @@ def guard_entry(fn: Callable) -> Callable:
         return _marked(fn, "entry", async_entry)
 
     def entry(*args, **kwargs):
-        if _RENDERED.get() is not None:
+        if not _GUARDS.armed or _RENDERED.get() is not None:
             return fn(*args, **kwargs)
         token = _RENDERED.set(set())
         try:
@@ -216,22 +228,12 @@ def _guarded_parse_into(original: Callable) -> Callable:
     return _marked(original, "Dialect.parse_into", parse_into)
 
 
-def _replace(mp: pytest.MonkeyPatch, *, owner: Any, attr: str, current: Callable, guarded: Callable) -> None:
-    mp.setattr(owner, attr, guarded)
-    if inspect.ismodule(owner):
-        # copy(), not list(items()): a GC finalizer can import mid-iteration.
-        for mod_name, mod in sys.modules.copy().items():
-            if mod_name.startswith("slayer.") and vars(mod).get(attr) is current:
-                mp.setattr(mod, attr, guarded)
-
-
 def install(mp: pytest.MonkeyPatch) -> list[str]:
-    """Guard every engine entry, validator, finisher and value-layer render, plus sqlglot's parse and
-    render entries. Returns the targets that could not be resolved."""
-    _VIOLATIONS.clear()
+    """Guard every engine entry, validator, finisher and value-layer render (and their by-name imports), plus
+    sqlglot's parse and render entries. Idempotent; returns the targets that could not be resolved."""
     missing: list[str] = []
     for name in entry_points():
-        mp.setattr(SlayerQueryEngine, name, guard_entry(vars(SlayerQueryEngine)[name]))
+        _GUARDS.guard(mp, owner=SlayerQueryEngine, attr=name, wrap=guard_entry)
     for targets, guard in ((VALIDATORS, guard_validator), (FINISHERS, guard_finisher),
                            (VALUE_LAYER_EXEMPT, guard_value_layer), (AUTHORING_RENDERS, guard_value_layer)):
         for module_name, qualname in targets:
@@ -239,11 +241,12 @@ def install(mp: pytest.MonkeyPatch) -> list[str]:
             if target is None:
                 missing.append(f"{module_name}.{qualname}")
                 continue
-            owner, attr, fn = target
-            _replace(mp, owner=owner, attr=attr, current=fn, guarded=guard(fn))
-    mp.setattr(Dialect, "generate", _guarded_generate(Dialect.generate))
-    mp.setattr(Dialect, "parse", _guarded_parse(Dialect.parse))
-    mp.setattr(Dialect, "parse_into", _guarded_parse_into(Dialect.parse_into))
+            owner, attr, _ = target
+            _GUARDS.guard(mp, owner=owner, attr=attr, wrap=guard)
+    _GUARDS.guard_copies(mp)
+    _GUARDS.guard(mp, owner=Dialect, attr="generate", wrap=_guarded_generate)
+    _GUARDS.guard(mp, owner=Dialect, attr="parse", wrap=_guarded_parse)
+    _GUARDS.guard(mp, owner=Dialect, attr="parse_into", wrap=_guarded_parse_into)
     return missing
 
 
@@ -255,7 +258,10 @@ __all__ = [
     "outside_execution",
     "VALIDATORS",
     "VALUE_LAYER_EXEMPT",
+    "arm",
+    "armed",
     "as_database",
+    "disarm",
     "entry_points",
     "guard_entry",
     "guard_finisher",

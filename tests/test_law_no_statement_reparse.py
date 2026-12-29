@@ -128,26 +128,36 @@ class TestTargets:
         assert getattr(fn, law.GUARD_MARK, None) == "build_flat_rename_wrapper"
 
     def test_install_survives_an_import_during_its_module_scan(self) -> None:
-        # A finalizer run by GC mid-scan may import, growing sys.modules.
+        # A finalizer run by GC mid-scan may import, growing sys.modules; each import holds a by-name copy.
+        target = law.resolve("slayer.sql.stage_wrapper", "build_flat_rename_wrapper")
+        assert target is not None
+        _, attr, guard = target
         added: list[str] = []
 
         def _import_on_gc(phase: str, _info: dict) -> None:
             if phase == "start":
-                added.append(f"_law_gc_probe_{len(added)}")
-                sys.modules[added[-1]] = types.ModuleType(added[-1])
+                added.append(f"slayer._law_gc_probe_{len(added)}")
+                module = types.ModuleType(added[-1])
+                setattr(module, attr, inspect.unwrap(guard))
+                sys.modules[added[-1]] = module
 
         threshold = gc.get_threshold()
         gc.callbacks.append(_import_on_gc)
         gc.set_threshold(1)
         try:
             with pytest.MonkeyPatch.context() as mp:
-                law.install(mp)
+                try:
+                    law.install(mp)
+                finally:
+                    gc.set_threshold(*threshold)
+                    gc.callbacks.remove(_import_on_gc)
+                law.install(mp)  # the next test's scan
+                unguarded = [name for name in added if getattr(getattr(sys.modules[name], attr), law.GUARD_MARK, None) is None]
         finally:
-            gc.set_threshold(*threshold)
-            gc.callbacks.remove(_import_on_gc)
             for name in added:
                 sys.modules.pop(name, None)
         assert added
+        assert unguarded == []
 
 
 class TestEngine:
