@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
+from sqlglot import exp
 from sqlglot.errors import SqlglotError
 from sqlglot.tokenizer_core import TokenType
 from sqlglot.tokens import Tokenizer
@@ -56,7 +57,7 @@ from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_
 from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, match_name, qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core import vocabulary
@@ -176,6 +177,18 @@ def physical_column_sql(*, sql: str | None, name: str) -> str:
     """The unquoted physical identifier of a base field, else ``name``."""
     return (unquoted_identifier(sql) if sql is not None else None) or name
 
+
+def column_identifier(name: str, *, dialect: "SqlDialect | None") -> exp.Identifier:
+    """The column ``name`` denotes, as an identifier: unquoted when it is a plain identifier of ``dialect`` (else of
+    the default rule) holding no upper-case letter, so the database folds it; else quoted, read exactly."""
+    plain = dialect.reads_unquoted(name) if dialect is not None else is_regular_name(name)
+    return exp.Identifier(this=name, quoted=not plain or any(c.isupper() for c in name))
+
+
+def denoted_column(name: str, *, dialect: "SqlDialect | None") -> str:
+    """The exact name of the column ``name`` denotes on ``dialect``."""
+    ident = column_identifier(name, dialect=dialect)
+    return name if ident.quoted or dialect is None else dialect.unquoted_identifier(name)
 
 
 def check_element_type(*, name: str, data_type: DataType | None, element_type: DataType | None) -> None:
@@ -793,6 +806,25 @@ class DatasetField(DatasetPart):
         """Whether this base field quotes its physical name (an exact-case name)."""
         reading = column_reading(self.definition_sql) if self.definition_sql is not None else None
         return self.is_base and (self._exact or (reading is not None and reading[1]))
+
+    def column(self, dialect: "SqlDialect | None") -> exp.Identifier:
+        """The source column this base field reads on ``dialect``; raises on an expression field."""
+        name = self.physical_name
+        if self.physical_quoted:
+            return exp.Identifier(this=name, quoted=True)
+        return column_identifier(name, dialect=dialect)
+
+    def column_name(self, dialect: "SqlDialect | None") -> str:
+        """The exact name of the source column this base field reads on ``dialect``."""
+        ident = self.column(dialect)
+        return ident.name if ident.quoted or dialect is None else dialect.unquoted_identifier(ident.name)
+
+    def running_sql(self, dialect: "SqlDialect | None") -> str:
+        """The SQL this field's value reads on ``dialect``: its definition, else its own column."""
+        text = self.definition_sql
+        if text is not None:
+            return text
+        return self.column(dialect).sql(dialect=dialect.sqlglot_name if dialect is not None else None)
 
     def exactly_spelled(self) -> "DatasetField":
         """A copy reading its column by its exact spelling, as SLayer declares its own relations' columns."""

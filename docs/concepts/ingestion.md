@@ -395,7 +395,8 @@ Where the type loses detail, the field also keeps the database's own type in `db
 
 - **Ingestion never deletes.** Removed columns and tables are reported as drift until you apply it.
 - **Your edits stay.** A re-run never replaces a description, label, format or cardinality you set.
-- **Views get no relationships.** They have no keys to read.
+- **A column with a space, a dot or punctuation keeps its name.** Query it [quoted](references.md#names):
+  `t."Unit Price"`.
 - **Sample values are not read during ingestion.** They load on the first `inspect` of a field, or with
   `slayer datasources refresh-samples`. See [Search](search.md#sample-value-cache).
 - **New and changed datasets can be found by meaning after each run,** when

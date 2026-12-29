@@ -312,7 +312,7 @@ def derived_key(field: DatasetField) -> Optional[DerivedKey]:
     """How relationship key ``field`` is read: ``None`` for its physical column."""
     if field.windowed:
         return WindowedKey(field=field.name)
-    return None if field.is_base else ComputedKey(text=field.definition_sql or field.name)
+    return None if field.is_base else ComputedKey(text=field.running_sql(None))
 
 
 class KeyArgs(TypedDict):
