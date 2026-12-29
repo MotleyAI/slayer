@@ -157,6 +157,7 @@ from tests.integration._dev2015_server import (
 from tests.integration._json_cells import check_json_cells
 from tests.integration._live_env import skip_unavailable
 from tests.integration._one_request import MARKERS, PATHS
+from tests.integration._oracle_datafiles import oracle_container_kwargs
 from tests.integration._tier2_smoke import assert_fails_cleanly, ingest_and_aggregate
 
 pytest.importorskip("testcontainers.oracle")
@@ -316,7 +317,8 @@ def _await_read_only_reads(*, tables: Iterable[str], **connect: Any) -> None:
 def oracle(request: pytest.FixtureRequest) -> Iterator[_Server]:
     release = _IMAGES[request.param]
     try:
-        container = OracleDbContainer(request.param, username=_USER, password=_PASSWORD).start()
+        container = OracleDbContainer(request.param, username=_USER, password=_PASSWORD,
+                                      **oracle_container_kwargs()).start()
     except Exception as exc:  # noqa: BLE001 — any start failure is an unavailable environment
         skip_unavailable(f"Oracle {request.param} did not start: {exc}")
     try:
