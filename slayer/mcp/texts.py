@@ -52,7 +52,7 @@ FUNCTION_NAMES_ARGUMENT = (
 )
 
 
-def check_ablation_switches(flavor: McpFlavor, switches: Mapping[str, bool | None]) -> None:
+def check_ablation_switches(*, flavor: McpFlavor, switches: Mapping[str, bool | None]) -> None:
     """Refuse an ablation switch, on or off, on a server not of the ``sql`` flavour."""
     given = [name for name, value in switches.items() if value is not None]
     if given and flavor is not McpFlavor.SQL:
@@ -63,21 +63,25 @@ def server_instructions(*, flavor: McpFlavor, tools: frozenset[str], read_only: 
                         capability_list: bool = False) -> str:
     """The cross-tool workflow and the one-query rule, naming only ``tools``; with ``capability_list``, the SQL
     flavour's capability line."""
-    lines = [
-        "SLayer is a semantic layer: describe the data you want, and it writes and runs the SQL, joins included.",
-        "To answer a question: search(question='...') finds datasets and saved learnings; inspect the dataset; then "
-        "make one query call with a query object as `query`.",
-        "One question is one query: a single query puts several grains on one row (shares of a total, ranks, top N "
-        "per group), compares periods, nests aggregates and aggregates joined datasets without double counting. "
-        "Never split an answer into several queries or combine their results yourself.",
-        "Help: inspect(reference=['help:intro', 'help:aggregations', 'help:transforms', 'help:time', "
-        f"'help:relationships', '{SHAPE_TOPIC[flavor]}'], entity_type='help').",
-    ] if flavor is McpFlavor.JSON else [
-        "SLayer answers questions over datasets that know their relationships and metrics. search(question='…') "
-        "finds datasets and saved notes; inspect a dataset for its fields; then answer with one query(sql=…) "
-        "statement.",
-        *([CAPABILITY_LINE] if capability_list else []),
-    ]
+    if flavor is McpFlavor.JSON:
+        lines = [
+            "SLayer is a semantic layer: describe the data you want, and it writes and runs the SQL, joins included.",
+            "To answer a question: search(question='...') finds datasets and saved learnings; inspect the dataset; then "
+            "make one query call with a query object as `query`.",
+            "One question is one query: a single query puts several grains on one row (shares of a total, ranks, top N "
+            "per group), compares periods, nests aggregates and aggregates joined datasets without double counting. "
+            "Never split an answer into several queries or combine their results yourself.",
+            "Help: inspect(reference=['help:intro', 'help:aggregations', 'help:transforms', 'help:time', "
+            f"'help:relationships', '{SHAPE_TOPIC[flavor]}'], entity_type='help').",
+        ]
+    else:
+        lines = [
+            "SLayer answers questions over datasets that know their relationships and metrics. search(question='…') "
+            "finds datasets and saved notes; inspect a dataset for its fields; then answer with one query(sql=…) "
+            "statement.",
+        ]
+        if capability_list:
+            lines.append(CAPABILITY_LINE)
     if set(_CONNECT) <= tools:
         lines.append(f"To connect a database: {' → '.join(_CONNECT)}.")
     if read_only:

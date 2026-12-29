@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from slayer.core import errors
@@ -62,6 +64,23 @@ async def test_an_operand_that_is_no_field(lists: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+@pytest.mark.parametrize("text", [
+    "SELECT id FROM customers WHERE COALESCE(tags, tags) = 'a'",
+    "SELECT id FROM customers WHERE COALESCE(tags, tags) IN ('a', 'b')",
+], ids=["membership", "in"])
+async def test_a_no_field_operand_names_no_spelling(lists: SlayerQueryEngine, text: str) -> None:
+    fix = fix_text(await list_refusal(lists, text))
+    assert "coalesce" not in fix.lower(), fix
+
+
+@MODULE_LOOP
+async def test_the_element_alias_is_one_the_statement_does_not_use(lists: SlayerQueryEngine) -> None:
+    fix = fix_text(await list_refusal(lists, "SELECT AVG(e.ratings) AS a FROM products e"))
+    assert "UNNEST(e.ratings) AS e2" in fix, fix
+    assert "AVG(e2)" in fix, fix
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("text", "operation"), [
     ("SELECT tags AS tag, COUNT(*) AS n FROM customers GROUP BY 1", "group"),
     ("SELECT COUNT(DISTINCT tags) AS n FROM customers", "count_distinct"),
@@ -74,6 +93,7 @@ async def test_a_whole_list_warns_in_sql_terms(lists: SlayerQueryEngine, text: s
     message = warning.human_message()
     assert "CROSS JOIN UNNEST(tags)" in message, message
     assert "tags.value" not in message, message
+    assert re.search(r"\([^()]*CROSS JOIN", message) is None, message
 
 
 @MODULE_LOOP

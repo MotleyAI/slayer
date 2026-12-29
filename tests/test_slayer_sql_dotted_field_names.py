@@ -91,6 +91,26 @@ async def test_another_fields_member(lists: SlayerQueryEngine, text: str, name: 
 
 
 @MODULE_LOOP
+async def test_a_joined_fields_month(lists: SlayerQueryEngine) -> None:
+    shown = await _column_refusal(lists, "SELECT o.order_date.month AS m, COUNT(*) AS n FROM orders o JOIN customers c "
+                                         "ON c.id = o.customer_id GROUP BY 1", name="o.order_date.month")
+    assert "date_trunc('month', o.order_date)" in shown, shown
+
+
+@MODULE_LOOP
+async def test_a_joined_list_path_reads_as_before(lists: SlayerQueryEngine) -> None:
+    response = await run(lists, "SELECT c.tags.value AS t, COUNT(*) AS n FROM orders o JOIN customers c "
+                                "ON c.id = o.customer_id GROUP BY 1 ORDER BY 1")
+    assert [r["t"] for r in response.data] == ["a", "b"]
+
+
+@MODULE_LOOP
+async def test_a_quoted_field_stays_quoted(lists: SlayerQueryEngine) -> None:
+    shown = await _column_refusal(lists, 'SELECT "order_date".month AS m FROM orders', name="order_date.month")
+    assert """date_trunc('month', "order_date")""" in shown, shown
+
+
+@MODULE_LOOP
 async def test_a_relation_alias_that_is_also_a_field_name(lists: SlayerQueryEngine) -> None:
     response = await run(lists, "SELECT c.name FROM orders JOIN customers c ON c.id = orders.customer_id "
                                 "ORDER BY c.name")
@@ -118,3 +138,9 @@ async def test_from_a_list_field(lists: SlayerQueryEngine) -> None:
     assert "list" in shown, shown
     assert "CROSS JOIN UNNEST(customers.tags)" in shown, shown
     assert GUESS not in shown, shown
+
+
+@MODULE_LOOP
+async def test_from_a_quoted_list_field(lists: SlayerQueryEngine) -> None:
+    refused = await refusal(lists, 'SELECT tier FROM "customers".tags', error(RELATION_ERROR))
+    assert 'CROSS JOIN UNNEST("customers".tags)' in fix_text(refused), fix_text(refused)

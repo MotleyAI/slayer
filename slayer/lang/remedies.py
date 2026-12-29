@@ -20,8 +20,8 @@ _SPLIT = "split the condition into AND-ed conditions that each resolve in one ty
 _RAW_ROWS = "aggregate the statement with GROUP BY"
 
 
-def _unnest(remedy: Remedy) -> str:
-    return f"add CROSS JOIN UNNEST({_subject(remedy)}) AS e to FROM"
+def _unnest(remedy: Remedy, element: str) -> str:
+    return f"add CROSS JOIN UNNEST({_subject(remedy)}) AS {element} to FROM"
 
 
 def _subject(remedy: Remedy) -> str:
@@ -74,23 +74,31 @@ _SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                           f"{r.reference(1, '<field>')})) — add {r.reference(1, '<field>')} to GROUP "
                                           f"BY, or compute it in an earlier CTE or subquery."),
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_subject(r)}.",
-    RemedyKind.LIST_AGGREGATE: lambda r: f"Aggregate its elements: {_unnest(r)}, then {r.reference(1, 'op').upper()}(e).",
-    RemedyKind.LIST_ORDERED_COMPARISON: lambda r: f"Compare whole lists with = or <>, or its elements: {_unnest(r)}, then compare e.",
-    RemedyKind.LIST_MEMBERSHIP: lambda r: (f"Test membership with {r.reference(1, 'contains')}({_subject(r)}, x), "
-                                           f"compare it with another list, or compare its elements: {_unnest(r)}, then "
-                                           f"compare e."),
-    RemedyKind.LIST_ELEMENT_COMPARISON: lambda r: f"Compare its elements: {_unnest(r)}, then compare e.",
-    RemedyKind.LIST_IN: lambda r: (f"Use contains_any({_subject(r)}, [...]), compare whole lists with {_subject(r)} IN "
-                                   f"([...], [...]), or filter its elements: {_unnest(r)}, then filter e IN (...)."),
-    RemedyKind.LIST_ARGUMENT: lambda r: f"Pass its elements: {_unnest(r)}, then pass e; or use contains / length.",
-    RemedyKind.LIST_ORDER_KEY: lambda r: (f"Order by a scalar field, by length({_subject(r)}), or by its elements: "
-                                          f"{_unnest(r)}, then order by e."),
+}
+
+#: Each list remedy as a statement's fix, the list's elements read as the element alias given.
+_SQL_LIST_REMEDIES: dict[RemedyKind, Callable[[Remedy, str], str]] = {
+    RemedyKind.LIST_AGGREGATE: lambda r, e: (f"Aggregate its elements: {_unnest(r, e)}, then "
+                                             f"{r.reference(index=1, default='op').upper()}({e})."),
+    RemedyKind.LIST_ORDERED_COMPARISON: lambda r, e: (f"Compare whole lists with = or <>, or its elements: "
+                                                      f"{_unnest(r, e)}, then compare {e}."),
+    RemedyKind.LIST_MEMBERSHIP: lambda r, e: (f"Test membership with {r.reference(index=1, default='contains')}("
+                                              f"{_subject(r)}, x), compare it with another list, or compare its "
+                                              f"elements: {_unnest(r, e)}, then compare {e}."),
+    RemedyKind.LIST_ELEMENT_COMPARISON: lambda r, e: f"Compare its elements: {_unnest(r, e)}, then compare {e}.",
+    RemedyKind.LIST_IN: lambda r, e: (f"Use contains_any({_subject(r)}, [...]), compare whole lists with {_subject(r)} "
+                                      f"IN ([...], [...]), or filter its elements: {_unnest(r, e)}, then filter {e} IN "
+                                      f"(...)."),
+    RemedyKind.LIST_ARGUMENT: lambda r, e: f"Pass its elements: {_unnest(r, e)}, then pass {e}; or use contains / length.",
+    RemedyKind.LIST_ORDER_KEY: lambda r, e: (f"Order by a scalar field, by length({_subject(r)}), or by its elements: "
+                                             f"{_unnest(r, e)}, then order by {e}."),
 }
 
 
-def remedy_sql(remedy: Remedy) -> str:
-    """``remedy`` as a statement's fix."""
-    return _SQL_REMEDIES[remedy.kind](remedy)
+def remedy_sql(remedy: Remedy, *, element: str = "e") -> str:
+    """``remedy`` as a statement's fix, a list's elements read as ``element``."""
+    listed = _SQL_LIST_REMEDIES.get(remedy.kind)
+    return listed(remedy, element) if listed is not None else _SQL_REMEDIES[remedy.kind](remedy)
 
 
 def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -> RepeatedRowsWarning:
@@ -132,7 +140,9 @@ def warning_in_sql(warning: Any, conversion: Conversion) -> Any:
         return repeated_rows_in_sql(warning, conversion)
     if isinstance(warning, WholeListWarning):
         shown = _field_written(warning.list, conversion=conversion, stage=None, entry=None)
-        return warning.model_copy(update={"list": shown, "elements": f"e after CROSS JOIN UNNEST({shown}) AS e in FROM"})
+        element = conversion.element
+        return warning.model_copy(update={"list": shown, "elements": element,
+                                          "elements_from": f"CROSS JOIN UNNEST({shown}) AS {element}"})
     if isinstance(warning, SemiJoinPushedWarningPayload):
         written = {p.text for p in conversion.parts if p.kind == "filters" and p.native == warning.filter_text}
         if len(written) == 1:
@@ -166,7 +176,7 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     remedies = [r.spelled(lambda ref: _respelled(_written(ref, conversion=conversion, stage=stage, entry=entry),
                                                  conversion))
                 for r in getattr(error, "remedies", [])]
-    fix = remedies_text(remedies, remedy_sql) if remedies else error.suggestion
+    fix = remedies_text(remedies, lambda r: remedy_sql(r, element=conversion.element)) if remedies else error.suggestion
     return error.restated(location=place, suggestion=fix, summary=_respelled(error.summary, conversion))
 
 

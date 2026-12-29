@@ -7,7 +7,7 @@ import contextlib
 import datetime
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 import pytest_asyncio
@@ -64,10 +64,11 @@ def list_datasets() -> list[SlayerDataset]:
 
 
 @contextlib.asynccontextmanager
-async def list_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
+async def list_engine(base: Path, *, datasets: Optional[list[SlayerDataset]] = None) -> AsyncGenerator[SlayerQueryEngine]:
     provider = file_provider("duckdb", base / "db", [PRODUCTS, CUSTOMERS, ORDERS])
     provider.run(LISTS)
-    async with gate_engine(provider, base / "engine", data_source=LIST_DS, datasets=list_datasets()) as engine:
+    async with gate_engine(provider, base / "engine", data_source=LIST_DS,
+                           datasets=datasets if datasets is not None else list_datasets()) as engine:
         yield engine
 
 

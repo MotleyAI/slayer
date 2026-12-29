@@ -18,7 +18,7 @@ from slayer.core.errors import (
     SlayerSqlParameterError, SlayerSqlRelationError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
-from slayer.core.names import text_words, is_regular_name
+from slayer.core.names import element_alias, text_words, is_regular_name
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.warnings import SlayerVariableInStringWarning, VariableInStringWarning
@@ -26,8 +26,8 @@ from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
-    dataset_star_of, parse_expr, option_key, statement_text, walk_parsed, wildcard_ref, written_conjuncts,
-    written_date_trunc,
+    dataset_star_of, parse_expr, option_key, sql_name_text, statement_text, walk_parsed, wildcard_ref,
+    written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogResolver
@@ -105,6 +105,8 @@ class Conversion(BaseModel):
     strict: bool = False
     #: Each column of a raw-row subquery the lowering added, by its name: the reference it holds, as written.
     respelled: Dict[str, str] = {}
+    #: A list's element in the statement's fixes.
+    element: str = "e"
 
     def written(self, part: QueryPart) -> Optional[str]:
         """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
@@ -483,6 +485,8 @@ class Lowering:
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
         #: pinned to; minted against the statement's names.
         self.unit = mint("unit", taken=())
+        #: A list's element in the statement's fixes: a name the statement spells nowhere.
+        self.element = "e"
 
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
@@ -618,6 +622,7 @@ class Lowering:
     async def statement(self, query: SqlQuery) -> Conversion:
         _structural_problem(query, strict=self.strict)
         self.unit = mint("unit", taken=text_words(query.model_dump_json()))
+        self.element = element_alias(statement_text(query))
         try:
             final, outputs = await self.query(query, scope=(), top=True)
         except CorrelationRefused as refused:
@@ -629,7 +634,7 @@ class Lowering:
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
                           native_named=sorted(self.native_named), added_named=sorted(self.added_named), native_final=self.native_final,
-                          parts=self.written, strict=self.strict, respelled=self.respelled)
+                          parts=self.written, strict=self.strict, respelled=self.respelled, element=self.element)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -854,9 +859,11 @@ class Lowering:
         listed_field = await self.list_field(parts) if len(parts) == 2 else None
         if listed_field is not None:
             relation, field = written_name(parts[:1]), written_name(parts)
+            spelled = [sql_name_text(p.name, quoted=p.quoted) for p in parts]
             return SlayerSqlRelationError(
                 name=field, candidates=[], reason=f"{field} is a list field of {relation}, not a relation",
-                suggestion=f"Read its elements with FROM {relation} CROSS JOIN UNNEST({field}) AS e.")
+                suggestion=f"Read its elements with FROM {spelled[0]} CROSS JOIN UNNEST({'.'.join(spelled)}) AS "
+                f"{self.element}.")
         models = [m for m in self._models if self.data_source in (None, m.data_source)]
         aliases = [m for m in self._aliases if self.data_source in (None, m.data_source)]
         if len(parts) == 2:
@@ -1100,7 +1107,7 @@ class _SelectLowering:
         return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                       subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
                       metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal,
-                      strict=self.owner.strict, calls=self.owner.check_call)
+                      strict=self.owner.strict, calls=self.owner.check_call, element=self.owner.element)
 
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
@@ -2645,8 +2652,8 @@ class _Joining:
                     raise MeasureTypeError(construct=written_name(reference_names(node)), clause=_ON,
                                            reason="a measure is no join key", hint=_JOIN_KEY_HINT)
         use = Use()
-        tree = await Binder(source, clause=_ON, reading=self.owner.reading,
-                            strings=self.owner.string_literal).bind(expr.tree, use)
+        tree = await Binder(source, clause=_ON, reading=self.owner.reading, strings=self.owner.string_literal,
+                            element=self.owner.element).bind(expr.tree, use)
         self.owner.layer1(expr, _ON)
         return text_of(tree)
 

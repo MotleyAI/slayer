@@ -894,7 +894,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ``capability_list`` are the SQL flavour's ablation switches, off when unset."""
     del _seed_help
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
-    check_ablation_switches(flavor, {"function_names": function_names, "capability_list": capability_list})
+    check_ablation_switches(flavor=flavor, switches={"function_names": function_names,
+                                                      "capability_list": capability_list})
     sql_flavour = flavor is McpFlavor.SQL
     toolset = strict_choice(McpToolset, toolset, name="toolset")
     if read_only_storage and (ingest_on_startup or demo_setup is not None):
@@ -956,10 +957,14 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         return {"description": SQL_TOOL_DESCRIPTIONS.get(name, description), "advertised": SQL_LISTED[name],
                 "listed_descriptions": SQL_ARGUMENT_DESCRIPTIONS.get(name)}
 
+    query_listed = None
+    if sql_flavour:
+        query_listed = dict(SQL_ARGUMENT_DESCRIPTIONS["query"])
+        if function_names:
+            query_listed["sql"] = FUNCTION_NAMES_ARGUMENT
     query_tool = tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None,
                       advertised=ADVERTISED_QUERY_ARGUMENTS[flavor], description=QUERY_DESCRIPTION[flavor],
-                      name="query", listed_descriptions={**SQL_ARGUMENT_DESCRIPTIONS["query"], **(
-                          {"sql": FUNCTION_NAMES_ARGUMENT} if function_names else {})} if sql_flavour else None,
+                      name="query", listed_descriptions=query_listed,
                       required=frozenset({"sql"}) if sql_flavour else frozenset())
 
     async def query(
@@ -1044,7 +1049,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
         if dry_run:
             return _format_dry_run(result=result, fmt=fmt)
-        return _fitted(result, render=lambda r: _reply(r, fmt=fmt, explain=explain, show_sql=show_sql),
+        return _fitted(result=result,
+                       render=lambda r: _reply(result=r, fmt=fmt, explain=explain, show_sql=show_sql),
                        hint=_SIZE_HINT.format("OFFSET" if sql is not None else "offset"))
 
     async def _run_statement(*, sql: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
@@ -2769,7 +2775,7 @@ def _apply_mcp_row_cap(
     return stages, False, _CAP_HINT
 
 
-def _reply(result: SlayerResponse, *, fmt: str, explain: bool, show_sql: bool) -> str:
+def _reply(*, result: SlayerResponse, fmt: str, explain: bool, show_sql: bool) -> str:
     """``result`` as a ``query`` reply: its plan or rows per ``fmt``, after its SQL when asked."""
     output = _format_output(result=result, fmt=fmt)
     if explain:
@@ -2777,7 +2783,7 @@ def _reply(result: SlayerResponse, *, fmt: str, explain: bool, show_sql: bool) -
     return f"SQL:\n{result.sql}\n\n{output}" if show_sql and result.sql else output
 
 
-def _fitted(result: SlayerResponse, *, render: Callable[[SlayerResponse], str], hint: str) -> str:
+def _fitted(*, result: SlayerResponse, render: Callable[[SlayerResponse], str], hint: str) -> str:
     """``render(result)`` within ``_MCP_MAX_CHARS``: else the most leading rows whose reply fits with one truncation
     notice, or none."""
     whole = render(result)

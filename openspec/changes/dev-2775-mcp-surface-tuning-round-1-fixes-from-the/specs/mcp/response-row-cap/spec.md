@@ -1,9 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: A response is capped at 20,000 characters
-Every reply of the MCP `query` tool SHALL be at most 20,000 characters, after the row cap of this capability: for a
-native query or a statement, with or without an explicit limit, in every output format, an explain plan and the SQL
-`show_sql` prints included. When the reply holding every row would be longer, the tool SHALL drop whole rows from the
+Every reply of the MCP `query` tool SHALL be at most 20,000 characters, after the row cap of this capability, apart from
+the SQL or plan that `explain` or `show_sql` prints, which is never cut: for a native query or a statement, with or
+without an explicit limit, in every output format. When the reply holding every row would be longer, the tool SHALL drop whole rows from the
 end, keeping the rows' order, until the reply with its truncation notice fits; when even the reply with no rows does
 not fit, it SHALL return no rows and the notice. The notice SHALL say the reply is capped at 20,000 characters and
 give the fix: aggregate, bucket the time, select fewer columns, or page with `OFFSET` for a statement and `offset` for a

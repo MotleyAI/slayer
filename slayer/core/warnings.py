@@ -519,14 +519,17 @@ class WholeListWarning(SlayerWarning):
     list: str
     #: The list's elements as the query's language reads them, when not ``<list>.value``.
     elements: Optional[str] = None
+    #: The ``FROM`` item that reads ``elements``, where one does.
+    elements_from: Optional[str] = None
 
     def human_message(self) -> str:
         elements = self.elements or f"{self.list}.value"
+        after = f" after adding {self.elements_from} to FROM" if self.elements_from else ""
         if self.operation == "group":
             return (f"grouping by the list {self.list!r} reads each whole list as a set of its distinct elements; "
-                    f"group by {elements} for one row per element")
+                    f"group by {elements}{after} for one row per element")
         return (f"count_distinct({self.list}) counts distinct whole lists, each read as a set of its distinct "
-                f"elements; count_distinct({elements}) counts distinct elements")
+                f"elements; count_distinct({elements}){after} counts distinct elements")
 
 
 class VariableInStringWarning(SlayerWarning):

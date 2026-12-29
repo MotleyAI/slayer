@@ -598,10 +598,12 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                           f"query dimension, or compute it in an earlier stage of a multi-stage "
                                           f"`source_queries` dataset."),
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_remedy_subject(r)}.",
-    RemedyKind.LIST_AGGREGATE: lambda r: f"Aggregate its elements: {r.reference(1, 'op')}({_remedy_subject(r)}.value).",
+    RemedyKind.LIST_AGGREGATE: lambda r: (f"Aggregate its elements: {r.reference(index=1, default='op')}("
+                                          f"{_remedy_subject(r)}.value)."),
     RemedyKind.LIST_ORDERED_COMPARISON: lambda r: (f"Compare whole lists with = or <>, or its elements through "
                                                    f"{_remedy_subject(r)}.value."),
-    RemedyKind.LIST_MEMBERSHIP: lambda r: (f"Test membership with {r.reference(1, 'contains')}({_remedy_subject(r)}, "
+    RemedyKind.LIST_MEMBERSHIP: lambda r: (f"Test membership with {r.reference(index=1, default='contains')}("
+                                           f"{_remedy_subject(r)}, "
                                            f"x), compare it with another list, or compare its elements through "
                                            f"{_remedy_subject(r)}.value."),
     RemedyKind.LIST_ELEMENT_COMPARISON: lambda r: f"Compare its elements through {_remedy_subject(r)}.value.",
@@ -613,7 +615,7 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
 }
 
 
-def list_remedy(kind: RemedyKind, *, field: str, op: str | None = None) -> Remedy:
+def list_remedy(*, kind: RemedyKind, field: str, op: str | None = None) -> Remedy:
     """A list refusal's fix over the list ``field`` (its display) and the refused ``op``."""
     references = [RemedyReference(native=field, field=True)]
     return Remedy(kind=kind, references=[*references, RemedyReference(native=op)] if op is not None else references)

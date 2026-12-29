@@ -616,7 +616,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     ]
     if any(o.implied for o in query.order or []):
         order_specs += [OrderSpec(bound=BoundExpr(value_key=k)) for k in unshown]
-    for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
+    for entry, root in _located_roots(declared_metrics=declared_metrics, bound_filters=bound_filters,
                                       filter_texts=bound_filter_texts, order_specs=order_specs):
         with located(entry):
             check_list_operands(roots=[root], typing=lists)
@@ -684,7 +684,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     )
     absent_values = absent_value_notices(
         [(entry or QueryPart(kind=PartKind.FILTERS), root) for entry, root in _located_roots(
-            declared_metrics, bound_filters=bound_filters, filter_texts=bound_filter_texts, order_specs=order_specs)],
+            declared_metrics=declared_metrics, bound_filters=bound_filters, filter_texts=bound_filter_texts,
+            order_specs=order_specs)],
         sampled=_sampled_fields(scope=scope, bundle=bundle), folds=bundle_dialect(bundle).folds_text_equality,
     )
     declared_metrics = _retyped_after_coercion(
@@ -730,7 +731,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
 
     # Any time-needing transform still at time_key=None means no resolvable TD.
     axis_remedy = first_bucket_remedy(dm.bound.value_key for dm in declared_metrics[:n_dims])
-    for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
+    for entry, root in _located_roots(declared_metrics=declared_metrics, bound_filters=bound_filters,
                                       filter_texts=bound_filter_texts, order_specs=order_specs):
         with located(entry):
             check_time_transforms_resolved(roots=[root], remedy=axis_remedy)
@@ -741,7 +742,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         declared_metrics=declared_metrics, n_dims=n_dims, n_time_dimensions=n_tds,
     )
     projected_grain_keys = frozenset([*(dm.bound.value_key for dm in (*_proj_dim_dms, *_proj_td_dms)), *unshown])
-    for entry, root in _located_roots(declared_metrics, bound_filters=bound_filters,
+    for entry, root in _located_roots(declared_metrics=declared_metrics, bound_filters=bound_filters,
                                       filter_texts=bound_filter_texts, order_specs=order_specs):
         with located(entry):
             check_transform_inputs(roots=[root], projected_grain_keys=projected_grain_keys)
@@ -1896,7 +1897,7 @@ def _sampled_owner(owner: Optional[SlayerDataset], *, bundle: ResolvedSourceBund
     return bundle.query_backed.get(display.name) if display.dataset == display.name else None
 
 
-def _located_roots(declared_metrics: Sequence[DeclaredMetric], *, bound_filters: Sequence[BoundFilter],
+def _located_roots(*, declared_metrics: Sequence[DeclaredMetric], bound_filters: Sequence[BoundFilter],
                    filter_texts: Sequence[Optional[str]],
                    order_specs: Sequence[OrderSpec]) -> List[Tuple[Optional[QueryPart], ValueKey]]:
     """Every root the query's positions read, each with the native entry holding it."""

@@ -2200,10 +2200,10 @@ class ListTyping(BaseModel):
         return list_element_type(key, field_type=self.field_type, field_element=self.field_element)
 
 
-def _list_fix(kind: RemedyKind, key: object, *, op: Optional[str] = None, neutral: str) -> Dict[str, Any]:
+def _list_fix(*, kind: RemedyKind, key: object, op: Optional[str] = None, neutral: str) -> Dict[str, Any]:
     """A list refusal's fix over ``key``: a typed remedy for a field, else the ``neutral`` wording."""
     if isinstance(key, (FieldKey, FieldSqlKey)):
-        return {"remedies": [list_remedy(kind, field=_operand_display(key), op=op)]}
+        return {"remedies": [list_remedy(kind=kind, field=_operand_display(key), op=op)]}
     return {"suggestion": neutral}
 
 
@@ -2271,14 +2271,14 @@ def _check_list_comparison(key: ArithmeticKey, *, typing: ListTyping) -> None:
     if key.op not in _SET_COMPARISONS:
         raise ListTypeError(
             summary=f"`{shown}` is a list, which has no order: it cannot be compared with {op}.",
-            **_list_fix(RemedyKind.LIST_ORDERED_COMPARISON, offender,
+            **_list_fix(kind=RemedyKind.LIST_ORDERED_COMPARISON, key=offender,
                         neutral="Compare whole lists with = or <>, or compare the list's elements."),
         )
     remedy = _LIST_COMPARISONS[key.op]
-    fix = _list_fix(RemedyKind.LIST_MEMBERSHIP, offender, op=remedy,
-                    neutral=f"Test membership with {remedy}({shown}, x), compare it with another list, or compare "
+    fix = _list_fix(kind=RemedyKind.LIST_MEMBERSHIP, key=offender, op=remedy,
+                    neutral=f"Test membership with {remedy}(<list>, x), compare it with another list, or compare "
                     f"the list's elements.") if remedy else _list_fix(
-        RemedyKind.LIST_ELEMENT_COMPARISON, offender, neutral="Compare the list's elements.")
+        kind=RemedyKind.LIST_ELEMENT_COMPARISON, key=offender, neutral="Compare the list's elements.")
     raise ListTypeError(summary=f"`{shown}` is a list and cannot be compared with a scalar by {op}.", **fix)
 
 
@@ -2311,9 +2311,9 @@ def _check_list_in(key: InKey, *, typing: ListTyping) -> None:
         field = _operand_display(key.field)
         raise ListTypeError(
             summary=f"`{field}` is a list and cannot be IN a list of scalars.",
-            **_list_fix(RemedyKind.LIST_IN, key.field,
-                        neutral=f"Use contains_any({field}, [...]), compare whole lists with {field} IN ([...], [...]), "
-                        f"or filter the list's elements."),
+            **_list_fix(kind=RemedyKind.LIST_IN, key=key.field,
+                        neutral="Use contains_any(<list>, [...]), compare whole lists with <list> IN ([...], [...]), "
+                        "or filter the list's elements."),
         )
 
 
@@ -2368,7 +2368,7 @@ def _check_list_arguments(key: ScalarCallKey, *, typing: ListTyping) -> None:
         if typing.is_list(arg) and not (branch and i in returned):
             raise ListTypeError(
                 summary=f"{key.name}() does not take the list `{_operand_display(arg)}`.",
-                **_list_fix(RemedyKind.LIST_ARGUMENT, arg,
+                **_list_fix(kind=RemedyKind.LIST_ARGUMENT, key=arg,
                             neutral="Read the list's elements, or use contains / length."),
             )
 
@@ -2389,7 +2389,8 @@ def _check_list_aggregation(key: AggregateKey, *, typing: ListTyping) -> None:
         raise ListTypeError(
             summary=f"`{_operand_display(source)}` is a list: an aggregation over a list is only count or "
             f"count_distinct; {key.agg}() cannot take it.",
-            **_list_fix(RemedyKind.LIST_AGGREGATE, source, op=key.agg, neutral="Aggregate the list's elements instead."),
+            **_list_fix(kind=RemedyKind.LIST_AGGREGATE, key=source, op=key.agg,
+                        neutral="Aggregate the list's elements instead."),
         )
     if list_valued(key, field_type=typing.field_type):
         source_type = value_type(source, field_type=typing.field_type)
@@ -2437,7 +2438,8 @@ def check_list_order_key(*, key: ValueKey, typing: ListTyping) -> None:
     if typing.is_list(key):
         raise ListTypeError(
             summary=f"Order key {_operand_display(key)} is a list, which has no sort order.",
-            **_list_fix(RemedyKind.LIST_ORDER_KEY, key, neutral="Order by a scalar field, or by length(...) of the list."),
+            **_list_fix(kind=RemedyKind.LIST_ORDER_KEY, key=key,
+                        neutral="Order by a scalar field, or by length(...) of the list."),
         )
 
 

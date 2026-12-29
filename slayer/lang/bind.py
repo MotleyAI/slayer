@@ -143,8 +143,10 @@ class Binder:
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
                  aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None,
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
-                 strict: bool = False, calls: Optional[CallHook] = None) -> None:
+                 strict: bool = False, calls: Optional[CallHook] = None, element: str = "e") -> None:
         self.source = source
+        #: A list's element in a fix.
+        self.element = element
         #: Under the ``ossie`` conformance.
         self.strict = strict
         self.clause = clause
@@ -287,19 +289,22 @@ class Binder:
         return _inner(definition)
 
     async def known_call(self, node: AggCall) -> None:
-        """Refuse a call no callable names, placed at this clause, before any check of it; ``UNNEST`` as a ``FROM``
-        item."""
-        if node.agg.casefold() == "unnest":
+        """Refuse a call no callable names, placed at this clause, before any check of it; ``UNNEST`` naming none as a
+        ``FROM`` item."""
+        unnest = node.agg.casefold() == "unnest"
+        if self.calls is not None:
+            try:
+                await self.calls(node.agg)
+                return
+            except UnknownFunctionError as unknown:
+                if not unnest:
+                    raise unknown.placed(self.clause) from None
+        if unnest:
             argument = ", ".join(text_of(a) for a in (node.source, *node.args) if a is not None)
             raise MisplacedConstructError(construct=f"UNNEST({argument})", clause=self.clause,
                                           reason="UNNEST is a FROM item, not a function",
-                                          hint=f"Add CROSS JOIN UNNEST({argument}) AS e to FROM and read e")
-        if self.calls is None:
-            return
-        try:
-            await self.calls(node.agg)
-        except UnknownFunctionError as unknown:
-            raise unknown.placed(self.clause) from None
+                                          hint=f"Add CROSS JOIN UNNEST({argument}) AS {self.element} to FROM and read "
+                                          f"{self.element}")
 
     def nested(self, enclosing: str) -> None:
         """An aggregate over aggregates: the native nested aggregation, under ``slayer`` only."""
@@ -425,6 +430,9 @@ class Binder:
             return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window,
                                    name=reference_names(node)[-1].name)
         if found.alias is not None:
+            member = field_member(source=self.source, names=reference_names(node), element=self.element, lists=False)
+            if member is not None:
+                raise member
             return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
         return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
                                 enclosing=enclosing)
@@ -598,7 +606,7 @@ class Binder:
                 names: Tuple[SqlName, ...] = ()) -> SlayerSqlColumnError:
         """``written`` naming nothing here: a member of the field ``names`` leads with, else guessed among the columns,
         the select aliases this clause reads and the relation's model-scoped metrics."""
-        member = field_member(self.source, names)
+        member = field_member(source=self.source, names=names, element=self.element)
         if member is not None:
             return member
         dataset = self.source.dataset

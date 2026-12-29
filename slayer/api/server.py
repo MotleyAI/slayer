@@ -571,7 +571,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     ``capability_list``; ``help_catalog`` (default: the built-in one of ``flavor``) serves the help topics on both."""
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
     toolset = strict_choice(McpToolset, toolset, name="toolset")
-    check_ablation_switches(flavor, {"function_names": function_names, "capability_list": capability_list})
+    check_ablation_switches(flavor=flavor, switches={"function_names": function_names,
+                                                      "capability_list": capability_list})
     help_catalog = surface_catalog(help_catalog, flavor=flavor)
     if read_only_storage and ingest_on_startup:
         raise ValueError("read_only_storage cannot be combined with ingest_on_startup, which writes to the store.")

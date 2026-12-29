@@ -212,7 +212,7 @@ def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> 
 def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
     """Resolve ``node`` in ``source``: a qualifier then a column (or a stage column by native name), a bare column, or
     an unresolved rest."""
-    return _resolve_names(source, reference_names(node))
+    return _resolve_names(source=source, names=reference_names(node))
 
 
 def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
@@ -268,28 +268,32 @@ _DATE_BUCKETS = ("year", "quarter", "month", "week", "day")
 _TIME_OF_DAY = frozenset({DatePart.HOUR, DatePart.MINUTE, DatePart.SECOND, DatePart.MILLISECOND})
 
 
-def field_member(source: Source, names: Tuple[SqlName, ...]) -> Optional[SlayerSqlColumnError]:
+def field_member(*, source: Source, names: Tuple[SqlName, ...], element: str = "e",
+                 lists: bool = True) -> Optional[SlayerSqlColumnError]:
     """``names``, naming no column, as a member of the field its leading part names: refused with the field's fix by
-    its type; ``None`` when the leading part names no field."""
+    its type, a list's elements read as ``element``; ``None`` when the leading part names no field (or, without
+    ``lists``, a list)."""
     if len(names) < 2:
         return None
     try:
-        column = _resolve_names(source, names[:-1]).column
+        column = _resolve_names(source=source, names=names[:-1]).column
     except SlayerSqlColumnError:
         return None
-    if column is None or column.measure is not None:
+    if column is None or column.measure is not None or not lists and column.datatype == DataType.ARRAY.value:
         return None
     field, member = written_name(names[:-1]), names[-1].name
     kind = {DataType.ARRAY.value: "a list", DataType.DATE.value: "a date"}.get(column.datatype or "") or (
         "a timestamp" if column.datatype in _TIMESTAMPS else None)
     reason = f"{field!r} is {kind} and has no member {member!r}" if kind else f"{field!r} has no member {member!r}"
+    spelled = ".".join(sql_name_text(n.name, quoted=n.quoted) for n in names[:-1])
     return SlayerSqlColumnError(name=written_name(names), candidates=[c.name for c in source.columns if not c.unlisted],
-                                reason=reason, suggestion=_member_fix(column.datatype, field=field, member=member))
+                                reason=reason, suggestion=_member_fix(datatype=column.datatype, field=spelled,
+                                                                      member=member, element=element))
 
 
-def _member_fix(datatype: Optional[str], *, field: str, member: str) -> Optional[str]:
+def _member_fix(*, datatype: Optional[str], field: str, member: str, element: str) -> Optional[str]:
     if datatype == DataType.ARRAY.value:
-        return f"Read its elements with CROSS JOIN UNNEST({field}) AS e in FROM."
+        return f"Read its elements with CROSS JOIN UNNEST({field}) AS {element} in FROM."
     if datatype not in (DataType.DATE.value, *_TIMESTAMPS):
         return None
     unit = member.lower()
