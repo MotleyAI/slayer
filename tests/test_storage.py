@@ -9,7 +9,9 @@ import pytest
 import yaml
 
 from slayer.core.enums import DataType
+from slayer.core.errors import UnresolvedEnvironmentVariableError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.database.client import SlayerSQLClient
 from slayer.storage import atomic_write as atomic_write_module
 from slayer.storage import yaml_storage as yaml_storage_module
 from slayer.storage.yaml_storage import YAMLStorage
@@ -363,12 +365,13 @@ class TestDatasourceStorage:
         assert open(storage._priority_path).read() == original  # NOSONAR(S7493) — sync fixture I/O is intentional
         assert await storage.get_datasource_priority() == ["test_ds"]
 
-    async def test_env_var_resolution(self, storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_env_var_reference_kept_on_read(self, storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TEST_DB_HOST", "resolved-host")
         ds = DatasourceConfig(name="env_ds", type="postgres", host="${TEST_DB_HOST}")
         await storage.save_datasource(ds)
         loaded = await storage.get_datasource("env_ds")
-        assert loaded.host == "resolved-host"
+        assert loaded is not None
+        assert loaded.host == "${TEST_DB_HOST}"
 
     async def test_malformed_yaml_raises_valueerror(self, storage: YAMLStorage) -> None:
         path = os.path.join(storage.datasources_dir, "bad.yaml")
@@ -384,13 +387,16 @@ class TestDatasourceStorage:
         with pytest.raises(ValueError, match="Datasource 'bad_type': invalid config"):
             await storage.get_datasource("bad_type")
 
-    async def test_unresolved_env_var_raises_valueerror(self, storage: YAMLStorage) -> None:
+    async def test_unresolved_env_var_kept_on_read_raises_on_connect(self, storage: YAMLStorage) -> None:
         ds = DatasourceConfig(
             name="missing_env", type="postgres", host="${NONEXISTENT_VAR_12345}"
         )
         await storage.save_datasource(ds)
-        with pytest.raises(ValueError, match="unresolved environment variable"):
-            await storage.get_datasource("missing_env")
+        loaded = await storage.get_datasource("missing_env")
+        assert loaded is not None
+        assert loaded.host == "${NONEXISTENT_VAR_12345}"
+        with pytest.raises(UnresolvedEnvironmentVariableError, match="NONEXISTENT_VAR_12345"):
+            SlayerSQLClient(datasource=loaded).connection_url()
 
     async def test_malformed_datasource_does_not_break_list(self, storage: YAMLStorage) -> None:
         path = os.path.join(storage.datasources_dir, "bad.yaml")
