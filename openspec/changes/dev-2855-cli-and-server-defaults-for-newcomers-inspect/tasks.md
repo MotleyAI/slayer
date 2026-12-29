@@ -41,5 +41,5 @@
 
 - [x] 5.1 Enforcement bundle: `poetry run la-arch-check` (confirms `cli` → `facade` and `flight`/`pg_facade` →
   `facade` are licensed), likec4 validate, `la-typecheck`; `poetry run ruff check slayer/ tests/`
-- [ ] 5.2 The serve commit message and the PR body each carry a release-note paragraph: `slayer serve` now binds
+- [x] 5.2 The serve commit message and the PR body each carry a release-note paragraph: `slayer serve` now binds
   `127.0.0.1`; pass `--host 0.0.0.0` or a private address to let other machines connect
