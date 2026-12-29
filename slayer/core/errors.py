@@ -503,14 +503,22 @@ class RemedyKind(StrEnum):
     METRIC_CONDITION = "metric_condition"
     TRANSFORM_LEAF = "transform_leaf"
     NON_CELL_KEYS = "non_cell_keys"
+    LIST_AGGREGATE = "list_aggregate"
+    LIST_ORDERED_COMPARISON = "list_ordered_comparison"
+    LIST_MEMBERSHIP = "list_membership"
+    LIST_ELEMENT_COMPARISON = "list_element_comparison"
+    LIST_IN = "list_in"
+    LIST_ARGUMENT = "list_argument"
+    LIST_ORDER_KEY = "list_order_key"
 
 
 class RemedyReference(BaseModel):
     """A name a fix gives: its ``native`` spelling, and the native ``entry`` it names where another language spells
-    that entry otherwise."""
+    that entry otherwise; a ``field`` the refused entry reads, which another language spells as written there."""
 
     native: str
     entry: QueryPart | None = None
+    field: bool = False
 
 
 class Remedy(BaseModel):
@@ -590,7 +598,27 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                           f"query dimension, or compute it in an earlier stage of a multi-stage "
                                           f"`source_queries` dataset."),
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_remedy_subject(r)}.",
+    RemedyKind.LIST_AGGREGATE: lambda r: (f"Aggregate its elements: {r.reference(index=1, default='op')}("
+                                          f"{_remedy_subject(r)}.value)."),
+    RemedyKind.LIST_ORDERED_COMPARISON: lambda r: (f"Compare whole lists with = or <>, or its elements through "
+                                                   f"{_remedy_subject(r)}.value."),
+    RemedyKind.LIST_MEMBERSHIP: lambda r: (f"Test membership with {r.reference(index=1, default='contains')}("
+                                           f"{_remedy_subject(r)}, "
+                                           f"x), compare it with another list, or compare its elements through "
+                                           f"{_remedy_subject(r)}.value."),
+    RemedyKind.LIST_ELEMENT_COMPARISON: lambda r: f"Compare its elements through {_remedy_subject(r)}.value.",
+    RemedyKind.LIST_IN: lambda r: (f"Use contains_any({_remedy_subject(r)}, [...]), compare whole lists with "
+                                   f"{_remedy_subject(r)} IN ([...], [...]), or filter {_remedy_subject(r)}.value IN "
+                                   f"(...)."),
+    RemedyKind.LIST_ARGUMENT: lambda r: f"Read its elements through {_remedy_subject(r)}.value, or use contains / length.",
+    RemedyKind.LIST_ORDER_KEY: lambda r: "Order by a scalar field, or by length(...) of the list.",
 }
+
+
+def list_remedy(*, kind: RemedyKind, field: str, op: str | None = None) -> Remedy:
+    """A list refusal's fix over the list ``field`` (its display) and the refused ``op``."""
+    references = [RemedyReference(native=field, field=True)]
+    return Remedy(kind=kind, references=[*references, RemedyReference(native=op)] if op is not None else references)
 
 
 def remedies_text(remedies: Sequence[Remedy], render: Callable[[Remedy], str]) -> str:
@@ -1981,6 +2009,10 @@ class MeasureTypeError(_ConstructError):
 
 class OssieL2RefusalError(_ConstructError):
     """A statement only the ``slayer`` conformance accepts."""
+
+
+class MisplacedConstructError(_ConstructError):
+    """A construct written where a statement cannot read it, such as a ``FROM`` item called as a function."""
 
 
 class SlayerSqlOptionError(SlayerSqlError):

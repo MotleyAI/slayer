@@ -583,6 +583,11 @@ class RegroupAttachPlan(BaseModel):
         """The dataset the producer is rooted at."""
         return cast(SlayerDataset, self.producer_plan.render_source_dataset).name
 
+    @property
+    def keyless_rows(self) -> bool:
+        """A keyless join of raw rows (a singleton's): a reader may meet no row."""
+        return not self.join_pairs and self.producer_plan.grain is None
+
 
 class JoinedList(BaseModel):
     """An ``unnest`` list operand's source: joined column ``values`` holds the list, ``parent`` its alias's identity."""
