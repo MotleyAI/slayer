@@ -1,6 +1,6 @@
 """``checked_setup()``: a shared build runs under the same laws a test does.
 
-Each test first undoes the function-scoped autouse laws, so only ``checked_setup()`` can install them.
+Each test first disarms the autouse laws, so only ``checked_setup()`` can arm them.
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ import pytest
 import sqlglot
 
 from slayer.embeddings import client as embedding_client
-from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.sql import generator
 from tests import _emitted_reparse_law as reparse_law
 from tests import _one_relation_law as one_relation_law
 from tests import _statement_render_law as render_law
@@ -28,14 +26,16 @@ def lawless(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.undo()
     for name in VALIDATORS:
         monkeypatch.delenv(name, raising=False)
+    for law in (render_law, reparse_law, one_relation_law):
+        law.disarm()
     return monkeypatch
 
 
 def _guards() -> dict[str, object]:
     return {
-        "render": getattr(generator._build_planned_stages_ast, render_law.GUARD_MARK, None),
-        "reparse": getattr(SlayerQueryEngine.execute, reparse_law.GUARD_MARK, None),
-        "one relation": getattr(generator.build_planned_statement, one_relation_law.GUARD_MARK, None),
+        "render": render_law.armed() or None,
+        "reparse": reparse_law.armed() or None,
+        "one relation": one_relation_law.armed() or None,
     }
 
 
