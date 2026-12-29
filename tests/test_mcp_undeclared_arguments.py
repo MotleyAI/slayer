@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp.client import Client
 from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
@@ -34,6 +35,7 @@ REFERENCES: dict[str, Any] = {
     "learning": "orders hold one row per order",
     "linked_entities": [f"{DS}.orders"],
     "query": {"population": "orders", "metrics": ["count(orders.*)"]},
+    "sql": "SELECT COUNT(*) AS n FROM orders",
     "type": "sqlite",
 }
 _BY_TYPE: dict[str, Any] = {"string": "x", "integer": 0, "number": 0, "boolean": False, "array": [], "object": {}}
@@ -47,9 +49,9 @@ async def seeded(base: Path) -> StorageBackend:
 
 
 @contextlib.asynccontextmanager
-async def connected(storage: StorageBackend) -> AsyncGenerator[Client, None]:
-    """An MCP client session over in-memory JSON-RPC streams to a server over ``storage``."""
-    server = create_mcp_server(storage=storage, _seed_help=False)
+async def connected(storage: StorageBackend, *, flavor: str = "json") -> AsyncGenerator[Client, None]:
+    """An MCP client session over in-memory JSON-RPC streams to a server of ``flavor`` over ``storage``."""
+    server = create_mcp_server(storage=storage, _seed_help=False, flavor=flavor)
     try:
         async with Client(server, mode="legacy") as client:
             yield client
@@ -103,16 +105,17 @@ async def test_an_unknown_argument_is_refused(tmp_path: Path) -> None:
     assert await storage.get_dataset("orders_copy", data_source=DS) is None
 
 
-async def test_every_tool_refuses(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flavor", ["json", "sql"])
+async def test_every_tool_refuses(tmp_path: Path, flavor: str) -> None:
     """Spec scenario: Every tool refuses."""
-    async with connected(await seeded(tmp_path / "listing")) as client:
+    async with connected(await seeded(tmp_path / "listing"), flavor=flavor) as client:
         tools = (await client.list_tools()).tools
     assert {"create_dataset", "edit_dataset", "query"} <= {t.name for t in tools}
     accepted: dict[str, str] = {}
     for tool in tools:
         arguments = {**required_arguments(tool=tool.name, schema=tool.input_schema), EXTRA: 1}
         # A fresh store each: a tool that runs anyway must not change the next one's.
-        async with connected(await seeded(tmp_path / tool.name)) as client:
+        async with connected(await seeded(tmp_path / tool.name), flavor=flavor) as client:
             with recorded():
                 refused, text = await raw_call(client, tool.name, arguments)
         if not (refused and EXTRA in text and tool.name in text):

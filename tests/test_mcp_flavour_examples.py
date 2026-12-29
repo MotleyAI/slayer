@@ -1,14 +1,16 @@
-"""Every example a flavour documents is in its language and runs on a seeded engine; paired examples agree.
+"""Every example a flavour documents is in its language and runs on a seeded engine.
+
+The JSON flavour's examples run over the idiom datasets, the SQL flavour's over the reference datasets
+(``tests._sql_reference_fixtures``), a superset of them.
 
 Spec: mcp/flavours › Texts are written in the flavour's language. mcp/tool-surface › The query tool description fits
-its flavour (examples run); › Documented examples are written qualified. help/topics › Shared topics show their
-examples in the catalog's flavour (the two versions agree).
+its flavour (examples run); › Documented examples are written qualified. help/topics › The SQL set's statement
+reference (Every example of the SQL set runs).
 """
 
 from __future__ import annotations
 
 import ast
-import json
 import re
 import warnings
 from collections.abc import AsyncIterator, Iterator
@@ -21,13 +23,10 @@ from pydantic import BaseModel
 from slayer.core.deprecation import DeprecatedInputFutureWarning
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._help_fixtures import topic
 from tests._mcp_flavours import (
     FLAVOURS,
-    SHARED_TOPICS,
     call,
     catalog,
-    fences,
     flavoured_server,
     is_query_object,
     query_object_fences,
@@ -35,7 +34,9 @@ from tests._mcp_flavours import (
     surface,
 )
 from tests._mcp_idiom_fixtures import make_idiom_engine
+from tests._repeated_rows import repeated
 from tests._slayer_sql_fixtures import run
+from tests._sql_reference_fixtures import make_reference_engine
 
 _CALL_START = re.compile(r"\b([a-z_]+)\(")
 _STATEMENT = re.compile(r"^\s*(SELECT|WITH|DESCRIBE)\b", re.I)
@@ -127,8 +128,11 @@ def _help_examples(flavour: str) -> list[tuple[str, Any]]:
 
 
 @pytest.fixture
-async def engine() -> AsyncIterator[SlayerQueryEngine]:
-    async for e in make_idiom_engine():
+async def engine(request: pytest.FixtureRequest) -> AsyncIterator[SlayerQueryEngine]:
+    """The flavour's seeded engine: the test's ``flavour`` parameter, else the JSON flavour's."""
+    flavour = request.node.callspec.params.get("flavour", "json") if hasattr(request.node, "callspec") else "json"
+    make = make_reference_engine if flavour == "sql" else make_idiom_engine
+    async for e in make():
         yield e
 
 
@@ -144,6 +148,9 @@ async def _run_example(engine: SlayerQueryEngine, example: Any) -> list[tuple[An
                 query=[s if "operation" in s else SlayerQuery.model_validate(s) for s in stages])
     assert not [w for w in caught if isinstance(w.message, DeprecatedInputFutureWarning)], example
     assert not [w for w in response.warnings or [] if getattr(w, "kind", None) == "deprecated_input"], example
+    if isinstance(example, str):
+        unexpected = [w for w in response.warnings or [] if w not in repeated(response.warnings)]
+        assert not unexpected, (example, unexpected)
     return sorted((tuple(round(v, 6) if isinstance(v, float) else v for v in row.values()) for row in response.data),
                   key=repr)
 
@@ -208,39 +215,12 @@ async def test_every_help_example_runs(engine: SlayerQueryEngine, flavour: str, 
     await _run_example(engine, example)
 
 
-def test_the_json_help_holds_no_statement_and_the_sql_help_no_query_object_outside_the_shape_topics() -> None:
-    for t in SHARED_TOPICS:
-        assert statement_fences(topic(catalog("json"), t).body) == [], t
-        assert query_object_fences(topic(catalog("sql"), t).body) == [], t
-
-
-# --------------------------------------------------------------------------- #
-# Paired examples
-# --------------------------------------------------------------------------- #
-def _pairs() -> list[tuple[str, Any, str]]:
-    """``(topic, query object, statement)`` of every example the two catalogs show differently."""
-    out: list[tuple[str, Any, str]] = []
-    for t in SHARED_TOPICS:
-        json_fences = fences(topic(catalog("json"), t).body)
-        sql_fences = fences(topic(catalog("sql"), t).body)
-        assert len(json_fences) == len(sql_fences), t
-        for (json_language, json_body), (sql_language, sql_body) in zip(json_fences, sql_fences):
-            if (json_language, json_body) == (sql_language, sql_body):
-                continue
-            assert (json_language, sql_language) == ("json", "sql"), t
-            out.append((t, json.loads(json_body), sql_body.strip()))
-    return out
-
-
-def test_the_shared_topics_hold_pairs() -> None:
-    assert _pairs(), "no paired example"
-
-
-async def test_the_two_versions_of_a_pair_agree(engine: SlayerQueryEngine) -> None:
-    for where, query_object, statement in _pairs():
-        if not (is_query_object(query_object) and _STATEMENT.match(statement)):
-            continue
-        assert await _run_example(engine, query_object) == await _run_example(engine, statement), where
+def test_each_set_holds_its_own_language() -> None:
+    for t in catalog("json").topics:
+        if t.id != "sql_queries":
+            assert statement_fences(t.body) == [], t.id
+    for t in catalog("sql").topics:
+        assert query_object_fences(t.body) == [], t.id
 
 
 def test_an_example_call_with_a_parenthesis_inside_a_string_is_collected() -> None:

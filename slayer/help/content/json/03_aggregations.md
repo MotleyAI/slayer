@@ -43,13 +43,9 @@ aggregate-valued term too, putting `c` on every aggregation inside it that reads
 aggregation over an aggregate takes none itself (`rank(sum(x)) FILTER (WHERE c)` ranks the
 filtered sums); filter ranks with a query filter. The paid orders of each region:
 
-```json flavor:json
+```json
 {"population": "orders", "dimensions": ["customers.regions.name"],
  "metrics": [{"metric": "count(orders.*) FILTER (WHERE orders.status = 'paid')", "alias": "paid"}]}
-```
-
-```sql flavor:sql
-SELECT customers.regions.name, COUNT(*) FILTER (WHERE orders.status = 'paid') AS paid FROM orders GROUP BY 1
 ```
 
 ## Empty input

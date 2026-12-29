@@ -1,8 +1,9 @@
 """The structure of every agent-facing text, for each flavour × toolset × storage mode.
 
 Spec: mcp/tool-surface › Server instructions hold the workflow and the one-query rule; › The query tool description
-fits its flavour; › Each language token has one owning field. mcp/flavours › Texts are written in the flavour's
-language; › Function names are listed on the field that takes expressions; › Texts name only served tools.
+fits its flavour; › Each language token has one owning field; › Every help reference names a catalog topic; › Every
+tool parameter is described in the input schema. mcp/flavours › Texts are written in the flavour's language; ›
+Function names are documented where the flavour's agent reads them; › Texts name only served tools.
 mcp/server-runtime › MCP server identity. mcp/query-tool › The query tool names SQL and its help topic.
 cli/read-only-storage › Agent-facing text names only served tools.
 """
@@ -26,7 +27,9 @@ from tests._mcp_flavours import (
     COMBOS,
     FLAVOURS,
     HELP_REF,
+    QUERY_TOOLSET,
     SHAPE_TOPIC,
+    SQL_TOPICS,
     call,
     catalog,
     flavoured_server,
@@ -40,21 +43,19 @@ INSTRUCTIONS_LIMIT = 1000
 DESCRIPTION_BUDGET = 2048
 SERVER_DESCRIPTION_LIMIT = 300
 FUNCTION_NAMES = frozenset(BUILTIN_AGGREGATIONS) | frozenset(ALL_TRANSFORMS) | frozenset(SCALAR_SPECS)
-FUNCTION_OWNER = {"json": "query schema $defs/SlayerQuery/properties/metrics", "sql": "query schema properties/sql"}
 _METRICS = "query schema $defs/SlayerQuery/properties/metrics"
-#: Language token -> the one description explaining it, per flavour.
-TOKEN_OWNERS: dict[str, dict[str, str]] = {
-    "json": {
-        "partition_by=": _METRICS,
-        "window=": _METRICS,
-        "FILTER (WHERE": _METRICS,
-        "direction=": _METRICS,
-        "IS DISTINCT FROM": "query schema $defs/SlayerQuery/properties/filters",
-    },
-    "sql": {token: "query schema properties/sql" for token in (
-        "window=", "FILTER (WHERE", "WITH FILL", "QUALIFY", "PARTITION BY EXCLUDING", "PER (",
-    )},
+#: The one description listing the function names, per flavour; the SQL flavour lists them in no description.
+FUNCTION_OWNER = {"json": _METRICS}
+#: Language token -> the one description explaining it, in the JSON flavour.
+TOKEN_OWNERS: dict[str, str] = {
+    "partition_by=": _METRICS,
+    "window=": _METRICS,
+    "FILTER (WHERE": _METRICS,
+    "direction=": _METRICS,
+    "IS DISTINCT FROM": "query schema $defs/SlayerQuery/properties/filters",
 }
+#: Tokens no SQL-flavour ``query`` description explains; ``help:sql_queries`` does.
+SQL_TOKENS = ("window=", "FILTER (WHERE", "WITH FILL", "QUALIFY", "PARTITION BY EXCLUDING", "PER (")
 #: An ``_id`` column grouped by in a query object (dimensions, ``partition_by``) or a statement.
 _ID_GROUPING = re.compile(
     r'"dimensions":\s*\[[^\]]*?\b[A-Za-z]\w*?(?:\.|__)\w*_id\b'
@@ -89,6 +90,9 @@ class TestEveryCombination:
                                                                       read_only: bool) -> None:
         instructions = surface(flavour, toolset, read_only).instructions
         assert 0 < len(instructions) < INSTRUCTIONS_LIMIT
+        if flavour == "sql":
+            assert "help:" not in instructions, instructions
+            return
         calls = help_calls(instructions)
         assert calls, instructions
         assert all(calls), instructions
@@ -109,6 +113,8 @@ class TestEveryCombination:
 
     def test_every_top_level_parameter_is_described(self, flavour: str, toolset: str, read_only: bool) -> None:
         for name, tool in surface(flavour, toolset, read_only).tools.items():
+            if flavour == "sql" and name in QUERY_TOOLSET:
+                continue  # a name that says what it holds may go undescribed
             props = tool.input_schema.get("properties", {})
             assert [p for p, s in props.items() if not (s.get("description") or "").strip()] == [], name
 
@@ -127,6 +133,8 @@ class TestEveryCombination:
             for ref in HELP_REF.findall(text):
                 assert catalog(flavour).get(ref) is not None, (where, ref)
                 assert ref.split("#")[0] != other, (where, ref)
+                if flavour == "sql":
+                    assert ref.split("#")[0] in SQL_TOPICS, (where, ref)
 
     def test_the_server_description(self, flavour: str, toolset: str, read_only: bool) -> None:
         description = surface(flavour, toolset, read_only).description
@@ -168,12 +176,18 @@ async def test_the_sql_topic_is_reachable_on_both_flavours(tmp_path: Path, flavo
     assert topic(catalog(flavour), "sql_queries").body.strip()[-60:] in text
 
 
-@pytest.mark.parametrize(("flavour", "token"), [(f, t) for f, owners in TOKEN_OWNERS.items() for t in owners])
-def test_a_token_has_one_owner(flavour: str, token: str) -> None:
-    owner = TOKEN_OWNERS[flavour][token]
-    texts = _query_texts(flavour)
+@pytest.mark.parametrize("token", sorted(TOKEN_OWNERS))
+def test_a_token_has_one_owner(token: str) -> None:
+    owner = TOKEN_OWNERS[token]
+    texts = _query_texts("json")
     assert token in texts.get(owner, ""), f"{token!r} missing from {owner}"
     assert [where for where, text in texts.items() if where != owner and token in text] == []
+
+
+@pytest.mark.parametrize("token", SQL_TOKENS)
+def test_a_sql_token_is_explained_by_the_reference_only(token: str) -> None:
+    assert [where for where, text in _query_texts("sql").items() if token in text] == []
+    assert token in topic(catalog("sql"), "sql_queries").body
 
 
 def test_a_refinement_clause_points_to_the_query_field() -> None:
@@ -182,10 +196,9 @@ def test_a_refinement_clause_points_to_the_query_field() -> None:
     assert len(text) <= 120
 
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
-def test_the_function_names_are_the_engines(flavour: str) -> None:
-    texts = surface(flavour).texts()
-    assert FUNCTION_NAMES - _words(texts.get(FUNCTION_OWNER[flavour], "")) == set()
+def test_the_function_names_are_the_engines() -> None:
+    texts = surface("json").texts()
+    assert FUNCTION_NAMES - _words(texts.get(FUNCTION_OWNER["json"], "")) == set()
 
 
 def test_a_listed_function_is_callable() -> None:
@@ -203,7 +216,7 @@ def test_a_listed_function_is_callable() -> None:
 @pytest.mark.parametrize("flavour", FLAVOURS)
 def test_no_other_description_repeats_the_function_list(flavour: str) -> None:
     repeats = [where for where, text in surface(flavour).texts().items()
-               if where != FUNCTION_OWNER[flavour] and len(FUNCTION_NAMES & _words(text)) > len(FUNCTION_NAMES) // 2]
+               if where != FUNCTION_OWNER.get(flavour) and len(FUNCTION_NAMES & _words(text)) > len(FUNCTION_NAMES) // 2]
     assert repeats == []
 
 
