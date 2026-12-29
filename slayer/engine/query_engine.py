@@ -1807,7 +1807,7 @@ class SlayerQueryEngine:
         if binding is not None:
             response = await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
                                             data_source=data_source, cache=cache, refine=refine, binding=binding,
-                                            run=self._execute_native)
+                                            run=SlayerQueryEngine._execute_native)
         else:
             response = await self._execute_native(query, variables, dry_run=dry_run, explain=explain,
                                                   data_source=data_source, cache=cache, refine=refine)
@@ -2490,6 +2490,13 @@ class SlayerQueryEngine:
     def _ds_fingerprint(self, datasource: DatasourceConfig) -> str:
         """Cache-key datasource fingerprint (the connection identity's digests)."""
         return "|".join(self._client_identity(datasource))
+
+    def viewing(self, storage: StorageBackend) -> "SlayerQueryEngine":
+        """This engine reading ``storage``: its clients, caches, policy and clock shared."""
+        engine = copy.copy(self)
+        engine.storage = EngineStorage(storage, client_source=self.client_for)
+        engine._reads = cast(StorageBackend, CompositeReadView(engine.storage))
+        return engine
 
     def client_for(self, datasource: DatasourceConfig) -> SqlClient:
         """The one construction point: the cached client for ``datasource``, built by the factory on a miss; offline,

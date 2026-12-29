@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, InstanceOf, ConfigDict
@@ -25,6 +26,7 @@ from slayer.core.semantic_model import MetricProblem, ModelScopedMetric
 from slayer.core.syntax import DottedRef, Ref, bind_variables, parse_expr
 from slayer.engine.population.inference import query_datasource
 from slayer.engine.response_meta import FieldMetadata, ResponseAttributes, ResultColumn
+from slayer.storage.model_scope import ModelScopedStorage
 
 if TYPE_CHECKING:
     from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -40,7 +42,7 @@ _ALIAS = "ossie_column_"
 
 
 def _invalid(why: str) -> OssieQueryError:
-    return OssieQueryError(Code.E_INVALID_QUERY, why)
+    return OssieQueryError(code=Code.E_INVALID_QUERY, summary=why)
 
 
 # --------------------------------------------------------------------------- #
@@ -132,7 +134,8 @@ def _shape(raw: Any, *, variables: Mapping[str, Any]) -> _Query:
                    metrics=_entries(raw.get("metrics", []), part="metrics", key="metric"))
     filters = _filters(raw.get("filters", []), variables=variables)
     if len(filters) > 1:
-        raise OssieQueryError(Code.E_DEFERRED_MULTIPLE_FILTERS, f"the query has {len(filters)} filters; Ossie defers "
+        raise OssieQueryError(code=Code.E_DEFERRED_MULTIPLE_FILTERS,
+                              summary=f"the query has {len(filters)} filters; Ossie defers "
                               "a query with more than one", suggestion="combine the conditions into one filter with "
                               "AND, or " + _LAYER_2)
     if filters:
@@ -307,29 +310,40 @@ class _Holdings(BaseModel):
                       metrics=[m for m in self.metrics if m.semantic_model == name])
 
 
-async def _holdings(engine: "SlayerQueryEngine", data_source: str) -> _Holdings:
+async def _holdings(*, engine: "SlayerQueryEngine", data_source: str) -> _Holdings:
     storage = engine.storage
     loaded, _unloaded = await storage.load_datasets(data_source=data_source)
     owners: Dict[str, str] = {}
     for _ds, name in await storage.list_semantic_models(data_source):
-        owners |= dict.fromkeys(await storage.semantic_model_members(name, data_source=data_source), name)
+        owners |= dict.fromkeys(await storage.semantic_model_members(name=name, data_source=data_source), name)
     return _Holdings(data_source=data_source, datasets={d.name: d for d in loaded},
                      metrics=await storage.list_model_scoped_metrics(data_source),
                      owners={d.name: owners.get(d.name, data_source) for d in loaded})
 
 
-def _spanning(models: set[str]) -> OssieQueryError:
-    return OssieQueryError(Code.E_NAME_NOT_FOUND, "the query names datasets or metrics of the models "
+def _row_one(query: _Query, model: _Model) -> None:
+    """Row 1's checks that read the model."""
+    _zoned_stages(query, model)
+    _temporal_literals(query, model)
+
+
+def _spanning(*, query: _Query, holdings: Sequence[_Holdings], models: set[str]) -> OssieQueryError:
+    """``E_NAME_NOT_FOUND`` naming ``models``, once row 1 holds of none of them."""
+    for held in holdings:
+        for name in sorted(models):
+            _row_one(query, held.model(name))
+    return OssieQueryError(code=Code.E_NAME_NOT_FOUND, summary="the query names datasets or metrics of the models "
                            f"{', '.join(repr(m) for m in sorted(models))}; an Ossie query reads one model",
                            suggestion="query one model at a time, or " + _LAYER_2)
 
 
-async def _model(engine: "SlayerQueryEngine", query: _Query, data_source: Optional[str]) -> _Model:
+async def _model(*, engine: "SlayerQueryEngine", query: _Query, data_source: Optional[str]) -> _Model:
     """The one model document ``query`` reads, of its identified datasource."""
-    holdings = await _holdings(engine, await _identify(engine, query, data_source))
+    holdings = await _holdings(engine=engine, data_source=await _identify(engine=engine, query=query,
+                                                                           data_source=data_source))
     models = holdings.models_of(query)
     if len(models) > 1:
-        raise _spanning(models)
+        raise _spanning(query=query, holdings=[holdings], models=models)
     return holdings.model(models.pop() if models else holdings.default_model())
 
 
@@ -355,7 +369,7 @@ def _heads(query: _Query) -> Tuple[List[Tuple[str, bool]], List[Tuple[str, bool]
     return heads, bare
 
 
-async def _identify(engine: "SlayerQueryEngine", query: _Query, data_source: Optional[str]) -> str:
+async def _identify(*, engine: "SlayerQueryEngine", query: _Query, data_source: Optional[str]) -> str:
     """The query's datasource: the given one, else the one native resolution picks (its errors raised)."""
     if data_source is not None:
         return data_source
@@ -365,12 +379,12 @@ async def _identify(engine: "SlayerQueryEngine", query: _Query, data_source: Opt
     except PopulationInferenceError as exc:
         if exc.reason is not PopulationErrorReason.NO_DATASOURCE or not exc.datasources:
             raise
-        models = {m for ds in exc.datasources for m in (await _holdings(engine, ds)).models_of(query)}
-        raise _spanning(models) from exc
+        holdings = [await _holdings(engine=engine, data_source=ds) for ds in exc.datasources]
+        raise _spanning(query=query, holdings=holdings, models={m for h in holdings for m in h.models_of(query)}) from exc
     if found is not None:
         return found
     first = (query.dimensions or query.metrics)[0]
-    raise OssieQueryError(Code.E_NAME_NOT_FOUND, f"{first.written!r} names nothing in any model")
+    raise OssieQueryError(code=Code.E_NAME_NOT_FOUND, summary=f"{first.written!r} names nothing in any model")
 
 
 # --------------------------------------------------------------------------- #
@@ -437,7 +451,8 @@ def _resolved(query: _Query, model: _Model) -> Dict[int, _Target]:
     for ref in [*(e.reference for e in (*query.dimensions, *query.metrics)), *query.reading.references]:
         target = _resolve(ref, model)
         if target is None:
-            raise OssieQueryError(Code.E_NAME_NOT_FOUND, f"{_written(ref)!r} names no field or metric of the model "
+            raise OssieQueryError(code=Code.E_NAME_NOT_FOUND,
+                                  summary=f"{_written(ref)!r} names no field or metric of the model "
                                   f"{model.name!r}", suggestion="reference a field or metric as dataset.name, "
                                   "or a model-scoped metric by its bare name")
         out[id(ref)] = target
@@ -447,25 +462,28 @@ def _resolved(query: _Query, model: _Model) -> Dict[int, _Target]:
 def _kinds(query: _Query, judged: _Judged) -> None:
     for entry, target in zip(query.dimensions, judged.dimensions):
         if target.kind != "field":
-            raise OssieQueryError(Code.E_METRIC_IN_DIMENSIONS, f"the dimension {entry.written!r} names a metric",
+            raise OssieQueryError(code=Code.E_METRIC_IN_DIMENSIONS,
+                                  summary=f"the dimension {entry.written!r} names a metric",
                                   dimension=entry.written, suggestion="move it to metrics")
     for entry, target in zip(query.metrics, judged.metrics):
         if target.kind == "field":
-            raise OssieQueryError(Code.E_FIELD_IN_METRICS, f"the metric {entry.written!r} names a field",
+            raise OssieQueryError(code=Code.E_FIELD_IN_METRICS, summary=f"the metric {entry.written!r} names a field",
                                   metric=entry.written, suggestion="move it to dimensions, or name a metric over it")
 
 
 def _filter_dataset(query: _Query, targets: List[_Target]) -> Optional[str]:
     """The one dataset the filter reads; raises rows 6–8."""
     if query.reading.aggregate or any(t.kind != "field" for t in targets):
-        raise OssieQueryError(Code.E_AGGREGATE_IN_WHERE, f"the filter {query.filter!r} contains an aggregate or a "
+        raise OssieQueryError(code=Code.E_AGGREGATE_IN_WHERE,
+                              summary=f"the filter {query.filter!r} contains an aggregate or a "
                               "metric reference", filter=query.filter, suggestion=_LAYER_2)
     if query.reading.window:
-        raise OssieQueryError(Code.E_WINDOW_IN_WHERE, f"the filter {query.filter!r} contains a window function",
+        raise OssieQueryError(code=Code.E_WINDOW_IN_WHERE,
+                              summary=f"the filter {query.filter!r} contains a window function",
                               filter=query.filter, suggestion=_LAYER_2)
     datasets = list(dict.fromkeys(t.dataset for t in targets if t.dataset))
     if len(datasets) > 1:
-        raise OssieQueryError(Code.E_CROSS_DATASET_FILTER, f"the filter {query.filter!r} reads fields of "
+        raise OssieQueryError(code=Code.E_CROSS_DATASET_FILTER, summary=f"the filter {query.filter!r} reads fields of "
                               f"{', '.join(datasets)}; a filter reads one dataset", filter=query.filter,
                               suggestion=_LAYER_2)
     return datasets[0] if datasets else None
@@ -585,7 +603,8 @@ def _metric_reachability(query: _Query, judged: _Judged, model: _Model, homes: L
         return
     for entry, metric_homes in zip(query.metrics, homes):
         if not _reaches(model, metric_homes, judged.filter_dataset):
-            raise OssieQueryError(Code.E_UNSUPPORTED_FILTER_PATH, f"the metric {entry.written!r} has no path to "
+            raise OssieQueryError(code=Code.E_UNSUPPORTED_FILTER_PATH,
+                                  summary=f"the metric {entry.written!r} has no path to "
                                   f"{judged.filter_dataset!r}, the dataset of the filter {query.filter!r}",
                                   filter=query.filter, metric=entry.written, suggestion=_LAYER_2)
 
@@ -604,15 +623,17 @@ def _anchor_paths(query: _Query, judged: _Judged, model: _Model) -> None:
     datasets = list(dict.fromkeys(t.dataset or "" for t in judged.dimensions))
     anchors = [a for a in datasets if all(model.paths(a, d, cap=1) for d in datasets)]
     if not anchors:
-        raise OssieQueryError(Code.E_NO_ANCHOR, f"no dataset among {', '.join(datasets)} reaches every other "
+        raise OssieQueryError(code=Code.E_NO_ANCHOR,
+                              summary=f"no dataset among {', '.join(datasets)} reaches every other "
                               "dimension's dataset", suggestion="add a metric whose dataset reaches every dimension")
     reaching = [a for a in anchors if judged.filter_dataset is None or model.paths(a, judged.filter_dataset, cap=1)]
     if not reaching:
-        raise OssieQueryError(Code.E_UNSUPPORTED_FILTER_PATH, f"the anchor {anchors[0]!r} has no path to "
+        raise OssieQueryError(code=Code.E_UNSUPPORTED_FILTER_PATH, summary=f"the anchor {anchors[0]!r} has no path to "
                               f"{judged.filter_dataset!r}, the dataset of the filter {query.filter!r}",
                               filter=query.filter, anchor=anchors[0], suggestion=_LAYER_2)
     if len(anchors) > 1:
-        raise OssieQueryError(Code.E_AMBIGUOUS_PATH, f"the datasets {', '.join(anchors)} each qualify as the anchor "
+        raise OssieQueryError(code=Code.E_AMBIGUOUS_PATH,
+                              summary=f"the datasets {', '.join(anchors)} each qualify as the anchor "
                               "of the query", suggestion="add a metric to choose the rows")
     anchor = anchors[0]
     for entry, target in zip(query.dimensions, judged.dimensions):
@@ -636,7 +657,8 @@ def _unambiguous(model: _Model, sources: Sequence[str], target: str, *, dimensio
         if len(found) > 1:
             spelled = " and ".join(" → ".join(p) for p in found)
             what = f"the dimension {dimension!r}" if dimension is not None else f"the filter {filter!r}"
-            raise OssieQueryError(Code.E_AMBIGUOUS_PATH, f"{source!r} reaches {target!r} ({what}) by more than one "
+            raise OssieQueryError(code=Code.E_AMBIGUOUS_PATH,
+                                  summary=f"{source!r} reaches {target!r} ({what}) by more than one "
                                   f"path: {spelled}", dimension=dimension, filter=filter, metric=metric,
                                   anchor=anchor, suggestion=_LAYER_2)
 
@@ -693,7 +715,8 @@ def _collisions(columns: List[_Column]) -> None:
     for j, column in enumerate(columns):
         for i in range(j):
             if columns[i].name == column.name or columns[i].normalized == column.normalized:
-                raise OssieQueryError(Code.E_NAME_COLLISION, f"the columns {i + 1} and {j + 1} are both named "
+                raise OssieQueryError(code=Code.E_NAME_COLLISION,
+                                      summary=f"the columns {i + 1} and {j + 1} are both named "
                                       f"{column.name!r}", suggestion="give one of them another alias, or run the "
                                       "query with result_binding='sql', whose names may repeat")
 
@@ -775,7 +798,7 @@ async def _evaluated(run: Callable[..., Any], native: Dict[str, Any], **kwargs: 
     try:
         return await run(native, **kwargs)
     except QueryTypeError as exc:
-        raise OssieQueryError(Code.E_UNSUPPORTED_QUERY, "SLayer cannot evaluate this admitted query: "
+        raise OssieQueryError(code=Code.E_UNSUPPORTED_QUERY, summary="SLayer cannot evaluate this admitted query: "
                               f"{str(exc).splitlines()[0]}", suggestion=_LAYER_2) from exc
 
 
@@ -789,15 +812,17 @@ async def execute_strict(
     bindings = {**submitted.defaults, **(variables or {})}
     shaped = _shape(submitted.raw, variables=bindings)
     if not shaped.dimensions and not shaped.metrics:
-        raise OssieQueryError(Code.E_EMPTY_AGGREGATION_QUERY, "the query has neither dimensions nor metrics")
-    model = await _model(engine, shaped, submitted.data_source)
-    _zoned_stages(shaped, model)
-    _temporal_literals(shaped, model)
+        raise OssieQueryError(code=Code.E_EMPTY_AGGREGATION_QUERY,
+                              summary="the query has neither dimensions nor metrics")
+    model = await _model(engine=engine, query=shaped, data_source=submitted.data_source)
+    _row_one(shaped, model)
     judged = _names_and_kinds(shaped, model)
     _model_metric_problems(judged, shaped, model)
     _paths(shaped, judged, model)
     columns = _columns(shaped, judged, model)
-    response = await _evaluated(run, _native_query(shaped, columns), variables=bindings or None, dry_run=dry_run,
+    scoped = engine.viewing(ModelScopedStorage(engine.storage, data_source=model.data_source, model=model.name,
+                                               datasets=model.datasets))
+    response = await _evaluated(partial(run, scoped), _native_query(shaped, columns), variables=bindings or None, dry_run=dry_run,
                                 explain=explain, data_source=model.data_source, cache=cache, refine=None)
     if binding is ResultBinding.JSON:
         _collisions(columns)

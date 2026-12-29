@@ -11,6 +11,7 @@ attached to the tracker issue DEV-2884).
 - [x] 1.5 Compile `--connect` (cli/compile › compile takes a datasource document as its target): with the driver import blocked (as the base-install test blocks optional dependencies), `MissingDriverError` naming `warehouse.yaml` with the hint `uvx --from 'motley-slayer[snowflake]' slayer compile …`, with `SNOWFLAKE_PASSWORD` unset and set; a `${…}` in `connection_string` credentials gives `MissingDriverError`, not an unresolved-variable error; with the driver present and a variable unset, the error names `--datasource warehouse.yaml`; `slayer query` and `slayer datasources test` keep their `pip install` hint; verify each fails on the current code (the keep-hint cases as regression pins)
 - [x] 1.6 Run every strict-mode test file (`tests/test_dev2217_*.py`, `tests/test_slayer_sql_refusals_in_sql.py`, the Ossie corpus and compliance suites, `tests/test_cli_compile*.py`) against the new rule's expectations: any test whose fixture mixes a named document with datasets stored on their own, or pins today's datasource-named text (e.g. `tests/test_slayer_sql_refusals_in_sql.py:105`, `'wide_table'`), or pins a SLayer warning's Python form on stderr, contradicts the plan — ask the user's approval to align each, naming the file and the change
 - [x] 1.7 Codex-review the tests against this change's specs; fold or log each finding
+- [x] 1.8 Strict native scope (queries/ossie-l3-binding › Another model's route leaves a strict query unchanged): the sales/crm two-route query answers under `ossie` through `bridges`, naming nothing of `crm`; verify it fails on the current code
 
 ## 2. Implementation (pr-implement)
 
@@ -19,14 +20,15 @@ attached to the tracker issue DEV-2884).
 - [x] 2.3 `_compile_store`: minted scratch datasource (`mint`, design › Decisions 3); import each `--model` file from its own path, stdin documents from scratch copies named in refusals as standard input (Decisions 4); verify 1.4 passes
 - [x] 2.4 `--connect`: driver probe from the unresolved document, `MissingDriverError.install_extra`, compile's file-naming re-raise and `uvx` hint, unresolved-variable message naming the file (Decisions 5); verify 1.5 passes
 - [x] 2.5 If `--model`'s argparse help changes, regenerate the CLI reference with `scripts/gen_cli_reference.py`; verify `tests/test_docs_guards.py` passes
+- [x] 2.6 The strict native run reads only the model (design › Decisions 2, decisions log 30); verify 1.8 and 1.2 pass
 
 ## 3. Docs (pr-implement)
 
 - [x] 3.1 `docs/interfaces/compile.md` = the reviewed draft, with the approved wordings for the `--model FILE` row and the strict-mode line (design › Decisions log 14), and its "The same query as BigQuery SQL" section replaced by "One query, every database": the month query `{"dimensions": ["customers.region"], "metrics": ["orders.revenue"], "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}]}` in full as PostgreSQL SQL, then a Database / Month / Column name table for PostgreSQL, BigQuery, Snowflake, SQL Server, ClickHouse and Oracle (decisions log 23); keep every heading anchor other pages link to, or update the links
 - [x] 3.2 Run every command on the page against this branch and paste the real output, the strict-mode example showing `… of the model 'shop' …`; verify each block matches a fresh run
-- [x] 3.3 `docs/interfaces/compile_nb.ipynb`: the page's examples as executed cells (`slayer compile` directly, no `uvx`; `--connect` on a local DuckDB file; offline under the notebook network guard), linked from `compile.md` by `https://github.com/MotleyAI/slayer/blob/main/docs/interfaces/compile_nb.ipynb`; execute it in place (`jupyter nbconvert --to notebook --execute --inplace`) and commit the real outputs
+- [x] 3.3 `docs/interfaces/compile_nb.ipynb`: the page's examples as executed cells (`slayer compile` directly, no `uvx`; `--connect` on a local DuckDB file; opening no network connection; compile's offline run is pinned by the release gate), linked from `compile.md` by `https://github.com/MotleyAI/slayer/blob/main/docs/interfaces/compile_nb.ipynb`; execute it in place (`jupyter nbconvert --to notebook --execute --inplace`) and commit the real outputs
 - [x] 3.4 `tests/integration/test_notebooks.py` discovers notebooks under `docs/interfaces/` as well as `docs/examples/`, its ids, special-case paths (e.g. the MetricFlow and lightning-talk ones) and failure reports taken relative to one repo-level notebook root instead of `EXAMPLES_DIR`; check `tests/test_notebook_network_guard.py` and `tests/test_docs_guards.py` for the same `docs/examples/` assumption; verify it collects and runs `compile_nb.ipynb` and every existing notebook keeps its id
-- [x] 3.5 `docs/interfaces/ossie-layer-3.md`: append the approved sentence to the paragraph starting "Every part is optional" (decisions log 14)
+- [x] 3.5 `docs/interfaces/ossie-layer-3.md`: add the approved sentence as its own paragraph after the one starting "Every part is optional" (decisions log 14)
 - [x] 3.6 Verify `tests/test_docs_guards.py`, `tests/test_doc_examples.py` and `tests/test_doc_examples_without_population.py` pass
 
 ## 4. Gates

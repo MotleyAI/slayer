@@ -76,6 +76,10 @@ pick (the same names held together in several datasources) keeps the native erro
 
 `_model` then loads only that document's datasets, the relationships between them, and its model-scoped metrics; the
 `_Model` carries the model's name, which `E_NAME_NOT_FOUND` prints. A relationship leaving the model gives no step.
+The admitted query then runs natively over the same model: the native run reads storage through a read-only view
+holding only the model's datasets and model-scoped metrics, passed to it explicitly, never through a context variable.
+Another model's relationships therefore give the run no route, as they give the judge no step. The run shares the
+engine's connections and result cache, whose key is the rendered SQL.
 
 Alternatives: one datasource per `--model` in compile (rejected: it would change the default conformance, which
 compiles across documents, and would need a datasource name from each model name, which Ossie does not constrain);
@@ -106,9 +110,9 @@ set from `DriverFacts`) names a bundling extra; other hints are kept. An unresol
 `docs/interfaces/compile.md` stays the page in the nav: the reviewed draft, the approved wordings, and its BigQuery
 section replaced by "One query, every database" (the month query's full PostgreSQL SQL, then a Database / Month /
 Column name table, as the DEV-2885 blog post shows it). `docs/interfaces/compile_nb.ipynb` beside it runs the page's
-examples with real outputs and is linked from the page by its GitHub URL. The notebook runs offline under the notebook
-network guard: it calls `slayer compile` directly, not through `uvx`, and its `--connect` example uses a local DuckDB
-file. `tests/integration/test_notebooks.py` discovers notebooks under `docs/interfaces/` as well as `docs/examples/`:
+examples with real outputs and is linked from the page by its GitHub URL. The notebook opens no network connection: it
+calls `slayer compile` directly, not through `uvx`, and its `--connect` example uses a local DuckDB file. Compile's
+offline run is pinned by the release gate's no-network compile. `tests/integration/test_notebooks.py` discovers notebooks under `docs/interfaces/` as well as `docs/examples/`:
 its ids, special-case paths and failure reports are taken relative to one repo-level notebook root rather than
 `docs/examples/`.
 
@@ -139,7 +143,7 @@ its ids, special-case paths and failure reports are taken relative to one repo-l
       several. `-` reads standard input, which may hold several documents split by `---`."
     - "The parts", strict-mode line: "**Strict mode**: `--conformance ossie` accepts only a valid Ossie query, with
       Ossie's error codes. The query reads one model."
-    - `docs/interfaces/ossie-layer-3.md`, appended to the paragraph starting "Every part is optional": "Every name
+    - `docs/interfaces/ossie-layer-3.md`, as its own paragraph after the one starting "Every part is optional": "Every name
       must be in the same [semantic model](../concepts/semantic-models.md)."
 15. A `${…}` in a SQL setting such as `time_zone` stays refused, as a store refuses it. (default — not
     compile-specific)
@@ -173,6 +177,8 @@ its ids, special-case paths and failure reports are taken relative to one repo-l
     (user, option B over routing every printer through one `warning:` printer)
 29. No page links a `compile.md#…` anchor, so replacing the BigQuery section breaks no link. (codex — checked, no
     change needed)
+30. An admitted strict query runs natively over the model alone, through a model-scoped read-only storage view. (user —
+    another model's route made a strict query fail as ambiguous)
 
 ## Risks / Trade-offs
 
@@ -180,9 +186,9 @@ its ids, special-case paths and failure reports are taken relative to one repo-l
   proposal marks it **BREAKING** for strict mode, and the docs say a strict query's names are in one model.
 - [Existing strict-mode fixtures may mix a named document with datasets stored on their own] → the tests stage runs
   every strict-mode test file against the new rule and asks for approval to align each one that spans models.
-- [A native plan under `ossie` could pick a join path through another model's datasets after the strict judge
-  passed] → the strict judge already admits only queries whose paths lie in the model; a test pins a query whose only
-  native path leaves the model (`E_NO_PATH` under `ossie`).
+- [A native plan under `ossie` could route through another model's datasets after the strict judge passed] → the
+  native run reads only the model (decision 2); tests pin a query whose only route leaves the model (`E_NO_PATH`) and
+  one where another model adds a second route (it answers through the model's route).
 - [Rendering every SLayer `UserWarning` as a line changes stderr for commands beyond `query`] → tests pinning
   Python's form surface at the tests stage and are aligned with approval.
 - [The notebook cannot show the `uvx` and Snowflake commands it documents] → the page keeps them as written; the

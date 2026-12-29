@@ -2558,7 +2558,8 @@ def _declared_name(text: str) -> str | None:
 def _declared_names(text: str) -> list[str]:
     """The model and dataset names a document declares."""
     data = _document_data(text)
-    entries = [data, *(d for d in data.get("datasets") or [] if isinstance(d, dict))]
+    datasets = data.get("datasets")
+    entries = [data, *(d for d in datasets if isinstance(d, dict))] if isinstance(datasets, list) else [data]
     return [n for e in entries if isinstance(n := e.get("name"), str)]
 
 
@@ -2582,7 +2583,7 @@ def _write_datasource_document(*, data: dict, name: str, storage: YAMLStorage) -
         yaml.safe_dump({**data, "name": name}, fh, sort_keys=False, allow_unicode=True)
 
 
-async def _stored_datasource(data: dict, *, name: str, path: str, storage: YAMLStorage) -> DatasourceConfig:
+async def _stored_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> DatasourceConfig:
     """``data`` stored as the scratch store's datasource ``name``, read back as a YAML store reads its datasources."""
     await asyncio.to_thread(_write_datasource_document, data=data, name=name, storage=storage)
     try:
@@ -2606,11 +2607,11 @@ def _compile_driver(path: str) -> Generator[None]:
                                  detail=exc.detail, install_extra=exc.install_extra) from exc
 
 
-async def _connected_datasource(data: dict, *, name: str, path: str, storage: YAMLStorage) -> None:
+async def _connected_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> None:
     """``--connect``'s datasource stored, its driver checked first from the document as written."""
     with _compile_driver(path):
-        probed = require_driver_as_written(data, name=name)
-    read = await _stored_datasource(data, name=name, path=path, storage=storage)
+        probed = require_driver_as_written(document=data, name=name)
+    read = await _stored_datasource(data=data, name=name, path=path, storage=storage)
     if not probed:
         with _compile_driver(path):
             require_driver(read)
@@ -2623,9 +2624,9 @@ async def _compile_store(args: argparse.Namespace, *, data: dict | None, inputs:
     if data is None:
         await storage.save_datasource(offline_datasource(name=name, ds_type=args.dialect))
     elif args.connect:
-        await _connected_datasource(data, name=name, path=args.datasource, storage=storage)
+        await _connected_datasource(data=data, name=name, path=args.datasource, storage=storage)
     else:
-        read = await _stored_datasource(offline_document(data, name=name), name=name, path=args.datasource,
+        read = await _stored_datasource(data=offline_document(document=data, name=name), name=name, path=args.datasource,
                                         storage=storage)
         await storage.save_datasource(offline_datasource(
             name=name, ds_type=data["type"], settings=read.model_dump(exclude_none=True)))
@@ -2641,10 +2642,10 @@ async def _compile_store(args: argparse.Namespace, *, data: dict | None, inputs:
             path.write_text(model.text, encoding="utf-8")
         result = await import_osi(storage=engine.storage, path=path, data_source=name, engine=engine)
         if result.refused or not result.stored:
-            _fail(_import_failure(result, label=model.label, copy=None if model.path is not None else path.name))
+            _fail(_import_failure(result=result, label=model.label, copy=None if model.path is not None else path.name))
 
 
-def _import_failure(result: OsiImportResult, *, label: str, copy: str | None) -> str:
+def _import_failure(*, result: OsiImportResult, label: str, copy: str | None) -> str:
     """A refused ``--model`` document's reasons, named as the user gave it; ``copy``, its scratch file's name, never
     shown."""
     reasons = [r.replace(copy, label) if copy is not None else r for refusal in result.refused for r in refusal.reasons]
@@ -2682,10 +2683,10 @@ class _RenderedFailure(SlayerError):
 
 
 @contextlib.contextmanager
-def _output_shown_as(shown: _ShownAs, *, debug: bool) -> Generator[None]:
+def _output_shown_as(*, shown: _ShownAs, debug: bool) -> Generator[None]:
     """Within the block, stderr and the command's error line show names through ``shown``."""
     inner = sys.stderr
-    sys.stderr = _ShownStream(inner, shown)
+    sys.stderr = _ShownStream(inner=inner, shown=shown)
     try:
         yield
     except Exception as exc:
@@ -2712,10 +2713,10 @@ def _run_compile(args: argparse.Namespace) -> None:
     variables = _parse_cli_variables(args)
     data = _datasource_document(args.datasource) if args.datasource is not None else None
     inputs = _model_inputs(args.model)
-    name = mint(_COMPILE_DATASOURCE, taken=[n for i in inputs for n in _declared_names(i.text)])
+    name = mint(base=_COMPILE_DATASOURCE, taken=[n for i in inputs for n in _declared_names(i.text)])
     target = f"--datasource {args.datasource}" if data is not None else f"--dialect {args.dialect}"
     with tempfile.TemporaryDirectory(prefix="slayer-compile-") as scratch, \
-            _output_shown_as(_ShownAs(names={name: target}), debug=args.debug):
+            _output_shown_as(shown=_ShownAs(names={name: target}), debug=args.debug):
         storage = YAMLStorage(base_dir=os.path.join(scratch, "store"), embeddings=False)
         engine = SlayerQueryEngine(storage=storage, offline=not args.connect)
         try:

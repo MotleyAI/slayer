@@ -357,6 +357,9 @@ carve_outs:
   - {name: _model_metric_problems, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metric, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: default_model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models_of, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: _Column, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
   - {name: _columns, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
@@ -913,7 +916,9 @@ carve_outs:
   - {name: _semantic_models_edit, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_create_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_edit_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
-  - {name: _model_documents, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _ModelInput, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_inputs, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: _semantic_model_path, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
@@ -1045,6 +1050,10 @@ carve_outs:
   - {name: semantic_model_document, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_members, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: store_split_model, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
+  - {name: ModelScopedStorage, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: list_model_scoped_metrics, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
   - {name: adopt_semantic_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: edit_semantic_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}

@@ -10,9 +10,12 @@ import contextlib
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
+import pytest
+
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.model_scope import ModelScopedStorage
 from tests._dev2217_fixtures import NATIVE, fixture_engine, load_sql, rows, run_as, sql_engine, strict_error
 from tests._dev2243_fixtures import dataset, document_text, field, make_storage, metric, store_document
 from tests._engine_helpers import owned_query_engine
@@ -123,6 +126,15 @@ async def test_a_name_no_model_holds_is_judged_against_the_identified_model(tmp_
     assert "'support'" not in str(error), error
 
 
+async def test_row_one_precedes_the_spanning_error(tmp_path: Path) -> None:
+    dated = {**ORDERS, "fields": [*ORDERS["fields"], field("ordered_on", datatype="Date")]}
+    sales = document_text(name="sales", datasets=[dated])
+    query = {**SPANNING, "filters": ["orders.ordered_on = 'EAST'"]}
+    async with sql_engine(tmp_path, sql=SQL, documents=[sales, SUPPORT]) as engine:
+        error = await strict_error(engine, query, "E_INVALID_QUERY")
+    assert "'EAST' is not an ISO-8601" in str(error), error
+
+
 async def test_references_in_two_datasources(tmp_path: Path) -> None:
     async with two_datasources(tmp_path) as engine:
         error = await strict_error(engine, SPANNING, NAME_NOT_FOUND)
@@ -142,3 +154,49 @@ async def test_another_models_dataset_is_on_no_path(tmp_path: Path) -> None:
         await strict_error(engine, query, "E_NO_PATH")
         native = await run_as(engine, query, NATIVE)
     assert rows(native, "customers.region", "orders.total_revenue") == [("EAST", 5.0), ("WEST", 7.0)]
+
+
+async def test_a_models_view_reads_that_model_alone(tmp_path: Path) -> None:
+    sales = document_text(name="sales", datasets=[ORDERS, CUSTOMERS],
+                          metrics=[metric("big_revenue", "AGG(orders.total_revenue) * 2")])
+    support = document_text(name="support", datasets=[TICKETS],
+                            metrics=[metric("big_tickets", "AGG(tickets.ticket_count) * 2")])
+    async with sql_engine(tmp_path, sql=SQL, documents=[sales, support]) as engine:
+        held = await engine.storage.get_dataset("orders", data_source="wide_table")
+        assert held is not None
+        await engine.save_dataset(held.model_copy(update={"relationships": [DatasetRelationship(
+            name="orders_to_tickets", to="tickets", from_columns=["order_id"], to_columns=["ticket_id"])]}))
+        view = ModelScopedStorage(engine.storage, data_source="wide_table", model="sales",
+                                  datasets=["orders", "customers"])
+        loaded, _ = await view.load_datasets(data_source="wide_table")
+        orders = await view.get_dataset("orders", data_source="wide_table")
+        metrics = await view.list_model_scoped_metrics("wide_table")
+        assert await view.get_dataset("tickets", data_source="wide_table") is None
+        assert await view.cache_identity() != await engine.storage.cache_identity()
+        with pytest.raises(PermissionError):
+            await view.save_dataset(held)
+    assert sorted(d.name for d in loaded) == ["customers", "orders"]
+    assert orders is not None
+    assert orders.relationships == []
+    assert [m.name for m in metrics] == ["big_revenue"]
+
+
+async def test_another_models_route_leaves_a_strict_query_unchanged(tmp_path: Path) -> None:
+    bridges = dataset("bridges", primary_key=["account_id"],
+                      fields=[field("account_id", datatype="Integer"), field("customer_id", datatype="Integer")])
+    sales = document_text(name="sales", datasets=[ORDERS, bridges, CUSTOMERS])
+    crm = document_text(name="crm", datasets=[ACCOUNTS])
+    query = {"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}
+    sql = SQL + "CREATE TABLE bridges (account_id INTEGER, customer_id INTEGER);\nINSERT INTO bridges VALUES (10, 100), (11, 101);\n"
+    async with sql_engine(tmp_path, sql=sql, documents=[sales, crm]) as engine:
+        for name, edges in (("orders", (("bridges", "account_id"), ("accounts", "account_id"))),
+                            ("bridges", (("customers", "customer_id"),)), ("accounts", (("customers", "customer_id"),))):
+            held = await engine.storage.get_dataset(name, data_source="wide_table")
+            assert held is not None
+            await engine.save_dataset(held.model_copy(update={"relationships": [DatasetRelationship(
+                name=f"{name}_to_{to}", to=to, from_columns=[column], to_columns=[column]) for to, column in edges]}))
+        response = await engine.execute(query, conformance="ossie", dry_run=True)
+        answered = await engine.execute(query, conformance="ossie")
+    assert "bridges" in (response.sql or ""), response.sql
+    assert "accounts" not in (response.sql or ""), response.sql
+    assert rows(answered, "customers.region", "orders.total_revenue") == [("EAST", 5.0), ("WEST", 7.0)]

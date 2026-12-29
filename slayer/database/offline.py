@@ -128,10 +128,10 @@ def offline_datasource(*, name: str, ds_type: str, settings: Mapping[str, Any] |
 def require_driver(datasource: DatasourceConfig) -> None:
     """Load ``datasource``'s driver as connecting would: a missing one is a ``MissingDriverError`` naming its extra."""
     url = datasource.get_connection_string()
-    load_driver(datasource, url, dialect=dialect_for_ds_type(datasource.type), is_async=False)
+    load_driver(datasource=datasource, url=url, dialect=dialect_for_ds_type(datasource.type), is_async=False)
 
 
-def require_driver_as_written(document: Mapping[str, Any], *, name: str) -> bool:
+def require_driver_as_written(*, document: Mapping[str, Any], name: str) -> bool:
     """:func:`require_driver` on ``document`` with its ``${…}`` unresolved; ``False``, loading nothing, when no
     connection URL can be built so."""
     try:
@@ -142,5 +142,5 @@ def require_driver_as_written(document: Mapping[str, Any], *, name: str) -> bool
         raise
     except (ValueError, ArgumentError):
         return False
-    load_driver(datasource, url, dialect=dialect_for_ds_type(datasource.type), is_async=False)
+    load_driver(datasource=datasource, url=url, dialect=dialect_for_ds_type(datasource.type), is_async=False)
     return True

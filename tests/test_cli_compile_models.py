@@ -218,6 +218,15 @@ def test_a_refused_document_is_named_as_the_user_gave_it(tmp_path: Path, monkeyp
         assert "slayer-compile-" not in result.stderr, result.stderr
 
 
+def test_a_malformed_datasets_entry_is_named_as_the_user_gave_it(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "bad.ossie.yaml").write_text("version: 0.3.0.dev0\nname: retail\ndatasets: 1\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    result = compile_cli("--model", "bad.ossie.yaml", "--dialect", "duckdb", "--json", REVENUE_BY_REGION)
+    assert result.returncode == 1, result.stderr
+    assert "--model bad.ossie.yaml" in result.stderr, result.stderr
+
+
 def _import_osi_reasons(base: Path, documents: list[Path]) -> list[str]:
     """The reasons ``slayer import-osi`` gives, importing ``documents`` in turn into one store."""
 
@@ -231,6 +240,19 @@ def _import_osi_reasons(base: Path, documents: list[Path]) -> list[str]:
         return reasons
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize(("text", "reason"), [
+    ("version: 0.3.0.dev0\nname: retail\ndatasets: 1\n", "semantic model 'retail': `datasets` is a int, not a list"),
+    ("version: 0.3.0.dev0\nname: retail\ndatasets:\n  - {name: t, source: t, fields: x}\n",
+     "dataset 't': `fields` is a str, not a list"),
+    ("version: 0.2.0.dev0\nsemantic_model: {name: legacy, datasets: 1}\n",
+     "semantic model 'legacy': `datasets` is a int, not a list"),
+])
+def test_import_osi_refuses_a_member_list_that_is_no_list(tmp_path: Path, text: str, reason: str) -> None:
+    document = tmp_path / "bad.ossie.yaml"
+    document.write_text(text, encoding="utf-8")
+    assert _import_osi_reasons(tmp_path / "store", [document]) == [reason]
 
 
 def test_two_models_referencing_one_dataset_document(tmp_path: Path) -> None:
