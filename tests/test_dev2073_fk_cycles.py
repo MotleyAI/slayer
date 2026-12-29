@@ -151,6 +151,7 @@ class TestNestedFieldColumns:
             return [*cols, cols[-1].model_copy(update={"name": f"{cols[-1].name}.city"})] if table == "orders" else cols
 
         monkeypatch.setattr(SqliteDialect, "reflect_columns", with_subfield)
+        monkeypatch.setattr(SqliteDialect, "reflects_struct_subfields", True)
         async with live(CHAIN) as lv:
             for _ in range(2):
                 result = await lv.ingest()
