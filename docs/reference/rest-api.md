@@ -158,6 +158,7 @@ curl -X POST http://localhost:5143/memories \
 
 ```bash
 slayer serve --storage ./slayer_data
+# Let other machines connect (the server has no sign-in)
 slayer serve --host 0.0.0.0 --port 8080 --storage ./slayer_data
 slayer serve --read-only-storage --storage ./slayer_data
 ```
