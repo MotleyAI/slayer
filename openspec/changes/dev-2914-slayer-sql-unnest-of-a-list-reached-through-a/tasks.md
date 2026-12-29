@@ -1,24 +1,24 @@
 ## 1. Tests (written first, failing)
 
-- [ ] 1.1 Build the list model of the delta spec for the new tests: `tests/_list_fix_fixtures.py` holds orders 1 and 2
+- [x] 1.1 Build the list model of the delta spec for the new tests: `tests/_list_fix_fixtures.py` holds orders 1 and 2
   only and other test files read it, so do not change its rows; add the third order `(3, customer 3, 5.0)`, the
   named-edge variant (`buyer`) and the two-relationship variant (`buyer`, `payer`) as variants built on `list_engine`
   / `list_datasets`. Verified by a query over the variant returning three orders.
-- [ ] 1.2 Check the delta spec's expected rows against that model before asserting them. Probed on the two-order
+- [x] 1.2 Check the delta spec's expected rows against that model before asserting them. Probed on the two-order
   fixture: `(a, 1, 10.0)`, `(b, 2, 30.0)`; `(Ann, 2)`, `(Bob, 1)`; `(Ann, 3)`, `(Bob, 3)` over three products. Computed
   by hand, not run: every row involving order 3 or `Cy` (`(NULL, 1, 5.0)`, `(Cy, 3)`, `(Cy, 1)`), the subquery results
   `1` and `1`, `2`, and `Ann`, `Cy` of the hidden-name scenario. If a value is wrong, STOP and ask for the exact spec
   edit; do not change a scenario. Verified when each value is reproduced by the alias-headed spelling or by arithmetic
   on the rows.
-- [ ] 1.3 A new test file for `lang/relations` › A path headed by a reached dataset is read from the one relation that
+- [x] 1.3 A new test file for `lang/relations` › A path headed by a reached dataset is read from the one relation that
   reaches it: one test per scenario. Refusals assert the error type, the names it lists and the absence of a column
   guess, with the database sealed (`refusal` in `tests/_list_fix_fixtures.py`). Verified by each failing today.
-- [ ] 1.4 Tests for the new scenarios of `lang/relations` › UNNEST reads a list's elements or a relationship's rows as
+- [x] 1.4 Tests for the new scenarios of `lang/relations` › UNNEST reads a list's elements or a relationship's rows as
   a joined operand, in the same file. Verified by each failing today.
-- [ ] 1.5 Tests for the two hidden-name scenarios of › Names in an expression resolve by one order, and for › A name
+- [x] 1.5 Tests for the two hidden-name scenarios of › Names in an expression resolve by one order, and for › A name
   that names nothing … › A dotted path is never guessed as a whole. Verified by each failing today (the
   no-enclosing-match one passes today and must keep passing).
-- [ ] 1.6 The "relationship declared on the other dataset" scenario compares the statement with its
+- [x] 1.6 The "relationship declared on the other dataset" scenario compares the statement with its
   `customers.orders.amount` spelling (same outcome: same rows, or the same error type and named path), never a fixed
   figure. Verified by failing today with the column error naming `orders.amount`.
 - [ ] 1.7 Regression pins that must stay green: `tests/test_slayer_sql_unnest_calls.py`,
