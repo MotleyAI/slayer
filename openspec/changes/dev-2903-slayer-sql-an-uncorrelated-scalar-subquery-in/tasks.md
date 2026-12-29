@@ -1,27 +1,27 @@
 ## 1. Tests (written first, failing)
 
-- [ ] 1.1 Check the delta specs' expected values against the Scott fixture before asserting them. They were computed
+- [x] 1.1 Check the delta specs' expected values against the Scott fixture before asserting them. They were computed
   by hand, not run: department salary sums 8750 / 10875 / 9400, total 29025, total without clerks 24875, KING's
   salary 5000, average salary 2073.2142857. Two native spellings were not run either:
   `rank(emp.sum_sal, partition_by=s.v, direction='desc')` and `sum(emp.sal, partition_by=emp.deptno)`. If a value
   or a spelling is wrong, STOP and ask for the exact spec edit; do not change a scenario. Verified when each value is
   reproduced by a query or by arithmetic on the fixture rows.
-- [ ] 1.2 `tests/test_unrelated_singletons.py`: one test per new scenario of `queries/unrelated-datasets` › A
+- [x] 1.2 `tests/test_unrelated_singletons.py`: one test per new scenario of `queries/unrelated-datasets` › A
   singleton is read row-level across a product hop, on SQLite and DuckDB, asserting rows and the absence of
   `unrelated_dataset`, `broadcast` and `associated` warnings where the scenario says so. Verified by the tests failing
   today with `PositionTypingError` (or, for the filter-beside-a-sibling scenario, with the wrong `dept_total`).
-- [ ] 1.3 The two new `queries/positions` scenarios, in the file that holds "Declared measures type at query grain"
+- [x] 1.3 The two new `queries/positions` scenarios, in the file that holds "Declared measures type at query grain"
   tests (find it by the existing scenario names). Verified by the legal one failing today and the refusal naming
   `emp.sal` and not `s.v`.
-- [ ] 1.4 `tests/test_slayer_sql_subqueries.py`: the new `lang/subqueries` scenarios under both conformances on both
+- [x] 1.4 `tests/test_slayer_sql_subqueries.py`: the new `lang/subqueries` scenarios under both conformances on both
   backends. Verified by each failing today with `PositionTypingError`.
-- [ ] 1.5 Same file, guards for the removed lowering path: a bare subquery item beside `COUNT(*)` with
+- [x] 1.5 Same file, guards for the removed lowering path: a bare subquery item beside `COUNT(*)` with
   `WHERE deptno = 99 GROUP BY deptno` (no row); the same item under `SELECT DISTINCT` with a grouping key that is not
   selected; and in a `GROUP BY GROUPING SETS` statement. Verified by passing before and after the implementation.
-- [ ] 1.6 Same file: `(SELECT sal FROM scott_model.emp)` in an aggregated select list, in `HAVING` and in `ORDER BY`
+- [x] 1.6 Same file: `(SELECT sal FROM scott_model.emp)` in an aggregated select list, in `HAVING` and in `ORDER BY`
   fails with the typed cardinality error (`CARDINALITY_ERROR` in `tests/_slayer_sql_fixtures.py`). Verified by the
-  tests failing today with `PositionTypingError` instead, except where `HAVING` already passes.
-- [ ] 1.7 Regression pins that must stay green throughout: every existing test of both files, including "having",
+  tests passing (they already pass today in all three positions).
+- [x] 1.7 Regression pins that must stay green throughout: every existing test of both files, including "having",
   "having correlated to a group key", `test_a_grouped_stage_is_no_singleton`, and every `CORRELATED` case; plus a new
   test that the DEV-2905 statement (a subquery correlated on a grouping key in an aggregated select list) is still
   refused under both conformances. Verified by running both files.
