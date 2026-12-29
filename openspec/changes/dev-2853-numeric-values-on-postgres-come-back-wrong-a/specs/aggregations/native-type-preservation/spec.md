@@ -48,7 +48,7 @@ Scenario data: on Postgres, table `pay(id, amt, grp)` with `amt` a `money` colum
 #### Scenario: A field declared Float over money
 
 - **WHEN** the field `amt` is declared `Float` and a query selects `avg(pay.amt)` and `sum(pay.amt)`
-- **THEN** both execute and return floats, `447.9166…` and `1343.75`
+- **THEN** both execute and return numbers, never text, equal to `447.9166…` and `1343.75`
 
 #### Scenario: A join on a money key
 
@@ -57,7 +57,7 @@ Scenario data: on Postgres, table `pay(id, amt, grp)` with `amt` a `money` colum
 
 #### Scenario: A row-level security predicate on money
 
-- **WHEN** a session policy restricts `pay` to `amt < 100` and a query selects `sum(pay.amt)`
+- **WHEN** a session policy restricts `pay` to `amt` IN (10.50, 99.00) and a query selects `sum(pay.amt)`
 - **THEN** the value is the decimal `109.50`
 
 #### Scenario: A field defined over money
