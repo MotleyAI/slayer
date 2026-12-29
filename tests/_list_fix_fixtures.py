@@ -1,0 +1,104 @@
+"""DuckDB datasets for the list and dotted-name fixes: ``products.ratings`` (numbers), ``customers.tags`` (text),
+``orders`` with a timestamp, a date and a field ``c`` named like the alias of ``customers``."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from slayer.core import errors
+from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.engine.query_engine import SlayerQueryEngine
+from tests._ossie_gate_fixtures import Table, file_provider, gate_engine
+from tests._slayer_sql_fixtures import run, seal_database
+
+LIST_DS = "lists"
+#: SQL names SLayer mints for its own stages and raw-row relations.
+MINTED = ("sql_stage_", "_rows", "stage._")
+
+PRODUCTS = Table(name="products", columns=(("id", "INT"), ("category", "TEXT")),
+                 rows=((1, "a"), (2, "a"), (3, "b")))
+CUSTOMERS = Table(name="customers", columns=(("id", "INT"), ("name", "TEXT"), ("tier", "TEXT")),
+                  rows=((1, "Ann", "gold"), (2, "Bob", "silver"), (3, "Cy", "gold")))
+ORDERS = Table(name="orders", columns=(
+    ("id", "INT"), ("customer_id", "INT"), ("amount", "DOUBLE"), ("order_date", "TIMESTAMP"), ("shipped_on", "DATE"),
+    ("c", "INT")), rows=(
+    (1, 1, 10.0, datetime.datetime(2024, 1, 3, 9), datetime.date(2024, 1, 4), 7),
+    (2, 2, 20.0, datetime.datetime(2024, 2, 5, 10), datetime.date(2024, 2, 6), 8)))
+#: Lists added after seeding: the gate tables hold scalars only.
+LISTS = ("ALTER TABLE products ADD COLUMN ratings DOUBLE[]",
+         "UPDATE products SET ratings = [4.0, 5.0] WHERE id = 1",
+         "UPDATE products SET ratings = [3.0] WHERE id = 2",
+         "ALTER TABLE customers ADD COLUMN tags VARCHAR[]",
+         "UPDATE customers SET tags = ['a', 'b'] WHERE id = 1",
+         "UPDATE customers SET tags = ['b'] WHERE id = 2")
+
+
+def _f(name: str, datatype: DataType, **extra: Any) -> DatasetField:
+    return DatasetField(name=name, datatype=datatype, **extra)
+
+
+def list_datasets() -> list[SlayerDataset]:
+    products = SlayerDataset(
+        name="products", source="products", data_source=LIST_DS, primary_key=["id"],
+        fields=[_f("id", DataType.INTEGER), _f("category", DataType.STRING),
+                _f("ratings", DataType.ARRAY, element_type=DataType.FLOAT)])
+    customers = SlayerDataset(
+        name="customers", source="customers", data_source=LIST_DS, primary_key=["id"],
+        fields=[_f("id", DataType.INTEGER), _f("name", DataType.STRING), _f("tier", DataType.STRING),
+                _f("tags", DataType.ARRAY, element_type=DataType.STRING)])
+    orders = SlayerDataset(
+        name="orders", source="orders", data_source=LIST_DS, primary_key=["id"],
+        fields=[_f("id", DataType.INTEGER), _f("customer_id", DataType.INTEGER), _f("amount", DataType.FLOAT),
+                _f("order_date", DataType.DATETIME), _f("shipped_on", DataType.DATE), _f("c", DataType.INTEGER)],
+        relationships=[DatasetRelationship(to="customers", from_columns=["customer_id"], to_columns=["id"],
+                                           cardinality=RelationshipCardinality.MANY_TO_ONE)])
+    return [products, customers, orders]
+
+
+@contextlib.asynccontextmanager
+async def list_engine(base: Path) -> AsyncGenerator[SlayerQueryEngine]:
+    provider = file_provider("duckdb", base / "db", [PRODUCTS, CUSTOMERS, ORDERS])
+    provider.run(LISTS)
+    async with gate_engine(provider, base / "engine", data_source=LIST_DS, datasets=list_datasets()) as engine:
+        yield engine
+
+
+def list_fixture() -> Any:
+    """Module fixture ``lists``: the list engine on DuckDB."""
+
+    @pytest_asyncio.fixture(scope="module", loop_scope="module", name="lists")
+    async def lists(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+        async with list_engine(tmp_path_factory.mktemp("list_fixes")) as engine:
+            yield engine
+
+    return lists
+
+
+async def refusal(engine: SlayerQueryEngine, text: str, kind: type[Exception]) -> Any:
+    """``text`` fails with ``kind`` before any database is read; returns the error."""
+    with pytest.MonkeyPatch.context() as patch:
+        seal_database(patch)
+        with pytest.raises(kind) as raised:
+            await run(engine, text)
+    return raised.value
+
+
+def list_refusal(engine: SlayerQueryEngine, text: str) -> Any:
+    return refusal(engine, text, errors.ListTypeError)
+
+
+def fix_text(error: Any) -> str:
+    """The error's fix as the caller reads it."""
+    return str(getattr(error, "suggestion", None) or "")
+
+
+def assert_no_minted_name(text: str) -> None:
+    assert not any(m in text for m in MINTED), text

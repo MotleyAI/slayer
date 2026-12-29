@@ -3,23 +3,23 @@ Never commit the uncommitted `2.7.0.dev0` version bump (`pyproject.toml`, `examp
 
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Failing tests for `lang/entry-point` › A statement's list refusal or warning reads the elements with UNNEST:
+- [x] 1.1 Failing tests for `lang/entry-point` › A statement's list refusal or warning reads the elements with UNNEST:
   every scenario, on DuckDB (native lists) via a fixture with numeric and text list fields; assert error type, place,
   `CROSS JOIN UNNEST(` present, `.value` absent, no minted name; verify they fail on HEAD
-- [ ] 1.2 Strengthen `tests/test_law_errors_speak_query_language.py`: a `QueryTypeError` construction site whose free-text
+- [x] 1.2 Strengthen `tests/test_law_errors_speak_query_language.py`: a `QueryTypeError` construction site whose free-text
   advice spells a list element `.value` fails the law; verify it fails on HEAD naming the list refusals
-- [ ] 1.3 Failing tests for `lang/relations` › A dotted name headed by a field names the field's fix and › A list field
+- [x] 1.3 Failing tests for `lang/relations` › A dotted name headed by a field names the field's fix and › A list field
   read as a relation names the UNNEST form: every scenario, plus a member name that is also a column; verify they fail
   on HEAD (or pass where they pin unchanged resolution)
-- [ ] 1.4 Failing tests for `lang/statements` › An unknown function is refused at its call, the two UNNEST scenarios, and
+- [x] 1.4 Failing tests for `lang/statements` › An unknown function is refused at its call, the two UNNEST scenarios, and
   a regression that `XYZZY(...)` still lists the known functions; verify they fail on HEAD
-- [ ] 1.5 Failing tests for `mcp/response-row-cap`: the ceiling scenarios in markdown, csv and json, both caps, fixed
+- [x] 1.5 Failing tests for `mcp/response-row-cap`: the ceiling scenarios in markdown, csv and json, both caps, fixed
   content over the ceiling, explain, dry run, notice last and single, `total_rows` round-trip; verify they fail on HEAD
-- [ ] 1.6 Failing tests for `mcp/flavours` › The SQL flavour takes two ablation switches (CLI `mcp` and `serve`, both
+- [x] 1.6 Failing tests for `mcp/flavours` › The SQL flavour takes two ablation switches (CLI `mcp` and `serve`, both
   factories, the JSON refusal before the store opens, the surface-size report) and the modified function-names rule
-- [ ] 1.7 Failing tests for `mcp/tool-surface` › Search hits leave out their empty fields (both flavours, compact and
+- [x] 1.7 Failing tests for `mcp/tool-surface` › Search hits leave out their empty fields (both flavours, compact and
   full, memory hit with a query, `false` / `0`, empty reply) and the instructions limit with the capability line
-- [ ] 1.8 Codex review of the tests against this change; resolve findings with the user
+- [x] 1.8 Codex review of the tests against this change; resolve findings with the user
 
 ## 2. List remedies (engine + lang)
 
