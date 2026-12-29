@@ -1,6 +1,7 @@
 """Shared entity-inspection service behind the MCP, REST, CLI and client ``inspect`` surfaces.
 
-``entity_type`` is required: it disambiguates a 3-part canonical id shared by, e.g., a field and an aggregation.
+``entity_type`` disambiguates a 3-part canonical id shared by, e.g., a field and an aggregation; ``None`` reads it from
+the reference, raising ``UntoldKindError`` when it cannot be told.
 """
 
 from __future__ import annotations
@@ -14,12 +15,14 @@ from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.vocabulary import DATASET_KEYS, ENTITY_KINDS, deprecated_spelling, respelled_token
 from slayer.core.errors import (
     AmbiguousDatasetError,
+    AmbiguousEntityError,
     EntityResolutionError,
     MeasureCatalogError,
     MemoryNotFoundError,
     OssieDocumentInvalidError,
     SlayerError,
     UnreadableDocumentError,
+    UntoldKindError,
 )
 from slayer.core.models import Aggregation, DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.query import SlayerQuery
@@ -59,9 +62,11 @@ from slayer.inspect.learnings import (
 )
 from slayer.inspect.truncation import truncate_description
 from slayer.core.markdown import section_anchors, section_subtree, split_anchor
-from slayer.help import HELP_KIND, HelpCatalog, current_anchor, default_catalog, help_links, retired_links
+from slayer.help import (
+    HELP_KIND, HELP_PREFIX, HelpCatalog, current_anchor, default_catalog, help_links, retired_links,
+)
 from slayer.memories.links import LinkedEntity, linked_entities
-from slayer.memories.models import Memory
+from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.memories.resolver import help_form, help_spelling, named_help_topic, resolve_entity
 from slayer.core.syntax import entity_segments
 from slayer.core.names import entity_reference, match_name, qualified_reference
@@ -178,6 +183,27 @@ def _with_composite(result: "_OneResult", *, composite: CompositeInspection | No
         payload.update(composite_payload(composite))
         return result._replace(serialized=json.dumps(payload, indent=2, default=str))
     return result._replace(serialized=f"{result.serialized}\n\n{composite_markdown(composite)}")
+
+
+class _KindReading(NamedTuple):
+    """The kinds that find a reference, the resolver's refusal when it read none, and the warnings of reading it."""
+
+    reference: str
+    kinds: tuple[str, ...]
+    refusal: str | None = None
+    warnings: tuple[str, ...] = ()
+    ambiguous: bool = False
+
+    @property
+    def kind(self) -> str | None:
+        return self.kinds[0] if len(self.kinds) == 1 and not self.ambiguous else None
+
+    @property
+    def reason(self) -> str:
+        """Why the kind cannot be told."""
+        if len(self.kinds) > 1:
+            return f"'{self.reference}' names a {' and a '.join(self.kinds)}."
+        return f"Cannot tell what '{self.reference}' is" + (f": {self.refusal}" if self.refusal else ".")
 
 
 class _OneResult(NamedTuple):
@@ -309,7 +335,7 @@ class InspectService:
         self,
         *,
         reference: str | list[str] | None,
-        entity_type: str,
+        entity_type: str | None = None,
         compact: bool = True,
         format: str = "markdown",
         num_rows: int = 3,
@@ -321,6 +347,14 @@ class InspectService:
 
         Batch blocks keep input order with per-id errors isolated; collections support dataset/datasource only.
         """
+        if isinstance(reference, list) and any(not isinstance(ref, str) for ref in reference):
+            raise ValueError("reference list must contain only strings.")
+        if reference is not None and not isinstance(reference, (str, list)):
+            raise ValueError("reference must be a string or a list of strings.")
+        refs = [reference] if isinstance(reference, str) else reference or []
+        readings: list[_KindReading] = []
+        if entity_type is None:
+            entity_type, readings = await self._inferred_kind(refs)
         renamed: list[DeprecatedInputWarning] = []
         entity_type = respelled_token(entity_type, ENTITY_KINDS, renamed)
         if sections:
@@ -330,28 +364,10 @@ class InspectService:
             entity_type=entity_type, format=format, descriptions_max_chars=descriptions_max_chars,
         )
 
-        if reference is None or reference == []:
-            if entity_type not in _COLLECTION_KINDS:
-                raise ValueError(_COLLECTION_UNSUPPORTED)
-            if entity_type == HELP_KIND:
-                collection = self._help_listing(fmt=fmt, descriptions_max_chars=descriptions_max_chars)
-            elif entity_type == "dataset":
-                collection = await self._inspect_collection_dataset(
-                    compact=compact, fmt=fmt,
-                    descriptions_max_chars=descriptions_max_chars,
-                )
-            else:
-                collection = await self._inspect_collection_datasource(
-                    compact=compact, fmt=fmt,
-                    descriptions_max_chars=descriptions_max_chars,
-                )
+        if not refs:
+            collection = await self._collection(entity_type=entity_type, compact=compact, fmt=fmt,
+                                                descriptions_max_chars=descriptions_max_chars)
             return self._with_renamed(collection, renamed_lines, fmt=fmt)
-
-        if isinstance(reference, list):
-            if any(not isinstance(ref, str) for ref in reference):
-                raise ValueError("reference list must contain only strings.")
-        elif not isinstance(reference, str):
-            raise ValueError("reference must be a string or a list of strings.")
 
         # Seeds every batch id; each id appends its resolver warnings to a copy.
         warnings: list[str] = renamed_lines + self._dataset_only_arg_warnings(
@@ -360,20 +376,103 @@ class InspectService:
             show_sql=show_sql,
             sections=sections,
         )
+        seeds = [[*warnings, *r.warnings] for r in readings] if readings else [warnings] * len(refs)
 
         if isinstance(reference, str):
             result = await self._inspect_one(
                 reference=reference, entity_type=entity_type, compact=compact,
                 fmt=fmt, num_rows=num_rows, show_sql=show_sql,
                 sections=sections, descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings,
+                warnings=seeds[0],
             )
             return result.serialized
         return await self._inspect_batch(
-            references=reference, entity_type=entity_type, compact=compact,
+            references=refs, entity_type=entity_type, compact=compact,
             fmt=fmt, num_rows=num_rows, show_sql=show_sql, sections=sections,
-            descriptions_max_chars=descriptions_max_chars, warnings=warnings,
+            descriptions_max_chars=descriptions_max_chars, seeds=seeds,
         )
+
+    async def _collection(self, *, entity_type: str, compact: bool, fmt: str,
+                          descriptions_max_chars: int | None) -> str:
+        """Every entity of ``entity_type``: the help topics, datasets or datasources."""
+        if entity_type not in _COLLECTION_KINDS:
+            raise ValueError(_COLLECTION_UNSUPPORTED)
+        if entity_type == HELP_KIND:
+            return self._help_listing(fmt=fmt, descriptions_max_chars=descriptions_max_chars)
+        if entity_type == "dataset":
+            return await self._inspect_collection_dataset(compact=compact, fmt=fmt,
+                                                          descriptions_max_chars=descriptions_max_chars)
+        return await self._inspect_collection_datasource(compact=compact, fmt=fmt,
+                                                         descriptions_max_chars=descriptions_max_chars)
+
+    async def _inferred_kind(self, references: list[str]) -> tuple[str, list[_KindReading]]:
+        """The one kind ``references`` share and each reference's reading; ``dataset`` for none."""
+        if not references:
+            return "dataset", []
+        readings = [await self._kind_reading(ref) for ref in references]
+        told = sorted({r.kind for r in readings if r.kind is not None})
+        if len(told) == 1:
+            return told[0], readings
+        if len(readings) == 1:
+            raise UntoldKindError(readings[0].reason)
+        if told:
+            raise UntoldKindError("The references are of different kinds: " + ", ".join(
+                f"'{r.reference}' ({r.kind or 'unknown'})" for r in readings) + ".")
+        raise UntoldKindError(" ".join(r.reason for r in readings))
+
+    async def _kind_reading(self, reference: str) -> _KindReading:
+        """Every kind that finds ``reference``, each as its ``entity_type`` finds it."""
+        if reference.startswith(HELP_PREFIX) or named_help_topic(reference, catalog=self.help_catalog) is not None:
+            return _KindReading(reference, (HELP_KIND,))
+        if reference.startswith(MEMORY_CANONICAL_PREFIX):
+            return _KindReading(reference, ("memory",))
+        refusal, warnings, kinds, own_model = None, [], [], None
+        try:
+            resolved = await resolve_entity(reference, storage=self._storage, help_catalog=self.help_catalog)
+        except (AmbiguousEntityError, AmbiguousDatasetError) as exc:
+            return _KindReading(reference, (), str(exc), ambiguous=True)
+        except SlayerError as exc:
+            refusal = str(exc)
+            if await self._finds_dataset_unresolved(reference):
+                kinds.append("dataset")
+        else:
+            warnings = list(resolved.warnings)
+            kinds += await self._resolved_kinds(resolved.canonical_forms)
+            if kinds == ["datasource"]:
+                own_model = (resolved.canonical_forms[0], resolved.canonical_forms[0])
+        if [m for m in await self._semantic_models_named(reference) if m != own_model]:
+            kinds.append("semantic_model")
+        for kind in ("ontology", "ontology_mapping"):
+            if await self._ontology_documents_named(reference, kind=kind):
+                kinds.append(kind)
+        return _KindReading(reference, tuple(kinds), refusal, tuple(warnings))
+
+    async def _finds_dataset_unresolved(self, reference: str) -> bool:
+        """Whether ``--type dataset`` finds a ``reference`` the resolver refuses, the time spine included."""
+        try:
+            return await self._inspected_canonical(reference) is not None
+        except SlayerError:
+            return False
+
+    async def _resolved_kinds(self, canonical_forms: list[str]) -> list[str]:
+        """The kinds of the resolver's one canonical id: a datasource, a dataset or a model-scoped metric, or each of
+        field, metric and aggregation its leaf is."""
+        if len(canonical_forms) != 1:
+            return []
+        segments = entity_segments(canonical_forms[0]) or ()
+        if len(segments) == 1:
+            return ["datasource"]
+        if len(segments) == 2:
+            ds, name = segments
+            return ["dataset" if await self._storage.get_dataset_or_builtin(name, data_source=ds) else "metric"]
+        if len(segments) != 3:
+            return []
+        ds, name, leaf = segments
+        dataset = await self._storage.get_dataset_or_builtin(name, data_source=ds)
+        if dataset is None:
+            return []
+        found = (("field", dataset.get_field), ("metric", dataset.get_metric), ("aggregation", dataset.get_aggregation))
+        return [kind for kind, get in found if get(leaf) is not None]
 
     async def _inspect_one(  # NOSONAR(S3776) — single linear dispatch over the six entity kinds; per-kind helpers would obscure the shared output-assembly flow
         self,
@@ -435,17 +534,18 @@ class InspectService:
         show_sql: bool,
         sections: list[str] | None,
         descriptions_max_chars: int | None,
-        warnings: list[str],
+        seeds: list[list[str]],
     ) -> str:
-        """Render a same-kind batch: order preserved, no dedup, per-id errors isolated."""
+        """Render a same-kind batch: order preserved, no dedup, per-id errors isolated; ``seeds`` are each id's
+        warnings."""
         results: list[tuple[str, _OneResult]] = []
-        for ref in references:
+        for ref, seed in zip(references, seeds, strict=True):
             r = await self._inspect_one(
                 reference=ref, entity_type=entity_type, compact=compact,
                 fmt=fmt, num_rows=num_rows, show_sql=show_sql,
                 sections=sections,
                 descriptions_max_chars=descriptions_max_chars,
-                warnings=warnings,
+                warnings=seed,
             )
             results.append((ref, r))
 
@@ -688,7 +788,7 @@ class InspectService:
         descriptions_max_chars: int | None,
         warnings: list[str],
     ) -> _OneResult:
-        if not reference.startswith("memory:"):
+        if not reference.startswith(MEMORY_CANONICAL_PREFIX):
             return _OneResult(None, True, (
                 f"entity_type='memory' requires a 'memory:<id>' reference; "
                 f"got '{reference}'. Memory references must start with "
@@ -697,7 +797,7 @@ class InspectService:
         if named_help_topic(reference, catalog=self.help_catalog) is not None:
             return await self._inspect_help(reference=reference, fmt=fmt,
                                             descriptions_max_chars=descriptions_max_chars, warnings=warnings)
-        memory_id, anchor = split_anchor(reference[len("memory:"):])
+        memory_id, anchor = split_anchor(reference[len(MEMORY_CANONICAL_PREFIX):])
         try:
             mem = await self._storage.get_memory(memory_id)
         except MemoryNotFoundError:
@@ -830,7 +930,7 @@ class InspectService:
         except (EntityResolutionError, AmbiguousDatasetError) as exc:
             # AmbiguousDatasetError is not an EntityResolutionError subclass.
             return _OneResult(None, True, str(exc))
-        warnings = warnings + list(res.warnings)
+        warnings = warnings + [w for w in res.warnings if w not in warnings]
         if len(res.canonical_forms) != 1:
             return _OneResult(None, True, (
                 f"Internal error: reference '{reference}' resolved to "
@@ -1242,9 +1342,7 @@ class InspectService:
     async def _inspect_semantic_model(self, *, reference: str, compact: bool, fmt: str,
                                       descriptions_max_chars: int | None, warnings: list[str]) -> _OneResult:
         """A document: its description, the datasets, relationships and model-scoped metrics the caller sees."""
-        ds_hint, name, _ = _hinted_name(reference)
-        found = [(ds, n) for ds, n in await self._storage.list_semantic_models(data_source=ds_hint or None)
-                 if n.casefold() == name.casefold()]
+        found = await self._semantic_models_named(reference)
         if len(found) != 1:
             what = "no" if not found else "more than one"
             return _OneResult(None, True, f"'{reference}' names {what} semantic model; pass '<datasource>.<name>'.")
@@ -1281,6 +1379,12 @@ class InspectService:
                   "Model-scoped metrics:" if metrics else "Model-scoped metrics: _(none)_",
                   *(f"- `{m.name}`: {expression_text(m.expression)}" for m in metrics)]
         return _OneResult(canonical, False, self._markdown_with_warnings("\n".join(lines), warnings))
+
+    async def _semantic_models_named(self, reference: str) -> list[tuple[str, str]]:
+        """The ``(datasource, name)`` of each semantic model ``reference`` names, the name matched in any case."""
+        ds_hint, name, _ = _hinted_name(reference)
+        return [(ds, n) for ds, n in await self._storage.list_semantic_models(data_source=ds_hint or None)
+                if n.casefold() == name.casefold()]
 
     async def _inspect_ontology_document(self, *, reference: str, kind: str, compact: bool, fmt: str,
                                          warnings: list[str]) -> _OneResult:

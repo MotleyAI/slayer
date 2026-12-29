@@ -36,7 +36,8 @@
    (default; finder extraction (codex))
 3. **The resolver's reading is one kind, with its precedence and warning** (datasource over a same-named dataset,
    dataset over a same-named field). Alternative: independent lookups refusing every clash — a second way to read a
-   reference that disagrees with the resolver. (user)
+   reference that disagrees with the resolver. (user) A datasource also reads before its own datasource model (the
+   semantic model named after it, listed for standalone datasets); `<ds>.<ds>` names that model. (default)
 4. **An ambiguous bare leaf** (two `amount` fields): the resolver raises; the CLI shows its message (qualify the name)
    plus the `--type` hint. (codex)
 5. **`memory:` is inferred as `memory` without an existence check**, so a missing memory gets the normal not-found

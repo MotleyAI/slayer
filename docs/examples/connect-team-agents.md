@@ -20,9 +20,26 @@ uv tool install 'motley-slayer[postgres]'
 
 See the right way to install for your database here: [Database support](../database-support.md).
 
-Once installed, decide where you want to store the models. We recommend a git repository: it may be an existing one where you already store data configs, or a new one. Either way, set the `SLAYER_STORAGE` environment variable to it.
+Once installed, decide where you want to store the models. We recommend a git repository: it may be an existing one where you already store data configs, or a new one. Run every command in this tutorial from the root of that repository. The models go in its `slayer_data` folder.
 
-Create a read-only user in the DB, with access to the tables you want to connect to. Then add the datasource to SLayer.
+```bash
+git init analytics-layer && cd analytics-layer  # or cd into your existing repository
+```
+
+Create a read-only user in the DB, with access to the tables you want to connect to. In Postgres, grant the tables you approve by name:
+
+```sql
+CREATE ROLE slayer_ro LOGIN PASSWORD 'your-password';
+GRANT CONNECT ON DATABASE analytics TO slayer_ro;
+GRANT USAGE ON SCHEMA public TO slayer_ro;
+GRANT SELECT ON public.orders, public.customers TO slayer_ro;
+-- Optional: also grant the tables <owner> creates in this schema later.
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public GRANT SELECT ON TABLES TO slayer_ro;
+```
+
+`<owner>` is the role that creates your tables, such as the one your ETL tool connects as. Leave the last line out to approve each new table yourself.
+
+Then add the datasource to SLayer:
 
 ```bash
 export SLAYER_STORAGE="$PWD/slayer_data"
@@ -58,7 +75,14 @@ Note that if you use a local MCP like this, you should start the agent in a shel
 
 See the right way to connect your agent in [Getting started (MCP)](../getting-started/mcp.md).
 
-SLayer provides an agent skill for setting up the first version of the semantic layer: [`slayer-bootstrap`](https://github.com/MotleyAI/slayer/blob/main/skills/slayer-bootstrap/SKILL.md). It guides you through your data setup, gathers all the context you have, and drafts the relevant metrics and memories.
+SLayer provides an agent skill for setting up the first version of the semantic layer: [`slayer-bootstrap`](https://github.com/MotleyAI/slayer/blob/main/skills/slayer-bootstrap/SKILL.md). It guides you through your data setup, gathers all the context you have, and drafts the relevant metrics and memories. In Claude Code, install it with these two commands:
+
+```text
+/plugin marketplace add MotleyAI/slayer
+/plugin install slayer@slayer
+```
+
+For other agents, copy the [`skills/`](https://github.com/MotleyAI/slayer/tree/main/skills) folder into the folder your agent reads skills from.
 
 Or you can just ask your agent things like:
 
@@ -85,19 +109,20 @@ After making changes, commit and push the models.
     - **You have a VPN or a private cloud network:** run the server on a host inside it, and check that port 5143 is not open to the internet.
     - **You don't:** a mesh VPN such as [Tailscale](https://tailscale.com/) is the quickest route. Install it on the server host and on each teammate's machine, then use the host's Tailscale name in the URLs of step 4.
 
-    If the host also has a public address, bind the server to the private one so it does not listen on the public interface:
-
-    ```bash
-    slayer serve --read-only-storage --storage ./slayer_data --host <private-address>
-    ```
-
-On the server host:
+On the server host, run the server on the host's private address. Without `--host`, only the host itself can reach it.
 
 ```bash
 uv tool install 'motley-slayer[postgres]'  # or whatever driver you need
 git clone <your-repo-url> && cd <repo-dir>
 export DB_PASSWORD='your-password'
-slayer serve --read-only-storage --storage ./slayer_data  # the SLayer dir
+slayer serve --read-only-storage --storage ./slayer_data --host <private-address>
+```
+
+From a teammate's machine, check that the server answers:
+
+```bash
+curl http://<private-address>:5143/health
+# {"status":"ok"}
 ```
 
 `--read-only-storage` means editing tools are not available to connecting agents, and in this mode SLayer will never write anything to the models. Agents can only search, inspect and query the semantic layer. They can't save memories on the server either: add those on your side and push them.

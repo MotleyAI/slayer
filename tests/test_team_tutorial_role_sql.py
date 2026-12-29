@@ -32,7 +32,8 @@ class RoleSql:
         self.statements = [s.strip() for s in re.sub(r"--[^\n]*", "", "\n".join(blocks)).split(";") if s.strip()]
         role = re.search(r"\bCREATE\s+(?:ROLE|USER)\s+(\w+)", text, flags=re.IGNORECASE)
         password = re.search(r"\bPASSWORD\s+'([^']*)'", text, flags=re.IGNORECASE)
-        assert role is not None and password is not None, "the SQL creates no role with a password"
+        assert role is not None, "the SQL creates no role"
+        assert password is not None, "the SQL gives the role no password"
         self.role, self.password = role.group(1), password.group(1)
         self.tables = [t.strip() for s in self.statements
                        if (m := re.match(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?(.+?)\s+TO\b", s, flags=re.I | re.S))
@@ -72,7 +73,8 @@ def test_the_read_only_role_reads_only_its_granted_tables(warehouse: tuple[Postg
     text = TUTORIAL.read_text(encoding="utf-8")
     sql = RoleSql(text)
     connection_user = re.search(r"postgresql://(\w+):", text)
-    assert connection_user is not None and connection_user.group(1) == sql.role
+    assert connection_user is not None
+    assert connection_user.group(1) == sql.role
     with _connect(proc, dbname, user=proc.user, password=proc.password) as owner:
         for table in [*sql.tables, UNGRANTED]:
             schema, _, _ = table.rpartition(".")

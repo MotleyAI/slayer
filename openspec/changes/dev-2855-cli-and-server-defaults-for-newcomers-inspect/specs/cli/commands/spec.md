@@ -9,7 +9,8 @@ of each reference SHALL be:
 - otherwise every kind that finds the reference, each found exactly as `--type <kind>` finds it. The entity resolver's
   reading counts as one kind: `datasource`, `dataset`, or the one of `field`, `metric` and `aggregation` its leaf is,
   with the resolver's own precedence (a datasource over a same-named dataset, a dataset over a same-named field) and
-  its warning. A semantic model, ontology or ontology mapping the reference names counts as one kind each.
+  its warning. A semantic model, ontology or ontology mapping the reference names counts as one kind each; a
+  reference naming a datasource does not also name that datasource's own semantic model, the one named after it.
 
 Exactly one kind SHALL be used. A reference no kind finds, or one that two kinds find, SHALL fail. In a batch, every
 reference whose kind can be told SHALL have the same kind, which the whole batch then uses; a reference whose kind
