@@ -21,6 +21,7 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects._presto_cells import cell_readers
 from slayer.sql.dialects.base import (
+    BuilderPin, type_preserving_trunc,
     INT64_BOUNDS, PORTABLE_LIBRARY, NativeFn, TextFn, anon, as_text, case, is_null, lit, literal_int, trimmed_fraction,
     zone_name,
 )
@@ -146,6 +147,7 @@ def _absent_properties(exc: BaseException, *, table: str) -> bool:
 
 
 class PrestoDialect(PrestoFamilyDialect):
+    builder_pins: ClassVar[dict[str, BuilderPin]] = {"DATE_TRUNC": type_preserving_trunc()}
     greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '292278994-08-17 07:12:55.807'"
     enforces_unique_keys: ClassVar[bool] = False

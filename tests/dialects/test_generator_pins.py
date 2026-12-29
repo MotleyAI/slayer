@@ -22,6 +22,15 @@ SAMPLES: dict[type[exp.Expr], str] = {
     exp.Literal: "SELECT 'a\x00\x01\x07\x08\t\n\x0b\x0c\r\x1a\x1b\x7f\\b''c' AS s",
     exp.Cast: "SELECT CAST(a AS TIMESTAMP), CAST(b AS DATE), CAST(c AS TIME), CAST(d AS JSON), CAST(e AS INT) FROM t",
     exp.DateAdd: "SELECT DATE_ADD(a, INTERVAL 1 HOUR), DATE_ADD(b, INTERVAL 2 WEEK), DATE_ADD(c, INTERVAL n MONTH) FROM t",
+    exp.TimestampAdd: "SELECT TIMESTAMP_ADD(a, INTERVAL 1 HOUR) < b FROM t",
+    exp.DatetimeAdd: "SELECT DATETIME_ADD(a, INTERVAL 2 DAY) < b FROM t",
+    exp.Filter: "SELECT SUM(x) FILTER (WHERE p), COUNT(*) FILTER (WHERE p) FROM t",
+    exp.TimestampTrunc: "SELECT TIMESTAMP_TRUNC(CAST(a AS TIMESTAMP), HOUR) FROM t",
+    exp.DateTrunc: "SELECT DATE_TRUNC('MONTH', CAST(a AS DATE)) FROM t",
+    exp.TimestampDiff: "SELECT TIMESTAMP_DIFF(a, b, DAY), TIMESTAMP_DIFF(a, b, HOUR) FROM t",
+    exp.Lambda: "SELECT LIST_FILTER(xs, e -> e > 1) FROM t",
+    exp.ArraySize: "SELECT ARRAY_LENGTH(a) FROM t",
+    exp.Struct: "SELECT STRUCT(1, 2) FROM t",
 }
 PROBE_SQL = "SELECT POWER(a, 2) AS p FROM t"
 

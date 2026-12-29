@@ -90,7 +90,8 @@ client's read check hits on every DEV-2804 ClickHouse keyed restriction.
 6. **Readers accept every parsed shape in range** (R-rows) rather than pinning sqlglot's parser. One exception: where a
    parser in range marks a node with a flag its generators read (Snowflake's type-preserving `DATE_TRUNC`, a
    boundary-counting `TIMESTAMPDIFF`, DuckDB's written `LAMBDA e :`), a parser pin sets that flag on every release, so
-   an emission pin sees one tree. (user)
+   an emission pin sees one tree. Likewise, where a release in range misreads the dialect (30.20 reads Postgres `@x`,
+   the absolute-value operator, as a bind parameter), a parse pin rewrites the node to what the dialect means. (user)
 7. **`TABLE t` is refused on every release**: 30.20 cannot classify it, and the client fails closed (sql §3.9).
    The refusal names the leading keyword, like the other refused leads. (default)
 8. **Pinned-form rule.** The newest release's spelling when a live run on the dialect's Tier-1 database shows it
@@ -129,8 +130,9 @@ client's read check hits on every DEV-2804 ClickHouse keyed restriction.
     installer is idempotent, drops `_DISPATCH_CACHE` the way `install_select_needs_from` does, and fails at import
     when those internals are missing. Each such entry gets a test that the construct renders unchanged on every
     other dialect; MySQL and MariaDB share one sqlglot dialect. A parser pin (decision 6) goes through one installer
-    of the same kind, wrapping the dialect parser's function builder. It is idempotent, fails at import when that
-    builder is missing, and gets a test that it sets the flag on its own dialect only. (codex)
+    of the same kind, wrapping the dialect parser's function builder, or, for a node no builder makes (DuckDB's
+    lambda), the dialect's `parse`. It is idempotent, fails at import when what it wraps is missing, and gets a test
+    that it sets the flag on its own dialect only. (codex)
 17. **Live runs are recorded.** Each touched live suite runs for this change and is recorded in the PR: through
     testcontainers for MySQL, ClickHouse, SQL Server, Trino and Oracle, and with credentials for BigQuery (ADC) and
     Snowflake. A skipped run does not count. The goldens remain the deterministic check in CI. (codex)

@@ -195,6 +195,72 @@ AngleFn = Literal["radians", "degrees"]
 
 #: ``(generator, node, sqlglot's own rendering) → SQL``.
 GeneratorPin = Callable[[_SqlglotGenerator, Expr, Callable[[_SqlglotGenerator, Expr], str]], str]
+#: A call sqlglot's parser built → the node every release builds (in place, or a replacement).
+BuilderPin = Callable[[Expr], Expr]
+#: ``(text, sqlglot's own parse) → statements``: what every release's parser reads ``text`` as.
+ParsePin = Callable[[str, Callable[[str], list[Expr | None]]], list[Expr | None]]
+
+
+def _filter_folded(gen: _SqlglotGenerator, agg: Expr, arg: Expr | None, cond: Expr) -> str | None:
+    """``COUNT_IF`` for a count, else ``None`` once each value under ``arg`` reads ``IF(cond, value, NULL)``."""
+    if isinstance(agg, exp.CountIf) and not isinstance(arg, exp.Distinct):
+        return gen.sql(exp.CountIf(this=exp.and_(cond, arg)))
+    if isinstance(agg, exp.Count) and (arg is None or arg.is_star):
+        return gen.sql(exp.CountIf(this=cond))
+    if isinstance(arg, exp.Order):
+        arg = arg.this
+    for target in arg.expressions if isinstance(arg, exp.Distinct) else [arg]:
+        if target is not None:
+            target.replace(exp.If(this=cond.copy(), true=target.copy(), false=exp.null()))
+    return None
+
+
+def conditional_aggregates() -> GeneratorPin:
+    """A pin writing ``AGG(x) FILTER (WHERE p)`` as ``AGG(IF(p, x, NULL))`` (a count as ``COUNT_IF``)."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        filtered = expression.copy()
+        agg = filtered.this.this if isinstance(filtered.this, exp.IgnoreNulls) else filtered.this
+        arg = agg.expressions[0] if isinstance(agg, exp.Anonymous) and agg.expressions else (
+            None if isinstance(agg, exp.Anonymous) else agg.this)
+        cond = filtered.expression.this
+        if isinstance(agg, exp.WithinGroup):
+            if isinstance(arg, (exp.Mode, *getattr(exp, "PERCENTILES", ()))):
+                for ordered in agg.expression.expressions:
+                    ordered.this.replace(exp.If(this=cond.copy(), true=ordered.this.copy(), false=exp.null()))
+                return gen.sql(filtered.this)
+            if not isinstance(arg, (exp.ArrayAgg, exp.GroupConcat)):
+                gen.unsupported("Unable to rewrite FILTER into the aggregate's arguments")
+                return gen.sql(filtered.this)
+            arg = arg.this
+        folded = _filter_folded(gen, agg, arg, cond)
+        if folded is not None:
+            return folded
+        # A database whose ARRAY_AGG keeps NULLs drops the rows the condition rejects.
+        if isinstance(agg, exp.ArrayAgg) and getattr(gen.dialect, "ARRAY_AGG_INCLUDES_NULLS", True):
+            agg.set("nulls_excluded", None)
+            if agg is filtered.this:
+                return gen.sql(exp.IgnoreNulls(this=agg))
+        return gen.sql(filtered.this)
+    return pin
+
+
+def binary_date_delta(gen: _SqlglotGenerator, expression: Expr, binary: Expr) -> str:
+    """``binary`` standing in for date arithmetic ``expression``, parenthesised where it is an operand."""
+    parent = expression.parent
+    if isinstance(parent, (exp.Binary, exp.Unary, exp.AtTimeZone)) and not (
+        isinstance(parent, exp.Paren) or (isinstance(parent, (exp.Add, exp.Sub)) and parent.this is expression)
+    ):
+        return gen.sql(exp.paren(binary, copy=False))
+    return gen.sql(binary)
+
+
+def type_preserving_trunc() -> BuilderPin:
+    """A builder pin marking a ``DATE_TRUNC`` / ``TRUNC`` of a date or time as keeping its input's type."""
+    def pin(node: Expr) -> Expr:
+        if isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
+            node.set("input_type_preserved", True)
+        return node
+    return pin
 
 #: The control characters: 0x00–0x1F and DEL.
 _CONTROL_CHARACTERS = (*map(chr, range(0x20)), "\x7f")
@@ -1256,6 +1322,10 @@ class SqlDialect(BaseModel):
 
     # Node → how this dialect's sqlglot generator renders it on every sqlglot release, given sqlglot's own rendering.
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {}
+    # Function name → how this dialect's sqlglot parser builds that call on every release.
+    builder_pins: ClassVar[dict[str, BuilderPin]] = {}
+    # Marks, after this dialect's sqlglot parse, what only some releases' parser records.
+    parse_pin: ClassVar[ParsePin | None] = None
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()

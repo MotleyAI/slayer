@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
@@ -14,12 +14,16 @@ from sqlalchemy.engine.url import URL
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
+from sqlglot.dialects.dialect import Dialect as SqlglotDialect
+from sqlglot.generator import Generator
+from sqlglot.tokenizer_core import Token, TokenType
 
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    GeneratorPin, ParsePin, binary_date_delta,
     CorrelatedReads,
     ArrayAggOrder,
     fresh_name,
@@ -212,7 +216,80 @@ def _cast_reading(to: exp.DataType) -> ClockReading:
     return "timestamp"
 
 
+_Render = Callable[[Generator, Expr], str]
+
+
+def _interval_sum(gen: Generator, expression: Expr, original: _Render) -> str:
+    """``x + INTERVAL '<n> <unit>'`` (``INTERVAL '1 <unit>' * n`` for a computed ``n``), parenthesised as an operand."""
+    if isinstance(expression, exp.TsOrDsAdd):
+        return original(gen, expression)
+    unit = expression.args.get("unit")
+    amount = gen._simplify_unless_literal(expression.expression.copy())  # noqa: SLF001 — sqlglot's own folding
+    if isinstance(amount, exp.Interval):
+        interval: Expr = amount
+    elif amount.is_number or amount.is_string:
+        interval = exp.Interval(this=exp.Literal.string(amount.to_py()), unit=unit)
+    else:
+        interval = exp.Interval(this=exp.Literal.number(1), unit=unit) * amount
+    return binary_date_delta(gen, expression, expression.this.copy() + interval)
+
+
+def _cardinality(gen: Generator, expression: Expr, original: _Render) -> str:
+    """``CARDINALITY(a)`` for a length of no dimension: ``ARRAY_LENGTH(a, 1)`` is NULL for an empty array."""
+    return gen.func("CARDINALITY", expression.this) if not expression.expression else original(gen, expression)
+
+
+def _row(gen: Generator, expression: Expr, _original: _Render) -> str:
+    """``ROW(…)``: Postgres has no named struct literal."""
+    fields = expression.expressions
+    if any(isinstance(e, (exp.PropertyEQ, exp.Alias)) for e in fields):
+        gen.unsupported("PostgreSQL does not support named structs")
+    return gen.func("ROW", *[e.expression if isinstance(e, exp.PropertyEQ) else e.unalias() for e in fields])
+
+
+#: Tokens an ``@`` operand runs over: Postgres binds a prefix operator looser than arithmetic.
+_OPERAND_TOKENS = frozenset({
+    TokenType.VAR, TokenType.IDENTIFIER, TokenType.NUMBER, TokenType.STRING, TokenType.NULL, TokenType.TRUE,
+    TokenType.FALSE, TokenType.PARAMETER, TokenType.PLACEHOLDER, TokenType.PLUS, TokenType.DASH, TokenType.STAR,
+    TokenType.SLASH, TokenType.MOD, TokenType.CARET, TokenType.DOT, TokenType.DCOLON,
+})
+_OPENERS = {TokenType.L_PAREN: TokenType.R_PAREN, TokenType.L_BRACKET: TokenType.R_BRACKET,
+            TokenType.CASE: TokenType.END}
+
+
+def _operand_end(tokens: list[Token], at: int) -> int:
+    """The text offset just past the operand of the ``@`` at token ``at``."""
+    closers: list[TokenType] = []
+    end, i = tokens[at].end + 1, at + 1
+    while i < len(tokens):
+        kind = tokens[i].token_type
+        if kind is TokenType.VAR and i == at + 1 and tokens[i].text.upper() == "CASE":  # a parameter's name to sqlglot
+            kind = TokenType.CASE
+        if closers and kind is closers[-1]:
+            closers.pop()
+        elif kind in _OPENERS:
+            closers.append(_OPENERS[kind])
+        elif not closers and kind not in _OPERAND_TOKENS and tokens[i - 1].token_type is not TokenType.DCOLON:
+            break
+        end, i = tokens[i].end + 1, i + 1
+    return end
+
+
+def _absolute_values(sql: str, parse: Callable[[str], list[Expr | None]]) -> list[Expr | None]:
+    """``sql`` parsed with each ``@ x`` as ``ABS(x)``, Postgres's prefix operator, where sqlglot reads a parameter."""
+    tokens = SqlglotDialect.get_or_raise("postgres").tokenize(sql) if "@" in sql else []
+    edits = [edit for i, t in enumerate(tokens) if t.token_type is TokenType.PARAMETER and t.text == "@"
+             for edit in ((t.start, t.end + 1, "ABS("), (_operand_end(tokens, i),) * 2 + (")",))]
+    for start, end, text in sorted(edits, key=lambda e: e[0], reverse=True):
+        sql = f"{sql[:start]}{text}{sql[end:]}"
+    return parse(sql)
+
+
 class PostgresDialect(SqlDialect):
+    parse_pin: ClassVar[ParsePin | None] = _absolute_values
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.DateAdd: _interval_sum, exp.TimestampAdd: _interval_sum, exp.DatetimeAdd: _interval_sum,
+        exp.ArraySize: _cardinality, exp.Struct: _row}
     correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"

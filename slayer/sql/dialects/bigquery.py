@@ -31,6 +31,7 @@ from slayer.core.keys import WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    BuilderPin, conditional_aggregates,
     GeneratorPin, escaped_strings, string_escapes, hex_escape,
     AngleFn,
     DEFAULT_DECIMAL_PRECISION,
@@ -339,10 +340,22 @@ _NEEDS_ORDER = frozenset({
 })
 
 
+def _boundary_flagged(node: Expr) -> Expr:
+    """A ``TIMESTAMP_DIFF`` marked as BigQuery's, which counts unit boundaries between two dates."""
+    if isinstance(node, exp.TimestampDiff):
+        if "boundary_for_date" in node.arg_types:
+            node.set("boundary_for_date", True)
+        else:  # a release without the arg validates every builder's node: the mark rides in meta
+            node.meta["boundary_for_date"] = True
+    return node
+
+
 class BigqueryDialect(DottedAliasManglingMixin, SqlDialect):
     """BigQuery dialect."""
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
-        exp.Literal: escaped_strings(string_escapes(letters="abtnvfr", numeric=hex_escape))}
+        exp.Literal: escaped_strings(string_escapes(letters="abtnvfr", numeric=hex_escape)),
+        exp.Filter: conditional_aggregates()}
+    builder_pins: ClassVar[dict[str, BuilderPin]] = {"TIMESTAMP_DIFF": _boundary_flagged}
     greatest_timestamp_sql: ClassVar[str] = "DATETIME '9999-12-31 23:59:59.999999'"
     greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMP '9999-12-31 23:59:59.999999+00'"
     enforces_unique_keys: ClassVar[bool] = False

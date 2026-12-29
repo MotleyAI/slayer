@@ -26,6 +26,7 @@ from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.dialects.schema_names import needs_quotes, persisted_schema_location
 from slayer.sql.dialects.base import (
+    BuilderPin, type_preserving_trunc,
     GeneratorPin, escaped_strings, string_escapes, hex_escape,
     ArrayAggOrder, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
     case, either,
@@ -232,6 +233,8 @@ class SnowflakeDialect(SqlDialect):
     """Snowflake dialect."""
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
         exp.Literal: escaped_strings(string_escapes(letters="btnfr", numeric=hex_escape))}
+    builder_pins: ClassVar[dict[str, BuilderPin]] = dict.fromkeys(("DATE_TRUNC", "TRUNC", "TRUNCATE"),
+                                                                  type_preserving_trunc())
     greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
     greatest_timestamp_sql: ClassVar[str] = "CAST('5881580-07-11 23:59:59.999999999' AS TIMESTAMP_NTZ)"
     greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "CAST('5881580-07-11 23:59:59.999999999' AS TIMESTAMP_TZ)"
