@@ -1,12 +1,12 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 `slayer inspect` inference tests (in-process CLI, `tests/_cli_inprocess.py`), one per "slayer inspect
+- [x] 1.1 `slayer inspect` inference tests (in-process CLI, `tests/_cli_inprocess.py`), one per "slayer inspect
   infers the kind its reference names" scenario; each fails before implementation (exit 2 on missing `--type`)
-- [ ] 1.2 `slayer serve` bind tests, one per "slayer serve binds loopback by default" scenario: parser default,
+- [x] 1.2 `slayer serve` bind tests, one per "slayer serve binds loopback by default" scenario: parser default,
   no warning for loopback forms, exactly one stderr line for wider forms, Dockerfile `CMD` keeps `--host 0.0.0.0`
-- [ ] 1.3 Shared `is_loopback` table test, plus the facade scenario (`LOCALHOST`, `[::1]` without a token) for
+- [x] 1.3 Shared `is_loopback` table test, plus the facade scenario (`LOCALHOST`, `[::1]` without a token) for
   Flight SQL and the Postgres facade; existing `tests/flight/test_auth.py` and `tests/pg_facade/test_auth.py` still pass
-- [ ] 1.4 Tutorial read-only role SQL test on pytest-postgresql (a unit test, not `integration`): extract the SQL
+- [x] 1.4 Tutorial read-only role SQL test on pytest-postgresql (a unit test, not `integration`): extract the SQL
   block from `docs/examples/connect-team-agents.md`, fill its placeholders, run it; the role reads a granted table,
   is refused an ungranted one, and is refused a write
 

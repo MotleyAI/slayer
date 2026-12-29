@@ -8,7 +8,6 @@ import pyarrow.flight as fl
 
 from slayer.flight.auth import (
     BearerTokenMiddlewareFactory,
-    _is_loopback,
     validate_bind_address,
     validate_tls_pair,
 )
@@ -16,19 +15,6 @@ from slayer.flight.auth import (
 
 def _start_call(factory: BearerTokenMiddlewareFactory, headers: dict):
     return factory.start_call(info=None, headers=headers)
-
-
-# --- _is_loopback ------------------------------------------------------------
-
-
-@pytest.mark.parametrize("host", ["127.0.0.1", "127.5.5.5", "::1", "localhost"])
-def test_loopback_hosts_recognised(host: str) -> None:
-    assert _is_loopback(host) is True
-
-
-@pytest.mark.parametrize("host", ["0.0.0.0", "10.0.0.5", "192.168.1.1", "example.com"])  # NOSONAR(S1313) — RFC1918 test fixtures, never live addresses
-def test_non_loopback_hosts_rejected(host: str) -> None:
-    assert _is_loopback(host) is False
 
 
 # --- validate_bind_address ---------------------------------------------------
