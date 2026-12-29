@@ -9,14 +9,9 @@ region total next to each city), ranks and keeps the top N per group, compares p
 aggregates joined datasets without double counting. Never split an answer into several queries or combine
 their results yourself.
 
-```json flavor:json
+```json
 {"population": "orders", "dimensions": ["customers.regions.name"],
  "metrics": [{"metric": "sum(orders.amount) / sum(orders.amount, partition_by=[])", "alias": "share"}]}
-```
-
-```sql flavor:sql
-SELECT customers.regions.name, SUM(orders.amount) / SUM(SUM(orders.amount)) OVER () AS share
-FROM orders GROUP BY 1
 ```
 
 ## Judgment calls the tool docs can't make for you

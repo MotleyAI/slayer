@@ -39,6 +39,7 @@ from slayer.memories.models import Memory
 from slayer.memories.resolver import (
     canonical_id_rooted_at,
     extract_entities_from_query,
+    help_form,
     resolve_entity,
 )
 from slayer.search import graph as _search_graph
@@ -285,6 +286,22 @@ def _filter_memories_by_datasource(
             for e in m.effective_entities
         )
     ]
+
+
+def _tag_read_on(entity: str, *, catalog: HelpCatalog) -> str:
+    """Tag ``entity`` as ``catalog`` reads it: an old ``memory:help.<topic>`` of a topic it holds as ``help:``."""
+    form = help_form(entity)
+    if form != entity and catalog.get(split_anchor(form)[0]) is None:
+        return entity
+    return catalog.read_as(form) if form.startswith(HELP_PREFIX) else entity
+
+
+def _read_on(*, memory: Memory, catalog: HelpCatalog) -> Memory:
+    """``memory`` with each help entity, tagged or linked, as ``catalog`` reads it."""
+    helps = [f for f in map(help_form, memory.link_entities) if f.startswith(HELP_PREFIX)]
+    redirected = [catalog.read_as(f) for f in helps if catalog.redirected(f)]
+    entities = list(dict.fromkeys([*(_tag_read_on(e, catalog=catalog) for e in memory.entities), *redirected]))
+    return memory if entities == memory.entities else memory.model_copy(update={"entities": entities})
 
 
 def _collect_memory_canonicals(memories: list[Memory]) -> set:
@@ -901,12 +918,12 @@ class SearchService:
 
         # Datasource filter precedes cypher narrowing so each dropped ref gets the right warning.
         live = await self._live_canonical_set(datasource=datasource, failures=failures)
-        all_memories: list[Memory] = (
-            _filter_memories_by_datasource(
+        all_memories: list[Memory] = [
+            _read_on(memory=m, catalog=catalog) for m in _filter_memories_by_datasource(
                 memories=await self._storage.list_memories(entities=None, failures=failures),
                 datasource=datasource, live=live,
             )
-        )
+        ]
         warnings = _dedup(
             warnings + _memory_id_off_datasource_warnings(
                 canonical_input_entities=canonical_input_entities,

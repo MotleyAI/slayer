@@ -24,22 +24,17 @@ computation may read: `change`, `change_pct`, `time_shift` and `window=` aggrega
 (a forward `time_shift`, after it), so the first returned bucket already has its comparison. Never widen the
 range to feed them. Each month of 2025 with its change from the month before:
 
-```json flavor:json
+```json
 {"population": "orders",
  "time_dimensions": [{"field": "orders.order_date", "granularity": "month", "date_range": "2025"}],
  "metrics": [{"metric": "change(sum(orders.amount))", "alias": "change"}]}
-```
-
-```sql flavor:sql
-SELECT date_trunc('month', orders.order_date) AS month, change(SUM(orders.amount)) AS change
-FROM orders WHERE orders.order_date >= DATE '2025-01-01' AND orders.order_date < DATE '2026-01-01' GROUP BY 1
 ```
 
 `cumsum` accumulates from the first returned bucket; a shifted running total reads the
 moved range's, so under a year-to-date range `time_shift(cumsum(x), -1, 'year')` is the prior year's YTD. A running total since the first
 row, in two stages:
 
-```json flavor:json
+```json
 [
   {"name": "running", "population": "orders",
    "time_dimensions": [{"field": "orders.order_date", "granularity": "month"}],
@@ -47,14 +42,6 @@ row, in two stages:
   {"population": "running", "dimensions": ["running.order_date", "running.running_total"],
    "filters": "running.order_date >= '2025'"}
 ]
-```
-
-```sql flavor:sql
-WITH running AS (
-  SELECT date_trunc('month', orders.order_date) AS order_date, cumsum(SUM(orders.amount)) AS running_total
-  FROM orders GROUP BY 1
-)
-SELECT running.order_date, running.running_total FROM running WHERE running.order_date >= DATE '2025-01-01'
 ```
 
 `whole_periods_only` snaps date conditions to whole buckets and drops the current incomplete bucket.

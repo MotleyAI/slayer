@@ -8,7 +8,8 @@ from collections.abc import Hashable
 from slayer.core.deprecation import scheduled_notice
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.help import HELP_PREFIX, RENAMED_TOPICS, RETIRED_TOPICS, HelpCatalog, default_catalog
+from slayer.core.enums import McpFlavor
+from slayer.help import HELP_PREFIX, RENAMED_TOPICS, RETIRED_TOPICS, HelpCatalog, builtin_catalog, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX, Memory
 from slayer.storage.access_filtered import AccessFilteredStorage
 from slayer.storage.base import StorageBackend
@@ -18,12 +19,14 @@ _SEEDED_PREFIX = "help."
 
 
 def _seeded_topics(catalog: HelpCatalog) -> dict[str, str | None]:
-    """Each memory id an earlier version seeded, for ``catalog``'s topics and the retired built-in ones, and the
-    ``help:`` id of the topic it now is (``None`` for a retired topic with no successor)."""
+    """Each memory id an earlier version seeded, for ``catalog``'s topics, both built-in sets' and the retired
+    built-in ones, and the ``help:`` id of the topic it now is (``None`` for a retired topic with no successor)."""
     current = set(catalog.ids)
     retired = {f"{_SEEDED_PREFIX}{old}": f"{HELP_PREFIX}{new}" if (new := RENAMED_TOPICS.get(old, old)) in current
                else None for old in RETIRED_TOPICS}
-    return {**retired, **{f"{_SEEDED_PREFIX}{t}": f"{HELP_PREFIX}{t}" for t in catalog.ids}}
+    builtin = [t for f in McpFlavor for t in builtin_catalog(flavor=f).ids]
+    return {**retired, **{f"{_SEEDED_PREFIX}{t}": catalog.read_as(f"{HELP_PREFIX}{t}")
+                          for t in dict.fromkeys([*builtin, *catalog.ids])}}
 
 
 def seeded_help_ids(catalog: HelpCatalog) -> frozenset[str]:
@@ -34,8 +37,9 @@ def seeded_help_ids(catalog: HelpCatalog) -> frozenset[str]:
 def help_links(catalog: HelpCatalog | None = None) -> dict[str, str]:
     """Each old ``memory:help.<topic>`` link to a topic ``catalog`` (the default when ``None``) still holds, and its
     ``help:`` spelling."""
-    topics = _seeded_topics(catalog or default_catalog())
-    return {f"{MEMORY_CANONICAL_PREFIX}{i}": ref for i, ref in topics.items() if ref is not None}
+    held = catalog or default_catalog()
+    return {f"{MEMORY_CANONICAL_PREFIX}{i}": ref for i, ref in _seeded_topics(held).items()
+            if ref is not None and held.get(ref) is not None}
 
 
 async def stored_help_rows(storage: StorageBackend, *, catalog: HelpCatalog | None = None) -> list[str]:

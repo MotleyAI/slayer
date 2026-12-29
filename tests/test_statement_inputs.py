@@ -192,12 +192,16 @@ async def test_a_dataset_created_and_edited_from_a_statement(base: Path, flavour
         assert dataset.source_queries is not None
         assert len(dataset.source_queries) == 2
         read = {"population": "job_top", "dimensions": ["job_top.top"]}
-        assert [list(r.values()) for r in await rows(server, query=read)] == [
+        # A SQL-flavour server takes no query object: read through a JSON-flavour one over the same store.
+        reader = server if flavour == "json" else flavoured_server(storage)
+        assert [list(r.values()) for r in await rows(reader, query=read)] == [
             list(r.values()) for r in await rows(server, sql=TWO)]
         edited = await call(server, "edit_dataset", dataset_name="job_top", source_queries=TWO_LOW)
         assert not edited.startswith("Error"), edited
-        assert [list(r.values()) for r in await rows(server, query=read)] == [
+        assert [list(r.values()) for r in await rows(reader, query=read)] == [
             list(r.values()) for r in await rows(server, sql=TWO_LOW)]
+        if reader is not server:
+            await getattr(reader, "_slayer_engine").aclose()
     finally:
         await getattr(server, "_slayer_engine").aclose()
 

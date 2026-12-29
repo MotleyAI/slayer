@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 _NULL = {"type": "null"}
@@ -65,6 +66,24 @@ def advertised_schema(schema: dict[str, Any], *, properties: frozenset[str]) -> 
         pending |= _refs(defs[name])
     if reached:
         out[_DEFS] = {k: v for k, v in defs.items() if k in reached}
+    return out
+
+
+def described_schema(schema: dict[str, Any], *, descriptions: Mapping[str, str | None],
+                     required: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """``schema`` with its listed properties' descriptions replaced (``None`` drops one) and ``required`` added."""
+    properties = {}
+    for name, prop in schema.get("properties", {}).items():
+        if name not in descriptions:
+            properties[name] = prop
+            continue
+        text = descriptions[name]
+        properties[name] = ({k: v for k, v in prop.items() if k != "description"} if text is None
+                            else {**prop, "description": text})
+    out = {**schema, "properties": properties}
+    wanted = [*out.get("required", []), *sorted(required - set(out.get("required", [])))]
+    if wanted:
+        out["required"] = wanted
     return out
 
 
