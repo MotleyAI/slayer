@@ -31,6 +31,11 @@ SAMPLES: dict[type[exp.Expr], str] = {
     exp.Lambda: "SELECT LIST_FILTER(xs, e -> e > 1) FROM t",
     exp.ArraySize: "SELECT ARRAY_LENGTH(a) FROM t",
     exp.Struct: "SELECT STRUCT(1, 2) FROM t",
+    exp.IntDiv: "SELECT (a - b) DIV 60 + 1, -(x DIV 2), c * (d DIV e) FROM t",
+    exp.Variance: "SELECT VARIANCE(x), VAR_SAMP(y) FROM t",
+    exp.VariancePop: "SELECT VAR_POP(x) FROM t",
+    exp.Stddev: "SELECT STDDEV(x) FROM t",
+    exp.ApproxDistinct: "SELECT APPROX_DISTINCT(x) FROM t",
 }
 PROBE_SQL = "SELECT POWER(a, 2) AS p FROM t"
 

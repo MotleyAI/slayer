@@ -244,6 +244,56 @@ def conditional_aggregates() -> GeneratorPin:
     return pin
 
 
+def _wrapped(node: Expr, kind: type[Expr]) -> Expr:
+    return exp.Paren(this=node) if isinstance(node, kind) else node
+
+
+def binop(klass: type[exp.Binary], left: Expr, right: Expr) -> exp.Binary:
+    """``left <klass> right`` over copies, an operand parenthesised as it must be (sqlglot's operators differ by
+    release)."""
+    left, right = _wrapped(left.copy(), exp.Not), _wrapped(right.copy(), exp.Not)
+    if not isinstance(left, klass) or isinstance(left, exp.Predicate):
+        left = _wrapped(left, exp.Binary)
+    return klass(this=left, expression=_wrapped(right, exp.Binary))
+
+
+def integer_division(*, operator: str | None = None, cast_rounds: bool = False) -> GeneratorPin:
+    """A pin writing ``x // n`` with the database's integer-division ``operator``, else as ``CAST(x / n AS BIGINT)``,
+    through ``TRUNC`` where that cast rounds."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        if operator is None:
+            quotient: Expr = binop(exp.Div, expression.this, expression.expression)
+            quotient = exp.Trunc(this=quotient) if cast_rounds else quotient
+            return gen.sql(exp.Cast(this=quotient, to=exp.DataType(this=exp.DType.BIGINT)))
+        # Integer division binds like %, so those operators chain on its left without parentheses.
+        this = expression.this
+        left = this if isinstance(this, _PRODUCT_NODES) else _wrapped(this.copy(), exp.Binary)
+        sql = f"{gen.sql(left)} {operator} {gen.sql(_wrapped(expression.expression.copy(), exp.Binary))}"
+        parent = expression.parent
+        if isinstance(parent, (exp.Neg, exp.BitwiseNot)) or (
+                isinstance(parent, _PRODUCT_NODES) and parent.expression is expression):
+            return f"({sql})"
+        return sql
+    return pin
+
+
+_PRODUCT_NODES = (exp.Mul, exp.Div, exp.IntDiv, exp.Mod)
+
+
+def _name_keys(dialect: _SqlglotDialect) -> tuple[str, ...]:
+    """Where sqlglot keeps a call's written name: ``name`` on some releases, a per-dialect key on others."""
+    key = getattr(dialect, "ORIGINAL_NAME_META_KEY", None)
+    return ("name", *([key] if key else []))
+
+
+def renamed(name: str) -> GeneratorPin:
+    """A pin writing a one-argument aggregate as its kept spelling, else as ``name(x)``."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        kept = next((expression.meta[k] for k in _name_keys(gen.dialect) if expression.meta.get(k)), None)
+        return gen.func(kept or name, expression.this)
+    return pin
+
+
 def binary_date_delta(gen: _SqlglotGenerator, expression: Expr, binary: Expr) -> str:
     """``binary`` standing in for date arithmetic ``expression``, parenthesised where it is an operand."""
     parent = expression.parent
@@ -2958,7 +3008,8 @@ class SqlDialect(BaseModel):
         name = agg_name.upper()
         node = exp.func(name, *(a.copy() for a in args), dialect=self.sqlglot_name)
         assert isinstance(node, Expression)  # concrete Func classes and Anonymous all are
-        node.meta["name"] = name
+        for meta_key in _name_keys(_SqlglotDialect.get_or_raise(self.sqlglot_name)):
+            node.meta[meta_key] = name
         return node
 
     def should_use_native_log(self, base: int) -> bool:

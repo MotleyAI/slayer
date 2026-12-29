@@ -32,7 +32,7 @@ from slayer.core.regex_pattern import RegexGroupRef, RegexPattern, RegexReplacem
 from slayer.core.time_points import parse_temporal_value, parse_time_of_day
 from slayer.core.time_zones import from_zone
 from slayer.sql.dialects.base import (
-    GeneratorPin,
+    GeneratorPin, binop,
     CorrelatedReads,
     COMPARISON_NODES,
     DecimalAggregateName,
@@ -995,7 +995,8 @@ def _date_modifiers(gen: Generator, expression: exp.DateAdd) -> tuple[str, list[
         unit, modifier = unit or modifier.unit, modifier.this
     unit_name = unit.name.upper().removesuffix("S") if unit else ""
     if unit_name in ("WEEK", "QUARTER"):
-        modifier, unit = modifier * (7 if unit_name == "WEEK" else 3), exp.var("DAY" if unit_name == "WEEK" else "MONTH")
+        factor = exp.Literal.number(7 if unit_name == "WEEK" else 3)
+        modifier, unit = binop(exp.Mul, modifier, factor), exp.var("DAY" if unit_name == "WEEK" else "MONTH")
     modifier = modifier.unnest()
     if unit and not isinstance(modifier, exp.Literal) and not (isinstance(modifier, exp.Neg) and modifier.this.is_number):
         spelled: Expr = exp.DPipe(this=exp.paren(modifier), expression=exp.Literal.string(f" {unit.name}"))

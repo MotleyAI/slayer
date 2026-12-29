@@ -23,7 +23,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.keys import CastKey, ScalarCallKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
-    GeneratorPin, ParsePin, binary_date_delta,
+    GeneratorPin, ParsePin, binary_date_delta, binop,
     CorrelatedReads,
     ArrayAggOrder,
     fresh_name,
@@ -230,8 +230,8 @@ def _interval_sum(gen: Generator, expression: Expr, original: _Render) -> str:
     elif amount.is_number or amount.is_string:
         interval = exp.Interval(this=exp.Literal.string(amount.to_py()), unit=unit)
     else:
-        interval = exp.Interval(this=exp.Literal.number(1), unit=unit) * amount
-    return binary_date_delta(gen, expression, expression.this.copy() + interval)
+        interval = binop(exp.Mul, exp.Interval(this=exp.Literal.number(1), unit=unit), amount)
+    return binary_date_delta(gen, expression, binop(exp.Add, expression.this, interval))
 
 
 def _cardinality(gen: Generator, expression: Expr, original: _Render) -> str:

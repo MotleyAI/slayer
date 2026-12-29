@@ -27,6 +27,8 @@ from slayer.core.json_path import JsonPath
 from slayer.core.errors import ServerVersionError
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement, parse_regex
 from slayer.sql.dialects.base import (
+    renamed,
+    integer_division,
     GeneratorPin, escaped_strings, string_escapes, hex_escape,
     CorrelatedReads,
     AngleFn,
@@ -281,6 +283,8 @@ def _nullable(value: Expression) -> bool:
 
 class ClickhouseDialect(SqlDialect):
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.VariancePop: renamed("varPop"),
+        exp.IntDiv: integer_division(),
         exp.Literal: escaped_strings(string_escapes(letters="0abtnvfre", numeric=hex_escape))}
 
     greatest_date_sql: ClassVar[str] = "toDate32('2299-12-31')"
@@ -934,4 +938,5 @@ class ClickhouseDialect(SqlDialect):
         self, *, p: Expression, col_expr: Expression, input_type: Optional[DataType] = None,
     ) -> Expression:
         """ClickHouse: the sampled ``quantile(p)(x)``."""
-        return _null_when_empty(exp.Quantile(this=col_expr.copy(), quantile=p.copy()), value=col_expr)
+        sampled = exp.ParameterizedAgg(this="quantile", expressions=[p.copy()], params=[col_expr.copy()])
+        return _null_when_empty(sampled, value=col_expr)

@@ -34,6 +34,8 @@ from slayer.sql.naming_bijection import encode_quotes
 from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    renamed,
+    GeneratorPin, integer_division,
     CorrelatedReads,
     _INTERVAL_UNITS,
     DEFAULT_DECIMAL_PRECISION,
@@ -575,6 +577,9 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 
 
 class OracleDialect(SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Variance: renamed("VAR_SAMP"), exp.VariancePop: renamed("VAR_POP"),
+        exp.ApproxDistinct: renamed("APPROX_COUNT_DISTINCT"), exp.IntDiv: integer_division(cast_rounds=True)}
     correlated_reads: CorrelatedReads = CorrelatedReads.JOIN_ON
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
 

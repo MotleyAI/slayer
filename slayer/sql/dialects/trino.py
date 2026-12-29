@@ -20,7 +20,7 @@ from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
-    BuilderPin, type_preserving_trunc,
+    BuilderPin, GeneratorPin, integer_division, type_preserving_trunc,
     ArrayAggOrder, LIST_POSITION, PORTABLE_LIBRARY,
     NativeFn, ListRelation, SqlDialect, TrimFn, anon, any_null, case, element_lambda, is_not_null, lit,
     non_null_elements, text_try_cast, unnest_elements,
@@ -314,6 +314,7 @@ def _fraction_precision(cast: exp.Cast) -> None:
 
 class TrinoDialect(PrestoFamilyDialect):
     builder_pins: ClassVar[dict[str, BuilderPin]] = {"DATE_TRUNC": type_preserving_trunc()}
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {exp.IntDiv: integer_division(cast_rounds=True)}
     greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '294247-01-10 04:00:54.775807'"
     enforces_unique_keys: ClassVar[bool] = False

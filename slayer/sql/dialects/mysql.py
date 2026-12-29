@@ -30,6 +30,8 @@ from slayer.core.json_path import JsonPath, json_path_text
 from slayer.core.keys import CastKey, ScalarCallKey, WindowFrameSpec, WindowKey
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql.dialects.base import (
+    renamed,
+    integer_division,
     GeneratorPin, escaped_strings, string_escapes,
     CorrelatedReads,
     trimmed_fraction,
@@ -150,6 +152,10 @@ def _is_double(node: Expression) -> bool:
 
 class MysqlDialect(SqlDialect):
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Variance: renamed("VAR_SAMP"),
+        exp.VariancePop: renamed("VAR_POP"),
+        exp.Stddev: renamed("STDDEV_SAMP"),
+        exp.IntDiv: integer_division(operator="DIV"),
         exp.Literal: escaped_strings(string_escapes(letters="0btnrZ"))}
 
     correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE

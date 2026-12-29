@@ -29,7 +29,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
-    GeneratorPin, ParsePin, binary_date_delta,
+    GeneratorPin, ParsePin, binary_date_delta, binop,
     CorrelatedReads,
     QUOTIENT_GUARD_DIGITS,
     ArrayAggOrder,
@@ -207,7 +207,7 @@ def _interval_added(gen: Generator, expression: Expr, original: _Render) -> str:
     if not isinstance(amount, exp.Interval) and amount.is_type(*exp.DataType.REAL_TYPES):
         amount = exp.cast(exp.func("ROUND", amount), "INT")
     interval = amount if isinstance(amount, exp.Interval) else exp.Interval(this=amount, unit=unit_to_var(expression))
-    return binary_date_delta(gen, expression, this + interval)
+    return binary_date_delta(gen, expression, binop(exp.Add, this, interval))
 
 
 _BOUNDED_TYPES = (DType.DATE, DType.DATETIME, DType.TIMESTAMP)

@@ -45,13 +45,13 @@
 
 ## 3. Readings
 
-- [ ] 3.1 R1: `slayer/sql/root_scope.py` takes a comprehension's variable as a `Column` or an `Identifier`; audit
+- [x] 3.1 R1: `slayer/sql/root_scope.py` takes a comprehension's variable as a `Column` or an `Identifier`; audit
   every other reader of `exp.Comprehension` (for example `slayer/sql/dialects/duckdb.py`). Verify: 2.2 R1 and the
   R1 tests in design › Context pass on 30.20 and on the newest release.
 - [ ] 3.2 R2, R4: find each cause and make the reader shape-agnostic. Verify: their tests pass on both releases.
-- [ ] 3.3 R3: the SQL client refuses a `TABLE` lead on every release, naming it. Verify: 2.2 R3 and
+- [x] 3.3 R3: the SQL client refuses a `TABLE` lead on every release, naming it. Verify: 2.2 R3 and
   `test_write_statement_refused` pass on both releases.
-- [ ] 3.4 R5: the facade reads a signed literal with or without `exp.Pos`. Verify: 2.2 R5 and the facade test pass on
+- [x] 3.4 R5: the facade reads a signed literal with or without `exp.Pos`. Verify: 2.2 R5 and the facade test pass on
   both releases.
 
 ## 4. Emission
@@ -70,10 +70,10 @@
 
 ## 5. One AGG shape
 
-- [ ] 5.1 `slayer/core/ossie_validity.py` reads `exp.Agg` only. Audit every reader of an `exp.Anonymous` `AGG` call
+- [x] 5.1 `slayer/core/ossie_validity.py` reads `exp.Agg` only. Audit every reader of an `exp.Anonymous` `AGG` call
   (`is_agg_call` and its callers, test helpers): each drops the generic shape or is shown to concern unknown
   functions in general; the vendored validator is untouched. Verify: 2.6 and the validity tests pass.
-- [ ] 5.2 Point the docstrings of `tests/test_chained_comparisons.py`, `tests/test_dev2547_validity.py` and
+- [x] 5.2 Point the docstrings of `tests/test_chained_comparisons.py`, `tests/test_dev2547_validity.py` and
   `tests/test_dev2394_validity.py` at the renamed requirement "SLayer's validity check agrees with upstream's
   validator" (design decision 20). Verify: no file outside `openspec/changes/archive/` cites the old name.
 
@@ -90,7 +90,7 @@
 
 ## 7. Architecture and gates
 
-- [ ] 7.1 `architecture/system.arc42.md` §3: add item 18 verbatim from design decision 5. Verify: `poetry run
+- [x] 7.1 `architecture/system.arc42.md` §3: add item 18 verbatim from design decision 5. Verify: `poetry run
   la-arch-check` passes.
 - [ ] 7.2 Run the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`,
   `poetry run basedpyright` against its baseline) and `poetry run ruff check slayer/ tests/`. Verify: all pass.

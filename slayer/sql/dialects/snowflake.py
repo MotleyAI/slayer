@@ -26,6 +26,7 @@ from slayer.sql import connection_policy
 from slayer.sql.schema_spelling import read_schema_spelling
 from slayer.sql.dialects.schema_names import needs_quotes, persisted_schema_location
 from slayer.sql.dialects.base import (
+    integer_division,
     BuilderPin, type_preserving_trunc,
     GeneratorPin, escaped_strings, string_escapes, hex_escape,
     ArrayAggOrder, LIST_VALUE, fresh_name, PORTABLE_LIBRARY, IdentifierFolding, NativeFn, TransactionMode, ListRelation, SqlDialect, TextFn, anon, as_text,
@@ -232,6 +233,7 @@ def _snowflake_path(path: JsonPath) -> str:
 class SnowflakeDialect(SqlDialect):
     """Snowflake dialect."""
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.IntDiv: integer_division(cast_rounds=True),
         exp.Literal: escaped_strings(string_escapes(letters="btnfr", numeric=hex_escape))}
     builder_pins: ClassVar[dict[str, BuilderPin]] = dict.fromkeys(("DATE_TRUNC", "TRUNC", "TRUNCATE"),
                                                                   type_preserving_trunc())
