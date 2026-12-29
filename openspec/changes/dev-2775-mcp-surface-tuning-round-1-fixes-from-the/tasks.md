@@ -57,5 +57,5 @@ Never commit the uncommitted `2.7.0.dev0` version bump (`pyproject.toml`, `examp
   decision 1
 - [x] 5.3 Local test scope (`la-affected-tests`), `poetry run ruff check slayer/ tests/`, `la-typecheck` against the
   baseline, `la-arch-check`, `openspec validate dev-2775-mcp-surface-tuning-round-1-fixes-from-the --strict`
-- [ ] 5.4 Tell the DEV-2065 session (`egor-dev-2065-slayer-evals-tune-slayer-m-ee`) the build is ready, naming the commit
+- [x] 5.4 Tell the DEV-2065 session (`egor-dev-2065-slayer-evals-tune-slayer-m-ee`) the build is ready, naming the commit
   and the new flags
