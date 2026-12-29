@@ -98,6 +98,17 @@ async def _seed_documents(base: Path) -> str:
     return str(base / "store")
 
 
+async def _seed_twins(base: Path) -> str:
+    """Datasources ``docs`` and ``more``, each holding semantic model ``shop_model`` and mapping ``shop_mapping``."""
+    storage = await empty_store("yaml", base, "docs", "more")
+    await storage.save_ontology_text(name="commerce", text=edited(SHOP_ONTOLOGY, lambda d: d.update(name="commerce")))
+    for ds in ("docs", "more"):
+        await storage.save_semantic_model_text(data_source=ds, name="shop_model", text=shop_model_text())
+        await storage.save_ontology_mapping_text(data_source=ds, name="shop_mapping",
+                                                 text=order_mapping(ontology="commerce", semantic_model="shop_model"))
+    return str(base / "store")
+
+
 @pytest.fixture(scope="module")
 def shop(tmp_path_factory: pytest.TempPathFactory) -> str:
     return run_sync(_seed_shop(tmp_path_factory.mktemp("inspect_shop")))
@@ -106,6 +117,11 @@ def shop(tmp_path_factory: pytest.TempPathFactory) -> str:
 @pytest.fixture(scope="module")
 def documents(tmp_path_factory: pytest.TempPathFactory) -> str:
     return run_sync(_seed_documents(tmp_path_factory.mktemp("inspect_docs")))
+
+
+@pytest.fixture(scope="module")
+def twins(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return run_sync(_seed_twins(tmp_path_factory.mktemp("inspect_twins")))
 
 
 def inspect(store: str, *args: str) -> CliResult:
@@ -219,6 +235,20 @@ def test_an_unknown_name(shop: str) -> None:
     assert "nothing_here" in refused(inspect(shop, "nothing_here"))
 
 
+@pytest.mark.parametrize(("reference", "kind"), [
+    ("shop_model", "semantic model"),
+    ("shop_mapping", "mapping"),
+])
+def test_two_documents_of_one_kind(twins: str, reference: str, kind: str) -> None:
+    line = refused(inspect(twins, reference))
+    assert f"more than one {kind}" in line
+
+
+def test_a_qualified_twin_document(twins: str) -> None:
+    result = assert_as_typed(twins, ["more.shop_model"], kind="semantic_model", fmt="json")
+    assert json.loads(result.stdout)["canonical_id"] == "more.shop_model"
+
+
 @pytest.mark.parametrize("fmt", FORMATS)
 def test_a_batch_of_one_kind(shop: str, fmt: str) -> None:
     assert_kind(assert_as_typed(shop, ["orders.amount", "orders.status"], kind="field", fmt=fmt), "field", fmt=fmt)
@@ -228,6 +258,16 @@ def test_a_batch_of_one_kind(shop: str, fmt: str) -> None:
 def test_a_batch_with_one_unknown_member(shop: str, fmt: str) -> None:
     result = assert_as_typed(shop, ["orders.amount", "orders.nothing_here"], kind="field", fmt=fmt)
     assert "nothing_here" in result.stdout
+
+
+def test_a_batch_with_one_ambiguous_member(shop: str) -> None:
+    result = inspect(shop, "orders", "shop.sales", "--format", "json")
+    assert result.returncode == 0, result.stderr
+    dataset, member = json.loads(result.stdout)
+    assert dataset["entity_type"] == "dataset"
+    assert member["reference"] == "shop.sales"
+    for word in ("dataset", "semantic_model", "--type"):
+        assert word in member["error"]
 
 
 def test_a_batch_of_different_kinds(shop: str) -> None:

@@ -94,7 +94,7 @@ from slayer.live_schema.schema_drift import (
     RetypeFinding,
     UntypedFinding,
 )
-from slayer.inspect.service import VALID_ENTITY_TYPES, InspectService
+from slayer.inspect.service import KIND_HINT, VALID_ENTITY_TYPES, InspectService
 from slayer.memories.service import MemoryService
 from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology_mapping, export_osi
 from slayer.osi.importer import OsiImportResult, import_osi
@@ -1997,7 +1997,7 @@ def _run_inspect(*, args, storage) -> None:
             descriptions_max_chars=args.descriptions_max_chars,
         ))
     except UntoldKindError as exc:
-        _fail(f"{exc} Pass --type ({', '.join(VALID_ENTITY_TYPES)}) to say which.")
+        _fail(f"{exc} {KIND_HINT}")
     print(out)
 
 

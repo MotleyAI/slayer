@@ -101,6 +101,10 @@ VALID_ENTITY_TYPES: tuple[str, ...] = (
     "ontology_mapping", HELP_KIND,
 )
 VALID_FORMATS: tuple[str, ...] = ("markdown", "json")
+#: Appended to every refusal to infer a kind.
+KIND_HINT = f"Pass --type ({', '.join(VALID_ENTITY_TYPES)}) to say which."
+_DOCUMENT_LABELS = {"semantic_model": "semantic model; pass '<datasource>.<name>'", "ontology": "ontology",
+                    "ontology_mapping": "mapping; pass '<datasource>.<name>'"}
 
 _LEAF_KINDS = {"field", "metric", "aggregation"}
 
@@ -199,6 +203,11 @@ class _KindReading(NamedTuple):
         return self.kinds[0] if len(self.kinds) == 1 and not self.ambiguous else None
 
     @property
+    def found_twice(self) -> bool:
+        """Whether two kinds, or two entities of one kind, find the reference."""
+        return self.ambiguous or len(self.kinds) > 1
+
+    @property
     def reason(self) -> str:
         """Why the kind cannot be told."""
         if len(self.kinds) > 1:
@@ -239,6 +248,11 @@ def _field_concepts(held: DatasetAnnotations, *, dataset: SlayerDataset, ontolog
     """Each ``(concept, field name)`` of ``dataset`` annotated from ``ontology``, entity concepts included."""
     return [(concept, field.name) for field in dataset.fields for a in held.of_field(field.name)
             if a.ontology == ontology for concept in (a.concept, a.entity) if concept is not None]
+
+
+def _documents_refusal(reference: str, *, kind: str, found: int) -> str:
+    """Why ``reference`` names no document, or more than one, of ``kind``."""
+    return f"'{reference}' names {'no' if not found else 'more than one'} {_DOCUMENT_LABELS[kind]}."
 
 
 def _hinted_name(reference: str) -> tuple[str, str, bool]:
@@ -390,6 +404,7 @@ class InspectService:
             references=refs, entity_type=entity_type, compact=compact,
             fmt=fmt, num_rows=num_rows, show_sql=show_sql, sections=sections,
             descriptions_max_chars=descriptions_max_chars, seeds=seeds,
+            refusals=[f"{r.reason} {KIND_HINT}" if r.found_twice else None for r in readings] or [None] * len(refs),
         )
 
     async def _collection(self, *, entity_type: str, compact: bool, fmt: str,
@@ -426,7 +441,7 @@ class InspectService:
             return _KindReading(reference, (HELP_KIND,))
         if reference.startswith(MEMORY_CANONICAL_PREFIX):
             return _KindReading(reference, ("memory",))
-        refusal, warnings, kinds, own_model = None, [], [], None
+        refusal, warnings, kinds, own_document = None, [], [], None
         try:
             resolved = await resolve_entity(reference, storage=self._storage, help_catalog=self.help_catalog)
         except (AmbiguousEntityError, AmbiguousDatasetError) as exc:
@@ -439,12 +454,15 @@ class InspectService:
             warnings = list(resolved.warnings)
             kinds += await self._resolved_kinds(resolved.canonical_forms)
             if kinds == ["datasource"]:
-                own_model = (resolved.canonical_forms[0], resolved.canonical_forms[0])
-        if [m for m in await self._semantic_models_named(reference) if m != own_model]:
-            kinds.append("semantic_model")
+                own_document = (resolved.canonical_forms[0], resolved.canonical_forms[0])
+        documents: dict[str, list[tuple[str | None, str]]] = {"semantic_model": [m for m in await self._semantic_models_named(reference) if m != own_document]}
         for kind in ("ontology", "ontology_mapping"):
-            if await self._ontology_documents_named(reference, kind=kind):
-                kinds.append(kind)
+            documents[kind] = await self._ontology_documents_named(reference, kind=kind)
+        for kind, found in documents.items():
+            if len(found) > 1:
+                return _KindReading(reference, (), _documents_refusal(reference, kind=kind, found=len(found)),
+                                    ambiguous=True)
+        kinds += [kind for kind, found in documents.items() if found]
         return _KindReading(reference, tuple(kinds), refusal, tuple(warnings))
 
     async def _finds_dataset_unresolved(self, reference: str) -> bool:
@@ -535,11 +553,15 @@ class InspectService:
         sections: list[str] | None,
         descriptions_max_chars: int | None,
         seeds: list[list[str]],
+        refusals: list[str | None],
     ) -> str:
         """Render a same-kind batch: order preserved, no dedup, per-id errors isolated; ``seeds`` are each id's
-        warnings."""
+        warnings, a ``refusals`` entry fails its id alone."""
         results: list[tuple[str, _OneResult]] = []
-        for ref, seed in zip(references, seeds, strict=True):
+        for ref, seed, refusal in zip(references, seeds, refusals, strict=True):
+            if refusal is not None:
+                results.append((ref, _OneResult(None, True, refusal)))
+                continue
             r = await self._inspect_one(
                 reference=ref, entity_type=entity_type, compact=compact,
                 fmt=fmt, num_rows=num_rows, show_sql=show_sql,
@@ -1344,8 +1366,7 @@ class InspectService:
         """A document: its description, the datasets, relationships and model-scoped metrics the caller sees."""
         found = await self._semantic_models_named(reference)
         if len(found) != 1:
-            what = "no" if not found else "more than one"
-            return _OneResult(None, True, f"'{reference}' names {what} semantic model; pass '<datasource>.<name>'.")
+            return _OneResult(None, True, _documents_refusal(reference, kind="semantic_model", found=len(found)))
         ds, name = found[0]
         try:
             text = await self._storage.get_semantic_model_text(name, data_source=ds) or ""
@@ -1392,9 +1413,7 @@ class InspectService:
         for a mapping, whether it resolves; full, its stored text."""
         found = await self._ontology_documents_named(reference, kind=kind)
         if len(found) != 1:
-            what = "no" if not found else "more than one"
-            label = "ontology" if kind == "ontology" else "mapping; pass '<datasource>.<name>'"
-            return _OneResult(None, True, f"'{reference}' names {what} {label}.")
+            return _OneResult(None, True, _documents_refusal(reference, kind=kind, found=len(found)))
         ds, name = found[0]
         text = await (self._storage.get_ontology_text(name) if ds is None
                       else self._storage.get_ontology_mapping_text(name, ds)) or ""
