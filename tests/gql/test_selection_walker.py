@@ -176,7 +176,8 @@ def test_an_abort_of_graphql_core_validation_is_the_same_refusal(
     if not hasattr(overlapping_fields_can_be_merged, "MAX_COMPLEXITY_BUDGET"):
         pytest.skip("only graphql-core 3.3 aborts its validation on the budget")
     monkeypatch.setattr(selection, "OVERLAP_BUDGET", 10**9)
-    response = gql(client, "{ shop { orders { " + "status " * 900 + "} } }")
+    monkeypatch.setattr(overlapping_fields_can_be_merged, "MAX_COMPLEXITY_BUDGET", 10)
+    response = gql(client, "{ shop { orders { " + "customers { region } " * 50 + "} } }")
     _refused(response, says="too many fields to validate")
     assert len(response.json()["errors"]) == 1
 
