@@ -50,15 +50,10 @@ each item `asc(…)` or `desc(…)` (aggregate, dimension or expression); never 
 key) ranks NULL, so a rank filter drops it; a NULL later key sorts as the largest value. Top N per group is a filter,
 here the top customer of each region:
 
-```json flavor:json
+```json
 {"population": "orders", "dimensions": ["customers.regions.name", "customers.name"],
  "metrics": ["sum(orders.amount)"],
  "filters": ["rank(sum(orders.amount), partition_by=customers.regions.name, direction='desc') <= 1"]}
-```
-
-```sql flavor:sql
-SELECT customers.regions.name, customers.name, SUM(orders.amount) AS amount FROM orders GROUP BY 1, 2
-QUALIFY RANK() OVER (PARTITION BY customers.regions.name ORDER BY SUM(orders.amount) DESC) <= 1
 ```
 
 SQL windows also work in expressions: `RANK() OVER (PARTITION BY customers.regions.name ORDER BY

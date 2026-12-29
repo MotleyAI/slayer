@@ -10,7 +10,7 @@ from slayer.core.syntax import entity_segments
 from slayer.core.vocabulary import deprecated_spelling
 from slayer.help import HELP_PREFIX, HelpCatalog, current_anchor, default_catalog
 from slayer.memories.models import MEMORY_CANONICAL_PREFIX, RewrittenLink
-from slayer.memories.resolver import resolve_entity
+from slayer.memories.resolver import help_form, resolve_entity
 from slayer.storage.base import StorageBackend
 
 
@@ -67,6 +67,18 @@ class _LinkContext(BaseModel):
     catalog: HelpCatalog
 
 
+def _help_anchor(target: str, *, canonical: str, anchor: str | None, catalog: HelpCatalog,
+                 warnings: list[str]) -> str | None:
+    """The anchor a help link to ``canonical`` keeps: none when redirected, a retired one as its replacement."""
+    if anchor is None or catalog.redirected(help_form(target)):
+        return None
+    current = current_anchor(canonical, anchor)
+    if current != anchor:
+        note = deprecated_spelling(f"{canonical}#{anchor}", f"{canonical}#{current}").human_message()
+        warnings.extend([note] if note not in warnings else [])
+    return current
+
+
 async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings: list[str]) -> str | None:
     """The canonical destination ``link`` is stored as; ``None`` when it stays as written."""
     if link.kind == "anchor":
@@ -80,11 +92,8 @@ async def _stored_destination(link: MarkdownLink, *, ctx: _LinkContext, warnings
         return None
     canonical, found = await _resolved(target, link=link.destination, storage=ctx.storage, catalog=ctx.catalog)
     warnings.extend(w for w in found if w not in warnings)
-    if anchor is not None and canonical.startswith(HELP_PREFIX) and current_anchor(canonical, anchor) != anchor:
-        current = current_anchor(canonical, anchor)
-        note = deprecated_spelling(f"{canonical}#{anchor}", f"{canonical}#{current}").human_message()
-        warnings.extend([note] if note not in warnings else [])
-        anchor = current
+    if canonical.startswith(HELP_PREFIX):
+        anchor = _help_anchor(target, canonical=canonical, anchor=anchor, catalog=ctx.catalog, warnings=warnings)
     if anchor is not None:
         anchors = await _target_anchors(canonical, memory_id=ctx.memory_id, own=ctx.own, link=link.destination,
                                         storage=ctx.storage, catalog=ctx.catalog)
@@ -155,6 +164,8 @@ async def linked_entity(canonical: str, *, anchors: set[str], storage: StorageBa
     """``canonical`` as it reads now: dangling when it names no live entity, or a section its target lacks."""
     if canonical.startswith(HELP_PREFIX):
         topic = catalog.get(canonical)
+        if topic is not None and catalog.redirected(canonical):
+            return LinkedEntity(id=topic.reference, kind="help", description=topic.description)
         if topic is None or not anchors <= set(section_anchors(topic.body)):
             return LinkedEntity(id=canonical, dangling=True)
         return LinkedEntity(id=canonical, kind="help", description=topic.description)
@@ -171,8 +182,12 @@ async def linked_entities(text: str, *, tags: list[str], storage: StorageBackend
     """The entities ``text`` links, after ``tags``, each as it reads now."""
     catalog = help_catalog or default_catalog()
     targets = _anchored(text)
-    return [await linked_entity(e, anchors=targets.get(e, set()), storage=storage, catalog=catalog)
-            for e in [*tags, *(t for t in targets if t not in tags)] if e]
+    out: list[LinkedEntity] = []
+    for e in [*tags, *(t for t in targets if t not in tags)]:
+        entity = await linked_entity(e, anchors=targets.get(e, set()), storage=storage, catalog=catalog) if e else None
+        if entity is not None and entity.id not in {o.id for o in out}:
+            out.append(entity)
+    return out
 
 
 __all__ = ["CanonicalText", "LinkedEntity", "canonical_text", "linked_entities", "linked_entity"]

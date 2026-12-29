@@ -98,15 +98,17 @@ class TestComposition:
 
 
 class TestNeverInTheStore:
+    @pytest.mark.parametrize("flavor", ["json", "sql"])
     @pytest.mark.parametrize("kind", ["yaml", "sqlite"])
-    async def test_a_fresh_store_serves_help_and_stays_untouched(self, tmp_path: Path, kind: str) -> None:
+    async def test_a_fresh_store_serves_help_and_stays_untouched(self, tmp_path: Path, kind: str, flavor: str) -> None:
         path = tmp_path / "store" / ("slayer.db" if kind == "sqlite" else "")
         path.parent.mkdir(parents=True, exist_ok=True)
         storage = writable(kind, path)
         before = snapshot(tmp_path / "store")
-        text = await mcp_call(storage, "inspect", reference="help:intro", entity_type="help")
-        await mcp_call(storage, "search", question="running total from the start", kinds=["help"])
-        assert tail(topic(builtin_catalog(), "intro").body) in text
+        reference = "help:intro" if flavor == "json" else "help:sql_queries"
+        text = await mcp_call(storage, "inspect", reference=reference, entity_type="help", flavor=flavor)
+        await mcp_call(storage, "search", question="running total from the start", kinds=["help"], flavor=flavor)
+        assert tail(topic(builtin_catalog(flavor=flavor), reference).body) in text
         assert changed(before, snapshot(tmp_path / "store")) == []
         assert await storage.list_memories() == []
 

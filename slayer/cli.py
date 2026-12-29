@@ -147,8 +147,8 @@ _READ_ONLY_STORAGE_HELP = (
 _FLAVOR_ENV = "SLAYER_MCP_FLAVOR"
 _TOOLSET_ENV = "SLAYER_MCP_TOOLSET"
 _FLAVOR_HELP = (
-    "The query language the MCP query tool advertises: json (default) or sql; the other is still accepted "
-    f"(env: {_FLAVOR_ENV})."
+    "The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements "
+    f"only) (env: {_FLAVOR_ENV})."
 )
 _TOOLSET_HELP = (
     "The MCP tools served: all (default) or query, the tools for answering questions "
