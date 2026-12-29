@@ -16,11 +16,11 @@
 
 ## 3. Implementation (`slayer/live_schema/ingestion.py`)
 
-- [ ] 3.1 `_covered(field, *, covered, dialect)` predicate; `_additive_merge_existing` computes `covered = set(live_name.values())` once and filters `fresh_new` by `not _covered(...)` only; remove `persisted_names`
-- [ ] 3.2 `_live_key_lands_whole(..., covered=...)` replaces `live_name`; a key member lands when its spelling is in `readers` or it is not `_covered`
+- [x] 3.1 `_covered(field, *, covered, dialect)` predicate; `_additive_merge_existing` computes `covered = set(live_name.values())` once and filters `fresh_new` by `not _covered(...)` only; remove `persisted_names`
+- [x] 3.2 `_live_key_lands_whole(..., covered=...)` replaces `live_name`; a key member lands when its spelling is in `readers` or it is not `_covered`
 
 ## 4. Gates and follow-through
 
-- [ ] 4.1 Local test scope green; ruff; basedpyright no new errors; `la-arch-check`
-- [ ] 4.2 Run the new live check on Snowflake and Oracle locally
+- [x] 4.1 Local test scope green; ruff; basedpyright no new errors; `la-arch-check`
+- [x] 4.2 Run the new live check on Snowflake and Oracle locally
 - [ ] 4.3 After this change's PR opens: reply via `la-reply-to-pr-thread` to PR #873 threads `discussion_r5086544984` (fix) and `discussion_r5086545046` (fixture commit), pointing at this PR
