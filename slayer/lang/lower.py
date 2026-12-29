@@ -1974,12 +1974,11 @@ class _SelectLowering:
         self.unique = all(any(k == i for i in inner_keys) for k in keys)
         keys = [*keys, *(i for i in inner_keys if not any(i == k for k in keys))]
         native = self.native(filters=filters)
-        row_constants = [i for i in self.items if self.constant(i) and _reads_column(i.tree)]
-        hidden = self.positions(native, keys=keys, row_constants=row_constants)
+        hidden = self.positions(native, keys=keys)
         self.correlated = [(self.key_alias(inner, hidden=hidden), outer) for inner, outer in self.keyed]
         unshown = hidden or any(wildcard_ref(k) for k in keys)
-        if row_constants or (unshown and self.select.distinct and not self.keyed):
-            native = self.projected(native, row_constants=row_constants)
+        if unshown and self.select.distinct and not self.keyed:
+            native = self.projected(native)
         if self.keyed and (_count(self.query.limit) is not None or _count(self.query.offset) is not None):
             return None, await self.per_key_window(native)
         return await self.finish(native)
@@ -1998,32 +1997,30 @@ class _SelectLowering:
         having = [_absent_nulls(h, absent, dataset=self.source.dataset) for h in having]
         return [_settled(f, present=keys, keys=every) for f in (*filters, *having)]
 
-    def positions(self, native: Native, *, keys: List[Any], row_constants: List[_Item]) -> List[Tuple[Any, _Item]]:
+    def positions(self, native: Native, *, keys: List[Any]) -> List[Tuple[Any, _Item]]:
         """The select items and grouping keys as ``native``'s dimensions and metrics; the keys no item projects, with
         the items placing them."""
         for item in self.items:
-            if item not in row_constants:
-                # A value no key names is one value per group: a metric.
-                self.add_entry(native, item, metric=item.kind != "value" or not any(k == item.tree for k in keys))
+            # A value no key names is one value per group: a metric.
+            self.add_entry(native, item, metric=item.kind != "value" or not any(k == item.tree for k in keys))
         hidden: List[Tuple[Any, _Item]] = []
         for key in keys:
             if wildcard_ref(key):
                 native.dimensions.append({"field": text_of(key)})  # a relation's rows: no column
                 continue
-            if not any(i.kind == "value" and i.tree == key and i not in row_constants for i in self.items):
+            if not any(i.kind == "value" and i.tree == key for i in self.items):
                 placed = _Item(name=text_of(key), text=text_of(key), tree=key, kind="value", shown=False)
                 self.add_entry(native, placed, metric=False)
                 hidden.append((key, placed))
         return hidden
 
-    def projected(self, native: Native, *, row_constants: List[_Item]) -> Native:
-        """``native`` as a stage, read back as the select items in order: a constant reading a singleton read in every
-        row, and the correlation keys after them."""
+    def projected(self, native: Native) -> Native:
+        """``native`` as a stage, read back as the select items in order, and the correlation keys after them."""
         self.extensions = []
         stage, names = self.staged(native)
         out = Native(population=stage, distinct=self.select.distinct)
         for item in self.items:
-            field = item.tree if item in row_constants else DottedRef(parts=(stage, names[_position(native, item)]))
+            field = DottedRef(parts=(stage, names[_position(native, item)]))
             carried = _Item(name=item.name, text=item.text, alias=item.alias, tree=field, kind="value", key=item.key,
                             native=item.native)
             self.add_entry(out, carried, metric=False)
