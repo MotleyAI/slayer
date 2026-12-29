@@ -13,7 +13,6 @@ from tests._engine_helpers import owned_query_engine
 from tests.integration._dollar_names import drift, ingest, new_storage
 
 TWIN, LONE, DROP, TARGET, KEYED = "cn_twin", "cn_lone", "cn_drop", "cn_target", "cn_keyed"
-TABLES = [TWIN, LONE, DROP, TARGET, KEYED]
 
 #: Each table's rows; values tell which live column a query read.
 _ROWS = {
@@ -39,9 +38,10 @@ DDL = [
 DROP_QUOTED_TWIN = f'ALTER TABLE {DROP} DROP COLUMN "foo"'
 
 
-async def _ingested(ds: DatasourceConfig, path: str) -> YAMLStorage:
+async def _ingested(ds: DatasourceConfig, path: str, *tables: str) -> YAMLStorage:
+    """A fresh storage holding only ``tables``: each Snowflake ingest is a slow round trip."""
     storage = await new_storage(ds, path)
-    result = await ingest(ds, storage, include_tables=TABLES)
+    result = await ingest(ds, storage, include_tables=list(tables))
     assert result.errors == [], result.errors
     return storage
 
@@ -64,7 +64,7 @@ async def _values(storage: YAMLStorage, query: dict[str, Any]) -> list[Any]:
 
 async def _unchanged_by_reingest(ds: DatasourceConfig, storage: YAMLStorage, *names: str) -> None:
     before = [(await _dataset(storage, n)).model_dump() for n in names]
-    again = await ingest(ds, storage, include_tables=TABLES)
+    again = await ingest(ds, storage, include_tables=list(names))
     assert again.errors == []
     assert [a.dataset_name for a in again.additions if a.created or a.has_changes] == []
     assert again.to_delete == []
@@ -73,7 +73,7 @@ async def _unchanged_by_reingest(ds: DatasourceConfig, storage: YAMLStorage, *na
 
 async def check_dollar_columns(ds: DatasourceConfig, *, path: str) -> None:
     """A folded dollar name reads its folded column in every position; a quoted one reads exactly."""
-    storage = await _ingested(ds, path)
+    storage = await _ingested(ds, path, TWIN)
     exprs = _expressions(await _dataset(storage, TWIN))
     assert (exprs["a$b"], exprs["c$d"]) == (None, '"c$d"')
     assert await _values(storage, {"dimensions": [f'{TWIN}."a$b"']}) == [10, 20]
@@ -87,7 +87,7 @@ async def check_dollar_columns(ds: DatasourceConfig, *, path: str) -> None:
 
 async def check_folded_and_quoted_twin(ds: DatasourceConfig, *, path: str) -> None:
     """``FOO`` and ``"foo"`` ingest as two fields, each reading its own column."""
-    storage = await _ingested(ds, path)
+    storage = await _ingested(ds, path, TWIN)
     exprs = _expressions(await _dataset(storage, TWIN))
     assert (exprs["foo"], exprs["foo_2"]) == (None, '"foo"')
     assert await _values(storage, {"dimensions": [f"{TWIN}.foo"]}) == [100, 200]
@@ -97,14 +97,14 @@ async def check_folded_and_quoted_twin(ds: DatasourceConfig, *, path: str) -> No
 
 async def check_lone_quoted_name(ds: DatasourceConfig, *, path: str) -> None:
     """A lone quoted lower-case ``"foo"`` keeps its exact spelling."""
-    storage = await _ingested(ds, path)
+    storage = await _ingested(ds, path, LONE)
     assert _expressions(await _dataset(storage, LONE))["foo"] == '"foo"'
     assert await _values(storage, {"dimensions": [f"{LONE}.foo"]}) == [5, 6]
 
 
 async def check_unit_price_column(ds: DatasourceConfig, *, path: str) -> None:
     """A column with a space is summed as well as grouped."""
-    storage = await _ingested(ds, path)
+    storage = await _ingested(ds, path, TWIN)
     assert _expressions(await _dataset(storage, TWIN))["Unit Price"] is None
     assert await _values(storage, {"dimensions": [f'{TWIN}."Unit Price"']}) == [3, 4]
     assert await _values(storage, {"metrics": [f'sum({TWIN}."Unit Price")']}) == [7]
@@ -112,7 +112,7 @@ async def check_unit_price_column(ds: DatasourceConfig, *, path: str) -> None:
 
 async def check_keyed_quoted_twin(ds: DatasourceConfig, *, path: str) -> None:
     """A unique key and a foreign key on the quoted twin ``"foo"`` key its field ``foo_2``, not ``foo``."""
-    storage = await _ingested(ds, path)
+    storage = await _ingested(ds, path, TARGET, KEYED)
     keyed = await _dataset(storage, KEYED)
     assert keyed.unique_keys == [["foo_2"]]
     assert [(r.from_columns, r.to_columns) for r in keyed.relationships] == [(["foo_2"], ["id"])]
@@ -120,12 +120,12 @@ async def check_keyed_quoted_twin(ds: DatasourceConfig, *, path: str) -> None:
     assert await _values(storage, {"population": KEYED, "dimensions": [f"{KEYED}.{TARGET}.v"],
                                    "filters": [f"{KEYED}.id = 1"]}) == [5]
     assert await drift(storage, ds=ds, dataset=KEYED) == []
-    await _unchanged_by_reingest(ds, storage, KEYED)
+    await _unchanged_by_reingest(ds, storage, TARGET, KEYED)
 
 
 async def check_dropped_quoted_twin(ds: DatasourceConfig, *, path: str, run: Callable[[str], None]) -> None:
     """Dropping ``"foo"`` reports only its field ``foo_2`` dropped; ``foo`` keeps reading ``FOO``."""
-    storage = await _ingested(ds, path)
+    storage = await _ingested(ds, path, DROP)
     assert await drift(storage, ds=ds, dataset=DROP) == []
     run(DROP_QUOTED_TWIN)
     entries = await drift(storage, ds=ds, dataset=DROP)
