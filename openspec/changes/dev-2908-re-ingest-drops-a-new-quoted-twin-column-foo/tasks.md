@@ -23,4 +23,4 @@
 
 - [x] 4.1 Local test scope green; ruff; basedpyright no new errors; `la-arch-check`
 - [x] 4.2 Run the new live check on Snowflake and Oracle locally
-- [ ] 4.3 After this change's PR opens: reply via `la-reply-to-pr-thread` to PR #873 threads `discussion_r5086544984` (fix) and `discussion_r5086545046` (fixture commit), pointing at this PR
+- [x] 4.3 After this change's PR opens: reply via `la-reply-to-pr-thread` to PR #873 threads `discussion_r5086544984` (fix) and `discussion_r5086545046` (fixture commit), pointing at this PR
