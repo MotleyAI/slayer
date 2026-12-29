@@ -1074,7 +1074,10 @@ def _grain_leaves(*, grain: Grain, at: KeyPath) -> set:
 
 
 def _entity_seeded(*, grain: Grain, dataset: SlayerDataset, at: KeyPath) -> bool:
-    """The grain pins ``dataset`` at ``at`` iff its leaves there cover a cell key (Axiom 5)."""
+    """The grain pins ``dataset`` at ``at`` iff it is a singleton or the grain's leaves there cover a cell key
+    (Axiom 5)."""
+    if dataset.singleton:
+        return True
     here = _grain_leaves(grain=grain, at=at)
     return any(ks and set(ks) <= here for ks in dataset.cell_keys)
 

@@ -28,34 +28,34 @@
 
 ## 2. Engine
 
-- [ ] 2.1 One predicate for "every grain determines this reference": each leaf of its dependency closure is a
+- [x] 2.1 One predicate for "every grain determines this reference": each leaf of its dependency closure is a
   literal or a column of a dataset marked singleton by construction. Verified by the typing tests of 1.2 and 1.3
   reaching planning, and by `test_a_grouped_stage_is_no_singleton` and the grouped-stage partition-key test still
   refusing.
-- [ ] 2.2 Use it in the one typing of off-grain references (measures, order keys, filter conjuncts — both readers in
+- [x] 2.2 Use it in the one typing of off-grain references (measures, order keys, filter conjuncts — both readers in
   `slayer/engine/elaborate_env.py` and `slayer/engine/compile/stages.py`) and in the grain witness
   (`slayer/engine/cardinality/relationship_safety.py`). Verified by no second copy of the predicate (`grep`) and the
   partition-key tests passing.
-- [ ] 2.3 Plan and render the value once per result cell, after aggregation, over the keyless singleton hop: never a
+- [x] 2.3 Plan and render the value once per result cell, after aggregation, over the keyless singleton hop: never a
   grouping key, never an aggregate of the singleton, SQL built as AST. Verified by every test of 1.2 passing,
   the empty-population, empty-singleton and no-warning ones in particular.
-- [ ] 2.4 A conjunct mixing aggregates with a singleton's column types as a measure filter. Verified by the
+- [x] 2.4 A conjunct mixing aggregates with a singleton's column types as a measure filter. Verified by the
   coarser-sibling scenario and the parity scenario.
 
 ## 3. SLayer SQL lowering
 
-- [ ] 3.1 Remove `row_constants` and its branch of `projected` in `slayer/lang/lower.py`; a constant item lowers as
+- [x] 3.1 Remove `row_constants` and its branch of `projected` in `slayer/lang/lower.py`; a constant item lowers as
   an ordinary metric; `projected` stays for `DISTINCT` over hidden keys. Verified by 1.4, 1.5 and 1.6 passing and no
   `row_constants` left (`grep`).
 
 ## 4. Architecture
 
-- [ ] 4.1 Apply the Axiom 5 edit of design.md decision 2 verbatim to `architecture/semantics.arc42.md` (approved
+- [x] 4.1 Apply the Axiom 5 edit of design.md decision 2 verbatim to `architecture/semantics.arc42.md` (approved
   wording; ask again only if it has to change). Verified by `poetry run la-arch-check` passing.
 
 ## 5. Gates
 
 - [ ] 5.1 The local test scope (`la-affected-tests --base main` plus the two test files) passes.
-- [ ] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
+- [x] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
   `poetry run la-arch-check` pass.
-- [ ] 5.3 `openspec validate dev-2903-slayer-sql-an-uncorrelated-scalar-subquery-in --strict` passes.
+- [x] 5.3 `openspec validate dev-2903-slayer-sql-an-uncorrelated-scalar-subquery-in --strict` passes.

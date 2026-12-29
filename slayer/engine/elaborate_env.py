@@ -268,7 +268,7 @@ def undetermined_partition_keys(
 
 def _metric_failure(cj: ValueKey, *, classes: "PositionClasses", witness: GrainWitness) -> Optional[str]:
     """Why ``cj`` is not legal as a measure, or ``None``."""
-    off_grain = row_refs_off_grain(cj, classes.dim_keys)
+    off_grain = row_refs_off_grain(cj, classes.dim_keys, witness=witness)
     if off_grain:
         return (
             f"it references row-level {', '.join(_key_display(k) for k in off_grain)}, not available at the query "
@@ -332,7 +332,12 @@ def type_filter_conjunct(
     )
 
 
-def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
+def every_grain_determines(key: ValueKey, *, witness: GrainWitness) -> bool:
+    """The empty grain, so every grain, determines ``key`` (Axiom 5): a literal or a singleton's column."""
+    return witness(key, Grain.EMPTY) is None
+
+
+def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitness) -> List[ValueKey]:
     """Row-level refs outside aggregate subtrees not available at query grain.
     A subtree equal to a query dimension's bound key IS the grouped value —
     available at query grain wholesale."""
@@ -342,7 +347,8 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
         if k in dim_keys or isinstance(k, AggregateKey):
             return
         if is_row_leaf(k):
-            blockers.append(k)
+            if not every_grain_determines(k, witness=witness):
+                blockers.append(k)
             return
         if isinstance(k, TransformKey):
             for o in k.operands:  # partition/time keys are transform machinery, not refs
@@ -380,6 +386,7 @@ def type_position_conjunct(
     cj: ValueKey,
     *,
     dim_keys: frozenset,
+    witness: GrainWitness,
     row_agg_set: frozenset = frozenset(),
     has_metric_position: bool = True,
     position: str = "filter",
@@ -391,7 +398,7 @@ def type_position_conjunct(
     if not field_blockers:
         return ConjunctTyping(MaskTyping.FIELD, 1 if attached or reads_query_window(cj) else 0)
     if has_metric_position:
-        metric_blockers = row_refs_off_grain(cj, dim_keys)
+        metric_blockers = row_refs_off_grain(cj, dim_keys, witness=witness)
         if not metric_blockers:
             return ConjunctTyping(MaskTyping.METRIC, 1)
         raise PositionTypingError(
@@ -445,8 +452,9 @@ def metric_part(dm: DeclaredMetric) -> QueryPart:
     return QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm))
 
 
-def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
-    """Every row-level ref of a declared metric outside aggregations is a dimension value."""
+def check_metrics_at_query_grain(prebound: PreboundQuery, *, witness: GrainWitness) -> None:
+    """Every row-level ref of a declared metric outside aggregations is a dimension value or determined by every
+    grain."""
     if prebound.distinct_dimension_values is False:
         return
     dim_keys = position_classes(prebound.declared_metrics, grain=prebound.grain_keys).dim_keys
@@ -454,7 +462,7 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
         if dm.is_dimension:
             continue
         root = dm.bound.value_key
-        blockers = row_refs_off_grain(root, dim_keys)
+        blockers = row_refs_off_grain(root, dim_keys, witness=witness)
         if not blockers:
             continue
         names = ", ".join(_key_display(k) for k in blockers)
@@ -724,7 +732,7 @@ def type_and_split_filters(
     def _typed(cj: ValueKey) -> Tuple[ValueKey, ConjunctTyping]:
         if not has_metric_position:
             return cj, type_position_conjunct(
-                cj, dim_keys=dim_keys, row_agg_set=row_agg_set, has_metric_position=False,
+                cj, dim_keys=dim_keys, witness=witness, row_agg_set=row_agg_set, has_metric_position=False,
             )
         grounded = ground_filter_constituents(cj, dim_keys=dim_keys, query_grain=query_grain)
         typing = type_filter_conjunct(
@@ -770,20 +778,6 @@ def _retyped_filter(
         grounded = bound_filter_from_key(typed[0][0]).model_copy(update={"row_restriction": bf.row_restriction})
         return [(grounded, text, typed[0][1])]
     return [(bf, text, max((ct for _, ct in typed), key=lambda ct: ct.stratum))]
-
-
-def type_order_positions(prebound: "PreboundQuery") -> None:
-    """Type every ORDER target (field / metric / typing error) — the same pass
-    ``build_environment`` runs; kept callable for compiler-synthesized sub-plans."""
-    dim_keys, row_agg_set = position_typing_context(prebound)
-    for spec in prebound.order_specs:
-        type_position_conjunct(
-            spec.bound.value_key,
-            dim_keys=dim_keys,
-            row_agg_set=row_agg_set,
-            has_metric_position=prebound.distinct_dimension_values is not False,
-            position="order",
-        )
 
 
 def check_computed_dim_name_collision(*, name: str, query_metric_collision: bool) -> None:
@@ -3143,6 +3137,7 @@ def build_environment(
     row_agg_set: frozenset,
     filter_typings: List[ConjunctTyping],
     homes: AggregateHomes,
+    witness: GrainWitness,
 ) -> ElaboratedQuery:
     """Assemble the typing environment for one typed, split prebound query."""
     query_grain = Grain.of(dim_keys)
@@ -3165,6 +3160,7 @@ def build_environment(
         return _VERDICT_OF[type_position_conjunct(
             root,
             dim_keys=dim_keys,
+            witness=witness,
             row_agg_set=row_agg_set,
             has_metric_position=prebound.distinct_dimension_values is not False,
             position="order",
