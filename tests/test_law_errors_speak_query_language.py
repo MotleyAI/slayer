@@ -1,8 +1,9 @@
 """Law (system principle 17): errors speak the query's language — a refusal names its place and its fix in the
 language its query was written in.
 
-Three checks: no ``QueryTypeError`` construction site in ``slayer/`` passes free-text advice or a location in a
-query object's terms; every remedy and location kind has a SQL rendering; no SQL rendering names a query object's key.
+Four checks: no ``QueryTypeError`` construction site in ``slayer/`` passes free-text advice or a location in a
+query object's terms, nor spells a list element ``.value`` there; every remedy and location kind has a SQL rendering;
+no SQL rendering names a query object's key.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ JSON_KEYS = re.compile(r"\b(dimensions|time_dimensions|metrics|filters|populatio
                        r"source_queries)\b|(?<!in )\border\b(?! by)")
 #: A native location: a part kind of the query object, then its name.
 NATIVE_PLACE = re.compile(r"^(metric|dimension|time dimension|transform|filter|order item|stage)\b")
+#: The native spelling of a list's element.
+ELEMENT = re.compile(r"\.value\b")
 SAMPLE_REFERENCES = ["emp.job", "emp.hiredate"]
 #: A statement with a select item, a time bucket, a measure, WHERE and HAVING conditions and an ORDER BY item.
 RICH = ("SELECT deptno, date_trunc('year', hiredate) AS y, AGG(sum_sal) AS s FROM scott_model.emp "
@@ -61,6 +64,8 @@ class _Module:
         for node in ast.walk(self.tree):
             for child in ast.iter_child_nodes(node):
                 self.parents[child] = node
+        self.functions = {node.name: node for node in self.tree.body
+                          if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
         self.bound: dict[ast.AST, dict[str, list[ast.expr]]] = {}
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Assign):
@@ -83,8 +88,9 @@ class _Module:
                 return node
         return self.tree
 
-    def texts(self, value: ast.expr, *, seen: frozenset[str] = frozenset()) -> Iterator[str]:
-        """Every literal text ``value`` may contribute, through names bound to text in its function or module."""
+    def texts(self, value: ast.expr, *, seen: frozenset[str] = frozenset(), calls: bool = False) -> Iterator[str]:
+        """Every literal text ``value`` may contribute, through names bound to text in its function or module, and
+        with ``calls`` through what the module's own functions it calls return."""
         for node in ast.walk(value):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 yield node.value
@@ -93,7 +99,12 @@ class _Module:
                 bound = self._assigned(node.id, scope) or (
                     self._assigned(node.id, self.tree) if scope is not self.tree else [])
                 for expr in bound:
-                    yield from self.texts(expr, seen=seen | {node.id})
+                    yield from self.texts(expr, seen=seen | {node.id}, calls=calls)
+            elif calls and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id in self.functions and node.func.id not in seen:
+                for returned in ast.walk(self.functions[node.func.id]):
+                    if isinstance(returned, ast.Return) and returned.value is not None:
+                        yield from self.texts(returned.value, seen=seen | {node.func.id}, calls=True)
 
     def sites(self, families: set[str]) -> Iterator[tuple[int, str, str, ast.expr]]:
         """``(line, class, keyword, value)`` of each ``suggestion=`` / ``location=`` a family is built with."""
@@ -145,6 +156,24 @@ def _violations() -> list[str]:
 
 def test_no_construction_site_passes_advice_or_a_place_in_query_object_terms() -> None:
     found = _violations()
+    assert not found, "\n".join(found)
+
+
+def _element_spellings() -> list[str]:
+    families = _families()
+    found = []
+    for path in sorted(ROOT.rglob("*.py")):
+        if not any(name in path.read_text(encoding="utf-8") for name in families):
+            continue
+        module = _Module(path)
+        for line, family, keyword, value in module.sites(families):
+            found += [f"{path.relative_to(ROOT.parent)}:{line} {family} {keyword}: {text!r}"
+                      for text in module.texts(value, calls=True) if ELEMENT.search(text)]
+    return found
+
+
+def test_no_construction_site_spells_a_list_element_in_free_text() -> None:
+    found = _element_spellings()
     assert not found, "\n".join(found)
 
 

@@ -88,17 +88,22 @@ def served_names(*, toolset: str, read_only: bool) -> frozenset[str]:
 
 
 def flavoured_server(storage: StorageBackend, *, flavor: str = "json", toolset: str = "all",
-                     read_only: bool = False, help_catalog: HelpCatalog | None = None) -> Any:
+                     read_only: bool = False, help_catalog: HelpCatalog | None = None,
+                     function_names: bool | None = None, capability_list: bool | None = None) -> Any:
+    """``function_names`` and ``capability_list``: the ablation switches, unset unless given."""
     return create_mcp_server(storage=storage, flavor=flavor, toolset=toolset, read_only_storage=read_only,
-                             help_catalog=help_catalog)
+                             help_catalog=help_catalog, function_names=function_names,
+                             capability_list=capability_list)
 
 
-async def _listed(flavor: str, toolset: str, read_only: bool) -> Surface:
+async def _listed(flavor: str, toolset: str, read_only: bool, switches: tuple[tuple[str, bool], ...]) -> Surface:
     with tempfile.TemporaryDirectory() as scratch:
         path = str(Path(scratch) / "store")
         resolve_storage(path)
+        given = dict(switches)
         server = flavoured_server(resolve_storage(path, read_only=read_only), flavor=flavor, toolset=toolset,
-                                  read_only=read_only)
+                                  read_only=read_only, function_names=given.get("function_names"),
+                                  capability_list=given.get("capability_list"))
         try:
             async with Client(server, mode="legacy") as client:
                 tools = (await client.list_tools()).tools
@@ -111,14 +116,15 @@ async def _listed(flavor: str, toolset: str, read_only: bool) -> Surface:
 
 
 @cache
-def surface(flavor: str = "json", toolset: str = "all", read_only: bool = False) -> Surface:
+def surface(flavor: str = "json", toolset: str = "all", read_only: bool = False, **switches: bool) -> Surface:
     """The listed surface of a server over an empty store; from inside a running loop, built on a worker thread."""
+    listed = _listed(flavor, toolset, read_only, tuple(sorted(switches.items())))
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_listed(flavor, toolset, read_only))
+        return asyncio.run(listed)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _listed(flavor, toolset, read_only)).result()
+        return pool.submit(asyncio.run, listed).result()
 
 
 def schema_descriptions(node: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:

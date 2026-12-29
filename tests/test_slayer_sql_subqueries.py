@@ -6,9 +6,10 @@ from typing import Any
 
 import pytest
 
+from slayer.core.errors import OssieL2RefusalError, PositionTypingError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._slayer_sql_fixtures import (
-    CARDINALITY_ERROR, CONFORMANCES, MODULE_LOOP, SUBQUERY_ERROR, assert_rows, error,
+    CARDINALITY_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE, SLAYER, SUBQUERY_ERROR, assert_rows, error,
     refused, run, scott_fixtures,
 )
 
@@ -20,10 +21,12 @@ A14 = ("SELECT deptno, AGG(emp_count) AS emp_count FROM scott_model.emp AS e WHE
        "FROM scott_model.emp AS x WHERE x.deptno = e.deptno) GROUP BY deptno ORDER BY deptno")
 AVG_SAL = "(SELECT AGG(avg_sal) FROM scott_model.emp)"
 BAND = f"CASE WHEN sal > {AVG_SAL} THEN 'high' ELSE 'low' END"
+TOTAL = "(SELECT SUM(sal) FROM scott_model.emp)"
+SHARES = [(10, 0.3015), (20, 0.3747), (30, 0.3239)]
 
 
-def _rounded(response: Any) -> list[tuple[Any, ...]]:
-    return [tuple(round(float(v), 2) if isinstance(v, (int, float)) or hasattr(v, "as_tuple") else v
+def _rounded(response: Any, places: int = 2) -> list[tuple[Any, ...]]:
+    return [tuple(round(float(v), places) if isinstance(v, (int, float)) or hasattr(v, "as_tuple") else v
                   for v in (row[c] for c in response.columns)) for row in response.data]
 
 
@@ -82,6 +85,82 @@ async def test_a_scalar_subquery_in_a_raw_row_select_list(scott: SlayerQueryEngi
                                 "ORDER BY ename", conformance=conformance)
     assert response.columns == ["ename", "diff"]
     assert _rounded(response) == [("CLARK", 376.79), ("KING", 2926.79), ("MILLER", -773.21)]
+
+
+# --------------------------------------------------------------------------- #
+# An uncorrelated scalar subquery is a constant in an aggregated statement
+# --------------------------------------------------------------------------- #
+#: Name → (statement, rows to four places); each runs under every conformance.
+AGGREGATED = {
+    "a share of an uncorrelated total": (
+        f"SELECT deptno, SUM(sal) / {TOTAL} AS share FROM scott_model.emp GROUP BY 1 ORDER BY 1", SHARES),
+    "the share with agg measures": (
+        "SELECT deptno, AGG(sum_sal) / (SELECT AGG(sum_sal) FROM scott_model.emp) AS share FROM scott_model.emp "
+        "GROUP BY 1 ORDER BY 1", SHARES),
+    "the share of a filtered total": (
+        "SELECT deptno, SUM(sal) / (SELECT SUM(sal) FROM scott_model.emp WHERE job <> 'CLERK') AS share "
+        "FROM scott_model.emp GROUP BY 1 ORDER BY 1", [(10, 0.3518), (20, 0.4372), (30, 0.3779)]),
+    "an unaggregated subquery": (
+        "SELECT deptno, SUM(sal) / (SELECT sal FROM scott_model.emp WHERE empno = 7839) AS share "
+        "FROM scott_model.emp GROUP BY 1 ORDER BY 1", [(10, 1.75), (20, 2.175), (30, 1.88)]),
+    "combined with an aggregate in order by": (
+        f"SELECT deptno, SUM(sal) AS x FROM scott_model.emp GROUP BY 1 ORDER BY SUM(sal) / {TOTAL} DESC",
+        [(20, 10875), (30, 9400), (10, 8750)]),
+    "a share with no group by": (f"SELECT SUM(sal) / {TOTAL} AS share FROM scott_model.emp", [(1,)]),
+    "beside an aggregate over no rows": (
+        f"SELECT {TOTAL} AS t, COUNT(*) AS n FROM scott_model.emp WHERE deptno = 99", [(29025, 0)]),
+    "beside an aggregate over no groups": (
+        f"SELECT deptno, {TOTAL} AS t, COUNT(*) AS n FROM scott_model.emp WHERE deptno = 99 GROUP BY deptno", []),
+    "a share over a joined relation": (
+        f"SELECT d.dname, SUM(e.sal) / {TOTAL} AS share FROM scott_model.emp e JOIN scott_model.dept d "
+        "ON e.deptno = d.deptno GROUP BY 1 ORDER BY 1",
+        [("ACCOUNTING", 0.3015), ("RESEARCH", 0.3747), ("SALES", 0.3239)]),
+    "a window's partition key": (
+        f"SELECT deptno, RANK() OVER (PARTITION BY {TOTAL} ORDER BY SUM(sal) DESC) AS r FROM scott_model.emp "
+        "GROUP BY deptno ORDER BY deptno", [(10, 3), (20, 1), (30, 2)]),
+    "under distinct over a hidden grouping key": (
+        f"SELECT DISTINCT job, {TOTAL} AS t FROM scott_model.emp GROUP BY deptno, job ORDER BY job",
+        [(j, 29025) for j in ("ANALYST", "CLERK", "MANAGER", "PRESIDENT", "SALESMAN")]),
+    "in a grouping-sets statement": (
+        f"SELECT deptno, job, {TOTAL} AS t, COUNT(*) AS n FROM scott_model.emp "
+        "GROUP BY GROUPING SETS ((deptno), (job)) ORDER BY deptno, job",
+        [(10, None, 29025, 3), (20, None, 29025, 5), (30, None, 29025, 6), (None, "ANALYST", 29025, 2),
+         (None, "CLERK", 29025, 4), (None, "MANAGER", 29025, 3), (None, "PRESIDENT", 29025, 1),
+         (None, "SALESMAN", 29025, 4)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("name", sorted(AGGREGATED))
+async def test_an_uncorrelated_subquery_in_an_aggregated_statement(scott: SlayerQueryEngine, name: str,
+                                                                   conformance: str) -> None:
+    text, rows = AGGREGATED[name]
+    assert _rounded(await run(scott, text, conformance=conformance), places=4) == rows
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("text", [
+    "SELECT deptno, SUM(sal) / (SELECT sal FROM scott_model.emp) AS x FROM scott_model.emp GROUP BY deptno",
+    "SELECT deptno, SUM(sal) AS x FROM scott_model.emp GROUP BY deptno HAVING SUM(sal) > (SELECT sal FROM scott_model.emp)",
+    "SELECT deptno, SUM(sal) AS x FROM scott_model.emp GROUP BY deptno ORDER BY SUM(sal) / (SELECT sal FROM scott_model.emp)",
+], ids=["select", "having", "order by"])
+async def test_more_than_one_row_fails_in_an_aggregated_statement(scott: SlayerQueryEngine, text: str,
+                                                                  conformance: str) -> None:
+    with pytest.raises(error(CARDINALITY_ERROR)) as raised:
+        await run(scott, text, conformance=conformance)
+    assert "sal" in getattr(raised.value, "construct")
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("conformance", "refusal"), [(SLAYER, PositionTypingError), (OSSIE, OssieL2RefusalError)])
+async def test_a_subquery_correlated_on_a_grouping_key_stays_refused(scott: SlayerQueryEngine, conformance: str,
+                                                                    refusal: type[Exception]) -> None:
+    with pytest.raises(refusal):
+        await run(scott, "SELECT deptno, SUM(sal) / (SELECT SUM(sal) FROM scott_model.emp x "
+                         "WHERE x.deptno = e.deptno) AS share FROM scott_model.emp e GROUP BY deptno",
+                  conformance=conformance)
 
 
 # --------------------------------------------------------------------------- #
