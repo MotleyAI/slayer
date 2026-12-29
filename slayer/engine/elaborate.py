@@ -275,6 +275,7 @@ def _environment_fields(
         row_agg_set=row_agg_set,
         filter_typings=filter_typings,
         homes=homes,
+        witness=query_grain_witness(scope=scope, bundle=bundle),
     )
     return {
         **{name: getattr(env, name) for name in ElaboratedQuery.model_fields},
