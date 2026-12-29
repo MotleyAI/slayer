@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.enums import DATE_PART_ALIASES, DataType, DatePart
 from slayer.core.errors import SlayerSqlColumnError
 from slayer.core.names import close_match
 from slayer.core.syntax import DottedRef, Ref, SqlName, sql_name_text
@@ -53,6 +54,8 @@ class Column(BaseModel):
     metric: bool = False
     #: A hidden field or measure: left out of an error's listing, still a guess.
     unlisted: bool = False
+    #: A field's type (a ``DataType`` value), where known.
+    datatype: Optional[str] = None
 
 
 class Source(BaseModel):
@@ -209,7 +212,10 @@ def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> 
 def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
     """Resolve ``node`` in ``source``: a qualifier then a column (or a stage column by native name), a bare column, or
     an unresolved rest."""
-    names = reference_names(node)
+    return _resolve_names(source, reference_names(node))
+
+
+def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
     written = written_name(names)
     if source.joined:
         return _resolve_joined(source, names, written=written)
@@ -250,3 +256,47 @@ def resolve_outer(outer: Optional[OuterScope], node: Ref | DottedRef) -> Optiona
             return column, depth
         outer, depth = outer.parent, depth + 1
     return None
+
+
+def typed(source: Source, value: Any) -> Optional[str]:
+    """The type of the column of ``source`` whose value ``value`` is, where known."""
+    return next((c.datatype for c in source.columns if c.measure is None and c.value == value), None)
+
+
+_TIMESTAMPS = (DataType.DATETIME.value, DataType.DATETIME_TZ.value)
+_DATE_BUCKETS = ("year", "quarter", "month", "week", "day")
+_TIME_OF_DAY = frozenset({DatePart.HOUR, DatePart.MINUTE, DatePart.SECOND, DatePart.MILLISECOND})
+
+
+def field_member(source: Source, names: Tuple[SqlName, ...]) -> Optional[SlayerSqlColumnError]:
+    """``names``, naming no column, as a member of the field its leading part names: refused with the field's fix by
+    its type; ``None`` when the leading part names no field."""
+    if len(names) < 2:
+        return None
+    try:
+        column = _resolve_names(source, names[:-1]).column
+    except SlayerSqlColumnError:
+        return None
+    if column is None or column.measure is not None:
+        return None
+    field, member = written_name(names[:-1]), names[-1].name
+    kind = {DataType.ARRAY.value: "a list", DataType.DATE.value: "a date"}.get(column.datatype or "") or (
+        "a timestamp" if column.datatype in _TIMESTAMPS else None)
+    reason = f"{field!r} is {kind} and has no member {member!r}" if kind else f"{field!r} has no member {member!r}"
+    return SlayerSqlColumnError(name=written_name(names), candidates=[c.name for c in source.columns if not c.unlisted],
+                                reason=reason, suggestion=_member_fix(column.datatype, field=field, member=member))
+
+
+def _member_fix(datatype: Optional[str], *, field: str, member: str) -> Optional[str]:
+    if datatype == DataType.ARRAY.value:
+        return f"Read its elements with CROSS JOIN UNNEST({field}) AS e in FROM."
+    if datatype not in (DataType.DATE.value, *_TIMESTAMPS):
+        return None
+    unit = member.lower()
+    date = datatype == DataType.DATE.value
+    if unit in _DATE_BUCKETS or not date and unit in ("hour", "minute", "second"):
+        return f"Group by date_trunc('{unit}', {field})."
+    part = DATE_PART_ALIASES.get(unit) or next((p for p in DatePart if p.value == unit), None)
+    if part is None or date and part in _TIME_OF_DAY:
+        return None
+    return f"Read it with date_part('{unit}', {field})."

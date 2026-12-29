@@ -122,6 +122,8 @@ Every part is optional, but a query needs a dimension or a metric. A name is `da
 bare name of a [model-scoped metric](../concepts/semantic-models.md#model-scoped-metrics). An alias is one
 identifier, plain (`revenue`) or in double quotes (`"Order Count"`).
 
+Every name must be in the same [semantic model](../concepts/semantic-models.md).
+
 Anything else is refused with `E_INVALID_QUERY`. That includes SLayer's own keys such as `population`,
 `time_dimensions`, `order`, `limit` and `variables`, an expression in place of a name, and a list of queries.
 

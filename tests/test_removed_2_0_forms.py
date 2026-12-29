@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.deprecation import deprecations_on_one_line, warn_deprecated
+from slayer.core.deprecation import warnings_on_one_line, warn_deprecated
 from slayer.core.errors import MemoryNotFoundError
 from slayer.core.models import DatasourceConfig
 from slayer.database import client as client_module
@@ -44,7 +44,7 @@ def test_a_deprecation_names_its_callers_line() -> None:
 
 
 def test_a_deprecation_prints_on_one_stderr_line(capsys: pytest.CaptureFixture[str]) -> None:
-    with deprecations_on_one_line():
+    with warnings_on_one_line():
         warnings.simplefilter("always")
         _old()
     assert capsys.readouterr().err.splitlines() == [f"Deprecated: {_MESSAGE}"]

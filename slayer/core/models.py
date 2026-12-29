@@ -54,7 +54,7 @@ from slayer.core.enums import (
     type_display,
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
-from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, VariableError
+from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, UnresolvedEnvironmentVariableError, VariableError
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
@@ -3038,10 +3038,7 @@ class DatasourceConfig(AtomicAssignment):
                 for match in re.finditer(r"\$\{(\w+)\}", resolved):
                     unresolved.append(match.group(1))
         if unresolved:
-            raise ValueError(
-                f"Datasource '{self.name}': unresolved environment variable(s): "
-                f"{', '.join(unresolved)}"
-            )
+            raise UnresolvedEnvironmentVariableError(datasource_name=self.name, variables=unresolved)
         return DatasourceConfig(**data)
 
 

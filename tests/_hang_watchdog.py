@@ -9,6 +9,9 @@ pytest-timeout (signal method) by ``G`` seconds, after dumping its stacks.
 A worker's deadline dump comes from a Python thread holding the GIL: faulthandler's timer
 thread reads frames without it and can crash the worker while other threads run. That
 GIL-less timer is only the hard bound and the deadline's fallback when the GIL stays held.
+
+``python -m tests._hang_watchdog print DIR`` prints the reports, labelling each hard-timeout file: one
+without a dump only names the test in flight when the step stopped.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import argparse
 import faulthandler
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -283,3 +287,35 @@ class _WorkerTimer:
             return
         when, file, exit_ = min(targets, key=lambda target: target[0])
         faulthandler.dump_traceback_later(max(when - now, 0.001), file=file, exit=exit_)
+
+
+_THREAD_BLOCK = re.compile(r"^(?:Current thread|Thread) 0x[0-9a-fA-F]+ \(most recent call first\):\n  File ", re.M)
+
+
+def _label(path: Path, text: str) -> str | None:
+    """What a hard-timeout file records; ``None`` for other reports."""
+    if not path.name.startswith("hard-timeout-"):
+        return None
+    if not text:
+        return "no test in flight"
+    timeout = text.find("Timeout (")
+    if timeout < 0:
+        return "in flight when the step stopped"
+    return "hard timeout" if _THREAD_BLOCK.search(text, timeout) else "hard timeout (dump truncated)"
+
+
+def print_reports(directory: Path) -> None:
+    """Every report in ``directory``, each under a ``=====`` header naming it and, for a hard-timeout file, its label."""
+    if not directory.is_dir():
+        return
+    for path in sorted(p for p in directory.iterdir() if p.is_file()):
+        text = path.read_text(errors="replace")
+        label = _label(path, text)
+        sys.stdout.write(f"===== {path}{f' [{label}]' if label else ''}\n{text}")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(prog="python -m tests._hang_watchdog")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("print", help="print the reports in DIR, labelled").add_argument("directory", type=Path)
+    print_reports(cli.parse_args().directory)

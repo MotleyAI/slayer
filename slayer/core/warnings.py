@@ -267,11 +267,15 @@ class ResponseTruncationWarning(SlayerWarning):
     kind: Literal["truncated"] = "truncated"
     returned_rows: int
     hint: str
+    #: The rows of the whole result, when every one was fetched.
+    total_rows: Optional[int] = None
+    #: The reply's size cap in characters, when the cut was for size.
+    max_chars: Optional[int] = None
 
     def human_message(self) -> str:
-        return (
-            f"showing first {self.returned_rows} rows — more rows exist; {self.hint}"
-        )
+        more = "more rows exist" if self.total_rows is None else f"more rows exist ({self.total_rows} in all)"
+        size = "" if self.max_chars is None else f"; the reply is capped at {self.max_chars:,} characters"
+        return f"showing first {self.returned_rows} rows — {more}{size}; {self.hint}"
 
 
 class StatementTimeoutSkippedWarning(SlayerWarning):
@@ -513,13 +517,16 @@ class WholeListWarning(SlayerWarning):
     kind: Literal["whole_list"] = "whole_list"
     operation: Literal["group", "count_distinct"]
     list: str
+    #: The list's elements as the query's language reads them, when not ``<list>.value``.
+    elements: Optional[str] = None
 
     def human_message(self) -> str:
+        elements = self.elements or f"{self.list}.value"
         if self.operation == "group":
             return (f"grouping by the list {self.list!r} reads each whole list as a set of its distinct elements; "
-                    f"group by {self.list}.value for one row per element")
+                    f"group by {elements} for one row per element")
         return (f"count_distinct({self.list}) counts distinct whole lists, each read as a set of its distinct "
-                f"elements; count_distinct({self.list}.value) counts distinct elements")
+                f"elements; count_distinct({elements}) counts distinct elements")
 
 
 class VariableInStringWarning(SlayerWarning):
@@ -1199,6 +1206,14 @@ class SlayerBuiltinAggregationCaseWarning(UserWarning):
 
 class SlayerUnreadConnectionFieldWarning(UserWarning):
     """A saved datasource sets a connection field its type does not read."""
+
+
+class SlayerUnaddressableRelationshipWarning(UserWarning):
+    """Parallel relationships between two datasets include an unnamed one."""
+
+
+class SlayerCompositeDatasetWarning(UserWarning):
+    """A composite dataset resolves with an advisory."""
 
 
 _RENAMED_CLASSES = {

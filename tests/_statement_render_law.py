@@ -4,6 +4,8 @@ Every AST statement builder's dynamic extent is marked; sqlglot's single render
 entry (``Dialect.generate``, behind every ``Expression.sql()``) fails while a
 mark is set and the rendered tree contains a query node. The finishing step
 clears the mark: it is the one place a statement is rendered.
+
+Each law's guards are patched in once and enforce only while the law is armed (by a test or ``checked_setup()``).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import functools
 import importlib
 import inspect
 import sys
+from types import ModuleType
 from typing import Any, Callable, Optional
 
 import pytest
@@ -49,6 +52,65 @@ class StatementRenderedDuringComposition(AssertionError):
     """A statement-level node was rendered to SQL text inside an AST builder."""
 
 
+class LawGuards:
+    """One law's guards: each target wrapped once, by-name copies kept guarded, enforcing only while armed."""
+
+    def __init__(self) -> None:
+        self.armed = False
+        self._originals: dict[int, tuple[Callable, Callable]] = {}  # id(guard) -> (guard, original)
+        self._copyable: dict[int, tuple[Callable, Callable]] = {}  # id(original) -> (original, guard)
+        self._attrs: set[str] = set()
+        self._copies: dict[str, tuple[ModuleType, set[str]]] = {}
+        self._seen: dict[str, ModuleType] = {}
+
+    def _guard_of(self, fn: Any) -> Optional[Callable]:
+        while fn is not None:
+            entry = self._originals.get(id(fn))
+            if entry is not None and entry[0] is fn:
+                return fn
+            fn = getattr(fn, "__wrapped__", None)
+        return None
+
+    def guard(self, mp: pytest.MonkeyPatch, *, owner: Any, attr: str, wrap: Callable[[Callable], Callable]) -> None:
+        """Guard ``owner.attr`` with ``wrap`` unless it already holds this law's guard."""
+        current = inspect.getattr_static(owner, attr)
+        guard = self._guard_of(current)
+        if guard is None:
+            guard = wrap(current)
+            self._originals[id(guard)] = (guard, current)
+            mp.setattr(owner, attr, guard)
+        if inspect.ismodule(owner):
+            original = self._originals[id(guard)][1]
+            self._copyable[id(original)] = (original, guard)
+            self._attrs.add(attr)
+
+    def _patch_copies(self, mp: pytest.MonkeyPatch, *, name: str, module: ModuleType, attrs: set[str]) -> None:
+        values = vars(module)
+        for attr in attrs:
+            value = values.get(attr)
+            entry = self._copyable.get(id(value))
+            held = self._originals.get(id(value))
+            if entry is not None and entry[0] is value:
+                mp.setattr(module, attr, entry[1])
+            elif held is None or held[0] is not value:
+                continue
+            self._copies.setdefault(name, (module, set()))[1].add(attr)  # a site already holding a guard too
+
+    def guard_copies(self, mp: pytest.MonkeyPatch) -> None:
+        """Re-guard known copy sites, then scan the ``slayer.`` modules new or replaced since the last call."""
+        for name, (module, attrs) in list(self._copies.items()):
+            if sys.modules.get(name) is module:
+                self._patch_copies(mp, name=name, module=module, attrs=attrs)
+            else:
+                del self._copies[name]
+        # copy(): a GC finalizer can import mid-scan; what it adds is scanned next time.
+        modules = sys.modules.copy()
+        seen, self._seen = self._seen, modules
+        for name, module in modules.items():
+            if seen.get(name) is not module and name.startswith("slayer."):
+                self._patch_copies(mp, name=name, module=module, attrs=self._attrs)
+
+
 def resolve(module_name: str, qualname: str) -> Optional[tuple[Any, str, Callable]]:
     """``(owner, attribute, raw function)`` for a builder, or ``None`` when absent."""
     owner: Any = importlib.import_module(module_name)
@@ -64,11 +126,28 @@ def resolve(module_name: str, qualname: str) -> Optional[tuple[Any, str, Callabl
     return (owner, attr, fn) if callable(fn) else None
 
 
+_GUARDS = LawGuards()
+
+
+def armed() -> bool:
+    return _GUARDS.armed
+
+
+def arm() -> None:
+    _GUARDS.armed = True
+
+
+def disarm() -> None:
+    _GUARDS.armed = False
+
+
 def guard_builder(fn: Callable, name: Optional[str]) -> Callable:
     """``fn`` with its dynamic extent marked as composition by ``name`` (``None``: unmarked)."""
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def async_guarded(*args, **kwargs):
+            if not _GUARDS.armed:
+                return await fn(*args, **kwargs)
             token = _ACTIVE.set(name)
             try:
                 return await fn(*args, **kwargs)
@@ -79,6 +158,8 @@ def guard_builder(fn: Callable, name: Optional[str]) -> Callable:
 
     @functools.wraps(fn)
     def guarded(*args, **kwargs):
+        if not _GUARDS.armed:
+            return fn(*args, **kwargs)
         token = _ACTIVE.set(name)
         try:
             return fn(*args, **kwargs)
@@ -91,7 +172,7 @@ def guard_builder(fn: Callable, name: Optional[str]) -> Callable:
 def _guarded_generate(original: Callable) -> Callable:
     @functools.wraps(original)
     def generate(self, expression, copy=True, **opts):
-        builder = _ACTIVE.get()
+        builder = _ACTIVE.get() if _GUARDS.armed else None
         if (
             builder is not None
             and isinstance(expression, Expression)
@@ -110,8 +191,8 @@ def _guarded_generate(original: Callable) -> Callable:
 def install(mp: pytest.MonkeyPatch) -> list[str]:
     """Guard every present builder and finisher (and their by-name imports) plus sqlglot's render entry.
 
-    Returns the targets that could not be resolved; ``test_every_target_exists``
-    turns a missing one into a failure."""
+    Idempotent: what is already guarded stays as it is. Returns the targets that could not be resolved;
+    ``test_every_target_exists`` turns a missing one into a failure."""
     missing: list[str] = []
     targets = [(t, t[1]) for t in BUILDERS] + [(t, None) for t in (*FINISHERS, *VALUE_LAYER_EXEMPT)]
     for (module_name, qualname), mark in targets:
@@ -119,15 +200,10 @@ def install(mp: pytest.MonkeyPatch) -> list[str]:
         if target is None:
             missing.append(f"{module_name}.{qualname}")
             continue
-        owner, attr, fn = target
-        guarded = guard_builder(fn, mark)
-        mp.setattr(owner, attr, guarded)
-        if inspect.ismodule(owner):
-            # copy(), not list(items()): a GC finalizer can import mid-iteration.
-            for mod_name, mod in sys.modules.copy().items():
-                if mod_name.startswith("slayer.") and vars(mod).get(attr) is fn:
-                    mp.setattr(mod, attr, guarded)
-    mp.setattr(Dialect, "generate", _guarded_generate(Dialect.generate))
+        owner, attr, _ = target
+        _GUARDS.guard(mp, owner=owner, attr=attr, wrap=functools.partial(guard_builder, name=mark))
+    _GUARDS.guard_copies(mp)
+    _GUARDS.guard(mp, owner=Dialect, attr="generate", wrap=_guarded_generate)
     return missing
 
 
@@ -135,8 +211,12 @@ __all__ = [
     "BUILDERS",
     "FINISHERS",
     "GUARD_MARK",
+    "LawGuards",
     "StatementRenderedDuringComposition",
     "VALUE_LAYER_EXEMPT",
+    "arm",
+    "armed",
+    "disarm",
     "guard_builder",
     "install",
     "resolve",

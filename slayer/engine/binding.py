@@ -31,6 +31,8 @@ from slayer.core.errors import (
     AggregationNotAllowedError,
     CastTypeError,
     ListTypeError,
+    RemedyKind,
+    list_remedy,
     CallArgumentError,
     CircularRelationshipPathError,
     GranularityCallError,
@@ -3143,7 +3145,7 @@ def _validate_agg_eligibility(
         raise ListTypeError(
             summary=f"`{shown}` is a list: an aggregation over a list is only count or count_distinct; {effective}() "
             f"cannot take it.",
-            suggestion=f"Aggregate its elements: {effective}({shown}.value).",
+            remedies=[list_remedy(RemedyKind.LIST_AGGREGATE, field=shown, op=effective)],
         )
     if reason is not None:
         raise AggregationNotAllowedError(field=shown, agg=effective, reason=reason)
