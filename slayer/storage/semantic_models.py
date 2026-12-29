@@ -221,7 +221,7 @@ def _field(field: Any, *, target: str, notes: list[ExtensionNote], dataset: str)
     entry = read_entry(field.nonportable_extensions, kind="field", entity=field.name,
                        ossie=entry_digest(field.expression), label=label, notes=notes)
     built = apply_field_entry(built, entry, notes=notes, label=label, target=target)
-    built = built.model_copy(update={"expression": named_as_unset(built.expression, name=field.name)})
+    built = built.model_copy(update={"expression": named_as_unset(built.expression, name=field.name, target=target)})
     # A restored expression replaces the document form, so only its own readability counts.
     warning = problem if built.expression == expression else None
     warning = warning or _unparseable_field(built.expression, target=target, owner=f"Field {field.name!r}")

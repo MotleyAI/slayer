@@ -199,8 +199,8 @@ class TestIngestion:
         assert keyed.enforced_keys == [["id"]]
         assert customers.enforced_keys == []
 
-    async def test_a_primary_key_with_an_unrepresented_member_is_not_enforced(self, tmp_path: Path) -> None:
-        """A key member that cannot be a field (a dotted name) leaves the rest of the key unenforced."""
+    async def test_a_primary_key_with_a_dotted_member_is_enforced(self, tmp_path: Path) -> None:
+        """A dotted key member is a field, so its key is enforced."""
         _duck(tmp_path / "shop.duckdb", (
             'CREATE TABLE partial_pk(id VARCHAR, "a.b" VARCHAR, region VARCHAR, PRIMARY KEY (id, "a.b"))',
             "CREATE TABLE whole_pk(id VARCHAR, part VARCHAR, PRIMARY KEY (id, part))",
@@ -210,8 +210,8 @@ class TestIngestion:
             await _ingest(eng, ds)
             partial = await _stored(eng, "partial_pk", data_source=SHOP)
             whole = await _stored(eng, "whole_pk", data_source=SHOP)
-        assert [f.name for f in partial.fields] == ["id", "region"]
-        assert partial.enforced_keys == []
+        assert [f.name for f in partial.fields] == ["id", "a.b", "region"]
+        assert [sorted(k) for k in partial.enforced_keys] == [["a.b", "id"]]
         assert [sorted(k) for k in whole.enforced_keys] == [["id", "part"]]
 
     async def test_reingestion_fills_an_enforced_key(self, tmp_path: Path) -> None:
