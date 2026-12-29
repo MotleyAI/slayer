@@ -522,7 +522,8 @@ def _model_metric_problems(judged: _Judged, query: _Query, model: _Model) -> Non
                  Code.E_AMBIGUOUS_MEASURE_GRAIN):
         hit = next(((w, p) for w, p in found if p.code is code), None)
         if hit is not None:
-            raise OssieQueryError(code, f"the model-scoped metric {hit[0]!r} {hit[1].reason}", metric=hit[0],
+            raise OssieQueryError(code=code, summary=f"the model-scoped metric {hit[0]!r} {hit[1].reason}",
+                                  metric=hit[0],
                                   suggestion="define it as a dataset-scoped metric, or query it with "
                                              "conformance='slayer'")
 
@@ -644,7 +645,8 @@ def _anchor_paths(query: _Query, judged: _Judged, model: _Model) -> None:
 
 def _unreached(code: Code, *, dimension: str, dataset: Optional[str], metric: str) -> OssieQueryError:
     what = "no metric reaches" if code is Code.E_NO_PATH else "not every metric reaches"
-    return OssieQueryError(code, f"{what} {dataset!r}, the dataset of the dimension {dimension!r}: {metric!r} has no "
+    return OssieQueryError(code=code,
+                           summary=f"{what} {dataset!r}, the dataset of the dimension {dimension!r}: {metric!r} has no "
                            "path of to-one relationship steps to it", dimension=dimension, metric=metric,
                            suggestion=_LAYER_2)
 
