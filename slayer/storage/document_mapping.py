@@ -28,7 +28,7 @@ from slayer.core.semantic_model import (
 )
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
-from slayer.sql.naming import as_sql_dialect
+from slayer.sql.naming import as_sql_dialect, column_spelling
 from slayer.sql.ossie_dialects import expression_digest, field_translation, source_digest
 from slayer.sql.ossie_source import ossie_source, parse_source, source_table, structured_source, table_identifier
 from slayer.storage.document_extensions import restored_relationship
@@ -268,23 +268,34 @@ def runnable_field(expression: OssieExpression, *, target: str) -> tuple[Express
     return obj.model_copy(update={"nonportable_dialects": [*entries, translated]}), None
 
 
-def named_as_unset(expression: Expression | None, *, name: str) -> Expression | None:
-    """``expression``, unset when it is the field's own name (Ossie's spelling of a column field)."""
-    return None if expression == name else expression
+def _own_column(name: str, *, target: str) -> str:
+    """The Ossie spelling of the column field ``name`` reads on ``target`` (an Ossie dialect token)."""
+    return column_spelling(name, dialect=as_sql_dialect(target.lower()))
+
+
+def named_as_unset(expression: Expression | None, *, name: str, target: str) -> Expression | None:
+    """``expression``, unset when it is the field's own column: Ossie's spelling of it on ``target``, or the field's
+    name as written."""
+    return None if expression in (name, _own_column(name, target=target)) else expression
 
 
 def core_field_expression(core: OssieExpression, *, name: str,
                           target: str) -> tuple[Expression | None, str | None]:
     """What a load reads field ``name``'s core expression as on ``target``, and why it cannot run, if so."""
     expression, problem = runnable_field(core, target=target)
-    return named_as_unset(expression, name=name), problem
+    return named_as_unset(expression, name=name, target=target), problem
+
+
+def _stored_form(field: DatasetField, *, target: str) -> Expression:
+    """``field``'s definition as stored: its expression, else the Ossie spelling of its own column."""
+    return field.expression if field.expression is not None else _own_column(field.name, target=target)
 
 
 def _restates(core: dict[str, Any], *, field: DatasetField, target: str) -> bool:
     """Whether core expression ``core`` is ``field``'s own: its text, or what a load reads it as on ``target``."""
     if field.expression is None and field.sql is not None:
         return False
-    if ossie_expression(field.expression if field.expression is not None else field.name) == core:
+    if ossie_expression(_stored_form(field, target=target)) == core:
         return True
     try:
         loaded = core_field_expression(OssieExpression.model_validate(core), name=field.name, target=target)[0]
@@ -309,10 +320,10 @@ def field_payload(field: DatasetField, *, core_expression: dict[str, Any], targe
                   held: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """``field``'s SLayer-only attributes as a ``SLAYER`` entry (``held``'s, the field entity's, when it says the same);
     ``None`` when it has none. Its expression is written exactly when a load does not read it from the core one on
-    ``target``; an unset one as the field's name."""
+    ``target``; an unset one as its own column's spelling."""
     restated = (field.expression is None and field.sql is not None) or _restates(
         core_expression, field=field, target=target)
-    written = field.expression if field.expression is not None else field.name
+    written = _stored_form(field, target=target)
     content = ext.FieldContent(
         expression=None if restated else written,
         datatype=field.datatype if field.datatype is not None and field.datatype.value not in OSSIE_CORE_TYPES else None,
@@ -621,9 +632,10 @@ class _Writer:
 
     def _keeps_text(self, held: dict[str, Any], *, field: DatasetField, expression: dict[str, Any]) -> bool:
         """Whether held core expression ``held`` already says ``field``'s definition: it is the unfiltered field's
-        own, or says what ``expression`` (its rendering) does."""
-        return (field.filter is None and _restates(held, field=field, target=self.target)) or same_expression(
-            expression, held)
+        own (a column field's only in Ossie's spelling), or says what ``expression`` (its rendering) does."""
+        restates = field.filter is None and field.expression is not None and _restates(held, field=field,
+                                                                                         target=self.target)
+        return restates or same_expression(expression, held)
 
     def _refreshes(self, held: dict[str, Any] | None) -> bool:
         """Whether a save re-renders unchanged core entity ``held``: SLayer defined it, and its rendering is known."""
@@ -673,7 +685,7 @@ class _Writer:
             return self.admission.fields[field.name]
         if field.expression is None and field.sql is not None:  # a deprecated dialect ``sql``: its own entry
             return {"nonportable_dialects": [{"dialect": self.target, "expression": field.sql}]} if self.dialect_known else None
-        return ossie_expression(field.expression if field.expression is not None else field.name)
+        return ossie_expression(_stored_form(field, target=self.target))
 
     def _core_names(self) -> set[str]:
         return {_fold(f["name"]) for f in self.entry.get("fields") or []}  # type: ignore[union-attr]

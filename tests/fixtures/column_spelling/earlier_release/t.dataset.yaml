@@ -1,0 +1,63 @@
+version: 0.3.0.dev0
+dataset:
+  name: t
+  source: t
+  fields:
+  - name: id
+    expression:
+      sql: id
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: id
+        fingerprint: 6421c7388f7b8d5835869b22bcb5d3ed671e68d1e4dea08f7e90e50bc5c84f0c
+        kind: field
+        field:
+          format:
+            type: integer
+  - name: a-b
+    expression:
+      sql: a-b
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: a-b
+        fingerprint: 6bcb1aa36c6b24f72898cb8fc7621bc346b0dc69c15a7cc8e0f039d8d996aac5
+        kind: field
+        field:
+          format:
+            type: integer
+  - name: Unit Price
+    expression:
+      nonportable_dialects:
+      - dialect: DUCKDB
+        expression: '"Unit Price"'
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SLAYER
+      data:
+        version: 4
+        entity: Unit Price
+        fingerprint: a3cc899e4d398ec5f102c59406ec704be108e846d312c0d6acf8e255a61cba58
+        kind: field
+        field:
+          expression: Unit Price
+          format:
+            type: integer
+  primary_key:
+  - id
+  nonportable_extensions:
+  - vendor_name: SLAYER
+    data:
+      version: 4
+      entity: t
+      fingerprint: 2aec94a3efc01c3c288186c57dda54634c131c48eefce8ebabf4bd790914e3d6
+      kind: dataset
+      source:
+        source_kind: table
+      enforced_keys:
+      - - id

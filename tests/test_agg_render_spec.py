@@ -338,10 +338,8 @@ class TestBuilderColumnKey:
             source_relation="orders",
             full_alias="orders.amount_sum",
         )
-        # Bare field: ``DatasetField.sql`` is None on the orders.amount fixture,
-        # so spec.sql falls back to the bare field name (mirrors legacy
-        # ``sql = column.sql or column.name``).
-        assert spec.sql == "amount"
+        # A base field has no definition; the renderer reads its column.
+        assert spec.sql is None
         assert spec.name == "amount"
         assert spec.dataset_name == "orders"
         assert spec.aggregation == "sum"
@@ -524,7 +522,7 @@ class TestBuilderParametric:
         )
         assert spec.aggregation == "percentile"
         assert set(spec.agg_kwargs) == {"p"}
-        assert spec.sql == "amount"
+        assert spec.sql is None
 
     def test_stat_agg_with_other_kwarg(self):
         # ``corr(amount, other=quantity)`` — both legs surface;

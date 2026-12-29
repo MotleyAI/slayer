@@ -295,7 +295,7 @@ from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, 
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.render.clock import reads_clock
 from slayer.sql.render.library import check_library_support
-from slayer.sql.naming import key_identifier
+from slayer.sql.naming import as_sql_dialect
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
@@ -5004,9 +5004,9 @@ def _filtered_window_key_reason(*, sides, dialect: str) -> str | None:
 def _key_reads(*, dataset: SlayerDataset, keys: List[str], dialect: str) -> List[Expr]:
     """Each key as SLayer reads it from the dataset's table: its column, or a computed key's expression."""
     by_name = {c.name: c for c in dataset.fields}
+    reader = as_sql_dialect(dialect)
     return [
-        exp.column(key_identifier(f.physical_name, quoted=f.physical_quoted)) if f.is_base
-        else exp.maybe_parse(f.definition_sql or f.name, dialect=dialect)
+        exp.column(f.column(reader)) if f.is_base else exp.maybe_parse(f.running_sql(reader), dialect=dialect)
         for f in (by_name[k] for k in keys)
     ]
 

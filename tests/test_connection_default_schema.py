@@ -296,7 +296,13 @@ async def test_a_same_dataset_foreign_key_becomes_a_join(bq_connection: MagicMoc
         ),
         "customers": TableKeys(primary_key=["id"]),
     }
-    with patch.object(ingestion, "reflect_table_keys", side_effect=lambda **kw: keys[kw["table_name"]]):
+    columns = {"orders": ["id", "customer_id"], "customers": ["id"]}
+
+    async def reflect_columns(**kw: Any) -> list[ReflectedColumn]:
+        return [ReflectedColumn(name=n, type=DataType.INTEGER) for n in columns[kw["table_name"]]]
+
+    with patch.object(ingestion, "reflect_table_keys", side_effect=lambda **kw: keys[kw["table_name"]]), \
+            patch.object(ingestion, "reflect_columns", side_effect=reflect_columns):
         joins = await ingestion._generate_relationships(
             client=_live(bq_connection, {}, schemas=_TWO_DATASETS), source_table="orders", schema=None,
             table_set={"orders", "customers"},

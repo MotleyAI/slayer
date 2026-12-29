@@ -786,7 +786,7 @@ async def render_dataset_inspection(  # NOSONAR(S3776) — the section-gating + 
             col_rows.append({
                 "name": c.name,
                 "datatype": _render_field_type(c),
-                "sql": c.definition_sql or c.name,
+                "sql": c.running_sql(None),
                 "allowed_aggregations": aggs,
                 "filter": c.filter,
                 "time_zone": c.time_zone,
