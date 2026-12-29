@@ -278,7 +278,8 @@ SHALL be either in that standard set or named in the topic.
 - **THEN** it fails naming the function and listing the known aggregations, scalar functions and transforms
 
 #### Scenario: The SQL surface lists no functions
-- **WHEN** the descriptions and schema descriptions of a SQL-flavour server's `query` tool are read
+- **WHEN** the descriptions and schema descriptions of a SQL-flavour server's `query` tool are read, the function-names
+  switch off
 - **THEN** none holds the list of scalar function names
 
 ### Requirement: The SQL flavour takes two ablation switches
