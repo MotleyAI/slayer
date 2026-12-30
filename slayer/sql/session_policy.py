@@ -155,8 +155,9 @@ def _apply_column_ruleset(
                     column=ruleset.column,
                 )
             continue  # "pass": leave this table unfiltered
-        read = sql_dialect.read_field(exp.column(ruleset.column), db_type=column_db_type(scoped, ruleset.column))
-        _wrap_table(table, [_build_predicate(read, ruleset.value)])
+        money = sql_dialect.is_money_db_type(column_db_type(scoped, ruleset.column))
+        read = sql_dialect.read_field(value=exp.column(ruleset.column), money=money)
+        _wrap_table(table, [_build_predicate(column=read, value=ruleset.value)])
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +313,9 @@ def apply_session_policy(
 
     ast = statement.copy()
     if isinstance(ruleset, ColumnFilterRuleset):
-        _apply_column_ruleset(ast, ruleset, has_column, sql_dialect=sql_dialect, column_db_type=column_db_type)
+        _apply_column_ruleset(
+            ast=ast, ruleset=ruleset, has_column=has_column, sql_dialect=sql_dialect, column_db_type=column_db_type,
+        )
     else:  # JoinFilterRuleset
         _apply_join_ruleset(ast, ruleset, sql_dialect=sql_dialect)
     return ast

@@ -11,7 +11,7 @@ from pytest_postgresql import factories
 from sqlglot import exp
 
 from slayer.core.enums import DataType
-from slayer.core.models import DatasetField, SlayerDataset
+from slayer.core.models import Aggregation, DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
 from tests._exact_decimal_fixtures import BACKENDS, SUM_AMOUNT, assert_decimal, big_engine, d, m, q, table_engine
 from tests._ossie_gate import sqlglot_name
@@ -85,3 +85,15 @@ async def test_try_cast_over_an_exact_decimal_is_never_null(backend: str, pg_inf
     got = {r["big.id"]: r["a"] for r in resp.data}
     assert_decimal(got["A"], "12345678901234567.0000000001", where="row A")
     assert_decimal(got["B"], "0.1000000002", where="row B")
+
+
+async def test_a_bare_decimal_over_a_declared_decimal_aggregation_is_unchanged(backend: str, pg_info: Any) -> None:
+    items = _items().model_copy(update={"aggregations": [
+        Aggregation(name="dsum", expression="SUM({value})", datatype=DataType.DECIMAL)]})
+    tables = {"items": (f"id INTEGER PRIMARY KEY, price {_DOUBLE[backend]}", [(1, 0.1000000002), (2, 1.0)])}
+    async with table_engine(backend, tables=tables, datasets=[items], pg_info=pg_info) as engine:
+        resp = await engine.execute(SlayerQuery.model_validate({"population": "items", "metrics": [
+            {"metric": "CAST(dsum(items.price) AS NUMERIC)", "alias": "a"}]}))
+    (row,) = resp.data
+    assert abs(_decimal(row["a"]) - Decimal("1.1000000002")) < Decimal("1e-12"), resp.sql
+    assert _decimal_casts(resp.sql, backend=backend) == [], resp.sql

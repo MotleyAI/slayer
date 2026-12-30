@@ -247,9 +247,11 @@ class PostgresDialect(SqlDialect):
         default_factory=lambda: {"psycopg": frozenset({"ProactorEventLoop"})},
     )
 
-    def read_field(self, value: Expression, *, db_type: Optional[str]) -> Expression:
+    money_db_types: ClassVar[frozenset[str]] = frozenset({"money"})
+
+    def read_field(self, value: Expression, *, money: bool) -> Expression:
         """A ``money`` field reads as ``numeric``, once."""
-        if (db_type or "").strip().lower() != "money" or value.meta.get(_MONEY_READ):
+        if not money or value.meta.get(_MONEY_READ):
             return value
         read = exp.Cast(this=value, to=exp.DataType.build("NUMERIC"))
         read.meta[_MONEY_READ] = True

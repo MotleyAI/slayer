@@ -393,7 +393,8 @@ class ScopeFrame(BaseModel):
             assert read is not None
             if is_list_position(col):
                 return self.dialect.read_list_position(read)
-            return self.dialect.read_field(self.dialect.read_column(read, zoned=instant), db_type=col.db_type)
+            return self.dialect.read_field(value=self.dialect.read_column(column=read, zoned=instant),
+                                           money=self.dialect.is_money_db_type(col.db_type))
         if isinstance(ref, SqlFragmentKey):
             # Bound parameter expression: each ref anchors here, substituted into the template.
             template = sql_template(text=ref.template, dialect=self.dialect.sqlglot_name)

@@ -1401,8 +1401,10 @@ class SlayerQueryEngine:
         self._policy = policy
         # Column-presence facts; an unconfirmable ``None`` is re-probed, never cached.
         self._column_presence_cache: dict[tuple, bool] = {}
-        # A present column's database type, by client identity, table and column.
+        # A present column's database type, by its presence-cache key.
         self._column_db_types: dict[tuple, Optional[str]] = {}
+        # The presence-cache key a table spelling's column check resolved to.
+        self._column_keys: dict[tuple, tuple] = {}
         # Live-schema facts reused by query-time drift attribution.
         self._drift_snapshots = schema_drift.LiveSnapshotCache()
         # Live source-column types a portable definition's undeclared columns read, by table.
@@ -1601,7 +1603,8 @@ class SlayerQueryEngine:
         """The database type ``_column_present`` found for ``column`` on ``scoped``, else ``None``."""
         if not self._column_db_types:
             return None
-        return self._column_db_types.get((self._client_identity(datasource), scoped, column.lower()))
+        key = self._column_keys.get((self._client_identity(datasource), scoped, column.lower()))
+        return None if key is None else self._column_db_types.get(key)
 
     async def _has_column(
         self, *, statement: Expr, datasource: DatasourceConfig, policy: SessionPolicy,
@@ -1708,6 +1711,7 @@ class SlayerQueryEngine:
             scoped_table.name,
             column,
         )
+        self._column_keys[(key[0], scoped_table, column.lower())] = key
         if key in self._column_presence_cache:
             return self._column_presence_cache[key]
         try:
@@ -1731,7 +1735,7 @@ class SlayerQueryEngine:
         present = found is not None
         self._column_presence_cache[key] = present
         if found is not None:
-            self._column_db_types[(key[0], scoped_table, column.lower())] = found.db_type
+            self._column_db_types[key] = found.db_type
         return present
 
     @classmethod

@@ -178,6 +178,18 @@ async def test_a_row_level_security_predicate_on_money(postgresql_proc: Any) -> 
     assert_dec(one_row(resp)["s"], "109.50", where="policy-scoped sum")
 
 
+async def test_a_row_level_security_predicate_on_money_under_a_second_table_spelling(postgresql_proc: Any) -> None:
+    policy = SessionPolicy(ruleset=ColumnFilterRuleset(column="amt", value=(10.5, 99.0)))
+    qualified = pay_dataset().model_copy(update={"name": "qpay", "source": "public.pay"})
+    with pg_database(postgresql_proc, statements=_STATEMENTS, name=DS) as ds, tempfile.TemporaryDirectory() as tmp:
+        ds = ds.model_copy(update={"schema_name": "public"})
+        async with pg_query_engine(ds, base_dir=tmp, datasets=[pay_dataset(), qualified], policy=policy) as engine:
+            await engine.execute(q(metrics=[{"metric": "sum(pay.amt)", "alias": "s"}]))
+            resp = await engine.execute(SlayerQuery.model_validate(
+                {"population": "qpay", "metrics": [{"metric": "sum(qpay.amt)", "alias": "s"}]}))
+    assert_dec(one_row(resp)["s"], "109.50", where="policy-scoped sum over public.pay")
+
+
 async def test_a_field_defined_over_money(postgresql_proc: Any) -> None:
     double = DatasetField(name="double_amt", expression="amt * 2", datatype=DEC, db_type="money")
     async with money_engine(postgresql_proc, datasets=[pay_dataset(extra_fields=[double])]) as engine:

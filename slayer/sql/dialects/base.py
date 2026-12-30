@@ -1332,8 +1332,15 @@ class SqlDialect(BaseModel):
         """A column as SLayer reads it; default: as stored."""
         return column
 
-    def read_field(self, value: Expression, *, db_type: Optional[str]) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
-        """A field's whole read by its database type ``db_type``; default: as read."""
+    #: Type names holding a currency amount that reads as a number only through ``read_field`` (lower case).
+    money_db_types: ClassVar[frozenset[str]] = frozenset()
+
+    def is_money_db_type(self, db_type: Optional[str]) -> bool:
+        """Whether a column of ``db_type`` holds a currency amount read through ``read_field``."""
+        return bool(db_type) and db_type.strip().lower() in self.money_db_types
+
+    def read_field(self, value: Expression, *, money: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        """A field's whole read, ``money`` per ``is_money_db_type``; default: as read."""
         return value
 
     def read_list_position(self, column: Expression) -> Expression:

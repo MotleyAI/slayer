@@ -139,7 +139,7 @@ def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, sett
     read = _read_value(column, site=site, dialect=dialect, setting=setting)
     if site.field is None or site.definition:
         return read
-    return dialect.read_field(read, db_type=site.field.db_type)
+    return dialect.read_field(value=read, money=dialect.is_money_db_type(site.field.db_type))
 
 
 def _read_value(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:

@@ -116,7 +116,7 @@ from slayer.engine.population.anchors import (
     unknown_metric,
     unqualified_count,
 )
-from slayer.engine.key_metadata import bundle_dialect, scope_field_type
+from slayer.engine.key_metadata import SlotTyping, bundle_dialect, scope_field_type
 from slayer.engine.normalization import DATASET_PARTITION_KEY
 from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
@@ -1051,10 +1051,11 @@ def _bind_cast(
     except ValueError as e:
         raise CastTypeError(summary=str(e), suggestion="cast to a type this database has.") from None
     data_type, element_type = cast_slayer_type(parsed.type_text, dialect=dialect)
-    field_type = scope_field_type(scope=scope, bundle=bundle)
+    typing = SlotTyping(scope=scope, bundle=bundle)
+    field_type = typing.field_type
     temporal_source = _time_cast_source(parsed, source=source, data_type=data_type, field_type=field_type)
     if temporal_source is None and data_type in (DataType.DATE, DataType.DATETIME):
-        source_type = value_type(source, field_type=field_type)
+        source_type = typing.value_type(source)
         temporal_source = source_type if source_type in _MOMENT_SOURCES else None
     if parsed.try_ and data_type in NUMERIC_DATATYPES and boolean_valued(source, field_type=field_type):
         source = CastKey(source=source, type_text="INT", data_type=DataType.INTEGER)  # a boolean reads as its 1 / 0
@@ -1063,7 +1064,7 @@ def _bind_cast(
         element_type=element_type,
         numeric_source=_cast_source(source, field_type=field_type),
         temporal_source=temporal_source,
-        decimal_source=value_type(source, field_type=field_type) is DataType.DECIMAL,
+        decimal_source=typing.value_type(source) is DataType.DECIMAL,
     )
 
 
