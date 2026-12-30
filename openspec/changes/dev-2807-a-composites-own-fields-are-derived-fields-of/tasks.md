@@ -13,39 +13,39 @@ Standing conditions for every stage:
 
 ## 1. Failing tests
 
-- [ ] 1.1 `tests/_composite_shop.py`: helpers for `qb` and its declared-field variants. Verify `qb` alone saves
+- [x] 1.1 `tests/_composite_shop.py`: helpers for `qb` and its declared-field variants. Verify `qb` alone saves
   and returns `(1, 150)`, `(2, 70)`, `(NULL, 5)` on SQLite and DuckDB.
-- [ ] 1.2 `tests/test_query_backed_declared_fields.py` (specs `models/field-expressions` › A query-backed dataset
+- [x] 1.2 `tests/test_query_backed_declared_fields.py` (specs `models/field-expressions` › A query-backed dataset
   declares derived fields): every scenario, on SQLite and DuckDB. Verify they fail: the save refusal, or
   `UnknownReferenceError`.
-- [ ] 1.3 The same file (specs `models/join-keys` › A query-backed dataset's key is judged as any dataset's): the
+- [x] 1.3 The same file (specs `models/join-keys` › A query-backed dataset's key is judged as any dataset's): the
   three scenarios.
-- [ ] 1.4 `tests/test_field_reads_query_backed.py` (specs `queries/query-backed-inline` › A field definition
+- [x] 1.4 `tests/test_field_reads_query_backed.py` (specs `queries/query-backed-inline` › A field definition
   reading a query-backed dataset is a read of it): the seven scenarios. The stored-dataset case writes the
   document with `storage.save_dataset(..., _validate=False)`. Verify the reads fail with "not in source bundle".
-- [ ] 1.5 `tests/test_field_variables.py` (specs `queries/variables` › A field's portable expression binds
+- [x] 1.5 `tests/test_field_variables.py` (specs `queries/variables` › A field's portable expression binds
   variables): the seven scenarios. Write these first among the variable work: they decide design.md's first risk.
   Verify they fail with `UnresolvedPlaceholderError` at save.
-- [ ] 1.6 `tests/test_composite_model.py`, `tests/test_composite_save_rules.py` (specs
+- [x] 1.6 `tests/test_composite_model.py`, `tests/test_composite_save_rules.py` (specs
   `models/composite-datasets` › A field that reads only a composite's rows is a column of them; › A composite's
   own fields bind variables as any field's): every scenario. Verify the saves are refused today.
-- [ ] 1.7 `tests/test_composite_datasets.py` (specs `queries/composite-datasets` › A composite's own fields are
+- [x] 1.7 `tests/test_composite_datasets.py` (specs `queries/composite-datasets` › A composite's own fields are
   fields of the dataset it is read as): every scenario. The bare-own-field and no-respelling cases fail today; the
   rest pin behaviour that must not change.
-- [ ] 1.8 `tests/test_composite_filters_unchanged.py` (design decision 13): for each row definition a filtered
+- [x] 1.8 `tests/test_composite_filters_unchanged.py` (design decision 13): for each row definition a filtered
   composite whose rows and member counts are asserted before and after: `key` with a `complete` member and with a
   computed key; `shared` with a member that binds no `customer` and with a time-axis filter; `base` with an
   `inner` member, a filter on a joined member, and a grouped base whose grain holds NULL; `relation` with a filter
   over two aliases. These pass on `main` and must pass unchanged after 4.x.
-- [ ] 1.9 `tests/test_law_composites_are_ordinary.py`: add that no query entry is changed by the composite check
+- [x] 1.9 `tests/test_law_composites_are_ordinary.py`: add that no query entry is changed by the composite check
   (the entry returned is the entry given), and that no module reads `definition_variables`.
-- [ ] 1.10 One test per reader of `fields` (design A8) for a query-backed dataset holding a declared field: Ossie
+- [x] 1.10 One test per reader of `fields` (design A8) for a query-backed dataset holding a declared field: Ossie
   render and reload round trip, search index, type refinement, schema drift (a removed output column a declared
   field reads is reported; a declared field is never compared to the live schema), `inspect`, the SQL catalog,
   GraphQL. Put each beside the surface's existing query-backed test.
-- [ ] 1.11 `tests/integration/test_integration_composites.py`: add the reading scenarios of 1.7 (specs
+- [x] 1.11 `tests/integration/test_integration_composites.py`: add the reading scenarios of 1.7 (specs
   `queries/composite-datasets` › Composites run on every Tier-1 database).
-- [ ] 1.12 Check the format-freeze corpus and migration fixtures for a stored query-backed dataset whose field
+- [x] 1.12 Check the format-freeze corpus and migration fixtures for a stored query-backed dataset whose field
   carries an expression. If one exists, stop and ask (design.md, Risks).
 - [ ] 1.13 Align existing tests, as approved in the plan:
   - `tests/test_composite_model.py::test_two_composites_defaulting_a_variable_differently_leave_it_undefined`:

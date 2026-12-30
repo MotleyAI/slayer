@@ -252,6 +252,30 @@ def test_a_concept_query_dataset_is_typed_as_it_runs(tmp_path: Path) -> None:
     assert "Value" not in _field_types(client, "flights_ROUTE_Aggregate_max").values()
 
 
+def test_a_query_backed_datasets_declared_field_is_listed_and_read(tmp_path: Path) -> None:
+    storage = build_shop(tmp_path)
+
+    async def declare() -> None:
+        engine = SlayerQueryEngine(storage=storage)
+        try:
+            await engine.save_dataset(SlayerDataset.model_validate({
+                "name": "spend", "data_source": "shop",
+                "source_queries": [{"population": "orders", "dimensions": ["orders.customer_id"],
+                                    "metrics": ["sum(orders.amount)"]}],
+                "fields": [{"name": "double", "expression": "amount_sum * 2", "datatype": "Decimal"}]}))
+        finally:
+            await engine.aclose()
+
+    asyncio.run(declare())
+    client = serving(create_app(storage=storage))
+    types = _field_types(client, "shop_spend")
+    assert (types["customer_id"], types["amount_sum"], types["double"]) == ("Long", "Decimal", "Decimal")
+    rows = gql(client, "{ shop { spend { customer_id double } } }").json()["data"]["shop"]["spend"]
+    # Customer 2's total is past SQLite's exact range.
+    assert {r["customer_id"]: Decimal(r["double"]) for r in rows if r["customer_id"] != 2} == {
+        1: Decimal("81.5"), 3: Decimal(80)}
+
+
 def test_a_load_warned_field_stands_only_for_itself() -> None:
     def dataset(*, warned: bool) -> SlayerDataset:
         a = DatasetField(name="a", datatype=DataType.STRING)

@@ -1,6 +1,7 @@
 """Spec: models/composite-datasets › A dataset has exactly one of three source modes, A composite by key, A composite by
 shared relationships, A composite by base, A composite by joined relation, Members expose fields and metrics by
-reference, A composite's keys come from its rows."""
+reference, A composite's keys come from its rows, A field that reads only a composite's rows is a column of them, A
+composite's own fields bind variables as any field's."""
 
 from __future__ import annotations
 
@@ -425,8 +426,9 @@ async def test_an_own_field_with_a_variable_in_a_stored_dataset(backend: Backend
     assert_rows(response, [(want,)], backend=backend)
 
 
-async def test_two_composites_defaulting_a_variable_differently_leave_it_undefined(backend: Backend,
-                                                                                   tmp_path: Path) -> None:
+async def test_two_composites_defaulting_a_variable_differently_each_keep_their_own_default(backend: Backend,
+                                                                                            tmp_path: Path) -> None:
+    """Spec scenario: Two composites default one variable differently."""
     def tagged(name: str, tag: str) -> dict[str, Any]:
         return {**edited(customer_def(), fields=[{"name": "tagged", "expression": "profiles.plan || '{k}'"}],
                          query_variables={"k": tag}), "name": name}
@@ -439,10 +441,25 @@ async def test_two_composites_defaulting_a_variable_differently_leave_it_undefin
              "filters": ["orders.id = 10"]}
     async with shop_engine(backend, tmp_path, composites=[tagged("payee", "-a"), tagged("payer", "-b")],
                            datasets=datasets) as engine:
-        with pytest.raises(ValueError, match="Undefined variable 'k'"):
-            await engine.execute(query)
+        defaulted = await engine.execute(query)
         given = await engine.execute({**query, "variables": {"k": "-z"}})
+    assert_rows(defaulted, [(10, "pro-a", "free-b")], backend=backend)
     assert_rows(given, [(10, "pro-z", "free-z")], backend=backend)
+
+
+@pytest.mark.parametrize("door", ["engine", "storage"])
+async def test_an_own_field_with_a_variable_and_no_default_saves_and_fails_only_where_read(
+        backend: Backend, tmp_path: Path, door: str) -> None:
+    """Spec scenario: No default."""
+    definition = edited(order_desk_def(), fields=[{"name": "scaled", "expression": "orders.amount * {k}"}])
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        save = engine.save_dataset if door == "engine" else engine.storage.save_dataset
+        await save(composite(definition))
+        assert await engine.storage.get_dataset("order_desk", data_source=SHOP_DS) is not None
+        with pytest.raises(ValueError, match="Undefined variable 'k'"):
+            await engine.execute({"metrics": ["sum(order_desk.scaled)"]})
+        counted = await engine.execute({"metrics": ["count(order_desk.*)"]})
+    assert_rows(counted, [(3,)], backend=backend)
 
 
 async def test_an_own_metric_with_a_variable_defaults_to_the_composites_value(backend: Backend, tmp_path: Path) -> None:
@@ -497,6 +514,57 @@ async def test_a_key_the_rows_do_not_determine_is_refused_naming_it(backend: Bac
             await engine.storage.save_dataset(dataset)
         assert await engine.storage.get_dataset("sales", data_source=SHOP_DS) is None
     _names(_reasons(raise_inside(raised.value, INVALID_ERROR)), "date")
+
+
+# --------------------------------------------------------------------------- #
+# A field that reads only a composite's rows is a column of them
+# --------------------------------------------------------------------------- #
+def _keyed_on(definition: dict[str, Any], *fields: tuple[str, str], to: str, name: str | None = None) -> dict[str, Any]:
+    """``definition`` declaring ``fields`` and a relationship to ``to`` from the last of them."""
+    relationship = {"to": to, "from_columns": [fields[-1][0]], "to_columns": ["id"], "cardinality": "many_to_one"}
+    if name is not None:
+        relationship["name"] = name
+    return edited(definition, relationships=[relationship],
+                  fields=[*definition.get("fields", []), *({"name": n, "expression": e} for n, e in fields)])
+
+
+_PAID_BY = {
+    "a_base_field": [("payer", "orders.payer_id")],
+    "an_expression_over_a_base_field": [("payer_key", "orders.payer_id + 0")],
+    "a_field_over_another_column_of_the_rows": [("payer", "orders.payer_id"), ("payer_again", "payer")],
+}
+
+
+@pytest.mark.parametrize("case", ["a_base_field", "an_expression_over_a_base_field"])
+async def test_a_relationship_keyed_on_a_field_over_the_base_saves_and_reads(backend: Backend, tmp_path: Path,
+                                                                             case: str) -> None:
+    """Spec scenarios: A base field; An expression over a base field."""
+    definition = _keyed_on(order_desk_def(), *_PAID_BY[case], to="customers", name="paid_by")
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "order_desk", "dimensions": ["order_desk.paid_by.name"],
+                                         "metrics": ["sum(order_desk.orders.amount)"]})
+    assert_rows(response, [("Ann", 50), ("Bob", 170)], backend=backend, ordered=False)
+
+
+async def test_a_relationship_keyed_on_an_expression_over_a_key_part_saves_and_reads(backend: Backend,
+                                                                                    tmp_path: Path) -> None:
+    """Spec scenario: An expression over a key part."""
+    definition = _keyed_on(customer_def(), ("id_copy", "id + 0"), to="regions")
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "customer", "dimensions": ["customer.regions.name"],
+                                         "metrics": ["count(customer.*)"]})
+    assert_rows(response, [("North", 1), ("South", 1), (None, 3)], backend=backend, ordered=False)
+
+
+async def test_a_relationship_keyed_on_a_field_over_another_column_of_the_rows_saves(backend: Backend,
+                                                                                    tmp_path: Path) -> None:
+    """Spec scenario: A field over another column of the rows."""
+    definition = _keyed_on(order_desk_def(), *_PAID_BY["a_field_over_another_column_of_the_rows"], to="customers",
+                           name="paid_by")
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        stored = await engine.storage.get_dataset("order_desk", data_source=SHOP_DS)
+    assert stored is not None
+    assert [(r.name, r.from_columns) for r in stored.relationships] == [("paid_by", ["payer_again"])]
 
 
 _CHAIN = [{"dataset": "regions", "alias": "reg", "from": "rcust", "on": {"region_id": "id"}},

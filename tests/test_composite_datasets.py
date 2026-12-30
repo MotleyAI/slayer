@@ -1,6 +1,6 @@
 """Spec: queries/composite-datasets › names, the rows of each row definition, a member's reached rows, filters, rows
 independent of what is read, a composite used as any dataset, a read as an ordinary query (semantics Axiom 17), a
-reading that takes no declared name."""
+reading that takes no declared name, a composite's own fields as fields of the dataset it is read as."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ from typing import Any
 
 import pytest
 
+from slayer.core.composite import resolve
 from slayer.core.errors import SlayerSqlColumnError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.composite_queries import CompositeReadView
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.storage.yaml_storage import YAMLStorage
@@ -877,3 +879,159 @@ async def test_a_shared_list_value_unbound_by_a_member(tmp_path: Path) -> None:
     async with shop_engine("duckdb", tmp_path, composites=[stack], datasets=[*plain_datasets(), _TAGGED]) as engine:
         response = await engine.execute({"population": "tag_stack", "metrics": ["count(tag_stack.*)"]})
     assert_rows(response, [(6,)], backend="duckdb")
+
+
+# --------------------------------------------------------------------------- #
+# A composite's own fields are fields of the dataset it is read as
+# --------------------------------------------------------------------------- #
+_DOUBLED_FIELD = {"name": "doubled", "expression": "orders.amount * 2"}
+_TIER_FIELD = {"name": "tier", "expression": "customers.tier"}
+#: The filter scenarios' read: the composite's rows, its base's amount, its joined member's rows.
+_DESK_COUNTS = {"metrics": ["count(order_desk.*)", "sum(order_desk.orders.amount)", "count(order_desk.customers.*)"]}
+
+
+def _orders_to_keyed_desk() -> dict[str, Any]:
+    """``orders`` with a relationship to the composite ``order_desk`` on ``id``."""
+    orders = plain_definitions()["orders"]
+    orders["relationships"] = [*orders["relationships"], {"to": "order_desk", "from_columns": ["id"],
+                                                          "to_columns": ["id"], "cardinality": "many_to_one"}]
+    return orders
+
+
+def _deprecated_inputs(response: SlayerResponse) -> list[tuple[str, str, str]]:
+    """``(old, new, removal)`` of each deprecated-input warning of the response."""
+    return [(w.old, w.new, w.removal) for w in response.warnings or [] if isinstance(w, DeprecatedInputWarning)]
+
+
+async def test_a_relationship_onto_a_base_composites_own_key(backend: Backend, tmp_path: Path) -> None:
+    desk = edited(order_desk_def(), fields=[{"name": "id", "expression": "orders.id"}], primary_key=["id"])
+    async with shop_engine(backend, tmp_path, composites=[desk],
+                           datasets=plain_datasets(orders=_orders_to_keyed_desk())) as engine:
+        response = await engine.execute({"population": "orders", "dimensions": ["order_desk.customers.tier"],
+                                         "metrics": ["sum(orders.amount)"]})
+    assert_rows(response, [("gold", 150), ("silver", 70), (None, 5)], backend=backend, ordered=False)
+
+
+async def test_an_own_field_in_the_composites_filter(backend: Backend, tmp_path: Path) -> None:
+    by_field = edited(order_desk_def(), fields=[_DOUBLED_FIELD], filters=["doubled > 160"])
+    by_member = edited(order_desk_def(), filters=["orders.amount > 80"])
+    for at, definition in (("field", by_field), ("member", by_member)):
+        async with shop_engine(backend, tmp_path / at, composites=[definition]) as engine:
+            assert_rows(await engine.execute(_DESK_COUNTS), [(1, 100, 1)], backend=backend)
+
+
+async def test_an_own_field_over_a_joined_member_in_the_filter(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), fields=[_TIER_FIELD], filters=["tier = 'silver'"])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        assert_rows(await engine.execute(_DESK_COUNTS), [(1, 70, 1)], backend=backend)
+
+
+async def test_an_own_field_in_an_own_metric(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), fields=[_DOUBLED_FIELD],
+                        metrics=[{"name": "doubled_total", "expression": "sum(doubled)"}])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "order_desk", "metrics": ["order_desk.doubled_total"]})
+    assert response.columns == ["order_desk.doubled_total"]
+    assert_rows(response, [(440,)], backend=backend)
+
+
+async def test_an_own_field_over_another_own_field(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(customer_def())
+    definition["fields"].append({"name": "plan_tag", "expression": "plan || '!'"})
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "customer", "dimensions": ["customer.id", "customer.plan_tag"],
+                                         "order": asc("customer.id")})
+    assert_rows(response, [(1, "pro!"), (2, "free!"), (3, "pro!"), (4, None), (5, None)], backend=backend)
+
+
+async def test_an_inner_composites_own_field(backend: Backend, tmp_path: Path) -> None:
+    account = {"name": "account", "data_source": SHOP_DS, "fields": [{"name": "p", "expression": "customer.plan"}],
+               "composite": {"key": ["id"], "members": [{"dataset": "customer", "on": {"id": "id"}}]}}
+    async with shop_engine(backend, tmp_path, composites=[customer_def(), account]) as engine:
+        outer = await engine.execute({"population": "account", "dimensions": ["account.id", "account.p"],
+                                      "order": asc("account.id")})
+        inner = await engine.execute({"population": "customer", "dimensions": ["customer.id", "customer.plan"],
+                                      "order": asc("customer.id")})
+    want = [(1, "pro"), (2, "free"), (3, "pro"), (4, None), (5, None)]
+    assert_rows(inner, want, backend=backend)
+    assert_rows(outer, want, backend=backend)
+
+
+async def test_an_own_field_and_its_member_read_together(backend: Backend, tmp_path: Path) -> None:
+    definition = edited(order_desk_def(), fields=[_TIER_FIELD])
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        response = await engine.execute({"population": "order_desk", "dimensions": ["order_desk.tier"],
+                                         "metrics": ["count(order_desk.customers.*)"]})
+    assert_rows(response, [("gold", 1), ("silver", 1)], backend=backend, ordered=False)
+
+
+@pytest.mark.parametrize("changes", [
+    {"filters": ["customer.tier = 'gold'"]},
+    {"fields": [{"name": "tier", "expression": "customer.tier"}], "filters": ["tier = 'gold'"]},
+], ids=["path", "own-field"])
+async def test_a_shared_composites_filter_reads_through_a_shared_relationship(
+    backend: Backend, tmp_path: Path, changes: dict[str, Any],
+) -> None:
+    """Counts what the query-level filter ``sales.customer.tier = 'gold'`` counts."""
+    async with shop_engine(backend, tmp_path, composites=[edited(sales_def(), **changes)]) as engine:
+        response = await engine.execute({"population": "sales", "metrics": ["count(sales.*)"]})
+    assert_rows(response, [(4,)], backend=backend)
+
+
+#: ``spelling → (query, result keys)``, read with ``orders`` related to ``customer`` on ``customer_id``.
+_SPELLINGS: dict[str, tuple[dict[str, Any], list[str]]] = {
+    "qualified": ({"population": "customer", "dimensions": ["customer.plan"]}, ["customer.plan"]),
+    "aliased": ({"population": "customer", "dimensions": [{"field": "customer.plan", "alias": "p"}]}, ["p"]),
+    "order-only": ({"population": "customer", "dimensions": ["customer.id"], "order": asc("customer.plan")},
+                   ["customer.id"]),
+    "joined-relation": ({"population": joined("orders", "o", join("left", "customer", "c", on="o.customer_id = c.id")),
+                         "dimensions": ["c.plan"]}, ["c.plan"]),
+    "relationship": ({"population": "orders", "dimensions": ["customer.plan"]}, ["customer.plan"]),
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_SPELLINGS))
+async def test_each_spelling_keeps_its_result_key(backend: Backend, tmp_path: Path, spelling: str) -> None:
+    query, keys = _SPELLINGS[spelling]
+    async with shop_engine(backend, tmp_path, composites=[customer_def()],
+                           datasets=plain_datasets(orders=_orders_to_customer())) as engine:
+        response = await engine.execute(query)
+    assert response.columns == keys
+    assert _deprecated_inputs(response) == []
+
+
+@MODULE_LOOP
+async def test_a_bare_own_field_is_keyed_and_warned_as_a_bare_key_part(shop: SlayerQueryEngine, backend: str) -> None:
+    key_part = await shop.execute({"population": "customer", "dimensions": ["id"]})
+    assert key_part.columns == ["customer.id"]
+    assert _deprecated_inputs(key_part) == [("id", "customer.id", "3.0")]
+    own = await shop.execute({"population": "customer", "dimensions": ["plan"]})
+    assert own.columns == ["customer.plan"]
+    assert _deprecated_inputs(own) == [("plan", "customer.plan", "3.0")]
+    assert_rows(own, [("free",), ("pro",), (None,)], backend=backend, ordered=False)
+
+
+async def test_an_own_field_of_the_reading_carries_what_the_composite_resolves(backend: Backend,
+                                                                              tmp_path: Path) -> None:
+    definition = edited(customer_def(), fields=[
+        {"name": "plan", "expression": "profiles.plan", "label": "Plan", "description": "The plan.", "hidden": True},
+        {"name": "rate", "expression": "profiles.id", "format": {"type": "percent", "precision": 1}}])
+    resolved = resolve(composite(definition), peers={d.name: d for d in plain_datasets()})
+    assert not resolved.problems
+    async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
+        reading = await CompositeReadView(engine.storage).get_dataset("customer", data_source=SHOP_DS)
+    assert reading is not None
+    for name in ("plan", "rate"):
+        want = next(f for f in resolved.fields if f.name == name)
+        got = reading.get_field(name)
+        assert got is not None, [f.name for f in reading.fields]
+        assert (got.datatype, got.label, got.description, got.format, got.hidden) == (
+            want.datatype, want.label, want.description, want.format, want.hidden), name
+    plan = reading.get_field("plan")
+    assert plan is not None
+    assert (plan.datatype.value if plan.datatype else None, plan.label, plan.description, plan.hidden) == (
+        "String", "Plan", "The plan.", True)
+    rate = reading.get_field("rate")
+    assert rate is not None
+    assert rate.format is not None
+    assert (rate.format.type.value, rate.format.precision) == ("percent", 1)
