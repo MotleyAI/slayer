@@ -1,45 +1,23 @@
-"""Auth + bind-address rules for the Postgres facade (DEV-1486).
+"""Auth + bind-address rules for the Postgres facade.
 
 * :func:`validate_bind_address` — startup-time check refusing to bind a
   non-loopback address without a configured token (mirrors the Flight facade).
 * :func:`validate_tls_pair` — TLS cert/key must be supplied together.
 * :func:`verify_password` — constant-time cleartext-password check used during
   the ``AuthenticationCleartextPassword`` exchange.
-
-Cloned from ``slayer/flight/auth.py`` rather than shared: the pg facade is
-pyarrow-free and the Flight module imports ``pyarrow.flight`` for its gRPC
-middleware.
 """
 
 from __future__ import annotations
 
 import hmac
-import ipaddress
 import logging
-from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel
+
+from slayer.facade.bind import is_loopback
 
 logger = logging.getLogger(__name__)
-
-
-_LOOPBACK_NETWORKS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-)
-
-
-def _is_loopback(host: str) -> bool:
-    """Return True iff ``host`` is a loopback literal (127.0.0.0/8 or ::1).
-
-    ``localhost`` is accepted as a sentinel without DNS resolution.
-    """
-    if host == "localhost":
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return any(ip in net for net in _LOOPBACK_NETWORKS)
 
 
 def validate_bind_address(
@@ -52,7 +30,7 @@ def validate_bind_address(
     """
     if token or authenticated:
         return
-    if _is_loopback(host):
+    if is_loopback(host):
         return
     raise ValueError(
         f"--token or $SLAYER_PG_TOKEN is required when binding to a "
@@ -95,8 +73,7 @@ def verify_password(client_password: str, expected: str | None) -> bool:
 # session (datasource scoping, RLS, logging).
 
 
-@dataclass
-class AuthOutcome:
+class AuthOutcome(BaseModel):
     """Result of an authentication attempt.
 
     ``principal`` is opaque to the facade — a host-defined object (tenant id,
@@ -106,7 +83,7 @@ class AuthOutcome:
     """
 
     ok: bool
-    principal: object | None = None
+    principal: Any = None
     message: str = "password authentication failed"
 
 
