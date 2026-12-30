@@ -4,7 +4,7 @@ A `{name}` placeholder inside a string literal contributes its value's text, and
 
 ## What Changes
 
-- A boolean variable inside a string literal contributes `true` or `false`, on every surface that binds variables as literals: Mode B expressions, SLayer SQL statements and Mode-A model text.
+- A boolean variable inside a string literal contributes `true` or `false`, on every surface that binds a variable inside a string literal: Mode B expressions and Mode-A model text.
 - Queries and stored models that compared a string literal holding a boolean variable against the text `True` / `False` now compare against `true` / `false`.
 
 ## Capabilities

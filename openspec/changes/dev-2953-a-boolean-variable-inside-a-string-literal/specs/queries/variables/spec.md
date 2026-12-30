@@ -41,7 +41,7 @@
 
 #### Scenario: A boolean inside a string literal
 
-- **WHEN** a query on `orders` has dimension `'x{n}'` with `variables={"n": true}`, and then with `variables={"n": false}`, and a SLayer SQL statement selects `'x{n}'` with the same values
+- **WHEN** a query on `orders` has dimension `'x{n}'` with `variables={"n": true}`, and then with `variables={"n": false}`
 - **THEN** the value is `xtrue`, and then `xfalse`, by executed values on SQLite and DuckDB; and a filter `status = '{n}'` with `n = true` keeps exactly the rows whose status is the text `true`
 
 ### Requirement: Mode-A surfaces bind variables as literals

@@ -860,6 +860,12 @@ class TestSubstituteVariablesHardened:
         assert isinstance(node, exp.Boolean), bound
         assert node.this is True, bound
 
+    @pytest.mark.parametrize(("value", "text"), [(True, "true"), (False, "false")])
+    def test_bool_inside_a_string_literal(self, value: bool, text: str) -> None:
+        node = _parse(_bind(template="x = '{v}'", variables={"v": value})).expression
+        assert isinstance(node, exp.Literal) and node.is_string, node
+        assert node.this == text
+
     def test_nan_value_raises(self) -> None:
         nan = float("nan")
         with pytest.raises(ValueError, match="finite"):
@@ -876,14 +882,14 @@ class TestSubstituteVariablesHardened:
     def test_dict_value_raises(self) -> None:
         # A dict is neither scalar nor list/tuple.
         with pytest.raises(
-            ValueError, match="must be a string, number, or list/tuple"
+            ValueError, match="must be a string, number, boolean, or list/tuple"
         ):
             _bind(template="x = '{v}'", variables={"v": {"a": 1}})
 
     def test_set_value_raises(self) -> None:
         # A set is unordered: only list/tuple are lists.
         with pytest.raises(
-            ValueError, match="must be a string, number, or list/tuple"
+            ValueError, match="must be a string, number, boolean, or list/tuple"
         ):
             _bind(template="x IN ({v})", variables={"v": {1, 2}})
 

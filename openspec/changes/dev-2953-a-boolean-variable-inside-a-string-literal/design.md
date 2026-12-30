@@ -21,6 +21,7 @@ Principles that apply (`architecture/system.arc42.md` §3): 8, Mode B text is re
 
 - A number's text (`10.0` gives `x10.0`) is neither specified nor pinned.
 - `date_range` bounds and aggregation template parameters keep refusing a boolean.
+- A SLayer SQL statement's quoted `'{n}'` stays text, with its look-alike warning; a statement binds a variable only unquoted, where a boolean is a boolean node.
 - DEV-2841's change is not edited: its `lang/statements` scenario "Each kind of value in a concatenation" is written by reference to the native `'x{n}'` result and follows this fix.
 
 ## Decisions
