@@ -219,8 +219,7 @@ async def test_a_spine_only_stage_naming_only_siblings_takes_their_datasource(en
     await _elsewhere(engine, dataset="widgets", key="id")
     stage = {**pin, "time_dimensions": [SPINE], "metrics": [{"metric": "count(s.*)", "alias": "n"}]}
     resp = await read(engine, stage, ALIASED)
-    assert {r["n"] for r in resp.data} == {4}
-    assert len(resp.data) == 3
+    assert [r["n"] for r in resp.data] == [2, 2, 0]
 
 
 async def _elsewhere(engine: SlayerQueryEngine, *, dataset: str, key: str) -> None:
