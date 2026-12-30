@@ -2489,6 +2489,7 @@ _BOX_MIN_TEXT_WIDTH = 12
 _BOX_ELLIPSIS = "…"
 #: What a box cell writes as an escape, so each row is one line and reads left to right.
 _BOX_ESCAPED = re.compile(r"[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
+                          r"\N{LEFT-TO-RIGHT MARK}\N{RIGHT-TO-LEFT MARK}\N{ARABIC LETTER MARK}"
                           r"\N{LEFT-TO-RIGHT EMBEDDING}-\N{RIGHT-TO-LEFT OVERRIDE}"
                           r"\N{LEFT-TO-RIGHT ISOLATE}-\N{POP DIRECTIONAL ISOLATE}]")
 
