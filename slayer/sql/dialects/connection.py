@@ -50,7 +50,7 @@ def is_set(datasource: DatasourceConfig, field: str) -> bool:
     return getattr(datasource, field) not in (None, "")
 
 
-def referenced(datasource: DatasourceConfig, field: str) -> bool:
+def referenced(*, datasource: DatasourceConfig, field: str) -> bool:
     """Whether ``field`` holds a ``${NAME}`` reference: set, with its form checked only once resolved, to connect."""
     return holds_reference(getattr(datasource, field))
 
@@ -78,7 +78,7 @@ def require_choice(datasource: DatasourceConfig, field: str, *, choices: Iterabl
     """Refuse a set ``field`` whose value is not one of ``choices``."""
     allowed = tuple(choices)
     value = getattr(datasource, field)
-    if value is not None and value not in allowed and not referenced(datasource, field):
+    if value is not None and value not in allowed and not referenced(datasource=datasource, field=field):
         raise refusal(datasource, field, reason=f"{field} must be one of {', '.join(allowed)}")
 
 

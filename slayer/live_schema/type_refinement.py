@@ -130,7 +130,7 @@ async def live_table_location(sql_table: str, datasource: DatasourceConfig,
     """Where ``sql_table``'s live table is read; ``None`` for a catalog this connection cannot reach."""
     at = sql_table_location(sql_table, dialect=dialect_for_ds_type(datasource.type))
     if at.schema_name is None:
-        return table_location(at.name, await persisted_schema_ref(client.datasource, client))
+        return table_location(at.name, await persisted_schema_ref(datasource=client.datasource, client=client))
     try:
         ref = await table_schema_ref(catalog=at.catalog, schema=at.schema_name, client=client)
     except ValueError:
@@ -239,7 +239,7 @@ async def _refine_dict_sqlite_probe(d: dict, datasource: DatasourceConfig, clien
     if not refineable:
         return False
 
-    schema_name, table_name = _parse_sql_table_with_default_schema(sql_table, client.datasource)
+    schema_name, table_name = _parse_sql_table_with_default_schema(sql_table=sql_table, datasource=client.datasource)
     changed = False
     for col in refineable:
         if await _refine_one_field(

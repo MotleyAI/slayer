@@ -1846,14 +1846,18 @@ class StorageBackend(ABC):
                 data_source=dataset.data_source,
             )
 
+    async def loadable_datasource(self, name: str) -> DatasourceConfig | None:
+        """Datasource ``name``; ``None`` when absent or when its document fails to load."""
+        try:
+            return await self.get_datasource(name)
+        except ValueError:
+            return None
+
     async def loadable_datasources(self) -> dict[str, DatasourceConfig]:
         """Every stored datasource that loads, by name; one whose document fails to load is left out."""
         loaded: dict[str, DatasourceConfig] = {}
         for name in await self.list_datasources():
-            try:
-                datasource = await self.get_datasource(name)
-            except ValueError:
-                continue
+            datasource = await self.loadable_datasource(name)
             if datasource is not None:
                 loaded[name] = datasource
         return loaded
@@ -1864,10 +1868,7 @@ class StorageBackend(ABC):
         """The datasource's built-in datasets (the time spine, unless a stored dataset shadows it);
         ``detailed`` describes its wiring, else its description points at ``inspect``. Empty for an unknown datasource,
         or one that fails to load."""
-        try:
-            if await self.get_datasource(data_source) is None:
-                return []
-        except ValueError:
+        if await self.loadable_datasource(data_source) is None:
             return []
         if (data_source, TIME_SPINE_DATASET) in await self._list_all_dataset_identities():
             return []
@@ -1988,7 +1989,7 @@ class StorageBackend(ABC):
         retired = {n.casefold() for n in folder.retired}
         standalone = [n for ds, n in await self._standalone_identities()
                       if ds == data_source and n.casefold() not in retired]
-        datasource = await self.get_datasource(data_source)
+        datasource = await self.loadable_datasource(data_source)
         copying = await self._labels_pending(data_source)
         holding = await self._collects_pending(data_source)
         key = (tuple(standalone), datasource.model_dump_json() if datasource else None, copying, holding)
@@ -2096,7 +2097,7 @@ class StorageBackend(ABC):
             if text is not None:
                 documents.append((name, text))
         standalone = [n for ds, n in await self._standalone_identities() if ds == data_source]
-        datasource = await self.get_datasource(data_source)
+        datasource = await self.loadable_datasource(data_source)
         index = build_index(data_source=data_source, documents=documents, standalone=standalone,
                             ds_type=datasource.type if datasource is not None else None,
                             granularities=datasource.granularities if datasource is not None else [])
@@ -4392,7 +4393,7 @@ class StorageBackend(ABC):
             return None
         ds, rest = segments[0], segments[1:]
         if not rest:
-            config = (await self.loadable_datasources()).get(ds)
+            config = await self.loadable_datasource(ds)
             return None if config is None else ("datasource", config.description)
         dataset = await self.get_dataset_or_builtin(rest[0], data_source=ds)
         if dataset is None:

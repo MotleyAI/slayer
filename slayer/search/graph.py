@@ -447,7 +447,7 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
     failures = failures or DocumentLoadFailures()
     visible_datasets: dict[str, SlayerDataset] = {
         entity_reference(m.data_source, m.name): m
-        for m in failures.skip(await storage.load_datasets()) if not m.hidden and m.data_source in loaded_datasources
+        for m in failures.skip(await storage.load_datasets()) if not m.hidden
     }
 
     memories = await storage.list_memories(entities=None, failures=failures)

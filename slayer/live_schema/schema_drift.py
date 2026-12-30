@@ -1842,7 +1842,6 @@ def _reachable(location: SchemaLocation, *, ctx: SchemaContext, listed: list[Sch
 async def _live_schema_refs(
     *,
     client: SqlClient,
-    datasource: DatasourceConfig,
     locations: Iterable[SchemaLocation] = (),
 ) -> _DriftScope:
     """The default schema plus the reachable non-system ``locations`` (and the persisted default), each as listed."""
@@ -2011,7 +2010,7 @@ async def _live_schema_for_datasource(
 ) -> LiveTables:
     """The live tables AND views ``sql_tables`` name (all in scope when None), in the default schema and
     ``locations``; views are included so a dataset over a view isn't falsely reported as a WholeDatasetDelete."""
-    scope = await _live_schema_refs(client=client, datasource=datasource, locations=locations)
+    scope = await _live_schema_refs(client=client, locations=locations)
     listings = await _list_live_objects(scope, client=client, datasource=datasource)
 
     async def lookup(ref: SchemaRef, obj_name: str) -> LiveTable:
@@ -2117,7 +2116,7 @@ class DriftSnapshot(BaseModel):
         named = {} if cat is None else {cat.scope.ctx.identity(loc): loc for loc in locations}
         if cat is None or named.keys() - cat.refs_for.keys():
             merged = [*locations, *(cat.refs_for.values() if cat is not None else [])]
-            scope = await _live_schema_refs(client=client, datasource=datasource, locations=merged)
+            scope = await _live_schema_refs(client=client, locations=merged)
             refs_for = {scope.ctx.identity(loc): loc for loc in merged}
             if cat is None or scope != cat.scope:
                 cat = self.catalog = _Catalog(scope=scope, refs_for=refs_for)

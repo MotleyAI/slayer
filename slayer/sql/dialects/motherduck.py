@@ -73,7 +73,7 @@ class MotherDuckDialect(DuckdbDialect):
         """A region, a token and a database; a URL that names psycopg (or no driver) and fully verifies the server."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            if referenced(datasource, "connection_string"):
+            if referenced(datasource=datasource, field="connection_string"):
                 return warnings
             url = make_url(datasource.connection_string)
             refuse_unsupported_driver(datasource, url, dialect=self)
@@ -81,7 +81,7 @@ class MotherDuckDialect(DuckdbDialect):
                 raise unverified_tls(datasource, reason=f"does not set sslmode={_VERIFY_FULL}")
             return warnings
         require(datasource, "region", "password", "database")
-        if not referenced(datasource, "region") and not _REGION.fullmatch(datasource.region or ""):
+        if not referenced(datasource=datasource, field="region") and not _REGION.fullmatch(datasource.region or ""):
             raise refusal(datasource, "region", reason="region must be a MotherDuck region name such as us-east-1")
         return warnings
 

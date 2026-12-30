@@ -168,7 +168,7 @@ class PrestoDialect(PrestoFamilyDialect):
         """A user always; a password only over TLS; a URL that verifies the server."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            if not referenced(datasource, "connection_string"):
+            if not referenced(datasource=datasource, field="connection_string"):
                 url = make_url(datasource.connection_string)
                 if url.password and not _over_https(url):
                     raise refusal(datasource, "password", "tls",

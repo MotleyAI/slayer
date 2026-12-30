@@ -864,7 +864,7 @@ class RedshiftDialect(SqlDialect):
         """A host, database, user and password; a URL on a supported driver that verifies the server."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            if referenced(datasource, "connection_string"):
+            if referenced(datasource=datasource, field="connection_string"):
                 return warnings
             url = make_url(self.driver_facts(datasource.type).pin_default_driver(datasource.connection_string))
             refuse_unsupported_driver(datasource, url, dialect=self)

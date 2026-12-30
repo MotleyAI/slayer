@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import duckdb
 import pytest
@@ -156,6 +158,45 @@ class TestReferencesAreResolvedWhereAConnectionIsMade:
             monkeypatch.setenv("DB_PATH", shops.second)
             second = await engine.execute(COUNT_ORDERS)
         assert (first.data[0]["n"], second.data[0]["n"]) == (4, 5)
+
+    async def test_a_cached_query_reads_its_variables_once(
+        self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A change during the cache lookup reaches neither the query nor the entry it stores."""
+        monkeypatch.setenv("DB_PATH", shops.first)
+        store = YAMLStorage(base_dir=str(tmp_path / "store"))
+        await store.save_dataset(orders_dataset(), _validate=False)
+        async with owned_query_engine(storage=store, datasources=[_shop_ref()]) as engine:
+            lookup = engine._cache.get
+
+            async def switching(key: str) -> object:
+                monkeypatch.setenv("DB_PATH", shops.second)
+                return await lookup(key)
+
+            monkeypatch.setattr(engine._cache, "get", switching)
+            missed = await engine.execute(COUNT_ORDERS, cache=True)
+            monkeypatch.setattr(engine._cache, "get", lookup)
+            monkeypatch.setenv("DB_PATH", shops.first)
+            hit = await engine.execute(COUNT_ORDERS, cache=True)
+        assert (missed.data[0]["n"], hit.data[0]["n"]) == (4, 4)
+
+    async def test_a_zone_check_is_keyed_by_its_clients_connection(
+        self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("DB_PATH", shops.first)
+        ds = _shop_ref()
+        keys: list[tuple] = []
+
+        async def recorded(*, key: tuple, **_: object) -> None:
+            keys.append(key)
+
+        async with owned_query_engine(storage=YAMLStorage(base_dir=str(tmp_path / "store"))) as engine:
+            client = engine.client_for(ds)
+            monkeypatch.setenv("DB_PATH", shops.second)
+            monkeypatch.setattr(engine, "_zone_check", recorded)
+            prepared = SimpleNamespace(datasource=ds, dialect="sqlite", zones=["America/New_York"])
+            await engine._check_zones(prepared=cast(Any, prepared), client=client)
+            assert keys == [engine._client_identity(client.datasource)]
 
     async def test_a_new_value_gives_the_engine_a_new_client(
         self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,

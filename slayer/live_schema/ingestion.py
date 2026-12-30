@@ -1016,7 +1016,6 @@ async def _build_one_dataset(
 async def _fetch_schema_description(
     *,
     client: SqlClient,
-    datasource: DatasourceConfig,
     schema: str | None,
 ) -> str | None:
     """The schema's own description (a BigQuery dataset's), or None."""
@@ -1157,7 +1156,7 @@ async def _first_schema_description(
         return None
     first = scope.schemas[0].location if scope.schemas else None
     return await _fetch_schema_description(
-        client=client, datasource=datasource, schema=first.name if first is not None else None,
+        client=client, schema=first.name if first is not None else None,
     )
 
 

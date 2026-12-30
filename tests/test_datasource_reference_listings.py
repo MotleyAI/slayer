@@ -20,6 +20,7 @@ from slayer.api.server import create_app
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.mcp.server import create_mcp_server
+from slayer.search.graph import clear_cache, get_filtered_ids, is_available
 from slayer.storage.base import StorageBackend, resolve_storage
 from slayer.storage.migrations import CURRENT_VERSIONS
 from slayer.storage.sqlite_conn import transaction
@@ -278,6 +279,99 @@ class TestListingAndSearchWithADatasourceThatFailsToLoad:
         assert "error" in lines[0].lower(), lines
         assert "postgres" not in lines[0], lines
         assert lines[1] == "warehouse  (sqlite)"
+
+
+async def _seed_broken_with_a_dataset(storage: StorageBackend) -> None:
+    await _seed_warehouse(storage)
+    await storage.save_datasource(DatasourceConfig(name="broken", type="sqlite", database=":memory:"))
+    await storage.save_dataset(SlayerDataset(
+        name="things", source="things", data_source="broken",
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER)], primary_key=["id"],
+    ))
+
+
+@pytest.fixture(params=BROKEN_DOCUMENTS)
+def broken_with_datasets(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, str]:
+    """``(store whose unloadable ``broken`` holds dataset ``things``, the same store with ``broken`` deleted)``."""
+    monkeypatch.delenv(NAME_VAR, raising=False)
+    backend, document = request.param
+    with_broken = _store_location(backend=backend, tmp_path=tmp_path, label="with_broken")
+    deleted = _store_location(backend=backend, tmp_path=tmp_path, label="deleted")
+    for location in (with_broken, deleted):
+        asyncio.run(_seed_broken_with_a_dataset(resolve_storage(location)))
+    asyncio.run(resolve_storage(deleted).delete_datasource("broken"))
+    if backend == "sqlite":
+        with transaction(with_broken) as conn:
+            conn.execute("DELETE FROM datasources WHERE name = 'broken'")
+    _write_raw_datasource(backend=backend, location=with_broken, row_name="broken", document=document)
+    return with_broken, deleted
+
+
+async def _graph_dataset_ids(location: str) -> list[str]:
+    clear_cache()
+    return sorted(await get_filtered_ids("MATCH (m:Dataset) RETURN m.id AS id", resolve_storage(location)))
+
+
+class TestADatasourceThatFailsToLoadHoldingDatasets:
+    """A datasource that fails to load reads as one that was deleted, its datasets kept."""
+
+    def test_rest_get_datasets_answers_as_when_deleted(self, broken_with_datasets: tuple[str, str]) -> None:
+        with_broken, deleted = broken_with_datasets
+        resp = _rest(with_broken).get("/datasets")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == _rest(deleted).get("/datasets").json()
+
+    def test_mcp_datasets_summary_answers_as_when_deleted(self, broken_with_datasets: tuple[str, str]) -> None:
+        with_broken, deleted = broken_with_datasets
+        arguments = {"datasource_name": "warehouse", "format": "json"}
+        assert (_mcp(location=with_broken, tool="datasets_summary", arguments=arguments)
+                == _mcp(location=deleted, tool="datasets_summary", arguments=arguments))
+
+    def test_mcp_search_answers_as_when_deleted(self, broken_with_datasets: tuple[str, str]) -> None:
+        with_broken, deleted = broken_with_datasets
+        assert (_mcp_search(location=with_broken, question="checkout orders")
+                == _mcp_search(location=deleted, question="checkout orders"))
+
+    @pytest.mark.skipif(not is_available(), reason="ladybug not installed")
+    def test_the_search_graph_keeps_its_datasets(self, broken_with_datasets: tuple[str, str]) -> None:
+        with_broken, deleted = broken_with_datasets
+        kept = asyncio.run(_graph_dataset_ids(deleted))
+        assert "broken.things" in kept
+        assert asyncio.run(_graph_dataset_ids(with_broken)) == kept
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_live_datasource_entity_loads_only_that_datasource(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    location = _store_location(backend=backend, tmp_path=tmp_path, label="store")
+    storage = resolve_storage(location)
+    for name in ("alpha", "beta", "gamma"):
+        asyncio.run(storage.save_datasource(DatasourceConfig(name=name, type="sqlite", database=":memory:")))
+    loads: list[str] = []
+    get_datasource = storage.get_datasource
+
+    async def counted(name: str) -> DatasourceConfig | None:
+        loads.append(name)
+        return await get_datasource(name)
+
+    monkeypatch.setattr(storage, "get_datasource", counted)
+    assert asyncio.run(storage.live_entity("beta")) == ("datasource", None)
+    assert loads == ["beta"]
+
+
+@pytest.mark.parametrize("broken", BROKEN_DOCUMENTS)
+def test_a_datasource_that_fails_to_load_is_no_live_entity(
+    broken: tuple[str, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(NAME_VAR, raising=False)
+    backend, document = broken
+    location = _store_location(backend=backend, tmp_path=tmp_path, label="store")
+    asyncio.run(_seed_warehouse(resolve_storage(location)))
+    _write_raw_datasource(backend=backend, location=location, row_name="broken", document=document)
+    assert asyncio.run(resolve_storage(location).live_entity("broken")) is None
 
 
 # ---- slayer storage upgrade with an unset variable ---------------------------------

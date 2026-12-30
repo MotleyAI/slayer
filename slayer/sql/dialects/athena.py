@@ -52,7 +52,7 @@ class AthenaDialect(PrestoDialect):
         """Both keys always, never a profile or a role; a results location or a workgroup."""
         warnings = super(PrestoDialect, self).check_connection_fields(datasource)
         if datasource.connection_string:
-            if referenced(datasource, "connection_string"):
+            if referenced(datasource=datasource, field="connection_string"):
                 return warnings
             url = make_url(datasource.connection_string)
             for option in _FOREIGN_IDENTITY:

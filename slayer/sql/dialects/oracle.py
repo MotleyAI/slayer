@@ -1229,7 +1229,7 @@ class OracleDialect(SqlDialect):
         """A host, a user and password, and exactly one of service name and SID; a URL whose TLS matches the host."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            if not referenced(datasource, "connection_string") and _skips_dn_match(make_url(datasource.connection_string)):
+            if not referenced(datasource=datasource, field="connection_string") and _skips_dn_match(make_url(datasource.connection_string)):
                 raise unverified_tls(datasource, reason="turns ssl_server_dn_match off")
             return warnings
         require(datasource, "host", "username", "password")

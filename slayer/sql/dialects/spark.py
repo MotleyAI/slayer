@@ -799,15 +799,15 @@ class SparkDialect(SparkFamilyDialect):
         names impyla (PyHive's Hive dialect takes no connect limit and no CA file) and verifies its TLS."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            if not referenced(datasource, "connection_string"):
+            if not referenced(datasource=datasource, field="connection_string"):
                 _check_url(datasource, make_url(datasource.connection_string))
             return warnings
         require(datasource, "host")
         require_choice(datasource, "transport", choices=_TRANSPORTS)
         require_choice(datasource, "auth_mechanism", choices=_MECHANISMS)
-        if datasource.http_path and datasource.transport != "http" and not referenced(datasource, "transport"):
+        if datasource.http_path and datasource.transport != "http" and not referenced(datasource=datasource, field="transport"):
             raise refusal(datasource, "http_path", reason="http_path applies only with transport: http")
-        if referenced(datasource, "auth_mechanism"):
+        if referenced(datasource=datasource, field="auth_mechanism"):
             return warnings
         if datasource.auth_mechanism == "ldap":
             require(datasource, "username", "password")
