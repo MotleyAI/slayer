@@ -3,7 +3,8 @@
 Read this page if you have JSON queries from SLayer 2.3 to 2.6 whose `population` has `joins` and whose metrics are
 plain aggregations, such as `sum(o.order_total)`, or queries from 2.3 to 2.7 with a metric
 [past an alias](#a-metric-past-an-alias), such as `o.customers.customer_count`. You can skip it if your queries only
-use saved metrics of the aliases themselves. If you only send SQL, read [SLayer SQL](#slayer-sql) first.
+use saved metrics of the aliases themselves, and none of them reads another dataset. If you only send SQL, read
+[SLayer SQL](#slayer-sql) first.
 
 An aggregation over a joined population now counts each row of the aliases it reads once. Before, it counted a row
 once for every row the join matched it with, so a one-to-many join inflated the total.
@@ -28,7 +29,8 @@ This query joins orders to their items. An order has many items.
 | Now | 3029697.8. Each order is added once. |
 
 The same holds for every aggregation, and for one in a filter or an order entry. `count(*)` reads no alias and still
-counts the joined rows. A saved metric, such as `o.total_revenue`, already counted each row once and does not change.
+counts the joined rows. A saved metric, such as `o.total_revenue`, already counted each row once and does not change,
+unless its definition reads another dataset. Then it is a [metric past an alias](#a-metric-past-an-alias).
 
 A query saved in a query-backed dataset changes in the same way. Nothing in your store is rewritten.
 
@@ -36,7 +38,10 @@ A query saved in a query-backed dataset changes in the same way. Nothing in your
 
 A metric of a dataset reached through an alias, such as `count(o.customers.*)` or a saved metric
 `o.customers.customer_count`, now counts only the rows that alias's rows reach. Before, it counted the whole dataset,
-as if the join were not there.
+as if the join were not there. A plain aggregation with a filter or a dimension on another alias was already right.
+
+A saved metric of the alias itself changes in the same way when its definition reads another dataset, such as a
+metric on `orders` defined as `count(customers.id)`.
 
 This query joins orders to the Brooklyn store and counts their customers.
 
@@ -55,8 +60,8 @@ This query joins orders to the Brooklyn store and counts their customers.
 | 2.3 to 2.7 | 1784. Every customer was counted. |
 | Now | 701. Only customers with an order at the Brooklyn store are counted. |
 
-A filter or a dimension on another alias now restricts or groups such a metric through the joined rows. A saved
-metric grouped this way used to fail as reached "by more than one path", or was grouped by the wrong alias's rows.
+A filter or a dimension on another alias now restricts or groups a saved metric through the joined rows too. It
+used to fail as reached "by more than one path", or was grouped by the wrong alias's rows.
 A metric read through a stage that lists the joined rows changes in the same way. Nothing in your store is rewritten.
 
 ## To keep the old figure

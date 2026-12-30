@@ -2036,14 +2036,28 @@ def _resolve_saved_metric(
         parsed, scope=target_scope, bundle=target_bundle, in_filter=False,
         metric_ctx=child,
     )
+    return _read_from_host(
+        _stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host=scope.population,
+        bundle=bundle, host_path=host_path, written_from_host=written_from_host,
+    )
+
+
+def _read_from_host(
+    bound: ValueKey,
+    *,
+    frame: str,
+    host: Optional[SlayerDataset],
+    bundle: ResolvedSourceBundle,
+    host_path: KeyPath | Callable[[], KeyPath],
+    written_from_host: bool,
+) -> ValueKey:
+    """``bound``, bound against the dataset ``frame``, as ``host`` reads it along ``host_path``."""
     route = host_path if callable(host_path) else (lambda: cast(Tuple[str, ...], host_path))
-    bound = _stored_literals(bound) if stored else bound
-    host = scope.population
     if written_from_host and host is not None and (host.joined_aliases or host.carried_aliases) and alias_behind(
             (host, route()), datasets_by_name={**bundle.datasets_by_name, host.name: host}):
         # Past an alias, read back along the written path as the same aggregation written by hand is (Axiom 16).
         return prepend_value_key(bound, host_path=route())
-    return compose_frame(bound, frame=terminal_dataset.name, host_path=route)
+    return compose_frame(bound, frame=frame, host_path=route)
 
 
 def _stored_literals(key: ValueKey) -> ValueKey:

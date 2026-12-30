@@ -30,6 +30,9 @@ S1 = {"name": "s1", "population": joined("emp", "x", join("inner", "dept", "d", 
       "dimensions": ["x.empno"], "distinct_dimension_values": False}
 DEPT_N = [{"dataset": "emp", "metrics": [{"name": "dept_n", "expression": "count(dept.deptno)"},
                                          {"name": "max_dname", "expression": "max(dept.dname)"}]}]
+#: ``BOTH``, and a metric of the alias whose own definition reads past it.
+EVERY = [*BOTH, "m.dept_n"]
+EVERY_IDS = ["saved", "written by hand", "defined past the alias"]
 STATEMENT = ("SELECT {select}AGG(m.rev) FROM scott_model.emp e JOIN (SELECT x.empno, x.sum_sal AS rev "
              "FROM scott_model.emp x JOIN scott_model.dept d ON x.deptno = d.deptno) m ON e.mgr = m.empno{rest}")
 
@@ -94,11 +97,11 @@ async def test_a_stage_operand_that_itself_joins(scott: SlayerQueryEngine, backe
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("metric", BOTH, ids=["saved", "written by hand"])
+@pytest.mark.parametrize("metric", EVERY, ids=EVERY_IDS)
 async def test_grouped_by_another_aliass_field(scott: SlayerQueryEngine, backend: str, metric: str) -> None:
     """Each job's employees' managers' departments."""
     response = await _run(scott, {"population": _self(), "dimensions": ["e.job"], "metrics": [metric],
-                                  "order": _asc("e.job")})
+                                  "order": _asc("e.job"), "extensions": DEPT_N})
     assert_rows(response, [("ANALYST", 1), ("CLERK", 3), ("MANAGER", 1), ("SALESMAN", 1)], backend=backend)
     assert _associated(response) == [["e.job"]]
 
@@ -239,18 +242,19 @@ async def test_ungrouped_under_the_error_mode(scott: SlayerQueryEngine, backend:
 # Every position
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
-@pytest.mark.parametrize("metric", BOTH, ids=["saved", "written by hand"])
+@pytest.mark.parametrize("metric", EVERY, ids=EVERY_IDS)
 async def test_as_a_filter(scott: SlayerQueryEngine, backend: str, metric: str) -> None:
     response = await _run(scott, {"population": _self(), "dimensions": ["e.job"], "metrics": [metric],
-                                  "filters": [f"{metric} > 1"]})
+                                  "filters": [f"{metric} > 1"], "extensions": DEPT_N})
     assert_rows(response, [("CLERK", 3)], backend=backend)
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("metric", BOTH, ids=["saved", "written by hand"])
+@pytest.mark.parametrize("metric", EVERY, ids=EVERY_IDS)
 async def test_as_an_order_key(scott: SlayerQueryEngine, backend: str, metric: str) -> None:
     response = await _run(scott, {"population": _self(), "dimensions": ["e.job"], "metrics": [metric],
-                                  "order": [{"field": metric, "direction": "desc"}], "limit": 1})
+                                  "order": [{"field": metric, "direction": "desc"}], "limit": 1,
+                                  "extensions": DEPT_N})
     assert_rows(response, [("CLERK", 3)], backend=backend)
 
 
@@ -296,6 +300,13 @@ async def test_a_stored_relationship_past_a_carried_alias(scott: SlayerQueryEngi
     response = await _run(scott, [stage, {"population": "s2", "metrics": ["s2.m.emp_to_dept.dept_count",
                                                                          "s2.m.emp_count"]}])
     assert_rows(response, [(1, 1)], backend=backend)
+
+
+@MODULE_LOOP
+async def test_a_relationship_walked_backwards_past_a_carried_alias(scott: SlayerQueryEngine, backend: str) -> None:
+    stage = _raw("s2", dept_emp("inner", on="e.deptno = d.deptno AND e.job = 'PRESIDENT'"), "e.ename")
+    response = await _run(scott, [stage, {"population": "s2", "metrics": ["s2.d.emp.emp_count", "s2.d.dept_count"]}])
+    assert_rows(response, [(3, 1)], backend=backend)
 
 
 @MODULE_LOOP
