@@ -1381,6 +1381,17 @@ class SqlDialect(BaseModel):
         """A column as SLayer reads it; default: as stored."""
         return column
 
+    #: Type names holding a currency amount that reads as a number only through ``read_field`` (lower case).
+    money_db_types: ClassVar[frozenset[str]] = frozenset()
+
+    def is_money_db_type(self, db_type: Optional[str]) -> bool:
+        """Whether a column of ``db_type`` holds a currency amount read through ``read_field``."""
+        return bool(db_type) and db_type.strip().lower() in self.money_db_types
+
+    def read_field(self, value: Expression, *, money: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        """A field's whole read, ``money`` per ``is_money_db_type``; default: as read."""
+        return value
+
     def read_list_position(self, column: Expression) -> Expression:
         """A list element's position column as SLayer reads it; default: as its relation names it."""
         return column
@@ -1717,15 +1728,18 @@ class SqlDialect(BaseModel):
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
         temporal: Optional[DataType] = None,  # NOSONAR(S1172) — hook parameter read by dialect overrides
+        decimal: bool = False,
     ) -> Expression:
         """An author's ``CAST`` / ``TRY_CAST``, one meaning on every dialect; ``source``: ``CastKey.numeric_source``,
-        ``temporal``: ``CastKey.temporal_source``."""
+        ``temporal``: ``CastKey.temporal_source``, ``decimal``: ``CastKey.decimal_source``."""
         if to.is_type(exp.DataType.Type.BOOLEAN) and source is not None:
             return self.number_to_boolean(value)
         length = text_length(to)
         if length is not None:
             return self.build_varchar_cast(value, length)
         parts = decimal_parts(to)
+        if parts == (None, None):
+            return self._bare_decimal_cast(value, to, source=source, try_=try_, decimal=decimal)
         if parts is not None:
             precision, scale = parts[0] or DEFAULT_DECIMAL_PRECISION, parts[1] or 0
             if to.is_type(exp.DataType.Type.DECIMAL) and None in parts:
@@ -1737,6 +1751,22 @@ class SqlDialect(BaseModel):
         if source is DataType.FLOAT and integer and not self.number_cast_rounds:
             value = self.round_half_away(value, 0)
         return self.build_try_cast(value, to) if try_ else self.build_cast(value, to)
+
+    def _bare_decimal_cast(
+        self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool, decimal: bool,
+    ) -> Expression:
+        """A bare ``DECIMAL`` / ``NUMERIC``: a ``Decimal`` unchanged, else ``DECIMAL(38, 9)``; a vendor decimal type
+        (``BIGNUMERIC``) keeps the database's own conversion."""
+        if to.this is exp.DataType.Type.BIGDECIMAL:
+            return self.build_try_cast(value, to) if try_ else self.build_cast(value, to)
+        if decimal:
+            text = number_literal_text(value)
+            return value if text is None else self.exact_decimal_literal(value, Decimal(text))
+        precision, scale = FIXED_DECIMAL_PRECISION, FIXED_DECIMAL_SCALE
+        fixed = (self.decimal_type(precision, scale) if to.this is exp.DataType.Type.DECIMAL
+                 else exp.DataType(this=to.this, expressions=[exp.DataTypeParam(this=lit(precision)),
+                                                              exp.DataTypeParam(this=lit(scale))]))
+        return self.build_decimal_cast(value, fixed, precision=precision, scale=scale, source=source, try_=try_)
 
     def build_varchar_cast(self, value: Expression, length: int) -> Expression:
         """A cast to ``VARCHAR(length)``: the first ``length`` characters."""

@@ -18,6 +18,7 @@ from tests._cast_fixtures import (
     CAST_MATRIX_IDS,
     CastCase,
     as_bool,
+    assert_cast_type,
     assert_cast_value,
     casts_engine,
     check_author_casts,
@@ -56,6 +57,7 @@ async def duckdb_engine():
 async def _check(engine: SlayerQueryEngine, case: CastCase) -> None:
     resp = await engine.execute(q(metrics=[m(f"max({case.expr})")]))
     assert_cast_value(single(resp), case.expected, where=f"{case.expr}\n{resp.sql}")
+    assert_cast_type(resp.column_types.get("v"), case)
 
 
 async def _every_case(engine: SlayerQueryEngine, *, exact_decimals: bool) -> None:
@@ -168,11 +170,38 @@ class TestEmission:
                          dialect=dialect)
         assert re.search(r"\b(SUBSTR|SUBSTRING|LEFT)\(", sql, re.IGNORECASE), sql
 
-    async def test_bigquery_bare_decimal_has_scale_zero(self) -> None:
-        sql = await emit(q(dimensions=["orders.id", {"field": "CAST(orders.amount AS DECIMAL)", "alias": "x"}]),
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
+    @pytest.mark.parametrize(("bare", "explicit"), [
+        ("CAST(orders.amount AS NUMERIC)", "CAST(orders.amount AS NUMERIC(38,9))"),
+        ("CAST(orders.amount AS DECIMAL)", "CAST(orders.amount AS DECIMAL(38,9))"),
+        ("orders.amount::numeric", "orders.amount::numeric(38,9)"),
+        ("TRY_CAST(orders.amount AS NUMERIC)", "TRY_CAST(orders.amount AS NUMERIC(38,9))"),
+    ])
+    async def test_a_bare_decimal_over_a_double_is_decimal_38_9(self, dialect: str, bare: str, explicit: str) -> None:
+        def sql_of(expr: str):
+            return emit(q(dimensions=["orders.id", {"field": expr, "alias": "x"}]), dialect=dialect)
+        assert await sql_of(bare) == await sql_of(explicit)
+
+    async def test_bigquery_bare_bignumeric_keeps_bigquery_conversion(self) -> None:
+        sql = await emit(q(dimensions=["orders.id", {"field": "CAST(orders.amount AS BIGNUMERIC)", "alias": "x"}]),
                          dialect="bigquery")
-        assert "CAST(ROUND(orders.amount, 0) AS BIGNUMERIC)" in sql, sql
-        assert not re.search(r"\b(BIG)?NUMERIC\(", sql, re.IGNORECASE), sql
+        assert "AS BIGNUMERIC)" in sql, sql
+        assert "ROUND(orders.amount, 0)" not in sql, sql
+
+    async def test_mysql_bare_unsigned_decimal(self) -> None:
+        def sql_of(type_text: str):
+            return emit(q(dimensions=["orders.id", {"field": f"CAST(orders.price AS {type_text})", "alias": "x"}]),
+                        dialect="mysql")
+        bare = await sql_of("DECIMAL UNSIGNED")
+        assert "DECIMAL(38, 9) UNSIGNED" in bare, bare
+        assert bare == await sql_of("DECIMAL(38,9) UNSIGNED")
+
+    @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
+    async def test_an_omitted_scale_is_zero(self, dialect: str) -> None:
+        def sql_of(type_text: str):
+            return emit(q(dimensions=["orders.id", {"field": f"CAST(orders.amount AS {type_text})", "alias": "x"}]),
+                        dialect=dialect)
+        assert await sql_of("DECIMAL(5)") == await sql_of("DECIMAL(5,0)")
 
     async def test_snowflake_decimal_scale_is_kept(self) -> None:
         sql = await emit(q(dimensions=["orders.id", {"field": "CAST(orders.amount AS DECIMAL(10,2))", "alias": "x"}]),

@@ -170,10 +170,17 @@ class CastCase(BaseModel):
     expected: Any
     #: Needs exact DECIMAL arithmetic beyond a double (not SQLite).
     exact: bool = False
+    #: The planned type of ``max(expr)``, when pinned.
+    datatype: DataType | None = None
 
 
-def _c(expr: str, expected: Any, *, exact: bool = False) -> CastCase:
-    return CastCase(expr=expr, expected=expected, exact=exact)
+def _c(expr: str, expected: Any, *, exact: bool = False, datatype: DataType | None = None) -> CastCase:
+    return CastCase(expr=expr, expected=expected, exact=exact, datatype=datatype)
+
+
+def _dec(expr: str, expected: str | None) -> CastCase:
+    """A bare decimal cast: its value, typed ``Decimal``."""
+    return _c(expr, None if expected is None else Decimal(expected), datatype=DataType.DECIMAL)
 
 
 AUTHOR_CAST_CASES: list[CastCase] = [
@@ -196,10 +203,18 @@ AUTHOR_CAST_CASES: list[CastCase] = [
     _c("CAST('12.345' AS DECIMAL(10,2))", 12.35),
     _c("CAST(-12.345 AS NUMERIC(10,2))", -12.35),
     _c("CAST(' 1.2345e1 ' AS DECIMAL(10,2))", 12.35),
-    _c("CAST(12.5 AS DECIMAL)", 13),
-    _c("CAST(12.4 AS NUMERIC)", 12),
-    _c("CAST(-12.5 AS DECIMAL)", -13),
+    _dec("CAST(12.5 AS DECIMAL)", "12.5"),
+    _dec("CAST(12.4 AS NUMERIC)", "12.4"),
+    _dec("CAST(-12.5 AS DECIMAL)", "-12.5"),
+    _dec("CAST('0.125' AS NUMERIC)", "0.125"),
+    _dec("CAST(CAST(2.55 AS DOUBLE) AS NUMERIC)", "2.55"),
+    _dec("CAST('0.1234567891234' AS NUMERIC)", "0.123456789"),
+    _dec("CAST(12 AS DECIMAL)", "12"),
+    _dec("12.5::numeric", "12.5"),
+    _c("CAST(CAST(2.5 AS DOUBLE) AS NUMERIC)::INT", 3),
+    _c("CAST(CAST(2.4999999999 AS DOUBLE) AS NUMERIC)::INT", 3),
     _c("CAST(12.5 AS DECIMAL(5))", 13),
+    _c("CAST(12.4 AS NUMERIC(5))", 12),
     _c(f"CAST('{10 ** 37}' AS DECIMAL(38,0))", 10 ** 37, exact=True),
     _c("CAST('0.5' AS DECIMAL(38,30))", 0.5, exact=True),
     _c("CAST('abcdef' AS VARCHAR(3))", "abc"),
@@ -236,6 +251,9 @@ TRY_CAST_ROUNDING_CASES: list[CastCase] = [
     _c("TRY_CAST('12.345' AS DECIMAL(10,2))", 12.35),
     _c("TRY_CAST(12345.6 AS DECIMAL(3,1))", None),
     _c("TRY_CAST(1e40 AS DECIMAL(38,0))", None),
+    _dec("TRY_CAST('12.5' AS DECIMAL)", "12.5"),
+    _dec("TRY_CAST('abc' AS NUMERIC)", None),
+    _dec("TRY_CAST('1e30' AS NUMERIC)", None),
 ]
 CAST_MATRIX = [*AUTHOR_CAST_CASES, *TRY_CAST_ROUNDING_CASES]
 CAST_MATRIX_IDS = [c.expr for c in CAST_MATRIX]
@@ -248,7 +266,7 @@ def assert_cast_value(actual: Any, expected: Any, *, where: str) -> None:
     assert actual is not None, f"{where}: expected {expected!r}, got NULL"
     if isinstance(expected, str):
         assert actual == expected, f"{where}: expected {expected!r}, got {actual!r}"
-    elif isinstance(expected, int):
+    elif isinstance(expected, (int, Decimal)):
         assert not isinstance(actual, str), f"{where}: expected a number, got {actual!r}"
         assert Decimal(str(actual)) == Decimal(expected), f"{where}: expected {expected}, got {actual!r}"
     else:
@@ -256,19 +274,34 @@ def assert_cast_value(actual: Any, expected: Any, *, where: str) -> None:
         assert math.isclose(float(actual), expected, abs_tol=1e-9), f"{where}: expected {expected}, got {actual!r}"
 
 
+def assert_cast_type(actual: DataType | None, case: CastCase) -> None:
+    if case.datatype is not None:
+        assert actual is case.datatype, f"{case.expr}: expected type {case.datatype}, got {actual}"
+
+
+#: Rows per query: a text-to-DECIMAL cast is ~90 KB of SQL on Trino, whose limit is 1 MB (DEV-2929 shrinks it).
+_CAST_BATCH = 8
+
+
 async def check_author_casts(engine: SlayerQueryEngine, *, dataset: str, exact_decimals: bool = True) -> None:
-    """Every ``CAST_MATRIX`` row as ``max(expr)`` in one query over any non-empty ``dataset``."""
+    """Every ``CAST_MATRIX`` row as ``max(expr)``, ``_CAST_BATCH`` per query, over any non-empty ``dataset``."""
     cases = [c for c in CAST_MATRIX if exact_decimals or not c.exact]
-    metrics = [{"metric": f"max({c.expr})", "alias": f"c{i}"} for i, c in enumerate(cases)]
-    resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": metrics}))
-    assert len(resp.data) == 1, resp.data
     problems = []
-    for i, case in enumerate(cases):
-        try:
-            assert_cast_value(resp.data[0][f"c{i}"], case.expected, where=case.expr)
-        except AssertionError as exc:
-            problems.append(str(exc))
-    assert not problems, "\n".join(problems) + f"\nSQL:\n{resp.sql}"
+    for start in range(0, len(cases), _CAST_BATCH):
+        batch = cases[start:start + _CAST_BATCH]
+        metrics = [{"metric": f"max({c.expr})", "alias": f"c{i}"} for i, c in enumerate(batch)]
+        resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": metrics}))
+        assert len(resp.data) == 1, resp.data
+        failed = []
+        for i, case in enumerate(batch):
+            try:
+                assert_cast_value(resp.data[0][f"c{i}"], case.expected, where=case.expr)
+                assert_cast_type(resp.column_types.get(f"c{i}"), case)
+            except AssertionError as exc:
+                failed.append(str(exc))
+        if failed:
+            problems.append("\n".join(failed) + f"\nSQL:\n{resp.sql}")
+    assert not problems, "\n\n".join(problems)
 
 
 #: Where the database reads no exponent in a cast to DECIMAL: an exponent outside INT, and CHAR input.
@@ -364,6 +397,8 @@ CASTS_COLUMN_CASES: list[tuple[str, dict[int, Any]]] = [
     ("CAST(casts.d AS INT)", {1: 3, 2: -3, 3: 2, 4: 3}),
     ("CAST(casts.s AS VARCHAR(2))", {1: "ab", 2: "ña", 3: "ab", 4: None}),
     ("TRY_CAST(casts.r AS INT)", {1: 2, 2: 2, 3: -3, 4: None}),
+    ("CAST(casts.r AS NUMERIC)", {1: 1.5, 2: 2.0, 3: -2.6, 4: None}),
+    ("casts.r::numeric::int", {1: 2, 2: 2, 3: -3, 4: None}),
 ]
 
 
