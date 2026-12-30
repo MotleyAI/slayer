@@ -3680,8 +3680,7 @@ def _datasets_show(storage: StorageBackend, args) -> None:
 
 
 def _datasets_create(storage, args) -> None:
-    with open(args.file) as f:
-        data = yaml.safe_load(f)
+    data = parse_document_text(Path(args.file).read_text(encoding="utf-8"))
     # Route through engine.save_model so query-backed datasets get cache
     # populated (and user-supplied cache fields are rejected).
     engine = SlayerQueryEngine(storage=storage)
@@ -3749,7 +3748,7 @@ def _semantic_models_create(storage: StorageBackend, args) -> None:
 def _semantic_models_edit(storage: StorageBackend, args) -> None:
     metrics = None
     if args.metrics:
-        metrics = yaml.safe_load(Path(args.metrics).read_text(encoding="utf-8"))
+        metrics = parse_document_text(Path(args.metrics).read_text(encoding="utf-8"))
         if not isinstance(metrics, list):
             _fail("--metrics must hold a list of metrics.")
     edits = {"description": args.description} if args.description is not None else {}

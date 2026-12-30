@@ -13,7 +13,7 @@ import duckdb
 import pytest
 import yaml
 
-from slayer.core.document_text import without_vendor
+from slayer.core.document_text import parse_document_text, without_vendor
 from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import SlayerError
 from slayer.core.format import NumberFormat, NumberFormatType
@@ -764,11 +764,25 @@ async def test_nested_non_finite_number(tmp_path: Path, monkeypatch: pytest.Monk
     await _assert_extension_refused(tmp_path, monkeypatch, f"{{stats: {{ratio: {value}}}}}")
 
 
-@pytest.mark.parametrize("data", ["{log: {at: 2024-01-01T00:00:00Z}}", "{codes: {1: one}}"],
-                         ids=["timestamp", "non-string-key"])
-async def test_nested_timestamp_or_non_string_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: str) -> None:
-    """Nested timestamp or non-string key."""
-    await _assert_extension_refused(tmp_path, monkeypatch, data)
+async def test_nested_timestamp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nested timestamp."""
+    await _assert_extension_refused(tmp_path, monkeypatch, "{log: {at: 2024-01-01T00:00:00Z}}")
+
+
+async def test_a_plain_number_key_under_data_reads_as_its_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage, result = await _extension_import(tmp_path, monkeypatch, "{codes: {1: one}}")
+    assert result.stored == ["sales"]
+    text = await storage.get_semantic_model_text("sales", DS)
+    assert text is not None
+    assert vendors(ds_of(parse_document_text(text), "orders")) == [("ACME", {"codes": {"1": "one"}})]
+
+
+async def test_an_int_tagged_key_under_data_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage, result = await _extension_import(tmp_path, monkeypatch, "{codes: {!!int 1: one}}")
+    text = refusal_text(result, "sales.yaml")
+    assert "line 11" in text
+    assert "a mapping key must be a string" in text
+    assert await storage.list_semantic_models(DS) == []
 
 
 @pytest.mark.parametrize("data", ["[1, 2]", "text"])
