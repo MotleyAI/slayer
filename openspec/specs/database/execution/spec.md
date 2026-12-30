@@ -1251,6 +1251,12 @@ A datasource's connection fields SHALL be checked by one rule set, applied when 
 and again when it connects, and both SHALL raise the same typed SLayer error. The error SHALL name the
 datasource, its type and each offending field, and SHALL NOT contain any field's value.
 
+When the datasource is saved, a field whose value holds a `${NAME}` reference SHALL count as set for every
+rule about which fields are set, and no rule about the form of its value (a URL that parses, a value from a
+list of choices, a pattern) SHALL be applied to it. When the datasource connects, its references SHALL be
+resolved first: an unset variable SHALL be reported as such, naming the datasource and the variables, before
+any rule is applied; then the whole rule set SHALL be applied to the resolved values.
+
 For a `databricks`, `oracle`, `athena`, `presto` or `spark` datasource with no `connection_string`,
 the check SHALL refuse:
 - a required field that is missing;
@@ -1336,6 +1342,36 @@ NOT appear in the datasource's printed form.
   fields and once with a `connection_string`, and each is saved and is used to connect
 - **THEN** all four are refused with the same typed error naming `ca_certificate`, and no engine is
   built
+
+#### Scenario: A referenced connection string saves on every type
+- **WHEN** a datasource of each type with a dialect, presto, oracle, redshift, athena, motherduck and spark
+  included, is saved with `connection_string: ${DB_URL}`, with `DB_URL` unset
+- **THEN** each save succeeds and stores `${DB_URL}`
+
+#### Scenario: A referenced value skips its form check at save
+- **WHEN** a spark datasource is saved with `transport: ${SPARK_TRANSPORT}`, and a motherduck datasource
+  with `region: ${MD_REGION}`
+- **THEN** both saves succeed
+
+#### Scenario: A reference counts as set
+- **WHEN** a databricks datasource with `http_path: ${HTTP_PATH}` and every other required field is saved
+- **THEN** it is not refused for a missing `http_path`
+
+#### Scenario: A malformed literal is still refused at save
+- **WHEN** a presto datasource is saved with `connection_string: not a url`, and a spark datasource with
+  `transport: carrier-pigeon`
+- **THEN** both saves are refused as before
+
+#### Scenario: A malformed resolved value is refused at connect
+- **WHEN** a presto datasource saved with `connection_string: ${DB_URL}` connects with `DB_URL` set to
+  `not a url`
+- **THEN** it is refused with the same typed error a save of that literal raises, and no connection is
+  attempted
+
+#### Scenario: An unset variable is reported before the field rules
+- **WHEN** a databricks datasource saved with `http_path: ${UNSET_HTTP_PATH}` connects with that variable
+  unset
+- **THEN** the error names the datasource and `UNSET_HTTP_PATH` as unset, and no field rule is reported
 
 ### Requirement: New connection fields are additive in storage
 The connection fields introduced with these types SHALL be optional, SHALL be stored under their own

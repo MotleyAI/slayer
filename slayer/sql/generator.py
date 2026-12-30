@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, InstanceOf
 from slayer.core.errors import (
     AggregationNotAllowedError,
     MaterialisationStageError,
+    RenderContextMissingFacilityError,
     DatasetFieldCycleError,
     DatasetFilterCycleError,
     QueryBackedCycleError,
@@ -310,6 +311,23 @@ def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: C
         isinstance(other, TimeTruncKey) and other != member and other.source == member.source
         and nests_into(other.granularity, member.granularity)
         for other in (slot_of(f.column).key for f in fills if f is not fill))
+
+
+def _crossed(union: Expression, *, columns: Sequence[str], filled: Mapping[str, Expression],
+             sources: Sequence[Expression]) -> exp.Select:
+    """Each filled column's values crossed with ``union``'s distinct tuples of the other columns; with no other
+    column, with the unit, even over no rows."""
+    crossed = exp.Select().select(*(
+        (filled[c] if c in filled else relation_column(c, relation="_tuples")).as_(c, quoted=True)
+        for c in columns)).distinct()
+    rest = list(sources)
+    if all(c in filled for c in columns):
+        crossed = crossed.from_(rest.pop(0))
+    else:
+        crossed = crossed.from_(exp.Subquery(this=union.copy(), alias=exp.TableAlias(this=exp.to_identifier("_tuples"))))
+    for source in rest:
+        crossed = crossed.join(source, join_type="CROSS")
+    return crossed
 
 
 def _supply_union(branches: Sequence[Expression], *, keyed: bool) -> Expression:
@@ -4882,13 +4900,13 @@ class SQLGenerator:
             for sid in dims
         ]), dialect=self._dialect)
         key_values = {slots_by_id[sid].key: relation_column(key_names[sid], relation=keys) for sid in dims}
+        base_select, locals_ = self._supplied_locals(
+            local=local, base_select=base_select, host=host, cell=key_values, carried=planned_query.carried,
+            slots_by_id=slots_by_id, bundle=bundle, allocator=allocator)
         wrapped = exp.Select().select(
             *(relation_column(key_names[sid], relation=keys).as_(alias, quoted=True)
               for sid in dims for alias in aliases_by_slot_id[sid]),
-            *(self._row_supply_local(
-                slots_by_id[sid], column=relation_column(alias, relation=host), carried=sid in planned_query.carried,
-                cell=key_values, bundle=bundle,
-            ).as_(alias, quoted=True) for sid, alias in local),
+            *locals_,
         ).from_(keys)
         wrapped = _keys_joined_to_host(wrapped, host=host, on=on)
         ctes = [
@@ -5055,13 +5073,7 @@ class SQLGenerator:
             filled[column] = _wrap_cast_for_type(
                 dialect=self._dialect, expr=value, dt=self._dialect.declared_cast_type(slot.type))
             sources.append(exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier(alias))))
-        tuples = exp.Subquery(this=union.copy(), alias=exp.TableAlias(this=exp.to_identifier("_tuples")))
-        crossed = exp.Select().select(*(
-            (filled[c] if c in filled else relation_column(c, relation="_tuples")).as_(c, quoted=True)
-            for c in columns)).distinct().from_(tuples)
-        for source in sources:
-            crossed = crossed.join(source, join_type="CROSS")
-        return exp.union(union, crossed, distinct=True)
+        return exp.union(union, _crossed(union=union, columns=columns, filled=filled, sources=sources), distinct=True)
 
     def _spine_crossed(
         self, *, union: Expression, tuple_names: List[str], buckets: List[Tuple[str, Any]],
@@ -5081,6 +5093,53 @@ class SQLGenerator:
             *(relation_column(n, relation="_buckets").as_(n, quoted=True) for n, _ in buckets),
         ).distinct().from_(tuples).join(
             exp.Subquery(this=series, alias=exp.TableAlias(this=exp.to_identifier("_buckets"))), join_type="CROSS")
+
+    def _supplied_locals(
+        self, local: Sequence[Tuple[str, str]], *, base_select: exp.Select, host: str, cell: Mapping[Any, Expression],
+        carried: Any, slots_by_id: Dict[str, ValueSlot], bundle: ResolvedSourceBundle, allocator: Any,
+    ) -> Tuple[exp.Select, List[Expression]]:
+        """Each host value of a row-supply cell, read where the host has the cell, else as the cell's empty value; and
+        the host's base, marking its cells present when a value needs it."""
+        empties = {sid: e for sid, _ in local if (e := self._empty_cell_value(
+            slot=slots_by_id[sid], cell=cell, bundle=bundle)) is not None}
+        present = allocator.allocate("_present") if empties else ""
+        if empties:
+            base_select = base_select.select(exp.Literal.number(1).as_(present, quoted=True), copy=True)
+        out: List[Expression] = []
+        for sid, alias in local:
+            value = self._row_supply_local(slot=slots_by_id[sid], column=relation_column(alias, relation=host),
+                                           carried=sid in carried, cell=cell, bundle=bundle)
+            if sid in empties:
+                absent = exp.Is(this=relation_column(present, relation=host), expression=exp.Null())
+                value = exp.Case(ifs=[exp.If(this=absent, true=empties[sid])], default=value)
+            out.append(exp.Alias(this=value, alias=exp.to_identifier(alias, quoted=True)))
+        return base_select, out
+
+    def _empty_cell_value(
+        self, slot: ValueSlot, *, cell: Mapping[Any, Expression], bundle: ResolvedSourceBundle,
+    ) -> Optional[Expression]:
+        """A constant or a composite over aggregates in a cell with no rows: evaluated over each aggregate's empty
+        value and the cell's keys (semantics Axiom 4); ``None`` for any other slot, or one that does not render so."""
+        key = slot.key
+        if isinstance(key, AggregateKey) or slot.is_dimension or not (
+                is_slot_composite(key) or isinstance(key, LiteralKey)):
+            return None
+        aggregates = [k for k in walk_value_keys(key) if isinstance(k, AggregateKey)]
+        if any(isinstance(k, (TransformKey, WindowKey)) for k in walk_value_keys(key)):
+            return None
+        values: Dict[Any, Expression] = dict(cell)
+        for agg in aggregates:
+            owner = aggregation_owner(root=bundle.population, source=agg.source,
+                                      datasets_by_name=bundle.datasets_by_name)
+            empty = self._empty_value_expr(empty_value(agg=agg.agg, definition=aggregation_definition(
+                owner=owner, agg=agg.agg)))
+            values[agg] = exp.Null() if empty is None else empty
+        try:
+            rendered = render_value_key(key=key, ctx=RenderContext(
+                dialect=self._dialect, field_type=self._current_field_types(), dimension_values=values))
+        except RenderContextMissingFacilityError:
+            return None
+        return _wrap_cast_for_type(dialect=self._dialect, expr=rendered, dt=slot_cast_type(slot, dialect=self._dialect))
 
     def _with_empty(self, value: Expression, *, slot: ValueSlot, bundle: ResolvedSourceBundle) -> Expression:
         """``value`` with a missing cell read as the slot's empty value (Axiom 4)."""

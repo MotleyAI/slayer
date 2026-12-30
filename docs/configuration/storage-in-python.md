@@ -61,6 +61,8 @@ The base class runs the shared checks. Your backend implements only the hooks be
 - **Without the ontology hooks**, the store lists no ontologies, and any ontology operation fails the same way.
 - **If names are case-insensitive in your store**, as file names are, set `_ids_collide_as_filenames = True`. Then call
   `await self.check_datasource_id_collision(datasource.name)` at the top of `_save_datasource_impl`.
+- **`get_datasource`** returns the datasource as stored, its `${NAME}` references unresolved. A datasource whose
+  references were resolved, such as a client's `client.datasource`, is refused by `save_datasource`.
 - **`save_datasets`** saves many datasets and returns the ones that failed. By default it saves them one by one.
 
 ## Access-filtered storage

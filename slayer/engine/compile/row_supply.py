@@ -97,6 +97,8 @@ class SupplyTyping(BaseModel):
     associates: bool = True
     #: The stage's spine buckets (none off the spine).
     buckets: Tuple[ValueKey, ...] = ()
+    #: The stage lists filled dimensions: its rows are a supply of their own (semantics 12.6).
+    filled: bool = False
 
     @property
     def datasets(self) -> Dict[str, SlayerDataset]:
@@ -493,7 +495,7 @@ def row_plan(*, metrics: Sequence[ValueKey], keys: Sequence[ValueKey], typing: S
         return RowPlan(base=base, supplied=True, row_sources=sources, product=len(anchor_datasets) > 1,
                        anchor=single)
     if _own_cells(branches):
-        return RowPlan(base=homes[0], supplied=not lower, row_sources=sources, anchor=anchor.single)
+        return RowPlan(base=homes[0], supplied=not lower or typing.filled, row_sources=sources, anchor=anchor.single)
     base = single or _supplied_base(branches, anchor_datasets=anchor_datasets, anchor=anchor)
     return RowPlan(base=base, supplied=True, row_sources=sources or (base,), product=len(anchor_datasets) > 1,
                    anchor=single)
@@ -595,6 +597,7 @@ def stage_typing(prebound: PreboundQuery, *, homes: AggregateHomes, host: Slayer
         projected_td_keys=prebound.time_dimension_keys, active_bucket=prebound.main_time_key,
         associates=prebound.mode_policy.associates,
         buckets=spine_buckets(grain, host=host, datasets_by_name=bundle.datasets_by_name) if spine else (),
+        filled=bool(prebound.dimension_fills),
     )
 
 

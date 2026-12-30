@@ -384,13 +384,14 @@ A **filled** inner level counts the empty cells too. Two kinds of key fill:
 |-----|--------------------|
 | A [time spine](time.md#time-spine) bucket, such as `date_trunc('day', time_spine.timestamp)` | Every bucket from the spine's start to its end. |
 | `fill(k, V)` | Every distinct non-NULL value of the field `V`, from a dataset or a stage. Filters on `V`'s dataset, and on datasets it reaches many-to-one, apply. |
+| `fill(k)` | Every distinct non-NULL value of `k` over its dataset's rows. `k` can be any row-level expression. |
 
 `avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id, customers.id))), 0))` averages the
 customer totals, a customer without orders counting as 0. An empty cell gets the inner aggregation's empty value: 0 for counts, `[]` for `collect`, NULL
 otherwise. A fill changes the metric's value, never the result's rows.
 
-`fill` works only on an inner level. To return every value as a row, name a `population` or use a spine time
-dimension.
+To return every value as a row, write `fill` in the query's dimensions instead: see
+[List every value as a row](queries.md#list-every-value-as-a-row).
 
 ### Operators
 
