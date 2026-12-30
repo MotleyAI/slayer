@@ -111,6 +111,7 @@ VERSION_READERS: tuple[str, ...] = (
     "tests/test_law_database_door.py",
     "tests/test_law_dataset_key_twins.py",
     "tests/test_law_ingest_door.py",
+    "tests/test_law_one_text_reader.py",
     "tests/test_law_removal_tripwire.py",
     "tests/test_law_resource_ownership.py",
     "tests/test_law_search_checks_off_loop.py",

@@ -16,7 +16,7 @@ typed literal is cast to `TIMESTAMP(0)`.
   input that runs the suite on one release or on every release in range.
 - The nightly `sqlglot-latest` job and SLayer's handling of `AGG` parsed as a generic call are removed: every release
   in range parses `AGG` as `exp.Agg`.
-- `architecture/system.arc42.md` §3 gains principle 18, one behaviour per SLayer version.
+- `architecture/system.arc42.md` §3 gains principle 19, one behaviour per SLayer version.
 
 ## Capabilities
 

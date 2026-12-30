@@ -151,10 +151,10 @@ client's read check hits on every DEV-2804 ClickHouse keyed restriction.
     unreachable `exp.Anonymous` branch, which reverses decision 9. (user)
 21. Rejected (codex): MariaDB live coverage, because MariaDB is not Tier-1 and follows the MySQL dialect. Also
     rejected: the claim that removing `sqlglot-latest` loses the scheduled newest check, because `latest-deps.yml` has
-    its own schedule; and naming the enforcement mechanism in principle 18, because arc42 principles carry no
+    its own schedule; and naming the enforcement mechanism in principle 19, because arc42 principles carry no
     mechanisms and the wording is approved.
 
-Principles that apply: system §3.4 (AST-built SQL) and §3.18 (new); sql §3.1 (AST end to end: pins return AST with
+Principles that apply: system §3.4 (AST-built SQL) and §3.19 (new); sql §3.1 (AST end to end: pins return AST with
 typed operands), §3.2 (every pin lives in `dialects/`), §3.9 (fail closed: R3), §3.14 (emitted types are logical
 types: E2 casts stay 64-bit, per `sql/statement-assembly` "A cast to INT is 64-bit").
 

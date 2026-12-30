@@ -90,7 +90,7 @@
 
 ## 7. Architecture and gates
 
-- [x] 7.1 `architecture/system.arc42.md` §3: add item 18 verbatim from design decision 5. Verify: `poetry run
+- [x] 7.1 `architecture/system.arc42.md` §3: add item 19 verbatim from design decision 5. Verify: `poetry run
   la-arch-check` passes.
 - [x] 7.2 Run the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`,
   `poetry run basedpyright` against its baseline) and `poetry run ruff check slayer/ tests/`. Verify: all pass.

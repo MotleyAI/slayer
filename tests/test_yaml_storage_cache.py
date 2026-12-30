@@ -552,7 +552,7 @@ async def test_an_old_document_is_not_cached(storage: YAMLStorage, monkeypatch: 
     # An older document upgrades in memory on every load until it is stored upgraded.
     await storage.get_dataset("m", data_source="ds")
     assert path not in storage._dataset_cache
-    loads = _install_counter(monkeypatch, _yaml_storage.yaml, "safe_load")
+    loads = _install_counter(monkeypatch, _yaml_storage, "parse_document_text")
     await storage.get_dataset("m", data_source="ds")
     assert loads["n"] == 1
 
@@ -562,7 +562,7 @@ async def test_an_old_document_is_not_cached(storage: YAMLStorage, monkeypatch: 
 
 async def test_datasource_hit_skips_parse(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="db"))
-    loads = _install_counter(monkeypatch, _yaml_storage.yaml, "safe_load")
+    loads = _install_counter(monkeypatch, _yaml_storage, "parse_document_text")
     assert await storage.get_datasource("pg") is not None
     assert await storage.get_datasource("pg") is not None
     assert loads["n"] == 1
@@ -601,7 +601,7 @@ async def test_datasource_external_edit_invalidates(storage: YAMLStorage) -> Non
 async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="a"))
     path = os.path.join(storage.datasources_dir, "pg.yaml")
-    orig = _yaml_storage.yaml.safe_load
+    orig = _yaml_storage.parse_document_text
     state = {"fired": False}
 
     def racing_load(stream):
@@ -613,7 +613,7 @@ async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage
             _bump_mtime(path)
         return data
 
-    monkeypatch.setattr(_yaml_storage.yaml, "safe_load", racing_load)
+    monkeypatch.setattr(_yaml_storage, "parse_document_text", racing_load)
     assert (await storage.get_datasource("pg")).database == "a"
     assert path not in storage._datasource_cache  # stable-read guard skipped caching
     assert (await storage.get_datasource("pg")).database == "b"
@@ -622,7 +622,7 @@ async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage
 async def test_datasource_env_reference_kept_on_hit(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SLAYER_TEST_DB", "db1")
     await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="${SLAYER_TEST_DB}"))
-    loads = _install_counter(monkeypatch, _yaml_storage.yaml, "safe_load")
+    loads = _install_counter(monkeypatch, _yaml_storage, "parse_document_text")
     first = await storage.get_datasource("pg")
     assert first is not None
     assert first.database == "${SLAYER_TEST_DB}"
