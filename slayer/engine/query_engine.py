@@ -2652,6 +2652,8 @@ class SlayerQueryEngine:
     async def _check_zones(self, *, prepared: _Prepared, client: SqlClient) -> None:
         """Before the statement runs, the server resolves each zone it converts to: checked once per client and zone
         through the client (concurrent statements share the one check), a failure raised every time."""
+        if not prepared.zones:
+            return
         dialect = get_dialect(prepared.dialect)
         key = self._client_identity(client.datasource)
         for zone in prepared.zones:
