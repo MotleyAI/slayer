@@ -564,10 +564,11 @@ def joined_population(
     host = host.with_repetition(_repetition(tree, relation=relation, operands=operands, columns=builder.columns))
     binding = binding.model_copy(update={"population": host, "referenced_datasets": [
         host, *(m for m in binding.referenced_datasets if m.name != host.name)]})
+    carried = list({r.name: r for o in operands.values() for r in o.all_carried_rows}.values())
     staged = binding.model_copy(update={"referenced_datasets": [
         *binding.referenced_datasets, *(o for a, o in operands.items()
                                         if a not in builder.lists and binding.get_referenced_dataset(o.name) is None),
-        *(r for o in operands.values() for r in o.carried_rows if binding.get_referenced_dataset(r.name) is None)]})
+        *(r for r in carried if binding.get_referenced_dataset(r.name) is None)]})
     numbered = tuple((j.column, tuple(builder.columns[a].identity for a in j.members)) for j in joint)
     planned = [_planned(name=name, dataset=host, relation=PlannedJoinedRelation(tree=tree, joints=numbered),
                         reads=builder.reads, bundle=staged)]
@@ -585,7 +586,6 @@ def joined_population(
                                     source=name, alias="_".join(j.members), identity=j.column,
                                     columns=tuple((f.name, f.name) for f in j.dataset.fields[1:]),
                                     key=j.dataset.primary_key[0], present=held)))
-    carried = [r for o in operands.values() for r in o.carried_rows]
     return JoinedPopulation(dataset=host, aliases=[*rows, *carried], planned=planned, reads=builder.reads)
 
 
@@ -720,7 +720,10 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
         "aggregations": list(operand.aggregations), "relationships": list(edges),
         "default_time_dimension": operand.default_time_dimension,
     })
-    return out.with_spelling(alias).with_alias_key(fields[0].name)
+    # The aliases a stage operand carries, its rows carry: they hold each one's identity and fields.
+    return out.with_spelling(alias).with_alias_key(fields[0].name).with_carried(
+        aliases=operand.carried_aliases, rows=operand.carried_rows, fields=operand.carried_fields,
+        shadowed=frozenset(), columns=operand.carried_columns)
 
 
 def _planned(*, name: str, dataset: SlayerDataset, relation: PlannedJoinedRelation | PlannedAliasRelation,
