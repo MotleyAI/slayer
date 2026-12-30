@@ -1511,12 +1511,15 @@ class SlayerQueryEngine:
 
     async def _resolved(
         self, dataset: SlayerDataset, *, datasource: DatasourceConfig, datasets: Sequence[SlayerDataset],
+        layers: Optional[Mapping[str, Any]] = None,
     ) -> SlayerDataset:
-        """``dataset`` as it runs on ``datasource`` (each field carrying its native SQL)."""
+        """``dataset`` as it runs on ``datasource`` (each field carrying its native SQL); with ``layers``, the query's
+        variable layers, a portable expression's ``{var}`` is bound under them over the dataset's own defaults."""
         if dataset.source_queries:
             return dataset
         live = await self._live_column_types(datasource=datasource, dataset=dataset)
-        return resolved_dataset(dataset, ds_type=datasource.type, datasets=datasets, live=live)
+        variables = None if layers is None else {**(dataset.query_variables or {}), **layers}
+        return resolved_dataset(dataset, ds_type=datasource.type, datasets=datasets, live=live, variables=variables)
 
     async def resolved_datasets(
         self, datasets: Sequence[SlayerDataset], *, datasource: DatasourceConfig,
@@ -1533,19 +1536,23 @@ class SlayerQueryEngine:
     async def _resolved_bundle(
         self, bundle: ResolvedSourceBundle, *, datasource: DatasourceConfig,
     ) -> ResolvedSourceBundle:
-        """``bundle`` with every dataset's row definitions resolved for ``datasource``."""
-        peers = list(bundle.referenced_datasets)
+        """``bundle`` with every dataset's row definitions resolved for ``datasource``; a definition reading a
+        query-backed dataset binds against its stored output columns."""
+        held = {d.name for d in bundle.referenced_datasets}
+        peers = [*bundle.referenced_datasets, *(d for n, d in bundle.query_backed.items() if n not in held)]
         done: Dict[str, SlayerDataset] = {}
 
         async def one(dataset: SlayerDataset) -> SlayerDataset:
             if dataset.name not in done:
-                done[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=peers)
+                done[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=peers,
+                                                          layers=bundle.variable_layers)
             return done[dataset.name]
 
         population = await one(bundle.population) if bundle.population is not None else None
         referenced = [population if population is not None and d.name == population.name else await one(d)
                       for d in bundle.referenced_datasets]
-        stages = {name: await self._resolved(d, datasource=datasource, datasets=peers)
+        stages = {name: await self._resolved(d, datasource=datasource, datasets=peers,
+                                             layers=bundle.stage_variable_layers.get(name, bundle.variable_layers))
                   for name, d in bundle.stage_source_datasets.items()}
         # A stage rebinding a dataset from its stored definition resolves it with the same live types.
         live = {d.name: await self._live_column_types(datasource=datasource, dataset=d)
