@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from slayer.core.errors import UnresolvableDimensionRelationshipError
 from slayer.core.relationship_walker import resolved_terminal
-from slayer.core.keys import KeyPath, TimeTruncKey, ValueKey
+from slayer.core.keys import FillMemberKey, KeyPath, TimeTruncKey, ValueKey
 from slayer.core.models import SlayerDataset
 from slayer.core.warnings import AbsentValueWarning, DateOnlyMidnightWarning
 from slayer.ir.bound import BoundFilter, DeclaredMetric, GranularityConflict, OrderSpec, WholeListRead
@@ -132,6 +132,14 @@ class PreboundQuery(BaseModel):
     # Each reference the host reaches by more than one path, read from its anchor's frame → its routing error, raised
     # where the host's own rows read it.
     unrouted: Dict[ValueKey, UnresolvableDimensionRelationshipError] = Field(default_factory=dict)
+    # Each filled dimension (semantics 12.6): its position in ``declared_metrics`` and its fill set's values.
+    dimension_fills: Tuple[Tuple[int, ValueKey], ...] = ()
+
+    @property
+    def fills(self) -> Tuple[FillMemberKey, ...]:
+        """The filled dimensions, each over its declared key."""
+        return tuple(FillMemberKey(member=self.declared_metrics[i].bound.value_key, values=v)
+                     for i, v in self.dimension_fills)
 
     @model_validator(mode="after")
     def _filter_texts_are_parallel(self) -> "PreboundQuery":
