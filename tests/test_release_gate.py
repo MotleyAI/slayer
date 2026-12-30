@@ -463,6 +463,16 @@ def test_readme_without_a_query_fails_the_gate(tmp_path: Path, checkout: Path) -
     assert "readme" in _failed_checks(result), result.stdout + result.stderr
 
 
+def test_a_typed_failure_is_reported_alongside_a_readme_failure(tmp_path: Path, checkout: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "scripts", repo / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "README.md").write_text("# SLayer\n", encoding="utf-8")
+    result = _gate(slayer=_fake_slayer(tmp_path, Behaviour()), wheel=_wheel(tmp_path, "9.9.9", typed=False),
+                   checkout=checkout, cwd=repo)
+    assert result.returncode != 0
+    assert {"typed", "readme"} <= set(_failed_checks(result)), result.stdout + result.stderr
+
+
 # ---------------------------------------------------------------------------
 # The install with no extra compiles offline
 # ---------------------------------------------------------------------------
