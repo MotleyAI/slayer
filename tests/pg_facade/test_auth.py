@@ -8,23 +8,12 @@ from slayer.pg_facade.auth import (
     AuthOutcome,
     Authenticator,
     StaticTokenAuthenticator,
-    _is_loopback,
     validate_bind_address,
     validate_tls_pair,
     verify_password,
 )
 
 _TEST_TOKEN = "s3cret"  # NOSONAR(S2068) — test fixture, not a real credential
-
-
-@pytest.mark.parametrize("host", ["127.0.0.1", "127.5.5.5", "::1", "localhost"])
-def test_loopback_hosts_recognised(host: str) -> None:
-    assert _is_loopback(host) is True
-
-
-@pytest.mark.parametrize("host", ["0.0.0.0", "10.0.0.5", "192.168.1.1", "example.com"])  # NOSONAR(S1313)
-def test_non_loopback_hosts_rejected(host: str) -> None:
-    assert _is_loopback(host) is False
 
 
 def test_loopback_no_token_ok() -> None:

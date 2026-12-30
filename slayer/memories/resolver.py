@@ -37,6 +37,7 @@ from slayer.core.keys import display_token
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     AmbiguousDatasetError,
+    AmbiguousEntityError,
     ColonSpellingError,
     EntityResolutionError,
     PopulationInferenceError,
@@ -474,7 +475,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             )
         if len(matches) > 1:
             names = sorted(m.name for m in matches)
-            raise EntityResolutionError(
+            raise AmbiguousEntityError(
                 f"Ambiguous bare name '{leaf}' matches fields / "
                 f"metrics / aggregations on {names} in datasource "
                 f"'{ds_match}'. Qualify as '<dataset>.{leaf}'."

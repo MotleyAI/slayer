@@ -1703,6 +1703,7 @@ def column_names(sf_transient_schema: str):
 
     def run(statement: str) -> None:
         cur.execute(statement)
+        conn.commit()
 
     try:
         if profile.get("database"):
@@ -1710,6 +1711,7 @@ def column_names(sf_transient_schema: str):
         cur.execute(f"USE SCHEMA {sf_transient_schema}")
         for statement in column_names_fixture.DDL:
             run(statement)
+        conn.commit()
         yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
                                schema_name=sf_transient_schema), run
     finally:
@@ -1746,6 +1748,12 @@ async def test_dropping_a_quoted_twin_column(column_names, tmp_path) -> None:
     """Spec: models/schema-drift › Dropping a quoted twin."""
     ds, run = column_names
     await column_names_fixture.check_dropped_quoted_twin(ds, path=str(tmp_path), run=run)
+
+
+async def test_adding_a_quoted_twin_column(column_names, tmp_path) -> None:
+    """Spec: models/schema-drift › Adding a quoted twin."""
+    ds, run = column_names
+    await column_names_fixture.check_added_quoted_twin(ds, path=str(tmp_path), run=run)
 
 
 # ---------------------------------------------------------------------------
