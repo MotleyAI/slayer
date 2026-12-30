@@ -359,12 +359,12 @@ class PrestoDialect(PrestoFamilyDialect):
 
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
-        temporal: Optional[DataType] = None,
+        temporal: Optional[DataType] = None, decimal: bool = False,
     ) -> Expression:
         text = _text_literal(value)
         if text is not None and to.this in _TIMESTAMP_TYPES:
             _refuse_sub_millisecond(text)
-        return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal)
+        return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal, decimal=decimal)
 
     def build_time_literal(self, value: time) -> Expression:
         return exp.Cast(this=lit(_millisecond_text(value)), to=self.time_of_day_type())
