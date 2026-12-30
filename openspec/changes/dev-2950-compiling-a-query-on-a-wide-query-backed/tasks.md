@@ -1,16 +1,16 @@
 ## 1. Tests first (pr-tests)
 
-- [ ] 1.1 Build the shared fixture: a synthetic store with a SQL-source dataset of N fields (some windowed, one list field, one derived field reading another) and a query-backed dataset over it, at widths N and 2N, compiled through `SlayerQueryEngine` with `dry_run`; verify it compiles on `main` in about 1 s per test.
-- [ ] 1.2 Store load (design D2): one store `load_datasets` call per distinct `(data_source, exclude)` per statement (count spy), and an unloadable peer gives the same failures across repeated identical loads; verify the count test fails on `main`.
-- [ ] 1.3 Builders (D3): the number of sqlglot `Expression.__deepcopy__` calls while building the statement at 2N is at most about twice that at N; an expression used in both SELECT and GROUP BY renders as on `main`; verify the growth test fails on `main`.
-- [ ] 1.4 Derived facts (D5): per statement, `with_list_children` builds once per universe and the `declared_columns`, column-to-field, windowed-name and default-time-dimension builds once per dataset object (count spies); `datasets_by_name` returns a fresh dict whose edit does not reach the next read; a `model_copy`'d dataset misses; nothing is memoised outside a scope; `windowed_column` records its mint on a hit (`collecting_minted`); `outside_quotes` with and without `strings` differ on a hit; verify the count tests fail on `main`.
-- [ ] 1.5 Binding and expansion (D6): `bind_dataset` runs once per (dataset, layering, strictness, dialect) per statement; strict and non-strict, and two dialects, do not share an entry; a derived reference is expanded once per distinct request, the same field at two owner paths and a filter against a definition do not share an entry, and a hit replays the crossed and read paths; verify the count tests fail on `main`.
-- [ ] 1.6 Unchanged output (D8): each memoised function gives the same result, traversal record and minted record inside a scope as outside one; one statement-level test compiles a wide, a list-field, a derived-field and a multi-stage query with the statement memo on and off and compares SQL, warnings and read notices; verify they pass on `main` where the function exists and are wired to fail if a hit drops a record.
-- [ ] 1.7 Codex-review the tests against this plan; run the `la-affected-tests --base main` scope and confirm each new count test fails for the planned reason.
+- [x] 1.1 Build the shared fixture: a synthetic store with a SQL-source dataset of N fields (some windowed, one list field, one derived field reading another) and a query-backed dataset over it, at widths N and 2N, compiled through `SlayerQueryEngine` with `dry_run`; verify it compiles on `main` in about 1 s per test.
+- [x] 1.2 Store load (design D2): one store `load_datasets` call per distinct `(data_source, exclude)` per statement (count spy), for a single-stage query, a three-stage query and a query over a nested query-backed dataset, and an unloadable peer gives the same failures across repeated identical loads; verify the count test fails on `main`.
+- [x] 1.3 Builders (D3): the number of sqlglot nodes copied (each `Expression.__deepcopy__` call counting the nodes of the tree it copies) while compiling the statement at 2N (N = 16) is at most 2.3 times that at N; an expression used in both SELECT and GROUP BY renders as on `main`; verify the growth test fails on `main`.
+- [x] 1.4 Derived facts (D5): per statement, `with_list_children` builds once per universe and the `declared_columns`, column-to-field, windowed-name and default-time-dimension builds once per dataset object (count spies); `datasets_by_name` returns a fresh dict whose edit does not reach the next read; a `model_copy`'d dataset misses; nothing is memoised outside a scope; `windowed_column` records its mint on a hit (`collecting_minted`); `outside_quotes` with and without `strings` differ on a hit; verify the count tests fail on `main`.
+- [x] 1.5 Binding and expansion (D6): `bind_dataset` runs once per (dataset, layering, strictness, datasource type, dialect) per statement; strict and non-strict, two dialects, and two datasource types sharing a sqlglot dialect (MySQL and MariaDB) do not share an entry; a derived reference is expanded once per distinct request, the same field at two owner paths and a filter against a definition do not share an entry, and a hit replays the crossed and read paths; verify the count tests fail on `main`.
+- [x] 1.6 Unchanged output (D8): each memoised function gives the same result, traversal record and minted record inside a scope as outside one; one statement-level test compiles a wide, a list-field, a derived-field and a multi-stage query with the statement memo on and off and compares SQL, warnings and read notices; verify they pass on `main` where the function exists and are wired to fail if a hit drops a record.
+- [x] 1.7 Codex-review the tests against this plan; run the `la-affected-tests --base main` scope and confirm each new count test fails for the planned reason.
 
 ## 2. Store load (D2)
 
-- [ ] 2.1 Make `_DatasetReadCache.load_datasets` remember the `(loaded, failures)` pair per `(data_source, exclude)`; verify 1.2 passes.
+- [ ] 2.1 Remember the store's `(loaded, failures)` pair per `(data_source, exclude)` in the statement scope, read by every bundle build's `_DatasetReadCache` and by `naming_datasets`; verify 1.2 passes.
 
 ## 3. Builders (D3)
 
@@ -26,7 +26,7 @@
 
 ## 5. Binding and expansion (D6)
 
-- [ ] 5.1 Memoise `bind_dataset` in the statement scope on dataset identity, the layers' contents, `strict_mode_b`, the dialect and the bundle's identity, after checking it for side effects a hit would skip (bind records, read notices); verify its tests in 1.5 pass.
+- [ ] 5.1 Memoise `bind_dataset` in the statement scope on dataset identity, the layers' contents, `strict_mode_b`, and the bundle's `datasource_type` and `dialect`, after checking it for side effects a hit would skip (bind records, read notices); verify its tests in 1.5 pass.
 - [ ] 5.2 Memoise `expand_derived_refs_sync` under `_fragment_paths` on every semantic input, replaying crossed and read paths on a hit; verify its tests in 1.5 pass.
 - [ ] 5.3 Leave unmemoised, and list for the report, any site whose result cannot be keyed or whose side effects cannot be replayed; verify 1.6 passes.
 

@@ -66,11 +66,12 @@ compiled statement (only identical repeats hit; the key needs a "store unchanged
 does not give by default, and cannot see live column types); reuse of each query-backed dataset's planned stages (the
 spliced plan depends on its statement: minted names, per-statement producer interning). **(user)**
 
-**D2 — One store load per statement; the store's hand-out copies stay.** `_DatasetReadCache.load_datasets` remembers
-the `(loaded, failures)` pair per `(data_source, exclude)` for one bundle build. `_handed_out` and `_peers` are
-unchanged. Weighed: the engine reading the store's datasets shared and uncopied — zero copies, but an in-place edit
-during planning would corrupt the store's index; that question belongs to DEV-2236. **(user; the failures pair per
-(codex))**
+**D2 — One store load per statement; the store's hand-out copies stay.** The statement scope remembers the store's
+`(loaded, failures)` pair per `(data_source, exclude)`; every bundle build's `_DatasetReadCache` and `naming_datasets`
+read through it. `_handed_out` and `_peers` are unchanged. Weighed: the engine reading the store's datasets shared and uncopied — zero copies, but an in-place edit
+during planning would corrupt the store's index; that question belongs to DEV-2236. Statement scope over bundle-build
+scope: on `main` the naming reads and each splice's own bundle build load the store again. **(user; the failures pair
+per (codex))**
 
 **D3 — One builder call per clause, default copying; `copy=False` only at sites still hot afterwards.** Each loop
 `x = x.<builder>(item)` in `slayer/sql` becomes one variadic call. sqlglot appends variadic items in order with no
@@ -100,8 +101,8 @@ Follows DEV-2580 D2, which rejected caches on the dataset instance as going stal
 
 **D6 — Binding and expansion are memoised on every input, replaying their records.** **(codex)**
 
-- `bind_dataset`: keyed on the dataset's identity, the layers' contents, `strict_mode_b`, the dialect and the
-  bundle's identity.
+- `bind_dataset`: keyed on the dataset's identity, the layers' contents, `strict_mode_b`, and the bundle's
+  `datasource_type` and `dialect` (all it reads of the bundle). **(user)**
 - `expand_derived_refs_sync` under `_fragment_paths`: keyed on every semantic input — the dataset's identity, the
   fragment (a definition or a filter), `owner_path`, `anchor_relation`, the dialect, `sibling_first` and the universe.
   The pure result is cached; the crossed and read paths it reports are replayed into the caller's sinks on every hit.
@@ -137,4 +138,4 @@ comparison inside the suite; the repository cannot hold the old code as a baseli
 - [The four classes do not bring the wide marts near the time DEV-2948 needs] → D4: the numbers are reported and the
   next step is decided from them.
 - [An incomplete memo key] → D6 keys on every input; tests cover strict against non-strict binding, two dialects,
-  one field at two paths, and a filter against a definition.
+  two datasource types sharing a dialect, one field at two paths, and a filter against a definition.
