@@ -200,7 +200,8 @@ def _check_raw_rows_determined(
         declared_metrics=prebound.declared_metrics,
         n_dims=prebound.n_dims, n_time_dimensions=prebound.n_time_dimensions,
     )
-    spelling = root_spelling(scope) or population.name
+    # A joined relation's name is minted: no message shows it.
+    spelling = "the joined relation" if population.joined_aliases else root_spelling(scope) or population.name
     entries: List[Tuple[str, str, ValueKey]] = [
         *(("dimension", dm.public_name or key_display(dm.bound.value_key), dm.bound.value_key) for dm in dim_dms),
         *(("time dimension", dm.public_name or key_display(dm.bound.value_key), dm.bound.value_key) for dm in td_dms),

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
-from slayer.core.errors import QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
+from slayer.core.errors import (
+    DistinctDimensionValuesError, QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError,
+    SlayerError, remedies_text,
+)
 from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, statement_text
 from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload, WholeListWarning
 from slayer.lang.lower import Conversion
@@ -25,7 +28,7 @@ def _unnest(remedy: Remedy, element: str) -> str:
 
 
 def _subject(remedy: Remedy) -> str:
-    return remedy.reference(0, "the field")
+    return remedy.reference(index=0, default="the field")
 
 
 def _all(remedy: Remedy) -> str:
@@ -70,9 +73,10 @@ _SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.SPINE_EXTEND: lambda r: ("Bucket its timestamp with date_trunc('<unit>', timestamp) in GROUP BY; add "
                                         "fields or relationships to the datasets instead."),
     RemedyKind.METRIC_CONDITION: lambda r: "Write a metric condition in the statement's HAVING.",
-    RemedyKind.TRANSFORM_LEAF: lambda r: (f"Aggregate the leaf — e.g. {r.reference(0, 'op')}(SUM("
-                                          f"{r.reference(1, '<field>')})) — add {r.reference(1, '<field>')} to GROUP "
-                                          f"BY, or compute it in an earlier CTE or subquery."),
+    RemedyKind.TRANSFORM_LEAF: lambda r: (f"Aggregate the leaf — e.g. {r.reference(index=0, default='op')}(SUM("
+                                          f"{r.reference(index=1, default='<field>')})) — add "
+                                          f"{r.reference(index=1, default='<field>')} to GROUP BY, or compute it in an "
+                                          f"earlier CTE or subquery."),
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_subject(r)}.",
 }
 
@@ -111,8 +115,9 @@ def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -
     native = conversion.native_entry(entry) if part is not None and part.stage == entry.stage else None
     aggregation = _written_aggregate(warning.aggregation, part=part, entry=native) if part is not None \
         else warning.aggregation
-    staged = part.staged if part is not None and part.aggregates else _respelled(warning.aggregation, conversion) != warning.aggregation
-    aggregation = _respelled(aggregation, conversion) or aggregation
+    staged = part.staged if part is not None and part.aggregates \
+        else _respelled(text=warning.aggregation, conversion=conversion) != warning.aggregation
+    aggregation = _respelled(text=aggregation, conversion=conversion) or aggregation
     shown = part.text if part is not None else entry.name
     if conversion.strict:
         fix = (f"Define it as METRIC({aggregation}) AS <name> in a subquery on the relation it reads, and read it "
@@ -171,23 +176,79 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
         restated = repeated_rows_in_sql(error.repeated, conversion)
         return RepeatedRowsError(summary=restated.human_message(), part=error.part, suggestion=restated.fix)
     entry = getattr(error, "entry", None)
-    place = conversion.written(entry) if entry is not None else None
+    naked = _naked_over_path(error, conversion=conversion, entry=entry)
+    if naked is not None:
+        return naked
+    # A column the lowering added is no place a statement writes.
+    place = conversion.written(entry) if entry is not None and entry.stage not in conversion.added_named else None
     stage = entry.stage if entry is not None else None
-    remedies = [r.spelled(lambda ref: _respelled(_written(ref, conversion=conversion, stage=stage, entry=entry),
-                                                 conversion))
+    remedies = [r.spelled(lambda ref: _respelled(
+        text=_written(ref, conversion=conversion, stage=stage, entry=entry), conversion=conversion))
                 for r in getattr(error, "remedies", [])]
     fix = remedies_text(remedies, lambda r: remedy_sql(r, element=conversion.element)) if remedies else error.suggestion
-    return error.restated(location=place, suggestion=fix, summary=_respelled(error.summary, conversion))
+    return error.restated(location=place, suggestion=fix, summary=_respelled(text=error.summary, conversion=conversion))
+
+
+def _naked_over_path(error: QueryTypeError, *, conversion: Conversion,
+                     entry: Optional[QueryPart]) -> Optional[QueryTypeError]:
+    """``error`` refusing a raw-row column the lowering added for a naked aggregate's argument, a path that may reach
+    several rows: placed at the part holding that aggregate, its fix the two spellings reading those rows
+    (lang/entry-point); ``None`` for any other refusal."""
+    if not isinstance(error, DistinctDimensionValuesError) or entry is None or entry.stage not in conversion.added_named:
+        return None
+    path = conversion.respelled.get(str(entry.name))
+    split = _split_leaf(path) if path is not None else None
+    if path is None or split is None:
+        return None
+    reached, name = split
+    leaf = path[len(reached) + 1:]
+    for part in conversion.parts:
+        if part.stage == entry.stage:
+            continue
+        written = _respelled(text=part.expression or part.text, conversion=conversion) or ""
+        aggregate = next((a for a in _naked_in(written) if path in _spellings(leaf=name, texts=[a])), None)
+        if aggregate is not None:
+            alias = conversion.element
+            read = next((r.reference(index=0, default=path) for r in error.remedies), path)
+            return error.restated(
+                location=_respelled(text=part.text, conversion=conversion),
+                summary=f"{aggregate} aggregates the joined rows of FROM, which hold no value of {read}: the path "
+                        f"may reach several rows.",
+                suggestion=f"Write AGG({aggregate}) to aggregate the rows the path reaches, each once; or add CROSS "
+                           f"JOIN UNNEST({reached}) AS {alias} to FROM and aggregate {alias}.{leaf}.")
+    return None
+
+
+def _naked_in(text: str) -> list[str]:
+    """The naked aggregates of a statement part's ``text``, as written; none when it does not parse."""
+    try:
+        return naked_aggregates(parse_expr(text), every=True)
+    except ValueError:
+        return []
+
+
+def _split_leaf(path: str) -> Optional[Tuple[str, str]]:
+    """Dotted ``path`` up to its last segment, as written, and that segment's name; ``None`` for anything but a
+    dotted reference."""
+    try:
+        tree = parse_expr(path)
+    except ValueError:
+        return None
+    if not isinstance(tree, DottedRef) or len(tree.parts) < 2:
+        return None
+    name = tree.parts[-1]
+    leaf = statement_text(Ref(name=name, quoted=tree.quoted_at(len(tree.parts) - 1)))
+    return (path[:-(len(leaf) + 1)], name) if path.endswith(f".{leaf}") else None
 
 
 def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
     """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written."""
     if not conversion.respelled:
         return error
-    error.args = tuple(_respelled(a, conversion) if isinstance(a, str) else a for a in error.args)
+    error.args = tuple(_respelled(text=a, conversion=conversion) if isinstance(a, str) else a for a in error.args)
     for key, value in vars(error).items():
         if isinstance(value, str):
-            setattr(error, key, _respelled(value, conversion))
+            setattr(error, key, _respelled(text=value, conversion=conversion))
     return error
 
 
@@ -236,7 +297,7 @@ def _field_written(native: str, *, conversion: Conversion, stage: str | None, en
     held = conversion.written_part(entry) if entry is not None else None
     own = [p.expression or p.text for p in conversion.parts if p.stage == stage]
     for texts in ([held.expression or held.text] if held is not None else [], own):
-        spellings = _spellings(native.rsplit(".", 1)[-1], texts)
+        spellings = _spellings(leaf=native.rsplit(".", 1)[-1], texts=texts)
         if len(spellings) == 1:
             return spellings.pop()
     return native

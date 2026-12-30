@@ -24,6 +24,8 @@ from slayer.core.warnings import (
     AbsentValueWarning, ResponseTruncationWarning, SlayerAbsentValueWarning, SlayerWholeListWarning, WholeListWarning,
 )
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
+from slayer.core.relationship_walker import incident_dataset_names, neighbors, unobserved
+from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
     DottedRef, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, parse_statement,
@@ -108,10 +110,9 @@ class StorageCatalog:
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
-        targets = {r.to: await self.storage.semantic_model_owner(r.to, model.data_source) or model.data_source
-                   for r in dataset.relationships or []}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
-                                targets=targets, datasets=peers)
+                                targets=await self._targets(dataset, data_source=model.data_source, peers=peers),
+                                datasets=peers)
         if resolution is not None:
             heads = table_paths(resolution)
             return found.model_copy(update={"paths": [*found.paths, *heads], "members": heads,
@@ -119,6 +120,14 @@ class StorageCatalog:
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
+
+    async def _targets(self, dataset: SlayerDataset, *, data_source: str,
+                       peers: Mapping[str, SlayerDataset]) -> Dict[str, str]:
+        """The semantic model of each dataset a relationship of ``dataset`` reaches, from either end."""
+        with unobserved():
+            related = incident_dataset_names(dataset=dataset, datasets_by_name=dict(peers))
+        return {name: await self.storage.semantic_model_owner(name, data_source) or data_source
+                for name in dict.fromkeys([*(r.to for r in dataset.relationships or []), *related])}
 
     async def _composite_resolution(self, dataset: SlayerDataset) -> Resolution:
         loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=dataset.data_source))
@@ -155,9 +164,12 @@ class StorageCatalog:
         stored = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
         assert stored is not None, f"{dataset.model}.{dataset.name} names a dataset storage does not hold"
         native = DatasetExtension.model_validate(extension)
-        overlaid = catalog_dataset(apply_extension_overlay(stored, native), model=dataset.model,
-                                   data_source=dataset.data_source, model_metrics=dataset.model_metrics,
-                                   datasets=await self._source_datasets(dataset.data_source))
+        peers = await self._source_datasets(dataset.data_source)
+        extended = apply_extension_overlay(stored, native)
+        overlaid = catalog_dataset(extended, model=dataset.model, data_source=dataset.data_source,
+                                   model_metrics=dataset.model_metrics,
+                                   targets=await self._targets(extended, data_source=dataset.data_source, peers=peers),
+                                   datasets=peers)
         heads = [r.name or r.to for r in native.relationships or []]
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
 
@@ -240,13 +252,28 @@ def _listed(field: DatasetField, *, dataset: SlayerDataset) -> CatalogField:
                         primary_key=field.name in dataset.primary_key)
 
 
+def _traversal(dataset: SlayerDataset, *, model: str, targets: Mapping[str, str],
+               datasets: Mapping[str, SlayerDataset]) -> List[CatalogRelationship]:
+    """Each declared relationship incident to ``dataset`` among ``datasets``, from either end, as the engine follows
+    it: its pairs and cardinality oriented from ``dataset``."""
+    with unobserved():
+        edges = neighbors(dataset=dataset, datasets_by_name=dict(datasets))
+    return [CatalogRelationship(
+        name=e.name or e.to, to=e.to, model=targets.get(e.to, model), from_columns=[s for s, _ in e.column_pairs],
+        to_columns=[t for _, t in e.column_pairs], cardinality=e.cardinality.value if e.cardinality else None,
+        named=e.name is not None)
+        for e in edges if e.product is None and e.lateral is None and e.to != TIME_SPINE_DATASET]
+
+
 def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, model_metrics: Sequence[str] = (),
                     targets: Optional[Mapping[str, str]] = None,
                     datasets: Optional[Mapping[str, SlayerDataset]] = None) -> CatalogDataset:
     """``dataset`` of semantic model ``model`` as a relation; ``targets`` names the model of each dataset one of its
     relationships reaches (``model`` itself where it names none)."""
     relationships = dataset.relationships or []
+    traversal = _traversal(dataset, model=model, targets=targets or {}, datasets=datasets or {})
     return CatalogDataset(
+        traversal=traversal,
         model=model, name=dataset.name, data_source=data_source, fields=_fields(dataset, datasets=datasets or {}),
         listed=[_listed(f, dataset=dataset) for f in dataset.fields], description=dataset.description,
         hidden=dataset.hidden, view=dataset.source_query() is not None,
@@ -260,7 +287,8 @@ def catalog_dataset(dataset: SlayerDataset, *, model: str, data_source: str, mod
                                  description=m.description, datatype=m.datatype.value if m.datatype else None,
                                  hidden=m.hidden)
                   for m in dataset.metrics or []],
-        paths=[*(r.to for r in relationships), *(r.name for r in relationships if r.name)],
+        paths=list(dict.fromkeys([*(r.to for r in relationships), *(r.name for r in relationships if r.name),
+                                  *(n for e in traversal for n in (e.to, e.name))])),
         model_metrics=list(model_metrics),
     )
 
