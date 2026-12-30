@@ -36,7 +36,9 @@ from slayer.core.deprecation import (
     unshown,
 )
 from slayer.core.document_text import parse_document_text
-from slayer.core.errors import MissingDriverError, OssieQueryError, SlayerError, UnresolvedEnvironmentVariableError
+from slayer.core.errors import (
+    MissingDriverError, OssieQueryError, SlayerError, UnresolvedEnvironmentVariableError, UntoldKindError,
+)
 from slayer.core.minting import mint
 from slayer.core.markdown import link_targets
 from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
@@ -75,6 +77,7 @@ from slayer.live_schema.ingestion import (
     print_ingest_result,
 )
 from slayer.engine.cardinality.relationship_safety import RelationshipSafetyFinding, audit_relationship_safety
+from slayer.facade.bind import is_loopback
 from slayer.flight.cli import add_flight_serve_subparser, run_flight_serve
 from slayer.engine.profiling import (
     refresh_all_table_backed_sampled,
@@ -92,7 +95,7 @@ from slayer.live_schema.schema_drift import (
     RetypeFinding,
     UntypedFinding,
 )
-from slayer.inspect.service import InspectService
+from slayer.inspect.service import KIND_HINT, VALID_ENTITY_TYPES, InspectService
 from slayer.memories.service import MemoryService
 from slayer.osi.exporter import OsiExportError, export_ontology, export_ontology_mapping, export_osi
 from slayer.osi.importer import OsiImportResult, import_osi
@@ -829,12 +832,19 @@ examples:
   slayer serve --port 8080 --storage ./my_data
   slayer serve --storage slayer.db
 
+  # Let other machines connect (the server has no sign-in)
+  slayer serve --host 0.0.0.0
+
   # Instant demo: add the Jaffle Shop demo database, then serve
   slayer serve --demo
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    serve_parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
+    serve_parser.add_argument(
+        "--host", default="127.0.0.1",
+        help="Bind address (default: 127.0.0.1, this machine only). "
+             "Pass 0.0.0.0 or a private address to let other machines connect.",
+    )
     serve_parser.add_argument("--port", type=int, default=5143, help="Port number (default: 5143)")
     serve_parser.add_argument(
         "--demo",
@@ -1715,18 +1725,15 @@ examples:
         help=(
             "What to show: a full name (mydb.orders.amount), a bare name, a "
             "relationship path, memory:<id> or help:<topic>. Pass several of the same kind "
-            "under one --type. Omit it to list every dataset, datasource or help topic."
+            "at once. Omit it to list every dataset, datasource or help topic."
         ),
     )
     inspect_parser.add_argument(
         "--type",
-        required=True,
         dest="entity_type",
-        choices=[
-            "datasource", "dataset", "field", "metric", "aggregation",
-            "memory", "semantic_model", "ontology", "ontology_mapping", "help",
-        ],
-        help="The kind of item to show.",
+        choices=list(VALID_ENTITY_TYPES),
+        help="The kind of item to show. Leave it out when the reference tells it: inspect then refuses a "
+             "reference two kinds share. Without a reference it defaults to dataset.",
     )
     inspect_parser.add_argument(
         "--no-compact",
@@ -1993,16 +2000,19 @@ def _run_inspect(*, args, storage) -> None:
             reference = None
         elif len(reference) == 1:
             reference = reference[0]
-    out = engine.run_sync(service.inspect(
-        reference=reference,
-        entity_type=args.entity_type,
-        compact=args.compact,
-        format=args.format,
-        num_rows=args.num_rows,
-        show_sql=args.show_sql,
-        sections=args.sections,
-        descriptions_max_chars=args.descriptions_max_chars,
-    ))
+    try:
+        out = engine.run_sync(service.inspect(
+            reference=reference,
+            entity_type=args.entity_type,
+            compact=args.compact,
+            format=args.format,
+            num_rows=args.num_rows,
+            show_sql=args.show_sql,
+            sections=args.sections,
+            descriptions_max_chars=args.descriptions_max_chars,
+        ))
+    except UntoldKindError as exc:
+        _fail(f"{exc} {KIND_HINT}")
     print(out)
 
 
@@ -2782,6 +2792,12 @@ def _run_serve(args):
     import uvicorn  # ALLOW(import-not-top): boot-path seam — tests inject fakes via sys.modules at call time; keeps uvicorn off non-serve commands
 
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
+    if not is_loopback(args.host):
+        print(
+            f"Warning: serving on {args.host}, which is not loopback; the server has no sign-in, "
+            "so anyone who can reach this address can query the data.",
+            file=sys.stderr,
+        )
 
     def stop() -> None:
         server.should_exit = True
