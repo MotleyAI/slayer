@@ -1013,7 +1013,7 @@
      }
     },
     "validate_datasets": {
-     "description": "Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.\n\nReturns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.",
+     "description": "Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.\n\nReturns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, source_not_checked findings, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.",
      "input_schema": {
       "properties": {
        "data_source": {
@@ -2991,7 +2991,7 @@
      }
     },
     "validate_datasets": {
-     "description": "Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.\n\nReturns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.",
+     "description": "Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.\n\nReturns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, source_not_checked findings, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.",
      "input_schema": {
       "properties": {
        "data_source": {

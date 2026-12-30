@@ -6,7 +6,6 @@ from typing import Optional
 
 from pydantic import BaseModel
 
-from slayer.core.errors import VariableError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import coerce_declared_list_variables, list_valued_variable_names
 from slayer.sql.dialects import SqlDialect
@@ -31,5 +30,5 @@ def bound_source(dataset: SlayerDataset, *, dialect: SqlDialect) -> BoundSource:
                                                list_valued=list_valued_variable_names(dataset))
     try:
         return BoundSource(sql=bind_mode_a(source, variables, dialect=dialect, field=f"Dataset {dataset.name!r} source"))
-    except (VariableError, ValueError) as exc:
+    except ValueError as exc:
         return BoundSource(reason=str(exc))
