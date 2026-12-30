@@ -492,7 +492,11 @@ def _expand_target_field(
     alias_resolver: Optional[AliasResolver],
     sinks: ExpansionSinks,
 ) -> Optional[Expression]:
-    """A derived / filtered target field's value masked by its filter, which reads stored values."""
+    """A derived / filtered target field's value masked by its filter, which reads stored values; a field whose
+    definition did not bind raises why."""
+    if target_col.binding_error is not None:
+        raise target_col.binding_error
+
     def _expand_child(sql: str, *, sibling_first: bool = False, context: Context) -> Optional[Expression]:
         return expand_derived_refs_ast(
             sql=sql, dataset=target_dataset, alias_path=canonical_alias,

@@ -435,7 +435,9 @@ def dataset_from_stage_schema(
     fields = [*(f for f in dataset.fields if f.name not in shadowed), *derived]
     _check_relationship_keys(dataset_name=name, fields=fields, relationships=declared)
     names = {f.name for f in fields}
-    carried = [_carried_edge(c) for c in schema.carried_aliases]
+    # A declared edge named like a carried alias is read in its place.
+    named = {r.name for r in declared if r.name}
+    carried = [_carried_edge(c) for c in schema.carried_aliases if c.alias not in named]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
         "name": name, "source": name if sql is None else sql, "fields": fields,

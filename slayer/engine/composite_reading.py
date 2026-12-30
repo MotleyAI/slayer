@@ -491,8 +491,12 @@ class _Reduction:
             if dataset is None:
                 continue
             key = list(dataset.primary_key) or [dataset.fields[0].name]
-            dimensions += [{"field": qualified_reference(member.alias, k), "alias": self.internal("row", member.alias, str(i))}
-                           for i, k in enumerate(key)]
+            rows = [self.internal("row", member.alias, str(i)) for i in range(len(key))]
+            dimensions += [{"field": qualified_reference(member.alias, k), "alias": r} for r, k in zip(rows, key)]
+            if self.dataset.filters and dataset.primary_key:
+                # The filters decide the rows: each member is read as the rows they leave reach.
+                self.reach(member, to_columns=rows)
+                self.member_edge(member, from_columns=rows, to_columns=key, cardinality=_MANY_TO_ONE)
         query: dict[str, Any] = {"population": relation.model_dump(mode="json", exclude_none=True),
                                  "dimensions": dimensions, "distinct_dimension_values": False}
         self.built.stages.append(SlayerQuery.model_validate(query))

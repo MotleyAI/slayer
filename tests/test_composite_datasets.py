@@ -807,7 +807,6 @@ async def test_a_composite_s_custom_aggregation_applies_to_its_columns(backend: 
     assert_rows(response, [(450, 450)], backend=backend)
 
 
-@pytest.mark.xfail(strict=True, reason="DEV-2807: an own field reading a member is not a field of the reading")
 async def test_a_custom_aggregation_of_an_own_field_reading_a_member(backend: Backend, tmp_path: Path) -> None:
     desk = _flat_desk(fields=[{"name": "amt", "expression": "orders.amount"}])
     async with shop_engine(backend, tmp_path, composites=[desk]) as engine:
