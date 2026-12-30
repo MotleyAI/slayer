@@ -56,7 +56,7 @@
 
 ## 2. Engine
 
-- [ ] 2.1 Diagnose the raw `TypeError: no type derives for FieldKey(path=('customers', 'customers', 'e'), …)` for
+- [x] 2.1 Diagnose the raw `TypeError: no type derives for FieldKey(path=('customers', 'customers', 'e'), …)` for
   population `customers` (no alias) joined to unnest `customers.tags` as `e`, metric `sum(customers.orders.amount)`
   by `e.e`, before writing a fix. If the cause forces a design choice, STOP and ask. Verified by a written root cause
   in the PR description and the "An alias named as its dataset" test passing.

@@ -38,7 +38,8 @@ the fixture as is; "declared on customers" removes it and declares `customers â†
 **Non-Goals:**
 
 - The name-resolution rule for an unqualified path in a joined `FROM` (DEV-2914). This change does not edit
-  `slayer/lang/scope.py` or `slayer/lang/bind.py`.
+  `slayer/lang/bind.py`, and edits `slayer/lang/scope.py` only in the `UNNEST` path walk DEV-2914's PR left there
+  (tasks 3.2).
 - Any new reading of a naked aggregate over a path; the to-one figures; the dependence of a non-duplicate-sensitive
   aggregate on its sibling select items; the single-`FROM` versus join mismatch (all DEV-2841, comment posted there).
 - The join restriction of an ungrouped measure past an alias (DEV-2834).
