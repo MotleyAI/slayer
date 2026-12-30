@@ -11,7 +11,7 @@ from slayer.core.errors import MeasureTypeError, MisplacedConstructError, Slayer
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
-    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs,
+    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs, walk_parsed,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
@@ -267,6 +267,14 @@ class Binder:
             refuse_correlation(written, f"a correlated {PER} key")
         if not key.fill:
             return bound
+        if key.values is not None and not isinstance(key.values, SUBQUERY_NODES):
+            field_use = Use()
+            values = await self._node(key.values, use=field_use, enclosing=None, window=False)
+            if field_use.aggregate or field_use.outer or not isinstance(values, (Ref, DottedRef)):
+                raise MeasureTypeError(construct=f"{written} {WITH_FILL} FROM {text_of(key.values)}", clause=self.clause,
+                                       reason="a fill field is a column the statement reads",
+                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
+            return FillKey(key=bound, values=values)
         if key.values is not None:
             if self.fills is None:
                 raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")
@@ -274,11 +282,11 @@ class Binder:
         field = bound.value if isinstance(bound, DateTrunc) else bound
         if field == DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)):
             return bound  # a spine bucket: natively filled within the spine's bounds
-        if isinstance(field, DottedRef) and not field.evaluated and len(field.parts) > 1:
-            return FillKey(key=bound, values=DottedRef(parts=field.parts[-2:]))
+        if any(isinstance(n, DottedRef) and not n.evaluated for n in walk_parsed(bound)):
+            return FillKey(key=bound)
         raise MeasureTypeError(construct=f"{written} {WITH_FILL}", clause=self.clause,
-                               reason=f"{WITH_FILL} without FROM fills a time-spine bucket from the spine, and a field "
-                                      "or a bucket of one from its own values",
+                               reason=f"{WITH_FILL} without FROM fills a key from its own values, and {written} reads "
+                                      "no column",
                                hint=f"Write {written} {WITH_FILL} FROM (<query>)")
 
     def _inside(self, measure: Optional[Measure], definition: Any) -> Any:
