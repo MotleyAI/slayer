@@ -313,15 +313,17 @@ def _apply_named_list(node: list[Any], desired: list[Any], *, held: list[Any], k
             _apply(by_name[item[key]][0], item, held=by_name[item[key]][1])
         else:
             node.append(_written(item))
-    _reorder(node, order=[d[key] for d in desired], key=key)
+            held.append(copy.deepcopy(item))
+    _reorder(node, order=[d[key] for d in desired], held=held, key=key)
 
 
-def _reorder(node: list[Any], *, order: list[Any], key: str) -> None:
-    """``node``'s items in the order of their ``key`` in ``order``, each keeping its comments."""
+def _reorder(node: list[Any], *, order: list[Any], held: list[Any], key: str) -> None:
+    """``node`` and ``held`` in the order of ``held``'s ``key`` in ``order``, each item keeping its comments."""
     position = {k: i for i, k in enumerate(order)}
-    old = sorted(range(len(node)), key=lambda i: position[node[i][key]])
+    old = sorted(range(len(node)), key=lambda i: position[held[i][key]])
     if old == list(range(len(node))):
         return
+    held[:] = [held[i] for i in old]
     items = [node[i] for i in old]
     comments = node.ca.items if isinstance(node, CommentedSeq) else None
     moved = {new: comments[i] for new, i in enumerate(old) if i in comments} if comments is not None else {}
@@ -341,8 +343,10 @@ def _apply_list(node: list[Any], desired: list[Any], *, held: list[Any]) -> None
     if kept is not None:
         for i in reversed([i for i in range(len(node)) if i not in kept]):
             del node[i]
+            del held[i]
         return
     node[:] = _written(desired)
+    held[:] = copy.deepcopy(desired)
 
 
 def _subsequence(held: list[Any], desired: list[Any]) -> set[int] | None:
@@ -361,9 +365,10 @@ def _subsequence(held: list[Any], desired: list[Any]) -> set[int] | None:
 
 def _apply(node: MutableMapping[str, Any], desired: dict[str, Any], *, held: dict[str, Any]) -> None:
     """Rewrite ``node`` (whose data is ``held``) in place to equal ``desired``, keeping every unchanged node (and its
-    comments) as it is."""
+    comments) as it is; ``held`` follows, so a node shared through an alias is not rewritten twice."""
     for key in [k for k in node if k not in desired]:
         del node[key]
+        held.pop(key, None)
         if isinstance(node, CommentedMap):
             node.ca.items.pop(key, None)  # a key added again later must not take back the dropped key's comments
     for key, value in desired.items():
@@ -377,6 +382,7 @@ def _apply(node: MutableMapping[str, Any], desired: dict[str, Any], *, held: dic
             _apply_list(current, value, held=logical)
         else:
             node[_key(key)] = _written(value)
+            held[key] = copy.deepcopy(value)
 
 
 def _leading_spaces(line: str) -> int:

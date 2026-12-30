@@ -250,6 +250,27 @@ def test_an_edit_splitting_an_anchor_from_its_alias_reads_as_desired(text: str) 
     assert typed(parse_document_text(edit_text(text, lambda _doc: desired))) == typed(desired)
 
 
+@pytest.mark.parametrize(("text", "desired", "expected"), [
+    ("a: &l [{name: first}]\nb: *l\n", [{"name": "first"}, {"name": "second"}],
+     "a: &l [name: first, name: second]\nb: *l\n"),
+    ("a: &l [1, 2, 3]\nb: *l\n", [1, 3], "a: &l [1, 3]\nb: *l\n"),
+], ids=["named-grown", "shortened"])
+def test_an_edit_of_a_list_and_its_alias_keeps_the_alias(text: str, desired: list[Any], expected: str) -> None:
+    assert edit_text(text, lambda _doc: {"a": desired, "b": desired}) == expected
+
+
+def test_a_description_edit_of_an_item_named_like_a_yaml_1_2_number_keeps_its_text() -> None:
+    text = "items:\n- name: 0o10\n  description: old\n"
+    out = edit_text(text, lambda _doc: {"items": [{"name": "0o10", "description": "new"}]})
+    assert out == text.replace("old", "new")
+
+
+def test_reordering_items_named_like_a_yaml_1_2_number_keeps_their_comments() -> None:
+    text = "items:\n- name: 0o10  # c1\n  description: old\n- name: b  # c2\n"
+    out = edit_text(text, lambda _doc: {"items": [{"name": "b"}, {"name": "0o10", "description": "old"}]})
+    assert out == "items:\n- name: b  # c2\n- name: 0o10  # c1\n  description: old\n"
+
+
 def test_an_edit_beside_a_nan_keeps_its_comment() -> None:
     text = "a: .nan  # kept\nb: 1\n"
     assert edit_text(text, lambda doc: {**doc, "b": 2}) == text.replace("b: 1", "b: 2")
