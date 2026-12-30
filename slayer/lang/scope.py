@@ -448,21 +448,18 @@ def _started(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Pat
 async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets,
                     also: Sequence[str]) -> Relation:
     """The one relation of ``source`` with a declared relationship, on either side, to the dataset heading ``names``;
-    every other head is refused. The catalog is read only for a relation declaring none itself."""
+    every other head is refused."""
     head, written, scope = names[0], written_name(names), relations(source)
     rest = _spelled(names[1:])
-    forward = [(r, r.spelled(sql_name_text(e.name), *rest)) for r in scope for e in r.dataset.relationships
-               if same_name(head, e.to)]
-    lacking = [r for r in scope if not any(r is f for f, _ in forward)]
-    named = await datasets.named(head) if lacking or not scope else None
-    backward = [(r, f"{sql_name_text(named.name)}.{sql_name_text(e.name)}") for r in lacking if named is not None
-                for e in named.relationships if e.to == r.dataset.name and e.model == r.dataset.model]
-    readings = [*forward, *backward]
+    named = await datasets.named(head)
+    readings = [(r, e.name) for r in scope for e in r.dataset.relationships if same_name(head, e.to)]
+    readings += [(r, e.name) for r in scope if named is not None for e in named.relationships
+                 if e.to == r.dataset.name and e.model == r.dataset.model]
     if len(readings) == 1:
         return readings[0][0]
     listed = [c.name for c in source.columns if not c.unlisted]
     if readings:
-        spelled = [reading for _, reading in readings]
+        spelled = [r.spelled(sql_name_text(hop), *rest) for r, hop in readings]
         raise SlayerSqlColumnError(name=written, candidates=spelled, ambiguous=True,
                                    reason=f"the path {written!r} is ambiguous: {', '.join(spelled)} each read it")
     if named is not None or same_name(head, TIME_SPINE_DATASET):

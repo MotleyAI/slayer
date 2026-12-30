@@ -29,7 +29,9 @@ model = list_model_fixture("model")
 buyer = list_model_fixture("buyer", "buyer")
 two_edges = list_model_fixture("two_edges", "buyer", "payer")
 #: ``customers`` declares two relationships to ``orders``, which declares none.
-two_inbound = list_model_fixture("two_inbound", "first", "last", inbound=True)
+two_inbound = list_model_fixture("two_inbound", inbound=("first", "last"))
+#: Each of ``orders`` and ``customers`` declares one relationship to the other.
+both_ways = list_model_fixture("both_ways", "buyer", inbound=("returned",))
 
 GUESS = "Did you mean"
 ORDERS_COLUMNS = ("customer_id", "order_date", "shipped_on", "amount")
@@ -109,12 +111,20 @@ async def test_two_relationships_reach_the_head(two_edges: SlayerQueryEngine, te
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("text", [
-    "SELECT customers.name FROM orders o CROSS JOIN products p",
-    "SELECT e FROM orders CROSS JOIN UNNEST(customers.tags) AS e",
-], ids=["expression", "unnest head"])
-async def test_two_relationships_declared_on_the_head(two_inbound: SlayerQueryEngine, text: str) -> None:
-    await _ambiguous(two_inbound, text, readings=("customers.first", "customers.last"))
+@pytest.mark.parametrize(("text", "readings"), [
+    ("SELECT customers.name FROM orders o CROSS JOIN products p", ("o.first.name", "o.last.name")),
+    ("SELECT e FROM orders CROSS JOIN UNNEST(customers.tags) AS e", ("orders.first.tags", "orders.last.tags")),
+    ("SELECT customers.name FROM orders o JOIN orders p ON o.id = p.id", ("o.first.name", "p.first.name")),
+], ids=["expression", "unnest head", "two relations"])
+async def test_two_relationships_declared_on_the_head(two_inbound: SlayerQueryEngine, text: str,
+                                                      readings: tuple[str, ...]) -> None:
+    await _ambiguous(two_inbound, text, readings=readings)
+
+
+@MODULE_LOOP
+async def test_a_relationship_declared_on_each_side(both_ways: SlayerQueryEngine) -> None:
+    await _ambiguous(both_ways, "SELECT customers.name FROM orders o CROSS JOIN products p",
+                     readings=("o.buyer.name", "o.returned.name"))
 
 
 @MODULE_LOOP
