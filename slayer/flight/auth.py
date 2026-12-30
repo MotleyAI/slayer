@@ -12,48 +12,21 @@
 from __future__ import annotations
 
 import hmac
-import ipaddress
 import logging
 
 import pyarrow.flight as fl
 
+from slayer.facade.bind import is_loopback
 from slayer.facade.statements import CONFORMANCE_HEADER
 
 logger = logging.getLogger(__name__)
 
 
-_LOOPBACK_NETWORKS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-)
-
-
-def _is_loopback(host: str) -> bool:
-    """Return True iff ``host`` is a loopback literal (127.0.0.0/8 or ::1).
-
-    Hostnames like ``localhost`` resolve to loopback on every reasonable
-    system but we don't perform DNS at startup; instead we accept
-    ``localhost`` as a sentinel.
-    """
-    if host == "localhost":
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    for net in _LOOPBACK_NETWORKS:
-        if ip in net:
-            return True
-    return False
-
-
 def validate_bind_address(*, host: str, token: str | None) -> None:
-    """Raise ``ValueError`` if the server is about to bind a non-loopback
-    address without a configured token (§4.3 / §7.1).
-    """
+    """Raise ``ValueError`` if the server is about to bind a non-loopback address without a configured token."""
     if token:
         return
-    if _is_loopback(host):
+    if is_loopback(host):
         return
     raise ValueError(
         f"--token or $SLAYER_FLIGHT_TOKEN is required when binding to a "

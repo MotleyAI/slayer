@@ -231,6 +231,15 @@ claude mcp add --transport http slayer-remote http://localhost:5143/mcp
 In a JSON config, use `{"type": "http", "url": "http://localhost:5143/mcp"}`. Sessions are stateful, so a load
 balancer must send each client to the same instance.
 
+`slayer serve` listens on `127.0.0.1`, so only your machine can reach it. To let other machines connect, pass
+`--host 0.0.0.0` or the machine's private address. To check that the server is up, call `GET /health`:
+
+```bash
+slayer serve --host 0.0.0.0
+curl http://slayer.internal:5143/health
+# {"status":"ok"}
+```
+
 The older SSE transport at `/mcp/sse` still works, but is deprecated. Use `/mcp`.
 
 ### Connect each agent to a shared server
@@ -603,7 +612,7 @@ with a link to one stores it as `help:sql_queries`.
   warning says how many it shows.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
-  `Host` with HTTP 421. The default bind address, `0.0.0.0`, accepts every host.
+  `Host` with HTTP 421. A server on `0.0.0.0` accepts every host.
 - **The server tells your agent to answer each question with one query.** One query can join datasets, rank and
   compare periods.
 

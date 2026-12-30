@@ -508,6 +508,71 @@ def test_reingest_fills_each_field_from_the_column_it_reads() -> None:
     assert [(f.name, f.description) for f in merged.fields] == [("code", "upper"), ("Code", "lower")]
 
 
+def live_table(dialect: str, *columns: tuple[str, bool], key: tuple[str, bool] | None = None) -> SlayerDataset:
+    """A fresh ingest of ``columns`` (name, quoted), keyed on the column ``key``, if any."""
+    return _fields_to_dataset(name="t", data_source=DS, sql_table="t", dialect=get_dialect(dialect), fields=[
+        IntrospectedColumn(name=quoted_name(n, True) if q else n, type=DataType.INTEGER, quoted=q,
+                           primary_key=(n, q) == key)
+        for n, q in columns])
+
+
+TWINS = (("id", False), ("foo", False), ("foo", True))
+
+
+def reingested(stored: SlayerDataset, fresh: SlayerDataset, *, dialect: str) -> SlayerDataset:
+    """``stored`` merged with ``fresh``; merging ``fresh`` into the result again changes nothing."""
+    merged = _additive_merge_existing(persisted=stored, fresh=fresh, dialect=get_dialect(dialect)).merged
+    again = _additive_merge_existing(persisted=merged, fresh=fresh, dialect=get_dialect(dialect))
+    assert not again.has_changes, again
+    return merged
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
+def test_reingest_adds_a_quoted_twin_beside_a_base_field(dialect: str) -> None:
+    stored = live_table(dialect, ("id", False), ("foo", False))
+    merged = reingested(stored, live_table(dialect, *TWINS), dialect=dialect)
+    assert expressions(merged) == {"id": None, "foo": None, "foo_2": '"foo"'}
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
+def test_reingest_adds_a_folded_twin_beside_a_field_reading_the_quoted_one(dialect: str) -> None:
+    stored = dataset(field("id"), field("x", expression='"foo"'))
+    merged = reingested(stored, live_table(dialect, *TWINS), dialect=dialect)
+    assert expressions(merged) == {"id": None, "x": '"foo"', "foo": None}
+
+
+def test_a_derived_field_covers_only_the_column_its_name_denotes() -> None:
+    stored = dataset(field("id"), field("foo", expression="id + 1"))
+    merged = reingested(stored, live_table("snowflake", *TWINS), dialect="snowflake")
+    assert expressions(merged) == {"id": None, "foo": "id + 1", "foo_2": '"foo"'}
+
+
+def test_a_derived_field_named_like_a_live_column_covers_it() -> None:
+    stored = dataset(field("id"), field("FOO", expression="id + 1"))
+    merged = reingested(stored, live_table("snowflake", ("id", False), ("foo", False)), dialect="snowflake")
+    assert expressions(merged) == {"id": None, "FOO": "id + 1"}
+
+
+def test_a_renamed_base_field_does_not_cover_its_names_column() -> None:
+    stored = dataset(field("id"), field("amount_col", expression="amount"))
+    live = live_table("postgres", ("id", False), ("amount", False), ("amount_col", False))
+    merged = reingested(stored, live, dialect="postgres")
+    assert expressions(merged) == {"id": None, "amount_col": "amount", "amount_col_2": "amount_col"}
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
+@pytest.mark.parametrize(("stored", "key", "keyed"), [
+    (dataset(field("id"), field("foo")), ("foo", True), ["foo_2"]),
+    (dataset(field("id"), field("x", expression='"foo"')), ("foo", False), ["foo"]),
+], ids=["key-on-quoted", "key-on-folded"])
+def test_a_live_key_on_a_new_twin_keys_a_keyless_dataset(dialect: str, stored: SlayerDataset,
+                                                         key: tuple[str, bool], keyed: list[str]) -> None:
+    fresh = live_table(dialect, *TWINS, key=key)
+    assert fresh.primary_key, fresh
+    merged = _additive_merge_existing(persisted=stored, fresh=fresh, dialect=get_dialect(dialect)).merged
+    assert merged.primary_key == keyed
+
+
 @pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
 def test_a_lone_quoted_lower_case_column_keeps_its_quotes(dialect: str) -> None:
     model = _fields_to_dataset(name="lone", data_source=DS, sql_table="lone", dialect=get_dialect(dialect), fields=[
