@@ -449,8 +449,8 @@ class Binder:
         """A path headed by a dataset one joined relation reaches: the same path from that relation's alias."""
         dataset = self.source.dataset
         also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
-        path = await resolve_path(self.source, reference_names(node), datasets=datasets, element=self.element,
-                                  also=also)
+        path = await resolve_path(source=self.source, names=reference_names(node), datasets=datasets,
+                                  element=self.element, also=also)
         assert path.relation is not None and path.relation.alias is not None
         return self._joined_path(alias=path.relation.alias, rest=path.rest, written=written, use=use,
                                  enclosing=enclosing)

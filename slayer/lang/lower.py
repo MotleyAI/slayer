@@ -1617,7 +1617,7 @@ class _SelectLowering:
                                                                               "its left or of an enclosing query")
         assert table.alias is not None
         parent = self.outer.source
-        path = await resolve_path(parent, reference_names(tree), datasets=self.owner, walk=True,
+        path = await resolve_path(source=parent, names=reference_names(tree), datasets=self.owner, walk=True,
                                   element=self.owner.element)
         if path.column is None and path.member is None and len(path.hops) == 1:
             operand, pairs = self.related_rows(table, path=path, construct=construct)
@@ -2626,7 +2626,7 @@ class _Joining:
         construct, tree = _unnest_reference(table, kind=kind, owner=self.owner)
         assert table.alias is not None
         source = Source(population=None, columns=self.columns, joined=True, operands=self.datasets)
-        path = await resolve_path(source, reference_names(tree), datasets=self.owner, walk=True,
+        path = await resolve_path(source=source, names=reference_names(tree), datasets=self.owner, walk=True,
                                   element=self.owner.element)
         written = text_of(tree)
         if path.column is not None:
