@@ -3,15 +3,18 @@ relationships from either end, whichever dataset declares them."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 from slayer.core.errors import SlayerError
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev2501_fixtures import join, joined
-from tests._list_fix_fixtures import REPEATED_AND_NULL, assert_no_minted_name, either_end_fixture
+from tests._list_fix_fixtures import (
+    DECLARED_ON, REPEATED_AND_NULL, assert_no_minted_name, either_end_datasets, either_end_engine, either_end_fixture,
+)
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows
 
 shop = either_end_fixture()
@@ -76,6 +79,28 @@ async def test_an_alias_named_as_its_dataset(shop: SlayerQueryEngine) -> None:
 @MODULE_LOOP
 async def test_an_operand_with_no_primary_key(keyless: SlayerQueryEngine) -> None:
     await _rows(keyless, ORDERS_BY_TAG, [("a", 15.0, 1), ("b", 35.0, 2)])
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="repeated_key", params=DECLARED_ON)
+async def repeated_key_fixture(request: pytest.FixtureRequest,
+                               tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    """``customers`` holds only ``id`` and no primary key, two of its rows are customer 1, and its relationship is
+    trusted."""
+    datasets = [d.model_copy(update={"fields": [f for f in d.fields if f.name == "id"]}) if d.name == "customers" else d
+                for d in either_end_datasets(request.param, keyed=False, trusted=True)]
+    async with either_end_engine(tmp_path_factory.mktemp(f"repeated_key_{request.param}"), request.param,
+                                 datasets=datasets,
+                                 statements=("INSERT INTO customers VALUES (1, 'Ann', 'gold', ['z'])",)) as engine:
+        yield engine
+
+
+@MODULE_LOOP
+async def test_a_keyless_operand_whose_rows_repeat_the_relationships_key(repeated_key: SlayerQueryEngine) -> None:
+    population = joined("customers", "c", join("inner", "products", "p", on="p.id = 1"))
+    await _rows(repeated_key, {"population": population, "dimensions": ["c.id"],
+                               "metrics": ["sum(c.orders.amount)", "count(*)"],
+                               "order": [{"field": "c.id", "direction": "asc"}]},
+                [(1, 15.0, 2), (2, 20.0, 1), (3, None, 1)])
 
 
 @MODULE_LOOP

@@ -124,6 +124,15 @@ async def test_a_naked_sum_through_an_alias(shop: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+@pytest.mark.parametrize(("argument", "path"), [('c.orders."amount"', "c.orders"),
+                                                ('"c"."orders"."amount"', '"c"."orders"')],
+                         ids=["a quoted last segment", "every segment quoted"])
+async def test_a_naked_sum_over_a_quoted_path(shop: SlayerQueryEngine, argument: str, path: str) -> None:
+    refused = await _refusal(shop, ALIASED.format(select=f"SUM({argument}) AS s", rest=""))
+    _assert_names_both_spellings(refused, path=path, aggregate=f"SUM({argument})")
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize("rest", [" HAVING SUM(c.orders.amount) > 1", " ORDER BY SUM(c.orders.amount)"],
                          ids=["having", "order by"])
 async def test_a_naked_sum_in_having_and_order_by(shop: SlayerQueryEngine, rest: str) -> None:

@@ -132,11 +132,11 @@ def inherited_edges(
 def alias_edges(*, operand: SlayerDataset, fields: Sequence[str],
                 datasets_by_name: Mapping[str, SlayerDataset]) -> List[DatasetRelationship]:
     """The edges of a joined alias's rows: every edge incident to ``operand``, from either end, over its ``fields``
-    under their own names, at the grain of its row identity."""
+    under their own names, at the grain of its row identity (none when no field set identifies a row)."""
     held = [StageField(name=f, sql_alias=f, datatype=DataType.OPAQUE, pass_through=PassThrough(field=f))
             for f in fields]
     universe = {**datasets_by_name, **{r.name: r for r in operand.carried_rows}, operand.name: operand}
-    edges = inherited_edges(fields=held, grain=operand.row_identity_key or list(fields), root=operand,
+    edges = inherited_edges(fields=held, grain=operand.row_identity_key or None, root=operand,
                             datasets_by_name=universe, whole=True)
     return [e.as_relationship() for e in edges]
 

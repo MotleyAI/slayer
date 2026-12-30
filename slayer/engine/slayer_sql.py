@@ -110,12 +110,9 @@ class StorageCatalog:
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
-        with unobserved():
-            related = incident_dataset_names(dataset=dataset, datasets_by_name=peers)
-        targets = {name: await self.storage.semantic_model_owner(name, model.data_source) or model.data_source
-                   for name in dict.fromkeys([*(r.to for r in dataset.relationships or []), *related])}
         found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
-                                targets=targets, datasets=peers)
+                                targets=await self._targets(dataset, data_source=model.data_source, peers=peers),
+                                datasets=peers)
         if resolution is not None:
             heads = table_paths(resolution)
             return found.model_copy(update={"paths": [*found.paths, *heads], "members": heads,
@@ -123,6 +120,14 @@ class StorageCatalog:
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
+
+    async def _targets(self, dataset: SlayerDataset, *, data_source: str,
+                       peers: Mapping[str, SlayerDataset]) -> Dict[str, str]:
+        """The semantic model of each dataset a relationship of ``dataset`` reaches, from either end."""
+        with unobserved():
+            related = incident_dataset_names(dataset=dataset, datasets_by_name=dict(peers))
+        return {name: await self.storage.semantic_model_owner(name, data_source) or data_source
+                for name in dict.fromkeys([*(r.to for r in dataset.relationships or []), *related])}
 
     async def _composite_resolution(self, dataset: SlayerDataset) -> Resolution:
         loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=dataset.data_source))
@@ -156,9 +161,12 @@ class StorageCatalog:
         stored = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
         assert stored is not None, f"{dataset.model}.{dataset.name} names a dataset storage does not hold"
         native = DatasetExtension.model_validate(extension)
-        overlaid = catalog_dataset(apply_extension_overlay(stored, native), model=dataset.model,
-                                   data_source=dataset.data_source, model_metrics=dataset.model_metrics,
-                                   datasets=await self._source_datasets(dataset.data_source))
+        peers = await self._source_datasets(dataset.data_source)
+        extended = apply_extension_overlay(stored, native)
+        overlaid = catalog_dataset(extended, model=dataset.model, data_source=dataset.data_source,
+                                   model_metrics=dataset.model_metrics,
+                                   targets=await self._targets(extended, data_source=dataset.data_source, peers=peers),
+                                   datasets=peers)
         heads = [r.name or r.to for r in native.relationships or []]
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
 

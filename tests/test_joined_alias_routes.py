@@ -46,6 +46,13 @@ async def test_a_path_beyond_one_alias_of_a_self_join(shop: SlayerQueryEngine) -
 
 
 @MODULE_LOOP
+async def test_a_path_beyond_an_alias_reads_that_aliass_rows(shop: SlayerQueryEngine) -> None:
+    population = joined("customers", "c", join("inner", "customers", "d", on="c.id < d.id"))
+    await _rows(shop, {**BY_TIER, "population": population, "metrics": ["sum(d.orders.amount)"]},
+                [("gold", 20.0), ("silver", None)])
+
+
+@MODULE_LOOP
 async def test_a_path_whose_target_is_also_an_alias(shop: SlayerQueryEngine) -> None:
     population = joined("customers", "c", join("inner", "orders", "o", on="o.customer_id = c.id"))
     await _rows(shop, {**BY_TIER, "population": population, "metrics": ["sum(o.amount)", "sum(c.orders.amount)"]},
