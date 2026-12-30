@@ -4,9 +4,9 @@
 An ordinary aggregate in a statement — one outside `AGG(…)` and `METRIC(…)` — SHALL be evaluated over the rows of
 its `SELECT`'s `FROM`, in a `FROM` of one relation as in a join. Under `slayer`, a to-one path in its argument SHALL
 be a value of each such row, so the aggregate reads it once per row of `FROM`, a row that reaches nothing
-contributing NULL. A to-many path in its argument has no value per row: the statement SHALL fail, before any
-database is read, with a typed error naming the aggregate and the path as written, its fix naming
-`AGG(<aggregate>)` and the operand `CROSS JOIN UNNEST(<path>)`. Every ordinary aggregate of one `SELECT` SHALL read
+contributing NULL. A to-many path in its argument has no value per row: the statement SHALL fail as `lang/entry-point` ›
+A naked aggregate over a to-many path in a joined FROM names AGG and UNNEST requires of a joined `FROM`, with the
+same error type, place and fix, in a `FROM` of one relation too. Every ordinary aggregate of one `SELECT` SHALL read
 the same rows, whatever aggregates stand beside it. A path a subquery or CTE selects SHALL be a column of that
 subquery, read over its rows. A to-many path as a grouping key or in a condition SHALL keep its meaning
 (`lang/conformance` › The default conformance accepts every native expression). `AGG(<aggregate>)` SHALL keep
@@ -34,7 +34,7 @@ void, paid, open, paid, open, paid in that order; `orders` relates many-to-one t
 
 #### Scenario: A to-many path is refused
 - **WHEN** `SELECT region, SUM(orders.amount) AS s FROM customers GROUP BY 1` runs under `slayer`, and the database is sealed
-- **THEN** it fails with the typed error naming `SUM(orders.amount)`, its fix naming `AGG(SUM(orders.amount))` and `CROSS JOIN UNNEST(orders)`, and no name SLayer minted
+- **THEN** it fails with `DistinctDimensionValuesError` placed at `s`, its fix naming `AGG(SUM(orders.amount))` and `CROSS JOIN UNNEST(orders)`, and no name SLayer minted
 
 #### Scenario: The fix returns each row once
 - **WHEN** `SELECT region, AGG(SUM(orders.amount)) AS s FROM customers GROUP BY 1 ORDER BY 1` runs under `slayer`

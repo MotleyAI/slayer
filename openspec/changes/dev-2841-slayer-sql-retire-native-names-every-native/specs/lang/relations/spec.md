@@ -36,16 +36,18 @@ has one of that name, and otherwise, where `lang/conformance` allows, as a JSON 
 (`queries/references`). Every other name SHALL, where `lang/conformance` allows, be read as a JSON query reads it in
 the position the expression converts to: a name the statement's query declares (a select alias, the JSON name of an
 unaliased select item), a model-scoped metric, a dataset reached from the relation and a path from it, a
-`<dataset>.*` row, a stage and its columns. The statement SHALL add no reading of its own to these and SHALL
+`<dataset>.*` row, a stage and its columns. In a `FROM` holding joins, a name headed by a reached dataset SHALL
+return, be refused and be worded as Requirement: A path headed by a reached dataset is read from the one relation
+that reaches it requires. The statement SHALL add no reading of its own to these and SHALL
 refuse none of them. A name the JSON query refuses SHALL fail with the typed column error of this capability,
 before any database is read. In a subquery, a name its own `FROM` does not capture SHALL be tried against each
 enclosing query's `FROM`, nearest first, before it is read as a JSON query reads it.
 
 A bare name that two columns of `FROM` have SHALL fail with a typed error naming the relations; a `USING` or
 `NATURAL` key SHALL be one column, and the two columns it merges SHALL be read only qualified. An alias SHALL hide
-its relation's own name: a dotted name headed by a relation of `FROM` that an alias hides is captured, and SHALL
-fail with the typed column error saying the relation is named by its alias here, under every conformance; it SHALL
-NOT be read as a JSON query reads it. In `ORDER BY`, a bare name SHALL resolve to a select alias first, then to a column; in
+its relation's own name in its own query: a dotted name headed by a hidden name is captured; it SHALL resolve to the
+relation of that name in an enclosing query when one has it, and SHALL fail with the typed column error naming it
+otherwise, under every conformance; it SHALL NOT be read as a JSON query reads it. In `ORDER BY`, a bare name SHALL resolve to a select alias first, then to a column; in
 `GROUP BY`, to a column first, then to a select alias. A whole-number literal in `GROUP BY` or `ORDER BY` SHALL name
 the select item at that 1-based position; one outside the select list SHALL fail with a typed error. No setting
 SHALL change how a name is read.
@@ -57,6 +59,14 @@ SHALL change how a name is read.
 #### Scenario: An alias hides the relation name
 - **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie`
 - **THEN** it fails with a typed error naming `emp`
+
+#### Scenario: A hidden name read from the enclosing query
+- **WHEN** `SELECT name FROM customers WHERE EXISTS (SELECT 1 FROM customers c2 WHERE c2.id = customers.id AND c2.tier = 'gold') ORDER BY name` runs over the list model
+- **THEN** `customers.id` reads the enclosing query's row, and it returns `Ann`, `Cy`
+
+#### Scenario: A hidden name no enclosing query has
+- **WHEN** `SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM customers c2 WHERE customers.id = orders.customer_id)` runs
+- **THEN** it fails with the typed error naming `customers`
 
 #### Scenario: A hidden relation name is refused, never passed on
 - **WHEN** `orders` relates many-to-one to `customers`, and `SELECT customers.name FROM orders o JOIN customers c ON c.id = o.customer_id`, `SELECT orders.amount FROM orders o JOIN customers c ON c.id = o.customer_id` and `SELECT orders.amount FROM orders o` run under `slayer`, with the database sealed

@@ -41,6 +41,22 @@ change alters:
    the engine's refusal of the passed-through name.
 4. DEV-2916's `<list>.value` read is kept as it lands.
 
+#881 and #886 merged on 2026-12-30 and are in this branch (`b7e3fb409`); #887 is open. Probed on this branch after
+the merge, list fixtures, the statement against the JSON query holding the same text over the same joined population:
+
+| Head | Statement (DEV-2914's rule) | JSON query (the engine) |
+|---|---|---|
+| A relationship name, joined `FROM` (`buyer.name`) | refused, fix `o.buyer.name` | refused, suggesting `o.buyer.name` among others |
+| A relationship name, one relation | runs, deprecation warning | runs, same warning |
+| A dataset no relation reaches | refused | refused; its message names a minted relation (`__slayer_joined_0`) |
+| The time spine | refused | refused, for another stated reason |
+| A misspelled head | refused | refused |
+| A reached head (`customers.name`) | runs | runs, same rows |
+| A relationship on each side; two relations of one dataset | refused as ambiguous | refused, naming the same paths |
+
+The engine accepts and refuses what DEV-2914's requirement states, so `lang/relations` keeps that requirement as the
+statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, the minted name included.
+
 ## Goals / Non-Goals
 
 **Goals:**
