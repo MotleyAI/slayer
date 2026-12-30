@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -11,7 +11,7 @@ from slayer.core.errors import MeasureTypeError, MisplacedConstructError, Slayer
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
-    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs,
+    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs, unreadable_unit,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
@@ -29,6 +29,8 @@ _NESTED = "an aggregate over aggregates is read only under the slayer conformanc
 _EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
 _PATH_READING = "a relationship path is read only under the slayer conformance"
 _SLAYER_READ = "is read only under the slayer conformance"
+#: The member of a list field naming its elements.
+_ELEMENTS = "value"
 #: Calls that aggregate nothing of their own.
 _NOT_AGGREGATIONS = frozenset({"METRIC", "GROUPING"})
 
@@ -74,6 +76,8 @@ MetricHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
 FillHook = Callable[[Any], Awaitable[Any]]
 #: Raises the unplaced unknown-function error when no callable has the name.
 CallHook = Callable[[str], Awaitable[None]]
+#: Refuses a ``date_trunc`` unit that names no granularity: ``(unit, call as written)``.
+UnitHook = Callable[[str, str], Awaitable[None]]
 
 
 def text_of(node: Any) -> str:
@@ -145,6 +149,10 @@ class Binder:
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
                  strict: bool = False, calls: Optional[CallHook] = None, element: str = "e") -> None:
         self.source = source
+        #: Each select alias of the query with its expression as written.
+        self.items: Sequence[Tuple[SqlName, str]] = ()
+        #: Refuses a ``date_trunc`` unit naming no granularity, when set.
+        self.units: Optional[UnitHook] = None
         #: A list's element in a fix.
         self.element = element
         #: Under the ``ossie`` conformance.
@@ -182,6 +190,8 @@ class Binder:
                 self.strings(node.value)
             # Native text binds ``{name}`` in strings; a statement's string is verbatim.
             return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
+        if isinstance(node, DateTrunc) and self.units is not None and unreadable_unit(node.unit):
+            await self.units(node.unit, text_of(node))
         return await self._children(node, use=use, enclosing=enclosing, window=window)
 
     async def _measure_form(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
@@ -331,7 +341,7 @@ class Binder:
             function = await self._node(function, use=inner, enclosing=enclosing, window=False)
         partition, order = [], []
         for key in node.partition:
-            partition.append(await self._node(key, use=inner, enclosing=enclosing, window=False))
+            partition.append(await self._partition_key(key, use=inner, enclosing=enclosing))
         for item in node.order:
             value = await self._node(item.value, use=inner, enclosing=enclosing, window=False)
             order.append(item.model_copy(update={"value": value}))
@@ -344,6 +354,20 @@ class Binder:
             partition = [RelativeGrain(op="except", keys=tuple(partition))]
         return node.model_copy(update={"function": function, "partition": tuple(partition), "order": tuple(order),
                                        "excluding": False})
+
+    async def _partition_key(self, key: Any, *, use: Use, enclosing: Optional[str]) -> Any:
+        """A window's partition key; a select alias naming no column is refused with its expression to write."""
+        try:
+            return await self._node(key, use=use, enclosing=enclosing, window=False)
+        except SlayerSqlColumnError as unknown:
+            name = reference_names(key)[0] if isinstance(key, Ref) else None
+            written = next((text for alias, text in self.items if name is not None and same_name(name, alias.name)), None)
+            if written is None:
+                raise
+            raise SlayerSqlColumnError(
+                name=unknown.name, candidates=unknown.candidates,
+                reason=f"{unknown.name!r} is a select alias, which a window's PARTITION BY does not read",
+                suggestion=f"Write its expression in its place: {written}.") from None
 
     async def _transform(self, node: TransformCall, *, use: Use, window: bool) -> Any:
         """A transform aggregates, save over per-partition aggregates only: then it is a per-row value too."""
@@ -580,6 +604,9 @@ class Binder:
         if native is not None:
             return Ref(name=native)
         names = reference_names(node)
+        elements = self._list_elements(() if qualified else names, written=written, use=use, enclosing=enclosing)
+        if elements is not None:
+            return elements
         dataset = self.source.dataset
         if dataset is None or self.source.population != dataset.name or not rest:
             raise self.unknown(written, name=rest[-1].name if rest else None, names=names)
@@ -601,6 +628,33 @@ class Binder:
             use.fields.append((written, path))
         return path
 
+
+    def _list_elements(self, names: Tuple[SqlName, ...], *, written: str, use: Use,
+                       enclosing: Optional[str]) -> Optional[DottedRef]:
+        """``<list>.value``, the list an unqualified column of the relation: the native path to its elements, as the
+        relation-qualified name reads it."""
+        if len(names) != 2 or not same_name(names[1], _ELEMENTS) or any(same_name(names[0], a) for a in self.aliases):
+            return None
+        try:
+            column = resolve(self.source, Ref(name=names[0].name, quoted=names[0].quoted)).column
+        except SlayerSqlColumnError:
+            return None
+        if column is None or column.measure is not None or column.datatype != DataType.ARRAY.value:
+            return None
+        if self.source.joined:
+            if column.alias is None:
+                return None
+            return self._joined_path(alias=column.alias, rest=names, written=written, use=use, enclosing=enclosing)
+        dataset = self.source.dataset
+        if dataset is None or self.source.population != dataset.name:
+            return None
+        head = self._field_path(names[0], written=written)
+        if head is None:
+            return None
+        path = DottedRef(parts=(dataset.name, head, _ELEMENTS))
+        if enclosing is None:
+            use.fields.append((written, path))
+        return path
 
     def unknown(self, written: str, *, name: Optional[str] = None,
                 names: Tuple[SqlName, ...] = ()) -> SlayerSqlColumnError:

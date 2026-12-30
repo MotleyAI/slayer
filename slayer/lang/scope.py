@@ -56,6 +56,8 @@ class Column(BaseModel):
     unlisted: bool = False
     #: A field's type (a ``DataType`` value), where known.
     datatype: Optional[str] = None
+    #: An ``UNNEST``'s element: how the statement reads it.
+    element: Optional[str] = None
 
 
 class Source(BaseModel):
@@ -198,6 +200,9 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
                                           "of that name")
     if not found:
+        element = next((c for c in own if c.element is not None), None)
+        if element is not None:
+            raise element_member(source, names, column=element)
         raise unknown_column(source, written, name=names[-1].name, among=own)
     return Resolved(column=found[0])
 
@@ -281,6 +286,8 @@ def field_member(*, source: Source, names: Tuple[SqlName, ...], element: str = "
         return None
     if column is None or column.measure is not None or not lists and column.datatype == DataType.ARRAY.value:
         return None
+    if column.element is not None:
+        return element_member(source, names, column=column)
     field, member = written_name(names[:-1]), names[-1].name
     kind = {DataType.ARRAY.value: "a list", DataType.DATE.value: "a date"}.get(column.datatype or "") or (
         "a timestamp" if column.datatype in _TIMESTAMPS else None)
@@ -289,6 +296,14 @@ def field_member(*, source: Source, names: Tuple[SqlName, ...], element: str = "
     return SlayerSqlColumnError(name=written_name(names), candidates=[c.name for c in source.columns if not c.unlisted],
                                 reason=reason, suggestion=_member_fix(datatype=column.datatype, field=spelled,
                                                                       member=member, element=element))
+
+
+def element_member(source: Source, names: Sequence[SqlName], *, column: Column) -> SlayerSqlColumnError:
+    """``names``, a member read off the ``UNNEST`` element ``column``: the element is read by its own name."""
+    return SlayerSqlColumnError(
+        name=written_name(names), candidates=[c.name for c in source.columns if not c.unlisted],
+        reason=f"{written_name(names[:-1])!r} is an UNNEST alias and has no member {names[-1].name!r}",
+        suggestion=f"{column.element} is the list's element itself: read {column.element}.")
 
 
 def _member_fix(*, datatype: Optional[str], field: str, member: str, element: str) -> Optional[str]:

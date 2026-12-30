@@ -38,38 +38,38 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
 
 ## 2. Parser (`slayer/core/syntax.py`)
 
-- [ ] 2.1 A keyword other than `with` as the alias after an explicit `AS`; the quoted-form message where a
+- [x] 2.1 A keyword other than `with` as the alias after an explicit `AS`; the quoted-form message where a
   keyword-named alias is refused bare; verify 1.3
-- [ ] 2.2 Arguments after a relation name in `FROM` refused with the variables fix; verify 1.2
-- [ ] 2.3 One wording boundary for the expression reader's messages by the language being read; verify 1.6 and that the
+- [x] 2.2 Arguments after a relation name in `FROM` refused with the variables fix; verify 1.2
+- [x] 2.3 One wording boundary for the expression reader's messages by the language being read; verify 1.6 and that the
   native-wording tests are unchanged
 
 ## 3. Statement scope (`slayer/lang`)
 
-- [ ] 3.1 Unqualified `<list>.value` read as the qualified path, where the list-member refusal is raised today, under
+- [x] 3.1 Unqualified `<list>.value` read as the qualified path, where the list-member refusal is raised today, under
   `slayer`; the row-repeating refusal's fix names the `UNNEST` form; verify 1.1
-- [ ] 3.2 A member read off an `UNNEST` alias; verify 1.2
-- [ ] 3.3 A select alias in a window partition; verify 1.5
-- [ ] 3.4 The undefined-variable refusal in a statement's terms; verify 1.4
-- [ ] 3.5 The datasource's granularities in the `date_trunc` unit refusal; verify 1.6
-- [ ] 3.6 One placement rule for every located warning kind, replacing the per-kind restating; verify 1.7 and 1.8, and
+- [x] 3.2 A member read off an `UNNEST` alias; verify 1.2
+- [x] 3.3 A select alias in a window partition; verify 1.5
+- [x] 3.4 The undefined-variable refusal in a statement's terms; verify 1.4
+- [x] 3.5 The datasource's granularities in the `date_trunc` unit refusal; verify 1.6
+- [x] 3.6 One placement rule for every located warning kind, replacing the per-kind restating; verify 1.7 and 1.8, and
   fix every other violator the extended law tests name
 
 ## 4. MCP surface
 
-- [ ] 4.1 JSON reply warnings with `message` and no empty field in `slayer/mcp/server.py`; verify 1.9
-- [ ] 4.2 `inspect` of a query-backed dataset shows the variables statement in the SQL flavour
+- [x] 4.1 JSON reply warnings with `message` and no empty field in `slayer/mcp/server.py`; verify 1.9
+- [x] 4.2 `inspect` of a query-backed dataset shows the variables statement in the SQL flavour
   (`slayer/inspect/dataset_render.py`); the two sentences in `slayer/help/content/sql/00_sql_queries.md`; verify 1.10
-- [ ] 4.3 An explain reply skips the row cap and the size cap in `slayer/mcp/server.py` and in the engine's `row_cap`;
+- [x] 4.3 An explain reply skips the row cap and the size cap in `slayer/mcp/server.py` and in the engine's `row_cap`;
   verify 1.12
 
 ## 5. Architecture, docs and gates
 
-- [ ] 5.1 Apply design.md decision 6 to `architecture/system.arc42.md` §3.17, verbatim; `la-arch-check`
-- [ ] 5.2 Docs: `docs/interfaces/slayer-sql.md` — `<list>.value` against `UNNEST`, a keyword after `AS`, the variables
+- [x] 5.1 Apply design.md decision 6 to `architecture/system.arc42.md` §3.17, verbatim; `la-arch-check`
+- [x] 5.2 Docs: `docs/interfaces/slayer-sql.md` — `<list>.value` against `UNNEST`, a keyword after `AS`, the variables
   setting for a saved query; `docs/reference/mcp.md` where it describes the caps under `explain`; grep `docs/` for the
   old behaviours; nav in `zensical.toml` unchanged unless a page is added
-- [ ] 5.3 Local test scope (`la-affected-tests`), `poetry run ruff check slayer/ tests/`, `la-typecheck` against the
+- [x] 5.3 Local test scope (`la-affected-tests`), `poetry run ruff check slayer/ tests/`, `la-typecheck` against the
   baseline, `la-arch-check`, `openspec validate dev-2916-mcp-surface-tuning-round-2-fixes-from-the --strict`
 - [ ] 5.4 Comment on DEV-2926: after this change `AS limit` / `AS nulls` are accepted on every door, so that candidate
   is closed; the other three stay candidates

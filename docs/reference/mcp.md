@@ -380,6 +380,8 @@ A `json` server lists `query`, `refine` and the output options, and takes every 
 does not fit the call, such as `refine` with `sql`, is ignored with a warning. A `sql` server takes a different set:
 see [The SQL flavour](#the-sql-flavour).
 
+In a `json` reply each warning has its `kind`, its sentence as `message`, and its other fields that hold a value.
+
 A list of queries runs as stages. Every stage but the last has a `name`, and later stages read earlier ones as their
 `population`. See [Saved and multistage queries](../concepts/saved-and-multistage-queries.md).
 
@@ -609,7 +611,7 @@ with a link to one stores it as `help:sql_queries`.
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more. A `sql` statement without
   its own `LIMIT` is capped the same way.
 - **A `query` reply is at most 20,000 characters, even with a `limit`.** Rows are cut from the end to fit, and a
-  warning says how many it shows.
+  warning says how many it shows. An `explain` plan and a `dry_run` are never cut.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
   `Host` with HTTP 421. A server on `0.0.0.0` accepts every host.

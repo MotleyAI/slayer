@@ -1321,19 +1321,21 @@ def check_row_expression_home(*, location: str, home: RowExpressionHome) -> None
 
 
 def check_raw_row_determined(
-    *, kind: str, name: str, crossing: Optional[Tuple[str, Optional[str]]], population: str,
+    *, kind: str, name: str, crossing: Optional[Tuple[str, Optional[str], Optional[str]]], population: str,
 ) -> None:
-    """Raw rows: the population determines every leaf a dimension reads over provably to-one hops (Axiom 12.5)."""
+    """Raw rows: the population determines every leaf a dimension reads over provably to-one hops (Axiom 12.5);
+    ``crossing`` is ``population_crossing``'s."""
     if crossing is None:
         return
-    leaf, hop = crossing
+    leaf, hop, listed = crossing
     if hop is None:
         check_entry_dependencies_analyzable(kind=kind, name=name, field=leaf)
     raise DistinctDimensionValuesError(
         summary=f"distinct_dimension_values=False lists one row per row of {population}, but the {kind} reads "
         f"{leaf} across the fanning or unproven relationship hop to {hop}, which would repeat rows of {population}.",
         location=f"{kind} {name!r}",
-        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER)],
+        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER) if listed is None
+                  else list_remedy(kind=RemedyKind.RAW_ROWS_LIST, field=listed)],
     )
 
 

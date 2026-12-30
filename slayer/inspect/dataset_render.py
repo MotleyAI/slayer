@@ -17,6 +17,9 @@ from slayer.core.field_expression import Expression, ExpressionObject, dialect_t
 from slayer.core.range_keys import range_key_text
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.relationship_walker import OrientedRelationship, canonical_token, neighbors
+from slayer.core.syntax import (
+    SelectItem, SqlName, SqlOption, SqlOptions, SqlQuery, SqlSelect, TableName, render_statement,
+)
 from pydantic import BaseModel
 
 from slayer.core.models import (
@@ -407,12 +410,22 @@ def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = Mcp
     required = sorted(all_placeholders - defaulted)
     printed = query_payload(list(dataset.source_queries), flavor=flavor, shown=shown)
     stale = shown is not None and shown.warning is not None
+    passed = required or sorted(dataset.query_variables)
     return {
         "variables": dict(dataset.query_variables),
         "required_variables": required,
         **({"sql": printed} if isinstance(printed, str) else {}),
         **({"stages": stage_dicts} if stale or not isinstance(printed, str) else {}),
+        **({"variables_statement": _variables_statement(dataset.name, passed)}
+           if flavor is McpFlavor.SQL and passed else {}),
     }
+
+
+def _variables_statement(dataset: str, variables: list[str]) -> str:
+    """The statement reading ``dataset`` with a value for each of ``variables``."""
+    setting = SqlOption(key=SqlName(name="variables"), value={v: "<value>" for v in variables})
+    select = SqlSelect(items=(SelectItem(star=()),), source=TableName(parts=(SqlName(name=dataset),)))
+    return render_statement(SqlQuery(body=select, settings=SqlOptions(entries=(setting,))))
 
 
 def _render_field_value(v: Any) -> str:
@@ -476,6 +489,8 @@ def _backing_query_markdown_section(info: dict, *, flavor: McpFlavor = McpFlavor
             lines.append(f"- `{k}`: default `{v}`")
         for k in required:
             lines.append(f"- `{k}`: required")
+    if info.get("variables_statement"):
+        lines.append(f"\nPass them in the statement's trailing setting: `{info['variables_statement']}`")
     return "\n".join(lines)
 
 

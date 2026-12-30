@@ -11,10 +11,10 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.minting import mint
 from slayer.core.deprecation import deprecated_input, outside_stacklevel
-from slayer.core.enums import Conformance, DataType
+from slayer.core.enums import Conformance, DataType, TimeGranularity
 from slayer.core.errors import (
     QueryPart,
-    GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
+    GranularityCallError, GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerSqlColumnError, SlayerSqlOptionError,
     SlayerSqlParameterError, SlayerSqlRelationError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
@@ -26,7 +26,7 @@ from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
-    dataset_star_of, parse_expr, option_key, sql_name_text, statement_text, walk_parsed, wildcard_ref,
+    dataset_star_of, parse_expr, option_key, sql_name_text, statement_text, variable_names, walk_parsed, wildcard_ref,
     written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
@@ -107,6 +107,10 @@ class Conversion(BaseModel):
     respelled: Dict[str, str] = {}
     #: A list's element in the statement's fixes.
     element: str = "e"
+    #: Each ``{name}`` the statement reads: the conditions or expressions reading it, as written.
+    placeholders: Dict[str, List[str]] = {}
+    #: Each stage that is a CTE or an aliased subquery: how the statement names it.
+    places: Dict[str, str] = {}
 
     def written(self, part: QueryPart) -> Optional[str]:
         """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
@@ -294,6 +298,24 @@ def _settled(tree: Any, *, present: Sequence[Any], keys: Sequence[Any]) -> Any:
         return tree
     return tree.model_copy(update={f: _settled(getattr(tree, f), present=present, keys=keys)
                                    for f in type(tree).model_fields})
+
+
+def _placeholder_parts(node: Any, found: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """``found`` with each ``{name}`` statement part ``node`` reads: the conditions or expressions reading it, as
+    written."""
+    if isinstance(node, SqlExpr):
+        pieces = written_conjuncts(node) if "{" in node.text else []
+        for piece in pieces:
+            for name in variable_names(piece):
+                found.setdefault(name, []).append(piece)
+        node = node.subqueries
+    if isinstance(node, (tuple, list)):
+        for child in node:
+            _placeholder_parts(child, found)
+    elif isinstance(node, BaseModel):
+        for field in type(node).model_fields:
+            _placeholder_parts(getattr(node, field), found)
+    return found
 
 
 def _structural_problem(query: SqlQuery, *, strict: bool) -> None:
@@ -487,6 +509,8 @@ class Lowering:
         self.unit = mint("unit", taken=())
         #: A list's element in the statement's fixes: a name the statement spells nowhere.
         self.element = "e"
+        #: Each stage that is a CTE or an aliased subquery: how the statement names it.
+        self.places: Dict[str, str] = {}
 
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
@@ -634,7 +658,8 @@ class Lowering:
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
                           native_named=sorted(self.native_named), added_named=sorted(self.added_named), native_final=self.native_final,
-                          parts=self.written, strict=self.strict, respelled=self.respelled, element=self.element)
+                          parts=self.written, strict=self.strict, respelled=self.respelled, element=self.element,
+                          placeholders=_placeholder_parts(query, {}), places=self.places)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -673,6 +698,7 @@ class Lowering:
             if source is None:
                 source = (await self.query(cte.query, scope=scope, top=False, stage=cte.name.name))[1]
                 self._ctes[id(cte)] = source
+                self.place(source, kind="CTE", name=cte.name)
             scope = (*scope, _Cte(name=cte.name, source=source))
         return scope
 
@@ -707,6 +733,8 @@ class Lowering:
             return await _Joining(self, scope=scope, extensions=extensions).source(source)
         if isinstance(source, DerivedTable):
             inner = (await self.query(source.query, scope=scope, top=False))[1]
+            if source.alias is not None:
+                self.place(inner, kind="subquery", name=source.alias)
             names = [(source.alias,)] if source.alias is not None else []
             return inner.named(source.alias, names=names)
         table: TableName = source
@@ -852,6 +880,14 @@ class Lowering:
         """Refuse ``name`` when no callable of the statement's datasource has it."""
         await self.resolver.check_call(name, data_source=self.data_source or self.prefer)
 
+    async def refuse_unit(self, unit: str, written: str) -> None:
+        """Refuse ``unit`` of the ``date_trunc`` call ``written``, listing the units of the statement's datasource."""
+        source = self.data_source or self.prefer
+        defined = await self.resolver.granularities(source) if source is not None else []
+        units = ", ".join(g.value for g in TimeGranularity)
+        own = f"; defined on this datasource: {', '.join(defined)}" if defined else ""
+        raise GranularityCallError(f"unknown date_trunc() unit {unit!r} in {written}. Units: {units}{own}.")
+
     async def unknown_relation(self, parts: Sequence[SqlName], *, ctes: Sequence[str]) -> SlayerSqlRelationError:
         """``parts`` naming no relation: its guess, and the datasets it lists (a ``<model>.<dataset>`` name its model's,
         a bare name those in scope when few), all of the statement's datasource once it has one."""
@@ -882,6 +918,11 @@ class Lowering:
             return None
         return next((f.name for f in dataset.listed if same_name(parts[1], f.name)
                      and f.datatype == DataType.ARRAY.value), None)
+
+    def place(self, source: Source, *, kind: str, name: SqlName) -> None:
+        """Note the stage ``source`` reads as the statement's ``kind`` named ``name``."""
+        if self.is_stage(source.population):
+            self.places.setdefault(source.population, f"{kind} {sql_name_text(name.name, quoted=name.quoted)}")
 
     def is_stage(self, population: Any) -> bool:
         """Whether ``population`` names a stage this statement emits."""
@@ -1104,10 +1145,13 @@ class _SelectLowering:
         return OuterScope(source=self.source, parent=self.outer)
 
     def binder(self, clause: str, *, conjunct: Any = None) -> Binder:
-        return Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
-                      subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
-                      metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal,
-                      strict=self.owner.strict, calls=self.owner.check_call, element=self.owner.element)
+        binder = Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
+                        subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases,
+                        metrics=self.names_metric, fills=self.fill_values, strings=self.owner.string_literal,
+                        strict=self.owner.strict, calls=self.owner.check_call, element=self.owner.element)
+        binder.units = self.owner.refuse_unit
+        binder.items = [(i.alias, i.expr.text) for i in self.select.items if i.alias is not None and i.expr is not None]
+        return binder
 
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""
@@ -2667,8 +2711,7 @@ class _Joining:
             _list_parent(source, found.column, tree=tree, construct=construct)
             alias = self.alias(table.alias.name)
             name = table.columns[0].name if table.columns else alias
-            self.columns.append(Column(name=name, value=DottedRef(parts=(alias, name)), qualifiers=((table.alias,),),
-                                       alias=alias))
+            self.columns.append(self.element(table, name=name, alias=alias))
             step: Dict[str, Any] = {"type": kind, "unnest": text_of(found.column.value), "alias": alias}
             return {**step, "column": name} if table.columns else step
         reached = await found.reached(self.owner, refused=unknown_column(
@@ -2680,8 +2723,7 @@ class _Joining:
         alias = self.alias(table.alias.name)
         if reached.target is None:
             name = table.columns[0].name if table.columns else alias
-            self.columns.append(Column(name=name, value=DottedRef(parts=(alias, name)), qualifiers=((table.alias,),),
-                                       alias=alias))
+            self.columns.append(self.element(table, name=name, alias=alias))
             step = {"type": kind, "unnest": path, "alias": alias}
             return {**step, "column": name} if table.columns else step
         if table.columns:
@@ -2691,6 +2733,14 @@ class _Joining:
         self.columns.extend(self.dataset_columns(target, alias=alias, qualifiers=[(table.alias,)], hidden=()))
         self.datasets[alias] = target
         return {"type": kind, "unnest": path, "alias": alias}
+
+    @staticmethod
+    def element(table: UnnestTable, *, name: str, alias: str) -> Column:
+        """The element column of ``table``, a list's ``UNNEST``."""
+        assert table.alias is not None
+        written = table.columns[0] if table.columns else table.alias
+        return Column(name=name, value=DottedRef(parts=(alias, name)), qualifiers=((table.alias,),), alias=alias,
+                      element=sql_name_text(written.name, quoted=written.quoted))
 
     @staticmethod
     def dataset_columns(dataset: CatalogDataset, *, alias: str, qualifiers: List[Tuple[SqlName, ...]],

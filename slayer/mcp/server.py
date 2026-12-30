@@ -1049,6 +1049,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
         if dry_run:
             return _format_dry_run(result=result, fmt=fmt)
+        if explain:  # a plan is never cut
+            return _reply(result=result, fmt=fmt, explain=True, show_sql=show_sql)
         return _fitted(result=result,
                        render=lambda r: _reply(result=r, fmt=fmt, explain=explain, show_sql=show_sql),
                        hint=_SIZE_HINT.format("OFFSET" if sql is not None else "offset"))
@@ -1096,7 +1098,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                                       data_source=data_source, refine=refine, conformance=conformance,
                                       result_binding=result_binding)
         usage_reporting.observe_executed(result)
-        if capped and not dry_run:
+        if capped and not (dry_run or explain):
             cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
         return result
 
@@ -2690,11 +2692,17 @@ def _format_table(data: list[dict[str, Any]], columns: list[str], max_rows: int 
     return result
 
 
+def _json_warning(warning: SlayerWarning) -> dict[str, Any]:
+    """``warning`` for a json reply: its fields that hold a value, and its sentence as ``message``."""
+    held = {k: v for k, v in warning.model_dump(mode="json").items() if v is not None and v != "" and v != [] and v != {}}
+    return {**held, "message": warning.human_message()}
+
+
 def _json_metadata(result: SlayerResponse) -> dict[str, Any]:
     """Warnings, attributes and inferred population as json payload keys, empty ones omitted."""
     meta: dict[str, Any] = {}
     if result.warnings:
-        meta["warnings"] = [w.model_dump(mode="json") for w in result.warnings]
+        meta["warnings"] = [_json_warning(w) for w in result.warnings]
     attributes = _json_attributes(result.attributes)
     if attributes:
         meta["attributes"] = attributes
