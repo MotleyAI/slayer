@@ -2426,19 +2426,29 @@ def _source_anchors(
                 isinstance(node, (Ref, DottedRef))
                 and _binds_to_aggregate(node, scope=scope, bundle=bundle, metric_ctx=metric_ctx)):
             continue
-        if not isinstance(node, DottedRef):
+        anchor = _leaf_anchor(node, scope=scope, bundle=bundle) if isinstance(node, DottedRef) else None
+        if anchor is None:
             return None
-        if _reads_own_fields(scope) and scope.population is not None and _joined_field(
-                node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
-            found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
-            continue
-        anchor = find_anchor(node.parts[0], quoted=dotted_quoting(node)[0], reader=scope.population,
-                             datasets_by_name=bundle.datasets_by_name)
-        if anchor is None or is_spine(anchor):
-            return None
-        observe_read(anchor.name)
         found.append(anchor)
     return found or None
+
+
+def _leaf_anchor(node: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[SlayerDataset]:
+    """The dataset a row-level dotted reference is anchored at; ``None`` when its head names none (or the spine)."""
+    population = scope.population
+    if _reads_own_fields(scope) and population is not None and _joined_field(
+            node.parts, host=population, quoted=dotted_quoting(node)) is not None:
+        return population  # a joined population's own column (semantics Axiom 16)
+    anchor = find_anchor(node.parts[0], quoted=dotted_quoting(node)[0], reader=population,
+                         datasets_by_name=bundle.datasets_by_name)
+    if anchor is None or is_spine(anchor):
+        return None
+    if population is not None and population.joined_aliases:
+        # Several aliases reaching it is the dimension's ambiguity (semantics Axiom 16).
+        anchor_route(reader=population, anchor=anchor, datasets_by_name=bundle.datasets_by_name,
+                     rest=node.parts[1:])
+    observe_read(anchor.name)
+    return anchor
 
 
 def _frame_spelling(
