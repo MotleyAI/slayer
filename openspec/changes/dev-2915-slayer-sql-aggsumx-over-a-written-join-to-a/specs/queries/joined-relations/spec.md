@@ -75,5 +75,5 @@ pin SHALL keep associating, with its warning, and SHALL be refused under `"error
 - **THEN** each returns its rows with no `associated` warning
 
 #### Scenario: Ranked, nested and partitioned aggregations
-- **WHEN** the join of `A dataset pinned by its primary key` selects, by `c.region`, each of `AGG(LAST(o.amount))`, `AGG(LAST(o.amount, o.created_at))` and `AGG(AVG(SUM(o.amount) PER (o.status)))`, and by `o.status` `AGG(SUM(o.amount) PER (c.region))`, under the default mode and under `to_many_handling: "error"`
+- **WHEN** the join of `A dataset pinned by its primary key` selects, by `c.region`, each of `AGG(LAST(o.amount))`, `AGG(LAST(o.amount, o.created_at))` and `AGG(AVG(SUM(o.amount) PER (o.status)))`, by `o.status` `AGG(SUM(SUM(o.amount) PER (c.region)))`, and by `o.status` and `c.region` `AGG(SUM(o.amount, partition_by=c.region))`, under the default mode and under `to_many_handling: "error"`
 - **THEN** each returns the rows and warnings of the same aggregation over `orders` reading `customers.region` through the declared relationship: `(APAC, 210.00)`, `(EU, 120.00)`, `(US, 8.00)`, `(NULL, 33.00)` for each `LAST`, and `(APAC, 210.00)`, `(EU, 123.75)`, `(US, 34.00)`, `(NULL, 33.00)` for the nested average, with no `associated` warning

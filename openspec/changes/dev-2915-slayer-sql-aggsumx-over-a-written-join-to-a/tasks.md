@@ -1,6 +1,6 @@
 ## 1. Tests (written first, failing)
 
-- [ ] 1.1 Check the delta spec's expected values against the fixtures before asserting them. Run on DuckDB during
+- [x] 1.1 Check the delta spec's expected values against the fixtures before asserting them. Run on DuckDB during
   planning: the stage statement `(2024-01-01, 315.50)`, `(2024-04-01, 210.00)`; the `customers` join by region
   `210.00 / 247.50 / 68.00` (inner join; the `NULL, 33.00` row of the left join is arithmetic); the partial case
   `115.50 / 132.00 / 68.00 / 210.00`; the two `LAST`s and the nested average. Not run: SQLite; the `right` and `full`
@@ -9,17 +9,17 @@
   rows); the one-row stage and the unnest (pick the fixture from `tests/_slayer_sql_unnest_fixtures.py`); how a
   statement passes `to_many_handling: "error"`. If a value or a spelling is wrong, STOP and ask for the exact spec
   edit; do not change a scenario. Verified when each value is reproduced by a query or by arithmetic on the fixture.
-- [ ] 1.2 New `tests/test_joined_relations_pinned_aliases.py`: one test per new scenario of `queries/joined-relations`
+- [x] 1.2 New `tests/test_joined_relations_pinned_aliases.py`: one test per new scenario of `queries/joined-relations`
   › A field of an alias is determined by that alias, on SQLite and DuckDB, over `tests/_slayer_sql_shop.py` and the
   scott fixtures, asserting rows, the absence or presence of the `associated` warning by its kind (never its
   wording), and the outcome under `"error"`. Verified by the no-warning tests failing today on the warning and the
   "pins nothing" tests passing today.
-- [ ] 1.3 Same file, the yardstick of design decision 12: each ranked, nested and partitioned statement is compared
+- [x] 1.3 Same file, the yardstick of design decision 12: each ranked, nested and partitioned statement is compared
   with the same aggregation over `orders` reading `customers.region` through the declared relationship, rows and
   warnings. Verified by the `LAST` cases failing today on the warning only.
-- [ ] 1.4 Same file: one relation judged through attribution and through grain determination gives the same answer
+- [x] 1.4 Same file: one relation judged through attribution and through grain determination gives the same answer
   for a pinned and for an unpinned alias (design decision 10). Verified by the pinned case failing today.
-- [ ] 1.5 Find existing tests that pin the old behaviour for an alias that is pinned (start with
+- [x] 1.5 Find existing tests that pin the old behaviour for an alias that is pinned (start with
   `tests/test_joined_relations_count_once.py`, `tests/test_dev2501_joined_relations.py`,
   `tests/test_slayer_sql_repeated_rows.py`, and any test asserting an `associated` warning over a joined relation).
   For each, STOP and ask for approval to align it, naming the file and the change. The "another alias's field" test
