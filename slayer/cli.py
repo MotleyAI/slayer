@@ -2721,11 +2721,8 @@ def _write_datasource_document(*, data: dict, name: str, storage: YAMLStorage) -
 async def _stored_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> DatasourceConfig:
     """``data`` stored as the scratch store's datasource ``name``, read back as a YAML store reads its datasources."""
     await asyncio.to_thread(_write_datasource_document, data=data, name=name, storage=storage)
-    try:
-        with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
-            read = await storage.get_datasource(name)
-    except UnresolvedEnvironmentVariableError as exc:
-        _fail(f"--datasource {path}: unresolved environment variable(s): {', '.join(exc.variables)}")
+    with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
+        read = await storage.get_datasource(name)
     if read is None:
         _fail(f"--datasource {path} holds no datasource document")
     return read
@@ -2743,13 +2740,18 @@ def _compile_driver(path: str) -> Generator[None]:
 
 
 async def _connected_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> None:
-    """``--connect``'s datasource stored, its driver checked first from the document as written."""
+    """``--connect``'s datasource stored, its variables read and its driver checked first from the document as
+    written."""
     with _compile_driver(path):
         probed = require_driver_as_written(document=data, name=name)
     read = await _stored_datasource(data=data, name=name, path=path, storage=storage)
+    try:
+        connected = read.resolve_env_vars()
+    except UnresolvedEnvironmentVariableError as exc:
+        _fail(f"--datasource {path}: unresolved environment variable(s): {', '.join(exc.variables)}")
     if not probed:
         with _compile_driver(path):
-            require_driver(read)
+            require_driver(connected)
 
 
 async def _compile_store(args: argparse.Namespace, *, data: dict | None, inputs: Sequence[_ModelInput], name: str,
@@ -3898,7 +3900,11 @@ def _datasources_list(storage: StorageBackend, args) -> None:
         return
     loaded = []
     for name in names:
-        ds = run_sync(storage.get_datasource(name))
+        try:
+            ds = run_sync(storage.get_datasource(name))
+        except ValueError:  # a document that fails to load: an error in place of its type
+            print(f"{name}  (ERROR: invalid datasource config)")
+            continue
         ds_type = ds.type if ds and ds.type else "unknown"
         print(f"{name}  ({ds_type})")
         if ds is not None:
@@ -3914,10 +3920,7 @@ def _datasource_or_exit(storage: StorageBackend, name: str) -> DatasourceConfig:
 
 
 def _datasources_show(storage, args) -> None:
-    data = _datasource_or_exit(storage, args.name).model_dump(mode="json", exclude_none=True)
-    for secret_field in ("password", "connection_string", "credentials_json"):
-        if secret_field in data:
-            data[secret_field] = "********"
+    data = _datasource_or_exit(storage, args.name).shown(mask="********")
     print(yaml.dump(data, sort_keys=False, default_flow_style=False).rstrip())
 
 
@@ -4082,7 +4085,6 @@ def _run_datasources_create(args, storage):
 def _create_ingest_and_report(*, args, ds, storage) -> None:
     """Idempotently ingest a freshly-created datasource; exit stays 0 on any reported outcome."""
     engine = SlayerQueryEngine(storage=storage)
-    # Re-read: storage resolves ${ENV_VAR} credentials.
     live_ds = run_sync(storage.get_datasource(ds.name)) or ds
     try:
         engine.run_sync(_ingest_and_print(engine=engine, ds=live_ds, args=args))

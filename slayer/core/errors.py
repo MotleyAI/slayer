@@ -361,6 +361,15 @@ class UnresolvedEnvironmentVariableError(SlayerError):
                          f"{', '.join(self.variables)}")
 
 
+class ResolvedDatasourceSaveError(SlayerError):
+    """A datasource whose ``${…}`` references were resolved is saved; saving it would store their values."""
+
+    def __init__(self, *, datasource_name: str) -> None:
+        self.datasource_name = datasource_name
+        super().__init__(f"Datasource {datasource_name!r} has its environment references resolved and cannot be "
+                         f"saved; save the stored datasource (storage.get_datasource) instead")
+
+
 class DatasourceFieldError(SlayerError):
     """A datasource's connection fields cannot connect it; names its fields, never their values."""
 
@@ -569,8 +578,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.PARTITION_KEY: lambda r: (f"Add it to dimensions/time_dimensions (as a computed dimension), or choose "
                                          f"one of: {_remedy_list(r.names[1:])}."),
     RemedyKind.PARTITION_BUCKET: lambda r: f"Add it to time_dimensions, or choose one of: {_remedy_list(r.names[1:])}.",
-    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, name a population, or use a spine time "
-                                       "dimension."),
+    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, write the dimension as fill(k) or "
+                                       "fill(k, V), or name a population."),
     RemedyKind.SPLIT_OR_GROUP: lambda r: ("Split the top-level AND conjuncts so each resolves in one typing, or add the "
                                           "row-level reference to the query dimensions."),
     RemedyKind.GROUP_OR_AGGREGATE: lambda r: "Add the row-level reference to the query dimensions, or aggregate it.",

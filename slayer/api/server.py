@@ -1107,7 +1107,11 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
     async def list_datasources() -> list[dict[str, Any]]:
         result = []
         for name in await storage.list_datasources():
-            ds = await storage.get_datasource(name)
+            try:
+                ds = await storage.get_datasource(name)
+            except ValueError:  # a document that fails to load: error entry
+                result.append({"name": name, "error": "invalid config"})
+                continue
             entry: dict[str, Any] = {"name": name}
             if ds:
                 entry["type"] = ds.type
@@ -1124,12 +1128,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
             raise HTTPException(
                 status_code=404, detail=f"Datasource '{name}' not found"
             )
-        # Mask credentials
-        data = ds.model_dump(exclude_none=True)
-        for secret_field in ("password", "connection_string", "credentials_json"):
-            if secret_field in data:
-                data[secret_field] = "***"
-        return data
+        return ds.shown(mask="***")
 
     @route(
         "POST", "/datasources", writes=True,
@@ -1234,9 +1233,7 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
         try:
             ds = await storage.get_datasource(request.datasource)
         except ValueError as exc:
-            # ``storage.get_datasource`` calls ``resolve_env_vars()`` which
-            # raises ValueError for unresolved ``${ENV_VAR}`` placeholders.
-            # User-correctable, so 422 not 500.
+            # A stored document that fails to load: user-correctable, so 422 not 500.
             logger.exception(
                 "Ingest config error for datasource %r", safe_ds_name
             )
@@ -1271,8 +1268,8 @@ def create_app(  # NOSONAR(S3776) — FastAPI route-handler factory; complexity 
                 ),
             )
         except ValueError as exc:
-            # Non-SQLAlchemy config errors raised inside the introspection
-            # path (e.g. malformed connection string, missing required
+            # Config errors raised connecting or introspecting (an unset
+            # ${VAR}, a malformed connection string, a missing required
             # field) — user-correctable.
             logger.exception(
                 "Ingest config error for datasource %r", safe_ds_name

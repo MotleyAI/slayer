@@ -1842,7 +1842,6 @@ def _reachable(location: SchemaLocation, *, ctx: SchemaContext, listed: list[Sch
 async def _live_schema_refs(
     *,
     client: SqlClient,
-    datasource: DatasourceConfig,
     locations: Iterable[SchemaLocation] = (),
 ) -> _DriftScope:
     """The default schema plus the reachable non-system ``locations`` (and the persisted default), each as listed."""
@@ -1850,8 +1849,9 @@ async def _live_schema_refs(
     listed = await listed_schema_locations(client)
     by_identity = {ctx.identity(found): found for found in listed or []}
     named = list(locations)
-    if datasource.schema_name:
-        named.append(ctx.read_spelling(datasource.schema_name).location)
+    schema_name = client.datasource.schema_name
+    if schema_name:
+        named.append(ctx.read_spelling(schema_name).location)
     refs: dict[SchemaIdentity, SchemaRef] = {}
     default_location = ctx.default_location()
     if default_location is None or not ctx.is_system_location(default_location):
@@ -2010,7 +2010,7 @@ async def _live_schema_for_datasource(
 ) -> LiveTables:
     """The live tables AND views ``sql_tables`` name (all in scope when None), in the default schema and
     ``locations``; views are included so a dataset over a view isn't falsely reported as a WholeDatasetDelete."""
-    scope = await _live_schema_refs(client=client, datasource=datasource, locations=locations)
+    scope = await _live_schema_refs(client=client, locations=locations)
     listings = await _list_live_objects(scope, client=client, datasource=datasource)
 
     async def lookup(ref: SchemaRef, obj_name: str) -> LiveTable:
@@ -2079,7 +2079,7 @@ class DriftSnapshot(BaseModel):
             return await self._table(client=client, datasource=datasource, ref=ref, obj_name=obj_name)
 
         try:
-            cat = await self._catalog(client=client, datasource=datasource, locations=list(locations))
+            cat = await self._catalog(client=client, locations=list(locations))
             ctx = cat.scope.ctx
             wanted = _wanted_keys(sql_tables, ctx=ctx)
 
@@ -2109,14 +2109,12 @@ class DriftSnapshot(BaseModel):
             self.unreachable = f"live schema of datasource {datasource.name!r} failed: {exc}"
             raise
 
-    async def _catalog(
-        self, *, client: SqlClient, datasource: DatasourceConfig, locations: list[SchemaLocation],
-    ) -> _Catalog:
+    async def _catalog(self, *, client: SqlClient, locations: list[SchemaLocation]) -> _Catalog:
         cat = self.catalog
         named = {} if cat is None else {cat.scope.ctx.identity(loc): loc for loc in locations}
         if cat is None or named.keys() - cat.refs_for.keys():
             merged = [*locations, *(cat.refs_for.values() if cat is not None else [])]
-            scope = await _live_schema_refs(client=client, datasource=datasource, locations=merged)
+            scope = await _live_schema_refs(client=client, locations=merged)
             refs_for = {scope.ctx.identity(loc): loc for loc in merged}
             if cat is None or scope != cat.scope:
                 cat = self.catalog = _Catalog(scope=scope, refs_for=refs_for)
@@ -2501,7 +2499,8 @@ async def _sqlite_probe_drifts_for_datasets(
     if not dialect_for_ds_type(datasource.type).probes_integer_affinity:
         return []
     dialect = dialect_for_ds_type(datasource.type)
-    default = persisted_schema_location(datasource.schema_name, dialect=dialect, catalog=datasource.database)
+    connected = client.datasource
+    default = persisted_schema_location(connected.schema_name, dialect=dialect, catalog=connected.database)
     default_schema = default.name if default is not None else None
     return [
         f for m in sql_table_datasets
