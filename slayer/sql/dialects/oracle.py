@@ -17,6 +17,7 @@ from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
+from sqlglot.generator import Generator
 from sqlglot.expressions.datatypes import DType
 
 from slayer.core.format import encode_json
@@ -576,10 +577,33 @@ def _run(dbapi_connection: Any, sql: str) -> None:
         cursor.close()
 
 
+#: Oracle's ``TRUNC`` format mask per date part (``DAY`` there is the week's first day).
+_TRUNC_MASKS = {"CENTURY": "CC", "YEAR": "YEAR", "YY": "YEAR", "YYYY": "YEAR", "ISOYEAR": "IYYY", "QUARTER": "Q",
+                "MONTH": "MONTH", "MM": "MONTH", "MON": "MONTH", "WEEK": "IW", "WEEK_OF_MONTH": "W",
+                "WEEK_OF_YEAR": "WW", "ISOWEEK": "IW", "DAY": "DD", "HOUR": "HH", "MINUTE": "MI"}
+
+
+def _masked_trunc(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:
+    """``TRUNC(x, '<mask>')``: a date part as Oracle's format mask."""
+    unit = expression.args.get("unit")
+    if isinstance(unit, exp.WeekStart):
+        if unit.name.upper() != "MONDAY":
+            gen.unsupported(f"Oracle weeks start on Monday, not {unit.name}")
+        unit = exp.Literal.string("IW" if unit.name.upper() == "MONDAY" else "DAY")
+    elif isinstance(unit, (exp.Literal, exp.Var)):
+        mask = _TRUNC_MASKS.get(unit.name.upper())
+        if mask is None:
+            gen.unsupported(f"Unexpected interval unit: {unit.name.upper()}")
+        else:
+            unit = exp.Literal.string(mask)
+    return gen.func("TRUNC", expression.this, unit)
+
+
 class OracleDialect(SqlDialect):
     generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
         exp.Variance: renamed("VAR_SAMP"), exp.VariancePop: renamed("VAR_POP"),
-        exp.ApproxDistinct: renamed("APPROX_COUNT_DISTINCT"), exp.IntDiv: integer_division(cast_rounds=True)}
+        exp.ApproxDistinct: renamed("APPROX_COUNT_DISTINCT"), exp.IntDiv: integer_division(cast_rounds=True),
+        exp.DateTrunc: _masked_trunc}
     correlated_reads: CorrelatedReads = CorrelatedReads.JOIN_ON
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
 
