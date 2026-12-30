@@ -1035,7 +1035,7 @@ def parsed_tree(  # NOSONAR(S3776) — explicit dispatch over every parsed kind,
     if isinstance(parsed, RelativeGrain):
         return NameExpression(parts=(parsed.op, *map(sub, parsed.keys)))
     if isinstance(parsed, FillKey):
-        return NameExpression(parts=("fill", sub(parsed.key), sub(parsed.values)))
+        return NameExpression(parts=("fill", sub(parsed.key), *(() if parsed.values is None else (sub(parsed.values),))))
     if isinstance(parsed, Filtered):
         return NameExpression(parts=(sub(parsed.operand), "filter", sub(parsed.condition)))
     if isinstance(parsed, InSubquery):

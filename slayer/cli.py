@@ -4,13 +4,16 @@ import argparse
 import asyncio
 import contextlib
 import copy
+import decimal
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import tempfile
 import threading
+import unicodedata
 import warnings
 from collections.abc import Callable, Coroutine, Generator, Sequence
 from importlib.metadata import PackageNotFoundError, version
@@ -978,9 +981,9 @@ examples:
     _add_storage_arg(query_parser)
     query_parser.add_argument(
         "--format",
-        choices=["json", "table"],
+        choices=["json", "table", "box"],
         default="table",
-        help="Output format (default: table)",
+        help="Output format (default: table). box draws an aligned table; --explain ignores it",
     )
     query_parser.add_argument(
         "--formatted",
@@ -2482,6 +2485,126 @@ def _run_statement(args: argparse.Namespace, *, variables: dict | None, engine: 
     _print_query_result(args, result)
 
 
+_BOX_MIN_TEXT_WIDTH = 12
+_BOX_ELLIPSIS = "…"
+#: What a box cell writes as an escape, so each row is one line and reads left to right.
+_BOX_ESCAPED = re.compile(r"[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
+                          r"\N{LEFT-TO-RIGHT EMBEDDING}-\N{RIGHT-TO-LEFT OVERRIDE}"
+                          r"\N{LEFT-TO-RIGHT ISOLATE}-\N{POP DIRECTIONAL ISOLATE}]")
+
+
+def _box_width(text: str) -> int:
+    """Terminal cells: 2 for a wide character, 0 for a combining one."""
+    width = 0
+    for char in text:
+        if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return width
+
+
+def _box_escape(text: str) -> str:
+    """Control, bidi and line-separator characters as escapes: a line break as ``\\n``."""
+    return _BOX_ESCAPED.sub(lambda match: repr(match[0]).strip("'"), text)
+
+
+def _box_is_number(value: object) -> bool:
+    return isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool)
+
+
+def _box_cut(text: str, width: int) -> str:
+    if _box_width(text) <= width:
+        return text
+    kept = ""
+    room = width - _box_width(_BOX_ELLIPSIS)
+    for char in text:
+        room -= _box_width(char)
+        if room < 0:
+            break
+        kept += char
+    return kept + _BOX_ELLIPSIS
+
+
+def _box_line(cells: list[str], widths: list[int], numeric: list[bool]) -> str:
+    padded = []
+    for cell, width, number in zip(cells, widths, numeric):
+        text = _box_cut(text=cell, width=width)
+        space = " " * (width - _box_width(text))
+        padded.append(space + text if number else text + space)
+    return "│ " + " │ ".join(padded) + " │"
+
+
+def _box_border(corners: str, widths: list[int]) -> str:
+    """``corners``: the left corner, the joint and the right corner."""
+    left, joint, right = corners
+    return left + joint.join("─" * (width + 2) for width in widths) + right
+
+
+def _box_layout(result: SlayerResponse, names: list[str],
+                rows: list[list[str]]) -> tuple[list[bool], list[int], list[int]]:
+    """Per column: whether it holds numbers, its width, and the least width it may shrink to."""
+    values = result.positional_rows()
+    numeric, widths, least = [], [], []
+    for i, (name, number_format) in enumerate(zip(names, result.column_formats())):
+        raw = [row[i] for row in values]
+        cells = [row[i] for row in rows]
+        # With --formatted, a column with a number format already holds text.
+        number = number_format is not None or all(value is None or _box_is_number(value) for value in raw)
+        width = max(_box_width(name), *(_box_width(cell) for cell in cells))
+        # A text column may still hold some numbers, which are never cut.
+        numbers = [_box_width(cell) for cell, value in zip(cells, raw) if _box_is_number(value)]
+        numeric.append(number)
+        widths.append(width)
+        least.append(width if number else min(width, max(_box_width(name), _BOX_MIN_TEXT_WIDTH, *numbers)))
+    return numeric, widths, least
+
+
+def _box_fit(widths: list[int], least: list[int]) -> list[int]:
+    """On a terminal, lower one shared limit until the table fits, or until text is at its least width."""
+    if not sys.stdout.isatty():
+        return widths
+    room = shutil.get_terminal_size().columns - (3 * len(widths) + 1)
+    limit = max(room, _BOX_MIN_TEXT_WIDTH)
+    while sum(widths) > room and limit >= _BOX_MIN_TEXT_WIDTH:
+        widths = [max(smallest, min(width, limit)) for width, smallest in zip(widths, least)]
+        limit -= 1
+    return widths
+
+
+def _print_box(result: SlayerResponse) -> None:
+    """The rows as a table with borders: numbers to the right, long text cut to fit a terminal."""
+    names = [_box_escape(name) for name in result.columns]
+    rows = [[_box_escape(cell) for cell in cells] for cells in result.text_rows()]
+    numeric, widths, least = _box_layout(result=result, names=names, rows=rows)
+    widths = _box_fit(widths=widths, least=least)
+    print(_box_border(corners="┌┬┐", widths=widths))
+    print(_box_line(cells=names, widths=widths, numeric=numeric))
+    print(_box_border(corners="├┼┤", widths=widths))
+    for row in rows:
+        print(_box_line(cells=row, widths=widths, numeric=numeric))
+    print(_box_border(corners="└┴┘", widths=widths))
+    print(f"{result.row_count} row(s)")
+
+
+def _print_text_result(args: argparse.Namespace, result: SlayerResponse) -> None:
+    """A result as text: a box, or `` | ``-separated lines, which an --explain plan always uses."""
+    if args.explain:
+        print(f"SQL:\n{result.sql}\n")
+        print("Query Plan:")
+    if not result.data and not result.rows:
+        print("No results.")
+        return
+    if args.format == "box" and not args.explain:
+        _print_box(result)
+        return
+    print(" | ".join(result.columns))
+    print(" | ".join("-" * len(c) for c in result.columns))
+    for cells in result.text_rows():
+        print(" | ".join(cells))
+    if not args.explain:
+        print(f"\n{result.row_count} row(s)")
+
+
 def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> None:
     """A query's or statement's result on stdout, its warnings on stderr."""
     _print_query_warnings(result)
@@ -2496,20 +2619,7 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
         positional = getattr(args, "result_binding", None) == ResultBinding.SQL.value
         print(encode_json({"columns": result.columns, "rows": result.rows} if positional else result.data, indent=2))
     else:
-        if args.explain:
-            print(f"SQL:\n{result.sql}\n")
-            print("Query Plan:")
-        if not result.data and not result.rows:
-            print("No results.")
-            return
-        header = " | ".join(result.columns)
-        separator = " | ".join("-" * len(c) for c in result.columns)
-        print(header)
-        print(separator)
-        for cells in result.text_rows():
-            print(" | ".join(cells))
-        if not args.explain:
-            print(f"\n{result.row_count} row(s)")
+        _print_text_result(args=args, result=result)
 
 
 #: What a scratch datasource name is minted from.
@@ -2611,11 +2721,8 @@ def _write_datasource_document(*, data: dict, name: str, storage: YAMLStorage) -
 async def _stored_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> DatasourceConfig:
     """``data`` stored as the scratch store's datasource ``name``, read back as a YAML store reads its datasources."""
     await asyncio.to_thread(_write_datasource_document, data=data, name=name, storage=storage)
-    try:
-        with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
-            read = await storage.get_datasource(name)
-    except UnresolvedEnvironmentVariableError as exc:
-        _fail(f"--datasource {path}: unresolved environment variable(s): {', '.join(exc.variables)}")
+    with deprecations_ignored():  # an older document is upgraded on read; there is no store to upgrade
+        read = await storage.get_datasource(name)
     if read is None:
         _fail(f"--datasource {path} holds no datasource document")
     return read
@@ -2633,13 +2740,18 @@ def _compile_driver(path: str) -> Generator[None]:
 
 
 async def _connected_datasource(*, data: dict, name: str, path: str, storage: YAMLStorage) -> None:
-    """``--connect``'s datasource stored, its driver checked first from the document as written."""
+    """``--connect``'s datasource stored, its variables read and its driver checked first from the document as
+    written."""
     with _compile_driver(path):
         probed = require_driver_as_written(document=data, name=name)
     read = await _stored_datasource(data=data, name=name, path=path, storage=storage)
+    try:
+        connected = read.resolve_env_vars()
+    except UnresolvedEnvironmentVariableError as exc:
+        _fail(f"--datasource {path}: unresolved environment variable(s): {', '.join(exc.variables)}")
     if not probed:
         with _compile_driver(path):
-            require_driver(read)
+            require_driver(connected)
 
 
 async def _compile_store(args: argparse.Namespace, *, data: dict | None, inputs: Sequence[_ModelInput], name: str,
@@ -3788,7 +3900,11 @@ def _datasources_list(storage: StorageBackend, args) -> None:
         return
     loaded = []
     for name in names:
-        ds = run_sync(storage.get_datasource(name))
+        try:
+            ds = run_sync(storage.get_datasource(name))
+        except ValueError:  # a document that fails to load: an error in place of its type
+            print(f"{name}  (ERROR: invalid datasource config)")
+            continue
         ds_type = ds.type if ds and ds.type else "unknown"
         print(f"{name}  ({ds_type})")
         if ds is not None:
@@ -3804,10 +3920,7 @@ def _datasource_or_exit(storage: StorageBackend, name: str) -> DatasourceConfig:
 
 
 def _datasources_show(storage, args) -> None:
-    data = _datasource_or_exit(storage, args.name).model_dump(mode="json", exclude_none=True)
-    for secret_field in ("password", "connection_string", "credentials_json"):
-        if secret_field in data:
-            data[secret_field] = "********"
+    data = _datasource_or_exit(storage, args.name).shown(mask="********")
     print(yaml.dump(data, sort_keys=False, default_flow_style=False).rstrip())
 
 
@@ -3972,7 +4085,6 @@ def _run_datasources_create(args, storage):
 def _create_ingest_and_report(*, args, ds, storage) -> None:
     """Idempotently ingest a freshly-created datasource; exit stays 0 on any reported outcome."""
     engine = SlayerQueryEngine(storage=storage)
-    # Re-read: storage resolves ${ENV_VAR} credentials.
     live_ds = run_sync(storage.get_datasource(ds.name)) or ds
     try:
         engine.run_sync(_ingest_and_print(engine=engine, ds=live_ds, args=args))

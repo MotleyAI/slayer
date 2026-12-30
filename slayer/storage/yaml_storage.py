@@ -972,9 +972,6 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             return None
         cached = self._datasource_cache.get(path)
         try:
-            # Cache the UNRESOLVED config so env vars stay live and each
-            # handout is a fresh object; resolve_env_vars() stays inside this try
-            # so a ValidationError from its reconstruction is still wrapped.
             if cached is not None and cached[0] == key:
                 ds = cached[1]
             else:
@@ -984,7 +981,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 admit = _cache_admit(path=path, key_before=key)  # skip if changed mid-read
                 if admit is not None:
                     self._datasource_cache[path] = (admit, ds)
-            return ds.resolve_env_vars()
+            return ds.model_copy(deep=True)  # each handout a fresh object
         except FileNotFoundError:  # deleted between the stat and the open
             self._datasource_cache.pop(path, None)
             return None

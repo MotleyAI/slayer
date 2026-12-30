@@ -53,6 +53,7 @@ ORDER BY
 
 | Task | Command |
 |------|---------|
+| Get the rows in an aligned table | `slayer query '<query>' --format box` |
 | Get the rows as JSON | `slayer query '<query>' --format json` |
 | Run a query from a file | `slayer query @query.json` |
 | List the datasets | `slayer datasets list` |
