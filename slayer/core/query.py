@@ -80,15 +80,19 @@ from slayer.core.vocabulary import (
 from slayer.core.warnings import DeprecatedInputWarning
 from slayer.core.written import Written
 from slayer.core.syntax import (
+    FILL_CALL,
     AggCall,
     Filtered,
     DateTrunc,
     DottedRef,
+    NamedArg,
     Placeholder,
     Ref,
     TransformCall,
     call_source,
     canonical_metric_text,
+    code_replaced,
+    comments_blanked,
     dataset_star_of,
     drop_root_qualifier,
     has_bindings,
@@ -790,6 +794,94 @@ def _without_none(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if v is not None}
 
 
+class DimensionFill(BaseModel):
+    """A filled dimension as written, ``fill(k[, V])``: ``values`` is ``V``'s text, ``None`` for ``k``'s own values."""
+
+    model_config = ConfigDict(frozen=True)
+
+    written: str
+    values: str | None = None
+
+
+def _top_level_args(text: str) -> list[str]:
+    """``text`` split at its commas outside brackets and quotes."""
+    out: list[str] = []
+    depth, quote, start = 0, "", 0
+    for i, ch in enumerate(text):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"`":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(text[start:i].strip())
+            start = i + 1
+    out.append(text[start:].strip())
+    return out
+
+
+def fill_call_parts(text: str) -> tuple[str, str | None] | None:
+    """The texts of ``k`` and ``V`` (``None`` when absent) of ``text`` written ``fill(k[, V])``, else ``None``."""
+    try:
+        parsed = parse_expr(text)
+    except Exception:  # noqa: BLE001 — no fill; binding reports the text
+        return None
+    if not (isinstance(parsed, AggCall) and parsed.agg.lower() == FILL_CALL and not parsed.kwargs
+            and parsed.filter is None and not parsed.distinct and not parsed.order and len(parsed.args) <= 1
+            and not any(isinstance(a, NamedArg) for a in parsed.args)):
+        return None
+    body = comments_blanked(text).strip()
+    args = _top_level_args(body[body.index("(") + 1:-1])
+    if len(args) != 1 + len(parsed.args):
+        return None
+    return args[0], (args[1] if len(args) > 1 else None)
+
+
+_Entry = TypeVar("_Entry", "QueryDimension", "TimeDimension")
+
+
+def _unfilled_entry(entry: _Entry) -> _Entry:
+    """``entry`` written ``fill(k[, V])`` as its ``k``, carrying the fill; else ``entry``."""
+    parts = fill_call_parts(entry.field)
+    if parts is None:
+        return entry
+    out = entry.model_copy(update={"field": parts[0]})
+    template = fill_call_parts(entry._template) if entry._template else None
+    out._template = template[0] if template is not None else None
+    out._fill = DimensionFill(written=entry.field, values=parts[1])
+    return out
+
+
+def unfilled_query(query: "SlayerQuery") -> "SlayerQuery":
+    """``query`` with each filled dimension read as its ``k``, its fill carried on the entry (``fill``)."""
+    update: dict[str, Any] = {}
+    keys: dict[str, str] = {}
+    for name in ("dimensions", "time_dimensions"):
+        entries = getattr(query, name, None) or []
+        rewritten = [_unfilled_entry(e) for e in entries]
+        if any(a is not b for a, b in zip(rewritten, entries)):
+            update[name] = rewritten
+            keys.update((e.fill.written, e.field) for e in rewritten if e.fill is not None)
+    # An order item reading a filled dimension as written (a default order's) reads its key.
+    items = getattr(query, "order", None) or []
+    order = [_unfilled_order_item(o, keys=keys) for o in items]
+    if any(a is not b for a, b in zip(order, items)):
+        update["order"] = order
+    return query.model_copy(update=update) if update else query
+
+
+def _unfilled_order_item(item: "OrderItem", *, keys: Mapping[str, str]) -> "OrderItem":
+    field = item.field
+    for written, key in keys.items():
+        field = code_replaced(field, old=written, new=key)
+    if field == item.field:
+        return item
+    return item.model_copy(update={"field": field, "raw_expression": _order_expression_candidate(field)})
+
+
 @vocabulary.input_object("dimension")
 class QueryDimension(QueryInput):
     """A group-by: a field reference or a row-level expression, with an optional result ``alias`` and ``label``."""
@@ -803,6 +895,13 @@ class QueryDimension(QueryInput):
     _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     # Written in a concept query: named from that text (``slayer.core.written``).
     _written: Written | None = PrivateAttr(default=None)
+    # Written ``fill(k[, V])`` and read as ``k`` (``unfilled_query``).
+    _fill: DimensionFill | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+
+    @property
+    def fill(self) -> DimensionFill | None:
+        """The fill of an entry written ``fill(k[, V])``, once read as its ``k``."""
+        return self._fill
 
     @model_validator(mode="wrap")
     @classmethod
@@ -975,6 +1074,12 @@ class TimeDimension(QueryInput):
     # Pre-substitution dimension; an unaliased expression is named from it.
     _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _written: Written | None = PrivateAttr(default=None)
+    _fill: DimensionFill | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+
+    @property
+    def fill(self) -> DimensionFill | None:
+        """The fill of an entry written ``fill(k[, V])``, once read as its ``k``."""
+        return self._fill
 
     @property
     def template(self) -> str:
@@ -1957,7 +2062,8 @@ class SlayerQuery(QueryInput):
             "a path to a related dataset's field (customers.regions.name), a row-level expression, a dataset's "
             "rows (customers.*: one group per customer, no column), or "
             '{"field": ..., "alias": ...}. date_trunc(\'month\', orders.order_date) buckets a date; '
-            "month(orders.order_date) is the month number."
+            "month(orders.order_date) is the month number. fill(k) or fill(k, V) lists every value of k (or of the "
+            "field V) as a row."
         ),
     )
     time_dimensions: list[TimeDimension] | None = Field(

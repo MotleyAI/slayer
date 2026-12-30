@@ -592,12 +592,11 @@ async def _lookup_bare_datasource_canonical(
     *, ds: str, storage: StorageBackend, failures: DocumentLoadFailures,
 ) -> LookupResult:
     """Render a bare ``<ds>`` canonical, re-checking it still exists."""
-    known = await storage.list_datasources()
-    if ds not in known:
+    cfg = (await storage.loadable_datasources()).get(ds)
+    if cfg is None:
         return LookupMissing()
     datasets = failures.skip(await storage.load_datasets(data_source=ds))
-    cfg = await storage.get_datasource(ds)
-    ds_description = cfg.description if cfg is not None else None
+    ds_description = cfg.description
     pair = render_datasource_pair(
         name=ds, datasets=datasets, description=ds_description,
     )
@@ -1424,10 +1423,8 @@ class SearchService:
     async def _collect_datasource_canonicals(
         self, *, datasource: str | None,
     ) -> set:
-        names = await self._storage.list_datasources()
-        if datasource is not None:
-            names = [d for d in names if d == datasource]
-        return set(names)
+        names = await self._storage.loadable_datasources()
+        return {d for d in names if datasource in (None, d)}
 
     async def _collect_dataset_subtree_canonicals(
         self, *, datasource: str | None, failures: DocumentLoadFailures,
@@ -1537,16 +1534,12 @@ class SearchService:
         datasource: str | None = None,
     ) -> tuple[list[SlayerDataset], list[str], dict[str, str | None]]:
         """Return ``(datasets, datasources, {ds_name: description})`` for the corpus build."""
-        datasources = await self._storage.list_datasources()
-        if datasource is not None:
-            datasources = [d for d in datasources if d == datasource]
+        loaded = await self._storage.loadable_datasources()
+        datasources = [d for d in loaded if datasource in (None, d)]
         datasets = failures.skip(await self._storage.load_datasets(data_source=datasource))
         for ds_name in datasources:
             datasets.extend(await self._storage.builtin_datasets(ds_name))
-        descriptions: dict[str, str | None] = {}
-        for ds_name in datasources:
-            cfg = await self._storage.get_datasource(ds_name)
-            descriptions[ds_name] = cfg.description if cfg is not None else None
+        descriptions = {ds_name: loaded[ds_name].description for ds_name in datasources}
         return datasets, datasources, descriptions
 
 
