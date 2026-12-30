@@ -220,11 +220,11 @@ class _Reduction:
     def member_edge(self, member: ResolvedMember, *, from_columns: list[str], to_columns: list[str],
                     cardinality: RelationshipCardinality | None, trusted: bool = False) -> None:
         """The reading's edge to ``member``'s copy, named by its alias."""
-        self.edge(member, lambda name, to: DatasetRelationship(
+        self.edge(member, build=lambda name, to: DatasetRelationship(
             name=name, to=to, from_columns=from_columns, to_columns=to_columns, cardinality=cardinality,
             trusted=trusted))
 
-    def edge(self, member: ResolvedMember, build: Callable[[str, str], DatasetRelationship]) -> None:
+    def edge(self, member: ResolvedMember, *, build: Callable[[str, str], DatasetRelationship]) -> None:
         self.edges[member.alias] = build
         self.relationships.append(build(member.alias, self.copy(member).name))
 
@@ -411,7 +411,7 @@ class _Reduction:
             filters += inner
         if grain:
             rows = columns[:len(key)]
-            self.edge(base, lambda name, to: DatasetRelationship(
+            self.edge(base, build=lambda name, to: DatasetRelationship(
                 name=name, to=to, from_columns=[], to_columns=[], cardinality=_ONE_TO_ONE, trusted=True,
                 condition=" and ".join(f"{spelled_name(c)} IS NOT DISTINCT FROM {spelled_name(name)}.{spelled_name(k)}"
                                        for c, k in zip(rows, key))))
@@ -543,15 +543,20 @@ class _Reduction:
             self.relationships.append(self.edges[alias](self.reads[alias], target))
         return self.reads[alias]
 
-    def translated(self, text: str, *, metric: bool = False) -> str:
+    def translated(self, text: str, *, metric: bool = False, row: bool = False) -> str:
         """``text`` of the composite (an own field, a filter; ``metric``: a metric) in the reading's namespace: a row
         column a bare name, another own field ``<reading>.<field>``, a member alias the reading's edge for it. A
-        metric reads every name from the reading, a member as the rows its rows reach."""
+        metric reads every name from the reading, a member as the rows its rows reach. ``row``: a field that is a
+        column of the rows, which reads another such field as that field's own text."""
         def respell(node: Any) -> Any:
             parts = self.own_parts(node)
             if parts is None:
                 return None
-            return DottedRef(parts=(self.out, *parts)) if metric else self.row_reference(parts)
+            if metric:
+                return DottedRef(parts=(self.out, *parts))
+            if row and len(parts) == 1 and parts[0] in self.resolution.row_fields and parts[0] not in self.columns:
+                return self.translated(self.own_text(parts[0]), row=True)
+            return self.row_reference(parts)
         return respell_references(text, respell=respell)
 
     def row_reference(self, parts: tuple[str, ...]) -> Any:
@@ -576,7 +581,8 @@ class _Reduction:
                 continue
             field = self.resolution.field(name.name)
             assert field is not None
-            self.declared.append(field.model_copy(update={"expression": self.translated(self.own_text(name.name))}))
+            self.declared.append(field.model_copy(update={"expression": self.translated(
+                self.own_text(name.name), row=name.name in self.resolution.row_fields)}))
         for index, predicate in enumerate(self.dataset.filters):
             name = self.internal("filter", str(index))
             self.declared.append(DatasetField(name="_f", datatype=DataType.BOOLEAN, hidden=True).model_copy(

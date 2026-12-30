@@ -565,15 +565,19 @@ async def test_a_relationship_keyed_on_an_expression_over_a_key_part_saves_and_r
     assert_rows(response, [("North", 1), ("South", 1), (None, 3)], backend=backend, ordered=False)
 
 
-async def test_a_relationship_keyed_on_a_field_over_another_column_of_the_rows_saves(backend: Backend,
-                                                                                    tmp_path: Path) -> None:
+async def test_a_relationship_keyed_on_a_field_over_another_column_of_the_rows_saves_and_reads(
+    backend: Backend, tmp_path: Path,
+) -> None:
     """Spec scenario: A field over another column of the rows."""
     definition = _keyed_on(order_desk_def(), *_PAID_BY["a_field_over_another_column_of_the_rows"], to="customers",
                            name="paid_by")
     async with shop_engine(backend, tmp_path, composites=[definition]) as engine:
         stored = await engine.storage.get_dataset("order_desk", data_source=SHOP_DS)
+        response = await engine.execute({"population": "order_desk", "dimensions": ["order_desk.paid_by.name"],
+                                         "metrics": ["sum(order_desk.orders.amount)"]})
     assert stored is not None
     assert [(r.name, r.from_columns) for r in stored.relationships] == [("paid_by", ["payer_again"])]
+    assert_rows(response, [("Ann", 50), ("Bob", 170)], backend=backend, ordered=False)
 
 
 _CHAIN = [{"dataset": "regions", "alias": "reg", "from": "rcust", "on": {"region_id": "id"}},

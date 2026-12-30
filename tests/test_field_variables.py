@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from slayer.core.errors import SlayerError
 from slayer.core.query import extract_dataset_variables
 from slayer.inspect.dataset_render import dataset_skeleton_fields
 from tests._composite_shop import (
@@ -56,6 +57,22 @@ async def test_a_field_with_no_value_saves_and_fails_only_the_query_reading_it(
             await engine.execute({"metrics": [SCALED], "variables": variables})
         unread = await engine.execute({"metrics": ["sum(orders.amount)"], "variables": variables})
     assert_rows(unread, [(225,)], backend=backend)
+
+
+async def test_a_time_point_in_a_string_variable_saves_with_no_value(backend: Backend, tmp_path: Path) -> None:
+    on_day = declared("on_day", "order_date in ('{day}')", datatype="Boolean")
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await save_all(engine, _declaring("orders", on_day))
+        response = await engine.execute({"metrics": ["count(orders.*)"], "filters": ["orders.on_day"],
+                                         "variables": {"day": "2025-02-10"}})
+    assert_rows(response, [(1,)], backend=backend)
+
+
+async def test_a_string_variable_with_no_value_hides_no_other_problem(backend: Backend, tmp_path: Path) -> None:
+    definition = qb_def(declared("named", "missing = '{st}'", datatype="Boolean"))
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        with pytest.raises(SlayerError, match="missing"):
+            await save_all(engine, definition)
 
 
 async def test_a_stage_supplies_the_value_its_sibling_takes_the_default(backend: Backend, tmp_path: Path) -> None:

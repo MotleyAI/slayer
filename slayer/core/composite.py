@@ -895,8 +895,9 @@ class _Resolver:
 
 
 def _declares_type(field: DatasetField) -> bool:
-    """Whether ``field`` was given a datatype: one given none takes the type its definition evaluates to."""
-    return field.datatype is not None and "datatype" in field.model_fields_set
+    """Whether ``field`` states a datatype; the default, which storage does not keep, states none, and the field
+    takes the type its definition evaluates to."""
+    return field.datatype not in (None, DatasetField.model_fields["datatype"].default)
 
 
 def _type_family(datatype: DataType) -> str:

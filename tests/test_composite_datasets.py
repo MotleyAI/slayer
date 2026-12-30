@@ -909,6 +909,8 @@ async def test_a_relationship_onto_a_base_composites_own_key(backend: Backend, t
         response = await engine.execute({"population": "orders", "dimensions": ["order_desk.customers.tier"],
                                          "metrics": ["sum(orders.amount)"]})
     assert_rows(response, [("gold", 150), ("silver", 70), (None, 5)], backend=backend, ordered=False)
+    # a database folding unquoted names finds the rows' column only by its exact spelling
+    assert re.search(r'ON orders\.id = order_desk\."\w+"', response.sql or "")
 
 
 async def test_an_own_field_in_the_composites_filter(backend: Backend, tmp_path: Path) -> None:

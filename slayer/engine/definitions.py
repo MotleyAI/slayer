@@ -16,7 +16,9 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expression as SqlExpression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeError, SlayerError, VariableError
+from slayer.core.errors import (
+    AggInFieldError, FieldExpressionError, QueryTypeError, SlayerError, TimeLiteralError, VariableError,
+)
 from slayer.core.field_expression import (
     ExpressionObject, column_reading, dialect_entries, portable_text, running_form, unquoted_identifier,
 )
@@ -178,11 +180,13 @@ def _dotted(parts: Sequence[str]) -> SqlExpression:
     return exp.Dot.build([exp.column(quals[1], table=quals[0]), *(exp.to_identifier(p) for p in (*quals[2:], leaf))])
 
 
-def _check_output_column(column: str, *, field: str, dataset: SlayerDataset, live: ColumnTypes) -> None:
-    """Refuse ``column``, read by ``field``, when neither ``live`` nor a physical reader of ``dataset`` names it."""
-    names = {*live, *(c.physical_name for c in dataset.fields if c.is_physical_reader and c.name != field)}
-    if column in names or column.casefold() in {n.casefold() for n in names}:
-        return
+def _check_output_column(column: str, *, field: str, dataset: SlayerDataset, live: ColumnTypes) -> str:
+    """The output column ``column``, read by ``field``, names, as ``live`` or a physical reader of ``dataset``
+    spells it; refused when neither names it."""
+    names = [*live, *(c.physical_name for c in dataset.fields if c.is_physical_reader and c.name != field)]
+    found = column if column in names else next((n for n in names if n.casefold() == column.casefold()), None)
+    if found is not None:
+        return found
     raise FieldExpressionError(
         owner=f"Field {field!r}",
         reason=f"it reads {column!r}, which is no output column of query-backed dataset {dataset.name!r}.",
@@ -252,8 +256,6 @@ class _Carried(BaseModel):
     #: Each variable filling a whole ``IN`` list, as the value it stands as.
     lists: dict[str, Any]
     names: dict[int, str]
-    #: A string literal still holds a stand-in: what it means is not known until its variable has a value.
-    unread_strings: bool = False
 
     @classmethod
     def of(cls, text: str, *, field: str, variables: Mapping[str, Any] | None = None) -> "_Carried | None":
@@ -277,8 +279,7 @@ class _Carried(BaseModel):
         except ValueError as exc:
             raise FieldExpressionError(owner=f"Field {field!r}", reason=str(exc)) from exc
         carried = {n: s for n, s in stands.items() if n not in known}
-        return cls(text=bound, lists={n: [s] for n, s in carried.items()}, names={s: n for n, s in carried.items()},
-                   unread_strings=any(n in carried for n in in_strings))
+        return cls(text=bound, lists={n: [s] for n, s in carried.items()}, names={s: n for n, s in carried.items()})
 
     def restored(self, native: str) -> str:
         out = native.replace("{", "{{").replace("}", "}}")
@@ -399,12 +400,14 @@ def _reading_column(
     reading: Reading,
 ) -> DatasetField:
     """``field`` reading the one source ``column`` (name, quoted) its definition names."""
+    name, quoted = column
     if reading.closed:
         try:
-            _check_output_column(column[0], field=field.name, dataset=dataset, live=live)
+            name = _check_output_column(name, field=field.name, dataset=dataset, live=live)
         except FieldExpressionError as exc:
             return field.with_binding_error(exc)
-    read = exp.column(exp.to_identifier(column[0], quoted=True if column[1] else None))
+        quoted = True  # a stage spells its output columns exactly
+    read = exp.column(exp.to_identifier(name, quoted=True if quoted else None))
     return field.with_native(read.sql(dialect=dialect_for_ds_type(ds_type).sqlglot_name))
 
 
@@ -419,10 +422,10 @@ def _reading_portable(
         native = portable_native(carried.text if carried else text, field=field.name, dataset=dataset,
                                  datasets=datasets, ds_type=ds_type, live=live, reading=reading,
                                  lists=carried.lists if carried else None)
-    except SlayerError:
-        if carried is None or not carried.unread_strings:
+    except TimeLiteralError as exc:
+        if carried is None or not any(str(stand) in str(exc) for stand in carried.names):
             raise
-        return field  # judged once its string has its value
+        return field  # a string holding a stand-in is judged as a time point once its variable has its value
     windowed = holds_window(native, dialect=dialect.sqlglot_name)
     if carried is not None:
         native = carried.restored(native)

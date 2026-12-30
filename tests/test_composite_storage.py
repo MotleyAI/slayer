@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
+from slayer.core.composite import resolve
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import OsiExportResult, export_osi
@@ -104,6 +105,20 @@ async def test_a_composite_round_trips_as_a_file(tmp_path: Path, kind: str) -> N
     assert loaded is not None
     # ``semantic_model`` is runtime-only: a load names the document it read the dataset from.
     assert loaded.model_copy(update={"semantic_model": None}) == given
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_an_own_field_has_one_type_before_and_after_a_reload(tmp_path: Path, kind: str) -> None:
+    # storage keeps no default: a stated ``String`` reads as no stated type either way
+    stated = {"name": "amt", "expression": "orders.amount", "datatype": "String"}
+    given = composite(edited(order_desk_def(), fields=[stated]))
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        await engine.save_dataset(given)
+    loaded = await reopen(kind=kind, base=tmp_path).get_dataset("order_desk", data_source=SHOP_DS)
+    assert loaded is not None
+    peers = {d.name: d for d in plain_datasets()}
+    types = [[(f.name, f.datatype) for f in resolve(d, peers=peers).fields if f.name == "amt"] for d in (given, loaded)]
+    assert types[0] == types[1]
 
 
 @pytest.mark.parametrize("kind", STORAGES)

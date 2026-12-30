@@ -4024,15 +4024,15 @@ def respell_path_heads(
 
 def respell_references(text: str, *, respell: Callable[[Any], Optional[Any]]) -> str:
     """``text`` with each reference node (``Ref``, ``DottedRef``, ``*``) that ``respell`` maps to a tree replaced by that
-    tree written canonically, parenthesised unless it is a reference; every other byte kept. Raises ``ValueError`` when
-    ``text`` does not parse."""
+    tree written canonically (to a string: by that text), parenthesised unless it is a reference; every other byte
+    kept. Raises ``ValueError`` when ``text`` does not parse."""
     parsed, spans = reference_spans(_bound_strings(text))
     replaced: Dict[Tuple[int, int], str] = {}
     for node in walk_parsed(parsed):
         span = spans.get(id(node))
         if span is None or (new := respell(node)) is None:
             continue
-        written = canonical_metric_text(new)
+        written = new if isinstance(new, str) else canonical_metric_text(new)
         if not isinstance(new, (Ref, DottedRef, StarSource)):
             written = f"({written})"
         replaced[span] = written
