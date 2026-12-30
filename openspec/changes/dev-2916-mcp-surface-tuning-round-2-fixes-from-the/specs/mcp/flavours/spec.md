@@ -5,8 +5,7 @@ In the `sql` flavour, `inspect` of a query-backed dataset that takes variables S
 that passes them: a `SELECT` from the dataset ending `WITH (variables = (<name> = …))`, naming every required variable.
 The help topic `sql_queries` SHALL state that spelling, and SHALL state that `<list>.value` reads a list's elements
 without repeating rows while `CROSS JOIN UNNEST` repeats them. The `json` flavour's texts SHALL be unchanged. The
-flavour's total surface SHALL stay within its pinned budget, which this change raises by at most 400 characters for
-those two statements of the help topic.
+flavour's total surface SHALL stay within its pinned budget, which this change does not raise.
 
 #### Scenario: A dataset with a required variable
 - **WHEN** a `sql`-flavour server inspects a query-backed dataset requiring `tier`

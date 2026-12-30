@@ -11,27 +11,30 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
 
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 Failing tests for `lang/relations` › A list field's value member reads its elements (every scenario, DuckDB),
+- [x] 1.1 Failing tests for `lang/relations` › A list field's value member reads its elements (every scenario, DuckDB),
   and the modified › A dotted name headed by a field names the field's fix; verify they fail on HEAD
-- [ ] 1.2 Failing tests for `lang/relations` › A member read off an UNNEST alias names the alias and › Arguments after a
+- [x] 1.2 Failing tests for `lang/relations` › A member read off an UNNEST alias names the alias and › Arguments after a
   relation name the variables setting, parser-level tests first for the latter
-- [ ] 1.3 Failing tests for `lang/statements` › A keyword after AS is an alias (every statement keyword but `with`,
+- [x] 1.3 Failing tests for `lang/statements` › A keyword after AS is an alias (every statement keyword but `with`,
   select and relation aliases, both conformances) and › A keyword-named alias refused bare names its quoted form
-- [ ] 1.4 Failing tests for `lang/statements` › An undefined variable names the variables setting (a statement's
+- [x] 1.4 Failing tests for `lang/statements` › An undefined variable names the variables setting (a statement's
   placeholder, a query-backed dataset's required variable, dry run and explain, native text unchanged)
-- [ ] 1.5 Failing tests for `lang/statements` › A select alias in a window partition names the expression to repeat;
+- [x] 1.5 Failing tests for `lang/statements` › A select alias in a window partition names the expression to repeat;
   align `tests/test_slayer_sql_per.py` where it pins the old refusal's content
-- [ ] 1.6 Failing tests for `lang/entry-point` › A statement's errors and warnings use no internal term, with a
+- [x] 1.6 Failing tests for `lang/entry-point` › A statement's errors and warnings use no internal term, with a
   datasource defining a custom granularity
-- [ ] 1.7 Failing tests for `lang/entry-point` › A statement's warnings name a statement part, one case per located kind
-- [ ] 1.8 Extend `tests/test_law_errors_speak_query_language.py`: every warning kind carrying a place renders as a
+- [x] 1.7 Failing tests for `lang/entry-point` › A statement's warnings name a statement part, one case per located kind
+- [x] 1.8 Extend `tests/test_law_errors_speak_query_language.py`: every warning kind carrying a place renders as a
   statement part; no statement error or warning contains "Mode A" / "Mode B"; verify it fails on HEAD
-- [ ] 1.9 Failing tests for `mcp/query-tool` › A JSON reply's warnings carry their sentence and no empty field (both
+- [x] 1.9 Failing tests for `mcp/query-tool` › A JSON reply's warnings carry their sentence and no empty field (both
   flavours, explain, dry run, every kind, REST unchanged)
-- [ ] 1.10 Failing tests for `mcp/flavours` › The SQL flavour shows how a statement passes a variable and reads a list;
-  raise `TOTAL_SURFACE_BUDGET["sql"]` in `tests/test_mcp_flavour_budget.py` by at most 400, with the reason in its
-  comment
-- [ ] 1.11 Codex review of the tests against this change; resolve findings with the user
+- [x] 1.10 Failing tests for `mcp/flavours` › The SQL flavour shows how a statement passes a variable and reads a list
+- [x] 1.11 Codex review of the tests against this change; resolve findings with the user
+- [x] 1.12 Failing tests for `mcp/response-row-cap` › An explain plan and a dry run are never cut, and the modified
+  scenarios; align `tests/test_mcp_row_cap.py::TestExplainDryRun::test_large_explain_plan_capped`,
+  `tests/test_mcp_response_size_cap.py::test_fixed_content_over_the_ceiling` (its `explain` case),
+  `::test_a_size_cut_with_explain_states_the_total` and
+  `tests/test_slayer_sql_row_cap.py::test_an_explain_plan_is_cut_like_rows`
 
 ## 2. Parser (`slayer/core/syntax.py`)
 
@@ -57,12 +60,15 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
 - [ ] 4.1 JSON reply warnings with `message` and no empty field in `slayer/mcp/server.py`; verify 1.9
 - [ ] 4.2 `inspect` of a query-backed dataset shows the variables statement in the SQL flavour
   (`slayer/inspect/dataset_render.py`); the two sentences in `slayer/help/content/sql/00_sql_queries.md`; verify 1.10
+- [ ] 4.3 An explain reply skips the row cap and the size cap in `slayer/mcp/server.py` and in the engine's `row_cap`;
+  verify 1.12
 
 ## 5. Architecture, docs and gates
 
 - [ ] 5.1 Apply design.md decision 6 to `architecture/system.arc42.md` §3.17, verbatim; `la-arch-check`
 - [ ] 5.2 Docs: `docs/interfaces/slayer-sql.md` — `<list>.value` against `UNNEST`, a keyword after `AS`, the variables
-  setting for a saved query; grep `docs/` for the old behaviours; nav in `zensical.toml` unchanged unless a page is added
+  setting for a saved query; `docs/reference/mcp.md` where it describes the caps under `explain`; grep `docs/` for the
+  old behaviours; nav in `zensical.toml` unchanged unless a page is added
 - [ ] 5.3 Local test scope (`la-affected-tests`), `poetry run ruff check slayer/ tests/`, `la-typecheck` against the
   baseline, `la-arch-check`, `openspec validate dev-2916-mcp-surface-tuning-round-2-fixes-from-the --strict`
 - [ ] 5.4 Comment on DEV-2926: after this change `AS limit` / `AS nulls` are accepted on every door, so that candidate

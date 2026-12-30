@@ -1,5 +1,5 @@
-"""DuckDB datasets for the list and dotted-name fixes: ``products.ratings`` (numbers), ``customers.tags`` (text),
-``orders`` with a timestamp, a date and a field ``c`` named like the alias of ``customers``."""
+"""DuckDB datasets for the list and dotted-name fixes: ``products.ratings`` (numbers), ``customers.tags`` (text: ``[a, b]``,
+``[b]``, ``[c, c]``, ``[]`` and NULL), ``orders`` with a timestamp, a date and a field ``c`` named like the alias of ``customers``."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ MINTED = ("sql_stage_", "_rows", "stage._")
 PRODUCTS = Table(name="products", columns=(("id", "INT"), ("category", "TEXT")),
                  rows=((1, "a"), (2, "a"), (3, "b")))
 CUSTOMERS = Table(name="customers", columns=(("id", "INT"), ("name", "TEXT"), ("tier", "TEXT")),
-                  rows=((1, "Ann", "gold"), (2, "Bob", "silver"), (3, "Cy", "gold")))
+                  rows=((1, "Ann", "gold"), (2, "Bob", "silver"), (3, "Cy", "gold"), (4, "Dee", "silver"),
+                        (5, "Eve", "gold")))
 ORDERS = Table(name="orders", columns=(
     ("id", "INT"), ("customer_id", "INT"), ("amount", "DOUBLE"), ("order_date", "TIMESTAMP"), ("shipped_on", "DATE"),
     ("c", "INT")), rows=(
@@ -38,7 +39,9 @@ LISTS = ("ALTER TABLE products ADD COLUMN ratings DOUBLE[]",
          "UPDATE products SET ratings = [3.0] WHERE id = 2",
          "ALTER TABLE customers ADD COLUMN tags VARCHAR[]",
          "UPDATE customers SET tags = ['a', 'b'] WHERE id = 1",
-         "UPDATE customers SET tags = ['b'] WHERE id = 2")
+         "UPDATE customers SET tags = ['b'] WHERE id = 2",
+         "UPDATE customers SET tags = ['c', 'c'] WHERE id = 3",
+         "UPDATE customers SET tags = []::VARCHAR[] WHERE id = 4")
 
 
 def _f(name: str, datatype: DataType, **extra: Any) -> DatasetField:

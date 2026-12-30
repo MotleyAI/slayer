@@ -20,6 +20,7 @@ round fixes those in the statement language, on every door, and closes the class
 - Every warning of a statement that carries a place names a statement part; an MCP JSON reply's warnings carry their
   sentence and no null or empty field.
 - System principle 17 covers warnings and internal terms; its law tests are extended.
+- An `explain` reply is never cut: the row cap and the 20,000-character cap apply to data rows only.
 
 ## Capabilities
 
@@ -29,9 +30,11 @@ round fixes those in the statement language, on every door, and closes the class
 - `lang/relations`: `<list>.value` reads the elements; a member off an `UNNEST` alias; arguments after a relation name.
 - `lang/statements`: a keyword after `AS`; a keyword-named alias refused bare; an undefined variable; a select alias in
   a window partition.
-- `lang/entry-point`: no internal term in a statement's errors; a statement's warnings name a statement part.
+- `lang/entry-point`: no internal term in a statement's errors; a statement's warnings name a statement part; an
+  explain plan is never cut.
 - `mcp/query-tool`: a JSON reply's warnings carry their sentence and no empty field.
 - `mcp/flavours`: the SQL flavour shows how a statement passes a variable and reads a list's elements.
+- `mcp/response-row-cap`: an explain plan and a dry run are never cut.
 
 ## Impact
 
@@ -39,6 +42,6 @@ round fixes those in the statement language, on every door, and closes the class
 `slayer/lang/bind.py`, `slayer/lang/lower.py`, `slayer/lang/remedies.py`, `slayer/engine/slayer_sql.py` (warnings,
 variables), `slayer/mcp/server.py` (JSON warnings), `slayer/inspect/dataset_render.py`,
 `slayer/help/content/sql/00_sql_queries.md`, `architecture/system.arc42.md` §3.17,
-`tests/test_law_errors_speak_query_language.py`, `tests/test_mcp_flavour_budget.py`, `docs/interfaces/slayer-sql.md`.
+`tests/test_law_errors_speak_query_language.py`, `docs/interfaces/slayer-sql.md`.
 REST, CLI and Python-client warning shapes are unchanged. DEV-2914 edits `scope.py` and `bind.py` around the same
 functions: whichever merges second merges main.

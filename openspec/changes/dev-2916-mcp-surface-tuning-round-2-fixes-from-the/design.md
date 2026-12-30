@@ -98,6 +98,8 @@ their REST round trip do not change.
     trip is untouched. (codex)
 26. The budget counts the advertised surface only; errors, warnings and `inspect` output are outside it. (codex)
 27. Reversing `lang/entry-point`'s "never names `<field>.value`": rejected (codex) — decision 4 keeps it.
+28. The row cap and the size cap apply to data queries only; an explain reply and a dry run are never cut, on the MCP
+    tool and on the engine's `row_cap`. Found in pr-tests: a 34,366-character DuckDB plan was cut to no rows. (user)
 
 ## Risks / Trade-offs
 

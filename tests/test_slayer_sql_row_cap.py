@@ -101,12 +101,10 @@ async def test_a_statement_answered_without_a_database_is_cut_too(scott: SlayerQ
 
 
 @MODULE_LOOP
-async def test_an_explain_plan_is_cut_like_rows(scott: SlayerQueryEngine) -> None:
-    wide = await run(scott, BY_EMPNO, row_cap=1000, explain=True)
+async def test_an_explain_plan_is_never_cut(scott: SlayerQueryEngine) -> None:
     response = await run(scott, BY_EMPNO, row_cap=1, explain=True)
     assert limits_rows_to(response.sql, 2), response.sql
-    assert len(response.data) == 1
-    if len(wide.data) > 1:
-        assert_truncated(response.warnings, rows=1)
-    else:
-        assert_not_truncated(response.warnings)
+    plans =[await run(scott, text, explain=True) for text in (BY_EMPNO, f"{BY_EMPNO} LIMIT 2")]
+    (whole,) = [plan for plan in plans if plan.sql == response.sql]
+    assert [sorted(row) for row in response.data] == [sorted(row) for row in whole.data]
+    assert_not_truncated(response.warnings)
