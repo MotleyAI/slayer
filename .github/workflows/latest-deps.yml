@@ -113,7 +113,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
-        timeout-minutes: 35
+        timeout-minutes: 40  # FIXME(DEV-2589): the fresh-resolve shards run up to the limit; cut the suite's cost
         # The same duration-balanced module groups and hang watchdog as full-tier.yml's unit tests.
         run: >-
           python -m pytest tests/ -m "not integration and not nightly" --timeout=120 -n logical --dist worksteal --durations=25
@@ -138,12 +138,7 @@ jobs:
 
       - name: Print hang reports
         if: failure()
-        run: |
-          for f in "$RUNNER_TEMP"/hang-reports/*; do
-            [ -e "$f" ] || continue
-            echo "===== $f"
-            cat "$f"
-          done
+        run: python -m tests._hang_watchdog print "$RUNNER_TEMP/hang-reports"
 
       - name: Upload hang reports
         if: ${{ !cancelled() }}
@@ -246,12 +241,7 @@ jobs:
 
       - name: Print hang reports
         if: failure()
-        run: |
-          for f in "$RUNNER_TEMP"/hang-reports/*; do
-            [ -e "$f" ] || continue
-            echo "===== $f"
-            cat "$f"
-          done
+        run: python -m tests._hang_watchdog print "$RUNNER_TEMP/hang-reports"
 
       - name: Upload hang reports
         if: ${{ !cancelled() }}

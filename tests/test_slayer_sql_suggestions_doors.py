@@ -1,4 +1,5 @@
-"""Spec: lang/relations › Every door reports the guess."""
+"""Spec: lang/relations › Every door reports the guess; › A dotted name headed by a field names the field's fix
+(every SQL door)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from tests._wire_fixtures import flight_run, pg_error, scott_servers
 
 TEXT = "SELECT SUM(order_total) FROM ordrs"
 GUESS = "Did you mean 'orders'?"
+DOTTED = "SELECT ordered_at.month AS m, SUM(order_total) AS s FROM orders GROUP BY 1"
+FIELD_FIX = "date_trunc('month', ordered_at)"
 
 
 @pytest.fixture(scope="module")
@@ -51,3 +54,20 @@ def test_both_wires_report_the_guess(servers: Servers) -> None:
         flight_run(servers.flight_port, TEXT)
     assert "SlayerSqlRelationError" in str(flown.value)
     assert GUESS in str(flown.value)
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_every_door_reports_the_field_fix(shop_base: Path, monkeypatch: pytest.MonkeyPatch, door: str) -> None:
+    refusal = await door_refusal(door, shop_base, DOTTED, monkeypatch=monkeypatch)
+    assert refusal.error == "SlayerSqlColumnError"
+    assert FIELD_FIX in refusal.text, refusal.text
+    assert "Did you mean" not in refusal.text, refusal.text
+
+
+def test_both_wires_report_the_field_fix(servers: Servers) -> None:
+    simple = pg_error(servers.pg_port, DOTTED)
+    shown = f"{simple.diag.message_primary or ''} {simple.diag.message_hint or ''} {simple.diag.message_detail or ''}"
+    assert FIELD_FIX in shown, shown
+    with pytest.raises(pa.ArrowInvalid) as flown:
+        flight_run(servers.flight_port, DOTTED)
+    assert FIELD_FIX in str(flown.value)

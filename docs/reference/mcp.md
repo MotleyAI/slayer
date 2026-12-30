@@ -231,6 +231,15 @@ claude mcp add --transport http slayer-remote http://localhost:5143/mcp
 In a JSON config, use `{"type": "http", "url": "http://localhost:5143/mcp"}`. Sessions are stateful, so a load
 balancer must send each client to the same instance.
 
+`slayer serve` listens on `127.0.0.1`, so only your machine can reach it. To let other machines connect, pass
+`--host 0.0.0.0` or the machine's private address. To check that the server is up, call `GET /health`:
+
+```bash
+slayer serve --host 0.0.0.0
+curl http://slayer.internal:5143/health
+# {"status":"ok"}
+```
+
 The older SSE transport at `/mcp/sse` still works, but is deprecated. Use `/mcp`.
 
 ### Connect each agent to a shared server
@@ -288,10 +297,10 @@ The **Add custom MCP server** dialog in the desktop app works the same way: it t
 
 ### Choose the query language
 
-`--flavor json` (the default) describes queries to your agent as JSON query objects. `--flavor sql` describes them
-as [SLayer SQL](../interfaces/slayer-sql.md) statements and sends a much smaller `query` tool. Either way the server
-accepts both. On a `sql` server, `inspect` and `search` show a saved query as a statement: one saved as a statement
-exactly as written.
+`--flavor json` (the default) describes queries to your agent as JSON query objects, and its `query` tool takes a
+query object or a statement. `--flavor sql` serves a SQL server: its `query` tool takes only a
+[SLayer SQL](../interfaces/slayer-sql.md) statement, and its tools and help are much smaller. See
+[The SQL flavour](#the-sql-flavour). On a `sql` server, `inspect` and `search` show a saved query as a statement.
 
 ### Serve only the query tools
 
@@ -316,13 +325,16 @@ query but not change datasets or memories. See [Read-only storage](../configurat
 | `--ingest-on-startup` | `SLAYER_INGEST_ON_STARTUP=1` | Ingests every datasource at startup. This also brings back datasets you deleted. See [Ingesting at startup](../concepts/ingestion.md#ingesting-at-startup). |
 | `--read-only-storage` | `SLAYER_READ_ONLY_STORAGE=1` | Offers only the read-only tools and writes nothing. |
 | `--always-load-query` | `SLAYER_MCP_ALWAYS_LOAD_QUERY=1` | Makes Claude Code always show your agent the `query` tool. Without it, the agent may have to search for the tool first. |
-| `--flavor` | `SLAYER_MCP_FLAVOR` | `json` (default) or `sql`: the query language the tools describe. Both are accepted. |
+| `--flavor` | `SLAYER_MCP_FLAVOR` | `json` (default) or `sql`: the query language the tools take. A `sql` server takes only statements. |
 | `--toolset` | `SLAYER_MCP_TOOLSET` | `all` (default) or `query`: only the tools for answering questions. |
+| `--function-names` | | `sql` flavour only: lists every function name on the `query` tool's `sql` argument. Off by default. |
+| `--capability-list` | | `sql` flavour only: adds a line to the instructions on what one statement can compute. Off by default. |
 | `--demo` | | Creates the bundled Jaffle Shop demo before starting. |
 | `--debug` | | Shows the full traceback when the command fails. |
 | | `SLAYER_NOW` | Fixes "now" for relative dates such as `last 3 months`. See [Time](../concepts/time.md#relative-tokens). |
 
-An unknown `--flavor` or `--toolset` value stops the server before it opens the store. `--read-only-storage` cannot
+An unknown `--flavor` or `--toolset` value stops the server before it opens the store, and so does
+`--function-names` or `--capability-list`, on or off, on a `json` server. `--read-only-storage` cannot
 be combined with `--demo` or `--ingest-on-startup`. `slayer serve` also takes `--host`,
 `--port` and `--graphiql`. See the [CLI reference](cli.md).
 
@@ -364,9 +376,9 @@ text, with no structured content.
 | `conformance` | `slayer` | `ossie` accepts only [Ossie Layer 3](../interfaces/ossie-layer-3.md) queries, or Ossie Layer 2 statements with `sql`. |
 | `result_binding` | `json` | With `query` under `ossie`, how columns are named: `json` or `sql`. |
 
-A `json` server lists `query`, `refine` and the output options; a `sql` server lists `sql`, `parameters` and the
-output options. Every argument works on both. An argument that does not fit the call, such as `refine` with `sql`,
-is ignored with a warning.
+A `json` server lists `query`, `refine` and the output options, and takes every argument above. An argument that
+does not fit the call, such as `refine` with `sql`, is ignored with a warning. A `sql` server takes a different set:
+see [The SQL flavour](#the-sql-flavour).
 
 A list of queries runs as stages. Every stage but the last has a `name`, and later stages read earlier ones as their
 `population`. See [Saved and multistage queries](../concepts/saved-and-multistage-queries.md).
@@ -560,17 +572,47 @@ only when `kinds` has `help`.
 | `help:json_queries` | Query objects: stages, set queries, refinement, extensions, raw rows, variables. |
 | `help:sql_queries` | SLayer SQL statements: `FROM`, metrics, CTEs, `EXTEND`, placeholders, parameters, conformance. |
 
-A topic's examples are in the server's query language.
+A `sql` server serves its own two topics instead. See [The SQL flavour](#the-sql-flavour).
 
 An app that embeds SLayer can serve its own topics. See [The query engine](python-client.md#the-query-engine).
+
+### The SQL flavour
+
+A `sql` server (`--flavor sql`) gives your agent the smallest surface that still answers in plain SQL. Its seven
+query tools list fewer arguments. Every argument they do not list is still accepted.
+
+| Tool | Lists | Also takes |
+|------|-------|------------|
+| `query` | `sql` (required), `data_source`, `format` | `variables`, `parameters`, `show_sql`, `dry_run`, `explain`, `conformance` |
+| `inspect` | `entity_type`, `reference`, `compact` | `format`, `num_rows`, `show_sql`, `sections`, `descriptions_max_chars` |
+| `search` | `question`, `entities`, `kinds` | `query`, `datasource`, `max_results`, `cypher_filter`, `compact` |
+| `datasets_summary` | `datasource_name`, `compact` | `format`, `descriptions_max_chars` |
+| `recommend_population` | `items` | `data_source`, `root_hint`, `format` |
+| `save_memory` | `learning`, `linked_entities` | `id`, `description` |
+| `forget_memory` | `id` | |
+
+Its `query` takes no query object. A call with `query`, `refine` or `result_binding` is refused. The other tools
+are the same as on a `json` server.
+
+Its help has two topics:
+
+| Topic | Covers |
+|-------|--------|
+| `help:sql_queries` | The statement reference: paths and `AGG`, saved metrics, time, windows, `PER`, CTEs, list fields, and every function outside standard SQL. |
+| `help:datasets` | How to write datasets, metrics, relationships and semantic models. |
+
+Any other built-in topic, such as `help:time`, reads as `help:sql_queries` there. A memory saved on a `sql` server
+with a link to one stores it as `help:sql_queries`.
 
 ## Worth knowing
 
 - **Without a `limit`, `query` returns 20 rows.** A warning says when there are more. A `sql` statement without
   its own `LIMIT` is capped the same way.
+- **A `query` reply is at most 20,000 characters, even with a `limit`.** Rows are cut from the end to fit, and a
+  warning says how many it shows.
 - **A read-only server lists only the read-only tools.** A call to any other tool fails as an unknown tool.
 - **A proxy in front of a server on `127.0.0.1` must keep a loopback `Host` header.** Its `/mcp` answers any other
-  `Host` with HTTP 421. The default bind address, `0.0.0.0`, accepts every host.
+  `Host` with HTTP 421. A server on `0.0.0.0` accepts every host.
 - **The server tells your agent to answer each question with one query.** One query can join datasets, rank and
   compare periods.
 

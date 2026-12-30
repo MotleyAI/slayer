@@ -156,6 +156,21 @@ def order_desk_def(*, data_source: str = SHOP_DS) -> dict[str, Any]:
                 {"dataset": "regions", "from": "customers", "on": {"region_id": "id"}}]}}
 
 
+#: A stored dataset's name spelled like ``order_desk``'s private reading of its member ``customers``.
+COPY_NAMESAKE = "_slayer_member__10_order_desk__customers"
+
+
+def copy_namesake() -> dict[str, Any]:
+    """A table-backed dataset over ``customers`` named :data:`COPY_NAMESAKE`."""
+    return {**plain_definitions()["customers"], "name": COPY_NAMESAKE, "relationships": []}
+
+
+def people_def(*, data_source: str = SHOP_DS) -> dict[str, Any]:
+    """A ``base`` composite flattening ``customers``, keyed on ``id``."""
+    return {"name": "people", "data_source": data_source, "primary_key": ["id"],
+            "composite": {"base": {"dataset": "customers", "flatten": True}, "members": []}}
+
+
 def shop_composites(*, data_source: str = SHOP_DS) -> list[dict[str, Any]]:
     return [customer_def(data_source=data_source), sales_def(data_source=data_source),
             order_desk_def(data_source=data_source)]

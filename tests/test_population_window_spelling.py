@@ -123,7 +123,7 @@ FIELD_CASES = [(DataType.INTEGER, None), (DataType.DATETIME_TZ, "Europe/Berlin")
 def _assert_exact(field: Optional[DatasetField]) -> None:
     assert field is not None
     assert field.physical_quoted is True
-    ident = base_identifier(field, name=field.name)
+    ident = base_identifier(field, name=field.name, dialect=None)
     assert (ident.name, ident.quoted) == ("__slayer_w_0", True)
 
 
@@ -164,7 +164,7 @@ def test_a_rerooted_bundle_keeps_the_exact_spelling(datatype: Optional[DataType]
 def _assert_exact_spine(field: Optional[DatasetField]) -> None:
     assert field is not None
     assert field.physical_quoted is True
-    ident = base_identifier(field, name=TIME_SPINE_FIELD)
+    ident = base_identifier(field, name=TIME_SPINE_FIELD, dialect=None)
     assert (ident.name, ident.quoted) == (TIME_SPINE_FIELD, True)
 
 

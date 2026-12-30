@@ -200,6 +200,12 @@ def text_words(text: str) -> set[str]:
     return set(_WORD.findall(text))
 
 
+def element_alias(text: str) -> str:
+    """``e``, else ``e2``, ``e3``, …: the first no word of ``text`` spells, without case — a list's element in a fix."""
+    words = {w.casefold() for w in text_words(text)}
+    return next(n for n in ("e", *(f"e{i}" for i in range(2, len(words) + 3))) if n not in words)
+
+
 def begins_a_word(text: str) -> Callable[[str], bool]:
     """Whether a name begins a word of ``text``, without case: a prefix minted to avoid it begins none."""
     words = [w.casefold() for w in text_words(text)]

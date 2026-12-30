@@ -27,7 +27,10 @@ nbformat = pytest.importorskip("nbformat")
 
 pytestmark = pytest.mark.integration
 
-EXAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "docs" / "examples"
+#: The root every notebook's id and path is taken relative to.
+NOTEBOOK_ROOT = Path(__file__).resolve().parent.parent.parent / "docs"
+EXAMPLES_DIR = NOTEBOOK_ROOT / "examples"
+NOTEBOOK_DIRS = (EXAMPLES_DIR, NOTEBOOK_ROOT / "interfaces")
 JAFFLE_DATA_DIR = NOTEBOOK_DEMO_DIR
 JAFFLE_MODELS_DIR = JAFFLE_DATA_DIR / "slayer_datasets"
 LIGHTNING_TALK_NOTEBOOK = EXAMPLES_DIR / "09_lightning_talk" / "lightning_talk_nb.ipynb"
@@ -35,7 +38,7 @@ LIGHTNING_TALK_STORE = LIGHTNING_TALK_NOTEBOOK.parent / "slayer_datasets"
 
 # Discover all .ipynb files, excluding checkpoints
 _NOTEBOOKS = sorted(
-    p for p in EXAMPLES_DIR.rglob("*.ipynb")
+    p for d in NOTEBOOK_DIRS for p in d.rglob("*.ipynb")
     if ".ipynb_checkpoints" not in str(p)
 )
 
@@ -54,7 +57,7 @@ def _ensure_jaffle_db():
 # carries that cold-ingest coverage. Every other notebook gets the prebuilt base models
 # restored (below) so it skips re-ingestion.
 _INGEST_DEMO_NOTEBOOKS = {
-    "03_auto_ingest/auto_ingest_nb.ipynb",
+    "examples/03_auto_ingest/auto_ingest_nb.ipynb",
 }
 
 
@@ -84,13 +87,13 @@ def _jaffle_datasets_template(_ensure_jaffle_db, tmp_path_factory) -> Path:
 
 
 # Notebooks expected to fail under current engine gaps.
-# Map: notebook path relative to EXAMPLES_DIR → Linear issue + reason.
+# Map: notebook path relative to NOTEBOOK_ROOT → Linear issue + reason.
 # Re-enable a notebook by removing its entry once the cited issue lands —
 # the marker is STRICT, so a lingering entry fails the suite as XPASS.
 _KNOWN_FAILING_NOTEBOOKS: dict[str, str] = {}
 
 
-@pytest.fixture(params=_NOTEBOOKS, ids=[str(p.relative_to(EXAMPLES_DIR)) for p in _NOTEBOOKS])
+@pytest.fixture(params=_NOTEBOOKS, ids=[str(p.relative_to(NOTEBOOK_ROOT)) for p in _NOTEBOOKS])
 def notebook_path(request, _jaffle_datasets_template):
     # Wipe models before each notebook so custom models from one notebook don't
     # leak into another (e.g., order_items_custom). For everything but the
@@ -100,7 +103,7 @@ def notebook_path(request, _jaffle_datasets_template):
         shutil.rmtree(JAFFLE_MODELS_DIR)
     if request.param == LIGHTNING_TALK_NOTEBOOK and LIGHTNING_TALK_STORE.exists():
         shutil.rmtree(LIGHTNING_TALK_STORE)
-    rel = str(request.param.relative_to(EXAMPLES_DIR))
+    rel = str(request.param.relative_to(NOTEBOOK_ROOT))
     if rel not in _INGEST_DEMO_NOTEBOOKS:
         shutil.copytree(_jaffle_datasets_template, JAFFLE_MODELS_DIR)
     return request.param
@@ -263,7 +266,7 @@ def test_the_lightning_talk_store_is_gone_when_its_notebook_starts(_stale_lightn
 
 def test_notebook_runs_without_errors(notebook_path, request):
     """Execute the notebook and assert it completes without errors."""
-    rel = str(notebook_path.relative_to(EXAMPLES_DIR))
+    rel = str(notebook_path.relative_to(NOTEBOOK_ROOT))
     if rel in _KNOWN_FAILING_NOTEBOOKS:
         request.applymarker(pytest.mark.xfail(
             reason=_KNOWN_FAILING_NOTEBOOKS[rel],

@@ -109,6 +109,7 @@ from tests._to_many_restrictions import (
     suite_datasets as to_many_datasets,
 )
 from tests._list_mixed_numbers import check_mixed_numbers, mixed_numbers_dataset, mixed_numbers_statements
+from tests.integration import _column_names as column_names_fixture
 from tests.integration._dollar_names import (
     DOLLAR_SCHEMA_ROWS,
     EXACT_ROWS,
@@ -1733,6 +1734,73 @@ async def test_a_persisted_default_schema_holding_a_dollar_sign(dollar_ds: Datas
         await check_dollar_default_schema(ds, path=str(tmp_path), seed=_DOLLAR)
     finally:
         engine_factory.invalidate_engine(ds)
+
+
+# ---------------------------------------------------------------------------
+# Column names (spec: models/field-expressions, models/schema-drift)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def column_names(sf_transient_schema: str):
+    """A datasource on the transient schema holding ``column_names.DDL``'s tables, and a statement runner."""
+    profile = _profile_or_skip()
+    conn = snowflake.connector.connect(connection_name=_CONNECTION_NAME)
+    cur = conn.cursor()
+
+    def run(statement: str) -> None:
+        cur.execute(statement)
+        conn.commit()
+
+    try:
+        if profile.get("database"):
+            cur.execute(f"USE DATABASE {profile['database']}")
+        cur.execute(f"USE SCHEMA {sf_transient_schema}")
+        for statement in column_names_fixture.DDL:
+            run(statement)
+        conn.commit()
+        yield DatasourceConfig(name="sf_test", type="snowflake", connection_name=_CONNECTION_NAME,
+                               schema_name=sf_transient_schema), run
+    finally:
+        cur.close()
+        conn.close()
+
+
+async def test_a_folded_dollar_column_reads_its_column(column_names, tmp_path) -> None:
+    """Spec: models/field-expressions › A folded name holding a dollar sign; › A dollar-sign column is ingested."""
+    await column_names_fixture.check_dollar_columns(column_names[0], path=str(tmp_path))
+
+
+async def test_a_folded_column_and_its_quoted_twin(column_names, tmp_path) -> None:
+    """Spec: models/field-expressions › A folded name and its quoted twin."""
+    await column_names_fixture.check_folded_and_quoted_twin(column_names[0], path=str(tmp_path))
+
+
+async def test_a_lone_quoted_lower_case_column_stays_exact(column_names, tmp_path) -> None:
+    """Spec: models/field-expressions › A lone quoted lower-case name stays exact."""
+    await column_names_fixture.check_lone_quoted_name(column_names[0], path=str(tmp_path))
+
+
+async def test_a_column_with_a_space_is_summed(column_names, tmp_path) -> None:
+    """Spec: models/field-expressions › A field reads its own column the same way in every position."""
+    await column_names_fixture.check_unit_price_column(column_names[0], path=str(tmp_path))
+
+
+async def test_keys_on_a_quoted_twin_key_its_field(column_names, tmp_path) -> None:
+    """Spec: models/field-expressions › Every writer stores a field that reads back as its live column."""
+    await column_names_fixture.check_keyed_quoted_twin(column_names[0], path=str(tmp_path))
+
+
+async def test_dropping_a_quoted_twin_column(column_names, tmp_path) -> None:
+    """Spec: models/schema-drift › Dropping a quoted twin."""
+    ds, run = column_names
+    await column_names_fixture.check_dropped_quoted_twin(ds, path=str(tmp_path), run=run)
+
+
+async def test_adding_a_quoted_twin_column(column_names, tmp_path) -> None:
+    """Spec: models/schema-drift › Adding a quoted twin."""
+    ds, run = column_names
+    await column_names_fixture.check_added_quoted_twin(ds, path=str(tmp_path), run=run)
 
 
 # ---------------------------------------------------------------------------

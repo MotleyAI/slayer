@@ -10,7 +10,7 @@ import weakref
 from contextvars import ContextVar
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
-from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from inspect import cleandoc
 from pathlib import Path
@@ -109,11 +109,13 @@ from slayer.inspect.collection_render import (
 )
 from slayer.inspect.learnings import printed_hits
 from slayer.inspect.service import VALID_ENTITY_TYPES, VALID_FORMATS, InspectService
-from slayer.mcp.schema_compaction import advertised_schema, compact_schema
+from slayer.mcp.schema_compaction import advertised_schema, compact_schema, described_schema
 from slayer.mcp.texts import (
     ADVERTISED_QUERY_ARGUMENTS, DATASET_QUERY_ARGUMENT, LINKED_ENTITIES_ARGUMENT, QUERY_ARGUMENT, QUERY_DESCRIPTION,
     RECOMMEND_DESCRIPTION, REFINE_ARGUMENT, SAVE_MEMORY_DESCRIPTION, SEARCH_QUERY_ARGUMENT, SOURCE_QUERIES_ARGUMENT,
-    SQL_ARGUMENT, served, server_description, server_instructions,
+    FUNCTION_NAMES_ARGUMENT, SQL_ARGUMENT, SQL_ARGUMENT_DESCRIPTIONS, SQL_LISTED, SQL_TOOL_DESCRIPTIONS,
+    check_ablation_switches, served, server_description,
+    server_instructions,
 )
 from slayer.memories.service import MemoryService
 from slayer.search.service import SEARCH_KINDS, SearchService
@@ -139,6 +141,9 @@ def _unset() -> Any:
 
 # Response row cap when the caller passes no limit; an explicit limit is trusted verbatim.
 _MCP_ROW_CAP = 20
+#: The longest ``query`` reply, in characters, rows cut to fit.
+_MCP_MAX_CHARS = 20_000
+_SIZE_HINT = "aggregate, bucket the time, select fewer columns, or page with {}"
 _CAP_HINT = "pass a higher 'limit' to get more rows"
 _DS_LOAD_FAILED = "Failed to load datasource '%s': %s"
 _NESTED_CAP_HINT = "pass a higher 'limit' on the root query to get more rows"
@@ -296,7 +301,8 @@ def _tool_registrar(
 
     def tool(
         *, title: str, hints: "ToolAnnotations", description: str | None = None,
-        advertised: frozenset[str] | None = None, **kwargs: Any,
+        advertised: frozenset[str] | None = None, listed_descriptions: Mapping[str, str | None] | None = None,
+        required: frozenset[str] = frozenset(), **kwargs: Any,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         if not title:
             raise ValueError("A tool needs a non-empty title.")
@@ -312,7 +318,8 @@ def _tool_registrar(
             registered = server.tool(
                 description=text, title=title, annotations=hints, structured_output=False, **kwargs,
             )(_keeping_failure_text(fn, tool_error=tool_error, mcp_error=mcp_error))
-            _list_schema(server, name=name, advertised=advertised)
+            _list_schema(server, name=name, advertised=advertised, descriptions=listed_descriptions or {},
+                         required=required)
             return registered
 
         return register
@@ -320,9 +327,10 @@ def _tool_registrar(
     return tool
 
 
-def _list_schema(server: "MCPServer", *, name: str, advertised: frozenset[str] | None) -> None:
-    """Tool ``name``'s listed schema compacted and narrowed to ``advertised``; every compacted parameter is
-    recorded as accepted."""
+def _list_schema(server: "MCPServer", *, name: str, advertised: frozenset[str] | None,
+                 descriptions: Mapping[str, str | None], required: frozenset[str]) -> None:
+    """Tool ``name``'s listed schema compacted, narrowed to ``advertised``, with ``descriptions`` and ``required``;
+    every compacted parameter is recorded as accepted."""
     sdk_tool = server._tool_manager.get_tool(name)  # pyright: ignore[reportPrivateUsage] -- the one place the SDK keeps the listed schema
     if sdk_tool is None:
         raise RuntimeError(f"The MCP SDK did not register the tool {name!r}.")
@@ -330,7 +338,9 @@ def _list_schema(server: "MCPServer", *, name: str, advertised: frozenset[str] |
     accepted = getattr(server, "accepted_arguments", None)
     if accepted is not None:
         accepted[name] = frozenset(schema.get("properties", {}))
-    sdk_tool.parameters = schema if advertised is None else advertised_schema(schema, properties=advertised)
+    listed = schema if advertised is None else advertised_schema(schema, properties=advertised)
+    sdk_tool.parameters = (described_schema(listed, descriptions=descriptions, required=required)
+                           if descriptions or required else listed)
 
 
 def _keeping_failure_text(
@@ -376,6 +386,23 @@ _UNIQUE_KEYS_DOC = 'Further field sets unique on each row, e.g. [["email"], ["fi
 _EXTENSIONS_DOC = "Other vendors' entries, [{vendor_name, data}], kept as written."
 _RANGE_KEYS_DOC = "Disjoint ranges per key; see help:datasets. [] clears them."
 _QUERY_FORMATS: tuple[str, ...] = ("markdown", "json", "csv")
+_Variables = Annotated[dict[str, Any] | None, Field(
+    description="Values for {name} placeholders; they override a stage's own and a saved dataset's defaults.",
+)]
+_Parameters = Annotated[list[Any] | None, Field(
+    description='Values of a statement\'s $1, $2, … (or ?), in order: JSON scalars or {"type", "value"}.',
+)]
+_DataSource = Annotated[str | None, Field(description="The datasource names resolve in.")]
+_ShowSql = Annotated[bool, Field(description="Include the generated SQL in the response.")]
+_DryRun = Annotated[bool, Field(description="Return the generated SQL without executing it.")]
+_Explain = Annotated[bool, Field(description="Run the database's EXPLAIN and return the query plan.")]
+_QueryFormat = Annotated[str, Field(
+    description='"markdown" (default), "json" or "csv".', json_schema_extra={"enum": list(_QUERY_FORMATS)},
+)]
+_Conformance = Annotated[str, Field(
+    description='"slayer" (default) or "ossie": help:sql_queries#conformance.',
+    json_schema_extra={"enum": [c.value for c in Conformance]},
+)]
 _TextFormat = Annotated[str, Field(
     description='"markdown" (default) or "json".', json_schema_extra={"enum": list(VALID_FORMATS)},
 )]
@@ -858,12 +885,18 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     help_catalog: HelpCatalog | None = None,
     flavor: McpFlavor | str = McpFlavor.JSON,
     toolset: McpToolset | str = McpToolset.ALL,
+    function_names: bool | None = None,
+    capability_list: bool | None = None,
 ):
     """``flavor`` is the query language the texts and the ``query`` schema advertise; ``toolset`` the tools listed;
     ``read_only_storage`` lists only the read-only tools. No text names an unlisted tool. ``help_catalog`` (default:
-    the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored."""
+    the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored. ``function_names`` and
+    ``capability_list`` are the SQL flavour's ablation switches, off when unset."""
     del _seed_help
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
+    check_ablation_switches(flavor=flavor, switches={"function_names": function_names,
+                                                      "capability_list": capability_list})
+    sql_flavour = flavor is McpFlavor.SQL
     toolset = strict_choice(McpToolset, toolset, name="toolset")
     if read_only_storage and (ingest_on_startup or demo_setup is not None):
         raise ValueError("read_only_storage cannot be combined with a startup demo or ingest, which write to the store.")
@@ -917,34 +950,69 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     writes_db = hints(read_only=False, destructive=True, idempotent=True, open_world=True)
     writes_store = hints(read_only=False, destructive=True, idempotent=True, open_world=False)
 
-    @tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None,
-          advertised=ADVERTISED_QUERY_ARGUMENTS[flavor], description=QUERY_DESCRIPTION[flavor])
+    def listing(name: str, *, description: str | None = None) -> dict[str, Any]:
+        """Tool ``name``'s description, and on a SQL-flavour server its listed arguments and their texts."""
+        if not sql_flavour:
+            return {"description": description}
+        return {"description": SQL_TOOL_DESCRIPTIONS.get(name, description), "advertised": SQL_LISTED[name],
+                "listed_descriptions": SQL_ARGUMENT_DESCRIPTIONS.get(name)}
+
+    query_listed = None
+    if sql_flavour:
+        query_listed = dict(SQL_ARGUMENT_DESCRIPTIONS["query"])
+        if function_names:
+            query_listed["sql"] = FUNCTION_NAMES_ARGUMENT
+    query_tool = tool(title="Query data", hints=reads_db, meta=_ALWAYS_LOAD_META if always_load_query else None,
+                      advertised=ADVERTISED_QUERY_ARGUMENTS[flavor], description=QUERY_DESCRIPTION[flavor],
+                      name="query", listed_descriptions=query_listed,
+                      required=frozenset({"sql"}) if sql_flavour else frozenset())
+
     async def query(
-        query: Annotated[QueryArgument | SkipJsonSchema[None], Field(description=QUERY_ARGUMENT[flavor])] = None,
-        sql: Annotated[str | None, Field(description=SQL_ARGUMENT[flavor])] = None,
-        variables: Annotated[dict[str, Any] | None, Field(
-            description="Values for {name} placeholders; they override a stage's own and a saved dataset's defaults.",
-        )] = None,
-        parameters: Annotated[list[Any] | None, Field(
-            description='Values of a statement\'s $1, $2, … (or ?), in order: JSON scalars or {"type", "value"}.',
-        )] = None,
-        data_source: Annotated[str | None, Field(description="The datasource names resolve in.")] = None,
+        query: Annotated[QueryArgument | SkipJsonSchema[None], Field(description=QUERY_ARGUMENT)] = None,
+        sql: Annotated[str | None, Field(description=SQL_ARGUMENT)] = None,
+        variables: _Variables = None,
+        parameters: _Parameters = None,
+        data_source: _DataSource = None,
         refine: Annotated[QueryRefinement | None, Field(description=REFINE_ARGUMENT)] = None,
-        show_sql: Annotated[bool, Field(description="Include the generated SQL in the response.")] = False,
-        dry_run: Annotated[bool, Field(description="Return the generated SQL without executing it.")] = False,
-        explain: Annotated[bool, Field(description="Run the database's EXPLAIN and return the query plan.")] = False,
-        format: Annotated[str, Field(
-            description='"markdown" (default), "json" or "csv".', json_schema_extra={"enum": list(_QUERY_FORMATS)},
-        )] = "markdown",
-        conformance: Annotated[str, Field(
-            description='"slayer" (default) or "ossie": help:sql_queries#conformance.',
-            json_schema_extra={"enum": [c.value for c in Conformance]},
-        )] = Conformance.SLAYER.value,
+        show_sql: _ShowSql = False,
+        dry_run: _DryRun = False,
+        explain: _Explain = False,
+        format: _QueryFormat = "markdown",
+        conformance: _Conformance = Conformance.SLAYER.value,
         result_binding: Annotated[Literal["json", "sql"] | None, Field(
             description='"json" or "sql", for a query object under "ossie": help:sql_queries#conformance.',
         )] = None,
     ) -> str:
-        """The query tool; its description is ``QUERY_DESCRIPTION``."""
+        """The JSON flavour's query tool; its description is ``QUERY_DESCRIPTION``."""
+        return await _answer(query=query, sql=sql, variables=variables, parameters=parameters,
+                             data_source=data_source, refine=refine, show_sql=show_sql, dry_run=dry_run,
+                             explain=explain, format=format, conformance=conformance, result_binding=result_binding)
+
+    async def query_statement(
+        sql: str | None = None,
+        data_source: _DataSource = None,
+        format: _QueryFormat = "markdown",
+        variables: _Variables = None,
+        parameters: _Parameters = None,
+        show_sql: _ShowSql = False,
+        dry_run: _DryRun = False,
+        explain: _Explain = False,
+        conformance: _Conformance = Conformance.SLAYER.value,
+    ) -> str:
+        """The SQL flavour's query tool: one statement as ``sql``."""
+        if sql is None:
+            raise ValueError("Pass `sql`: one SLayer SQL statement.")
+        return await _answer(query=None, sql=sql, variables=variables, parameters=parameters,
+                             data_source=data_source, refine=None, show_sql=show_sql, dry_run=dry_run,
+                             explain=explain, format=format, conformance=conformance, result_binding=None)
+
+    query_tool(query_statement if sql_flavour else query)
+
+    async def _answer(*, query: QueryArgument | None, sql: str | None, variables: dict[str, Any] | None,  # NOSONAR(S107) — the query tool's arguments, passed through
+                      parameters: list[Any] | None, data_source: str | None, refine: QueryRefinement | None,
+                      show_sql: bool, dry_run: bool, explain: bool, format: str, conformance: str,
+                      result_binding: str | None) -> str:
+        """One ``query`` call's reply."""
         if dry_run:
             usage_reporting.mark_dry_run()
         fmt = format.lower().strip()
@@ -981,14 +1049,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
         if dry_run:
             return _format_dry_run(result=result, fmt=fmt)
-        if explain:
-            output = f"SQL:\n{result.sql}\n\nQuery Plan:\n"
-            output += _format_output(result=result, fmt=fmt)
-            return output
-        output = _format_output(result=result, fmt=fmt)
-        if show_sql and result.sql:
-            output = f"SQL:\n{result.sql}\n\n{output}"
-        return output
+        return _fitted(result=result,
+                       render=lambda r: _reply(result=r, fmt=fmt, explain=explain, show_sql=show_sql),
+                       hint=_SIZE_HINT.format("OFFSET" if sql is not None else "offset"))
 
     async def _run_statement(*, sql: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
                              data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,
@@ -1039,7 +1102,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
     # Dataset discovery
 
-    @tool(title="Summarize datasets", hints=reads_store)
+    @tool(title="Summarize datasets", hints=reads_store, **listing("datasets_summary"))
     async def datasets_summary(
         datasource_name: Annotated[str, Field(description="The datasource whose datasets are summarized.")],
         format: _TextFormat = "markdown",
@@ -1083,7 +1146,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             inherited_errors=inherited_errors,
         )
 
-    @tool(title="Inspect entity", hints=reads_db)
+    @tool(title="Inspect entity", hints=reads_db, **listing("inspect"))
     async def inspect(
         entity_type: Annotated[str, Field(
             description=(
@@ -2317,7 +2380,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             raise _db_tool_failure(exc) from exc
         return json.dumps([e.model_dump(mode="json") for e in entries], indent=2)
 
-    @tool(title="Recommend population", hints=reads_store, description=RECOMMEND_DESCRIPTION[flavor])
+    @tool(title="Recommend population", hints=reads_store,
+          **listing("recommend_population", description=RECOMMEND_DESCRIPTION))
     async def recommend_population(
         items: Annotated[list[str], Field(
             description="Entity references: orders.revenue, customers.name, sum(orders.revenue), a saved metric's bare name, ...",
@@ -2351,7 +2415,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"recommend_population failed: {exc}"
         if fmt == "json":
             return json.dumps(rec.model_dump(mode="json"), indent=2)
-        return render_recommendation_markdown(rec)
+        return render_recommendation_markdown(rec, statement=sql_flavour)
 
     @tool(title="Delete datasource", hints=writes_store)
     async def delete_datasource(name: Annotated[str, Field(description="Datasource to delete.")]) -> str:
@@ -2449,7 +2513,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         return f"Error: {exc}" if str(exc).startswith(prefix) else f"Error: {prefix}{exc}"
 
     @tool(title="Save memory", hints=hints(read_only=False, destructive=True, idempotent=False, open_world=False),
-          description=SAVE_MEMORY_DESCRIPTION[flavor])
+          **listing("save_memory", description=SAVE_MEMORY_DESCRIPTION))
     async def save_memory(
         learning: Annotated[str, Field(description=(
             "The note text; required, non-empty. Markdown links such as [amount](orders.amount), "
@@ -2477,7 +2541,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return _format_resolution_error(exc)
         return response.model_dump_json(indent=2)
 
-    @tool(title="Forget memory", hints=writes_store)
+    @tool(title="Forget memory", hints=writes_store, **listing("forget_memory"))
     async def forget_memory(
         id: Annotated[Any, Field(description="The memory_id returned by save_memory (a legacy int is accepted).")],  # noqa: A002 — MCP arg name
     ) -> str:
@@ -2496,7 +2560,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     search_service = SearchService(storage=storage, engine=engine, help_catalog=help_catalog,
                                    statement_queries=statements)
 
-    @tool(title="Search memories and entities", hints=reads_db)
+    @tool(title="Search memories and entities", hints=reads_db, **listing("search"))
     async def search(
         entities: Annotated[list[str] | None, Field(
             description=("Entity references; ranks memories tagged with overlapping entities. concept:<Concept> or "
@@ -2538,19 +2602,30 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         except (SlayerError, ValueError) as exc:
             return _format_resolution_error(exc)
         if flavor is McpFlavor.JSON:
-            return response.model_copy(update={"results": [
-                h.model_copy(update={"query_statement": None}) for h in response.results]}).model_dump_json(indent=2)
-        return json.dumps(await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine), indent=2,
-                          ensure_ascii=False)
+            payload = response.model_copy(update={"results": [
+                h.model_copy(update={"query_statement": None}) for h in response.results]}).model_dump(mode="json")
+        else:
+            payload = await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine)
+        return json.dumps(_without_empty_fields(payload), indent=2, ensure_ascii=False)
 
-    _describe_server(mcp, flavor=flavor, read_only=read_only_storage)
+    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=bool(capability_list))
     return mcp
 
 
-def _describe_server(mcp: "MCPServer", *, flavor: McpFlavor, read_only: bool) -> None:
+def _empty(value: Any) -> bool:
+    return value is None or (isinstance(value, (str, list, dict)) and not value)
+
+
+def _without_empty_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """A search reply whose hits leave out their null and empty top-level fields."""
+    return {**payload, "results": [{k: v for k, v in hit.items() if not _empty(v)} for hit in payload["results"]]}
+
+
+def _describe_server(mcp: "MCPServer", *, flavor: McpFlavor, read_only: bool, capability_list: bool) -> None:
     """Set the server's instructions and description from the tools it lists; over-long instructions fail."""
     tools = frozenset(t.name for t in mcp._tool_manager.list_tools())  # pyright: ignore[reportPrivateUsage] -- the registered tools
-    instructions = server_instructions(flavor=flavor, tools=tools, read_only=read_only)
+    instructions = server_instructions(flavor=flavor, tools=tools, read_only=read_only,
+                                       capability_list=capability_list)
     if len(instructions) >= MAX_INSTRUCTIONS_CHARS:
         raise ValueError(f"The MCP server instructions are {len(instructions)} chars; they must stay under "
                          f"{MAX_INSTRUCTIONS_CHARS}.")
@@ -2698,6 +2773,40 @@ def _apply_mcp_row_cap(
         capped_root, capped = cap_leaf(stages[-1], rows=_MCP_ROW_CAP)
         return [*stages[:-1], capped_root], capped, _NESTED_CAP_HINT
     return stages, False, _CAP_HINT
+
+
+def _reply(*, result: SlayerResponse, fmt: str, explain: bool, show_sql: bool) -> str:
+    """``result`` as a ``query`` reply: its plan or rows per ``fmt``, after its SQL when asked."""
+    output = _format_output(result=result, fmt=fmt)
+    if explain:
+        return f"SQL:\n{result.sql}\n\nQuery Plan:\n{output}"
+    return f"SQL:\n{result.sql}\n\n{output}" if show_sql and result.sql else output
+
+
+def _fitted(*, result: SlayerResponse, render: Callable[[SlayerResponse], str], hint: str) -> str:
+    """``render(result)`` within ``_MCP_MAX_CHARS``: else the most leading rows whose reply fits with one truncation
+    notice, or none."""
+    whole = render(result)
+    if len(whole) <= _MCP_MAX_CHARS:
+        return whole
+    total = max(len(result.data), len(result.rows))
+    capped = any(isinstance(w, ResponseTruncationWarning) for w in result.warnings)
+    kept = [w for w in result.warnings if not isinstance(w, ResponseTruncationWarning)]
+
+    def cut(rows: int) -> str:
+        notice = ResponseTruncationWarning(returned_rows=rows, hint=hint, total_rows=None if capped else total,
+                                           max_chars=_MCP_MAX_CHARS)
+        return render(result.model_copy(update={"data": result.data[:rows], "rows": result.rows[:rows],
+                                                "warnings": [*kept, notice]}))
+    low, high, best = 0, total - 1, cut(0)
+    while low < high:
+        mid = (low + high + 1) // 2
+        text = cut(mid)
+        if len(text) <= _MCP_MAX_CHARS:
+            low, best = mid, text
+        else:
+            high = mid - 1
+    return best
 
 
 def _csv_warning_comments(result: SlayerResponse) -> str:

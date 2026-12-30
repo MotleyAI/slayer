@@ -566,12 +566,10 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + 'Write every element as text, or every element as a number.',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_comparison', exc='ListTypeError',
-         message='`…` is a list and cannot be compared with a scalar by ….'
-         + SUGGEST + '…',
+         message='`…` is a list and cannot be compared with a scalar by ….',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_comparison', exc='ListTypeError',
-         message='`…` is a list, which has no order: it cannot be compared with ….'
-         + SUGGEST + 'Compare whole lists with = or <>, or its elements through ….',
+         message='`…` is a list, which has no order: it cannot be compared with ….',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_comparable_sets', exc='ListTypeError',
          message='`…` and `…` hold … and … elements, which cannot be compared.'
@@ -582,8 +580,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + "Declare the field's element_type.",
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_in', exc='ListTypeError',
-         message='`…` is a list and cannot be IN a list of scalars.'
-         + SUGGEST + 'Use contains_any(…, [...]), compare whole lists with … IN ([...], [...]), or filter … IN (...).',
+         message='`…` is a list and cannot be IN a list of scalars.',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_call', exc='ListTypeError',
          message='…() compares two lists; `…` is not a list.'
@@ -602,12 +599,10 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + 'Pass a … value.',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_arguments', exc='ListTypeError',
-         message='…() does not take the list `…`.'
-         + SUGGEST + 'Read its elements through …, or use contains / length.',
+         message='…() does not take the list `…`.',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_aggregation', exc='ListTypeError',
-         message='`…` is a list: an aggregation over a list is only count or count_distinct; …() cannot take it.'
-         + SUGGEST + '…',
+         message='`…` is a list: an aggregation over a list is only count or count_distinct; …() cannot take it.',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='_check_list_aggregation', exc='ListTypeError',
          message='…() cannot collect the opaque (Opaque) values of `…`.'
@@ -618,8 +613,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          + SUGGEST + 'Run the query on ….',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function='check_list_order_key', exc='ListTypeError',
-         message='Order key … is a list, which has no sort order.'
-         + SUGGEST + 'Order by a scalar field, or by length(...) of the list.',
+         message='Order key … is a list, which has no sort order.',
          category='checker', family='lists', user=True, owner='checker'),
     _row(module=_EE, function="check_row_window", exc="WindowFunctionError",
          message="The window `…` names no dataset, so no rows to run over: it reads no field, or only the time "

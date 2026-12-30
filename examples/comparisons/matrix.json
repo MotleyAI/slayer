@@ -4,7 +4,7 @@
   {
    "key": "slayer",
    "label": "SLayer",
-   "version": "2.6.0",
+   "version": "2.7.0",
    "prerelease": false
   },
   {
@@ -6785,13 +6785,14 @@
    "origin": "MetricFlow v2",
    "cells": {
     "slayer": {
-     "verdict": "no",
-     "text": "None in the product; slayer-evals is an open benchmark of SLayer's own agent surface."
+     "verdict": "yes",
+     "how": "<code>slayer eval</code> with a <code>claude_code</code> agent",
+     "caveat": "Checked by a local run on DuckDB. Data tests run over the re-run query's rows; <code>acp</code> agents are your own command, marked unfenced."
     },
     "malloy": {
      "verdict": "yes",
-     "text": "Publisher's bundled <code>eval-*</code> skills: a question set with goldens, a blind answerer over MCP, an LLM judge per case, run locally.",
-     "caveat": "Driven by your own coding agent through skills and a script; no eval API or MCP tool."
+     "text": "Publisher's bundled <code>eval-*</code> skills and a headless <code>eval.py</code>: a question set with goldens, a blind answerer over MCP, an LLM judge per case, run locally.",
+     "caveat": "No eval API or MCP tool."
     },
     "cube": {
      "verdict": "no",
@@ -6810,10 +6811,11 @@
     }
    },
    "leaders": [
+    "slayer",
     "malloy",
     "metricflow_v2"
    ],
-   "comment": "MetricFlow v2 ships an eval command; Malloy's Publisher ships eval skills for your own agent to drive.",
+   "comment": "SLayer and MetricFlow v2 ship an eval command; Malloy's Publisher ships eval skills and a headless eval script.",
    "probes": []
   }
  ]

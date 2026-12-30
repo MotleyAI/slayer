@@ -29,6 +29,7 @@ jobs:
       hang-watchdog: ${{ steps.paths.outputs.hang-watchdog }}
       release-gate: ${{ steps.paths.outputs.release-gate }}
       sqlite-twins: ${{ steps.paths.outputs.sqlite-twins }}
+      evals-agents: ${{ steps.paths.outputs.evals-agents }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +66,10 @@ jobs:
             slayer/database/sqlite_introspect.py slayer/database/client.py slayer/database/engine_factory.py \
             slayer/storage/sqlite_conn.py slayer/live_schema/type_refinement.py slayer/engine/unknown_types.py \
             tests/conftest.py
+          gate evals-agents slayer/evals/ slayer/mcp/ slayer/__main__.py slayer/cli.py tests/test_evals_agents.py \
+            tests/_eval_fixtures.py tests/_eval_scripted_agent.py tests/_read_only_storage_fixtures.py \
+            tests/_cli_inprocess.py tests/_dev2243_fixtures.py tests/_dev2474_fixtures.py tests/_graphql_fixtures.py \
+            tests/test_mcp_tool_metadata.py pyproject.toml poetry.lock
 
   upgrade-corpus-gate:
     needs: changes
@@ -232,6 +237,45 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           retention-days: 14
 
+  evals-agents-gate:
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.evals-agents == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/tested-tree-gate.yml
+    with:
+      tier: nightly-evals-agents
+      python-version: "3.11"
+
+  evals-agents:
+    needs: [changes, evals-agents-gate]
+    if: >-
+      needs.evals-agents-gate.result == 'success' && needs.evals-agents-gate.outputs.run == 'true'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.evals-agents == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/poetry-env
+        with:
+          python-version: "3.11"
+
+      - name: Run the eval agent tests
+        timeout-minutes: 20
+        run: >-
+          poetry run pytest tests/test_evals_agents.py -m "nightly(group='evals-agents') and not integration"
+          --timeout=300 -n logical --dist worksteal --durations=25 --store-test-durations "$RUNNER_TEMP/test-durations.json"
+
+      # Per-test timings: the tier's executed test-seconds.
+      - name: Upload test durations
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-durations-evals-agents
+          path: ${{ runner.temp }}/test-durations.json
+          retention-days: 14
+
   record-upgrade-corpus:
     needs: [upgrade-corpus-gate, upgrade-corpus]
     if: >-
@@ -295,6 +339,22 @@ jobs:
       - uses: ./.github/actions/record-tested-tree
         with:
           key: ${{ needs.sqlite-twins-gate.outputs.key }}
+
+  record-evals-agents:
+    needs: [evals-agents-gate, evals-agents]
+    if: >-
+      !cancelled() && needs.evals-agents-gate.result == 'success' && needs.evals-agents.result == 'success'
+      && needs.evals-agents-gate.outputs.key != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/record-tested-tree
+        with:
+          key: ${{ needs.evals-agents-gate.outputs.key }}
 
   py314-gate:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

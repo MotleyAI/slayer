@@ -31,10 +31,27 @@ QUERY_TOOLSET = frozenset({
     "query", "inspect", "search", "datasets_summary", "recommend_population", "save_memory", "forget_memory",
 })
 _WRAPPERS = frozenset({"variables", "data_source", "show_sql", "dry_run", "explain", "format"})
-ADVERTISED = {"sql": _WRAPPERS | {"sql", "parameters"}, "json": _WRAPPERS | {"query", "refine"}}
+#: The ``query`` arguments each flavour lists.
+ADVERTISED = {"sql": frozenset({"sql", "data_source", "format"}), "json": _WRAPPERS | {"query", "refine"}}
+#: Every argument the SQL flavour's ``query`` takes, listed or not.
+SQL_QUERY_ACCEPTED = _WRAPPERS | {"sql", "parameters", "conformance"}
+#: The arguments each companion tool of the ``query`` toolset lists on a SQL-flavour server.
+SQL_LISTED: dict[str, frozenset[str]] = {
+    "inspect": frozenset({"entity_type", "reference", "compact"}),
+    "search": frozenset({"question", "entities", "kinds"}),
+    "datasets_summary": frozenset({"datasource_name", "compact"}),
+    "recommend_population": frozenset({"items"}),
+    "save_memory": frozenset({"learning", "linked_entities"}),
+    "forget_memory": frozenset({"id"}),
+}
 SHAPE_TOPIC = {"json": "json_queries", "sql": "sql_queries"}
-SHARED_TOPICS = ("intro", "datasets", "workflow", "aggregations", "transforms", "time", "relationships")
-NINE_TOPICS = (*SHARED_TOPICS, "json_queries", "sql_queries")
+#: Built-in topics only the JSON set holds; on a SQL catalog each reads as ``sql_queries``.
+JSON_ONLY_TOPICS = ("intro", "workflow", "aggregations", "transforms", "time", "relationships", "json_queries")
+NINE_TOPICS = ("intro", "datasets", "workflow", "aggregations", "transforms", "time", "relationships",
+               "json_queries", "sql_queries")
+SQL_TOPICS = ("sql_queries", "datasets")
+#: Terms only the query object has; none may reach a SQL-flavour agent.
+QUERY_OBJECT_TERMS = ("population", "time_dimensions", "partition_by", "refine", "extensions", "query object")
 FLAVOUR_ENV = "SLAYER_MCP_FLAVOR"
 TOOLSET_ENV = "SLAYER_MCP_TOOLSET"
 #: (flavour, toolset, read-only storage)
@@ -71,17 +88,22 @@ def served_names(*, toolset: str, read_only: bool) -> frozenset[str]:
 
 
 def flavoured_server(storage: StorageBackend, *, flavor: str = "json", toolset: str = "all",
-                     read_only: bool = False, help_catalog: HelpCatalog | None = None) -> Any:
+                     read_only: bool = False, help_catalog: HelpCatalog | None = None,
+                     function_names: bool | None = None, capability_list: bool | None = None) -> Any:
+    """``function_names`` and ``capability_list``: the ablation switches, unset unless given."""
     return create_mcp_server(storage=storage, flavor=flavor, toolset=toolset, read_only_storage=read_only,
-                             help_catalog=help_catalog)
+                             help_catalog=help_catalog, function_names=function_names,
+                             capability_list=capability_list)
 
 
-async def _listed(flavor: str, toolset: str, read_only: bool) -> Surface:
+async def _listed(flavor: str, toolset: str, read_only: bool, switches: tuple[tuple[str, bool], ...]) -> Surface:
     with tempfile.TemporaryDirectory() as scratch:
         path = str(Path(scratch) / "store")
         resolve_storage(path)
+        given = dict(switches)
         server = flavoured_server(resolve_storage(path, read_only=read_only), flavor=flavor, toolset=toolset,
-                                  read_only=read_only)
+                                  read_only=read_only, function_names=given.get("function_names"),
+                                  capability_list=given.get("capability_list"))
         try:
             async with Client(server, mode="legacy") as client:
                 tools = (await client.list_tools()).tools
@@ -94,14 +116,15 @@ async def _listed(flavor: str, toolset: str, read_only: bool) -> Surface:
 
 
 @cache
-def surface(flavor: str = "json", toolset: str = "all", read_only: bool = False) -> Surface:
+def surface(flavor: str = "json", toolset: str = "all", read_only: bool = False, **switches: bool) -> Surface:
     """The listed surface of a server over an empty store; from inside a running loop, built on a worker thread."""
+    listed = _listed(flavor, toolset, read_only, tuple(sorted(switches.items())))
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_listed(flavor, toolset, read_only))
+        return asyncio.run(listed)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, _listed(flavor, toolset, read_only)).result()
+        return pool.submit(asyncio.run, listed).result()
 
 
 def schema_descriptions(node: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:
@@ -132,8 +155,16 @@ def fences(text: str) -> list[tuple[str, str]]:
     return [(m.group(1).lower(), m.group(2)) for m in _FENCE.finditer(text)]
 
 
-def without_fences(text: str) -> str:
-    return _FENCE.sub("```\n```", text)
+def leaked_terms(text: str) -> list[str]:
+    """The query-object terms ``text`` holds, the tool name ``recommend_population`` excepted."""
+    scrubbed = text.replace("recommend_population", "")
+    return [t for t in QUERY_OBJECT_TERMS if re.search(rf"\b{re.escape(t)}\b", scrubbed, re.I)]
+
+
+def holds_json_query(text: str) -> bool:
+    """Whether ``text`` holds a JSON query example: a query-object fence or an inline query-object key."""
+    return bool(query_object_fences(text)) or bool(re.search(
+        r"""["'](population|dimensions|time_dimensions|metrics|filters)["']\s*:""", text))
 
 
 def is_query_object(value: Any) -> bool:

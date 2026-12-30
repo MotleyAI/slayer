@@ -89,6 +89,7 @@ DOCS_READERS: tuple[str, ...] = (
     "tests/test_osi_roundtrip.py",
     "tests/test_osi_schema.py",
     "tests/test_slayer_sql_round_trip.py",
+    "tests/test_team_tutorial_role_sql.py",
 )
 #: Test modules that name the package version; a test in tests/test_expensive_ci_gate.py fails any other.
 VERSION_READERS: tuple[str, ...] = (

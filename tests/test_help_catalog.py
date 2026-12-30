@@ -6,6 +6,8 @@ Spec: help/topics â€º Help topics are a read-only kind served from a catalog; â€
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import warnings
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -98,15 +100,17 @@ class TestComposition:
 
 
 class TestNeverInTheStore:
+    @pytest.mark.parametrize("flavor", ["json", "sql"])
     @pytest.mark.parametrize("kind", ["yaml", "sqlite"])
-    async def test_a_fresh_store_serves_help_and_stays_untouched(self, tmp_path: Path, kind: str) -> None:
+    async def test_a_fresh_store_serves_help_and_stays_untouched(self, tmp_path: Path, kind: str, flavor: str) -> None:
         path = tmp_path / "store" / ("slayer.db" if kind == "sqlite" else "")
         path.parent.mkdir(parents=True, exist_ok=True)
         storage = writable(kind, path)
         before = snapshot(tmp_path / "store")
-        text = await mcp_call(storage, "inspect", reference="help:intro", entity_type="help")
-        await mcp_call(storage, "search", question="running total from the start", kinds=["help"])
-        assert tail(topic(builtin_catalog(), "intro").body) in text
+        reference = "help:intro" if flavor == "json" else "help:sql_queries"
+        text = await mcp_call(storage, "inspect", reference=reference, entity_type="help", flavor=flavor)
+        await mcp_call(storage, "search", question="running total from the start", kinds=["help"], flavor=flavor)
+        assert tail(topic(builtin_catalog(flavor=flavor), reference).body) in text
         assert changed(before, snapshot(tmp_path / "store")) == []
         assert await storage.list_memories() == []
 
@@ -220,3 +224,15 @@ class TestDeprecatedSeeding:
         for name in ("HelpTopic", "load_help_topics", "merge_help_topics", "HELP_TOPICS", "DEFAULT_HELP_CONTEXT",
                      "seed_help_memories", "with_bundled_help"):
             assert hasattr(help_seed, name), name
+
+
+# Removed in 3.14; on older Pythons the import warns, so the warning stands in for the removal.
+_REMOVED_IN_314 = r"error:'importlib.abc.Traversable' is deprecated:DeprecationWarning"
+
+
+def test_the_help_catalog_uses_no_import_removed_in_python_3_14() -> None:
+    done = subprocess.run(
+        [sys.executable, "-W", _REMOVED_IN_314, "-c", "import slayer.help.catalog"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert done.returncode == 0, done.stderr

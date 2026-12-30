@@ -26,13 +26,34 @@ tzdata = {version = ">=2023.3", markers = "platform_system == \"Windows\""}
 test = ["PyICU (>=2.4.2) ; sys_platform == \"linux\"", "backports.zoneinfo ; python_version < \"3.9\"", "coverage (>=3.7.1)", "cssselect (>=0.9.1)", "lxml (>=3.6.0)", "pytest", "pytest-cov"]
 
 [[package]]
+name = "agent-client-protocol"
+version = "1.2.0"
+description = "A Python implementation of the Agent Client Protocol (ACP)"
+optional = true
+python-versions = "<3.16,>=3.10"
+groups = ["main"]
+markers = "python_version < \"3.16\" and (extra == \"evals\" or extra == \"all\")"
+files = [
+    {file = "agent_client_protocol-1.2.0-py3-none-any.whl", hash = "sha256:75dd74c64218eae11574c459299807b231a48d39efca4fbf4539bfaad1d82b82"},
+    {file = "agent_client_protocol-1.2.0.tar.gz", hash = "sha256:bfb75257554e411e2a47ca9bbc093d4414b7b39ad00e4ab5d7631eeb945abc25"},
+]
+
+[package.dependencies]
+pydantic = ">=2.7"
+pydantic-core = ">=2.18.1"
+
+[package.extras]
+http = ["httpx2[http2] (>=2.12)", "starlette (>=0.49.3)", "websockets (>=12.0)"]
+logfire = ["logfire (>=0.14)", "opentelemetry-sdk (>=1.28.0)"]
+
+[[package]]
 name = "aiohappyeyeballs"
 version = "2.6.1"
 description = "Happy Eyeballs for asyncio"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "aiohappyeyeballs-2.6.1-py3-none-any.whl", hash = "sha256:f349ba8f4b75cb25c99c5c2d84e997e485204d2902a9597802b0371f09331fb8"},
     {file = "aiohappyeyeballs-2.6.1.tar.gz", hash = "sha256:c3f9d0113123803ccadfdf3f0faa505bc78e6a72d1cc4806cbd719826e943558"},
@@ -45,7 +66,7 @@ description = "Async http client/server framework (asyncio)"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "aiohttp-3.13.5-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:02222e7e233295f40e011c1b00e3b0bd451f22cf853a0304c3595633ee47da4b"},
     {file = "aiohttp-3.13.5-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:bace460460ed20614fa6bc8cb09966c0b8517b8c58ad8046828c6078d25333b5"},
@@ -207,7 +228,7 @@ description = "aiosignal: a list of registered asynchronous callbacks"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "aiosignal-1.4.0-py3-none-any.whl", hash = "sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e"},
     {file = "aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7"},
@@ -784,7 +805,7 @@ files = [
     {file = "certifi-2026.11.20-py3-none-any.whl", hash = "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"},
     {file = "certifi-2026.11.20.tar.gz", hash = "sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e"},
 ]
-markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"client\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"client\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"client\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"client\""}
 
 [[package]]
 name = "cffi"
@@ -1034,7 +1055,7 @@ files = [
     {file = "charset_normalizer-3.4.7-py3-none-any.whl", hash = "sha256:3dce51d0f5e7951f8bb4900c257dad282f49190fdbebecd4ba99bcc41fef404d"},
     {file = "charset_normalizer-3.4.7.tar.gz", hash = "sha256:ae89db9e5f98a11a4bf50407d4363e7b09b31e55bc117b4f7d80aab97ba009e5"},
 ]
-markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\""}
 
 [[package]]
 name = "ciso8601"
@@ -1840,7 +1861,7 @@ description = "Distro - an OS platform information API"
 optional = true
 python-versions = ">=3.6"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2"},
     {file = "distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed"},
@@ -2052,7 +2073,7 @@ description = "Python bindings to Rust's UUID library."
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "fastuuid-0.14.0-cp310-cp310-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:6e6243d40f6c793c3e2ee14c13769e341b90be5ef0c23c82fa6515a96145181a"},
     {file = "fastuuid-0.14.0-cp310-cp310-macosx_10_12_x86_64.whl", hash = "sha256:13ec4f2c3b04271f62be2e1ce7e95ad2dd1cf97e94503a3760db739afbd48f00"},
@@ -2145,7 +2166,7 @@ files = [
     {file = "filelock-3.32.7-py3-none-any.whl", hash = "sha256:65ff0d0190ea42038b32bda4b77834fb05be2cad4c5b9b01aa4dfb3614536e52"},
     {file = "filelock-3.32.7.tar.gz", hash = "sha256:37b8a3d9811b0f9aef7e5ec5c71bb320de52df51e6ca9bcd6f5ad81187660da7"},
 ]
-markers = {main = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\" or extra == \"snowflake\""}
+markers = {main = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\" or extra == \"snowflake\""}
 
 [[package]]
 name = "fqdn"
@@ -2166,7 +2187,7 @@ description = "A list-like structure which implements collections.abc.MutableSeq
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "frozenlist-1.8.0-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:b37f6d31b3dcea7deb5e9696e529a6aa4a898adc33db82da12e4c60a7c4d2011"},
     {file = "frozenlist-1.8.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:ef2b7b394f208233e471abc541cc6991f907ffd47dc72584acee3147899d6565"},
@@ -2307,7 +2328,7 @@ description = "File-system specification"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\" or extra == \"athena\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\" or extra == \"athena\""
 files = [
     {file = "fsspec-2026.9.0-py3-none-any.whl", hash = "sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"},
     {file = "fsspec-2026.9.0.tar.gz", hash = "sha256:0f08147951c8cb31d844c3547d631053b127863b60be04cf06e121333ee0e2fe"},
@@ -2746,7 +2767,7 @@ description = "Fast transfer of large files with the Hugging Face Hub."
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "(extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\") and (platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"arm64\" or platform_machine == \"aarch64\")"
+markers = "(extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\") and (platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"arm64\" or platform_machine == \"aarch64\")"
 files = [
     {file = "hf_xet-1.5.0-cp313-cp313t-macosx_10_12_x86_64.whl", hash = "sha256:7d70fe2ce97b9db73b9c9b9c81fe3693640aec83416a966c446afea54acfae3c"},
     {file = "hf_xet-1.5.0-cp313-cp313t-macosx_11_0_arm64.whl", hash = "sha256:73a0dae8c71de3b0633a45c73f4a4a5ed09e94b43441d82981a781d4f12baa42"},
@@ -2789,7 +2810,7 @@ files = [
     {file = "httpcore-1.0.9-py3-none-any.whl", hash = "sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"},
     {file = "httpcore-1.0.9.tar.gz", hash = "sha256:6e34463af53fd2ab5d807f399a9b45ea31c3dfa2276f15a2c3f00afff6e176e8"},
 ]
-markers = {main = "extra == \"client\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""}
+markers = {main = "extra == \"client\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\""}
 
 [package.dependencies]
 certifi = "*"
@@ -2835,7 +2856,7 @@ files = [
     {file = "httpx-0.28.1-py3-none-any.whl", hash = "sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"},
     {file = "httpx-0.28.1.tar.gz", hash = "sha256:75e98c5f16b0f35b567856f597f06ff2270a374470a5c2392242528e3e3e42fc"},
 ]
-markers = {main = "extra == \"client\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""}
+markers = {main = "extra == \"client\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\""}
 
 [package.dependencies]
 anyio = "*"
@@ -2898,7 +2919,7 @@ description = "Client library to download and publish models, datasets and other
 optional = true
 python-versions = ">=3.10.0"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "huggingface_hub-1.14.0-py3-none-any.whl", hash = "sha256:efe075535c62e130b30e836b138e13785f6f043d1f0539e0a39aa411a99e90b8"},
     {file = "huggingface_hub-1.14.0.tar.gz", hash = "sha256:d6d2c9cd6be1d02ae9ec6672d5587d10a427f377db688e82528f426a041622c2"},
@@ -3079,7 +3100,7 @@ description = "Read metadata from Python packages"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""
+markers = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\""
 files = [
     {file = "importlib_metadata-8.9.0-py3-none-any.whl", hash = "sha256:e0f761b6ea91ced3b0844c14c9d955224d538105921f8e6754c00f6ca79fba7f"},
     {file = "importlib_metadata-8.9.0.tar.gz", hash = "sha256:58850626cef4bd2df100378b0f2aea9724a7b92f10770d547725b047078f99ee"},
@@ -3342,7 +3363,7 @@ files = [
     {file = "jinja2-3.1.6-py3-none-any.whl", hash = "sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"},
     {file = "jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d"},
 ]
-markers = {main = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""}
+markers = {main = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\""}
 
 [package.dependencies]
 MarkupSafe = ">=2.0"
@@ -3357,7 +3378,7 @@ description = "Fast iterable JSON parser."
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "jiter-0.14.0-cp310-cp310-macosx_10_12_x86_64.whl", hash = "sha256:02f36a5c700f105ac04a6556fe664a59037a2c200db3b7e88784fac2ddf02531"},
     {file = "jiter-0.14.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:41eab6c09ceffb6f0fe25e214b3068146edb1eda3649ca2aee2a061029c7ba2e"},
@@ -3989,7 +4010,7 @@ description = "Library to easily interface with LLM API providers"
 optional = true
 python-versions = "<4.0,>=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "litellm-1.83.0-py3-none-any.whl", hash = "sha256:88c536d339248f3987571493015784671ba3f193a328e1ea6780dbebaa2094a8"},
     {file = "litellm-1.83.0.tar.gz", hash = "sha256:860bebc76c4bb27b4cf90b4a77acd66dba25aced37e3db98750de8a1766bfb7a"},
@@ -4427,7 +4448,7 @@ files = [
     {file = "markupsafe-3.0.3-cp39-cp39-win_arm64.whl", hash = "sha256:38664109c14ffc9e7437e86b4dceb442b0096dfe3541d7864d9cbe1da4cf36c8"},
     {file = "markupsafe-3.0.3.tar.gz", hash = "sha256:722695808f4b6457b320fdc131280796bdceb04ab50fe1795cd540799ebe1698"},
 ]
-markers = {main = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""}
+markers = {main = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\""}
 
 [[package]]
 name = "mashumaro"
@@ -4656,7 +4677,7 @@ description = "multidict implementation"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "multidict-6.7.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:c93c3db7ea657dd4637d57e74ab73de31bccefe144d3d4ce370052035bc85fb5"},
     {file = "multidict-6.7.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:974e72a2474600827abaeda71af0c53d9ebbc3c2eb7da37b37d7829ae31232d8"},
@@ -5128,7 +5149,7 @@ description = "The official Python library for the openai API"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "openai-2.36.0-py3-none-any.whl", hash = "sha256:143f6194b548dbc2c921af1f1b03b9f14c85fed8a75b5b516f5bcc11a2a50c63"},
     {file = "openai-2.36.0.tar.gz", hash = "sha256:139dea0edd2f1b30c33d46ae1a6929e03906254140318e4608e98fe8c566f2e7"},
@@ -5791,7 +5812,7 @@ description = "Accelerated property cache"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "propcache-0.5.2-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:d5a81be28596d6559f6131ef33e10200de6e17643b3c74ce03f9eb103be6ae8b"},
     {file = "propcache-0.5.2-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:29cbaac5ea0212663e6845e04b5e188d5a6ae6dd919810ac835bf1d3b42c3f4c"},
@@ -7029,7 +7050,7 @@ files = [
     {file = "python_dotenv-1.2.2-py3-none-any.whl", hash = "sha256:1d8214789a24de455a8b8bd8ae6fe3c6b69a5e3d64aa8a8e5d68e694bbcb285a"},
     {file = "python_dotenv-1.2.2.tar.gz", hash = "sha256:2c371a91fbd7ba082c2c1dc1f8bf89ca22564a087c2c287cd9b662adde799cf3"},
 ]
-markers = {main = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""}
+markers = {main = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""}
 
 [package.extras]
 cli = ["click (>=5.0)"]
@@ -7442,7 +7463,7 @@ description = "Alternative regular expression module, to replace re."
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "regex-2026.5.9-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:a9e1328e17c84c1a5d22ec9f785ecef4a967fab9a42b6a8dc3bcbebd0a0c9e44"},
     {file = "regex-2026.5.9-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:bfe1ce50cbfb569d74e1e4337da6468961f31dbea55fd85aa5de59c0947a805a"},
@@ -7571,7 +7592,7 @@ files = [
     {file = "requests-2.33.1-py3-none-any.whl", hash = "sha256:4e6d1ef462f3626a1f0a0a9c42dd93c63bad33f9f1c1937509b8c5c8718ab56a"},
     {file = "requests-2.33.1.tar.gz", hash = "sha256:18817f8c57c6263968bc123d237e3b8b08ac046f5456bd1e307ee8f4250d3517"},
 ]
-markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\""}
 
 [package.dependencies]
 certifi = ">=2023.5.7"
@@ -7942,7 +7963,7 @@ description = "Sniff out which async library your code is running under"
 optional = true
 python-versions = ">=3.7"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2"},
     {file = "sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc"},
@@ -8601,7 +8622,7 @@ description = "tiktoken is a fast BPE tokeniser for use with OpenAI's models"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "tiktoken-0.12.0-cp310-cp310-macosx_10_12_x86_64.whl", hash = "sha256:3de02f5a491cfd179aec916eddb70331814bd6bf764075d39e21d5862e533970"},
     {file = "tiktoken-0.12.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:b6cfb6d9b7b54d20af21a912bfe63a2727d9cfa8fbda642fd8322c70340aad16"},
@@ -8695,7 +8716,7 @@ description = ""
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "tokenizers-0.23.1-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:e03d6ffcbe0d56ee9c1ccd070e70a13fa750727c0277e138152acbc0252c2224"},
     {file = "tokenizers-0.23.1-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:e0948bbb1ac1d7cdfc9fb6d62c596e3b7550036ad60ecd654a66ad273326324e"},
@@ -8764,7 +8785,7 @@ description = "Fast, Extensible Progress Meter"
 optional = true
 python-versions = ">=3.7"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "tqdm-4.67.3-py3-none-any.whl", hash = "sha256:ee1e4c0e59148062281c49d80b25b67771a127c85fc9676d3be5f243206826bf"},
     {file = "tqdm-4.67.3.tar.gz", hash = "sha256:7d825f03f89244ef73f1d4ce193cb1774a8179fd96f31d7e1dcde62092b960bb"},
@@ -8963,7 +8984,7 @@ files = [
     {file = "urllib3-2.6.3-py3-none-any.whl", hash = "sha256:bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4"},
     {file = "urllib3-2.6.3.tar.gz", hash = "sha256:1b62b6884944a57dbe321509ab94fd4d3b307075e0c2eae991ac71ee15ad38ed"},
 ]
-markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"athena\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"athena\""}
+markers = {main = "(extra == \"bigquery\" or extra == \"all\" or extra == \"clickhouse\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"athena\") and python_version < \"3.15\" or extra == \"clickhouse\" or extra == \"all\" or extra == \"dbt\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"snowflake\" or extra == \"trino\" or extra == \"databricks\" or extra == \"redshift\" or extra == \"presto\" or extra == \"otel\" or extra == \"athena\""}
 
 [package.extras]
 brotli = ["brotli (>=1.2.0) ; platform_python_implementation == \"CPython\"", "brotlicffi (>=1.2.0.0) ; platform_python_implementation != \"CPython\""]
@@ -9171,7 +9192,7 @@ description = "Yet another URL library"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"all\""
+markers = "extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\" or extra == \"all\""
 files = [
     {file = "yarl-1.23.0-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:cff6d44cb13d39db2663a22b22305d10855efa0fa8015ddeacc40bc59b9d8107"},
     {file = "yarl-1.23.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:e4c53f8347cd4200f0d70a48ad059cabaf24f5adc6ba08622a23423bc7efa10d"},
@@ -9315,7 +9336,7 @@ description = "Backport of pathlib-compatible object wrapper for zip files"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\""
+markers = "extra == \"dbt\" or extra == \"all\" or extra == \"advanced-search\" or extra == \"embedding-search\" or extra == \"evals\""
 files = [
     {file = "zipp-3.23.1-py3-none-any.whl", hash = "sha256:0b3596c50a5c700c9cb40ba8d86d9f2cc4807e9bedb06bcdf7fac85633e444dc"},
     {file = "zipp-3.23.1.tar.gz", hash = "sha256:32120e378d32cd9714ad503c1d024619063ec28aad2248dc6672ad13edfa5110"},
@@ -9581,7 +9602,7 @@ files = [
 
 [extras]
 advanced-search = ["ladybug", "litellm", "numpy"]
-all = ["clickhouse-sqlalchemy", "databricks-sdk", "databricks-sqlalchemy", "dbt-core", "google-cloud-bigquery", "httpx", "impyla", "ladybug", "litellm", "numpy", "opentelemetry-api", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "oracledb", "pandas", "protobuf", "psycopg", "pyarrow", "pyathena", "pyhive", "pymysql", "pyodbc", "redshift-connector", "requests", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "sqlalchemy-redshift", "trino"]
+all = ["agent-client-protocol", "clickhouse-sqlalchemy", "databricks-sdk", "databricks-sqlalchemy", "dbt-core", "google-cloud-bigquery", "httpx", "impyla", "ladybug", "litellm", "numpy", "opentelemetry-api", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-sdk", "oracledb", "pandas", "protobuf", "psycopg", "pyarrow", "pyathena", "pyhive", "pymysql", "pyodbc", "redshift-connector", "requests", "snowflake-connector-python", "snowflake-sqlalchemy", "sqlalchemy-bigquery", "sqlalchemy-redshift", "trino"]
 athena = ["pyathena"]
 bigquery = ["google-cloud-bigquery", "sqlalchemy-bigquery"]
 clickhouse = ["clickhouse-sqlalchemy"]
@@ -9589,6 +9610,7 @@ client = ["httpx", "pandas"]
 databricks = ["databricks-sdk", "databricks-sqlalchemy"]
 dbt = ["dbt-core"]
 embedding-search = ["litellm", "numpy"]
+evals = ["agent-client-protocol", "litellm"]
 flight = ["protobuf", "pyarrow"]
 mysql = ["pymysql"]
 oracle = ["oracledb"]
@@ -9604,4 +9626,4 @@ trino = ["trino"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "61d4c6497a07311bc1e4f1c0845d5dfe797d58f29c5dbc5c46f8536f4561ed51"
+content-hash = "811ca57fb13064ab4816108ca237004a0cfcd3ed554f8491eb3806b4db5a5ccb"

@@ -34,6 +34,7 @@ from slayer.core.models import (
     DatasetRelationship,
     DatasetMetric,
     SlayerDataset,
+    denoted_column,
     keys_without,
 )
 from slayer.core.query import QueryDimension, SlayerQuery, extension_dataset_names
@@ -79,9 +80,9 @@ from slayer.ontology.findings import OntologyFinding
 from slayer.live_schema.range_key_check import RangeKeyFinding
 from slayer.database.client import SqlClient, render_type_probe
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
-from slayer.sql.dialects.reflection import ResultColumnType, SchemaLocation
+from slayer.sql.dialects.reflection import ReflectedColumn, ResultColumnType, SchemaLocation
 from slayer.database.engine_factory import ClientCacheKey, client_cache_key
-from slayer.sql.dialects.schema_names import persisted_schema_location
+from slayer.sql.dialects.schema_names import denoted_live, denoted_live_column, persisted_schema_location
 
 if TYPE_CHECKING:
     from slayer.live_schema.ingestion import InternalTable
@@ -474,10 +475,11 @@ class ApplyDriftResult(BaseModel):
 
 
 class LiveTable(BaseModel):
-    """One live table's columns in SLayer's coarse type buckets."""
+    """One live table's columns in SLayer's coarse type buckets, each by the exact name it denotes on ``dialect``."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    dialect: SqlDialect | None = None
     columns: dict[str, DataType] = Field(default_factory=dict)
     # Each live column's database type name, where the database reports one.
     db_types: dict[str, str] = Field(default_factory=dict)
@@ -487,6 +489,12 @@ class LiveTable(BaseModel):
     key_sets: list[list[str]] | None = None
     # Each live column's nullability, where the catalog states it.
     nullable: dict[str, bool] = Field(default_factory=dict)
+
+    def spelling(self, field: DatasetField | None, *, name: str) -> str:
+        """The key of the live column ``field`` reads (a derived or absent one: the column of ``name``)."""
+        if field is not None and field.is_base:
+            return field.column_name(self.dialect)
+        return denoted_column(name, dialect=self.dialect)
 
 
 # Type-bucket comparison
@@ -556,7 +564,7 @@ def retype_findings(
     for col in dataset.fields:
         if not col.reads_physical_column:
             continue
-        name = col.physical_name
+        name = live_table.spelling(col, name=col.name)
         live = live_table.columns.get(name)
         if live is None:
             continue
@@ -602,7 +610,7 @@ def _diff_sql_table_columns(
         # Physical readers only; derived handled by cascade.
         if not col.reads_physical_column:
             continue
-        bare_name = col.physical_name
+        bare_name = live_table.spelling(col, name=col.name)
         if bare_name not in live_table.columns:
             dropped.append(col.name)
             reasons.append(
@@ -628,7 +636,7 @@ def _diff_sql_table_relationships(
         missing_locals = [
             lc for lc in local_cols
             if (col := dataset.get_field(lc)) is None
-            or (col.physical_name if col.is_base else col.name) not in live_table.columns
+            or live_table.spelling(col, name=col.name) not in live_table.columns
         ]
         if missing_locals:
             dropped.append(relationship)
@@ -667,7 +675,7 @@ def _vanished_enforced_keys(
     reasons: list[DeleteReason] = []
     for key in dataset.enforced_keys:
         fields = [dataset.get_field(n) for n in key]
-        spelled = sorted(f.physical_name if f.is_base else f.name for f in fields if f is not None)
+        spelled = sorted(live_table.spelling(f, name=f.name) for f in fields if f is not None)
         if len(spelled) == len(key) and spelled in live:
             continue
         vanished.append(list(key))
@@ -688,7 +696,7 @@ def _stale_enforced_not_null(
     reasons: list[DeleteReason] = []
     for name in dataset.enforced_not_null:
         field = dataset.get_field(name, exact=True)
-        spelled = field.physical_name if field is not None and field.is_base else name
+        spelled = live_table.spelling(field, name=name)
         if name in dropped or spelled not in live_table.columns:
             why = f"its live column {spelled!r} is gone"
         elif name not in held:
@@ -2184,11 +2192,18 @@ class LiveSnapshotCache:
 async def _introspect_one_table(*, client: SqlClient, table_name: str, ref: SchemaRef | None) -> LiveTable:
     """One table's live columns via the reflection door; ``ref`` keeps the read catalog-scoped."""
     cols = await reflect_columns(client=client, table_name=table_name, ref=ref)
+    dialect = dialect_for_ds_type(client.datasource.type)
+
+    def exact(col: ReflectedColumn) -> str:
+        return denoted_live_column(col.name, quoted=col.quoted, dialect=dialect)
+
+    key_sets = await _live_key_sets(client=client, table_name=table_name, ref=ref)
     return LiveTable(
-        columns={c.name: c.narrowed_type for c in cols},
-        db_types={c.name: c.type_name for c in cols if c.type_name},
-        key_sets=await _live_key_sets(client=client, table_name=table_name, ref=ref),
-        nullable={c.name: c.nullable for c in cols if c.nullable is not None},
+        dialect=dialect,
+        columns={exact(c): c.narrowed_type for c in cols},
+        db_types={exact(c): c.type_name for c in cols if c.type_name},
+        key_sets=None if key_sets is None else [[denoted_live(n, dialect=dialect) for n in k] for k in key_sets],
+        nullable={exact(c): c.nullable for c in cols if c.nullable is not None},
     )
 
 
@@ -2462,7 +2477,7 @@ async def _sqlite_probe_int_drift_for_dataset(
         if col.datatype is not DataType.INTEGER or not col.reads_physical_column:
             continue
         physical = col.physical_name
-        if live.columns.get(physical) is not DataType.INTEGER:
+        if live.columns.get(live.spelling(col, name=col.name)) is not DataType.INTEGER:
             continue
         verdict = await _probe_validate_datasets_field(
             client=client, dataset=dataset, col=col, physical=physical,

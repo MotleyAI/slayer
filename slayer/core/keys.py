@@ -243,6 +243,13 @@ SCALAR_SPECS: Mapping[str, ScalarSpec] = MappingProxyType({
 })
 
 SCALAR_FUNCTIONS: frozenset[str] = frozenset(SCALAR_SPECS)
+#: Engine functions ISO SQL defines with the same call form; the SQL help set documents every other one.
+STANDARD_SQL_FUNCTIONS: frozenset[str] = frozenset({
+    "avg", "count", "max", "min", "sum", "stddev_pop", "stddev_samp", "var_pop", "var_samp", "covar_pop",
+    "covar_samp", "corr", "array_agg",
+    "abs", "ceil", "ceiling", "floor", "exp", "ln", "log10", "mod", "power", "sqrt", "sin", "cos", "tan", "asin",
+    "acos", "atan", "coalesce", "nullif", "lower", "upper", "trim", "substring", "current_date", "current_time",
+})
 # List functions: over a list first argument (``contains`` / ``length`` also take TEXT).
 LIST_FUNCTIONS: frozenset[str] = frozenset({"contains", "contains_any", "contains_all", "length"})
 LIST_ONLY_FUNCTIONS: frozenset[str] = frozenset({"contains_any", "contains_all"})

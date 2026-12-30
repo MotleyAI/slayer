@@ -62,6 +62,7 @@ from slayer.core.syntax import DottedRef, Ref, reference_spans, walk_parsed_refs
 from slayer.engine.binding import bind_dataset_expression
 from slayer.core import slayer_extension as ext
 from slayer.sql.ossie_dialects import ANSI_SQL, PORTABLE_READER, expression_digest, ossie_token, source_digest
+from slayer.sql.naming import column_spelling
 from slayer.sql.ossie_source import ossie_source
 from slayer.core.ossie_content import explicit_description
 from slayer.core.ossie_content import ai_context_data
@@ -606,7 +607,7 @@ class OssieRenderer:
             return None
         text = portable_text(field.expression) if field.expression is not None else None
         if text is None:
-            return None if field.expression is not None else exp.to_identifier(field.name).sql(PORTABLE_READER)
+            return None if field.expression is not None else column_spelling(field.name, dialect=self.dialect)
         try:
             tree = sqlglot.parse_one(text, read=PORTABLE_READER)
         except SqlglotError:

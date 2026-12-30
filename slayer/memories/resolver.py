@@ -37,6 +37,7 @@ from slayer.core.keys import display_token
 from slayer.core.errors import (
     AmbiguousRelationshipPathError,
     AmbiguousDatasetError,
+    AmbiguousEntityError,
     ColonSpellingError,
     EntityResolutionError,
     PopulationInferenceError,
@@ -65,9 +66,12 @@ from slayer.core.syntax import (
     split_entity_agg_ref,
     walk_parsed_refs,
 )
+from slayer.core.markdown import split_anchor
 from slayer.core.names import entity_reference, match_name
 from slayer.core.vocabulary import deprecated_spelling
-from slayer.help import HELP_PREFIX, RENAMED_TOPICS, HelpCatalog, HelpTopic, default_catalog, topic_id
+from slayer.help import (
+    HELP_PREFIX, RENAMED_TOPICS, RETIRED_TOPIC_IDS, HelpCatalog, HelpTopic, default_catalog, topic_id,
+)
 from slayer.memories.models import (
     MEMORY_CANONICAL_PREFIX as _MEMORY_PREFIX,
     _validate_memory_id_charset,
@@ -85,12 +89,20 @@ def named_help_topic(raw: str, *, catalog: HelpCatalog) -> tuple[HelpTopic, bool
         if topic is None:
             raise EntityResolutionError(f"No help topic {raw!r}; known topics: "
                                         f"{', '.join(t.reference for t in catalog.topics)}.")
-        return topic, topic_id(raw) != topic.id
+        return topic, topic_id(raw) in RETIRED_TOPIC_IDS
     if not raw.startswith(_OLD_HELP_PREFIX):
         return None
-    old = raw[len(_OLD_HELP_PREFIX):]
-    topic = catalog.get(RENAMED_TOPICS.get(old, old))
+    topic = catalog.get(split_anchor(help_form(raw))[0])
     return (topic, True) if topic is not None else None
+
+
+def help_form(raw: str) -> str:
+    """``raw`` spelled ``help:<topic>``: ``memory:help.<topic>``, a renamed topic as its replacement, anchor kept."""
+    if not raw.startswith(_OLD_HELP_PREFIX):
+        return raw
+    old, anchor = split_anchor(raw[len(_OLD_HELP_PREFIX):])
+    new = f"{HELP_PREFIX}{RENAMED_TOPICS.get(old, old)}"
+    return new if anchor is None else f"{new}#{anchor}"
 
 
 def help_spelling(raw: str, *, catalog: HelpCatalog) -> tuple[str, list[str]] | None:
@@ -99,7 +111,11 @@ def help_spelling(raw: str, *, catalog: HelpCatalog) -> tuple[str, list[str]] | 
     if named is None:
         return None
     topic, deprecated = named
-    return topic.reference, [deprecated_spelling(raw, topic.reference).human_message()] if deprecated else []
+    if deprecated:
+        return topic.reference, [deprecated_spelling(raw, topic.reference).human_message()]
+    if catalog.redirected(raw):
+        return topic.reference, [f"{raw} is not a topic of this server's help; it reads as {topic.reference}."]
+    return topic.reference, []
 
 
 def canonical_id_rooted_at(canonical_id: str, datasource: str) -> bool:
@@ -459,7 +475,7 @@ async def _resolve_reference(  # NOSONAR(S3776) — single linear dispatch match
             )
         if len(matches) > 1:
             names = sorted(m.name for m in matches)
-            raise EntityResolutionError(
+            raise AmbiguousEntityError(
                 f"Ambiguous bare name '{leaf}' matches fields / "
                 f"metrics / aggregations on {names} in datasource "
                 f"'{ds_match}'. Qualify as '<dataset>.{leaf}'."

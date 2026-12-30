@@ -247,7 +247,6 @@ async def test_mcp_search_json_round_trip_compact_shape(
     mem_hits = [h for h in payload["results"] if h["kind"] == "memory"]
     assert mem_hits
     for h in mem_hits:
-        assert h["text"] == ""
+        assert "text" not in h
         assert h.get("description") is not None
-        # query field is preserved as-is (None for non-example hits).
-        assert "query" in h
+        assert "query" not in h

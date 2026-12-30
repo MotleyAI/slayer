@@ -1,7 +1,7 @@
-"""Each flavour advertises one query language on ``query`` and accepts every argument of both.
+"""Each flavour lists its own ``query`` arguments; the JSON flavour takes a query object and a statement.
 
-Spec: mcp/flavours › A flavour advertises one query language and accepts both; › Advanced query shapes keep their
-types and one line of description. mcp/query-tool › Single polymorphic query argument.
+Spec: mcp/flavours › Each flavour has its own query tool; › Advanced query shapes keep their types and one line of
+description. mcp/query-tool › Single polymorphic query argument.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def _normalised(found: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
 def test_the_advertised_arguments(flavour: str) -> None:
     schema = surface(flavour).tools["query"].input_schema
     assert set(schema["properties"]) == ADVERTISED[flavour]
-    assert not schema.get("required")
+    assert (schema.get("required") or []) == (["sql"] if flavour == "sql" else [])
 
 
 def test_the_sql_flavour_lists_no_query_object_definition() -> None:
@@ -86,37 +86,37 @@ def test_no_query_nested_tool(flavour: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Both languages are accepted
+# The JSON flavour takes both forms
 # --------------------------------------------------------------------------- #
-async def test_the_other_language_is_accepted_with_the_same_rows(scott_base: Path) -> None:
-    by_statement = {f: await rows(_server(scott_base, f), sql=STATEMENT) for f in FLAVOURS}
-    by_object = {f: await rows(_server(scott_base, f), query=QUERY_OBJECT) for f in FLAVOURS}
-    assert by_statement["json"] == by_statement["sql"]
-    assert by_object["json"] == by_object["sql"]
-    assert _normalised(by_statement["sql"]) == _normalised(by_object["sql"])
+async def test_both_forms_return_the_same_rows_on_a_json_server(scott_base: Path) -> None:
+    server = _server(scott_base, "json")
+    assert _normalised(await rows(server, sql=STATEMENT)) == _normalised(await rows(server, query=QUERY_OBJECT))
 
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
 @pytest.mark.parametrize("arguments", [
     {"sql": STATEMENT, "parameters": [], "show_sql": True},
     {"sql": STATEMENT, "dry_run": True},
     {"sql": STATEMENT, "explain": True},
-    {"query": QUERY_OBJECT, "refine": None, "variables": {"x": 1}, "data_source": "query"},
-    {"query": QUERY_OBJECT, "conformance": "slayer", "result_binding": None},
     {"sql": STATEMENT, "format": "csv"},
-], ids=["parameters", "dry_run", "explain", "refine-variables-data_source", "conformance", "format"])
-async def test_every_argument_is_accepted_in_both_flavours(scott_base: Path, flavour: str,
-                                                         arguments: dict[str, Any]) -> None:
-    given = {k: v for k, v in arguments.items() if v is not None}
-    other = "sql" if flavour == "json" else "json"
-    here = text_blocks(await _server(scott_base, flavour).call_tool(name="query", arguments=given))[0].text
-    there = text_blocks(await _server(scott_base, other).call_tool(name="query", arguments=given))[0].text
+], ids=["parameters", "dry_run", "explain", "format"])
+async def test_every_statement_argument_is_accepted_in_both_flavours(scott_base: Path,
+                                                                    arguments: dict[str, Any]) -> None:
+    here = text_blocks(await _server(scott_base, "json").call_tool(name="query", arguments=arguments))[0].text
+    there = text_blocks(await _server(scott_base, "sql").call_tool(name="query", arguments=arguments))[0].text
     assert _decoded(here) == _decoded(there)
 
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
-async def test_an_unadvertised_conformance_still_selects_the_strict_binding(scott_base: Path, flavour: str) -> None:
-    server = _server(scott_base, flavour)
+@pytest.mark.parametrize("arguments", [
+    {"query": QUERY_OBJECT, "variables": {"x": 1}, "data_source": "query"},
+    {"query": QUERY_OBJECT, "conformance": "slayer"},
+], ids=["variables-data_source", "conformance"])
+async def test_a_query_object_takes_the_wrappers_on_a_json_server(scott_base: Path,
+                                                                  arguments: dict[str, Any]) -> None:
+    assert await rows(_server(scott_base, "json"), **arguments)
+
+
+async def test_an_unadvertised_conformance_still_selects_the_strict_binding(scott_base: Path) -> None:
+    server = _server(scott_base, "json")
     query = {"metrics": ["emp.sum_sal"], "limit": 10}
     with pytest.raises(ToolError) as raised:
         await server.call_tool(name="query", arguments={"conformance": "ossie", "query": query})
@@ -132,9 +132,8 @@ async def test_a_per_field_argument_is_refused(scott_base: Path, flavour: str) -
     assert "metrics" in str(raised.value)
 
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
-async def test_a_set_query_stage_list_runs(scott_base: Path, flavour: str) -> None:
-    found = await rows(_server(scott_base, flavour), query=SET_QUERY)
+async def test_a_set_query_stage_list_runs(scott_base: Path) -> None:
+    found = await rows(_server(scott_base, "json"), query=SET_QUERY)
     assert {r["job"] if "job" in r else next(iter(r.values())) for r in found} >= {"CLERK", "MANAGER", "ANALYST"}
 
 

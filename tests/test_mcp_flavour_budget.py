@@ -14,8 +14,9 @@ from slayer import cli
 from tests._mcp_flavours import FLAVOURS, QUERY_TOOLSET, clean_switch_env, surface
 
 #: The pinned total per flavour: its measured size plus about 1%, at most 62,000 characters each.
-TOTAL_SURFACE_BUDGET = {"json": 51_840, "sql": 36_900}
-SURFACE_OPTIONS = {"--always-load-query", "--read-only-storage", "--flavor", "--toolset"}
+TOTAL_SURFACE_BUDGET = {"json": 51_840, "sql": 29_190}
+SURFACE_OPTIONS = {"--always-load-query", "--read-only-storage", "--flavor", "--toolset", "--function-names",
+                   "--no-function-names", "--capability-list", "--no-capability-list"}
 _HELP = {"-h", "--help"}
 
 

@@ -33,6 +33,7 @@ flowchart TD
   protocols("BI wire protocols")
   usage_reporting["Usage reporting"]
   otel["OpenTelemetry"]
+  evals["Agent evals"]
   surfaces("User-facing surfaces")
   core -.-> sql
   core -.-> storage
@@ -109,6 +110,8 @@ flowchart TD
   search --> help
   memories --> help
   help --> core
+  evals --> core
+  surfaces --> evals
 ```
 *Dashed arrows: legacy edges slated to die.*
 <!-- /likec4:landscape -->

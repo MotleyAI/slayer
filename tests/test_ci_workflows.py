@@ -1154,7 +1154,7 @@ def test_the_integration_job_keeps_loadscope() -> None:
 # --- the nightly tier ----------------------------------------------------------------------------------------------
 
 NIGHTLY = "nightly.yml"
-NIGHTLY_GROUPS = ("upgrade-corpus", "hang-watchdog", "release-gate", "sqlite-twins")
+NIGHTLY_GROUPS = ("upgrade-corpus", "hang-watchdog", "release-gate", "sqlite-twins", "evals-agents")
 #: The gate paths design D2 names literally (the rest are named by role).
 NIGHTLY_GATE_PATHS = (
     "slayer/storage/", "tests/fixtures/upgrade/",
@@ -1229,6 +1229,17 @@ def gate_paths(group: str) -> list[str]:
 
 def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
     assert ".github/workflows/full-tier.yml" in gate_paths("hang-watchdog")
+
+
+@pytest.mark.parametrize(("workflow", "job_id"), [("full-tier.yml", "unit-tests"), ("latest-deps.yml", "unit-test-latest-deps"),
+                                             ("latest-deps.yml", "unit-test-sqlglot")])
+def test_hang_reports_print_through_the_watchdogs_helper(
+    workflow: str, job_id: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [step] = [s for s in load(workflow)["jobs"][job_id]["steps"] if s.get("name") == "Print hang reports"]
+    monkeypatch.setenv("RUNNER_TEMP", "/runner-temp")
+    assert stubbed_args(step, {}) == ["-m", "tests._hang_watchdog", "print", "/runner-temp/hang-reports"]
+    assert "cat " not in step["run"]
 
 
 @pytest.mark.parametrize("path", [".github/workflows/nightly.yml", ".github/workflows/ci.yml",

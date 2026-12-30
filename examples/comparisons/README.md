@@ -8,7 +8,7 @@ the same data. Some probes expect a specific error or warning instead of a resul
 
 | Engine | Version | Runner |
 |---|---|---|
-| SLayer | this repository at HEAD (2.6.0), Python `duckdb` 1.5.2 | `slayer/run_slayer.py` |
+| SLayer | this repository at HEAD (2.7.0), Python `duckdb` 1.5.2 | `slayer/run_slayer.py` |
 | Malloy | `@malloydata/malloy` and `@malloydata/db-duckdb` 0.0.443 (bundled DuckDB 1.5.5) | `malloy/run_malloy.mjs` |
 | Cube Core | `@cubejs-backend/server` and `@cubejs-backend/duckdb-driver` 1.8.46 (bundled DuckDB 1.5.6) | `cube/run_cube.py` |
 | MetricFlow v1 | `metricflow` 0.214.0, `dbt-metricflow` 0.16.0, `dbt-core` 1.12.8, `dbt-duckdb` 1.12.0 (DuckDB 2.0.1) | `metricflow/run_metricflow.py` |
@@ -26,6 +26,7 @@ on.
 | `dataset.sql` | The shared dataset: `regions`, `customers`, `orders`, `returns`, `events` and the `orders_flat` view |
 | `probes.yaml` | One entry per probe, with one block per engine (field reference at the top of the file) |
 | `slayer/models/` | SLayer datasets, including the saved query-backed `monthly_rev` and `avg_customer_rev` |
+| `slayer/evals.yaml` | The C31 eval for `slayer eval` |
 | `malloy/model.malloy` | Malloy sources; each probe's query is appended to it |
 | `cube/model/` | Cube base cubes: plain dimensions, base measures and joins |
 | `cube/model_declared/` | Cube multi-stage measures, rolling windows and `sub_query` dimensions, layered on `cube/model/` |
@@ -114,6 +115,16 @@ PATH=../.venv/bin:$PATH dbtsl eval --project-dir . --profiles-dir . --target eva
 ```
 
 The `eval` target attaches the database read-only; every trial is written to `target/eval_trials.jsonl`.
+
+SLayer's C31 eval is checked the same way, with a store holding the probe datasets (`slayer/models/`) over the
+`probe` DuckDB datasource. Run it from `examples/comparisons`, two levels up from the dbt project:
+
+```bash
+cd ../..  # from metricflow_v2/dbt_project
+slayer eval slayer/evals.yaml --storage <store>
+```
+
+Its agents read the store through a read-only SLayer MCP server; every trial is written to `eval_trials.jsonl`.
 
 ## Reading the output
 

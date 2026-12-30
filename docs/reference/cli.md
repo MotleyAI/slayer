@@ -12,7 +12,7 @@ slayer <command> [options]
 | --- | --- |
 | [Connect data](#connect-data) | [`datasources`](#slayer-datasources) · [`ingest`](#slayer-ingest) · [`validate-datasets`](#slayer-validate-datasets) |
 | [Model data](#model-data) | [`datasets`](#slayer-datasets) · [`semantic-models`](#slayer-semantic-models) · [`ontologies`](#slayer-ontologies) · [`ontology-mappings`](#slayer-ontology-mappings) |
-| [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) |
+| [Query and explore](#query-and-explore) | [`query`](#slayer-query) · [`compile`](#slayer-compile) · [`inspect`](#slayer-inspect) · [`search`](#slayer-search) · [`recommend-population`](#slayer-recommend-population) · [`memory`](#slayer-memory) · [`eval`](#slayer-eval) |
 | [Run a server](#run-a-server) | [`serve`](#slayer-serve) · [`mcp`](#slayer-mcp) · [`pg-serve`](#slayer-pg-serve) · [`flight-serve`](#slayer-flight-serve) |
 | [Import and export](#import-and-export) | [`import-dbt`](#slayer-import-dbt) · [`import-cube`](#slayer-import-cube) · [`import-lookml`](#slayer-import-lookml) · [`import-osi`](#slayer-import-osi) · [`export-osi`](#slayer-export-osi) · [`ossie-roundtrip`](#slayer-ossie-roundtrip) |
 | [Maintain](#maintain) | [`storage`](#slayer-storage) · [`usage-reporting`](#slayer-usage-reporting) · [`otel`](#slayer-otel) |
@@ -461,13 +461,13 @@ uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duck
 Show one dataset, field, metric, memory or other item in detail, or several of the same kind at once.
 
 ```text
-slayer inspect [<reference>...] --type <value> [options]
+slayer inspect [<reference>...] [options]
 ```
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, `memory:<id>` or `help:<topic>`. Pass several of the same kind under one `--type`. Omit it to list every dataset, datasource or help topic. |
-| <span style="white-space: nowrap">`--type <value>`</span> | **Required.** The kind of item to show. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
+| <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, `memory:<id>` or `help:<topic>`. Pass several of the same kind at once. Omit it to list every dataset, datasource or help topic. |
+| <span style="white-space: nowrap">`--type <value>`</span> | The kind of item to show. Leave it out when the reference tells it: inspect then refuses a reference two kinds share. Without a reference it defaults to dataset. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
 | <span style="white-space: nowrap">`--no-compact`</span> | Show everything, memories about the item in full, instead of the short description. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `markdown`, `json`. Default: `markdown`. |
 | <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample rows to show, for a dataset. Default: `3`. |
@@ -562,6 +562,28 @@ slayer memory save --learning <value>
 | <span style="white-space: nowrap">`--id <value>`</span> | A name for the memory, e.g. 'kb.policy.42'. Any non-empty text without ':', '/', '?', '#' or spaces. Without it, the memory gets the next number. Saving with an existing id replaces that memory. |
 | <span style="white-space: nowrap">`--description <value>`</span> | A short preview of at most 500 characters. `slayer search` and `slayer inspect` show it instead of the whole note. Without it, they show the first paragraph of `--learning`. |
 
+### `slayer eval`
+
+Run the evals of the given files: each case's question is put to each agent, which answers it with a read-only SLayer MCP server; the answer is graded. See [concepts/evals.md](../concepts/evals.md).
+
+```text
+slayer eval <FILE>... [options]
+```
+
+```bash
+slayer eval evals.yaml --storage slayer.db
+slayer eval agents.yaml evals.yaml --select 'revenue*' --agents claude
+slayer eval evals.yaml --concurrency 2 --output trials.jsonl
+```
+
+| Argument or option | Description |
+| --- | --- |
+| <span style="white-space: nowrap">`<FILE>...`</span> | Eval files (YAML) declaring agents and evals. |
+| <span style="white-space: nowrap">`--select <SELECTOR>`</span> | Evals or eval.case names to run, globs allowed (default: all). |
+| <span style="white-space: nowrap">`--agents <NAMES>`</span> | Comma-separated agent names: run each selected eval with only these of its agents. |
+| <span style="white-space: nowrap">`--concurrency <value>`</span> | Trials run at once. Default: `4`. |
+| <span style="white-space: nowrap">`--output <value>`</span> | The JSON Lines file of trial records, emptied first. Default: `eval_trials.jsonl`. |
+
 ## Run a server
 
 ### `slayer serve`
@@ -573,20 +595,25 @@ slayer serve
 slayer serve --port 8080 --storage ./my_data
 slayer serve --storage slayer.db
 
+# Let other machines connect (the server has no sign-in)
+slayer serve --host 0.0.0.0
+
 # Instant demo: add the Jaffle Shop demo database, then serve
 slayer serve --demo
 ```
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Default: `0.0.0.0`. |
+| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Pass 0.0.0.0 or a private address to let other machines connect. Default: `127.0.0.1`. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port number. Default: `5143`. |
 | <span style="white-space: nowrap">`--demo`</span> | Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused. |
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
-| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements only) (env: `SLAYER_MCP_FLAVOR`). |
 | <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
+| <span style="white-space: nowrap">`--no-function-names`, `--function-names`</span> | sql flavour only: list the function names on the `sql` argument (default off). |
+| <span style="white-space: nowrap">`--no-capability-list`, `--capability-list`</span> | sql flavour only: add the capability list to the server instructions (default off). |
 | <span style="white-space: nowrap">`--graphiql`</span> | Also serve the GraphiQL page at GET /graphql. |
 
 ### `slayer mcp`
@@ -610,8 +637,10 @@ slayer mcp --demo
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
 | <span style="white-space: nowrap">`--always-load-query`</span> | Keep the MCP query tool always loaded in Claude Code, so the agent never has to find it through tool search (env: `SLAYER_MCP_ALWAYS_LOAD_QUERY`). |
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
-| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool advertises: json (default) or sql; the other is still accepted (env: `SLAYER_MCP_FLAVOR`). |
+| <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements only) (env: `SLAYER_MCP_FLAVOR`). |
 | <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
+| <span style="white-space: nowrap">`--no-function-names`, `--function-names`</span> | sql flavour only: list the function names on the `sql` argument (default off). |
+| <span style="white-space: nowrap">`--no-capability-list`, `--capability-list`</span> | sql flavour only: add the capability list to the server instructions (default off). |
 
 ### `slayer pg-serve`
 

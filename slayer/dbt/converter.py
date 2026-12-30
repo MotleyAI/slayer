@@ -88,6 +88,7 @@ from slayer.database.client import SqlClient
 # working against the same class objects.
 from slayer.ingest_report import ConversionResult, ConversionWarning
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
+from slayer.sql.naming import as_sql_dialect
 from slayer.sql.ossie_source import ossie_source
 from slayer.sql.render.parse import fold_source_identifiers, stored_identifier
 
@@ -775,7 +776,7 @@ class DbtToSlayerConverter:
         found: Typed | None = None
         if live is not None:
             found = (live.field(physical_identifier(col, dialect=self._dialect)) if physical is not None
-                     else live.probe(col.definition_sql or col.name))
+                     else live.probe(col.running_sql(as_sql_dialect(self._dialect))))
         declared = self._declared_type(sm=sm, physical=physical)
         if found is not None and declared is not None and contradicts(declared, found):
             self._warnings.append(ConversionWarning(

@@ -54,38 +54,6 @@ whose `readOnlyHint` is true. A call to a tool the server does not list SHALL fa
 - **WHEN** `slayer mcp --toolset some` runs
 - **THEN** the command fails with a message naming `some` and listing `all` and `query`
 
-### Requirement: A flavour advertises one query language and accepts both
-The `query` tool's listed input schema SHALL hold exactly the flavour's advertised arguments:
-
-| Flavour | Advertised arguments |
-|---|---|
-| `sql` | `sql`, `variables`, `parameters`, `data_source`, `show_sql`, `dry_run`, `explain`, `format` |
-| `json` | `query`, `refine`, `variables`, `data_source`, `show_sql`, `dry_run`, `explain`, `format` |
-
-Every argument of `mcp/query-tool` "Single polymorphic query argument" SHALL be accepted in both flavours and SHALL
-behave the same in both, advertised or not. The SQL flavour's listed schema SHALL contain no definition of the query
-object or of any of its parts.
-
-#### Scenario: The SQL flavour's schema
-- **WHEN** a client lists the tools of a SQL-flavour server
-- **THEN** the `query` tool's input schema has exactly the properties `sql`, `variables`, `parameters`,
-  `data_source`, `show_sql`, `dry_run`, `explain` and `format`, and none of the definitions the JSON flavour's
-  schema lists for the query object
-
-#### Scenario: The JSON flavour's schema
-- **WHEN** a client lists the tools of a JSON-flavour server
-- **THEN** the `query` tool's input schema has exactly the properties `query`, `refine`, `variables`,
-  `data_source`, `show_sql`, `dry_run`, `explain` and `format`
-
-#### Scenario: The other language is still accepted
-- **WHEN** `query` is called on a SQL-flavour server with a query object as `query`, and on a JSON-flavour server
-  with the equivalent statement as `sql`
-- **THEN** both calls return the rows the same calls return on the other flavour
-
-#### Scenario: An unadvertised wrapper argument is still accepted
-- **WHEN** `query` is called on either flavour with `conformance="ossie"` and a query the strict binding refuses
-- **THEN** the call fails with the strict binding's error, as it does today
-
 ### Requirement: Texts are written in the flavour's language
 On a server of a flavour, every query example in the server instructions, the tool descriptions, the input schemas
 and the help topics the server serves, the two query-shape topics excepted, SHALL be written in that flavour's
@@ -123,21 +91,6 @@ their nested properties SHALL carry a description only where the property's name
 - **WHEN** `query` is called on a JSON-flavour server with a query using `extensions`, one with a joined population,
   a stage list holding a set query, and a saved query's name with `refine`
 - **THEN** each returns the rows it returns today
-
-### Requirement: Function names are listed on the field that takes expressions
-The field where the flavour's agent writes expressions (`sql` in the `sql` flavour, a query object's `metrics` in the
-`json` flavour) SHALL list the name of every built-in aggregation, every transform and every scalar function, and
-no other description on the surface SHALL repeat the list. The listed names SHALL be those the engine accepts: a
-name added to or removed from the engine's function sets SHALL change the list without an edit to the text.
-
-#### Scenario: The list matches the engine
-- **WHEN** the function names are read from the `sql` description of a SQL-flavour server and from the `metrics`
-  description of a JSON-flavour server
-- **THEN** each equals the union of the engine's built-in aggregations, transforms and scalar functions
-
-#### Scenario: A listed function is callable
-- **WHEN** each listed name is looked up as the engine looks up a called function
-- **THEN** none is reported unknown
 
 ### Requirement: Stored queries are printed in the flavour's language
 On a `sql`-flavour MCP server, `inspect` and `search` SHALL show a stored query (a memory's example query, a
@@ -189,3 +142,178 @@ names the place and the fix, in the language of the query (system principle 17).
 #### Scenario: A rank without a direction
 - **WHEN** a metric is written as `rank(sum(orders.amount))`, in a query object and in a statement
 - **THEN** each fails naming `direction='asc'` and `direction='desc'`
+
+### Requirement: Each flavour has its own query tool
+The `query` tool's listed input schema SHALL hold exactly the flavour's listed arguments:
+
+| Flavour | Listed arguments |
+|---|---|
+| `sql` | `sql`, `data_source`, `format` |
+| `json` | `query`, `refine`, `variables`, `data_source`, `show_sql`, `dry_run`, `explain`, `format` |
+
+In the `sql` flavour the tool SHALL take `sql`, which is required, and SHALL accept `variables`, `parameters`,
+`data_source`, `show_sql`, `dry_run`, `explain`, `format` and `conformance`, each behaving as it does for a
+statement in the `json` flavour. It SHALL NOT take `query`, `refine` or `result_binding`: a call carrying one SHALL
+be refused as an undeclared argument (`mcp/tool-surface` › An undeclared tool argument is refused). A call without
+`sql`, or with `sql` null, SHALL fail naming `sql`. No result, warning or error of the `sql` flavour's `query` tool
+SHALL name the query object or one of its keys. In the `json` flavour the tool SHALL accept every argument of
+`mcp/query-tool` "Single polymorphic query argument", `sql` included, listed or not. The `sql` flavour's listed
+schema SHALL contain no definition of the query object or of any of its parts.
+
+#### Scenario: The SQL flavour's schema
+- **WHEN** a client lists the tools of a SQL-flavour server
+- **THEN** the `query` tool's input schema has exactly the properties `sql`, `data_source` and `format`, requires
+  `sql`, and holds none of the definitions the JSON flavour's schema lists for the query object
+
+#### Scenario: The JSON flavour's schema
+- **WHEN** a client lists the tools of a JSON-flavour server
+- **THEN** the `query` tool's input schema has exactly the properties `query`, `refine`, `variables`,
+  `data_source`, `show_sql`, `dry_run`, `explain` and `format`
+
+#### Scenario: A query object on a SQL-flavour server
+- **WHEN** `query` is called on a SQL-flavour server with a query object as `query`, then with a statement as `sql`
+  beside `query`, beside `refine` and beside `result_binding`
+- **THEN** each call is refused naming the undeclared argument, nothing runs, and no reply names `sql` as an
+  alternative to a query object
+
+#### Scenario: A statement on a JSON-flavour server
+- **WHEN** `query` is called on a JSON-flavour server with a statement as `sql`
+- **THEN** it returns the rows the same statement returns on a SQL-flavour server
+
+#### Scenario: Unlisted arguments of the SQL flavour
+- **WHEN** `query` is called on a SQL-flavour server with a statement and, in turn, `variables` for its `{name}`
+  placeholder, `parameters` for its `$1`, `show_sql`, `dry_run`, `explain`, and `conformance="ossie"` with a
+  statement Ossie Layer 2 refuses
+- **THEN** each call answers as the same call does on a JSON-flavour server
+
+#### Scenario: A call without a statement
+- **WHEN** `query` is called on a SQL-flavour server with no argument, and with `sql` null
+- **THEN** each fails naming `sql`, and neither reply names `query`
+
+### Requirement: The SQL flavour lists a reduced set of arguments
+On a `sql`-flavour server, the listed input schema of each tool of the `query` toolset other than `query` SHALL
+hold exactly these properties:
+
+| Tool | Listed arguments |
+|---|---|
+| `inspect` | `entity_type`, `reference`, `compact` |
+| `search` | `question`, `entities`, `kinds` |
+| `datasets_summary` | `datasource_name`, `compact` |
+| `recommend_population` | `items` |
+| `save_memory` | `learning`, `linked_entities` |
+| `forget_memory` | `id` |
+
+Every other argument these tools take in the `json` flavour SHALL still be accepted on a `sql`-flavour server and
+SHALL behave the same. A `json`-flavour server SHALL list every argument of these tools. Every tool outside the
+`query` toolset SHALL list the same input schema in both flavours, the query argument's description excepted.
+
+#### Scenario: The listed arguments
+- **WHEN** a client lists the tools of a SQL-flavour server
+- **THEN** each of the six tools has exactly the properties of the table
+
+#### Scenario: An unlisted argument is still accepted
+- **WHEN** on a SQL-flavour server `inspect` is called with `num_rows`, `sections`, `format="json"`, `show_sql` and
+  `descriptions_max_chars`, `search` with `max_results`, `datasource`, `compact` and a statement as `query`,
+  `datasets_summary` with `format="json"` and `descriptions_max_chars`, `recommend_population` with `root_hint`,
+  `data_source` and `format="json"`, and `save_memory` with `id` and `description`
+- **THEN** each call answers as the same call does on a JSON-flavour server
+
+#### Scenario: The JSON flavour lists every argument
+- **WHEN** a client lists the tools of a JSON-flavour server
+- **THEN** each of the six tools lists every argument it accepts
+
+### Requirement: The SQL flavour's query-toolset texts name no query-object construct
+On a `sql`-flavour server, the server instructions, the description of each tool of the `query` toolset, every
+description in their listed input schemas and the body of `help:sql_queries` SHALL contain none of the query
+object's own terms: `population` (the tool name `recommend_population` excepted), `time_dimensions`,
+`partition_by`, `refine`, `extensions`, `query object`; and SHALL hold no JSON query example. The body of the
+`sql` set's `help:datasets` SHALL contain no `query object` and no JSON query example. `recommend_population` SHALL
+describe what it proposes as the statement's `FROM` dataset, and its markdown result on a `sql`-flavour server
+SHALL name the proposed dataset as the `FROM` dataset; its JSON result SHALL keep the keys it has in the `json`
+flavour.
+
+#### Scenario: The texts of a SQL-flavour server
+- **WHEN** the instructions, the seven tool descriptions, their schema descriptions and the body of
+  `help:sql_queries` are collected from a SQL-flavour server with the `query` toolset
+- **THEN** none contains one of the listed terms outside the tool name `recommend_population`, and none holds a JSON
+  query example
+
+#### Scenario: Refusals stay in the statement's language
+- **WHEN** statements that are refused for a missing time axis, an ungrouped field, an unknown field, an unknown
+  function, a rank without a direction and an aggregate over a list field are run on a SQL-flavour server
+- **THEN** no reply contains one of the listed terms
+
+#### Scenario: The recommendation names FROM
+- **WHEN** `recommend_population` is called on a SQL-flavour server with `["orders.amount", "customers.name"]`, in
+  markdown and with `format="json"`
+- **THEN** the markdown result names `orders` as the `FROM` dataset and contains no `population`, and the JSON
+  result has the keys the JSON flavour returns
+
+### Requirement: Function names are documented where the flavour's agent reads them
+In the `json` flavour, the description of a query object's `metrics` SHALL list the name of every built-in
+aggregation, every transform and every scalar function, taken from the engine's function sets, and no other
+description on the surface SHALL repeat the list. In the `sql` flavour no description on the surface SHALL list
+function names, except the `sql` argument's description listing those same three sets when the server is served with
+the function-names switch on (Requirement: The SQL flavour takes two ablation switches); `help:sql_queries` SHALL name, with its signature, every built-in aggregation, transform and scalar
+function that is not in SLayer's set of standard-SQL function names, SHALL name no function the engine does not
+accept, and SHALL say that calling an unknown function fails with the list of known ones. Every engine function
+SHALL be either in that standard set or named in the topic.
+
+#### Scenario: The JSON flavour's list matches the engine
+- **WHEN** the function names are read from the `metrics` description of a JSON-flavour server
+- **THEN** they equal the union of the engine's built-in aggregations, transforms and scalar functions
+
+#### Scenario: Every engine function is standard or documented
+- **WHEN** the engine's built-in aggregations, transforms and scalar functions are compared with the standard set
+  and with the functions `help:sql_queries` names in the SQL set
+- **THEN** each is in exactly one of the two, and the topic names no function the engine reports unknown
+
+#### Scenario: A documented call runs
+- **WHEN** each example call in the topic's function section is run against a datasource seeded with the datasets it
+  names
+- **THEN** each succeeds without a warning
+
+#### Scenario: An unknown function lists the known ones
+- **WHEN** a statement calling `no_such_function(orders.amount)` runs on a SQL-flavour server
+- **THEN** it fails naming the function and listing the known aggregations, scalar functions and transforms
+
+#### Scenario: The SQL surface lists no functions
+- **WHEN** the descriptions and schema descriptions of a SQL-flavour server's `query` tool are read, the function-names
+  switch off
+- **THEN** none holds the list of scalar function names
+
+### Requirement: The SQL flavour takes two ablation switches
+`slayer mcp` and `slayer serve` SHALL accept `--function-names` / `--no-function-names` and `--capability-list` /
+`--no-capability-list`, and the MCP server factory and the REST app factory the matching arguments; a switch left
+unset SHALL serve the flavour's default surface, which for the `sql` flavour is both off. With the function-names
+switch on, the `sql` flavour's `sql` argument SHALL be described by the names of every built-in aggregation, every
+transform and every scalar function, taken from the engine's function sets as the `json` flavour's `metrics`
+description takes them. With the capability-list switch on, the `sql` flavour's server instructions SHALL add the
+line: "One statement puts several grains on one row (shares of a total, ranks, top N per group), compares periods,
+nests aggregates and aggregates joined datasets without double counting: never split a question into several
+statements or combine their results yourself." A switch passed to a `json`-flavour server, on or off, SHALL be refused
+before the store is opened, with a message naming the switch. The surface-size report SHALL accept both switches.
+
+#### Scenario: Both switches off by default
+- **WHEN** a `sql`-flavour server is started with neither switch, and again with `--no-function-names --no-capability-list`
+- **THEN** both list the same tools, descriptions, schemas and instructions
+
+#### Scenario: Function names on
+- **WHEN** a `sql`-flavour server is started with `--function-names`
+- **THEN** the `query` tool's `sql` argument description holds the union of the engine's built-in aggregations, transforms and scalar functions, and no other description holds them
+
+#### Scenario: Capability list on
+- **WHEN** a `sql`-flavour server is started with `--capability-list`, for each toolset and with read-only storage on and off
+- **THEN** its instructions hold the capability line and are shorter than 1000 characters
+
+#### Scenario: The mounted server follows serve
+- **WHEN** `slayer serve --flavor sql --function-names` runs and a client lists the tools at `/mcp`
+- **THEN** the `sql` argument description holds the function names
+
+#### Scenario: A JSON-flavour server refuses a switch
+- **WHEN** `slayer mcp --flavor json --capability-list` runs, and `slayer mcp --no-function-names` runs with no flavour given
+- **THEN** each fails naming the switch, and the store is not opened
+
+#### Scenario: The report takes the switches
+- **WHEN** the surface-size report runs with `--flavor sql --function-names`
+- **THEN** its total equals the surface size of that server

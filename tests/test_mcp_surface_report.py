@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 from mcp.types import Tool
 
-from scripts.gen_mcp_reference import TOOL_GROUPS
-from scripts.mcp_surface_report import build_parser, estimated_tokens, main, report, served_tools, surface_size
+from scripts.mcp_surface_report import (
+    TOOL_GROUPS, build_parser, estimated_tokens, main, report, served_tools, surface_size,
+)
 from slayer import cli
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.yaml_storage import YAMLStorage
@@ -153,7 +154,8 @@ def test_always_load_query_reaches_the_served_query_tool() -> None:
 # --------------------------------------------------------------------------- #
 def test_the_report_takes_exactly_the_tool_config_flags() -> None:
     assert _options(build_parser()) == _options(_shared_options()) == {
-        "--always-load-query", "--read-only-storage", "--flavor", "--toolset"}
+        "--always-load-query", "--read-only-storage", "--flavor", "--toolset", "--function-names",
+        "--no-function-names", "--capability-list", "--no-capability-list"}
 
 
 @pytest.mark.parametrize("command", ["mcp", "serve"])
@@ -191,7 +193,8 @@ def test_server_flag_help_is_the_shared_help(command: str) -> None:
     assert {s: a.help for a in sub._actions for s in a.option_strings if s in shared} == shared
 
 
-_DEFAULTS = {"always_load_query": False, "read_only_storage": False, "flavor": "json", "toolset": "all"}
+_DEFAULTS = {"always_load_query": False, "read_only_storage": False, "flavor": "json", "toolset": "all",
+             "function_names": None, "capability_list": None}
 
 
 @pytest.mark.parametrize(("argv", "env", "expected"), [

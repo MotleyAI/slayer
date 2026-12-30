@@ -79,6 +79,7 @@ from slayer.engine.cardinality.inference import (
 )
 from slayer.core.policy import SessionPolicy
 from slayer.core.format import NumberFormat, encode_text, format_number
+from slayer.core.minting import mint
 from slayer.core.range_keys import RangeKey
 from slayer.core.relationship_edges import RelationshipEdgeRef, resolve_relationship_refs, without_relationships
 from slayer.core.models import (
@@ -206,7 +207,7 @@ from slayer.engine.model_scoped import expand_model_scoped, model_scope
 from slayer.engine.ossie_l3 import execute_strict
 from slayer.engine.slayer_sql import (
     checked_statement, describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql,
-    places_absent_values,
+    restates_warnings,
 )
 from slayer.lang import OutputColumn
 from slayer.engine.population.anchors import anchor_route, unknown_metric, unqualified_count
@@ -294,7 +295,7 @@ from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, 
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.render.clock import reads_clock
 from slayer.sql.render.library import check_library_support
-from slayer.sql.naming import key_identifier
+from slayer.sql.naming import as_sql_dialect
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
@@ -332,8 +333,6 @@ logger = logging.getLogger(__name__)
 
 _QueryT = TypeVar("_QueryT")
 _T = TypeVar("_T")
-#: The prefix of the transient dataset reading a composite's rows: no stored dataset's name starts with it.
-_COMPOSITE_ROWS = "_slayer_rows__"
 
 #: Builds the client an engine uses for one datasource; the default builds ``SlayerSQLClient``.
 ClientFactory = Callable[[DatasourceConfig], SqlClient]
@@ -1084,8 +1083,9 @@ def _collect_semi_join_pushed_warnings(
 #: Each response warning payload type with the Python ``UserWarning`` carrying it, matched in order.
 _PYTHON_CARRIERS: Tuple[Tuple[type, Callable[[Any], Warning]], ...] = (
     (BroadcastGrainWarningPayload, lambda w: BroadcastGrainWarning(
-        metric=w.metric, reason=w.dimensions[0].reason if w.dimensions else "")),
-    (AssociatedWarningPayload, lambda w: AssociatedGrainWarning(metric=w.metric, dimensions=", ".join(w.dimensions))),
+        metric=w.metric, reason=w.dimensions[0].reason if w.dimensions else "", payload=w)),
+    (AssociatedWarningPayload, lambda w: AssociatedGrainWarning(
+        metric=w.metric, dimensions=", ".join(w.dimensions), payload=w)),
     (WholePeriodsNonNestingWarningPayload, SlayerWholePeriodsWarning),
     (WholeListWarning, SlayerWholeListWarning),
     (UnrelatedDatasetWarningPayload, SlayerUnrelatedDatasetWarning),
@@ -1099,9 +1099,9 @@ _PYTHON_CARRIERS: Tuple[Tuple[type, Callable[[Any], Warning]], ...] = (
 
 def _emit_python_warnings(response) -> None:
     """Emit one Python ``UserWarning`` per response warning that has a carrier; a SLayer SQL statement raises its
-    absent-value warnings itself."""
+    absent-value and whole-list warnings itself."""
     for w in response.warnings or ():
-        if isinstance(w, AbsentValueWarning) and places_absent_values():
+        if isinstance(w, (AbsentValueWarning, WholeListWarning)) and restates_warnings():
             continue
         carrier = next((make for kind, make in _PYTHON_CARRIERS if isinstance(w, kind)), None)
         if carrier is not None:
@@ -1807,7 +1807,7 @@ class SlayerQueryEngine:
         if binding is not None:
             response = await execute_strict(self, query, variables=variables, dry_run=dry_run, explain=explain,
                                             data_source=data_source, cache=cache, refine=refine, binding=binding,
-                                            run=self._execute_native)
+                                            run=SlayerQueryEngine._execute_native)
         else:
             response = await self._execute_native(query, variables, dry_run=dry_run, explain=explain,
                                                   data_source=data_source, cache=cache, refine=refine)
@@ -2490,6 +2490,13 @@ class SlayerQueryEngine:
     def _ds_fingerprint(self, datasource: DatasourceConfig) -> str:
         """Cache-key datasource fingerprint (the connection identity's digests)."""
         return "|".join(self._client_identity(datasource))
+
+    def viewing(self, storage: StorageBackend) -> "SlayerQueryEngine":
+        """This engine reading ``storage``: its clients, caches, policy and clock shared."""
+        engine = copy.copy(self)
+        engine.storage = EngineStorage(storage, client_source=self.client_for)
+        engine._reads = cast(StorageBackend, CompositeReadView(engine.storage))
+        return engine
 
     def client_for(self, datasource: DatasourceConfig) -> SqlClient:
         """The one construction point: the cached client for ``datasource``, built by the factory on a miss; offline,
@@ -3584,7 +3591,7 @@ class SlayerQueryEngine:
         scoped_paths = [ItemPath(input_item=raw, path=m.name, attachment=True) for raw, m in scoped.items()]
         datasets = as_routed_tables(await _all_datasets_in_datasource(self.storage, ds))
         datasets_by_name = {m.name: m for m in datasets}
-        all_names = sorted(n for n in datasets_by_name if not is_copy(n))
+        all_names = sorted(n for n, d in datasets_by_name.items() if not is_copy(d))
         warnings = list(base_warnings)
 
         det = [r for r in resolved if not r.attachment]
@@ -4599,8 +4606,9 @@ class SlayerQueryEngine:
         resolution = await self._composite_resolution(name, data_source=data_source)
         if not resolution.fields:
             return None
+        taken = await self.storage.list_datasets(data_source)
         rows = SlayerDataset.model_validate({
-            "name": f"{_COMPOSITE_ROWS}{name}", "data_source": data_source, "source_queries": [{
+            "name": mint(f"rows_{name}", taken=taken), "data_source": data_source, "source_queries": [{
                 "population": name, "distinct_dimension_values": False,
                 "dimensions": [{"field": qualified_reference(name, f.name), "alias": f.name}
                                for f in resolution.fields]}]})
@@ -4996,9 +5004,9 @@ def _filtered_window_key_reason(*, sides, dialect: str) -> str | None:
 def _key_reads(*, dataset: SlayerDataset, keys: List[str], dialect: str) -> List[Expr]:
     """Each key as SLayer reads it from the dataset's table: its column, or a computed key's expression."""
     by_name = {c.name: c for c in dataset.fields}
+    reader = as_sql_dialect(dialect)
     return [
-        exp.column(key_identifier(f.physical_name, quoted=f.physical_quoted)) if f.is_base
-        else exp.maybe_parse(f.definition_sql or f.name, dialect=dialect)
+        exp.column(f.column(reader)) if f.is_base else exp.maybe_parse(f.running_sql(reader), dialect=dialect)
         for f in (by_name[k] for k in keys)
     ]
 

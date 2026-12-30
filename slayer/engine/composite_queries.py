@@ -8,6 +8,7 @@ from typing import Any
 
 from slayer.core.composite import Resolution, is_composite, is_copy, resolve
 from slayer.core.errors import AmbiguousDatasetError, CompositeBoundaryError, UnresolvedCompositeError
+from slayer.core.minting import may_be_minted
 from slayer.core.models import SlayerDataset
 from slayer.core.query import JoinedRelation, SetQuery, SlayerQuery
 from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references, variable_names
@@ -336,16 +337,17 @@ class CompositeReadView:
         return out
 
     async def get_dataset(self, name: str, data_source: str | None = None) -> SlayerDataset | None:
-        if is_copy(name):
-            for ds in [data_source] if data_source else await self._inner.list_datasources():
-                found = (await self._readings(ds)).get(name)
-                if found is not None:
-                    return found
-            return None
+        """A stored dataset first; only a name no stored dataset has can be a member's private reading."""
         found = await self._inner.get_dataset(name, data_source=data_source)
-        if found is None or not is_composite(found):
-            return found
-        return (await self._readings(found.data_source)).get(found.name)
+        if found is not None:
+            return (await self._readings(found.data_source)).get(found.name) if is_composite(found) else found
+        if not may_be_minted(name):
+            return None
+        for ds in [data_source] if data_source else await self._inner.list_datasources():
+            reading = (await self._readings(ds)).get(name)
+            if is_copy(reading):
+                return reading
+        return None
 
     async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Any:
         loaded, failures = await self._inner.load_datasets(data_source=data_source, exclude=exclude)
@@ -355,7 +357,7 @@ class CompositeReadView:
         readings = {(ds, n): r for ds in sources for n, r in (await self._readings(ds)).items()}
         out = [readings[(d.data_source, d.name)] if is_composite(d) else d for d in loaded
                if not is_composite(d) or (d.data_source, d.name) in readings]
-        out += [r for (_, n), r in readings.items() if is_copy(n)]
+        out += [r for r in readings.values() if is_copy(r)]
         return out, failures
 
     async def list_datasets(self, data_source: str | None = None) -> list[str]:
