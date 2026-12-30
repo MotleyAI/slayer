@@ -622,7 +622,7 @@ async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage
 async def test_datasource_env_reference_kept_on_hit(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SLAYER_TEST_DB", "db1")
     await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="${SLAYER_TEST_DB}"))
-    loads = _install_counter(monkeypatch, _yaml_storage.yaml, "safe_load")
+    loads = _install_counter(monkeypatch, _yaml_storage, "parse_document_text")
     first = await storage.get_datasource("pg")
     assert first is not None
     assert first.database == "${SLAYER_TEST_DB}"
