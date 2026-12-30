@@ -84,7 +84,7 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
   characters for every combination
 - [x] 6.2 Default on in the MCP server factory and the REST app factory; the `--capability-list` help text; the row in
   `docs/reference/mcp.md`; regenerate `docs/reference/cli.md`
-- [ ] 6.3 Tell the DEV-2065 slayer-evals session the default changed, so its capability-list arm needs no wrapper
+- [x] 6.3 Tell the DEV-2065 slayer-evals session the default changed, so its capability-list arm needs no wrapper
 
 ## 7. Compact inspect lists a query-backed dataset's variables
 
@@ -93,4 +93,4 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
   statement, the JSON flavour none; a datasource's listing shows the variables and no statement
 - [x] 7.2 The skeleton reads the backing query's variables (`slayer/inspect/dataset_render.py`); the SQL flavour's
   dataset skeleton carries the statement (`slayer/inspect/service.py`)
-- [ ] 7.3 Reply on CodeRabbit's compact-inspect thread with the commit
+- [x] 7.3 Reply on CodeRabbit's compact-inspect thread with the commit
