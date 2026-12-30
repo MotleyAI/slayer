@@ -222,6 +222,11 @@ from slayer.sql.stage_wrapper import (
 )
 from slayer.core.models import SlayerDataset
 
+def _always() -> Expression:
+    """The keyless join condition: every row meets every row of the other side."""
+    return exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
+
+
 #: A combined join-back member: ``(host alias, producer column, producer type, host key)``.
 _JoinbackPair = Tuple[str, str, Optional[DataType], Any]
 
@@ -4192,6 +4197,7 @@ class SQLGenerator:
             a for a in planned_query.regroup_attach_plans
             if a.attach_phase == "combined"
         ]
+        keyless_rows = {name for a, (name, _) in zip(_combined_attaches, regroup_shift_specs) if a.keyless_rows}
         combined_dedup_index: Dict[Any, Any] = {}
         for _attach, (_cte_name, _grain_pairs) in zip(
             _combined_attaches, regroup_shift_specs,
@@ -4541,7 +4547,9 @@ class SQLGenerator:
                 dialect=self._dialect,
             )
             joined_cte_names.add(cte_name)
-            if on_condition is None:
+            if on_condition is None and cte_name in keyless_rows:
+                combined_select = combined_select.join(cte_name, on=_always(), join_type="LEFT")
+            elif on_condition is None:
                 combined_select = combined_select.join(
                     cte_name, join_type="CROSS",
                 )
@@ -5891,8 +5899,8 @@ class SQLGenerator:
             raise ValueError(f"The product hop {edge.source_dataset} × {edge.to} cannot be joined.")
         if edge.product == "singleton":
             # The empty key: every row meets the singleton's one row, or NULLs when it has none.
-            one = exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
-            return self._emit_relation(dataset=next_dataset, alias=next_alias, bundle=bundle, windows=windows), one, "LEFT"
+            return self._emit_relation(
+                dataset=next_dataset, alias=next_alias, bundle=bundle, windows=windows), _always(), "LEFT"
         if edge.lateral is not None:
             if next_dataset.list_of is None:
                 raise ValueError(f"The hop from list child {prev_dataset.name!r} back to its parent is its own row.")

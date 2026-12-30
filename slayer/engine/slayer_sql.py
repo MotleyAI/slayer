@@ -20,7 +20,9 @@ from slayer.core.field_expression import portable_text
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
 from slayer.core.deprecation import outside_stacklevel
-from slayer.core.warnings import AbsentValueWarning, ResponseTruncationWarning, SlayerAbsentValueWarning
+from slayer.core.warnings import (
+    AbsentValueWarning, ResponseTruncationWarning, SlayerAbsentValueWarning, SlayerWholeListWarning, WholeListWarning,
+)
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
@@ -265,13 +267,13 @@ _observer: ContextVar[Optional[Observer]] = ContextVar("slayer_sql_observer", de
 _placing: ContextVar[bool] = ContextVar("slayer_sql_placing", default=False)
 
 
-def places_absent_values() -> bool:
-    """Whether a statement being run raises its absent-value warnings itself, once placed in its text."""
+def restates_warnings() -> bool:
+    """Whether a statement being run raises its absent-value and whole-list warnings itself, in its terms."""
     return _placing.get()
 
 
 @contextlib.contextmanager
-def _placing_absent_values() -> Generator[None]:
+def _restating_warnings() -> Generator[None]:
     token = _placing.set(True)
     try:
         yield
@@ -573,7 +575,7 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     if observer is not None:
         observer(list(limited))
     source = conversion.data_source or data_source
-    with _placing_absent_values():
+    with _restating_warnings():
         if not (dry_run or explain):
             await _check_guards(engine, conversion, variables=variables, data_source=source)
         with _typed_values(), _refused_in_sql(conversion):
@@ -584,6 +586,8 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     for w in placed:
         if isinstance(w, AbsentValueWarning):
             _python_warnings.warn(SlayerAbsentValueWarning(w), stacklevel=outside_stacklevel())
+        elif isinstance(w, WholeListWarning):
+            _python_warnings.warn(SlayerWholeListWarning(w), stacklevel=outside_stacklevel())
     response = response.model_copy(update={"warnings": [*placed, *conversion.warnings]})
     if explain:
         return _cut(response, cap, dry_run=dry_run)

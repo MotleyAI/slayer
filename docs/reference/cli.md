@@ -609,6 +609,8 @@ slayer serve --demo
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
 | <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements only) (env: `SLAYER_MCP_FLAVOR`). |
 | <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
+| <span style="white-space: nowrap">`--no-function-names`, `--function-names`</span> | sql flavour only: list the function names on the `sql` argument (default off). |
+| <span style="white-space: nowrap">`--no-capability-list`, `--capability-list`</span> | sql flavour only: add the capability list to the server instructions (default off). |
 | <span style="white-space: nowrap">`--graphiql`</span> | Also serve the GraphiQL page at GET /graphql. |
 
 ### `slayer mcp`
@@ -634,6 +636,8 @@ slayer mcp --demo
 | <span style="white-space: nowrap">`--read-only-storage`</span> | Serve the `--storage` store without changing it (env: `SLAYER_READ_ONLY_STORAGE`). Tools and routes that write are hidden. Your databases are read-only either way. Refused with `--demo` or `--ingest-on-startup`. |
 | <span style="white-space: nowrap">`--flavor <{json,sql}>`</span> | The query language the MCP query tool takes: json (default; a statement is also accepted) or sql (statements only) (env: `SLAYER_MCP_FLAVOR`). |
 | <span style="white-space: nowrap">`--toolset <{all,query}>`</span> | The MCP tools served: all (default) or query, the tools for answering questions (env: `SLAYER_MCP_TOOLSET`). |
+| <span style="white-space: nowrap">`--no-function-names`, `--function-names`</span> | sql flavour only: list the function names on the `sql` argument (default off). |
+| <span style="white-space: nowrap">`--no-capability-list`, `--capability-list`</span> | sql flavour only: add the capability list to the server instructions (default off). |
 
 ### `slayer pg-serve`
 

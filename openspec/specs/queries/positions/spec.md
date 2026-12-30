@@ -69,7 +69,7 @@ An expression used only for filtering or ordering SHALL be computed but not retu
 - **THEN** every baseline matches byte-for-byte
 
 ### Requirement: Declared measures type at query grain
-Every declared measure SHALL be typed at query grain: each row-level reference outside an aggregation SHALL be a query dimension's value (see "A dimension value reads the dimension's grouped value in every position"). A violation SHALL fail at plan time with the typing error naming the consuming position and the offending row-level references — never an internal error, a render error, or an internal placeholder name. A measure whose every row-level reference is a dimension value SHALL be legal whether or not it contains an aggregation, evaluating once per result cell. The typing error SHALL NOT pre-empt an error an existing measure rule raises for the same measure (partition keys, transform inputs, re-aggregation).
+Every declared measure SHALL be typed at query grain: each row-level reference outside an aggregation SHALL be a query dimension's value (see "A dimension value reads the dimension's grouped value in every position") or a singleton's column (`queries/unrelated-datasets` › A singleton is read row-level across a product hop). A violation SHALL fail at plan time with the typing error naming the consuming position and the offending row-level references — never an internal error, a render error, or an internal placeholder name. A measure whose every row-level reference is a dimension value or a singleton's column SHALL be legal whether or not it contains an aggregation, evaluating once per result cell. The typing error SHALL NOT pre-empt an error an existing measure rule raises for the same measure (partition keys, transform inputs, re-aggregation).
 
 #### Scenario: A measure mixing a non-dimension column with an aggregate fails as a typing error
 - **WHEN** a query over dimensions `[region]` declares the measure `amount + sum(amount)` named `m`
@@ -90,6 +90,14 @@ Every declared measure SHALL be typed at query grain: each row-level reference o
 #### Scenario: An aggregate-free measure over a dimension is legal
 - **WHEN** a query over dimensions `[quantity]` declares the measure `quantity + 1`
 - **THEN** the query executes and each row's measure equals its `quantity` plus 1
+
+#### Scenario: A measure combining a singleton's column with an aggregate is legal
+- **WHEN** a one-row stage `s` (`population: emp`, metric `emp.avg_sal` as `v`) precedes a query on `emp` over dimensions `[emp.deptno]` that declares the measure `emp.sum_sal / s.v`
+- **THEN** the query executes and each row's measure is its department's salary sum divided by the overall average salary
+
+#### Scenario: A measure mixing a singleton's column with a non-dimension column still fails
+- **WHEN** the same `s` precedes a query on `emp` over dimensions `[emp.deptno]` that declares the measure `emp.sal / s.v + emp.sum_sal`
+- **THEN** planning fails with the position typing error naming `emp.sal`, and not `s.v`, as not available at the query grain
 
 ### Requirement: A dimension value reads the dimension's grouped value in every position
 A sub-expression of a measure, an order target or a filter that is equal to an entire query dimension — a plain, joined or stage column, or a computed dimension's whole expression, including a partitioned aggregate, a re-aggregation or a transform — SHALL evaluate as that dimension's value in the result cell, in every position and on every supported dialect, a transform-bearing computed dimension in measure position included. The same expression SHALL yield the same value as a measure, a measure-typed filter and an order target. A reference inside an aggregation's source, arguments or partition keys SHALL remain a row-level input of that aggregation, never the dimension's grouped value.
