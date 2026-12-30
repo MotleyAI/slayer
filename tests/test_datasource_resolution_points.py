@@ -251,6 +251,31 @@ class TestReferencesAreResolvedWhereAConnectionIsMade:
             await engine.execute(SUM_AMOUNT)
         assert probed == [shops.first, shops.second]
 
+    async def test_datasources_sharing_a_connection_keep_their_own_fields(
+        self, tmp_path: Path, shops: TwoShops,
+    ) -> None:
+        sources = {name: DatasourceConfig(name=name, type="sqlite", database=shops.first) for name in ("a", "b")}
+        store = YAMLStorage(base_dir=str(tmp_path / "store"))
+
+        async def datasource_for(name: str) -> DatasourceConfig | None:
+            return sources.get(name)
+
+        def untyped(*, data_source: str, expression: str) -> SlayerDataset:
+            return SlayerDataset(name="orders", source="orders", data_source=data_source,
+                                 fields=[DatasetField(name="x", expression=expression, datatype=None)])
+
+        async with owned_query_engine(storage=store, datasources=list(sources.values())) as engine:
+            resolver = unknown_types.UnknownTypes()
+            typed = [
+                await resolver.resolve(
+                    untyped(data_source=name, expression=expression), storage=store, datasource_for=datasource_for,
+                    client_for=engine.client_for, identity_of=engine._ds_fingerprint,
+                )
+                for name, expression in (("a", "amount"), ("b", "status"))
+            ]
+        assert [(d.fields[0].expression, d.fields[0].datatype) for d in typed] == [
+            ("amount", DataType.FLOAT), ("status", DataType.STRING)]
+
     def test_a_pinned_datasource_keeps_its_first_reading(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DB_PATH", "first.db")
         stored = _shop_ref()

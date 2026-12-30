@@ -20,8 +20,8 @@ from slayer.storage.base import StorageBackend
 
 logger = logging.getLogger(__name__)
 
-#: ``(storage fingerprint, connection identity, dataset)``.
-_Key = tuple[str, str, str]
+#: ``(storage fingerprint, connection identity, datasource, dataset)``.
+_Key = tuple[str, str, str, str]
 
 
 def _probeable(field: DatasetField) -> bool:
@@ -55,10 +55,10 @@ class UnknownTypes:
         if datasource is None:
             return dataset
         fingerprint = await storage.graph_fingerprint()
-        key = (fingerprint or "", identity_of(datasource), dataset.name)
+        key = (fingerprint or "", identity_of(datasource), dataset.data_source, dataset.name)
         typed = self._cache.get(key) if fingerprint is not None else None
         if typed is None:
-            typed = await _probe(dataset, untyped, datasource=datasource, client_for=client_for)
+            typed = await _probe(dataset=dataset, fields=untyped, datasource=datasource, client_for=client_for)
             if typed is None:  # the probe did not run: retried on the next resolve
                 return dataset
             if fingerprint is not None:
@@ -69,7 +69,7 @@ class UnknownTypes:
 
 
 async def _probe(
-    dataset: SlayerDataset, fields: list[DatasetField], *, datasource: DatasourceConfig,
+    *, dataset: SlayerDataset, fields: list[DatasetField], datasource: DatasourceConfig,
     client_for: Callable[[DatasourceConfig], SqlClient],
 ) -> dict[str, DatasetField] | None:
     """Each probed field typed by its expression's result type over ``dataset``'s source: a zero-row query where the
