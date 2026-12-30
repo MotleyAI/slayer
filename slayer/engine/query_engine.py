@@ -261,7 +261,7 @@ from slayer.engine.elaborate_env import (
     check_result_has_a_column, check_result_names_case, check_stage_flatten_collision, saved_date_only_notices,
 )
 from slayer.engine.composite_checks import complete_member_findings, with_composite_dependents
-from slayer.engine.composite_queries import CompositeReadView, respelled
+from slayer.engine.composite_queries import CompositeReadView, checked
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
 from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
@@ -1910,7 +1910,7 @@ class SlayerQueryEngine:
             queries, prefer_data_source = await rewritten(queries, storage=self.storage,
                                                           data_source=prefer_data_source)
             queries = await qualified_input(queries, storage=self._reads, data_source=prefer_data_source, deprecations_out=out)
-            queries = await respelled(queries, storage=self.storage, data_source=prefer_data_source)
+            queries = await checked(queries, storage=self.storage, data_source=prefer_data_source)
             # Reorder so each stage follows the siblings it references (last stays
             # the entry point); validates names / dups / self-refs / cycles.
             queries = self._topologically_order_queries(queries)
@@ -1919,7 +1919,7 @@ class SlayerQueryEngine:
         else:
             out.extend(deprecated_inputs_of([query] if isinstance(query, SlayerQuery) else []))
             [main_query] = await qualified_input([query], storage=self._reads, data_source=prefer_data_source, deprecations_out=out)
-            [main_query] = await respelled([main_query], storage=self.storage, data_source=prefer_data_source)
+            [main_query] = await checked([main_query], storage=self.storage, data_source=prefer_data_source)
             named_queries = {}
 
         # Merge ``variables=`` kwarg into query.variables (runtime wins); a set query's stages layer it themselves.
@@ -1998,16 +1998,11 @@ class SlayerQueryEngine:
         return self._stages_of_dataset(dataset=await self._read_stored(dataset), runtime_kwarg=runtime_kwarg)
 
     async def _read_stored(self, dataset: SlayerDataset) -> SlayerDataset:
-        """A stored query-backed ``dataset`` with its concept queries rewritten and its reads through composites
-        respelled."""
+        """A stored query-backed ``dataset`` with its concept queries rewritten, its reads through composites checked
+        against their boundaries."""
         read = await read_dataset(dataset, storage=self.storage)
-        stages = list(read.source_queries or [])
-        if not stages:
-            return read
-        respelled_stages = await respelled(stages, storage=self.storage, data_source=read.data_source or None)
-        if all(a is b for a, b in zip(respelled_stages, stages)):
-            return read
-        return read.model_copy(update={"source_queries": respelled_stages})
+        await checked(list(read.source_queries or []), storage=self.storage, data_source=read.data_source or None)
+        return read
 
     @staticmethod
     def _stages_of_dataset(

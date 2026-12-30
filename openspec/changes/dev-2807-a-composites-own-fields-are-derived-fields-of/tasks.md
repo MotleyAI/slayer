@@ -97,12 +97,12 @@ Standing conditions for every stage:
   filters, stop and ask.
 - [x] 4.4 Delete `own_field_expressions`, `_Reduction.expanded`, `filtered`, `routed`, `stored_edge`, the rewriting
   in `member_filter`, the filter branch of `wrapped` and the expansion in `own_metric`.
-- [ ] 4.5 `slayer/engine/composite_queries.py`: `_Respeller` becomes the boundary check; delete `own_field`,
+- [x] 4.5 `slayer/engine/composite_queries.py`: `_Respeller` becomes the boundary check; delete `own_field`,
   `default`, `defaults`, `columns`, `changed`, `item_aliases`, `trusted`, `respell_items`, `respell_clauses`, the
   `Written` attachment and `_CLASH`; rename `respelled()` and the class for what they do with `trmv:rename-move`
   (design A6).
 - [x] 4.6 The composite save's dry run no longer refuses an own field whose `{var}` has no default (decision 11).
-- [ ] 4.7 Tests of 1.6, 1.7, 1.9 and every existing composite test file pass.
+- [x] 4.7 Tests of 1.6, 1.7, 1.9 and every existing composite test file pass.
 
 ## 5. Docs
 

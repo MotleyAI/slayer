@@ -50,7 +50,7 @@ class _Store:
         return self.found[key]
 
     async def ambiguous(self, name: str, *, error: AmbiguousDatasetError) -> SlayerDataset | None:
-        """A name several datasources hold is the engine's to scope, unless one is a composite: the respelling cannot
+        """A name several datasources hold is the engine's to scope, unless one is a composite: the boundary check cannot
         choose among them."""
         for data_source in error.candidates:
             if is_composite(await self.storage.get_dataset(name, data_source=data_source)):
@@ -66,7 +66,7 @@ class _Store:
         return self.resolutions[key]
 
 
-class _Respeller:
+class _BoundaryCheck:
     """One entry's references through composites, each checked against its composite's boundary."""
 
     def __init__(self, store: _Store, *, data_source: str | None, siblings: set[str]) -> None:
@@ -191,14 +191,14 @@ def entry_texts(query: SlayerQuery) -> list[str]:
     return [*out, *([query.main_time_dimension] if query.main_time_dimension else [])]
 
 
-async def respelled(entries: Sequence[Any], *, storage: StorageBackend, data_source: str | None) -> list[Any]:
+async def checked(entries: Sequence[Any], *, storage: StorageBackend, data_source: str | None) -> list[Any]:
     """``entries``, each reference through a composite checked against its boundary; a composite left unresolved
     fails the read."""
     store = _Store(storage)
     siblings = {e.name for e in entries if getattr(e, "name", None)}
     for entry in entries:
         if isinstance(entry, SlayerQuery):
-            await _Respeller(store, data_source=data_source, siblings=siblings - {entry.name or ""}).entry(entry)
+            await _BoundaryCheck(store, data_source=data_source, siblings=siblings - {entry.name or ""}).entry(entry)
     return list(entries)
 
 
