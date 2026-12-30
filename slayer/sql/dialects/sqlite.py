@@ -997,14 +997,18 @@ def _date_modifiers(gen: Generator, expression: exp.DateAdd) -> tuple[str, list[
     if unit_name in ("WEEK", "QUARTER"):
         factor = exp.Literal.number(7 if unit_name == "WEEK" else 3)
         modifier, unit = binop(exp.Mul, modifier, factor), exp.var("DAY" if unit_name == "WEEK" else "MONTH")
-    modifier = modifier.unnest()
-    if unit and not isinstance(modifier, exp.Literal) and not (isinstance(modifier, exp.Neg) and modifier.this.is_number):
-        spelled: Expr = exp.DPipe(this=exp.paren(modifier), expression=exp.Literal.string(f" {unit.name}"))
-    else:
-        value = modifier.name if modifier.is_string else gen.sql(modifier)
-        spelled = exp.Literal.string(f"{value} {unit.name}" if unit else value)
+    spelled = _spelled_modifier(gen, modifier.unnest(), unit=unit)
     # SQLite otherwise rolls an overflowing day into the next month.
     return unit_name, [spelled, *([exp.Literal.string("floor")] if unit_name in ("MONTH", "QUARTER", "YEAR") else [])]
+
+
+def _spelled_modifier(gen: Generator, modifier: Expr, *, unit: Expr | None) -> Expr:
+    """``'<n> <unit>'``, or ``(n) || ' <unit>'`` for a computed ``n``."""
+    constant = isinstance(modifier, exp.Literal) or (isinstance(modifier, exp.Neg) and modifier.this.is_number)
+    if unit and not constant:
+        return exp.DPipe(this=exp.paren(modifier), expression=exp.Literal.string(f" {unit.name}"))
+    value = modifier.name if modifier.is_string else gen.sql(modifier)
+    return exp.Literal.string(f"{value} {unit.name}" if unit else value)
 
 
 def _date_addition(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:

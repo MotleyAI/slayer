@@ -216,33 +216,50 @@ def _filter_folded(gen: _SqlglotGenerator, agg: Expr, arg: Expr | None, cond: Ex
     return None
 
 
+def _aggregate_argument(agg: Expr) -> Expr | None:
+    if isinstance(agg, exp.Anonymous):
+        return agg.expressions[0] if agg.expressions else None
+    return agg.this
+
+
+def _filtered_within_group(gen: _SqlglotGenerator, filtered: Expr, agg: Expr, cond: Expr) -> str | None:
+    """An ordered-set aggregate's ``FILTER``, conditioning its order key; ``None`` for one taking its values as
+    arguments, whose argument the caller conditions."""
+    arg = _aggregate_argument(agg)
+    if isinstance(arg, (exp.Mode, *getattr(exp, "PERCENTILES", ()))):
+        for ordered in agg.expression.expressions:
+            ordered.this.replace(exp.If(this=cond.copy(), true=ordered.this.copy(), false=exp.null()))
+        return gen.sql(filtered.this)
+    if not isinstance(arg, (exp.ArrayAgg, exp.GroupConcat)):
+        gen.unsupported("Unable to rewrite FILTER into the aggregate's arguments")
+        return gen.sql(filtered.this)
+    return None
+
+
 def conditional_aggregates() -> GeneratorPin:
     """A pin writing ``AGG(x) FILTER (WHERE p)`` as ``AGG(IF(p, x, NULL))`` (a count as ``COUNT_IF``)."""
     def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
         filtered = expression.copy()
         agg = filtered.this.this if isinstance(filtered.this, exp.IgnoreNulls) else filtered.this
-        arg = agg.expressions[0] if isinstance(agg, exp.Anonymous) and agg.expressions else (
-            None if isinstance(agg, exp.Anonymous) else agg.this)
         cond = filtered.expression.this
+        arg = _aggregate_argument(agg)
         if isinstance(agg, exp.WithinGroup):
-            if isinstance(arg, (exp.Mode, *getattr(exp, "PERCENTILES", ()))):
-                for ordered in agg.expression.expressions:
-                    ordered.this.replace(exp.If(this=cond.copy(), true=ordered.this.copy(), false=exp.null()))
-                return gen.sql(filtered.this)
-            if not isinstance(arg, (exp.ArrayAgg, exp.GroupConcat)):
-                gen.unsupported("Unable to rewrite FILTER into the aggregate's arguments")
-                return gen.sql(filtered.this)
-            arg = arg.this
+            ordered_set = _filtered_within_group(gen, filtered, agg, cond)
+            if ordered_set is not None:
+                return ordered_set
+            arg = arg.this if arg is not None else None
         folded = _filter_folded(gen, agg, arg, cond)
-        if folded is not None:
-            return folded
-        # A database whose ARRAY_AGG keeps NULLs drops the rows the condition rejects.
-        if isinstance(agg, exp.ArrayAgg) and getattr(gen.dialect, "ARRAY_AGG_INCLUDES_NULLS", True):
-            agg.set("nulls_excluded", None)
-            if agg is filtered.this:
-                return gen.sql(exp.IgnoreNulls(this=agg))
-        return gen.sql(filtered.this)
+        return folded if folded is not None else _conditioned_sql(gen, filtered, agg)
     return pin
+
+
+def _conditioned_sql(gen: _SqlglotGenerator, filtered: Expr, agg: Expr) -> str:
+    """The conditioned aggregate; a database whose ARRAY_AGG keeps NULLs drops the rows the condition rejects."""
+    if isinstance(agg, exp.ArrayAgg) and getattr(gen.dialect, "ARRAY_AGG_INCLUDES_NULLS", True):
+        agg.set("nulls_excluded", None)
+        if agg is filtered.this:
+            return gen.sql(exp.IgnoreNulls(this=agg))
+    return gen.sql(filtered.this)
 
 
 def _wrapped(node: Expr, kind: type[Expr]) -> Expr:

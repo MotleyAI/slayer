@@ -178,6 +178,7 @@ def _mark_keyword_lambdas(sql: str, parse: Callable[[str], list[Expr | None]]) -
 
 def _written_lambda(gen: Generator, expression: Expr, _original: _Render) -> str:
     """``LAMBDA x : …`` where so written (DuckDB 1.3 on), else ``x -> …`` (DuckDB before 2)."""
+    assert isinstance(expression, exp.Lambda)
     if expression.args.get("colon"):
         params = ", ".join(gen.sql(e) for e in expression.expressions)
         return f"LAMBDA {params} : {gen.sql(expression, 'this')}"

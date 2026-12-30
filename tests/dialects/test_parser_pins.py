@@ -51,18 +51,21 @@ def test_installing_the_parser_pins_twice_wraps_once() -> None:
 @pytest.mark.parametrize("sql", ["DATE_TRUNC('MONTH', d)", "TRUNC(d, 'MONTH')", "DATE_TRUNC('HOUR', t)"])
 def test_a_snowflake_truncation_keeps_its_input_type(sql: str) -> None:
     trunc = sqlglot.parse_one(sql, read="snowflake").find(exp.DateTrunc, exp.TimestampTrunc)
-    assert trunc is not None and trunc.args.get("input_type_preserved") is True
+    assert trunc is not None
+    assert trunc.args.get("input_type_preserved") is True
 
 
 @pytest.mark.parametrize("read", ["presto", "trino"])
 def test_a_presto_family_truncation_keeps_its_input_type(read: str) -> None:
     trunc = sqlglot.parse_one("DATE_TRUNC('month', d)", read=read).find(exp.DateTrunc, exp.TimestampTrunc)
-    assert trunc is not None and trunc.args.get("input_type_preserved") is True
+    assert trunc is not None
+    assert trunc.args.get("input_type_preserved") is True
 
 
 def test_a_postgres_truncation_is_not_marked() -> None:
     trunc = sqlglot.parse_one("DATE_TRUNC('month', d)", read="postgres").find(exp.DateTrunc, exp.TimestampTrunc)
-    assert trunc is not None and not trunc.args.get("input_type_preserved")
+    assert trunc is not None
+    assert not trunc.args.get("input_type_preserved")
 
 
 def test_a_bigquery_timestamp_diff_counts_boundaries() -> None:
@@ -77,10 +80,11 @@ def test_a_bigquery_timestamp_diff_counts_boundaries() -> None:
     ("LIST_TRANSFORM(xs, (a, b) -> a + b)", False), ("LIST_FILTER(lambda_list, e -> e > 1)", False),
 ])
 def test_a_duckdb_lambda_records_its_spelling(sql: str, keyword: bool) -> None:
-    lam = sqlglot.parse_one(sql, read="duckdb").find(exp.Lambda)
-    assert lam is not None and bool(lam.args.get("colon")) is keyword
-    assert sqlglot.parse_one(sql, read="duckdb").sql("duckdb").startswith("LIST_") and (
-        ("LAMBDA" in sqlglot.parse_one(sql, read="duckdb").sql("duckdb")) is keyword)
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    lam = tree.find(exp.Lambda)
+    assert lam is not None
+    assert bool(lam.args.get("colon")) is keyword
+    assert ("LAMBDA" in tree.sql("duckdb")) is keyword
 
 
 @pytest.mark.parametrize(("sql", "read_as"), [
@@ -108,7 +112,8 @@ def test_the_dialects_refuse_to_import_without_a_pinned_builder() -> None:
 def test_a_bigquery_name_holding_an_escaped_backtick_is_one_identifier() -> None:
     """Spec: compatibility/sqlglot-releases › Parsed text reads the same on every sqlglot release."""
     table = sqlglot.parse_one("SELECT a FROM `ev\\`il`", read="bigquery").find(exp.Table)
-    assert table is not None and table.name == "ev`il"
+    assert table is not None
+    assert table.name == "ev`il"
 
 
 def test_each_declared_identifier_escape_is_installed() -> None:

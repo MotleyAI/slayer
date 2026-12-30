@@ -100,8 +100,9 @@ def test_a_table_lead_is_refused_naming_table() -> None:
     client = SlayerSQLClient(_datasource("postgres"))
     with pytest.raises(_write_refused()) as sync_refusal:
         client.execute_sync("TABLE t")
+    executing = client.execute("TABLE t")
     with pytest.raises(_write_refused()) as async_refusal:
-        asyncio.run(client.execute("TABLE t"))
+        asyncio.run(executing)
     assert str(sync_refusal.value) == str(async_refusal.value) == _TABLE_REFUSAL
 
 
