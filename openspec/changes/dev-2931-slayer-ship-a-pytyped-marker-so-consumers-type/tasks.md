@@ -1,14 +1,14 @@
 ## 1. Tests (pr-tests)
 
-- [ ] 1.1 New `tests/test_distribution.py`: run `poetry build -n -o <tmp_path>` (fail, not skip, without `poetry`);
+- [x] 1.1 New `tests/test_distribution.py`: run `poetry build -n -o <tmp_path>` (fail, not skip, without `poetry`);
       assert the wheel contains an empty `slayer/py.typed`, the sdist contains an empty
       `motley_slayer-<version>/slayer/py.typed`, and the wheel's `*.dist-info/METADATA` has
       `Classifier: Typing :: Typed` — verify all three fail before the implementation
-- [ ] 1.2 `tests/test_release_gate.py`: `_wheel` stand-in also writes `slayer/py.typed` (mechanical alignment);
+- [x] 1.2 `tests/test_release_gate.py`: `_wheel` stand-in also writes `slayer/py.typed` (mechanical alignment);
       verify the existing passing-gate tests still pass
-- [ ] 1.3 `tests/test_release_gate.py`: through `_gate`, a stand-in wheel without `slayer/py.typed` fails with
+- [x] 1.3 `tests/test_release_gate.py`: through `_gate`, a stand-in wheel without `slayer/py.typed` fails with
       `release gate: typed:` on stderr — verify it fails before the implementation
-- [ ] 1.4 `tests/test_release_gate.py`: through `_gate`, an install whose `slayer` package directory has no
+- [x] 1.4 `tests/test_release_gate.py`: through `_gate`, an install whose `slayer` package directory has no
       `py.typed` (the `_pythonpath_interpreter` wrapper pointed at a fake `slayer` package outside the checkout)
       fails naming `typed` — verify it fails before the implementation
 
