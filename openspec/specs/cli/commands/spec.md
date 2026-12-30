@@ -500,9 +500,9 @@ no rows SHALL print `No results.`, and an `--explain` plan SHALL print under `--
 
 ### Requirement: The layout of a box table
 A box table SHALL align a column to the right when it has a number format or its values are all numbers or NULL, and any
-other column to the left. It SHALL write NULL as a blank cell, as `table` does, and a control character inside a value
-or a column name as an escape, so each row is one line, and SHALL pad by terminal cells, counting a wide character as two and a
-combining one as none.
+other column to the left. It SHALL write NULL as a blank cell, as `table` does, and a control, bidi or line-separator
+character inside a value or a column name as an escape, so each row is one line that reads left to right, and SHALL pad
+by terminal cells, counting a wide character as two and a combining one as none.
 
 #### Scenario: Numbers and text
 - **WHEN** a box table holds a column of numbers with a NULL among them, and a text column
