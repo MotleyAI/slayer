@@ -14,7 +14,7 @@ from slayer.core.query import SlayerQuery
 from tests._dev2000_fixtures import NY, dst_dataset, hourly_dataset
 from tests._dev2120_fixtures import emit_lib, lib_query
 from tests._engine_helpers import _engine_generate
-from tests._oracle_emission import RELEASES, at_release, calls, oracle_tree, projection, release_id
+from tests._oracle_emission import RELEASES, at_release, calls, oracle_tree, projection, release_id, trunc_masks
 from tests._time_of_day_fixtures import d, q
 from tests._time_of_day_fixtures import emit as emit_shifts
 
@@ -103,8 +103,7 @@ async def _lib(expression: str) -> Expression:
 
 
 def _masks(tree: Expression) -> list[str]:
-    truncs = calls(tree, "TRUNC") + list(tree.find_all(exp.DateTrunc, exp.TimestampTrunc))
-    return [lit.name.upper() for t in truncs for lit in t.find_all(exp.Literal) if lit.is_string]
+    return trunc_masks(tree)
 
 
 class TestDates:

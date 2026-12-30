@@ -578,7 +578,7 @@ def _run(dbapi_connection: Any, sql: str) -> None:
 
 
 #: Oracle's ``TRUNC`` format mask per date part (``DAY`` there is the week's first day).
-_TRUNC_MASKS = {"CENTURY": "CC", "YEAR": "YEAR", "YY": "YEAR", "YYYY": "YEAR", "ISOYEAR": "IYYY", "QUARTER": "Q",
+_PART_MASKS = {"CENTURY": "CC", "YEAR": "YEAR", "YY": "YEAR", "YYYY": "YEAR", "ISOYEAR": "IYYY", "QUARTER": "Q",
                 "MONTH": "MONTH", "MM": "MONTH", "MON": "MONTH", "WEEK": "IW", "WEEK_OF_MONTH": "W",
                 "WEEK_OF_YEAR": "WW", "ISOWEEK": "IW", "DAY": "DD", "HOUR": "HH", "MINUTE": "MI"}
 
@@ -591,7 +591,7 @@ def _masked_trunc(gen: Generator, expression: Expr, _original: Callable[[Generat
             gen.unsupported(f"Oracle weeks start on Monday, not {unit.name}")
         unit = exp.Literal.string("IW" if unit.name.upper() == "MONDAY" else "DAY")
     elif isinstance(unit, (exp.Literal, exp.Var)):
-        mask = _TRUNC_MASKS.get(unit.name.upper())
+        mask = _PART_MASKS.get(unit.name.upper())
         if mask is None:
             gen.unsupported(f"Unexpected interval unit: {unit.name.upper()}")
         else:
