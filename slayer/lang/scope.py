@@ -194,10 +194,10 @@ def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[C
 
 
 def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Resolved:
-    qualifier = _relation_qualifier(source, names)
+    qualifier = _relation_qualifier(source=source, names=names)
     if qualifier is not None:
         return _resolve_qualified(source, names, qualifier=qualifier, written=written)
-    hidden = _hidden_by(source, names)
+    hidden = _hidden_by(source=source, names=names)
     if hidden is not None:
         return Resolved(rest=tuple(names), hidden=hidden)
     if len(names) == 1:
@@ -228,9 +228,9 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
 
 def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:
     """Refuse ``names`` headed by a relation name its alias hides."""
-    hidden = _hidden_by(source, names)
+    hidden = _hidden_by(source=source, names=names)
     if hidden is not None:
-        raise hidden_name(source, hidden, written=written)
+        raise hidden_name(source=source, hidden=hidden, written=written)
 
 
 def resolve(source: Source, node: Ref | DottedRef, *, outer: Optional["OuterScope"] = None) -> Resolved:
@@ -243,7 +243,7 @@ def resolve(source: Source, node: Ref | DottedRef, *, outer: Optional["OuterScop
         return found
     hit = resolve_outer(outer, node)
     if hit is None:
-        raise hidden_name(source, found.hidden, written=written_name(names))
+        raise hidden_name(source=source, hidden=found.hidden, written=written_name(names))
     return Resolved(column=hit[0], depth=hit[1])
 
 
@@ -263,7 +263,7 @@ def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
         if native is None:
             raise unknown_column(source, written, name=names[-1].name)
         return Resolved(column=native, native=True)
-    hidden = _hidden_by(source, names)
+    hidden = _hidden_by(source=source, names=names)
     if hidden is not None:
         return Resolved(rest=tuple(names), hidden=hidden)
     if len(names) == 1:
@@ -411,7 +411,7 @@ async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: 
     (an ``UNNEST`` path) the segments past the relation are resolved too; ``also`` joins the guess of a path naming
     nothing."""
     written = written_name(names)
-    path = _started(source, names, written=written)
+    path = _started(source=source, names=names, written=written)
     if path.column is not None:
         return path
     relation = path.relation
@@ -420,19 +420,19 @@ async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: 
     if member is not None:
         raise member
     if relation is None:
-        relation = await _reaching(source, names, datasets=datasets, also=also)
+        relation = await _reaching(source=source, names=names, datasets=datasets, also=also)
     path = path.model_copy(update={"relation": relation})
-    return await _walked(path, datasets=datasets, written=written) if walk else path
+    return await _walked(path=path, datasets=datasets, written=written) if walk else path
 
 
 def _started(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Path:
     """The column ``names`` names, else the relation whose alias or name heads them and the rest; no relation for
     names no qualifier heads."""
-    qualifier = _relation_qualifier(source, names)
+    qualifier = _relation_qualifier(source=source, names=names)
     if qualifier is None:
         found = _resolve_names(source=source, names=names)
         if found.hidden is not None:
-            raise hidden_name(source, found.hidden, written=written)
+            raise hidden_name(source=source, hidden=found.hidden, written=written)
         return Path(column=found.column, rest=names)
     own = [c for c in source.columns if not source.joined or qualifier in c.qualifiers]
     rest = names[len(qualifier):]
@@ -451,17 +451,18 @@ async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Dat
     every other head is refused. The catalog is read only for a relation declaring none itself."""
     head, written, scope = names[0], written_name(names), relations(source)
     rest = _spelled(names[1:])
-    forward = [(r, e.name) for r in scope for e in r.dataset.relationships if same_name(head, e.to)]
+    forward = [(r, r.spelled(sql_name_text(e.name), *rest)) for r in scope for e in r.dataset.relationships
+               if same_name(head, e.to)]
     lacking = [r for r in scope if not any(r is f for f, _ in forward)]
     named = await datasets.named(head) if lacking or not scope else None
-    backward = [(r, named.name) for r in lacking if named is not None and any(
-        e.to == r.dataset.name and e.model == r.dataset.model for e in named.relationships)]
+    backward = [(r, f"{sql_name_text(named.name)}.{sql_name_text(e.name)}") for r in lacking if named is not None
+                for e in named.relationships if e.to == r.dataset.name and e.model == r.dataset.model]
     readings = [*forward, *backward]
     if len(readings) == 1:
         return readings[0][0]
     listed = [c.name for c in source.columns if not c.unlisted]
     if readings:
-        spelled = [r.spelled(sql_name_text(hop), *rest) for r, hop in readings]
+        spelled = [reading for _, reading in readings]
         raise SlayerSqlColumnError(name=written, candidates=spelled, ambiguous=True,
                                    reason=f"the path {written!r} is ambiguous: {', '.join(spelled)} each read it")
     if named is not None or same_name(head, TIME_SPINE_DATASET):
@@ -476,7 +477,7 @@ async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Dat
     raise unknown_column(source, written, name=names[-1].name, also=also)
 
 
-def _dataset_columns(dataset: CatalogDataset) -> Tuple[List[str], List[str]]:
+def _members(dataset: CatalogDataset) -> Tuple[List[str], List[str]]:
     """``dataset``'s fields and measures: those an error lists, and all of them."""
     hidden = {f.name for f in dataset.listed if f.hidden} | {m.name for m in dataset.measures if m.hidden}
     every = [*dataset.fields, *(m.name for m in dataset.measures)]
@@ -502,7 +503,7 @@ async def _walked(path: Path, *, datasets: Datasets, written: str) -> Path:
             hops.append(edges[0])
             current = await datasets.reached(edges[0])
             continue
-        listed, every = _dataset_columns(current)
+        listed, every = _members(current)
         if i < len(path.rest) - 1:
             raise SlayerSqlColumnError(name=written, candidates=listed,
                                        reason=f"{name.name!r} names no relationship of {current.name!r}")

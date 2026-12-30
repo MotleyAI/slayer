@@ -123,6 +123,13 @@ def either_end_fixture(name: str = "shop", *, sides: Sequence[str] = DECLARED_ON
     return model
 
 
+def inbound_edge_datasets(*names: str) -> list[SlayerDataset]:
+    """The list datasets, ``customers`` declaring one relationship to ``orders`` per name and ``orders`` none."""
+    edges = [DatasetRelationship(name=name, to="orders", from_columns=["id"], to_columns=["customer_id"],
+                                 cardinality=RelationshipCardinality.ONE_TO_MANY) for name in names]
+    return [d.model_copy(update={"relationships": edges if d.name == "customers" else []}) for d in list_datasets()]
+
+
 @contextlib.asynccontextmanager
 async def list_engine(base: Path, *, datasets: Optional[list[SlayerDataset]] = None,
                       statements: Sequence[str] = ()) -> AsyncGenerator[SlayerQueryEngine]:
@@ -145,12 +152,13 @@ def list_fixture() -> Any:
     return lists
 
 
-def list_model_fixture(name: str, *edges: str) -> Any:
-    """Module fixture ``name``: the three-order list model, ``orders``' relationships to ``customers`` named ``edges``."""
+def list_model_fixture(name: str, *edges: str, inbound: bool = False) -> Any:
+    """Module fixture ``name``: the three-order list model, ``orders``' relationships to ``customers`` named ``edges``;
+    with ``inbound``, declared on ``customers`` instead."""
 
     @pytest_asyncio.fixture(scope="module", loop_scope="module", name=name)
     async def model(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
-        datasets = named_edge_datasets(*edges) if edges else None
+        datasets = (inbound_edge_datasets if inbound else named_edge_datasets)(*edges) if edges else None
         async with list_engine(tmp_path_factory.mktemp(name), datasets=datasets,
                                statements=(THIRD_ORDER,)) as engine:
             yield engine

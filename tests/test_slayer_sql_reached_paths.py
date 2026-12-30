@@ -28,6 +28,8 @@ from tests._slayer_sql_fixtures import (
 model = list_model_fixture("model")
 buyer = list_model_fixture("buyer", "buyer")
 two_edges = list_model_fixture("two_edges", "buyer", "payer")
+#: ``customers`` declares two relationships to ``orders``, which declares none.
+two_inbound = list_model_fixture("two_inbound", "first", "last", inbound=True)
 
 GUESS = "Did you mean"
 ORDERS_COLUMNS = ("customer_id", "order_date", "shipped_on", "amount")
@@ -104,6 +106,15 @@ async def test_two_relations_reach_the_head(model: SlayerQueryEngine) -> None:
 async def test_two_relationships_reach_the_head(two_edges: SlayerQueryEngine, text: str,
                                                 readings: tuple[str, ...]) -> None:
     await _ambiguous(two_edges, text, readings=readings)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", [
+    "SELECT customers.name FROM orders o CROSS JOIN products p",
+    "SELECT e FROM orders CROSS JOIN UNNEST(customers.tags) AS e",
+], ids=["expression", "unnest head"])
+async def test_two_relationships_declared_on_the_head(two_inbound: SlayerQueryEngine, text: str) -> None:
+    await _ambiguous(two_inbound, text, readings=("customers.first", "customers.last"))
 
 
 @MODULE_LOOP
