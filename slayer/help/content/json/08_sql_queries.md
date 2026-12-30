@@ -48,9 +48,11 @@ QUALIFY RANK() OVER (ORDER BY SUM(orders.amount) DESC) <= 2
 
 `AVG(SUM(orders.amount) PER (customers.id))` takes the sum per customer inside each group, then averages those
 sums; a nested `PER` adds its keys to the outer one. A `PER` key `WITH FILL` counts values that have no rows, so
-they read as 0 or NULL: `customers.name WITH FILL` fills from the field's values,
+they read as 0 or NULL: `customers.name WITH FILL` fills from the field's values, `orders.customer_id WITH FILL FROM
+customers.id` from that field's values under the statement's filters on `customers`,
 `date_trunc('month', time_spine.timestamp) WITH FILL` from the time spine within the statement's bounds on it. A
-fill never adds a result row.
+`PER` fill never adds a result row; a `GROUP BY` key `WITH FILL [FROM (<query>) | FROM <field>]` does, listing every value as a
+row: `GROUP BY tier_last_year WITH FILL, tier_this_year WITH FILL` is the full tier matrix.
 
 ```sql
 SELECT customers.regions.name, AVG(SUM(orders.amount) PER (customers.id)) AS avg_customer_total

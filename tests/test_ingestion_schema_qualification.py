@@ -1244,7 +1244,7 @@ class TestLiveTableResolution:
         re-arms the cross-catalog sweep. Pre-fix the ref's catalog was None."""
         async with _client(_ds(basic_db)) as client:
             scope = await _live_schema_refs(
-                client=client, datasource=_ds(basic_db),
+                client=client,
                 locations=[SchemaLocation(name="openfda_rest")],
             )
             (ref,) = [r for r in scope.refs if _at(r).name == "openfda_rest"]
