@@ -211,3 +211,29 @@ async def test_a_list_read_of_a_joined_population_is_shown_as_written(shop: Slay
     text = await _refusal(shop, LIST_READ)
     assert "'c.tags'" in text.splitlines()[0], text
     assert_as_written(text, written="o.status", generated=hosts.generated(wrote=None))
+
+
+TWO_CUSTOMERS = joined("customers", "c", join("inner", "customers", "d", on="c.id < d.id"))
+#: Refusals over ``shop``: the query, and each name its refusal shows as written.
+PATHS = {
+    "a dimension several aliases reach": (
+        {"population": TWO_CUSTOMERS, "dimensions": ["orders.amount"], "metrics": ["count(*)"]},
+        ("c.orders.amount", "d.orders.amount")),
+    "an aggregation's source several aliases reach": (
+        {"population": TWO_CUSTOMERS, "dimensions": ["c.region"], "metrics": ["sum(orders.amount)"]},
+        ("c.orders.amount", "d.orders.amount")),
+    "a naked aggregate over a to-many path": (
+        "SELECT u AS tag, SUM(c.orders.amount) AS s FROM customers c CROSS JOIN UNNEST(c.tags) AS u GROUP BY 1",
+        ("SUM(c.orders.amount)", "c.orders")),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", PATHS)
+async def test_a_refusal_of_a_path_beyond_an_alias_names_no_generated_name(shop: SlayerQueryEngine, hosts: _Hosts,
+                                                                          name: str) -> None:
+    query, shown = PATHS[name]
+    text = str(await _refused(shop, query))
+    assert hosts.found
+    for written in shown:
+        assert_as_written(text, written=written, generated=hosts.generated(wrote=None))

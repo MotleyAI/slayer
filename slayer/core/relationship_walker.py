@@ -256,11 +256,11 @@ def declared_token(edge: OrientedRelationship) -> str:
 
 def reverse_token(edge: OrientedRelationship) -> PathToken:
     """The spelling of ``edge`` walked backwards: the edge name, else the source's spelling; for an edge a stage
-    inherits, the stage's spelling."""
+    inherits, the generated hop into the stage's rows."""
     if edge.product == "anchor":
         return anchor_token(edge.source_dataset)
     if edge.inherited and edge.declaring_dataset == edge.source_dataset:
-        return edge.source_spelling or edge.source_dataset
+        return Hop(kind="rows", target=edge.source_dataset, shown=edge.source_spelling)
     return edge.name or edge.source_spelling or edge.source_dataset
 
 
@@ -282,9 +282,11 @@ def _spellings(edge: OrientedRelationship) -> tuple[tuple[str, ...], ...]:
 
 def matching_edges(edges: list[OrientedRelationship], token: PathToken, *, quoted: bool = False,
                    ) -> list[OrientedRelationship]:
-    """The edges ``token`` names: a generated hop by its own spelling; a name by precedence (``_spellings``), an exact
-    spelling at any precedence, else one ``match_name`` reaches."""
+    """The edges ``token`` names: a generated hop by its own spelling (a ``rows`` hop: the edges its stage inherits);
+    a name by precedence (``_spellings``), an exact spelling at any precedence, else one ``match_name`` reaches."""
     if isinstance(token, Hop):
+        if token.kind == "rows":
+            return [e for e in edges if e.inherited and e.declaring_dataset == e.to == token.target]
         return [e for e in edges if e.spelling == token]
     tiers = [e.spelling_tiers for e in edges]
     for exact in (True, False):

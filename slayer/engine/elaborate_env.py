@@ -1320,6 +1320,9 @@ def check_row_expression_home(*, location: str, home: RowExpressionHome) -> None
     )
 
 
+_RAW_ROW_PARTS = {"dimension": PartKind.DIMENSIONS, "time dimension": PartKind.TIME_DIMENSIONS}
+
+
 def check_raw_row_determined(
     *, kind: str, name: str, crossing: Optional[Tuple[str, Optional[str]]], population: str,
 ) -> None:
@@ -1333,7 +1336,8 @@ def check_raw_row_determined(
         summary=f"distinct_dimension_values=False lists one row per row of {population}, but the {kind} reads "
         f"{leaf} across the fanning or unproven relationship hop to {hop}, which would repeat rows of {population}.",
         location=f"{kind} {name!r}",
-        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER)],
+        part=QueryPart(kind=_RAW_ROW_PARTS[kind], name=name) if kind in _RAW_ROW_PARTS else None,
+        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER, references=[RemedyReference(native=leaf, field=True)])],
     )
 
 
