@@ -94,5 +94,5 @@
   la-arch-check` passes.
 - [x] 7.2 Run the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`,
   `poetry run basedpyright` against its baseline) and `poetry run ruff check slayer/ tests/`. Verify: all pass.
-- [ ] 7.3 Dispatch `latest-deps.yml` with `sqlglot=all` on this change's head. Verify: every release passes on every
+- [x] 7.3 Dispatch `latest-deps.yml` with `sqlglot=all` on this change's head. Verify: every release passes on every
   Python; link the run in the PR.
