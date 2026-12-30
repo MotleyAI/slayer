@@ -2079,7 +2079,7 @@ class DriftSnapshot(BaseModel):
             return await self._table(client=client, datasource=datasource, ref=ref, obj_name=obj_name)
 
         try:
-            cat = await self._catalog(client=client, datasource=datasource, locations=list(locations))
+            cat = await self._catalog(client=client, locations=list(locations))
             ctx = cat.scope.ctx
             wanted = _wanted_keys(sql_tables, ctx=ctx)
 
@@ -2109,9 +2109,7 @@ class DriftSnapshot(BaseModel):
             self.unreachable = f"live schema of datasource {datasource.name!r} failed: {exc}"
             raise
 
-    async def _catalog(
-        self, *, client: SqlClient, datasource: DatasourceConfig, locations: list[SchemaLocation],
-    ) -> _Catalog:
+    async def _catalog(self, *, client: SqlClient, locations: list[SchemaLocation]) -> _Catalog:
         cat = self.catalog
         named = {} if cat is None else {cat.scope.ctx.identity(loc): loc for loc in locations}
         if cat is None or named.keys() - cat.refs_for.keys():
