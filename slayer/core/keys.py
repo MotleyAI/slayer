@@ -1150,6 +1150,8 @@ class CastKey(_FrozenKey, frozen=True):
     #: Where a time of day is cast to or from, or a date or timestamp to: the source's type when a date, a
     #: timestamp or a time of day.
     temporal_source: Optional[DataType] = None
+    #: Whether the source is typed ``Decimal`` (a bare ``DECIMAL`` / ``NUMERIC`` then keeps it unchanged).
+    decimal_source: bool = False
     #: A query entry's declared ``datatype`` coercing its value, cast as the projection casts a declared type.
     declared: bool = False
 

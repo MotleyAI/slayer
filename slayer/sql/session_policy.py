@@ -67,6 +67,12 @@ class ScopedTable(BaseModel):
 # True (column present), False (table confirmed to lack it), or None (presence
 # cannot be confirmed -> fail closed).
 HasColumn = Callable[[ScopedTable, str], Optional[bool]]
+#: A present column's database type (``None``: unknown).
+ColumnDbType = Callable[[ScopedTable, str], Optional[str]]
+
+
+def _no_db_type(_scoped: ScopedTable, _column: str) -> Optional[str]:
+    return None
 
 
 def _scoped_table(table: exp.Table) -> ScopedTable:
@@ -77,11 +83,12 @@ def _scoped_table(table: exp.Table) -> ScopedTable:
     )
 
 
-def _build_predicate(
-    column: str, value, *, table: Optional[str] = None
-) -> Expression:
-    """``column = value`` / ``column IN (...)``, optionally qualified by ``table``."""
-    col = exp.column(column, table=table) if table else exp.column(column)
+def _build_predicate(column: str | Expression, value, *, table: Optional[str] = None) -> Expression:
+    """``column = value`` / ``column IN (...)``, a name optionally qualified by ``table``, or a column read."""
+    if isinstance(column, Expression):
+        col = column
+    else:
+        col = exp.column(column, table=table) if table else exp.column(column)
     if isinstance(value, tuple):
         return exp.In(this=col, expressions=[exp.convert(v) for v in value])
     return exp.EQ(this=col, expression=exp.convert(value))
@@ -127,8 +134,8 @@ def _wrap_table(table: exp.Table, predicates: list) -> None:
 
 def _apply_column_ruleset(
     ast: Expression, ruleset: ColumnFilterRuleset, has_column: HasColumn, *, sql_dialect: SqlDialect,
+    column_db_type: ColumnDbType,
 ) -> None:
-    predicate = _build_predicate(ruleset.column, ruleset.value)
     for table in physical_tables(ast, sql_dialect=sql_dialect):
         scoped = _scoped_table(table)
         present = has_column(scoped, ruleset.column)
@@ -148,7 +155,8 @@ def _apply_column_ruleset(
                     column=ruleset.column,
                 )
             continue  # "pass": leave this table unfiltered
-        _wrap_table(table, [predicate])
+        read = sql_dialect.read_field(exp.column(ruleset.column), db_type=column_db_type(scoped, ruleset.column))
+        _wrap_table(table, [_build_predicate(read, ruleset.value)])
 
 
 # ---------------------------------------------------------------------------
@@ -287,12 +295,13 @@ def apply_session_policy(
     sql_dialect: SqlDialect,
     policy: SessionPolicy,
     has_column: HasColumn,
+    column_db_type: ColumnDbType = _no_db_type,
 ) -> exp.Query:
     """A copy of ``statement`` with every physical-table ref wrapped per the policy's ``ruleset``.
 
     ``has_column`` returns ``True``/``False``/``None`` (cannot confirm) and is consulted
-    only for a ``ColumnFilterRuleset``. Raises :class:`ForcedFilterError` on any
-    fail-closed condition.
+    only for a ``ColumnFilterRuleset``, whose column reads by ``column_db_type``. Raises
+    :class:`ForcedFilterError` on any fail-closed condition.
     """
     ruleset = policy.ruleset
     if not isinstance(statement, _ALLOWED_ROOTS):
@@ -303,7 +312,7 @@ def apply_session_policy(
 
     ast = statement.copy()
     if isinstance(ruleset, ColumnFilterRuleset):
-        _apply_column_ruleset(ast, ruleset, has_column, sql_dialect=sql_dialect)
+        _apply_column_ruleset(ast, ruleset, has_column, sql_dialect=sql_dialect, column_db_type=column_db_type)
     else:  # JoinFilterRuleset
         _apply_join_ruleset(ast, ruleset, sql_dialect=sql_dialect)
     return ast

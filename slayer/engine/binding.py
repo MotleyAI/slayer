@@ -1061,6 +1061,7 @@ def _bind_cast(
         element_type=element_type,
         numeric_source=_cast_source(source, field_type=field_type),
         temporal_source=temporal_source,
+        decimal_source=value_type(source, field_type=field_type) is DataType.DECIMAL,
     )
 
 

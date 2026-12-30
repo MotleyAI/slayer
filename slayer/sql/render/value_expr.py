@@ -94,11 +94,12 @@ _HAVING_PLACEHOLDER = "__having_ref__"
 
 def keeps_native_type(*, col: DatasetField | None, dialect: SqlDialect) -> bool:
     """Whether derived ``col`` skips its cast: an exact-numeric ``db_type`` the dialect stores exactly,
-    with the type that ``db_type`` implies (a different declared type is an explicit override)."""
-    return (
-        col is not None and dialect.exact_decimal_native and is_exact_numeric_db_type(col.db_type)
-        and info_schema_type(col.db_type or "")[0] == col.datatype
-    )
+    with the type that ``db_type`` implies, or ``Float`` where it implies ``Decimal`` (money); a different declared
+    type is an explicit override."""
+    if col is None or not dialect.exact_decimal_native or not is_exact_numeric_db_type(col.db_type):
+        return False
+    implied = info_schema_type(col.db_type or "")[0]
+    return col.datatype == implied or (implied is DataType.DECIMAL and col.datatype is DataType.FLOAT)
 
 
 def _filter_cast_type(dt: Optional[DataType]) -> Optional[DataType]:

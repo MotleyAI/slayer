@@ -98,11 +98,13 @@ class TestCursorDescriptions:
 
 
 def assert_one_numeric_read(sql: str | None) -> None:
-    """Postgres ``sql`` reads money through exactly one cast, to ``numeric``."""
+    """Postgres ``sql`` reads money through plain ``numeric`` casts, each read converted once (a GROUP BY repeats
+    the read)."""
     assert sql is not None
     casts = list(sqlglot.parse_one(sql, dialect="postgres").find_all(exp.Cast))
-    assert [c.to.this for c in casts] == [exp.DataType.Type.DECIMAL], sql
-    assert not casts[0].to.expressions, sql
+    assert casts, sql
+    assert all(c.to.this is exp.DataType.Type.DECIMAL and not c.to.expressions for c in casts), sql
+    assert not any(c.this.find(exp.Cast) for c in casts), sql
 
 
 class TestEmission:

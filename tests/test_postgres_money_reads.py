@@ -76,7 +76,8 @@ def assert_dec(value: Any, expected: str, *, where: str = "") -> None:
 
 
 def assert_number(value: Any, expected: float, *, where: str = "") -> None:
-    assert value is not None and not isinstance(value, str), f"{where}: expected a number, got {value!r}"
+    assert value is not None, f"{where}: expected a number, got NULL"
+    assert not isinstance(value, str), f"{where}: expected a number, got {value!r}"
     assert math.isclose(float(value), expected, rel_tol=1e-9), f"{where}: expected {expected}, got {value!r}"
 
 

@@ -35,7 +35,7 @@ Applicable principles: `system.arc42.md` §3.8 (one Mode-B reader) and §3.10 (o
 
 ## Risks / Trade-offs
 
-- [Stored queries and metrics with a bare decimal cast change value (`13` → `12.5`)] → the 2.0 upgrade notes state the new value and that 2.0–2.6.0 gave the integer.
+- [Stored queries and metrics with a bare decimal cast change value (`13` → `12.5`)] → the 2.0 upgrade notes state the new value and that 2.0–2.7.0 gave the integer.
 - [A non-`Decimal` value past 29 integer digits now overflows a bare cast with the database's error, where `(38, 0)` held 38] → documented with the rule; `DECIMAL(38, 0)` written out keeps the old range.
 - [A Postgres field over a `money` column with no recorded database type is not converted] → ingestion and the column-type probe always record it; a hand-written field without it keeps today's behaviour.
 - [Postgres `money`'s fractional digits follow the server's `lc_monetary`] → the read is the database's own `money` → `numeric` conversion, exact for the stored value.

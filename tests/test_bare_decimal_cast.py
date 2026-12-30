@@ -38,7 +38,8 @@ def _items() -> SlayerDataset:
 
 
 def _decimal(value: Any) -> Decimal:
-    assert value is not None and not isinstance(value, str), value
+    assert value is not None, value
+    assert not isinstance(value, str), value
     return Decimal(str(value))
 
 

@@ -12,24 +12,24 @@
 
 ## 2. Bare decimal cast (queries/casts)
 
-- [ ] 2.1 Record a `Decimal` operand on the author cast's key in binding (D9), from the operand's derived type; verify 1.4's passthrough tests reach the renderer with that state
-- [ ] 2.2 In the base author-cast builder: a bare `DECIMAL` / `NUMERIC` (and MySQL unsigned) over a `Decimal` operand renders the operand unchanged; any other operand builds the dialect's `DECIMAL(38, 9)` and rounds as a `DECIMAL(38, 9)` cast does; `DECIMAL(p)` stays `(p, 0)`; `TRY_CAST` likewise; verify 1.1–1.5 pass
-- [ ] 2.3 BigQuery: a bare `BIGNUMERIC` keeps BigQuery's own conversion (no rounding to 0); verify 1.5
-- [ ] 2.4 Check every dialect override of the decimal cast (SQLite, ClickHouse, MySQL, Redshift, Oracle, BigQuery, Spark) takes the bare rule from the base builder, not a local `(38, 0)` default; verify by the per-dialect emission tests
+- [x] 2.1 Record a `Decimal` operand on the author cast's key in binding (D9), from the operand's derived type; verify 1.4's passthrough tests reach the renderer with that state
+- [x] 2.2 In the base author-cast builder: a bare `DECIMAL` / `NUMERIC` (and MySQL unsigned) over a `Decimal` operand renders the operand unchanged; any other operand builds the dialect's `DECIMAL(38, 9)` and rounds as a `DECIMAL(38, 9)` cast does; `DECIMAL(p)` stays `(p, 0)`; `TRY_CAST` likewise; verify 1.1–1.5 pass
+- [x] 2.3 BigQuery: a bare `BIGNUMERIC` keeps BigQuery's own conversion (no rounding to 0); verify 1.5
+- [x] 2.4 Check every dialect override of the decimal cast (SQLite, ClickHouse, MySQL, Redshift, Oracle, BigQuery, Spark) takes the bare rule from the base builder, not a local `(38, 0)` default; verify by the per-dialect emission tests
 
 ## 3. Money (aggregations/native-type-preservation)
 
-- [ ] 3.1 Reflection type-name table: `MONEY` / `SMALLMONEY` → `Decimal` (D7); verify 1.6
-- [ ] 3.2 A dialect read hook that receives the field's database type; the Postgres dialect reads `money` as `numeric` (D3, D10); every field read site passes the field — the zoned read path, the planned-dimension read in the generator, the two reads in the scope — so no site reads `money` raw; verify 1.7 and 1.8
-- [ ] 3.3 Stage boundary (D11): a stage column already `numeric` is not converted again, or at most once per read; verify 1.7's two-stage scenario asserts one cast
+- [x] 3.1 Reflection type-name table: `MONEY` / `SMALLMONEY` → `Decimal` (D7); verify 1.6
+- [x] 3.2 A dialect read hook that receives the field's database type; the Postgres dialect reads `money` as `numeric` (D3, D10); every field read site passes the field — the zoned read path, the planned-dimension read in the generator, the two reads in the scope — so no site reads `money` raw; verify 1.7 and 1.8
+- [x] 3.3 Stage boundary (D11): a stage column already `numeric` is not converted again, or at most once per read; verify 1.7's two-stage scenario asserts one cast
 
 ## 4. Docs
 
-- [ ] 4.1 `docs/concepts/references.md`: cast table rows (bare `DECIMAL` / `NUMERIC` / `x::numeric` keep the fraction: an exact decimal unchanged, otherwise 9 fractional digits; `DECIMAL(p)` has scale 0); "Worth knowing": `greatest` / `least` are NULL when any argument is NULL, unlike Postgres and DuckDB, with the workaround `least(coalesce(a, b, c), coalesce(b, c, a), coalesce(c, a, b))`; a line that a Postgres `money` column reads as a decimal
-- [ ] 4.2 `docs/upgrading/2.0.md`: the `CAST(12.5 AS DECIMAL)` row gives `12.5` (2.0 to 2.6.0 gave `13`), `DECIMAL(p)` is `DECIMAL(p, 0)`
-- [ ] 4.3 `slayer/help/content/sql/00_sql_queries.md`: in the function list, `greatest` / `least` are NULL when any argument is NULL, and the coalesce workaround; keep within the help budget tests
-- [ ] 4.4 Grep `docs/` and `slayer/help/` for any other statement of the `(38, 0)` rule or of money as text, and update it
+- [x] 4.1 `docs/concepts/references.md`: cast table rows (bare `DECIMAL` / `NUMERIC` / `x::numeric` keep the fraction: an exact decimal unchanged, otherwise 9 fractional digits; `DECIMAL(p)` has scale 0); "Worth knowing": `greatest` / `least` are NULL when any argument is NULL, unlike Postgres and DuckDB, with the workaround `least(coalesce(a, b, c), coalesce(b, c, a), coalesce(c, a, b))`; a line that a Postgres `money` column reads as a decimal
+- [x] 4.2 `docs/upgrading/2.0.md`: the `CAST(12.5 AS DECIMAL)` row gives `12.5` (2.0 to 2.7.0 gave `13`), `DECIMAL(p)` is `DECIMAL(p, 0)`
+- [x] 4.3 `slayer/help/content/sql/00_sql_queries.md`: in the function list, `greatest` / `least` are NULL when any argument is NULL, and the coalesce workaround; keep within the help budget tests
+- [x] 4.4 Grep `docs/` and `slayer/help/` for any other statement of the `(38, 0)` rule or of money as text, and update it
 
 ## 5. Gates
 
-- [ ] 5.1 Local test scope per `/la:pr` (`la-affected-tests --base main` plus the cast fixtures' Tier-1 suites runnable locally: SQLite, DuckDB, Postgres); ruff, basedpyright (no new errors), `la-arch-check`
+- [x] 5.1 Local test scope per `/la:pr` (`la-affected-tests --base main` plus the cast fixtures' Tier-1 suites runnable locally: SQLite, DuckDB, Postgres); ruff, basedpyright (no new errors), `la-arch-check`
