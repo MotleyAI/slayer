@@ -1,6 +1,6 @@
 ## 1. Tests (written first, failing)
 
-- [ ] 1.1 Check the delta specs' expected values and native spellings against the Scott fixture before asserting
+- [x] 1.1 Check the delta specs' expected values and native spellings against the Scott fixture before asserting
   them. They were computed by hand, not run: department salary sums 8750 / 10875 / 9400, department name lengths
   10 / 8 / 5, `875` / `1359.375` / `1880`, their sum `4114.375`, the clerks' `130` / `237.5` / `190`, average salaries
   `2916.67` / `2175` / `1566.67`, the five `(deptno, job)` cells kept by `emp.sum_sal > length(emp.emp_to_dept.dname)
@@ -9,15 +9,15 @@
   partition_by=emp.deptno)`, and an inferred query over `[dept.deptno]` and a product with `salgrade`. If a value or a
   spelling is wrong, STOP and ask for the exact spec edit; do not change a scenario. Verified when each value is
   reproduced by a query or by arithmetic on the fixture rows.
-- [ ] 1.2 New `tests/test_grain_determined_reads.py`: one test per new `queries/positions` scenario (from "A field
+- [x] 1.2 New `tests/test_grain_determined_reads.py`: one test per new `queries/positions` scenario (from "A field
   its row's primary key pins" on), on SQLite and DuckDB; the dirty-data one over its own small in-process dataset with
   an unenforced primary key. Verified by each legal scenario failing today with `PositionTypingError` and each refusal
   scenario passing today.
-- [ ] 1.3 `tests/test_slayer_sql_subqueries.py`: one test per new `lang/subqueries` scenario under both conformances
+- [x] 1.3 `tests/test_slayer_sql_subqueries.py`: one test per new `lang/subqueries` scenario under both conformances
   on both backends, the refusal ones asserting the named `e.job` and the absence of `sql_rel_`, `sql_stage_` and
   `_<number>` names, and that no database is read. Verified by the share, order, `ossie` item, grand-total and
   `slayer`-naming scenarios failing today (the grand totals with the wrong rows the design's Context lists).
-- [ ] 1.4 Align `test_a_subquery_correlated_on_a_grouping_key_stays_refused` in `tests/test_slayer_sql_subqueries.py`
+- [x] 1.4 Align `test_a_subquery_correlated_on_a_grouping_key_stays_refused` in `tests/test_slayer_sql_subqueries.py`
   with the plan: DEV-2903 pinned the issue's statement as refused; it now returns `1.0` per department (the "share
   over a subquery correlated on the grouping key" scenario). Approved with the plan; no further ask. Verified by the
   test asserting the rows.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -10,7 +11,7 @@ from slayer.core.errors import OssieL2RefusalError, PositionTypingError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._slayer_sql_fixtures import (
     CARDINALITY_ERROR, CONFORMANCES, MODULE_LOOP, OSSIE, SLAYER, SUBQUERY_ERROR, assert_rows, error,
-    refused, run, scott_fixtures,
+    refused, run, scott_fixtures, seal_database,
 )
 
 backend, scott = scott_fixtures()
@@ -153,14 +154,124 @@ async def test_more_than_one_row_fails_in_an_aggregated_statement(scott: SlayerQ
     assert "sal" in getattr(raised.value, "construct")
 
 
+# --------------------------------------------------------------------------- #
+# A subquery correlated on grouping keys in an aggregated statement
+# --------------------------------------------------------------------------- #
+DEPT_TOTAL = "(SELECT SUM(sal) FROM scott_model.emp x WHERE x.deptno = e.deptno)"
+JOB_TOTAL = "(SELECT SUM(sal) FROM scott_model.emp x WHERE x.job = e.job)"
+_DEPT_SALS = "(SELECT sal FROM scott_model.emp x WHERE x.deptno = e.deptno)"
+ONES = [(10, 1.0), (20, 1.0), (30, 1.0)]
+#: Name → (statement, rows); each runs under every conformance.
+GROUP_CORRELATED = {
+    "a share by name": (
+        f"SELECT deptno, SUM(sal) / {DEPT_TOTAL} AS share FROM scott_model.emp e GROUP BY deptno ORDER BY deptno",
+        ONES),
+    "a share by ordinal": (
+        f"SELECT deptno, SUM(sal) / {DEPT_TOTAL} AS share FROM scott_model.emp e GROUP BY 1 ORDER BY 1", ONES),
+    "a share by qualified name": (
+        f"SELECT e.deptno, SUM(sal) / {DEPT_TOTAL} AS share FROM scott_model.emp e GROUP BY e.deptno "
+        "ORDER BY e.deptno", ONES),
+    "a bare item": (
+        f"SELECT deptno, {DEPT_TOTAL} AS t FROM scott_model.emp e GROUP BY deptno ORDER BY deptno",
+        [(10, 8750), (20, 10875), (30, 9400)]),
+    "an exists item": (
+        "SELECT deptno, EXISTS (SELECT 1 FROM scott_model.emp x WHERE x.deptno = e.deptno AND x.job = 'PRESIDENT') "
+        "AS p FROM scott_model.emp e GROUP BY deptno ORDER BY deptno", [(10, True), (20, False), (30, False)]),
+    "an in item": (
+        "SELECT deptno, 'MANAGER' IN (SELECT job FROM scott_model.emp x WHERE x.deptno = e.deptno) AS m "
+        "FROM scott_model.emp e GROUP BY deptno ORDER BY deptno", [(10, True), (20, True), (30, True)]),
+    "a not in item": (
+        "SELECT deptno, 'ANALYST' NOT IN (SELECT job FROM scott_model.emp x WHERE x.deptno = e.deptno) AS a "
+        "FROM scott_model.emp e GROUP BY deptno ORDER BY deptno", [(10, True), (20, False), (30, True)]),
+    "an all item": (
+        f"SELECT deptno, 5000 > ALL {_DEPT_SALS} AS a FROM scott_model.emp e GROUP BY deptno ORDER BY deptno",
+        [(10, False), (20, True), (30, True)]),
+    "an any item": (
+        f"SELECT deptno, 3000 = ANY {_DEPT_SALS} AS a FROM scott_model.emp e GROUP BY deptno ORDER BY deptno",
+        [(10, False), (20, True), (30, False)]),
+    "no inner row in a group": (
+        "SELECT deptno, SUM(sal) / (SELECT SUM(sal) FROM scott_model.emp x WHERE x.deptno = e.deptno "
+        "AND x.job = 'PRESIDENT') AS r FROM scott_model.emp e GROUP BY deptno ORDER BY deptno",
+        [(10, 1.75), (20, None), (30, None)]),
+    "an unaggregated lookup beside an aggregate": (
+        "SELECT deptno, LENGTH((SELECT dname FROM scott_model.dept d WHERE d.deptno = e.deptno)) * COUNT(*) AS x "
+        "FROM scott_model.emp e GROUP BY deptno ORDER BY deptno", [(10, 30), (20, 40), (30, 30)]),
+    "orders the groups": (
+        "SELECT deptno, SUM(sal) AS s FROM scott_model.emp e GROUP BY deptno ORDER BY SUM(sal) / "
+        "(SELECT COUNT(*) FROM scott_model.emp x WHERE x.deptno = e.deptno)",
+        [(30, 9400), (20, 10875), (10, 8750)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("name", sorted(GROUP_CORRELATED))
+async def test_a_subquery_correlated_on_a_grouping_key(scott: SlayerQueryEngine, backend: str, name: str,
+                                                       conformance: str) -> None:
+    text, rows = GROUP_CORRELATED[name]
+    assert_rows(await run(scott, text, conformance=conformance), rows, backend=backend)
+
+
+#: Name → (statement, rows); ``ROLLUP``'s grand total groups no correlation column.
+GRAND_TOTALS = {
+    "a bare item": (
+        f"SELECT deptno, {DEPT_TOTAL} AS t, COUNT(*) AS n FROM scott_model.emp e GROUP BY ROLLUP(deptno) "
+        "ORDER BY deptno NULLS LAST", [(10, 8750, 3), (20, 10875, 5), (30, 9400, 6), (None, None, 14)]),
+    "a share": (
+        f"SELECT deptno, SUM(sal) / {DEPT_TOTAL} AS share FROM scott_model.emp e GROUP BY ROLLUP(deptno) "
+        "ORDER BY deptno NULLS LAST", [*ONES, (None, None)]),
+    "having": (
+        f"SELECT deptno, COUNT(*) AS n FROM scott_model.emp e GROUP BY ROLLUP(deptno) "
+        f"HAVING SUM(sal) / {DEPT_TOTAL} = 1 ORDER BY deptno NULLS LAST", [(10, 3), (20, 5), (30, 6)]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("name", sorted(GRAND_TOTALS))
+async def test_a_correlated_subquery_in_a_grand_total_reads_no_inner_row(scott: SlayerQueryEngine, backend: str,
+                                                                         name: str, conformance: str) -> None:
+    text, rows = GRAND_TOTALS[name]
+    assert_rows(await run(scott, text, conformance=conformance), rows, backend=backend)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("conformance", CONFORMANCES)
+@pytest.mark.parametrize("text", [
+    f"SELECT deptno, SUM(sal) / {_DEPT_SALS} AS x FROM scott_model.emp e GROUP BY deptno",
+    f"SELECT deptno, SUM(sal) AS x FROM scott_model.emp e GROUP BY deptno HAVING SUM(sal) > {_DEPT_SALS}",
+    f"SELECT deptno, SUM(sal) AS x FROM scott_model.emp e GROUP BY deptno ORDER BY SUM(sal) / {_DEPT_SALS}",
+], ids=["select", "having", "order by"])
+async def test_a_correlated_lookup_of_several_rows_per_group_fails(scott: SlayerQueryEngine, text: str,
+                                                                    conformance: str) -> None:
+    with pytest.raises(error(CARDINALITY_ERROR)) as raised:
+        await run(scott, text, conformance=conformance)
+    assert "sal" in getattr(raised.value, "construct")
+
+
+#: A generated relation, stage or column name.
+_GENERATED = re.compile(r"sql_rel_|sql_stage_|(?<![A-Za-z0-9])_\d+")
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize(("conformance", "refusal"), [(SLAYER, PositionTypingError), (OSSIE, OssieL2RefusalError)])
-async def test_a_subquery_correlated_on_a_grouping_key_stays_refused(scott: SlayerQueryEngine, conformance: str,
-                                                                    refusal: type[Exception]) -> None:
-    with pytest.raises(refusal):
-        await run(scott, "SELECT deptno, SUM(sal) / (SELECT SUM(sal) FROM scott_model.emp x "
-                         "WHERE x.deptno = e.deptno) AS share FROM scott_model.emp e GROUP BY deptno",
-                  conformance=conformance)
+@pytest.mark.parametrize("text", [
+    f"SELECT deptno, SUM(sal) / {JOB_TOTAL} AS r FROM scott_model.emp e GROUP BY deptno",
+    "SELECT deptno, SUM(sal) / (SELECT SUM(sal) FROM scott_model.emp x WHERE x.deptno = e.deptno "
+    "AND x.job = e.job) AS r FROM scott_model.emp e GROUP BY deptno",
+    f"SELECT deptno, SUM(sal) / {DEPT_TOTAL} AS a, SUM(sal) / {JOB_TOTAL} AS b FROM scott_model.emp e "
+    "GROUP BY deptno",
+], ids=["off-key", "a key and an off-key", "two subqueries"])
+async def test_a_correlation_off_the_grouping_keys_is_refused_by_its_written_name(
+        scott: SlayerQueryEngine, text: str, conformance: str, refusal: type[Exception]) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        seal_database(patch)
+        with pytest.raises(refusal) as raised:
+            await run(scott, text, conformance=conformance)
+    message = str(raised.value)
+    assert "e.job" in message
+    assert "e.deptno" not in message
+    assert not _GENERATED.search(message), message
 
 
 # --------------------------------------------------------------------------- #
