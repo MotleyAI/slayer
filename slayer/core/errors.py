@@ -118,6 +118,14 @@ class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
 
 
+class AmbiguousEntityError(EntityResolutionError):
+    """A bare name names members of several datasets."""
+
+
+class UntoldKindError(SlayerError):
+    """``inspect`` cannot tell which kind of entity its reference names."""
+
+
 class MemoryLinkError(SlayerError):
     """A memory text's link does not resolve, resolves ambiguously, or names an unknown anchor."""
 

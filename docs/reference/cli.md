@@ -461,13 +461,13 @@ uvx --from motley-slayer slayer compile --model retail.ossie.yaml --dialect duck
 Show one dataset, field, metric, memory or other item in detail, or several of the same kind at once.
 
 ```text
-slayer inspect [<reference>...] --type <value> [options]
+slayer inspect [<reference>...] [options]
 ```
 
 | Argument or option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, `memory:<id>` or `help:<topic>`. Pass several of the same kind under one `--type`. Omit it to list every dataset, datasource or help topic. |
-| <span style="white-space: nowrap">`--type <value>`</span> | **Required.** The kind of item to show. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
+| <span style="white-space: nowrap">`[<reference>...]`</span> | What to show: a full name (mydb.orders.amount), a bare name, a relationship path, `memory:<id>` or `help:<topic>`. Pass several of the same kind at once. Omit it to list every dataset, datasource or help topic. |
+| <span style="white-space: nowrap">`--type <value>`</span> | The kind of item to show. Leave it out when the reference tells it: inspect then refuses a reference two kinds share. Without a reference it defaults to dataset. One of `datasource`, `dataset`, `field`, `metric`, `aggregation`, `memory`, `semantic_model`, `ontology`, `ontology_mapping`, `help`. |
 | <span style="white-space: nowrap">`--no-compact`</span> | Show everything, memories about the item in full, instead of the short description. |
 | <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `markdown`, `json`. Default: `markdown`. |
 | <span style="white-space: nowrap">`--num-rows <int>`</span> | Sample rows to show, for a dataset. Default: `3`. |
@@ -595,13 +595,16 @@ slayer serve
 slayer serve --port 8080 --storage ./my_data
 slayer serve --storage slayer.db
 
+# Let other machines connect (the server has no sign-in)
+slayer serve --host 0.0.0.0
+
 # Instant demo: add the Jaffle Shop demo database, then serve
 slayer serve --demo
 ```
 
 | Option | Description |
 | --- | --- |
-| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Default: `0.0.0.0`. |
+| <span style="white-space: nowrap">`--host <value>`</span> | Bind address. Pass 0.0.0.0 or a private address to let other machines connect. Default: `127.0.0.1`. |
 | <span style="white-space: nowrap">`--port <int>`</span> | Port number. Default: `5143`. |
 | <span style="white-space: nowrap">`--demo`</span> | Add the Jaffle Shop demo database and its datasets before serving. An existing demo database is reused. |
 | <span style="white-space: nowrap">`--ingest-on-startup`</span> | Ingest every datasource when the server starts (env: `SLAYER_INGEST_ON_STARTUP`). New tables and columns become datasets and fields, and your edits stay. A datasource that fails is reported, and the server starts anyway. See [concepts/ingestion.md](../concepts/ingestion.md). |
