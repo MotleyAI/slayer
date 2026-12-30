@@ -1222,7 +1222,7 @@ class _SelectLowering:
     def relowered(self, relowering: _Relowering) -> None:
         """This query reset to lower again as ``relowering`` says."""
         a = self._args
-        self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
+        self.__init__(owner=a.owner, query=a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
                       empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
                       relowering=relowering, stage=a.stage)
 
@@ -2069,7 +2069,8 @@ class _SelectLowering:
         ``GROUPING(…)`` its integer; the row ``filters`` then ``having``."""
         absent = await self.absent_keys(keys) if self.absent else []
         nulled = frozenset(text for text, reads in self.subqueries.outer.items()
-                           if any(tree == a for _, tree in reads for a in absent))
+                           if text in self.subqueries.after_grouping
+                           and any(tree == a for _, tree in reads for a in absent))
         if nulled:
             raise NullCorrelated(host=self, texts=nulled)
         every = [*keys, *absent]

@@ -995,7 +995,7 @@ def grain_witness(
 def query_grain_witness(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> GrainWitness:
     """``grain_witness`` over the query's population: the one legality predicate every key check calls."""
 
-    def witness(key: ValueKey, grain: Grain) -> Optional[ValueKey]:
+    def witness(*, key: ValueKey, grain: Grain) -> Optional[ValueKey]:
         return grain_witness(
             key=key, grain=grain, host_dataset=scope.population,
             datasets_by_name=bundle.datasets_by_name, bundle=bundle,
@@ -1168,21 +1168,21 @@ def grain_pin_trusted(*, key: ValueKey, grain: Grain, host_dataset: SlayerDatase
 def _trusted_seed(*, grain: Grain, dataset: SlayerDataset, at: KeyPath) -> bool:
     """The grain's leaves at ``at`` cover a key ``dataset`` enforces or constructs."""
     here = _grain_leaves(grain=grain, at=at)
-    return dataset.singleton or is_key_set_unique(
-        key_fields=list(here), unique_key_sets=[*dataset.enforced_keys, *dataset.constructed_keys])
+    return is_key_set_unique(key_fields=list(here), unique_key_sets=[*dataset.enforced_keys, *dataset.constructed_keys])
 
 
 def _path_pin_trusted(
     *, path: KeyPath, grain: Grain, host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
 ) -> bool:
-    """``_path_grain_determined`` over trusted seeds and trusted hops only."""
+    """``_path_grain_determined`` over trusted seeds and trusted hops only; a singleton reached by a keyed hop is
+    pinned only where the hop's source is."""
     try:
         chain = follow(root=host_dataset, path=path, datasets_by_name=datasets_by_name)
     except AmbiguousRelationshipPathError:
         return False
     if path and chain is None:
         return False
-    pinned = _trusted_seed(grain=grain, dataset=host_dataset, at=())
+    pinned = host_dataset.singleton or _trusted_seed(grain=grain, dataset=host_dataset, at=())
     for i, e in enumerate(chain or []):
         tgt = datasets_by_name.get(e.to)
         if tgt is None:
@@ -1192,7 +1192,7 @@ def _path_pin_trusted(
         pinned = (
             e.product == "singleton"
             or _trusted_seed(grain=grain, dataset=tgt, at=path[: i + 1])
-            or ((fk_seed or pinned) and trusted_to_one(edge=e, target_dataset=tgt))
+            or ((fk_seed or pinned) and (tgt.singleton or trusted_to_one(edge=e, target_dataset=tgt)))
         )
     return pinned
 

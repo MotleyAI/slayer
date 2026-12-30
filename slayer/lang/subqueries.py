@@ -6,7 +6,7 @@ tuples of its enclosing query's columns, each a key."""
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -153,6 +153,13 @@ class SubqueryLowering:
         self.tuples: Dict[str, Optional["Tuples"]] = {}
         #: Each subquery's columns of the host's rows it correlates on: as written, and their native value.
         self.outer: Dict[str, List[Tuple[str, Any]]] = {}
+        #: The subqueries read after grouping (outside ``WHERE``): only these read NULL for an absent grouping key.
+        self.after_grouping: Set[str] = set()
+
+    @property
+    def grouped(self) -> bool:
+        """Whether the subquery being lowered reads the host's groups, not its rows before grouping."""
+        return self.host.conjunct is None
 
     async def lower(self, node: Any, binder: Binder, use: Use) -> Any:
         """``node``'s native tree in the host's terms; a value read from the host's rows counts as a field of ``use``.
@@ -191,6 +198,7 @@ class SubqueryLowering:
                                                              negated=negated), use=use)
 
     async def memoized(self, key: Tuple[Any, ...], lower: Any, *, use: Use) -> Any:
+        key = (*key, self.grouped)
         if key not in self.memo:
             self.memo[key] = await lower()
         tree = self.memo[key]
@@ -213,12 +221,14 @@ class SubqueryLowering:
             if self.current not in self.tuples:
                 self.tuples[self.current] = self.host.tuples(query)
             tuples = self.tuples[self.current]
-        nulled = self.current is not None and self.current in self.host.nulled
+        nulled = self.current is not None and self.grouped and self.current in self.host.nulled
         rows = await self.host.owner.subquery_rows(query, scope=self.host.scope, outer=self.host.outer_scope,
                                                    empty=empty or nulled, tuples=tuples)
         if self.current is not None and not nulled:
             found = self.outer.setdefault(self.current, [])
             found.extend(r for r in map(_written, (outer for _alias, outer in rows.keys)) if r not in found)
+            if self.grouped:
+                self.after_grouping.add(self.current)
         return rows
 
     @staticmethod

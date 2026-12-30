@@ -13,7 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import (
-    Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional,
+    Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, NamedTuple, NoReturn, Optional, Protocol,
     Sequence, Set, Tuple, TypeGuard, cast,
 )
 
@@ -249,8 +249,10 @@ def ground_filter_constituents(cj: ValueKey, *, dim_keys: frozenset, query_grain
     return substitute_value_keys(cj, mapping) if mapping else cj
 
 
-#: The first sub-key of a key a grain does not determine (semantics Axiom 5), else ``None``.
-GrainWitness = Callable[[ValueKey, Grain], Optional[ValueKey]]
+class GrainWitness(Protocol):
+    """The first sub-key of ``key`` that ``grain`` does not determine (semantics Axiom 5), else ``None``."""
+
+    def __call__(self, *, key: ValueKey, grain: Grain) -> Optional[ValueKey]: ...
 
 
 def undetermined_partition_keys(
@@ -263,7 +265,7 @@ def undetermined_partition_keys(
         if not (is_partitioned_consumer(n.key) and classes.combined_admits(n, position=position, root=root)):
             continue
         for pk in n.key.partition_keys or ():
-            if witness(pk, grain) is not None:
+            if witness(key=pk, grain=grain) is not None:
                 yield n.key, pk
 
 
@@ -335,7 +337,7 @@ def type_filter_conjunct(
 
 def every_grain_determines(key: ValueKey, *, witness: GrainWitness) -> bool:
     """The empty grain, so every grain, determines ``key`` (Axiom 5): a literal or a singleton's column."""
-    return witness(key, Grain.EMPTY) is None
+    return witness(key=key, grain=Grain.EMPTY) is None
 
 
 def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitness) -> List[ValueKey]:
@@ -348,7 +350,7 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitne
         if k in dim_keys or isinstance(k, AggregateKey):
             return
         if is_row_leaf(k):
-            blockers.extend(() if witness(k, grain) is None else (k,))
+            blockers.extend(() if witness(key=k, grain=grain) is None else (k,))
             return
         for c in _row_ref_children(k):
             _walk(c)
@@ -2635,7 +2637,7 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset, witness: G
     grain = Grain.of(projected_grain_keys)
 
     def determined(leaf: ValueKey) -> bool:
-        return witness(leaf, grain) is None
+        return witness(key=leaf, grain=grain) is None
 
     for root in roots:
         for k in walk_value_keys(root):
@@ -2721,7 +2723,7 @@ def check_transform_partition_keys_in_operand_grain(
                 continue
             operand = operands_grain(k.operands, query_grain=query_grain, active_bucket=active_bucket)
             for pk in k.partition_keys:
-                if witness(pk, operand) is None:
+                if witness(key=pk, grain=operand) is None:
                     continue
                 members = ", ".join(sorted(dotted_key_display(m) for m in operand))
                 raise PartitionKeyError(
@@ -2748,7 +2750,7 @@ def check_window_keys_in_operand_grain(
 
 def _check_window_operands(k: WindowKey, *, grain: Grain, root: Optional[str], witness: GrainWitness) -> None:
     for c in k.children():
-        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(c, grain) is None:
+        if c.phase is not Phase.ROW or isinstance(c, (LiteralKey, StarKey)) or witness(key=c, grain=grain) is None:
             continue
         shown = _window_operand_display(c, root=root)
         raise WindowFunctionError(

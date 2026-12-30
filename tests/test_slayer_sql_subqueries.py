@@ -158,6 +158,7 @@ async def test_more_than_one_row_fails_in_an_aggregated_statement(scott: SlayerQ
 # A subquery correlated on grouping keys in an aggregated statement
 # --------------------------------------------------------------------------- #
 DEPT_TOTAL = "(SELECT SUM(sal) FROM scott_model.emp x WHERE x.deptno = e.deptno)"
+DEPT_COUNT = "(SELECT COUNT(*) FROM scott_model.emp x WHERE x.deptno = e.deptno)"
 JOB_TOTAL = "(SELECT SUM(sal) FROM scott_model.emp x WHERE x.job = e.job)"
 _DEPT_SALS = "(SELECT sal FROM scott_model.emp x WHERE x.deptno = e.deptno)"
 ONES = [(10, 1.0), (20, 1.0), (30, 1.0)]
@@ -223,6 +224,14 @@ GRAND_TOTALS = {
     "having": (
         f"SELECT deptno, COUNT(*) AS n FROM scott_model.emp e GROUP BY ROLLUP(deptno) "
         f"HAVING SUM(sal) / {DEPT_TOTAL} = 1 ORDER BY deptno NULLS LAST", [(10, 3), (20, 5), (30, 6)]),
+    # ``WHERE`` filters rows before grouping: its subquery reads each row's own key in every branch.
+    "where": (
+        "SELECT deptno, COUNT(*) AS n FROM scott_model.emp e WHERE EXISTS (SELECT 1 FROM scott_model.emp x "
+        "WHERE x.deptno = e.deptno) GROUP BY ROLLUP(deptno) ORDER BY deptno NULLS LAST",
+        [(10, 3), (20, 5), (30, 6), (None, 14)]),
+    "where and select": (
+        f"SELECT deptno, {DEPT_COUNT} AS c, COUNT(*) AS n FROM scott_model.emp e WHERE {DEPT_COUNT} > 3 "
+        "GROUP BY ROLLUP(deptno) ORDER BY deptno NULLS LAST", [(20, 5, 5), (30, 6, 6), (None, 0, 11)]),
 }
 
 

@@ -6470,17 +6470,22 @@ class SQLGenerator:
         ))
         return entries, col_by_sid
 
-    @staticmethod
-    def _single_valued(body: exp.Select, *, columns: Sequence[str], values: AbstractSet[str]) -> exp.Select:
+    def _single_valued(self, body: exp.Select, *, columns: Sequence[str], values: AbstractSet[str]) -> exp.Select:
         """``body`` as one row per tuple of its non-``values`` columns, each of ``values`` NULL where the tuple holds
-        several rows."""
+        several rows; a ``Decimal`` value stays carried as the dialect carries one."""
         keys = [c for c in columns if c not in values]
+        carried = {s.alias_or_name for s in body.selects
+                   if isinstance(read := s.unalias(), Expression) and self._dialect.carries_decimal(read)}
         rows = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier("_v")))
         single = exp.EQ(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1))
+
+        def value(c: str) -> Expression:
+            read = exp.Case(ifs=[exp.If(this=single.copy(), true=exp.AnyValue(this=relation_column(c, relation="_v")))])
+            return self._dialect.carry_decimal(read) if c in carried else read
+
         return exp.Select().select(
             *(relation_column(c, relation="_v").as_(c, quoted=True) for c in keys),
-            *(exp.Case(ifs=[exp.If(this=single.copy(), true=exp.AnyValue(this=relation_column(c, relation="_v")))])
-              .as_(c, quoted=True) for c in columns if c in values),
+            *(value(c).as_(c, quoted=True) for c in columns if c in values),
         ).from_(rows).group_by(*(relation_column(c, relation="_v") for c in keys))
 
     def _render_window_aware_split(

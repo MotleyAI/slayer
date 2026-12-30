@@ -820,7 +820,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         lenient = isinstance(key, AggregateKey) or key in _reagg_operand_keys or key in _dimension_transforms
         new_pks = []
         for pk in key.partition_keys or ():
-            if _witness(pk, Grain.EMPTY) is None:
+            if _witness(key=pk, grain=Grain.EMPTY) is None:
                 continue  # constant on the population: it adds no partition (semantics Axiom 5)
             check_partition_rows_keyed(label=label, pk=pk, dataset=_rows_dataset(pk, scope=scope, bundle=bundle))
             # An unattributable aggregate key resolves at the mode gate; a transform's keys
@@ -831,7 +831,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
             settled = default_nested_grains(pk, query_grain=_query_grain, active_bucket=active_td_key, pinned=True)
             is_query_dim = pk in _dim_key_set or pk in _td_key_set or (
                 (isinstance(key, TransformKey) or isinstance(pk, TimeTruncKey))
-                and _witness(settled, _query_grain) is None)
+                and _witness(key=settled, grain=_query_grain) is None)
             bucket = _td_by_source.get(pk)
             check_partition_key_resolves(
                 label=label, pk=pk, is_query_dim=is_query_dim,

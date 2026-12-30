@@ -170,7 +170,7 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     if isinstance(error, RepeatedRowsError) and isinstance(error.repeated, RepeatedRowsWarning):
         restated = repeated_rows_in_sql(error.repeated, conversion)
         return RepeatedRowsError(summary=restated.human_message(), part=error.part, suggestion=restated.fix)
-    error = _correlations_written(error, conversion)
+    error = _correlations_written(error=error, conversion=conversion)
     entry = getattr(error, "entry", None)
     place = conversion.written(entry) if entry is not None else None
     stage = entry.stage if entry is not None else None

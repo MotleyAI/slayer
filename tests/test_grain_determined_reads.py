@@ -34,6 +34,14 @@ KEPT = Table(name="t2", columns=(("k", "INT"), ("name", "TEXT"), ("keep", "INT")
              rows=((1, "a", 1), (1, "bb", 0), (2, "ccc", 1)))
 #: Clean rows under a key the database enforces.
 ENFORCED = Table(name="t3", columns=(("k", "INT"), ("name", "TEXT")), rows=((1, "a"), (2, "ccc")))
+#: A broken key whose rows reach a singleton through a keyed hop: key 1 matches it once and misses it once.
+KEYED = Table(name="u", columns=(("k", "INT"), ("fk", "INT")), rows=((1, 1), (1, 2), (2, 1)))
+#: ``u``'s one-row stage, joined back to ``u`` on ``fk``.
+TO_TOP = [{"name": "top", "population": "u", "metrics": [{"metric": "max(u.fk)", "alias": "d"}]}]
+TOP_EXTENSION = [{"dataset": "u", "relationships": [
+    {"to": "top", "from_columns": ["fk"], "to_columns": ["d"], "cardinality": "many_to_one"}]}]
+#: The clerks' salaries ranked highest first.
+CLERK_RANKS = [(7369, 4), (7876, 2), (7900, 3), (7934, 1)]
 #: The determined read's check that a key's tuple holds one value.
 SINGLE_VALUE = "COUNT(*) = 1"
 
@@ -44,12 +52,15 @@ def _dirty_datasets() -> list[SlayerDataset]:
             SlayerDataset(name="t2", source="t2", data_source=QUERY_DS, primary_key=["k"], filters=["keep = 1"],
                           fields=[*fields, DatasetField(name="keep", datatype=DataType.INTEGER)]),
             SlayerDataset(name="t3", source="t3", data_source=QUERY_DS, primary_key=["k"], enforced_keys=[["k"]],
-                          fields=fields)]
+                          fields=fields),
+            SlayerDataset(name="u", source="u", data_source=QUERY_DS, primary_key=["k"],
+                          fields=[DatasetField(name="k", datatype=DataType.INTEGER),
+                                  DatasetField(name="fk", datatype=DataType.INTEGER)])]
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def dirty(backend: Backend, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
-    async with scott_engine(backend, tmp_path_factory.mktemp(f"dirty_{backend}"), tables=[DIRTY, KEPT, ENFORCED],
+    async with scott_engine(backend, tmp_path_factory.mktemp(f"dirty_{backend}"), tables=[DIRTY, KEPT, ENFORCED, KEYED],
                             datasets=_dirty_datasets()) as engine:
         yield engine
 
@@ -212,6 +223,16 @@ async def test_a_coarser_time_bucket_of_a_member_bucket_is_determined(scott: Sla
         assert str(row["y"])[:10] == f"{str(row['emp.hiredate'])[:4]}-01-01", row
 
 
+@MODULE_LOOP
+@pytest.mark.parametrize("population", [{"population": "emp"}, {}], ids=["explicit", "inferred"])
+async def test_a_transform_over_a_determined_field_ranks_the_filtered_cells_only(
+        scott: SlayerQueryEngine, population: dict[str, Any]) -> None:
+    response = await scott.execute({**population, "dimensions": ["emp.empno"], "filters": ["emp.job = 'CLERK'"],
+                                    "order": [{"field": "emp.empno"}],
+                                    "metrics": [{"metric": "rank(emp.sal, direction='desc')", "alias": "r"}]})
+    assert _rows(response, "emp.empno", "r") == CLERK_RANKS
+
+
 # --------------------------------------------------------------------------- #
 # An untrusted pin
 # --------------------------------------------------------------------------- #
@@ -236,3 +257,18 @@ async def test_a_determined_read_keeps_the_datasets_own_filters(dirty: SlayerQue
     response = await dirty.execute({"dimensions": ["t2.k"], "order": [{"field": "t2.k"}],
                                     "metrics": [{"metric": "length(t2.name) * count(t2.*)", "alias": "m"}]})
     assert _rows(response, "t2.k", "m") == [(1, 1), (2, 3)]
+
+
+@MODULE_LOOP
+async def test_a_query_field_filter_leaves_a_determined_read_unfiltered(dirty: SlayerQueryEngine) -> None:
+    response = await dirty.execute({"dimensions": ["t.k"], "order": [{"field": "t.k"}], "filters": ["t.name = 'a'"],
+                                    "metrics": [{"metric": "length(t.name) * count(t.*)", "alias": "m"}]})
+    assert _rows(response, "t.k", "m") == [(1, None)]
+
+
+@MODULE_LOOP
+async def test_a_singleton_reached_by_a_keyed_hop_reads_null_never_a_repeated_row(dirty: SlayerQueryEngine) -> None:
+    response = await dirty.execute(query=[*TO_TOP, {
+        "population": "u", "dimensions": ["u.k"], "order": [{"field": "u.k"}], "extensions": TOP_EXTENSION,
+        "metrics": [{"metric": "top.d * count(u.*)", "alias": "m"}]}])
+    assert _rows(response, "u.k", "m") == [(1, None), (2, None)]
