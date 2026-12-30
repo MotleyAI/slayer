@@ -261,10 +261,12 @@ LOADER_CASES = [
     pytest.param(MERGED, None, [], "", id="repeated-merge-directives"),
     pytest.param(MERGE_OVERRIDE, None, [], "", id="merge-override"),
     pytest.param(DUP_JSON, "repeated", ["source"], '"source": "orders_archive"', id="json-duplicate"),
-    pytest.param(EQUAL_BY_VALUE, "repeated", ["true"], "data: {1: one, true: yes}", id="keys-equal-by-value"),
+    pytest.param(EQUAL_BY_VALUE, None, [], "", id="keys-equal-by-value"),
     pytest.param(BAD_DATE, "scalar", ["2024-02-30"], "description:", id="unbuildable-date"),
     pytest.param(BAD_INT, "scalar", ["abc"], "description:", id="unbuildable-int"),
 ]
+#: Cases where SLayer's reader deliberately differs from upstream's: a vendor payload's plain key reads as its text.
+UPSTREAM_DIVERGENT = {"keys-equal-by-value"}
 
 
 async def _slayer_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> str | None:
@@ -293,13 +295,21 @@ async def test_loader_case_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             assert names_scalar(reasons, value=needle, line=line), reasons
 
 
-@pytest.mark.parametrize(("text", "verdict", "needles", "at"), LOADER_CASES)
+@pytest.mark.parametrize(("text", "verdict", "needles", "at"),
+                         [case for case in LOADER_CASES if case.id not in UPSTREAM_DIVERGENT])
 async def test_loader_case_matches_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str,
                                             verdict: str | None, needles: list[str], at: str) -> None:
     done = upstream_validate([write(tmp_path / "upstream" / "case.yaml", text)], tmp=tmp_path)
     reasons = await _slayer_refusal(tmp_path, monkeypatch, text)
     assert (reasons is not None) == (done.returncode != 0), done.stdout + done.stderr
     assert (verdict is not None) == (done.returncode != 0)
+
+
+async def test_keys_equal_by_value_in_a_vendor_payload_diverge_from_upstream(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    done = upstream_validate([write(tmp_path / "upstream" / "case.yaml", EQUAL_BY_VALUE)], tmp=tmp_path)
+    assert done.returncode != 0
+    assert await _slayer_refusal(tmp_path, monkeypatch, EQUAL_BY_VALUE) is None
 
 
 # --------------------------------------------------------------------------- #
