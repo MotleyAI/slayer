@@ -20,21 +20,22 @@ from slayer.lang.bind import aggregate_expression
 _NOT_AGGREGATIONS = frozenset({"METRIC", "GROUPING"})
 
 
-def naked_aggregates(tree: Any) -> List[str]:
-    """The duplicate-sensitive aggregates ``tree`` holds outside ``AGG(…)``, as written, in order."""
+def naked_aggregates(tree: Any, *, every: bool = False) -> List[str]:
+    """The duplicate-sensitive aggregates ``tree`` holds outside ``AGG(…)``, as written, in order; ``every``: the
+    others reading a column too."""
     out: List[str] = []
-    _naked(tree, out=out)
+    _naked(tree, out=out, every=every)
     return out
 
 
-def _naked(node: Any, *, out: List[str]) -> None:
+def _naked(node: Any, *, out: List[str], every: bool) -> None:
     if isinstance(node, AggOf) or isinstance(node, SUBQUERY_NODES):
         return
-    if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and not node.distinct \
-            and duplicate_sensitive(node.agg) and _reads_a_column(node):
+    if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and _reads_a_column(node) and (
+            every or not node.distinct and duplicate_sensitive(node.agg)):
         out.append(canonical_metric_text(node))
     for child in _children(node):
-        _naked(child, out=out)
+        _naked(child, out=out, every=every)
 
 
 def _reads_a_column(node: AggCall) -> bool:
