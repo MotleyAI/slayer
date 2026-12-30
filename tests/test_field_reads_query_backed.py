@@ -112,8 +112,9 @@ async def test_a_target_that_cannot_be_planned_fails_only_its_readers(backend: B
         with pytest.raises(UnknownReferenceError, match=r"orders\.amount") as direct:
             await engine.execute({"population": "qb", "dimensions": ["qb.customer_id", "qb.amount_sum"]})
         unread = await engine.execute(NAMES)
+        through = _per_customer("customers.spent")
         with pytest.raises(type(direct.value), match=r"orders\.amount") as through_field:
-            await engine.execute(_per_customer("customers.spent"))
+            await engine.execute(through)
     assert_rows(unread, NAME_ROWS, backend=backend)
     assert "not in source bundle" not in str(through_field.value)
 

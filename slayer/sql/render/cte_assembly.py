@@ -39,7 +39,7 @@ class CteEntry(BaseModel):
 def cte_entry(*, cte: exp.CTE, name: str, depends_on: List[str]) -> CteEntry:
     """A hoisted ``cte`` as an entry named ``name``, keeping its column list, recursion and quoting."""
     alias = cte.args.get("alias")
-    ident = alias.this if isinstance(alias, exp.TableAlias) else None
+    ident = alias.this if isinstance(alias, exp.TableAlias) else alias if isinstance(alias, exp.Identifier) else None
     with_node = cte.parent
     return CteEntry(
         name=name, query=cte.this.copy(), depends_on=depends_on,
@@ -274,7 +274,7 @@ def _rebind_table(table: exp.Table, *, entry: CteEntry) -> Optional[exp.Identifi
     new = exp.to_identifier(entry.name, quoted=old.quoted or None)
     table.set("this", new)
     alias = table.args.get("alias")
-    alias_ident = alias.this if isinstance(alias, exp.TableAlias) else None
+    alias_ident = alias.this if isinstance(alias, exp.TableAlias) else alias if isinstance(alias, exp.Identifier) else None
     if isinstance(alias_ident, exp.Identifier) and _ident_key(alias_ident) != _ident_key(old):
         return None
     select = table.parent_select

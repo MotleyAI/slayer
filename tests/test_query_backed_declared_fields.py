@@ -193,8 +193,9 @@ async def test_a_bare_name_that_is_no_output_column_is_refused(backend: Backend,
 async def test_a_field_with_no_expression_is_refused(backend: Backend, tmp_path: Path,
                                                      fields: tuple[dict[str, Any], ...]) -> None:
     async with _saved(backend, tmp_path) as engine:
+        definition = qb_def(*fields)
         with pytest.raises(ValueError, match="generated"):
-            await save_all(engine, qb_def(*fields))
+            await save_all(engine, definition)
         assert await _stored(engine) is None
 
 
