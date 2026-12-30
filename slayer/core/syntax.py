@@ -6299,7 +6299,7 @@ def _quoted_alias_fix(tokens: Sequence[_Token], *, position: int) -> Optional[st
     if here is None or here.raw == "," or here.word() == "from":
         at -= 1
     word = tokens[at].word() if 0 <= at < len(tokens) else None
-    if word is None or word == "with" or word not in _CLAUSE_WORDS:
+    if word is None or word == "with" or word not in (*_CLAUSE_WORDS, _QUALIFY):
         return None
     for marker, named in zip(tokens, tokens[1:]):
         name = named.raw[1:-1].replace('""', '"') if named.kind == "ident" else named.raw

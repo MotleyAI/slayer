@@ -71,7 +71,7 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
   old behaviours; nav in `zensical.toml` unchanged unless a page is added
 - [x] 5.3 Local test scope (`la-affected-tests`), `poetry run ruff check slayer/ tests/`, `la-typecheck` against the
   baseline, `la-arch-check`, `openspec validate dev-2916-mcp-surface-tuning-round-2-fixes-from-the --strict`
-- [ ] 5.4 Comment on DEV-2926: after this change `AS limit` / `AS nulls` are accepted on every door, so that candidate
+- [x] 5.4 Comment on DEV-2926: after this change `AS limit` / `AS nulls` are accepted on every door, so that candidate
   is closed; the other three stay candidates
 - [ ] 5.5 After the push, send the branch and commit to the DEV-2065 slayer-evals session (found with `ListAgents`) for
   the Opus 5.5 run on `slayer-sql`, the two ablation arms and the hold-out split; note that `c-first-order-cohorts`'

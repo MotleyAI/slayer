@@ -574,7 +574,7 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
             c.name: c.datatype or DataType.STRING for c in conversion.columns})
         if conversion.warnings:
             answered = answered.model_copy(update={"warnings": [*answered.warnings, *conversion.warnings]})
-        return _cut(answered, cap, uncut=dry_run)
+        return _cut(answered, cap, uncut=dry_run or explain)
     limited = _limited(conversion, cap)
     observer = observe or _observer.get()
     if observer is not None:
