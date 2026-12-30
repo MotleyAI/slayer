@@ -236,14 +236,25 @@ def _kind(value: Any) -> type:
 
 def _same(a: Any, b: Any) -> bool:
     """``a == b``, scalar kinds included (``1``, ``1.0`` and ``True`` differ), NaN equal to NaN, mapping order
-    ignored."""
-    if isinstance(a, MutableMapping) and isinstance(b, MutableMapping):
-        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    if _kind(a) is not _kind(b):
-        return False
-    return a == b or (isinstance(a, float) and math.isnan(a) and math.isnan(b))
+    ignored; at any depth, aliases that loop included."""
+    stack, seen = [(a, b)], set()
+    while stack:
+        x, y = stack.pop()
+        if isinstance(x, MutableMapping) and isinstance(y, MutableMapping):
+            if (id(x), id(y)) not in seen:
+                seen.add((id(x), id(y)))
+                if x.keys() != y.keys():
+                    return False
+                stack.extend((x[k], y[k]) for k in x)
+        elif isinstance(x, (list, tuple)) and isinstance(y, (list, tuple)):
+            if (id(x), id(y)) not in seen:
+                seen.add((id(x), id(y)))
+                if len(x) != len(y):
+                    return False
+                stack.extend(zip(x, y))
+        elif _kind(x) is not _kind(y) or not (x == y or (isinstance(x, float) and math.isnan(x) and math.isnan(y))):
+            return False
+    return True
 
 
 _ITEM_KEYS = ("name", "concept")

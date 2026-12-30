@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -269,6 +270,30 @@ def test_reordering_items_named_like_a_yaml_1_2_number_keeps_their_comments() ->
     text = "items:\n- name: 0o10  # c1\n  description: old\n- name: b  # c2\n"
     out = edit_text(text, lambda _doc: {"items": [{"name": "b"}, {"name": "0o10", "description": "old"}]})
     assert out == "items:\n- name: b  # c2\n- name: 0o10  # c1\n  description: old\n"
+
+
+def _nested(depth: int, *, leaf: Any) -> dict[str, Any]:
+    root: dict[str, Any] = {}
+    node = root
+    for _ in range(depth):
+        node["a"] = [{}]
+        node = node["a"][0]
+    node["v"] = leaf
+    return root
+
+
+@pytest.mark.parametrize(("leaf", "same"), [(1, True), (True, False)], ids=["equal", "kind-differs"])
+def test_comparing_data_deeper_than_the_recursion_limit_reaches_its_leaves(leaf: Any, same: bool) -> None:
+    depth = sys.getrecursionlimit() * 2
+    assert document_text._same(_nested(depth, leaf=1), _nested(depth, leaf=leaf)) is same
+
+
+def test_comparing_aliases_that_loop_ends() -> None:
+    a: list[Any] = []
+    a.append(a)
+    b: list[Any] = []
+    b.append(b)
+    assert document_text._same(a, b)
 
 
 def test_an_edit_beside_a_nan_keeps_its_comment() -> None:
