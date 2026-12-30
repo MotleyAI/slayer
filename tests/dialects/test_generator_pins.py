@@ -3,7 +3,6 @@ compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot re
 
 from __future__ import annotations
 
-import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -19,6 +18,7 @@ from sqlglot.generator import _DISPATCH_CACHE, Generator
 import slayer.sql.dialects as dialects
 from slayer.sql.dialects import SQLGLOT_NAMES, PostgresDialect, SqlDialect, get_dialect
 from slayer.sql.dialects.sqlite import register_sqlite_udfs
+from slayer.storage.sqlite_conn import open_connection
 
 #: Pinned node → a statement holding it, rendered on every other dialect. Every pin needs one.
 SAMPLES: dict[type[exp.Expr], str] = {
@@ -210,12 +210,9 @@ def test_a_sqlite_date_addition_clamps_at_month_end_on_every_build(
     """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
     added = exp.DateAdd(this=exp.column("d"), expression=amount, unit=exp.var(unit) if unit else None)
     row = exp.select(exp.Literal.string(start).as_("d")).subquery("t")
-    connection = sqlite3.connect(":memory:")
-    register_sqlite_udfs(connection)
-    try:
+    with open_connection(":memory:") as connection:
+        register_sqlite_udfs(connection)
         assert connection.execute(exp.select(added).from_(row).sql("sqlite")).fetchone() == (moved,)
-    finally:
-        connection.close()
 
 
 @pytest.mark.parametrize(("sql", "value"), [

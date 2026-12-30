@@ -102,6 +102,7 @@ VERSION_READERS: tuple[str, ...] = (
     "tests/test_comparison_matrix.py",
     CONTRACT_TEST,
     "tests/test_datasource_snowflake.py",
+    "tests/test_dev2171_bound_variables.py",
     "tests/test_dev2220_deprecation_catalogue.py",
     "tests/test_dialect_driver_facts.py",
     "tests/test_docs_duckdb_install.py",
