@@ -551,20 +551,22 @@ class _Reduction:
             parts = self.own_parts(node)
             if parts is None:
                 return None
-            if metric:
-                return DottedRef(parts=(self.out, *parts))
-            head = parts[0]
-            if len(parts) == 1:
-                if head in self.columns:
-                    return Ref(name=head)
-                return DottedRef(parts=(self.out, head)) if self.resolution.name(head) is not None else None
-            if len(parts) == 2 and self.definition.row_definition == "base" and parts[1] in self.base_fields \
-                    and head == self.resolution.members[0].alias:
-                return Ref(name=self.base_fields[parts[1]])
-            if self.resolution.member(head) is not None:
-                return DottedRef(parts=(self.read_edge(head), *parts[1:]))
-            return DottedRef(parts=parts)
+            return DottedRef(parts=(self.out, *parts)) if metric else self.row_reference(parts)
         return respell_references(text, respell=respell)
+
+    def row_reference(self, parts: tuple[str, ...]) -> Any:
+        """A reference of an own field or a filter in the reading's namespace; ``None`` to keep it."""
+        head = parts[0]
+        if len(parts) == 1:
+            if head in self.columns:
+                return Ref(name=head)
+            return DottedRef(parts=(self.out, head)) if self.resolution.name(head) is not None else None
+        base = self.resolution.members[0].alias if self.definition.row_definition == "base" else None
+        if len(parts) == 2 and head == base and parts[1] in self.base_fields:
+            return Ref(name=self.base_fields[parts[1]])
+        if self.resolution.member(head) is not None:
+            return DottedRef(parts=(self.read_edge(head), *parts[1:]))
+        return DottedRef(parts=parts)
 
     def declare(self) -> None:
         """The reading's declared fields: each own and flattened field that is no column of its row stage, then one

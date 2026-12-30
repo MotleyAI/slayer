@@ -39,7 +39,7 @@ class CteEntry(BaseModel):
 def cte_entry(*, cte: exp.CTE, name: str, depends_on: List[str]) -> CteEntry:
     """A hoisted ``cte`` as an entry named ``name``, keeping its column list, recursion and quoting."""
     alias = cte.args.get("alias")
-    ident = alias.this if isinstance(alias, exp.TableAlias) else alias if isinstance(alias, exp.Identifier) else None
+    ident = alias.this if isinstance(alias, exp.TableAlias) else None
     with_node = cte.parent
     return CteEntry(
         name=name, query=cte.this.copy(), depends_on=depends_on,
@@ -238,7 +238,8 @@ def _entry_key(entry: CteEntry) -> str:
 def _source_key(source: exp.Expr) -> Optional[str]:
     """The key a FROM/JOIN source is referenced by: its alias, else a table's name."""
     alias = source.args.get("alias")
-    ident = alias.this if isinstance(alias, exp.TableAlias) else alias if isinstance(alias, exp.Identifier) else None
+    # A derived table may carry its alias as a bare identifier.
+    ident = alias.this if isinstance(alias, exp.TableAlias) else alias
     if ident is None and isinstance(source, exp.Table):
         ident = source.this
     return _ident_key(ident) if isinstance(ident, exp.Identifier) else None
@@ -274,7 +275,7 @@ def _rebind_table(table: exp.Table, *, entry: CteEntry) -> Optional[exp.Identifi
     new = exp.to_identifier(entry.name, quoted=old.quoted or None)
     table.set("this", new)
     alias = table.args.get("alias")
-    alias_ident = alias.this if isinstance(alias, exp.TableAlias) else alias if isinstance(alias, exp.Identifier) else None
+    alias_ident = alias.this if isinstance(alias, exp.TableAlias) else None
     if isinstance(alias_ident, exp.Identifier) and _ident_key(alias_ident) != _ident_key(old):
         return None
     select = table.parent_select

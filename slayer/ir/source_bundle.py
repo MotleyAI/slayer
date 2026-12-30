@@ -400,6 +400,14 @@ def _dataset_field_of(c: StageField) -> DatasetField:
     return field if c.written is None else field.written_as(*c.written)
 
 
+def _read_fields(columns: List[DatasetField], *, saved: Optional[SlayerDataset]) -> List[DatasetField]:
+    """A stage's output ``columns``, then the declared fields of ``saved``, each unresolved and in place of a column
+    of its name."""
+    derived = [f.unresolved() for f in saved.declared_fields] if saved is not None else []
+    shadowed = {f.name for f in derived}
+    return [*(f for f in columns if f.name not in shadowed), *derived]
+
+
 def dataset_from_stage_schema(
     *,
     name: str,
@@ -429,10 +437,8 @@ def dataset_from_stage_schema(
         fields=[_stage_field(_dataset_field_of(c), native=field_sql.get(c.name)) for c in schema.fields],
     )
     declared = list(saved.relationships) if saved is not None else []
+    fields = _read_fields(dataset.fields, saved=saved)
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
-    derived = [f.unresolved() for f in saved.declared_fields] if saved is not None else []
-    shadowed = {f.name for f in derived}
-    fields = [*(f for f in dataset.fields if f.name not in shadowed), *derived]
     _check_relationship_keys(dataset_name=name, fields=fields, relationships=declared)
     names = {f.name for f in fields}
     # A declared edge named like a carried alias is read in its place.

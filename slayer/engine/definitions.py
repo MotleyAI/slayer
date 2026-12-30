@@ -371,30 +371,46 @@ def _resolved_field(
     form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
     if form.native:
         return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
-    if (read := column_reading(form.text)) is not None:
-        if reading.closed:
-            try:
-                _check_output_column(read[0], field=field.name, dataset=dataset, live=live)
-            except FieldExpressionError as exc:
-                return field.with_binding_error(exc)
-        column = exp.column(exp.to_identifier(read[0], quoted=True if read[1] else None))
-        return field.with_native(column.sql(dialect=dialect_for_ds_type(ds_type).sqlglot_name))
-    dialect = dialect_for_ds_type(ds_type)
     try:
-        carried = _Carried.of(form.text, field=field.name)
-        native = portable_native(carried.text if carried else form.text, field=field.name, dataset=dataset,
-                                 datasets=datasets, ds_type=ds_type, live=live, reading=reading,
-                                 lists=carried.lists if carried else None)
-        windowed = holds_window(native, dialect=dialect.sqlglot_name)
-        if carried is not None:
-            native = carried.restored(native)
-            if reading.variables is not None:
-                native = bind_mode_a(native, reading.variables, dialect=dialect,
-                                     field=f"Field {field.name!r} expression")
+        if (read := column_reading(form.text)) is not None:
+            return _reading_column(field, column=read, dataset=dataset, ds_type=ds_type, live=live, reading=reading)
+        return _reading_portable(field, text=form.text, dataset=dataset, datasets=datasets, ds_type=ds_type,
+                                 live=live, reading=reading)
     except VariableError as exc:  # it reads a variable, or a field reading one, that has no value
         return field.with_binding_error(exc)
     except SlayerError as exc:  # a stored definition that cannot resolve fails only its readers
         return field.with_binding_error(_naming_field(exc, field=field.name))
+
+
+def _reading_column(
+    field: DatasetField, *, column: tuple[str, bool], dataset: SlayerDataset, ds_type: str | None, live: ColumnTypes,
+    reading: Reading,
+) -> DatasetField:
+    """``field`` reading the one source ``column`` (name, quoted) its definition names."""
+    if reading.closed:
+        try:
+            _check_output_column(column[0], field=field.name, dataset=dataset, live=live)
+        except FieldExpressionError as exc:
+            return field.with_binding_error(exc)
+    read = exp.column(exp.to_identifier(column[0], quoted=True if column[1] else None))
+    return field.with_native(read.sql(dialect=dialect_for_ds_type(ds_type).sqlglot_name))
+
+
+def _reading_portable(
+    field: DatasetField, *, text: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
+    live: ColumnTypes, reading: Reading,
+) -> DatasetField:
+    """``field`` running portable ``text`` as the datasource's own SQL, its ``{var}`` bound under ``reading``."""
+    dialect = dialect_for_ds_type(ds_type)
+    carried = _Carried.of(text, field=field.name)
+    native = portable_native(carried.text if carried else text, field=field.name, dataset=dataset,
+                             datasets=datasets, ds_type=ds_type, live=live, reading=reading,
+                             lists=carried.lists if carried else None)
+    windowed = holds_window(native, dialect=dialect.sqlglot_name)
+    if carried is not None:
+        native = carried.restored(native)
+        if reading.variables is not None:
+            native = bind_mode_a(native, reading.variables, dialect=dialect, field=f"Field {field.name!r} expression")
     return field.with_native(native, windowed=windowed, states_nulls=True)
 
 

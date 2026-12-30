@@ -1028,17 +1028,15 @@ def _definition_peers(bundle: ResolvedSourceBundle) -> List[SlayerDataset]:
 def bind_read_datasets(bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any]) -> ResolvedSourceBundle:
     """``bundle`` with its population and every dataset it reads, query-backed ones included, bound under ``layers``
     from their unbound definitions, which it keeps for a stage that rebinds under its own. A Mode-A surface or saved
-    metric lacking a value carries its ``binding_error`` to where it is read; the population's own ``sql``,
-    ``filters`` and portable field expressions raise here, another dataset's portable field expressions stay
-    unbound."""
+    metric lacking a value carries its ``binding_error`` to where it is read; the population's own ``sql`` and
+    ``filters`` raise here. A portable field expression is bound where it is resolved."""
     unbound = dict(bundle.unbound_datasets)
     rebuilt: Dict[str, SlayerDataset] = {}
 
-    def bound(dataset: SlayerDataset, *, population: bool = False) -> SlayerDataset:
-        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt,
-                           population=population)
+    def bound(dataset: SlayerDataset) -> SlayerDataset:
+        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt)
 
-    population = None if bundle.population is None else bound(bundle.population, population=True)
+    population = None if bundle.population is None else bound(bundle.population)
     if population is not None and population.binding_error is not None:
         raise population.binding_error
 
@@ -1057,7 +1055,7 @@ def bind_read_datasets(bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any
 
 def _bound_read(
     dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle,
-    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset], population: bool,
+    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset],
 ) -> SlayerDataset:
     """``dataset`` bound under ``layers`` from its unbound definition, recorded in ``unbound`` and ``rebuilt``."""
     stored = unbound.get(dataset.name)
