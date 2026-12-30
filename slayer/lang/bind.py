@@ -472,17 +472,19 @@ class Binder:
                 raise member
             return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
         if self.source.joined and self.datasets is not None and len(found.rest) > 1:
-            elements = None if found.qualified else self._list_elements(
-                reference_names(node), written=written, use=use, enclosing=enclosing)
-            if elements is not None:
-                return elements
-            return await self._headed(node, datasets=self.datasets, written=written, use=use, enclosing=enclosing)
+            return await self._headed(node, qualified=found.qualified, datasets=self.datasets, written=written,
+                                      use=use, enclosing=enclosing)
         return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
                                 enclosing=enclosing)
 
-    async def _headed(self, node: Ref | DottedRef, *, datasets: Datasets, written: str, use: Use,
+    async def _headed(self, node: Ref | DottedRef, *, qualified: bool, datasets: Datasets, written: str, use: Use,
                       enclosing: Optional[str]) -> Any:
-        """A path headed by a dataset one joined relation reaches: the same path from that relation's alias."""
+        """On a joined source, ``<list>.value``, else a path headed by a dataset one joined relation reaches: the same
+        path from that relation's alias."""
+        elements = None if qualified else self._list_elements(reference_names(node), written=written, use=use,
+                                                              enclosing=enclosing)
+        if elements is not None:
+            return elements
         dataset = self.source.dataset
         also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
         path = await resolve_path(source=self.source, names=reference_names(node), datasets=datasets,
