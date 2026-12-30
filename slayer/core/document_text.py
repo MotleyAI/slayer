@@ -234,26 +234,31 @@ def _kind(value: Any) -> type:
     return next((k for k in _KINDS if isinstance(value, k)), type(value))
 
 
+def _pairs_below(a: Any, b: Any) -> list[tuple[Any, Any]] | None:
+    """The pairs ``_same`` compares next for ``a`` and ``b``; ``None`` when they differ here."""
+    if isinstance(a, MutableMapping) and isinstance(b, MutableMapping):
+        return [(a[k], b[k]) for k in a] if a.keys() == b.keys() else None
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return list(zip(a, b)) if len(a) == len(b) else None
+    if _kind(a) is _kind(b) and (a == b or (isinstance(a, float) and math.isnan(a) and math.isnan(b))):
+        return []
+    return None
+
+
 def _same(a: Any, b: Any) -> bool:
     """``a == b``, scalar kinds included (``1``, ``1.0`` and ``True`` differ), NaN equal to NaN, mapping order
     ignored; at any depth, aliases that loop included."""
     stack, seen = [(a, b)], set()
     while stack:
         x, y = stack.pop()
-        if isinstance(x, MutableMapping) and isinstance(y, MutableMapping):
-            if (id(x), id(y)) not in seen:
-                seen.add((id(x), id(y)))
-                if x.keys() != y.keys():
-                    return False
-                stack.extend((x[k], y[k]) for k in x)
-        elif isinstance(x, (list, tuple)) and isinstance(y, (list, tuple)):
-            if (id(x), id(y)) not in seen:
-                seen.add((id(x), id(y)))
-                if len(x) != len(y):
-                    return False
-                stack.extend(zip(x, y))
-        elif _kind(x) is not _kind(y) or not (x == y or (isinstance(x, float) and math.isnan(x) and math.isnan(y))):
+        if (id(x), id(y)) in seen:
+            continue
+        if isinstance(x, (MutableMapping, list, tuple)):
+            seen.add((id(x), id(y)))
+        below = _pairs_below(x, y)
+        if below is None:
             return False
+        stack.extend(below)
     return True
 
 
