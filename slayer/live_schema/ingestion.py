@@ -1545,17 +1545,20 @@ def _reads(persisted_col: DatasetField, fresh_col: DatasetField, *, dialect: Sql
     return persisted_col.is_base and _spelling(persisted_col, dialect=dialect) == _spelling(fresh_col, dialect=dialect)
 
 
-def _live_key_lands_whole(*, persisted: SlayerDataset, fresh: SlayerDataset, live_name: dict[str, str],
+def _covered(field: DatasetField, *, covered: set[str], dialect: SqlDialect | None) -> bool:
+    """Whether the live column of fresh ``field`` is already a stored field's live column."""
+    return _spelling(field, dialect=dialect) in covered
+
+
+def _live_key_lands_whole(*, persisted: SlayerDataset, fresh: SlayerDataset, covered: set[str],
                           dialect: SqlDialect | None) -> bool:
     """Whether a keyless dataset takes the live primary key: each member is a stored base field reading it, or new."""
     if persisted.primary_key:
         return False
     readers = {_spelling(c, dialect=dialect) for c in persisted.fields if c.is_base}
-    matched = {c.name for c in persisted.fields} | set(live_name.values())
     key = [c for c in fresh.fields if c.name in fresh.primary_key]
     return bool(key) and all(
-        (spelled := _spelling(c, dialect=dialect)) in readers or (c.name not in matched and spelled not in matched)
-        for c in key
+        _spelling(c, dialect=dialect) in readers or not _covered(c, covered=covered, dialect=dialect) for c in key
     )
 
 
@@ -1618,18 +1621,17 @@ def _additive_merge_existing(
     Exceptions: SQLite INT→DOUBLE/TEXT widening, a TEXT field re-typed to its live list, empty-field
     gap-fills, and a non-None ``source_kind`` refresh.
     """
-    persisted_names = {c.name for c in persisted.fields}
     live_name = _persisted_live_names(persisted, dialect=dialect)
+    covered = set(live_name.values())
     # The primary key is gap-filled whole or not at all; a key the dataset has is never changed.
-    fill_key = _live_key_lands_whole(persisted=persisted, fresh=fresh, live_name=live_name, dialect=dialect)
+    fill_key = _live_key_lands_whole(persisted=persisted, fresh=fresh, covered=covered, dialect=dialect)
     field_merge = _merge_persisted_fields(
         persisted=persisted, fresh=fresh, live_name=live_name, sqlite_widen_enabled=sqlite_widen_enabled,
         dialect=dialect,
     )
     merged_fields = field_merge.fields
 
-    matched = persisted_names | set(live_name.values())
-    fresh_new = [c for c in fresh.fields if c.name not in matched and _spelling(c, dialect=dialect) not in matched]
+    fresh_new = [c for c in fresh.fields if not _covered(c, covered=covered, dialect=dialect)]
     new_cols = _case_free_new_fields(
         fresh_new, taken=[*(c.name for c in merged_fields), *(m.name for m in persisted.metrics if m.name)],
         dataset=persisted.name, dialect=dialect,
