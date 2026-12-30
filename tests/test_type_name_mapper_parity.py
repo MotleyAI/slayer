@@ -23,7 +23,7 @@ _CASES = [
     ("NUMERIC(10,2)", sa.NUMERIC(10, 2), DataType.FLOAT),
     ("NUMERIC", sa.NUMERIC(), DataType.FLOAT),
     ("DOUBLE PRECISION", postgresql.DOUBLE_PRECISION(), DataType.FLOAT),
-    ("MONEY", postgresql.MONEY(), DataType.FLOAT),
+    ("MONEY", postgresql.MONEY(), DataType.DECIMAL),
     ("VARCHAR(10)", sa.VARCHAR(10), DataType.STRING),
     ("BOOLEAN", sa.BOOLEAN(), DataType.BOOLEAN),
     ("DATE", sa.DATE(), DataType.DATE),

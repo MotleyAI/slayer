@@ -231,6 +231,27 @@ A column is named after the metric as written, never after the population: `orde
 `orders.order_total_sum`, `orders.total_revenue`. Arguments are part of the name:
 `percentile(orders.order_total, p=0.95)` is `orders.order_total_percentile_p_0_95`.
 
+#### Past an alias of a joined population
+
+When the [population joins datasets](queries.md#population), a path can continue past an alias: `o.customers.name`,
+`count(o.customers.*)`. It follows the relationships of the alias's dataset in both directions, so over
+`stores s` joined to `orders o`, `count(s.orders.*)` follows the orders' relationship to stores backwards.
+
+A metric past an alias counts the rows that alias's rows reach, each once. Here the join keeps the Brooklyn store's
+orders, so the query counts the customers who ordered there.
+
+```json
+{
+  "population": {
+    "dataset": "orders", "alias": "o",
+    "joins": [{"type": "inner", "dataset": "stores", "alias": "s", "on": "o.store_id = s.id AND s.name = 'Brooklyn'"}]
+  },
+  "metrics": ["count(o.customers.*)"]
+}
+```
+
+A filter or a dimension on another alias restricts or groups the metric through the joined rows.
+
 ### Choosing a root dataset
 
 The [population](queries.md#population) is the root of a query. `recommend-population` picks one for a list of

@@ -138,7 +138,7 @@ name: orders_overview
 composite:
   base: {dataset: orders, fields: [status], metrics: [count, total_amount]}
   members:
-    - {dataset: customers, 'on': {customer_id: customer_id}, cardinality: many_to_one, fields: [region], metrics: []}
+    - {dataset: customers, on: {customer_id: customer_id}, cardinality: many_to_one, fields: [region], metrics: []}
 fields:
   - {name: status, expression: orders.status}
   - {name: region, expression: customers.region}

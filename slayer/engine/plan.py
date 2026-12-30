@@ -744,8 +744,8 @@ class _StagePlanner:
             if strict and (n in self.state.spliced or n in self.state.schemas)
         }
         reads |= set(self.joined_reads.get(query.name or "", ()))
-        reads |= {c.rows.name for n in reads if n in self.state.schemas
-                  for c in self.state.schemas[n].carried_aliases}
+        reads |= {r.name for n in reads if n in self.state.schemas
+                  for c in self.state.schemas[n].carried_aliases for r in (c.rows, *c.rows.all_carried_rows)}
         return reads
 
     def _stamped_schema(self, schema: StageSchema, *, query: SlayerQuery, owner: Optional[str]) -> StageSchema:

@@ -501,7 +501,7 @@ def stage_bundle_with_siblings(
             f"Stage identities {clashes} collide with datasets in the source bundle; "
             f"stage identities must be minted apart from dataset names."
         )
-    carried = [r for d in (source_dataset, *synths) for r in d.carried_rows]
+    carried = list({r.name: r for d in (source_dataset, *synths) for r in d.all_carried_rows}.values())
     own = {source_dataset.name, *(r.name for r in carried)}
     referenced = (
         [source_dataset]

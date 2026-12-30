@@ -47,7 +47,7 @@ _PG_ROWS = [
     (_row("c", 26), ResultColumnType(type=DataType.INTEGER, db_type="oid")),
     (_row("c", 700), ResultColumnType(type=DataType.FLOAT, db_type="real")),
     (_row("c", 701), ResultColumnType(type=DataType.FLOAT, db_type="double precision")),
-    (_row("c", 790), ResultColumnType(type=DataType.FLOAT, db_type="money")),
+    (_row("c", 790), ResultColumnType(type=DataType.DECIMAL, db_type="money")),
     (_row("c", 1700, precision=10, scale=0), ResultColumnType(type=DataType.INTEGER, db_type="numeric(10,0)")),
     (_row("c", 1700, precision=10, scale=2), ResultColumnType(type=DataType.FLOAT, db_type="numeric(10,2)")),
     (_row("c", 1700), ResultColumnType(type=DataType.FLOAT, db_type="numeric")),

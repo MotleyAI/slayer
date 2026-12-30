@@ -10,7 +10,12 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Callable, Mapping, Optional, Tuple
 
-from slayer.core.enums import OBSERVED_VALUE_AGGREGATIONS, DataType
+from slayer.core.enums import (
+    FLOAT_PLAIN_AGGREGATIONS,
+    FLOAT_SOURCE_UNIT_AGGREGATIONS,
+    OBSERVED_VALUE_AGGREGATIONS,
+    DataType,
+)
 from slayer.core.errors import SlayerError
 from slayer.core.format import NumberFormat
 from slayer.core.keys import (
@@ -168,16 +173,20 @@ class SlotTyping:
 
     def preserves_native_type(self, key: ValueKey, data_type: DataType) -> bool:
         """Whether a cast would erase ``key``'s database type: a value over untyped fields, or a numeric one reading a
-        field of an exact-numeric database type."""
+        field of an exact-numeric database type other than through an aggregate computing a ``Float``."""
         if data_type is DataType.OPAQUE and self.native(key):
             return True
         if data_type not in (DataType.DECIMAL, DataType.FLOAT) or self._population is None:
             return False
-        return any(
-            is_exact_numeric_db_type(getattr(dataset_field(
-                dataset=self._population, datasets_by_name=self._datasets, key=k), "db_type", None))
-            for k in walk_value_keys(key) if isinstance(k, (FieldKey, FieldSqlKey))
-        )
+        return self._reads_exact_field(key, population=self._population)
+
+    def _reads_exact_field(self, key: ValueKey, *, population: SlayerDataset) -> bool:
+        if isinstance(key, AggregateKey) and key.agg.lower() in _FLOAT_AGGREGATIONS:
+            return False
+        if isinstance(key, (FieldKey, FieldSqlKey)):
+            field = dataset_field(dataset=population, datasets_by_name=self._datasets, key=key)
+            return is_exact_numeric_db_type(getattr(field, "db_type", None))
+        return any(self._reads_exact_field(child, population=population) for child in key.children())
 
     def list_element(self, key: ValueKey) -> Optional[DataType]:
         """The element type of a list-valued ``key`` (``OPAQUE`` when it cannot be told); ``None`` for a scalar."""
@@ -321,10 +330,13 @@ def scope_zoned_timestamp(*, scope: DatasetScope, bundle: ResolvedSourceBundle) 
     return holds
 
 
+_FLOAT_AGGREGATIONS = FLOAT_SOURCE_UNIT_AGGREGATIONS | FLOAT_PLAIN_AGGREGATIONS
+
+
 def metric_key_preserves_native_type(*, dataset: SlayerDataset, key: ValueKey) -> bool:
-    """Whether an aggregate's inferred type would erase exact DB precision."""
+    """Whether an aggregate's inferred type would erase exact DB precision; never for one computing a ``Float``."""
     name = _local_aggregate_source_name(key)
-    if name is None:
+    if name is None or (isinstance(key, AggregateKey) and key.agg.lower() in _FLOAT_AGGREGATIONS):
         return False
     col = dataset.get_field(name)
     if col is None:
