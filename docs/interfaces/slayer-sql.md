@@ -341,10 +341,11 @@ SELECT deptno, AVG(SUM(sal) PER (job)) AS avg_job_payroll FROM scott_model.emp G
 | Key | Fills from |
 |-----|------------|
 | `deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept)` | The query's distinct non-NULL values. |
+| `deptno WITH FILL FROM dept.deptno` | The field's values, kept by the statement's filters on its dataset. |
 | `dept.deptno WITH FILL` | The field's own values. |
 | `date_trunc('year', time_spine.timestamp) WITH FILL` | The time spine, within the statement's bounds on `time_spine.timestamp`. |
 
-A fill never adds a result row.
+A `PER` fill never adds a result row. A `GROUP BY` key takes the same forms and lists every value as a row.
 
 **`PARTITION BY EXCLUDING`.** `SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING job)` partitions by the statement's
 groups less `job`. It works only on a window over aggregates.

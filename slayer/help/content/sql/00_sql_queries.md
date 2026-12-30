@@ -85,8 +85,9 @@ QUALIFY RANK() OVER (PARTITION BY EXCLUDING customers.name ORDER BY SUM(orders.a
 ## Aggregates of aggregates: PER and WITH FILL
 
 `AVG(SUM(orders.amount) PER (customers.name))` sums per customer inside each group, then averages those sums. A
-`PER` key `WITH FILL` also counts the key's values that have no rows, as 0 or NULL; a fill never adds a result
-row.
+`PER` key `WITH FILL` also counts the key's values that have no rows, as 0 or NULL, and adds no result row.
+`GROUP BY k WITH FILL` lists every value of `k` as a row; `WITH FILL FROM customers.id` takes that field's values
+under the statement's filters on `customers`, `WITH FILL FROM (<query>)` the query's one column.
 
 ```sql
 SELECT customers.regions.name AS region, AVG(SUM(orders.amount) PER (customers.name)) AS avg_customer_total

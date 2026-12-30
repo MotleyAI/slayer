@@ -8280,6 +8280,7 @@ class TestGetResultColumnTypesSql:
             mock_ds.name = "test"
             # Real attribute, not an auto-Mock: it feeds the cache key's credential digest, which hashes it.
             mock_ds.credentials_json = None
+            mock_ds.resolve_env_vars.return_value = mock_ds
             with patch.object(engine, "_resolve_datasource", new_callable=AsyncMock, return_value=mock_ds):
                 captured_sql = []
 
@@ -8333,6 +8334,7 @@ class TestGetResultColumnTypesSql:
 
         # Real attribute, not an auto-Mock: it feeds the cache key's credential digest, which hashes it.
         mock_ds.credentials_json = None
+        mock_ds.resolve_env_vars.return_value = mock_ds
         with patch.object(engine, "_resolve_datasource", new_callable=AsyncMock, return_value=mock_ds):
             async def capture_types(probe):
                 return {

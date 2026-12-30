@@ -630,7 +630,7 @@ def _bq_connection(dataset_id: str | None, description: str | None = "ds desc"):
 
 async def _describe(*, connection: Any, datasource: DatasourceConfig, schema: str | None) -> str | None:
     client = _HookClient(datasource=datasource, connection=connection)
-    return await _fetch_schema_description(client=client, datasource=datasource, schema=schema)
+    return await _fetch_schema_description(client=client, schema=schema)
 
 
 class TestFetchBigQueryDatasetDescription:

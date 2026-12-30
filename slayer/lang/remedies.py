@@ -54,8 +54,8 @@ _SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                          f"{_rest(r)}."),
     RemedyKind.PARTITION_BUCKET: lambda r: (f"Group by the bucket {_subject(r)} as {_BUCKET}, or partition by one of: "
                                             f"{_rest(r)}."),
-    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a row, read FROM a dataset holding every value, or group "
-                                       "by a date_trunc('<unit>', timestamp) bucket of time_spine."),
+    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a row, group by the key WITH FILL [FROM (<query>)], or "
+                                       "read FROM a dataset holding every value."),
     RemedyKind.SPLIT_OR_GROUP: lambda r: f"{_SPLIT.capitalize()}, or add {_all(r)} to GROUP BY.",
     RemedyKind.GROUP_OR_AGGREGATE: lambda r: f"Add {_all(r)} to GROUP BY, or aggregate it.",
     RemedyKind.WRAP_IN_AGGREGATE: lambda r: (f"Wrap it in an aggregate (e.g. SUM({_subject(r)}), AVG({_subject(r)})), "
