@@ -45,7 +45,7 @@ from slayer.core.errors import (
 from slayer.core.minting import mint
 from slayer.core.markdown import link_targets
 from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
-from slayer.core.format import encode_json, encode_text, read_parameters
+from slayer.core.format import encode_json, read_parameters
 from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
@@ -2485,86 +2485,124 @@ def _run_statement(args: argparse.Namespace, *, variables: dict | None, engine: 
     _print_query_result(args, result)
 
 
-def _print_box(result: SlayerResponse) -> None:
-    """The rows as a table with borders: numbers to the right, long text cut to fit a terminal."""
-    top, middle, bottom = "┌┬┐", "├┼┤", "└┴┘"  # each: left corner, joint, right corner
-    horizontal, vertical, ellipsis = "─", "│", "…"
-    min_text_width = 12
+_BOX_MIN_TEXT_WIDTH = 12
+_BOX_ELLIPSIS = "…"
+#: What a box cell writes as an escape, so each row is one line and reads left to right.
+_BOX_ESCAPED = re.compile(r"[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
+                          r"\N{LEFT-TO-RIGHT EMBEDDING}-\N{RIGHT-TO-LEFT OVERRIDE}"
+                          r"\N{LEFT-TO-RIGHT ISOLATE}-\N{POP DIRECTIONAL ISOLATE}]")
 
-    def width_of(text: str) -> int:
-        """Terminal cells: 2 for a wide character, 0 for a combining one."""
-        width = 0
-        for char in text:
-            if unicodedata.category(char) in ("Mn", "Me", "Cf"):
-                continue
-            width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
-        return width
 
-    def one_line(text: str) -> str:
-        """Control characters as escapes: a line break as ``\\n``."""
-        return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda match: repr(match[0]).strip("'"), text)
+def _box_width(text: str) -> int:
+    """Terminal cells: 2 for a wide character, 0 for a combining one."""
+    width = 0
+    for char in text:
+        if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return width
 
-    def is_number(value: object) -> bool:
-        return isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool)
 
-    def cut(text: str, width: int) -> str:
-        if width_of(text) <= width:
-            return text
-        kept = ""
-        room = width - width_of(ellipsis)
-        for char in text:
-            room -= width_of(char)
-            if room < 0:
-                break
-            kept += char
-        return kept + ellipsis
+def _box_escape(text: str) -> str:
+    """Control, bidi and line-separator characters as escapes: a line break as ``\\n``."""
+    return _BOX_ESCAPED.sub(lambda match: repr(match[0]).strip("'"), text)
 
-    def pad(text: str, width: int, to_right: bool) -> str:
-        space = " " * (width - width_of(text))
-        return space + text if to_right else text + space
 
-    def line(cells: list[str]) -> str:
-        padded = [pad(text=cut(text=cell, width=width), width=width, to_right=number)
-                  for cell, width, number in zip(cells, widths, numeric)]
-        return f"{vertical} " + f" {vertical} ".join(padded) + f" {vertical}"
+def _box_is_number(value: object) -> bool:
+    return isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool)
 
-    def border(corners: str) -> str:
-        left, joint, right = corners
-        return left + joint.join(horizontal * (width + 2) for width in widths) + right
 
-    names = [one_line(name) for name in result.columns]
+def _box_cut(text: str, width: int) -> str:
+    if _box_width(text) <= width:
+        return text
+    kept = ""
+    room = width - _box_width(_BOX_ELLIPSIS)
+    for char in text:
+        room -= _box_width(char)
+        if room < 0:
+            break
+        kept += char
+    return kept + _BOX_ELLIPSIS
+
+
+def _box_line(cells: list[str], widths: list[int], numeric: list[bool]) -> str:
+    padded = []
+    for cell, width, number in zip(cells, widths, numeric):
+        text = _box_cut(text=cell, width=width)
+        space = " " * (width - _box_width(text))
+        padded.append(space + text if number else text + space)
+    return "│ " + " │ ".join(padded) + " │"
+
+
+def _box_border(corners: str, widths: list[int]) -> str:
+    """``corners``: the left corner, the joint and the right corner."""
+    left, joint, right = corners
+    return left + joint.join("─" * (width + 2) for width in widths) + right
+
+
+def _box_columns(result: SlayerResponse, names: list[str],
+                 rows: list[list[str]]) -> tuple[list[bool], list[int], list[int]]:
+    """Per column: whether it holds numbers, its width, and the least width it may shrink to."""
     values = result.positional_rows()
-    rows = [[one_line(encode_text(value)) for value in row] for row in values]
-
-    # Per column: whether it holds numbers, its width, and the least width it may shrink to.
     numeric, widths, least = [], [], []
     for i, (name, number_format) in enumerate(zip(names, result.column_formats())):
+        column = [row[i] for row in values]
+        cells = [row[i] for row in rows]
         # With --formatted, a column with a number format already holds text.
-        numeric.append(number_format is not None or all(row[i] is None or is_number(row[i]) for row in values))
-        widths.append(max(width_of(name), *(width_of(row[i]) for row in rows)))
-        if numeric[i]:
-            least.append(widths[i])
-        else:
-            # A text column may still hold some numbers, which are never cut.
-            numbers = [width_of(cells[i]) for cells, row in zip(rows, values) if is_number(row[i])]
-            least.append(min(widths[i], max(width_of(name), min_text_width, *numbers)))
+        number = number_format is not None or all(value is None or _box_is_number(value) for value in column)
+        width = max(_box_width(name), *(_box_width(cell) for cell in cells))
+        # A text column may still hold some numbers, which are never cut.
+        numbers = [_box_width(cell) for cell, value in zip(cells, column) if _box_is_number(value)]
+        numeric.append(number)
+        widths.append(width)
+        least.append(width if number else min(width, max(_box_width(name), _BOX_MIN_TEXT_WIDTH, *numbers)))
+    return numeric, widths, least
 
-    if sys.stdout.isatty():
-        borders = 3 * len(widths) + 1
-        room = shutil.get_terminal_size().columns - borders
-        # Lower one shared limit until the table fits, or until text is at its least width.
-        limit = max(room, min_text_width)
-        while sum(widths) > room and limit >= min_text_width:
-            widths = [max(smallest, min(width, limit)) for width, smallest in zip(widths, least)]
-            limit -= 1
 
-    print(border(top))
-    print(line(names))
-    print(border(middle))
+def _box_fit(widths: list[int], least: list[int]) -> list[int]:
+    """On a terminal, lower one shared limit until the table fits, or until text is at its least width."""
+    if not sys.stdout.isatty():
+        return widths
+    room = shutil.get_terminal_size().columns - (3 * len(widths) + 1)
+    limit = max(room, _BOX_MIN_TEXT_WIDTH)
+    while sum(widths) > room and limit >= _BOX_MIN_TEXT_WIDTH:
+        widths = [max(smallest, min(width, limit)) for width, smallest in zip(widths, least)]
+        limit -= 1
+    return widths
+
+
+def _print_box(result: SlayerResponse) -> None:
+    """The rows as a table with borders: numbers to the right, long text cut to fit a terminal."""
+    names = [_box_escape(name) for name in result.columns]
+    rows = [[_box_escape(cell) for cell in cells] for cells in result.text_rows()]
+    numeric, widths, least = _box_columns(result=result, names=names, rows=rows)
+    widths = _box_fit(widths=widths, least=least)
+    print(_box_border(corners="┌┬┐", widths=widths))
+    print(_box_line(cells=names, widths=widths, numeric=numeric))
+    print(_box_border(corners="├┼┤", widths=widths))
     for row in rows:
-        print(line(row))
-    print(border(bottom))
+        print(_box_line(cells=row, widths=widths, numeric=numeric))
+    print(_box_border(corners="└┴┘", widths=widths))
     print(f"{result.row_count} row(s)")
+
+
+def _print_text_result(args: argparse.Namespace, result: SlayerResponse) -> None:
+    """A result as text: a box, or `` | ``-separated lines, which an --explain plan always uses."""
+    if args.explain:
+        print(f"SQL:\n{result.sql}\n")
+        print("Query Plan:")
+    if not result.data and not result.rows:
+        print("No results.")
+        return
+    if args.format == "box" and not args.explain:
+        _print_box(result)
+        return
+    print(" | ".join(result.columns))
+    print(" | ".join("-" * len(c) for c in result.columns))
+    for cells in result.text_rows():
+        print(" | ".join(cells))
+    if not args.explain:
+        print(f"\n{result.row_count} row(s)")
 
 
 def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> None:
@@ -2581,23 +2619,7 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
         positional = getattr(args, "result_binding", None) == ResultBinding.SQL.value
         print(encode_json({"columns": result.columns, "rows": result.rows} if positional else result.data, indent=2))
     else:
-        if args.explain:
-            print(f"SQL:\n{result.sql}\n")
-            print("Query Plan:")
-        if not result.data and not result.rows:
-            print("No results.")
-            return
-        if args.format == "box" and not args.explain:
-            _print_box(result)
-            return
-        header = " | ".join(result.columns)
-        separator = " | ".join("-" * len(c) for c in result.columns)
-        print(header)
-        print(separator)
-        for cells in result.text_rows():
-            print(" | ".join(cells))
-        if not args.explain:
-            print(f"\n{result.row_count} row(s)")
+        _print_text_result(args=args, result=result)
 
 
 #: What a scratch datasource name is minted from.

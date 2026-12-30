@@ -150,6 +150,15 @@ def test_control_characters_are_written_as_escapes() -> None:
     assert lines[3] == "│ one\\ntwo\\t\\x1b[31m │"
 
 
+def test_bidi_and_line_separator_characters_are_written_as_escapes() -> None:
+    lines = _lines(_response({"a": "x\N{RIGHT-TO-LEFT OVERRIDE}y\N{LINE SEPARATOR}z\N{LEFT-TO-RIGHT ISOLATE}", "n": 1}))
+    assert lines[3] == "│ x\\u202ey\\u2028z\\u2066 │ 1 │"
+
+
+def test_an_emoji_joiner_is_kept() -> None:
+    assert "\N{ZERO WIDTH JOINER}" in _lines(_response({"a": "\N{MAN}\N{ZERO WIDTH JOINER}\N{WOMAN}"}))[3]
+
+
 def test_a_line_break_in_a_name_is_written_as_an_escape() -> None:
     lines = _lines(_response({"a\nb": "x"}))
     assert len(lines) == 6
