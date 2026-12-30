@@ -48,7 +48,7 @@
 - [x] 3.1 R1: `slayer/sql/root_scope.py` takes a comprehension's variable as a `Column` or an `Identifier`; audit
   every other reader of `exp.Comprehension` (for example `slayer/sql/dialects/duckdb.py`). Verify: 2.2 R1 and the
   R1 tests in design › Context pass on 30.20 and on the newest release.
-- [ ] 3.2 R2, R4: find each cause and make the reader shape-agnostic. Verify: their tests pass on both releases.
+- [x] 3.2 R2, R4: find each cause and make the reader shape-agnostic. Verify: their tests pass on both releases.
 - [x] 3.3 R3: the SQL client refuses a `TABLE` lead on every release, naming it. Verify: 2.2 R3 and
   `test_write_statement_refused` pass on both releases.
 - [x] 3.4 R5: the facade reads a signed literal with or without `exp.Pos`. Verify: 2.2 R5 and the facade test pass on
@@ -56,10 +56,10 @@
 
 ## 4. Emission
 
-- [ ] 4.1 For each E-row, a live run of the newest spelling and of the 30.20 spelling on its Tier-1 database; pick
+- [x] 4.1 For each E-row, a live run of the newest spelling and of the 30.20 spelling on its Tier-1 database; pick
   per design decision 8 and record the outcome on the tracker issue. Verify: one recorded outcome per row; stop and
   ask on a row where neither spelling is correct.
-- [ ] 4.2 Pin each row in `slayer/sql/dialects/`: in the dialect's hook where possible, otherwise as a generator
+- [x] 4.2 Pin each row in `slayer/sql/dialects/`: in the dialect's hook where possible, otherwise as a generator
   `TRANSFORMS` entry through one idempotent installer that drops `_DISPATCH_CACHE` and fails at import when those
   internals are missing, and, for a flag only some parser in range sets, as a parser pin (design decisions 6, 16).
   Verify: every test in 2.1, 2.3 and 2.4 passes on 30.20 and on the
@@ -79,12 +79,12 @@
 
 ## 6. CI
 
-- [ ] 6.1 `latest-deps.yml`: the floor leg on the existing leg's Python matrix, reading the floor from
+- [x] 6.1 `latest-deps.yml`: the floor leg on the existing leg's Python matrix, reading the floor from
   `pyproject.toml`. Verify: 2.5's floor tests pass.
-- [ ] 6.2 `latest-deps.yml`: the `workflow_dispatch` input `sqlglot` (a release, or `all`), a discovery job that
+- [x] 6.2 `latest-deps.yml`: the `workflow_dispatch` input `sqlglot` (a release, or `all`), a discovery job that
   emits the JSON matrix, a test job over `fromJSON(…)` on every supported Python, and a summary job that fails if any
   release failed. Verify: 2.5's dispatch tests pass.
-- [ ] 6.3 Remove `sqlglot-latest` from `nightly.yml` (its gate, record job, `changes` output and paths), its rows in
+- [x] 6.3 Remove `sqlglot-latest` from `nightly.yml` (its gate, record job, `changes` output and paths), its rows in
   `.github/workflows/README.md`, and `ci.yml`'s pointer. Verify: 2.5's removal tests pass and `nightly.yml` still
   parses.
 
@@ -92,7 +92,7 @@
 
 - [x] 7.1 `architecture/system.arc42.md` §3: add item 18 verbatim from design decision 5. Verify: `poetry run
   la-arch-check` passes.
-- [ ] 7.2 Run the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`,
+- [x] 7.2 Run the enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`,
   `poetry run basedpyright` against its baseline) and `poetry run ruff check slayer/ tests/`. Verify: all pass.
 - [ ] 7.3 Dispatch `latest-deps.yml` with `sqlglot=all` on this change's head. Verify: every release passes on every
   Python; link the run in the PR.
