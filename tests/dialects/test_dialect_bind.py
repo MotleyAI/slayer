@@ -10,7 +10,7 @@ from sqlglot.expressions.core import Expression
 
 from slayer.core.minting import may_be_minted
 from slayer.sql.dialects.athena import AthenaDialect
-from slayer.sql.dialects.base import SqlDialect, bind_name
+from slayer.sql.dialects.base import BoundStep, SqlDialect, bind_name
 from slayer.sql.dialects.postgres import PostgresDialect
 from slayer.sql.dialects.presto import PrestoDialect
 from slayer.sql.dialects.redshift import RedshiftDialect
@@ -78,7 +78,8 @@ def test_bind_replaces_only_its_name(dialect: SqlDialect) -> None:
     assert reads
     for read in reads:
         lam = read.find_ancestor(exp.Lambda)
-        assert lam is not None and name.name in {p.name for p in lam.expressions}
+        assert lam is not None
+        assert name.name in {p.name for p in lam.expressions}
 
 
 @pytest.mark.parametrize("dialect", [*_INLINE, *_LAMBDA], ids=lambda d: type(d).__name__)
@@ -128,3 +129,63 @@ def test_presto_family_nested_binds_read_their_own_names(dialect: SqlDialect) ->
     params = [p.name for lam in out.find_all(exp.Lambda) for p in lam.expressions]
     assert sorted(params) == sorted({outer.name, inner.name}), sql
     sqlglot.parse_one(sql, read=dialect.sqlglot_name)
+
+
+def _chain() -> tuple[list[BoundStep], Expression]:
+    """``a = sentinel_col + 1``, ``b = a * 2``, ``c = a + b``; body ``c - a``: ``2 * sentinel_col + 2``."""
+    a = bind_name(exp.column("sentinel_col"))
+    b = bind_name(exp.column("sentinel_col"), a)
+    c = bind_name(exp.column("sentinel_col"), a, b)
+    steps = [
+        BoundStep(name=a, value=exp.Add(this=exp.column("sentinel_col"), expression=exp.Literal.number(1))),
+        BoundStep(name=b, value=exp.Mul(this=a.copy(), expression=exp.Literal.number(2))),
+        BoundStep(name=c, value=exp.Add(this=a.copy(), expression=b.copy())),
+    ]
+    return steps, exp.Sub(this=c.copy(), expression=a.copy())
+
+
+@pytest.mark.parametrize("dialect", _INLINE, ids=lambda d: type(d).__name__)
+def test_default_bind_steps_write_each_value_at_each_read(dialect: SqlDialect) -> None:
+    steps, body = _chain()
+    out = dialect.bind_steps(steps, body)
+    assert _names(out) == {"sentinel_col"}
+    got = duckdb.execute(f"SELECT {out.sql(dialect='duckdb')} FROM (SELECT 5 AS sentinel_col)").fetchall()
+    assert got == [(12,)]
+
+
+@pytest.mark.parametrize("dialect", [*_INLINE, *_LAMBDA], ids=lambda d: type(d).__name__)
+def test_bind_steps_never_mutate_their_inputs(dialect: SqlDialect) -> None:
+    steps, body = _chain()
+    before = ([s.value.sql() for s in steps], body.sql())
+    dialect.bind_steps(steps, body)
+    assert ([s.value.sql() for s in steps], body.sql()) == before
+
+
+@pytest.mark.parametrize("dialect", _LAMBDA, ids=lambda d: type(d).__name__)
+def test_presto_family_bind_steps_hold_each_value_once_in_no_nested_lambda(dialect: SqlDialect) -> None:
+    steps, body = _chain()
+    out = dialect.bind_steps(steps, body)
+    sql = out.sql(dialect=dialect.sqlglot_name)
+    assert sql.count("sentinel_col") == 1, sql
+    assert sql.count("+ 1") == 1, sql
+    assert sql.count("* 2") == 1, sql
+    assert all(not list(lam.this.find_all(exp.Lambda)) for lam in out.find_all(exp.Lambda)), sql
+    assert not {s.name.name for s in steps} & _names(out), sql
+    sqlglot.parse_one(sql, read=dialect.sqlglot_name)
+
+
+@pytest.mark.parametrize("dialect", _LAMBDA, ids=lambda d: type(d).__name__)
+def test_presto_family_bind_steps_carry_only_values_read_later(dialect: SqlDialect) -> None:
+    steps, body = _chain()
+    out = dialect.bind_steps(steps, body)
+    rows = [r for r in out.find_all(exp.Anonymous) if r.name.upper() == "ROW"]
+    # a, then (a, b), then (a, c): b is read by no later step and not by the body.
+    assert sorted(len(r.expressions) for r in rows) == [1, 2, 2], out.sql(dialect=dialect.sqlglot_name)
+
+
+@pytest.mark.parametrize("dialect", _LAMBDA, ids=lambda d: type(d).__name__)
+def test_presto_family_bind_steps_of_one_step_bind_it(dialect: SqlDialect) -> None:
+    name = bind_name(exp.column("a"))
+    body = exp.Add(this=name.copy(), expression=exp.Literal.number(1))
+    one = dialect.bind_steps([BoundStep(name=name, value=exp.column("a"))], body)
+    assert one == dialect.bind(exp.column("a"), body, name=name)

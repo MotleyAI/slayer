@@ -47,6 +47,7 @@ from slayer.sql.dialects.base import (
     ascii_lower,
     at_time_zone,
     case,
+    either,
     fresh_name,
     is_not_null,
     is_null,
@@ -58,9 +59,11 @@ from slayer.sql.dialects.base import (
     NativeFn,
     ReadOnlyEngineArgs,
     ServerProfile,
+    ShiftedDigits,
     SqlDialect,
     TransactionMode,
     set_statement,
+    with_shifted_digits,
 )
 from slayer.sql.dialects.connection import refusal, require, unverified_tls, url_flag, url_option
 from slayer.sql.dialects.drivers import refuse_unsupported_driver
@@ -113,8 +116,6 @@ _CASE_SENSITIVE = "enable_case_sensitive_identifier"
 _SUPER_OID = 4000
 _PLAIN_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)$"
 _EXPONENT_DECIMAL = r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)[eE][+-]?[0-9]+$"
-#: Zeros an exponent shift pads with at most: past it the value overflows, or rounds to zero, at any precision.
-_SHIFT_PAD_LIMIT = 40
 #: ``DECIMAL`` with no precision is ``DECIMAL(18, 0)``; at most ``DECIMAL(38, s)``.
 _DEFAULT_PRECISION, _MAX_PRECISION = 18, 38
 _VARCHAR_MAX_BYTES = 65535
@@ -497,37 +498,6 @@ class RedshiftDialect(SqlDialect):
             return self._decimal_text_try_cast(as_text(value), to)
         return text_try_cast(value, to)
 
-    @staticmethod
-    def _exponent_plain(text: Expression) -> Expression:
-        """Exponent-form numeric text (``-1.2345E1``) as plain decimal text (``-12.345``); NULL for other text. Each
-        part reads the text once: nested copies would grow the SQL exponentially."""
-        upper = exp.Upper(this=text.copy())
-        mantissa = anon("SPLIT_PART", upper, lit("E"), lit(1))
-        power = exp.TryCast(this=anon("SPLIT_PART", upper, lit("E"), lit(2)), to=exp.DataType.build("INT"))
-        unsigned = anon("LTRIM", mantissa, lit("+-"))
-        whole = anon("SPLIT_PART", unsigned, lit("."), lit(1))
-        digits = exp.DPipe(this=whole, expression=anon("SPLIT_PART", unsigned, lit("."), lit(2)))
-        point = exp.Add(this=anon("LEN", whole), expression=power)
-
-        def zeros(count: Expression) -> Expression:
-            return anon("REPEAT", lit("0"), anon("LEAST", anon("GREATEST", count, lit(0)), lit(_SHIFT_PAD_LIMIT)))
-
-        def length(value: Expression) -> Expression:
-            return anon("LEN", value)
-
-        shifted = case(
-            (exp.LTE(this=point.copy(), expression=lit(0)),
-             exp.DPipe(this=exp.DPipe(this=lit("0."), expression=zeros(exp.Neg(this=exp.Paren(this=point.copy())))),
-                       expression=digits.copy())),
-            (exp.GTE(this=point.copy(), expression=length(digits)),
-             exp.DPipe(this=digits.copy(), expression=zeros(exp.Sub(this=point.copy(), expression=length(digits))))),
-            default=exp.DPipe(this=exp.DPipe(this=anon("LEFT", digits, point), expression=lit(".")),
-                              expression=exp.Substring(this=digits.copy(), start=exp.Add(this=point.copy(),
-                                                                                       expression=lit(1)),
-                                                       length=length(digits))))
-        sign = case((exp.EQ(this=anon("LEFT", mantissa, lit(1)), expression=lit("-")), lit("-")), default=lit(""))
-        return exp.DPipe(this=sign, expression=shifted)
-
     def _decimal_text_try_cast(self, text: Expression, to: exp.DataType) -> Expression:
         """Decimal text (an exponent allowed) as ``DECIMAL(p, s)``, rounded half away from zero; NULL for other text
         or past ``p``. Redshift's own ``TRY_CAST`` raises on non-numeric text and past 38 digits, so only the integer
@@ -536,33 +506,39 @@ class RedshiftDialect(SqlDialect):
         precision, scale = (params + [_DEFAULT_PRECISION, 0][len(params):])[:2]
         stripped = exp.Trim(this=text.copy())
         exponent = self.build_regexp_like(stripped, parse_regex(_EXPONENT_DECIMAL), False)
-        trimmed = case((exponent, self._exponent_plain(stripped)), default=stripped.copy())
-        negative = exp.EQ(this=anon("LEFT", trimmed, lit(1)), expression=lit("-"))
-        # Each part reads the text once: nested copies would grow the SQL exponentially.
-        whole = anon("LTRIM", self.native("SPLIT_PART", anon("LTRIM", trimmed, lit("+-")), lit("."), lit(1)), lit("0"))
-        fraction = self.native("SPLIT_PART", trimmed, lit("."), lit(2))
-        kept = anon("RPAD", fraction, lit(scale), lit("0"))
-        digits = exp.DPipe(this=exp.Coalesce(this=exp.Nullif(this=whole.copy(), expression=lit("")),
-                                             expressions=[lit("0")]),
-                           expression=exp.DPipe(this=lit("."), expression=kept.copy()) if scale else lit(""))
-        sign = case((negative.copy(), lit("-")), default=lit(""))
-        truncated = exp.TryCast(this=exp.DPipe(this=sign, expression=digits), to=to.copy())
-        whole_digits = anon("LEN", whole)
-        rounds_up = exp.GTE(this=exp.Substring(this=fraction.copy(), start=lit(scale + 1), length=lit(1)),
-                            expression=lit("5"))
-        largest = exp.And(
-            this=exp.EQ(this=whole_digits.copy(), expression=lit(precision - scale)),
-            expression=exp.EQ(this=anon("REPLACE", exp.DPipe(this=whole.copy(), expression=kept.copy()), lit("9"),
-                                        lit("")), expression=lit("")))
-        unit = exp.Literal.number(f"{Decimal(1).scaleb(-scale):f}")
-        step = case((negative.copy(), exp.Neg(this=unit.copy())), default=unit)
-        rounded = exp.Cast(this=exp.Add(this=truncated.copy(), expression=step), to=to.copy())
-        plain = self.build_regexp_like(trimmed.copy(), parse_regex(_PLAIN_DECIMAL), False)
-        return case((exp.Not(this=plain), exp.Null()),
-                    (exp.GT(this=whole_digits.copy(), expression=lit(precision - scale)), exp.Null()),
-                    (exp.Not(this=rounds_up), truncated),
-                    (largest, exp.Null()),
-                    default=rounded)
+        plain = either(exponent.copy(), self.build_regexp_like(stripped, parse_regex(_PLAIN_DECIMAL), False))
+        negative = exp.EQ(this=anon("LEFT", stripped, lit(1)), expression=lit("-"))
+
+        def rounded(shifted: ShiftedDigits) -> Expression:
+            # Each part is read a fixed few times: the shift's parts are written out at each read.
+            whole = anon("LTRIM", case(
+                (exponent, exp.Substring(this=shifted.padded.copy(), start=lit(1), length=shifted.point.copy())),
+                default=self.native("SPLIT_PART", anon("LTRIM", stripped, lit("+-")), lit("."), lit(1))), lit("0"))
+            fraction = case(
+                (exponent.copy(), exp.Substring(this=shifted.padded.copy(),
+                                                start=exp.Add(this=shifted.point.copy(), expression=lit(1)),
+                                                length=lit(scale + 1))),
+                default=self.native("SPLIT_PART", stripped, lit("."), lit(2)))
+            kept = anon("RPAD", fraction, lit(scale), lit("0"))
+            digits = exp.DPipe(this=exp.Coalesce(this=exp.Nullif(this=whole.copy(), expression=lit("")),
+                                                 expressions=[lit("0")]),
+                               expression=exp.DPipe(this=lit("."), expression=kept) if scale else lit(""))
+            sign = case((negative.copy(), lit("-")), default=lit(""))
+            truncated = exp.TryCast(this=exp.DPipe(this=sign, expression=digits), to=to.copy())
+            rounds_up = exp.GTE(this=exp.Substring(this=fraction.copy(), start=lit(scale + 1), length=lit(1)),
+                                expression=lit("5"))
+            unit = exp.Literal.number(f"{Decimal(1).scaleb(-scale):f}")
+            largest = exp.Literal.number(("9" * (precision - scale) or "0") + ("." + "9" * scale if scale else ""))
+            # The largest value rounds up past ``p``: NULL, never a sum overflowing 38 digits.
+            overflowing = case((rounds_up, case((negative.copy(), exp.Neg(this=largest.copy())), default=largest)))
+            step = case((rounds_up.copy(), case((negative.copy(), exp.Neg(this=unit.copy())), default=unit)),
+                        default=lit(0))
+            sum_ = exp.Add(this=exp.Nullif(this=truncated, expression=overflowing), expression=step)
+            return case((exp.Not(this=exp.Paren(this=plain)), exp.Null()),
+                        (exp.GT(this=anon("LEN", whole), expression=lit(precision - scale)), exp.Null()),
+                        default=exp.Cast(this=sum_, to=to.copy()))
+
+        return with_shifted_digits(self, exp.Upper(this=stripped.copy()), rounded)
 
     def build_decimal_cast(
         self, value: Expression, to: exp.DataType, *, precision: int, scale: int, source: Optional[DataType],

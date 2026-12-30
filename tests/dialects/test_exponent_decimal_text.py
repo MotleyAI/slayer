@@ -64,14 +64,18 @@ def _cast(dialect: _NoTextExponent, text: str, precision: int, scale: int, *, tr
 
 
 def _value(dialect: _NoTextExponent, text: str, precision: int, scale: int, *, try_: bool = False) -> object:
-    return duckdb.execute(f"SELECT {_cast(dialect, text, precision, scale, try_=try_).sql(dialect='duckdb')}").fetchone()[0]
+    row = duckdb.execute(f"SELECT {_cast(dialect, text, precision, scale, try_=try_).sql(dialect='duckdb')}").fetchone()
+    assert row is not None
+    return row[0]
 
 
 def _failure(dialect: _NoTextExponent, text: str, precision: int, scale: int) -> str:
     statement = f"SELECT {_cast(dialect, text, precision, scale).sql(dialect='duckdb')}"
     with pytest.raises(duckdb.Error) as failed:
         duckdb.execute(statement)
-    return re.sub(r"\d+", "0", re.sub(r"'[^']*'|\"[^\"]*\"", "''", str(failed.value).splitlines()[0]))
+    # DuckDB names the column a cast reads: here a lambda's parameter.
+    first = re.sub(r" when casting from source column \S+$", "", str(failed.value).splitlines()[0])
+    return re.sub(r"\d+", "0", re.sub(r"'[^']*'|\"[^\"]*\"", "''", first))
 
 
 _PAD = "0" * 40
@@ -144,6 +148,23 @@ def test_try_cast_of_text_that_is_no_number_is_null(dialect: _NoTextExponent, te
 def test_an_exponent_without_digits_is_null_where_empty_text_reads_as_zero(cls: type[_NoTextExponent],
                                                                             text: str) -> None:
     assert _value(cls(), text, 10, 2, try_=True) is None
+
+
+class _ConjoinedIntegerText(_NoTextExponent):
+    """Integer text as a conjunction, as SQL Server's ``LIKE`` form is."""
+
+    def integer_text(self, text: Expression) -> Expression:
+        return exp.And(this=exp.NEQ(this=exp.Trim(this=text.copy()), expression=exp.Literal.string("")),
+                       expression=super().integer_text(text))
+
+
+@pytest.mark.parametrize("text", ["1ex", "1e1x", "1e-x"])
+def test_cast_of_an_exponent_that_is_no_integer_fails_where_integer_text_is_a_conjunction(text: str) -> None:
+    """The cast refuses the text as written, never a shifted reading of it."""
+    statement = f"SELECT {_cast(_ConjoinedIntegerText(), text, 10, 2).sql(dialect='duckdb')}"
+    with pytest.raises(duckdb.ConversionException, match=f'"{text.upper()}"'):
+        duckdb.execute(statement)
+    assert _value(_ConjoinedIntegerText(), text, 10, 2, try_=True) is None
 
 
 @pytest.mark.parametrize("text", ["e1", "1.2.3e1", "+-1e1"])

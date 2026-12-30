@@ -281,66 +281,115 @@ def case(*branches: tuple[Expression, Expression], default: Optional[Expression]
     return exp.Case(ifs=[exp.If(this=c, true=v) for c, v in branches], default=default)
 
 
-#: Zeros a shift pads with at most: past it the value overflows, or rounds to zero, at any DECIMAL precision.
+#: Zeros padding each side of a shift's digits: past them the value overflows, or rounds to zero, at any precision.
 _SHIFT_PAD_LIMIT = 40
+_SHIFT_PAD = "0" * _SHIFT_PAD_LIMIT
+#: An exponent's magnitude at most: any larger one shifts past the pad all the same.
+_EXPONENT_LIMIT = 999_999_999
 #: Rounding a finite double past this many digits keeps it; this far left of the point it is 0.
 _DOUBLE_DECIMAL_EXPONENT = 308
 
 
-def _exponent_shifted(text: Expression, *, convert: Callable[[Expression, exp.DataType], Expression],
-                      repeat: Callable[[Expression, Expression], Expression]) -> Expression:
-    """Upper-case exponent-form numeric text (``-1.2345E1``) as plain decimal text (``-12.345``), digit for digit."""
-    def sub(of: Expression, start: Expression, length: Expression) -> Expression:
-        return exp.Substring(this=of.copy(), start=start, length=length)
+def bind_name(*within: Expr) -> exp.Column:
+    """A minted column name for ``SqlDialect.bind``, spelled by no identifier of ``within``."""
+    return exp.column(fresh_name("v", *within))
 
-    def at(of: Expression, char: str) -> Expression:
-        return exp.StrPosition(this=of.copy(), substr=lit(char))
 
-    def length(of: Expression) -> Expression:
-        return exp.Length(this=of.copy())
+class ShiftedDigits(BaseModel):
+    """Exponent text's digits between two runs of ``_SHIFT_PAD_LIMIT`` zeros, and where its point falls in them."""
 
-    def plus(a: Expression, b: Expression) -> Expression:
-        return exp.Add(this=a, expression=b)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    def minus(a: Expression, b: Expression) -> Expression:
-        return exp.Sub(this=a, expression=b)
+    #: The upper-case text itself.
+    text: Expression
+    negative: Expression
+    #: The digits, padded both sides.
+    padded: Expression
+    #: How many characters of ``padded`` precede the point: at least 1, at most all but 1.
+    point: Expression
+    #: The length of ``padded``.
+    width: Expression
+    #: Not exponent text: no digits, a second point, or no integer exponent.
+    malformed: Expression
 
-    def zeros(count: Expression) -> Expression:
-        # Clamped both ways: a branch not taken may still be folded.
-        capped = case((exp.LT(this=count.copy(), expression=lit(0)), lit(0)),
-                      (exp.GT(this=count.copy(), expression=lit(_SHIFT_PAD_LIMIT)), lit(_SHIFT_PAD_LIMIT)),
-                      default=count.copy())
-        return repeat(lit("0"), capped)
 
-    def concat(*parts: Expression) -> Expression:
-        return exp.Concat(expressions=[p.copy() for p in parts])
+def _at(of: Expression, char: str) -> Expression:
+    return exp.StrPosition(this=of.copy(), substr=lit(char))
 
-    mark = at(text, "E")
-    mantissa = sub(text, lit(1), minus(mark.copy(), lit(1)))
-    exponent = sub(text, plus(mark.copy(), lit(1)), length(text))
-    power = convert(exponent, exp.DataType.build("INT"))
-    head = sub(mantissa, lit(1), lit(1))
-    signed = exp.In(this=head.copy(), expressions=[lit("-"), lit("+")])
-    sign = case((exp.EQ(this=head.copy(), expression=lit("-")), lit("-")), default=lit(""))
-    body = case((signed, sub(mantissa, lit(2), length(mantissa))), default=mantissa.copy())
-    dot = at(body, ".")
-    no_dot = exp.EQ(this=dot.copy(), expression=lit(0))
-    whole = case((no_dot, body.copy()), default=sub(body, lit(1), minus(dot.copy(), lit(1))))
-    fraction = case((no_dot.copy(), lit("")), default=sub(body, plus(dot.copy(), lit(1)), length(body)))
-    digits = concat(whole, fraction)
-    point = plus(length(whole), power)
-    shifted = case(
-        (exp.LTE(this=point.copy(), expression=lit(0)), concat(lit("0."), zeros(exp.Neg(this=exp.Paren(this=point.copy()))), digits)),
-        (exp.GTE(this=point.copy(), expression=length(digits)), concat(digits, zeros(minus(point.copy(), length(digits))))),
-        default=concat(sub(digits, lit(1), point.copy()), lit("."), sub(digits, plus(point.copy(), lit(1)), length(digits))),
-    )
-    # No digits (``E1``, ``.E1``), a second point or sign, or no exponent digits (``1E``, ``1E-``: SQL Server reads
-    # them as 0): the text as is, which the cast refuses.
-    malformed = either(exp.EQ(this=length(digits), expression=lit(0)),
-                       *(exp.GT(this=at(digits, c), expression=lit(0)) for c in ".+-"),
-                       exp.In(this=exponent.copy(), expressions=[lit(""), lit("+"), lit("-")]),
-                       exp.GT(this=at(exponent, " "), expression=lit(0)))
-    return case((malformed, text.copy()), default=concat(sign, shifted))
+
+def _sub(of: Expression, start: Expression, length: Expression) -> Expression:
+    return exp.Substring(this=of.copy(), start=start, length=length)
+
+
+def _plus(value: Expression, n: int) -> Expression:
+    return exp.Add(this=value.copy(), expression=lit(n)) if n >= 0 else exp.Sub(this=value.copy(), expression=lit(-n))
+
+
+class BoundStep(BaseModel):
+    """One step of ``SqlDialect.bind_steps``: ``value``, read as the column ``name`` by later steps and the body."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: exp.Column
+    value: Expression
+
+
+def with_shifted_digits(dialect: SqlDialect, text: Expression,
+                        body: Callable[[ShiftedDigits], Expression]) -> Expression:
+    """``body`` over upper-case exponent text's ``ShiftedDigits`` (``-1.2345E1``: ``-``, 12345 at point 2), its steps
+    bound through ``dialect.bind_steps``; each step is total, so a branch not taken may be folded."""
+    steps: list[BoundStep] = []
+
+    def let(value: Expression) -> exp.Column:
+        name = bind_name(text, value, *(s.name for s in steps))
+        steps.append(BoundStep(name=name, value=value))
+        return name
+
+    def clamp(value: Expression, low: Expression, high: Expression) -> Expression:
+        return dialect.native("GREATEST", dialect.native("LEAST", value, high), low)
+
+    def first(of: Expression) -> Expression:
+        return _sub(of, lit(1), lit(1))
+
+    upper = let(text.copy())
+    mark = let(_at(exp.Concat(expressions=[upper.copy(), lit("E")]), "E"))
+    mantissa = let(_sub(upper, lit(1), _plus(mark, -1)))
+    power_text = let(_sub(upper, _plus(mark, 1), exp.Length(this=upper.copy())))
+    signed = exp.In(this=first(mantissa), expressions=[lit("+"), lit("-")])
+    unsigned = let(_sub(mantissa, case((signed, lit(2)), default=lit(1)), exp.Length(this=mantissa.copy())))
+    dot = let(_at(exp.Concat(expressions=[unsigned.copy(), lit(".")]), "."))
+    digits = let(anon("REPLACE", unsigned, lit("."), lit("")))
+    count = let(exp.Length(this=digits.copy()))
+    # The exponent as INT, its magnitude clamped to ``_EXPONENT_LIMIT``: read as text, never through a float.
+    places = len(str(_EXPONENT_LIMIT))
+    power_digits = let(anon("REPLACE", anon("REPLACE", power_text, lit("+"), lit("")), lit("-"), lit("")))
+    size = exp.Length(this=power_digits.copy())
+    padded_power = exp.Concat(expressions=[lit("0" * places), power_digits.copy()])
+    beyond = exp.NEQ(this=anon("REPLACE", _sub(padded_power, lit(1), size), lit("0"), lit("")), expression=lit(""))
+    low = dialect.build_try_cast(_sub(padded_power, _plus(size, 1), lit(places)), exp.DataType.build("INT"))
+    magnitude = let(case((beyond, lit(_EXPONENT_LIMIT)), default=low))
+    power = exp.Mul(this=magnitude.copy(), expression=case(
+        (exp.EQ(this=first(power_text), expression=lit("-")), lit(-1)), default=lit(1)))
+    padded = let(exp.Concat(expressions=[lit(_SHIFT_PAD), digits.copy(), lit(_SHIFT_PAD)]))
+    point = let(clamp(exp.Add(this=_plus(dot, _SHIFT_PAD_LIMIT - 1), expression=power), lit(1),
+                      _plus(count, 2 * _SHIFT_PAD_LIMIT - 1)))
+    malformed = either(exp.EQ(this=count.copy(), expression=lit(0)),
+                       exp.GT(this=exp.Sub(this=exp.Length(this=unsigned.copy()), expression=count.copy()),
+                              expression=lit(1)),
+                       exp.Not(this=exp.Paren(this=dialect.integer_text(power_text))),
+                       exp.GT(this=_at(power_text, " "), expression=lit(0)))
+    shifted = ShiftedDigits(text=upper, negative=exp.EQ(this=first(mantissa), expression=lit("-")), padded=padded,
+                            point=point, width=_plus(count, 2 * _SHIFT_PAD_LIMIT), malformed=malformed)
+    return dialect.bind_steps(steps, body(shifted))
+
+
+def _plain_decimal_text(digits: ShiftedDigits) -> Expression:
+    """``digits`` as plain decimal text; malformed text as is."""
+    sign = case((digits.negative, lit("-")), default=lit(""))
+    whole = _sub(digits.padded, lit(1), digits.point)
+    fraction = _sub(digits.padded, _plus(digits.point, 1), digits.width)
+    return case((digits.malformed, digits.text.copy()),
+                default=exp.Concat(expressions=[sign, whole, lit("."), fraction]))
 
 
 @lru_cache(maxsize=None)
@@ -1703,16 +1752,41 @@ class SqlDialect(BaseModel):
         ``TRY_CAST``: NULL past ``precision``."""
         convert = self.build_try_cast if try_ else self.build_cast
         if source is None and not self.decimal_text_exponent:
-            text = exp.Trim(this=value.copy())
-            exponent = self.build_ilike(text, lit("%e%"))
-            shifted = convert(_exponent_shifted(exp.Upper(this=text.copy()), convert=convert, repeat=self.text_repeat), to)
-            return case((exponent, shifted), default=convert(text.copy(), to))
+            text = exp.Trim(this=self.decimal_cast_text(value))
+            name = bind_name(text)
+            shifted = with_shifted_digits(self, exp.Upper(this=name.copy()), _plain_decimal_text)
+            body = case((self.build_ilike(name, lit("%e%")), convert(shifted, to.copy())),
+                        default=convert(name.copy(), to.copy()))
+            return self.bind(text, body, name=name)
         if source is DataType.FLOAT and not self.number_cast_rounds:
             value = self.round_half_away(value, scale)
         return convert(value, to)
 
     #: Whether the database's own cast of text to a DECIMAL type reads an exponent (``1.2345e1``).
     decimal_text_exponent: ClassVar[bool] = True
+
+    def decimal_cast_text(self, value: Expression) -> Expression:
+        """The text a cast to DECIMAL reads, where the database reads no exponent."""
+        return value.copy()
+
+    def bind(self, value: Expression, body: Expression, *, name: exp.Column) -> Expression:
+        """``body`` reading ``value`` as the column ``name`` (from ``bind_name``): here a copy of ``value`` at each
+        read."""
+        atom = isinstance(value, (exp.Column, exp.Literal, exp.Func, exp.Paren, exp.Null, exp.Boolean))
+
+        def read(node: Expression) -> Expression:
+            if isinstance(node, exp.Column) and not node.table and node.name == name.name:
+                return value.copy() if atom else exp.Paren(this=value.copy())
+            return node
+
+        return body.transform(read)
+
+    def bind_steps(self, steps: Sequence[BoundStep], body: Expression) -> Expression:
+        """``body`` reading each step's value as its name, each step reading earlier ones: ``bind`` nested in
+        order."""
+        for step in reversed(steps):
+            body = self.bind(step.value, body, name=step.name)
+        return body
 
     def integer_text(self, text: Expression) -> Expression:
         """Whether ``text`` is integer text: an optional sign and digits, surrounding spaces ignored."""

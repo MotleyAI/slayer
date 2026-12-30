@@ -20,6 +20,9 @@ Live probes (Trino 483, Presto 0.300, SQL Server 2022):
 - On main, `CAST('1e-2147483649' AS DECIMAL(10,2))` fails on all three (INT conversion of the exponent) and its
   `TRY_CAST` yields NULL; `CAST('1e2147483648' …)` raises `INTERNAL_ERROR` on Trino.
 - On main, Presto refuses any cast to DECIMAL of a `CHAR(10)` value (`strpos(char(10), varchar(1))`), `'12.5'` included.
+- Trino 483 plans a lambda nested in a lambda's body about 3.5× slower per level (10 levels 7 s, 12 levels 42 s, 16
+  never finished); 20 steps chained in the array argument plan in 0.12 s; Presto 0.300 plans both instantly; both read
+  an anonymous ROW by subscript (`r[2]`).
 
 Principles: `python.sql` P1 (AST end to end; a dialect hook returning AST takes only typed, non-callable operands),
 P2 (dialect quirks live in `dialects/`), P9 (fail closed), P14 (emitted types are logical types); system P4 (database
@@ -51,9 +54,12 @@ the dialects one way to compute a value once and one shift whose steps each read
    inline form anyway: two code paths that must agree. The inline form already grows linearly. (user)
 2. **Redshift comes into scope on the shared shift:** `_exponent_plain` is deleted; one shift algorithm instead of two.
    (user)
-3. **Presto-family binding is a one-element `transform` lambda**, `element_at(transform(ARRAY[value], name -> body),
-   1)`. Rejected: `regexp_extract` (SQL Server has regex only from 2025, and it still repeats the input once per part);
-   `WITH FUNCTION` routines (a prefix on the whole statement). (default)
+3. **Presto-family binding is a one-element `transform` lambda**, `element_at(transform(repeat(value, 1), name ->
+   body), 1)`. Rejected: `regexp_extract` (SQL Server has regex only from 2025, and it still repeats the input once per
+   part); `WITH FUNCTION` routines (a prefix on the whole statement). (default) A chain of steps is bound in the lambda's
+   array argument, never its body: each step's lambda returns a ROW of every value bound so far,
+   `element_at(transform(repeat(<previous step>, 1), r -> ROW(r[1], …, r[k], <step k+1>)), 1)`. (user) `repeat(x, 1)`,
+   not `ARRAY[x]`: sqlglot parses nested `ARRAY[…]` super-linearly (20 levels: 174 s). (user)
 4. **The shift pads the digits with `_SHIFT_PAD_LIMIT` (40) zeros on both sides** and places the point at pad + point,
    replacing the three-branch `CASE`; the point and the digits are each read a fixed number of times. The point is
    clamped to the padded text: a point more than 40 places left of the digits reads as `0.<40 zeros>digits`, which
@@ -62,6 +68,8 @@ the dialects one way to compute a value once and one shift whose steps each read
    is 0. (default)
 5. **`bind(value, body, *, name)`**: `body` reads the value as the column `name`, minted (system P16) against the
    identifiers of `value` and `body`; only expression operands, never a callable (P1 hook law). (default)
+   `bind_steps(steps, body)` binds a chain of (name, value) steps, each value reading earlier names; `bind` is its
+   one-step case. (user)
 6. **The default `bind` writes a copy of `value` at each read of `name`;** only the Presto family overrides it. (default)
 7. **One outer `bind` of the trimmed input wraps the whole cast** — the `ILIKE '%e%'` test and both branches — so the
    input appears once on the Presto family (the input sits in `ARRAY[...]`, outside the lambda). (codex)

@@ -286,10 +286,9 @@ def _failure_kind(message: str) -> str:
 
 
 async def _cast_failure(engine: SlayerQueryEngine, *, dataset: str, expr: str) -> str:
+    query = SlayerQuery.model_validate({"population": dataset, "metrics": [{"metric": f"max({expr})", "alias": "v"}]})
     with pytest.raises(Exception) as failed:  # noqa: PT011 — the database's own error
-        await engine.execute(SlayerQuery.model_validate({
-            "population": dataset, "metrics": [{"metric": f"max({expr})", "alias": "v"}],
-        }))
+        await engine.execute(query)
     return _failure_kind(str(failed.value))
 
 

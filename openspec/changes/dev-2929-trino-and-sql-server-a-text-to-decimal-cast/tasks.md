@@ -12,11 +12,11 @@
 
 ## 2. Implementation (pr-implement stage)
 
-- [ ] 2.1 Add `bind(value, body, *, name)` to `SqlDialect` (default: copy `value` into each read of `name`) and a name-minting helper (system P16); verify 1.1 and 1.2 pass
-- [ ] 2.2 Presto family (`slayer/sql/dialects/trino.py`): `bind` as `element_at(transform(ARRAY[value], name -> body), 1)`; verify 1.3 passes for Trino, Presto and Athena
-- [ ] 2.3 Rewrite `_exponent_shifted` with the fixed-width pad and point clamp (design 4) and the clamped exponent (design 13), its steps bound through `bind`; verify 1.6 and 1.7 pass
-- [ ] 2.4 `build_decimal_cast`: one outer `bind` of the trimmed input around the whole cast (design 7); the Presto family reads the input as `VARCHAR` before trimming (design 14); verify 1.3, 1.4, 1.5 pass
-- [ ] 2.5 Redshift: delete `_exponent_plain`; `_decimal_text_try_cast` uses the shared shift behind its `_EXPONENT_DECIMAL` guard and reads the shifted text a fixed small number of times (design 2, 18, 22); verify 1.4 passes for Redshift, the existing Redshift unit tests pass, and Redshift's live cast matrix and `TRY_CAST` exponent cases pass
-- [ ] 2.6 Run the live suites locally via Docker — Trino, Presto, SQL Server (`test_author_casts` and 1.8) — and Redshift through `integration-redshift.yml` (or `slayer-ci` via `aws sso login --profile slayer-ci`); verify all pass
-- [ ] 2.7 Grep `docs/` for the exponent-cast and SQL-size wording (`docs/database-support.md`, `docs/concepts/`); update only if a user-facing statement changes; verify the docs build nav is unaffected
-- [ ] 2.8 Gates: `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors), `poetry run la-arch-check`, LikeC4 validate; verify all green
+- [x] 2.1 Add `bind(value, body, *, name)` to `SqlDialect` (default: copy `value` into each read of `name`) and a name-minting helper (system P16), and `bind_steps` (default: each value written out at each read), with behaviour tests; verify 1.1 and 1.2 pass
+- [x] 2.2 Presto family (`slayer/sql/dialects/trino.py`): `bind` as `element_at(transform(repeat(value, 1), name -> body), 1)`; `bind_steps` as the ROW pipeline (design 3); verify 1.3 passes for Trino, Presto and Athena
+- [x] 2.3 Rewrite `_exponent_shifted` with the fixed-width pad and point clamp (design 4) and the clamped exponent (design 13), its steps bound through `bind`; verify 1.6 and 1.7 pass
+- [x] 2.4 `build_decimal_cast`: one outer `bind` of the trimmed input around the whole cast (design 7); the Presto family reads the input as `VARCHAR` before trimming (design 14); verify 1.3, 1.4, 1.5 pass
+- [x] 2.5 Redshift: delete `_exponent_plain`; `_decimal_text_try_cast` uses the shared shift behind its `_EXPONENT_DECIMAL` guard and reads the shifted text a fixed small number of times (design 2, 18, 22); verify 1.4 passes for Redshift, the existing Redshift unit tests pass, and Redshift's live cast matrix and `TRY_CAST` exponent cases pass
+- [x] 2.6 Run the live suites locally via Docker — Trino, Presto, SQL Server (`test_author_casts` and 1.8) — and Redshift through `integration-redshift.yml` (or `slayer-ci` via `aws sso login --profile slayer-ci`); verify all pass
+- [x] 2.7 Grep `docs/` for the exponent-cast and SQL-size wording (`docs/database-support.md`, `docs/concepts/`); update only if a user-facing statement changes; verify the docs build nav is unaffected
+- [x] 2.8 Gates: `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors), `poetry run la-arch-check`, LikeC4 validate; verify all green
