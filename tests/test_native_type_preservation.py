@@ -152,6 +152,29 @@ class TestMeasureKeyPreservesNativeType:
         model = _dataset_with_amount(db_type)
         assert metric_key_preserves_native_type(dataset=model, key=_SUM_AMOUNT) is False
 
+    @pytest.mark.parametrize("agg", ["avg", "median", "stddev_samp", "var_pop", "corr"])
+    def test_an_aggregate_computing_a_float_does_not_preserve(self, agg):
+        key = AggregateKey(source=FieldKey(leaf="amount"), agg=agg)
+        assert metric_key_preserves_native_type(dataset=_dataset_with_amount("NUMERIC(10,2)"), key=key) is False
+
+
+class TestFloatAggregateOverAnExactColumn:
+    @pytest.mark.parametrize("metric", ["avg(t.n)", "avg(t.n) * 2"])
+    async def test_avg_is_a_float(self, tmp_path, postgresql_proc, metric):
+        model = SlayerDataset(name="t", source="t", data_source="avg_pg", primary_key=["id"], fields=[
+            DatasetField(name="id", datatype=DataType.INTEGER),
+            DatasetField(name="n", datatype=DataType.DECIMAL, db_type="numeric(10,2)"),
+        ])
+        query = SlayerQuery.model_validate({"population": "t", "metrics": [{"metric": metric, "alias": "a"}]})
+        with pg_database(postgresql_proc, statements=[
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, n NUMERIC(10,2))", "INSERT INTO t VALUES (1, 1.10), (2, 2.25)",
+        ], name="avg_pg") as datasource:
+            async with pg_query_engine(datasource, base_dir=str(tmp_path / "models"), datasets=[model]) as engine:
+                result = await engine.execute(query=query)
+        (row,) = result.data
+        assert result.column_types["a"] is DataType.FLOAT
+        assert isinstance(row["a"], float), result.sql
+
 
 def _wide_dataset(data_source: str = "ds") -> SlayerDataset:
     return SlayerDataset(name="t", source="t", data_source=data_source, fields=[

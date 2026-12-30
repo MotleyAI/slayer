@@ -155,6 +155,11 @@ def test_bidi_and_line_separator_characters_are_written_as_escapes() -> None:
     assert lines[3] == "│ x\\u202ey\\u2028z\\u2066 │ 1 │"
 
 
+def test_bidi_marks_are_written_as_escapes() -> None:
+    text = "a\N{LEFT-TO-RIGHT MARK}b\N{RIGHT-TO-LEFT MARK}c\N{ARABIC LETTER MARK}d"
+    assert _lines(_response({"a": text, "n": 1}))[3] == "│ a\\u200eb\\u200fc\\u061cd │ 1 │"
+
+
 def test_an_emoji_joiner_is_kept() -> None:
     assert "\N{ZERO WIDTH JOINER}" in _lines(_response({"a": "\N{MAN}\N{ZERO WIDTH JOINER}\N{WOMAN}"}))[3]
 

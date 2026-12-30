@@ -61,6 +61,8 @@ class ReadSite(_SharedOnCopy):
     context: Context = VALUE
     #: Without a zone, an instant read here reads as the dialect's naive type (not inside a definition or a key).
     reads_naive: bool = True
+    #: A read inside a definition's own database SQL: the field's database type does not apply.
+    definition: bool = False
 
 
 class ZoneSetting(BaseModel):
@@ -131,10 +133,13 @@ def is_list_position(field: Optional[DatasetField]) -> bool:
 def read_column(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:
     """``column`` as SLayer reads it at ``site``: a list element's position as the dialect names it; under the
     dialect's zone, a timestamp value converted to its wall clock (``civil`` and undeclared ones as stored, the latter
-    with a warning); a stored predicate's as stored."""
+    with a warning); a stored predicate's as stored; a field's read by its database type."""
     if is_list_position(site.field):
         return dialect.read_list_position(column)
-    return _read_value(column, site=site, dialect=dialect, setting=setting)
+    read = _read_value(column, site=site, dialect=dialect, setting=setting)
+    if site.field is None or site.definition:
+        return read
+    return dialect.read_field(value=read, money=dialect.is_money_db_type(site.field.db_type))
 
 
 def _read_value(column: exp.Column, *, site: ReadSite, dialect: SqlDialect, setting: ZoneSetting) -> Expression:

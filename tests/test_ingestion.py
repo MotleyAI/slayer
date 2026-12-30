@@ -629,11 +629,11 @@ class TestSaTypeToDataTypeIntDouble:
     def test_tsql_ntext_maps_to_text(self) -> None:
         assert _sa_type_to_data_type(NTEXT()) is DataType.STRING
 
-    def test_tsql_money_maps_to_double(self) -> None:
-        assert _sa_type_to_data_type(MONEY()) is DataType.FLOAT
+    def test_tsql_money_maps_to_decimal(self) -> None:
+        assert _sa_type_to_data_type(MONEY()) is DataType.DECIMAL
 
-    def test_tsql_smallmoney_maps_to_double(self) -> None:
-        assert _sa_type_to_data_type(SMALLMONEY()) is DataType.FLOAT
+    def test_tsql_smallmoney_maps_to_decimal(self) -> None:
+        assert _sa_type_to_data_type(SMALLMONEY()) is DataType.DECIMAL
 
     def test_tsql_bit_maps_to_boolean(self) -> None:
         assert _sa_type_to_data_type(BIT()) is DataType.BOOLEAN
