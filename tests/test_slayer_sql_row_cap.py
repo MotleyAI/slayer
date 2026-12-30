@@ -106,5 +106,6 @@ async def test_an_explain_plan_is_never_cut(scott: SlayerQueryEngine) -> None:
     assert limits_rows_to(response.sql, 2), response.sql
     plans =[await run(scott, text, explain=True) for text in (BY_EMPNO, f"{BY_EMPNO} LIMIT 2")]
     (whole,) = [plan for plan in plans if plan.sql == response.sql]
+    # Keys only: DuckDB's plan text carries timings.
     assert [sorted(row) for row in response.data] == [sorted(row) for row in whole.data]
     assert_not_truncated(response.warnings)

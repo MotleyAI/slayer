@@ -168,10 +168,10 @@ def warning_in_sql(warning: Any, conversion: Conversion) -> Any:
         return warning.at(written if written is not None else _STATEMENT)
     if "location" not in type(warning).model_fields:
         return warning
-    return warning.model_copy(update=_placed(warning, conversion))
+    return warning.model_copy(update=_placed(warning=warning, conversion=conversion))
 
 
-def _placed(warning: Any, conversion: Conversion) -> dict[str, Any]:
+def _placed(*, warning: Any, conversion: Conversion) -> dict[str, Any]:
     """The fields of located ``warning`` a statement of ``conversion`` words otherwise."""
     index = next((i for i, q in enumerate(conversion.queries)
                   if stage_label(name=q.get("name"), index=i) == warning.location), None)
@@ -180,7 +180,7 @@ def _placed(warning: Any, conversion: Conversion) -> dict[str, Any]:
     items = [p for p in conversion.parts if p.kind in _ITEM_KINDS and p.stage == (None if final else stage)]
     named = {p.native: p.text for p in items if p.native is not None} if index is not None else {}
     metrics = [m for m in (getattr(warning, "metric", None), *getattr(warning, "metrics", [])) if m is not None]
-    update: dict[str, Any] = {"location": _item_place(items, metrics) if final else conversion.places.get(
+    update: dict[str, Any] = {"location": _item_place(items=items, metrics=metrics) if final else conversion.places.get(
         stage or "", _STATEMENT)}
     if getattr(warning, "metric", None) in named:
         update["metric"] = named[warning.metric]
@@ -198,7 +198,7 @@ def _placed(warning: Any, conversion: Conversion) -> dict[str, Any]:
     return update
 
 
-def _item_place(items: list[WrittenPart], metrics: list[str]) -> str:
+def _item_place(*, items: list[WrittenPart], metrics: list[str]) -> str:
     """The select item among ``items`` that alone carries the one warned metric of ``metrics``, else the statement."""
     warned = [p for p in items if p.native in metrics]
     if len(metrics) != 1 or len(warned) != 1:
@@ -243,7 +243,7 @@ def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
     """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written; an
     undefined variable placed and fixed in the statement's terms."""
     if isinstance(error, VariableError) and error.variable is not None:
-        return _undefined_variable(error.variable, conversion)
+        return _undefined_variable(name=error.variable, conversion=conversion)
     if not conversion.respelled:
         return error
     error.args = tuple(_respelled(a, conversion) if isinstance(a, str) else a for a in error.args)
@@ -253,14 +253,14 @@ def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
     return error
 
 
-def _undefined_variable(name: str, conversion: Conversion) -> VariableError:
+def _undefined_variable(*, name: str, conversion: Conversion) -> VariableError:
     """The refusal of variable ``name`` with no value: the statement part reading it, or the dataset it reads that
     requires it, and the setting that passes it."""
     written = list(dict.fromkeys(conversion.placeholders.get(name, [])))
     where = f"in {' and '.join(written)}" if written else "that a dataset the statement reads requires"
     return VariableError(
-        f"Undefined variable {name!r} {where}. Set it in the statement's trailing setting: "
-        f"WITH (variables = ({name} = <value>)).", variable=name)
+        message=f"Undefined variable {name!r} {where}. Set it in the statement's trailing setting: "
+                f"WITH (variables = ({name} = <value>)).", variable=name)
 
 
 def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:

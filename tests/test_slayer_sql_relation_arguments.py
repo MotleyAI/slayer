@@ -53,6 +53,11 @@ def test_name_and_literal_pairs_are_carried_as_written(pairs: str) -> None:
     assert f"{SETTING}{pairs}))" in fix_text(refused), fix_text(refused)
 
 
+def test_a_trailing_comment_stays_out_of_the_fix() -> None:
+    refused = _syntax_refusal("SELECT * FROM tier_revenue(tier = 'gold' -- the chosen tier\n)")
+    assert FIX in fix_text(refused), fix_text(refused)
+
+
 #: Arguments that are not all ``<name> = <literal>`` → a value the fix must not carry.
 NOT_PAIRS = {"'gold'": "'gold'", "tier": "tier", "tier = other": "other", "tier = 'a' || 'b'": "'a'",
              "tier = 'gold', 3": "'gold'", "": "()"}

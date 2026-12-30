@@ -140,7 +140,7 @@ WHERE order_total > {floor} GROUP BY status ORDER BY status
 WITH (variables = (floor = 50));
 ```
 
-A saved query's variable is passed the same way: `SELECT * FROM tier_revenue WITH (variables = (tier = 'gold'))`.
+A saved query takes its variables the same way: end the statement that reads it with `WITH (variables = (...))`.
 
 | status | orders |
 |--------|--------|

@@ -62,7 +62,13 @@ async def test_a_member_off_an_alias_in_each_place(lists: SlayerQueryEngine, tex
                          ids=["off the alias", "off the column alias"])
 async def test_a_column_alias(lists: SlayerQueryEngine, member: str, name: str) -> None:
     await _member_fix(lists, f"SELECT {member} FROM customers CROSS JOIN UNNEST(tags) AS u(tag)", name=name,
-                      element="tag")
+                      element="u.tag")
+
+
+@MODULE_LOOP
+async def test_a_column_alias_named_like_another_column(lists: SlayerQueryEngine) -> None:
+    await _member_fix(lists, "SELECT e.value FROM customers AS c CROSS JOIN UNNEST(c.tags) AS e(id)", name="e.value",
+                      element="e.id")
 
 
 @MODULE_LOOP

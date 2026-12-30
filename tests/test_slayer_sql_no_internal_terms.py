@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+import threading
 
 import pytest
 from pydantic import ValidationError
 
-from slayer.core import errors
+from slayer.core import errors, syntax
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._list_fix_fixtures import refusal
@@ -114,3 +115,27 @@ def test_a_native_querys_bare_bucket_is_refused_as_before() -> None:
     with pytest.raises(ValidationError) as raised:
         SlayerQuery.model_validate({"population": "orders", "dimensions": [NATIVE_BUCKET]})
     assert NATIVE_BUCKET in str(raised.value)
+
+
+def test_a_native_read_keeps_its_wording_while_another_thread_reads_a_statement() -> None:
+    entered, release, raised = threading.Event(), threading.Event(), []
+
+    def statement() -> None:
+        with syntax._statement_wording():
+            entered.set()
+            release.wait(5)
+
+    def native() -> None:
+        try:
+            syntax.parse_expr("")
+        except ValueError as error:
+            raised.append(str(error))
+
+    threads = [threading.Thread(target=statement), threading.Thread(target=native)]
+    threads[0].start()
+    assert entered.wait(5)
+    threads[1].start()
+    threading.Timer(0.2, release.set).start()
+    for thread in threads:
+        thread.join(5)
+    assert raised == ["Empty Mode-B expression."]

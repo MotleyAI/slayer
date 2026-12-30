@@ -10,6 +10,7 @@ from slayer.core.query import SlayerQuery
 from slayer.core.warnings import NormalizationWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import convert
+from slayer.lang.lower import Lowering
 from tests._slayer_sql_fixtures import MODULE_LOOP, run
 from tests._statement_warning_fixtures import (
     STAGE_INDEX, kind_of, located_kinds, names_part, place_problems, restated, statement_fixture,
@@ -124,6 +125,15 @@ async def test_a_normalization_warning_restated(shop: SlayerQueryEngine) -> None
     native = NormalizationWarning(rule_id="MISPLACED_METRIC", original="total", normalized="total",
                                   location="metrics[0].metric")
     assert place_problems(restated(native, conversion), names=names) == []
+
+
+def test_a_rolled_back_lowering_forgets_the_places_it_noted() -> None:
+    lowering = Lowering(None, conformance="slayer", data_source=None)  # pyright: ignore[reportArgumentType]
+    lowering.places["kept"] = "CTE kept"
+    mark = lowering.mark()
+    lowering.places["sql_stage_1"] = "subquery x"
+    lowering.rollback(mark)
+    assert lowering.places == {"kept": "CTE kept"}
 
 
 def test_every_located_kind_has_a_case() -> None:

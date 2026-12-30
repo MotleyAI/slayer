@@ -14,8 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from slayer.api.server import create_app
+from slayer.core.enums import McpFlavor
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.inspect.dataset_render import _backing_query_markdown_section
 from tests._mcp_flavours import call, flavoured_server, statement_fences
 from tests._slayer_sql_surfaces import SCOTT_DS, open_store, scott_store
 
@@ -86,6 +88,17 @@ async def test_a_required_variable_is_shown_with_its_statement(base: Path) -> No
     assert f"{SETTING}tier = " in text
     (passed,) = _passed(text, dataset="tiered")
     assert passed.startswith("tier = ")
+
+
+async def test_the_statement_reads_the_dataset_by_its_datasource(base: Path) -> None:
+    text = await _inspected(base, "sql", "tiered")
+    assert [s for s in _shown(text) if SETTING in s and f"FROM {SCOTT_DS}.tiered" not in s] == []
+
+
+def test_a_backtick_in_the_statement_does_not_close_its_code_span() -> None:
+    statement = 'SELECT * FROM "a`b" WITH (variables = (tier = <value>))'
+    text = _backing_query_markdown_section({"variables_statement": statement}, flavor=McpFlavor.SQL)
+    assert f"`` {statement} ``" in text
 
 
 async def test_the_statement_names_every_required_variable(base: Path) -> None:

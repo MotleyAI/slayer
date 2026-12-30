@@ -122,6 +122,13 @@ async def test_in_a_from_subquery(lists: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+async def test_a_list_a_subquery_renames_is_the_one_read(lists: SlayerQueryEngine) -> None:
+    response = await run(lists, "SELECT t.value AS tag, COUNT(*) AS n FROM (SELECT tags AS t FROM customers) AS s "
+                                "GROUP BY 1 ORDER BY 1")
+    assert result_rows(response) == BY_TAG
+
+
+@MODULE_LOOP
 async def test_in_a_where_subquery(lists: SlayerQueryEngine) -> None:
     rows = await _read(lists, "SELECT name FROM customers WHERE id IN (SELECT id FROM customers WHERE {v} = 'b') "
                               "ORDER BY 1")

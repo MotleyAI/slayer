@@ -632,12 +632,18 @@ _PARSE_LOCK = threading.RLock()
 
 def _reader(native: str) -> str:
     """The language being read, as its errors name it: ``native`` unless a statement is read."""
-    return "SLayer SQL" if _STATE.worded or _STATE.statement_spellings else native
+    return "SLayer SQL" if _statement_read() else native
+
+
+def _statement_read() -> bool:
+    """Whether this thread reads a statement; another thread's read is waited out."""
+    with _PARSE_LOCK:
+        return _STATE.worded or _STATE.statement_spellings
 
 
 def _unread(text: str) -> str:
     """How an expression ``text`` that does not read is named, in the language being read."""
-    if _STATE.worded or _STATE.statement_spellings:
+    if _statement_read():
         return f"cannot read the expression {text!r}"
     return f"Invalid Mode-B expression {text!r}"
 
@@ -5542,18 +5548,20 @@ class _StatementParser:
         arguments when they are ``name = literal`` pairs."""
         opened = self.tokens[self.pos]
         close = self.matching(self.pos)
-        pairs = self.literal_pairs(self.pos + 1, close)
-        shown = self.text[opened.end:self.tokens[close].start].strip() if pairs else "<name> = <value>, …"
+        pairs = self.literal_pairs(first=self.pos + 1, end=close)
+        # From the first argument token to the last: a trailing comment would swallow the fix's parentheses.
+        shown = (self.text[self.tokens[self.pos + 1].start:self.tokens[close - 1].end] if pairs
+                 else "<name> = <value>, …")
         return _StatementSyntax(
-            "a relation takes no arguments", opened.start,
+            detail="a relation takes no arguments", position=opened.start,
             suggestion=f"Pass a saved query's variables in the statement's trailing setting: "
                        f"WITH (variables = ({shown})).")
 
-    def literal_pairs(self, first: int, end: int) -> bool:
+    def literal_pairs(self, *, first: int, end: int) -> bool:
         """Whether tokens ``first`` to ``end`` are ``name = literal`` pairs, comma-separated."""
         i = first
         while i < end:
-            after = self.literal_pair(i, end)
+            after = self.literal_pair(at=i, end=end)
             if after is None:
                 return False
             if after == end:
@@ -5563,15 +5571,15 @@ class _StatementParser:
             i = after + 1
         return False
 
-    def literal_pair(self, i: int, end: int) -> Optional[int]:
-        """The index after the ``name = literal`` pair at token ``i``, before ``end``; else ``None``."""
-        def sym(j: int, raw: str) -> bool:
-            return j < end and self.tokens[j].kind == "sym" and self.tokens[j].raw == raw
+    def literal_pair(self, *, at: int, end: int) -> Optional[int]:
+        """The index after the ``name = literal`` pair at token ``at``, before ``end``; else ``None``."""
+        def sym(*, index: int, raw: str) -> bool:
+            return index < end and self.tokens[index].kind == "sym" and self.tokens[index].raw == raw
 
-        if self.tokens[i].kind not in ("word", "ident") or not sym(i + 1, "="):
+        if self.tokens[at].kind not in ("word", "ident") or not sym(index=at + 1, raw="="):
             return None
-        signed = sym(i + 2, "-")
-        at = i + (3 if signed else 2)
+        signed = sym(index=at + 2, raw="-")
+        at += 3 if signed else 2
         if at >= end:
             return None
         value = self.tokens[at]

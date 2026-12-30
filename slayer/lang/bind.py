@@ -611,7 +611,7 @@ class Binder:
         if dataset is None or self.source.population != dataset.name or not rest:
             raise self.unknown(written, name=rest[-1].name if rest else None, names=names)
         if len(rest) == 1:
-            return self._model_metric(rest[0], written=written, use=use, enclosing=enclosing)
+            return self._scoped_metric(rest[0], written=written, use=use, enclosing=enclosing)
         head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
         if head is None and qualified:
             head = self._field_path(rest[0], written=written)
@@ -623,7 +623,7 @@ class Binder:
             use.fields.append((written, path))
         return path
 
-    def _model_metric(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Ref:
+    def _scoped_metric(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Ref:
         """The relation's model-scoped metric bare ``name`` reads, outside an aggregate."""
         dataset = self.source.dataset
         head = next((n for n in dataset.model_metrics if same_name(name, n)), None) if dataset is not None else None
@@ -645,17 +645,16 @@ class Binder:
             return None
         if column is None or column.measure is not None or column.datatype != DataType.ARRAY.value:
             return None
-        if self.source.joined:
-            if column.alias is None:
-                return None
-            return self._joined_path(alias=column.alias, rest=names, written=written, use=use, enclosing=enclosing)
         dataset = self.source.dataset
-        if dataset is None or self.source.population != dataset.name:
+        if self.source.joined:
+            reading = _PATH_READING if column.alias is not None else None
+        else:
+            owned = dataset is not None and self.source.population == dataset.name
+            reading = "a path into a field is read only under the slayer conformance" if owned else None
+        if reading is None or not isinstance(column.value, DottedRef):
             return None
-        head = self._field_path(names[0], written=written)
-        if head is None:
-            return None
-        path = DottedRef(parts=(dataset.name, head, _ELEMENTS))
+        self.reading(written, self.clause, reading, None)
+        path = DottedRef(parts=(*column.value.parts, _ELEMENTS))
         if enclosing is None:
             use.fields.append((written, path))
         return path

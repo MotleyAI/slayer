@@ -515,11 +515,12 @@ class Lowering:
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
         return (len(self.stages), len(self.guards), len(self.warnings), set(self._warned), self.anchor, self.data_source,
-                dict(self._ctes), set(self.native_named), len(self.written), set(self.added_named))
+                dict(self._ctes), set(self.native_named), len(self.written), set(self.added_named),
+                dict(self.places))
 
     def rollback(self, mark: Tuple[Any, ...]) -> None:
         (stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written,
-         self.added_named) = mark
+         self.added_named, self.places) = mark
         del self.stages[stages:], self.guards[guards:], self.warnings[warnings:], self.written[written:]
         self._warned, self._ctes = warned, ctes
 
@@ -2738,9 +2739,9 @@ class _Joining:
     def element(table: UnnestTable, *, name: str, alias: str) -> Column:
         """The element column of ``table``, a list's ``UNNEST``."""
         assert table.alias is not None
-        written = table.columns[0] if table.columns else table.alias
+        written = (table.alias, *table.columns[:1])
         return Column(name=name, value=DottedRef(parts=(alias, name)), qualifiers=((table.alias,),), alias=alias,
-                      element=sql_name_text(written.name, quoted=written.quoted))
+                      element=".".join(sql_name_text(n.name, quoted=n.quoted) for n in written))
 
     @staticmethod
     def dataset_columns(dataset: CatalogDataset, *, alias: str, qualifiers: List[Tuple[SqlName, ...]],

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -416,16 +417,24 @@ def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = Mcp
         "required_variables": required,
         **({"sql": printed} if isinstance(printed, str) else {}),
         **({"stages": stage_dicts} if stale or not isinstance(printed, str) else {}),
-        **({"variables_statement": _variables_statement(dataset.name, passed)}
+        **({"variables_statement": _variables_statement(dataset=dataset, variables=passed)}
            if flavor is McpFlavor.SQL and passed else {}),
     }
 
 
-def _variables_statement(dataset: str, variables: list[str]) -> str:
-    """The statement reading ``dataset`` with a value for each of ``variables``."""
+def _variables_statement(*, dataset: SlayerDataset, variables: list[str]) -> str:
+    """The statement reading ``dataset``, by its datasource when it has one, with a value for each of ``variables``."""
     setting = SqlOption(key=SqlName(name="variables"), value=dict.fromkeys(variables, "<value>"))
-    select = SqlSelect(items=(SelectItem(star=()),), source=TableName(parts=(SqlName(name=dataset),)))
+    relation = TableName(parts=tuple(SqlName(name=n) for n in (dataset.data_source, dataset.name) if n))
+    select = SqlSelect(items=(SelectItem(star=()),), source=relation)
     return render_statement(SqlQuery(body=select, settings=SqlOptions(entries=(setting,))))
+
+
+def _passing_line(statement: str) -> str:
+    """The line showing ``statement``, in a code span no backtick of its own closes."""
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", statement)), default=0) + 1)
+    span = f"{fence}{statement}{fence}" if len(fence) == 1 else f"{fence} {statement} {fence}"
+    return f"Pass them in the statement's trailing setting: {span}"
 
 
 def _render_field_value(v: Any) -> str:
@@ -490,7 +499,7 @@ def _backing_query_markdown_section(info: dict, *, flavor: McpFlavor = McpFlavor
         for k in required:
             lines.append(f"- `{k}`: required")
     if info.get("variables_statement"):
-        lines.append(f"\nPass them in the statement's trailing setting: `{info['variables_statement']}`")
+        lines.append(f"\n{_passing_line(info['variables_statement'])}")
     return "\n".join(lines)
 
 
