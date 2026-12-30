@@ -29,6 +29,7 @@ from pydantic import (
     model_validator,
 )
 
+from slayer.sql.bound_source import bound_source
 from slayer.sql.minted_columns import minted_in
 from slayer.async_utils import run_sync
 from slayer.core import probes
@@ -104,7 +105,6 @@ from slayer.core.query import (
     broadcast_deprecations,
     dataset_order_text,
     deprecated_inputs_of,
-    extract_variable_refs,
     query_list_entry,
     query_stages,
     mode_a_texts,
@@ -4231,8 +4231,10 @@ class SlayerQueryEngine:
             return []
         datasets, unloadable = await self.storage.load_datasets(data_source=data_source)
         retypes: List[schema_drift.RetypeFinding | schema_drift.UntypedFinding] = []
+        not_checked: List[schema_drift.SourceNotCheckedFinding] = []
         entries = await schema_drift.validate_datasource(
             datasource=ds, datasets=datasets, client=self.client_for(ds), findings_out=retypes,
+            not_checked_out=not_checked,
         )
         findings = [
             schema_drift.NarrowedAccessFinding(dataset_name=name, data_source=ds_name, narrowed_by=[f"{d}.{n}" for d, n in by])
@@ -4242,8 +4244,8 @@ class SlayerQueryEngine:
         entries = with_composite_dependents(entries, datasets=datasets)
         complete = await complete_member_findings(datasets, data_source=data_source,
                                                   execute=lambda q: self._rows_of(q, data_source=data_source))
-        return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes, *findings,
-                *complete, *await self._ontology_findings(data_source),
+        return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes,
+                *not_checked, *findings, *complete, *await self._ontology_findings(data_source),
                 *await self._range_key_findings(ds, datasets=datasets)]
 
     async def _rows_of(self, queries: List[Dict[str, Any]], *, data_source: str) -> List[Dict[str, Any]]:
@@ -4716,23 +4718,20 @@ class SlayerQueryEngine:
         return identity[0] if identity is not None else None
 
     async def validate_sql_dataset_source(self, dataset: SlayerDataset) -> None:
-        """Statically classify a raw-``sql`` source, then trial-execute it: a placeholder outside a literal
-        position, a non-read-only or an unparseable source is rejected with no DB call; a reachable backend's
-        rejection also blocks. Parameterized SQL is classified with its placeholders as literals, not trial-run."""
+        """Statically classify a raw-``sql`` source, then trial-execute it bound without variables: a placeholder
+        outside a literal position, a non-read-only or an unparseable source is rejected with no DB call; a reachable
+        backend's rejection also blocks. A source that cannot be bound is classified but not trial-run."""
         ds = (
             await self.storage.get_datasource(dataset.data_source)
             if dataset.data_source and dataset.source is not None
             else None
         )
-        query = dataset.source_query(dialect_for_ds_type(ds.type) if ds else None)
+        dialect = dialect_for_ds_type(ds.type if ds else None)
+        query = dataset.source_query(dialect if ds else None)
         if query is None:
             return
-        sqlglot_name = dialect_for_ds_type(ds.type).sqlglot_name if ds else None
-        bare, blocked = extract_variable_refs(query)
-        parameterized = bool(bare or blocked)
-        check_mode_a_placeholders(
-            query, dialect=dialect_for_ds_type(ds.type if ds else None), field=f"Dataset {dataset.name!r} source",
-        )
+        sqlglot_name = dialect.sqlglot_name if ds else None
+        check_mode_a_placeholders(query, dialect=dialect, field=f"Dataset {dataset.name!r} source")
         # render_probe_text is SLayer's canonical Mode-A probe render (blocks → (1=1), {var} → 0).
         safety = classify_dataset_sql(render_probe_text(query), dialect=sqlglot_name)
         reject_reason = _sql_safety_reject_reason(safety)
@@ -4743,12 +4742,9 @@ class SlayerQueryEngine:
                 ds_type=ds.type if ds else None,
                 reason=reject_reason,
             )
-        if parameterized:
-            logger.info(
-                "Skipping save-time SQL trial-execute for dataset %r: its source query "
-                "carries %d placeholder(s), which cannot be trial-filled.",
-                dataset.name, len(bare | blocked),
-            )
+        bound = bound_source(dataset, dialect=dialect)
+        if bound.sql is None:
+            logger.info("Skipping save-time SQL trial-execute for dataset %r: %s", dataset.name, bound.reason)
             return
         if ds is None:
             logger.warning(
@@ -4756,14 +4752,12 @@ class SlayerQueryEngine:
                 "%r is unset or not configured.", dataset.name, dataset.data_source,
             )
             return
-        await self._trial_execute_sql_source(dataset, ds)
+        await self._trial_execute_sql_source(dataset, ds, query=bound.sql)
 
-    async def _trial_execute_sql_source(self, dataset: SlayerDataset, ds: DatasourceConfig) -> None:
-        """Trial-execute ``dataset``'s read-only source query against ``ds``: raise on a
+    async def _trial_execute_sql_source(self, dataset: SlayerDataset, ds: DatasourceConfig, *, query: str) -> None:
+        """Trial-execute ``dataset``'s read-only bound source ``query`` against ``ds``: raise on a
         reachable rejection, warn-and-return on an inconclusive verdict."""
         dialect = dialect_for_ds_type(ds.type)
-        query = dataset.source_query(dialect)
-        assert query is not None
         try:
             if self._measure_relation(dataset, datasource=ds) is not None:
                 # A measure relation returns no measure: its trial projects none, and needs no column types.

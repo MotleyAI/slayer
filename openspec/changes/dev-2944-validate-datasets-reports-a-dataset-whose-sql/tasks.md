@@ -15,20 +15,20 @@
 
 ## 3. Drift
 
-- [ ] 3.1 Carry one bound-source result per dataset through `_sql_trials`, `_collect_sql_diffs`, `_live_columns_for_sql_dataset` and `_source_tables_resolve`; key trials (and `DriftSnapshot.sql_trials`) by bound text. Verify 1.2 passes
-- [ ] 3.2 Add the `source_not_checked` finding model with a `summary`; add it to `REPORT_ONLY_FINDINGS` and `DriftReportEntry`; emit it from explicit validation only. Add it to the CLI's `_FINDING_KINDS` and `_finding_line`. Verify 1.3 passes
+- [x] 3.1 Carry one bound-source result per dataset through `_sql_trials`, `_collect_sql_diffs`, `_live_columns_for_sql_dataset` and `_source_tables_resolve`; key trials (and `DriftSnapshot.sql_trials`) by bound text. Verify 1.2 passes
+- [x] 3.2 Add the `source_not_checked` finding model with a `summary`; add it to `REPORT_ONLY_FINDINGS` and `DriftReportEntry`; emit it from explicit validation only. Add it to the CLI's `_FINDING_KINDS` and `_finding_line`. Verify 1.3 passes
 
 ## 4. Ingest, save, unknown types
 
-- [ ] 4.1 `ingestion._retype_sql_datasets` trial-runs the bound source and skips one that cannot be bound; the concurrent-edit re-read still compares the stored source. Verify 1.4 passes
-- [ ] 4.2 `query_engine.validate_sql_dataset_source` / `_trial_execute_sql_source` trial-run the bound source after the static checks; unbindable keeps the info-logged skip. Verify 1.5 and the aligned 1.6 pass
-- [ ] 4.3 `engine/unknown_types._probe` reads the bound source; unbindable returns as a probe that did not run. Verify 1.7 passes
+- [x] 4.1 `ingestion._retype_sql_datasets` trial-runs the bound source and skips one that cannot be bound; the concurrent-edit re-read still compares the stored source. Verify 1.4 passes
+- [x] 4.2 `query_engine.validate_sql_dataset_source` / `_trial_execute_sql_source` trial-run the bound source after the static checks; unbindable keeps the info-logged skip. Verify 1.5 and the aligned 1.6 pass
+- [x] 4.3 `engine/unknown_types._probe` reads the bound source; unbindable returns as a probe that did not run. Verify 1.7 passes
 
 ## 5. Docs
 
-- [ ] 5.1 `docs/concepts/schema-drift.md` and `docs/examples/schema-drift.md`: parameterized sources and `source_not_checked`; grep `docs/` for "parameterized" / "not trial" and update the save-time note; verify each finding list in `docs/reference/` (cli, mcp, rest-api, python-client) names the new finding
-- [ ] 5.2 MCP `validate_datasets` description: add the finding's name only, within the surface-text budget; verify the MCP surface-text tests pass
+- [x] 5.1 `docs/concepts/schema-drift.md` and `docs/examples/schema-drift.md`: parameterized sources and `source_not_checked`; grep `docs/` for "parameterized" / "not trial" and update the save-time note; verify each finding list in `docs/reference/` (cli, mcp, rest-api, python-client) names the new finding
+- [x] 5.2 MCP `validate_datasets` description: add the finding's name only, within the surface-text budget; verify the MCP surface-text tests pass
 
 ## 6. Gates
 
-- [ ] 6.1 Run the local test scope (`la-affected-tests --base main`), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `la-arch-check`, and `openspec validate dev-2944-validate-datasets-reports-a-dataset-whose-sql --strict`; all green
+- [x] 6.1 Run the local test scope (`la-affected-tests --base main`), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs baseline), `la-arch-check`, and `openspec validate dev-2944-validate-datasets-reports-a-dataset-whose-sql --strict`; all green

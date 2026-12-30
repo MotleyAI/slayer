@@ -11,6 +11,7 @@ from slayer.core.enums import DataType, finer_datatype
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.database.client import SqlClient, render_type_probe
 from slayer.database.sqlite_introspect import ingested_sqlite_type
+from slayer.sql.bound_source import bound_source
 from slayer.sql.column_sources import ColumnSource, column_sources
 from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 from slayer.sql.dialects.base import ascii_lower
@@ -77,8 +78,11 @@ async def _probe(
     table = dataset.source_table(dialect)
     if table is not None:
         source: exp.Expr = parse_table(name=table, dialect=dialect)
+    elif (bound := bound_source(dataset, dialect=dialect)).sql is not None:
+        source = exp.maybe_parse(bound.sql, dialect=name).subquery("_src")
     else:
-        source = exp.maybe_parse(dataset.source_query(dialect) or "", dialect=name).subquery("_src")
+        logger.info("Type probe of %s.%s did not run: %s", dataset.data_source, dataset.name, bound.reason)
+        return None
     select = exp.select(*(
         exp.alias_(exp.maybe_parse(f.running_sql(dialect), dialect=name), f.name, quoted=True) for f in fields
     )).from_(source)

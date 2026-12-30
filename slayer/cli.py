@@ -93,6 +93,7 @@ from slayer.live_schema.schema_drift import (
     IdempotentIngestResult,
     NarrowedAccessFinding,
     RetypeFinding,
+    SourceNotCheckedFinding,
     UntypedFinding,
 )
 from slayer.inspect.service import KIND_HINT, VALID_ENTITY_TYPES, InspectService
@@ -2897,12 +2898,12 @@ def _format_edit_entry_lines(entry: EditDatasetDelete) -> list[str]:
 
 
 _FINDING_KINDS = (NarrowedAccessFinding, RetypeFinding, UntypedFinding, OntologyFinding, RangeKeyFinding,
-                  CompleteMemberFinding)
+                  CompleteMemberFinding, SourceNotCheckedFinding)
 
 
 def _finding_line(
     entry: NarrowedAccessFinding | RetypeFinding | UntypedFinding | OntologyFinding | RangeKeyFinding
-    | CompleteMemberFinding,
+    | CompleteMemberFinding | SourceNotCheckedFinding,
 ) -> str:
     """A report-only finding's one line."""
     if isinstance(entry, NarrowedAccessFinding):
@@ -2916,6 +2917,8 @@ def _finding_line(
         return f"ONTOLOGY {entry.check.upper().replace('_', ' ')}: {entry.summary}"
     if isinstance(entry, RangeKeyFinding):
         return f"RANGE KEY {entry.kind.upper().replace('_', ' ')}: {entry.summary}"
+    if isinstance(entry, SourceNotCheckedFinding):
+        return f"SOURCE NOT CHECKED: {entry.summary}"
     if entry.error is not None:
         return f"COMPLETE MEMBER NOT CHECKED: composite {entry.dataset_name}: {entry.error}"
     samples = ", ".join(str(s) for s in entry.samples)
