@@ -21,44 +21,44 @@
 - [x] 1.6 The "relationship declared on the other dataset" scenario compares the statement with its
   `customers.orders.amount` spelling (same outcome: same rows, or the same error type and named path), never a fixed
   figure. Verified by failing today with the column error naming `orders.amount`.
-- [ ] 1.7 Regression pins that must stay green: `tests/test_slayer_sql_unnest_calls.py`,
+- [x] 1.7 Regression pins that must stay green: `tests/test_slayer_sql_unnest_calls.py`,
   `tests/test_slayer_sql_list_remedies.py`, `tests/test_slayer_sql_dotted_field_names.py`,
   `tests/test_joined_relations_unnest.py` and the existing SLayer SQL `UNNEST` and suggestion tests (find them by the
   spec's existing scenario names). Verified by running them before and after.
 
 ## 2. Resolver
 
-- [ ] 2.1 One resolved-path result in `slayer/lang/scope.py` (design decision 17) and the one function that produces
+- [x] 2.1 One resolved-path result in `slayer/lang/scope.py` (design decision 17) and the one function that produces
   it for a dotted name against the relations in scope, in the order of the delta spec: column, alias-headed path,
   field-headed name, then the head rule with its five outcomes. Verified by the ambiguity, relationship-name and
   no-relationship tests of 1.3 reaching their typed errors.
-- [ ] 2.2 Consult the enclosing query before raising the hidden-name refusal (decision 18). Verified by the two
+- [x] 2.2 Consult the enclosing query before raising the hidden-name refusal (decision 18). Verified by the two
   hidden-name tests of 1.5.
-- [ ] 2.3 The relationships declared on another dataset towards a relation in scope come from the catalog, read only
+- [x] 2.3 The relationships declared on another dataset towards a relation in scope come from the catalog, read only
   when a head is otherwise unresolved. Verified by test 1.6 and by no catalog read in a statement whose names all
   resolve (assert on the resolver's calls, or by inspection in review).
 
 ## 3. Readers
 
-- [ ] 3.1 The expression binder (`slayer/lang/bind.py`) reads a non-alias head in a joined `FROM` through the
+- [x] 3.1 The expression binder (`slayer/lang/bind.py`) reads a non-alias head in a joined `FROM` through the
   resolver, under the path-reading conformance check. Verified by the "beside an UNNEST", "beside a join" and `ossie`
   tests of 1.3.
-- [ ] 3.2 `_Joining.unnest` (`slayer/lang/lower.py`) resolves its path through the resolver: list, relationship and
+- [x] 3.2 `_Joining.unnest` (`slayer/lang/lower.py`) resolves its path through the resolver: list, relationship and
   one-segment heads, hops by relationship or dataset name. Verified by the tests of 1.4.
-- [ ] 3.3 The subquery `FROM UNNEST` rewrite (`unnested_from`, `parent_rows`, `related_rows`) resolves through the
+- [x] 3.3 The subquery `FROM UNNEST` rewrite (`unnested_from`, `parent_rows`, `related_rows`) resolves through the
   resolver. Verified by the subquery tests of 1.4.
-- [ ] 3.4 Remove `_path_resolved`, `_PathHead` and `_Reached`. Verified by `grep` finding none and the pins of 1.7
+- [x] 3.4 Remove `_path_resolved`, `_PathHead` and `_Reached`. Verified by `grep` finding none and the pins of 1.7
   staying green.
 
 ## 4. Docs
 
-- [ ] 4.1 `docs/interfaces/slayer-sql.md`: the `UNNEST` paragraph says the path may start at a dataset a table to its
+- [x] 4.1 `docs/interfaces/slayer-sql.md`: the `UNNEST` paragraph says the path may start at a dataset a table to its
   left has a relationship with, and the name-resolution text says the same for a joined `FROM`. One sentence each.
   Verified by reading the rendered section.
 
 ## 5. Gates
 
-- [ ] 5.1 The local test scope (`la-affected-tests --base main` plus the new test file and the pins of 1.7) passes.
-- [ ] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
+- [x] 5.1 The local test scope (`la-affected-tests --base main` plus the new test file and the pins of 1.7) passes.
+- [x] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
   `poetry run la-arch-check` pass.
-- [ ] 5.3 `openspec validate dev-2914-slayer-sql-unnest-of-a-list-reached-through-a --strict` passes.
+- [x] 5.3 `openspec validate dev-2914-slayer-sql-unnest-of-a-list-reached-through-a --strict` passes.
