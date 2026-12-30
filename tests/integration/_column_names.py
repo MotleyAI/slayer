@@ -12,7 +12,7 @@ from slayer.storage.yaml_storage import YAMLStorage
 from tests._engine_helpers import owned_query_engine
 from tests.integration._dollar_names import drift, ingest, new_storage
 
-TWIN, LONE, DROP, TARGET, KEYED = "cn_twin", "cn_lone", "cn_drop", "cn_target", "cn_keyed"
+TWIN, LONE, DROP, TARGET, KEYED, ADD = "cn_twin", "cn_lone", "cn_drop", "cn_target", "cn_keyed", "cn_add"
 
 #: Each table's rows; values tell which live column a query read.
 _ROWS = {
@@ -21,6 +21,7 @@ _ROWS = {
     DROP: [(1, 100, 1000), (2, 200, 2000)],
     TARGET: [(1, 5), (2, 6)],
     KEYED: [(1, 2, 1), (2, 1, 2)],
+    ADD: [(1, 10), (2, 20)],
 }
 _COLUMNS = {
     TWIN: 'id INTEGER PRIMARY KEY, A$B INTEGER, FOO INTEGER, "foo" INTEGER, "c$d" INTEGER, "Unit Price" INTEGER',
@@ -28,6 +29,7 @@ _COLUMNS = {
     DROP: 'id INTEGER PRIMARY KEY, FOO INTEGER, "foo" INTEGER',
     TARGET: 'id INTEGER PRIMARY KEY, v INTEGER',
     KEYED: f'id INTEGER PRIMARY KEY, FOO INTEGER, "foo" INTEGER NOT NULL UNIQUE REFERENCES {TARGET}(id)',
+    ADD: 'id INTEGER PRIMARY KEY, FOO INTEGER',
 }
 
 #: Creates and fills the tables, one row per statement.
@@ -36,6 +38,8 @@ DDL = [
     *(f"INSERT INTO {t} VALUES ({', '.join(map(str, row))})" for t, rows in _ROWS.items() for row in rows),
 ]
 DROP_QUOTED_TWIN = f'ALTER TABLE {DROP} DROP COLUMN "foo"'
+ADD_QUOTED_TWIN = f'ALTER TABLE {ADD} ADD "foo" INTEGER'
+FILL_QUOTED_TWIN = f'UPDATE {ADD} SET "foo" = FOO * 10'
 
 
 async def _ingested(ds: DatasourceConfig, path: str, *tables: str) -> YAMLStorage:
@@ -135,3 +139,17 @@ async def check_dropped_quoted_twin(ds: DatasourceConfig, *, path: str, run: Cal
     dataset = await _dataset(storage, DROP)
     assert _expressions(dataset)["foo"] is None
     assert await _values(storage, {"dimensions": [f"{DROP}.foo"]}) == [100, 200]
+
+
+async def check_added_quoted_twin(ds: DatasourceConfig, *, path: str, run: Callable[[str], None]) -> None:
+    """Re-ingest after the table gains ``"foo"`` adds field ``foo_2`` reading it; ``foo`` keeps reading ``FOO``."""
+    storage = await _ingested(ds, path, ADD)
+    assert _expressions(await _dataset(storage, ADD)) == {"id": None, "foo": None}
+    run(ADD_QUOTED_TWIN)
+    run(FILL_QUOTED_TWIN)
+    result = await ingest(ds, storage, include_tables=[ADD])
+    assert result.errors == [], result.errors
+    assert _expressions(await _dataset(storage, ADD)) == {"id": None, "foo": None, "foo_2": '"foo"'}
+    assert await _values(storage, {"dimensions": [f"{ADD}.foo"]}) == [10, 20]
+    assert await _values(storage, {"dimensions": [f"{ADD}.foo_2"]}) == [100, 200]
+    await _unchanged_by_reingest(ds, storage, ADD)

@@ -41,6 +41,7 @@ from tests._duckdb_family import ENV_KEYS, missing_motherduck_env, motherduck_en
 from tests._duckdb_family import connect as motherduck_connect
 from tests._engine_helpers import disposable_engine
 from tests.integration._container_memory import TRINO_MEMORY
+from tests.integration._oracle_datafiles import oracle_container_kwargs
 from tests.integration._redshift_env import credentials as redshift_credentials
 from tests._ossie_gate import oracle_release, release_problem, selected_servers, unavailable
 from tests._ossie_gate_fixtures import Placement, gate_schemas, run_token, seed_statements, select_statement
@@ -269,7 +270,8 @@ def oracle_provider() -> Generator[ServerProvider]:
     release = oracle_release()
     image, service_name = ORACLE_IMAGES[release]
     token = run_token()
-    with OracleDbContainer(image, username=_ORACLE_USER, password=_ORACLE_PASSWORD) as container:
+    with OracleDbContainer(image, username=_ORACLE_USER, password=_ORACLE_PASSWORD,
+                           **oracle_container_kwargs()) as container:
         target = {"host": container.get_container_host_ip(), "port": int(container.get_exposed_port(1521)),
                   "service_name": service_name}
         system = {"user": "system", "password": container.oracle_password, **target}
