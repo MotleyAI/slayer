@@ -11,7 +11,7 @@
 
 ## 2. Bound source
 
-- [ ] 2.1 Add the bound-source function to `slayer/sql` (beside `bind_mode_a`), reusing `substitute_dataset_sql_surfaces`; result is a Pydantic model holding the bound text or the reason. Verify 1.1 passes
+- [x] 2.1 Add the bound-source function to `slayer/sql` (beside `bind_mode_a`), binding the source as `substitute_dataset_sql_surfaces` does (`bind_mode_a` over the list-coerced `query_variables`); result is a Pydantic model holding the bound text or the reason. Verify 1.1 passes
 
 ## 3. Drift
 
