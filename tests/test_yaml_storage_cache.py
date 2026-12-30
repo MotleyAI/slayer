@@ -3,6 +3,7 @@
 import builtins
 import io
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -11,7 +12,9 @@ import yaml as _yaml
 
 from slayer.core import models as _core_models
 from slayer.core.enums import DataType
+from slayer.core.errors import UnresolvedEnvironmentVariableError
 from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
+from slayer.database.client import SlayerSQLClient
 from slayer.storage import migrations as _mig
 from slayer.storage import semantic_models as _semantic_models
 from slayer.storage import yaml_storage as _yaml_storage
@@ -616,12 +619,19 @@ async def test_datasource_mid_read_external_edit_not_cached(storage: YAMLStorage
     assert (await storage.get_datasource("pg")).database == "b"
 
 
-async def test_datasource_env_reresolved_on_hit(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SLAYER_DEV1816_DB", "db1")
-    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="${SLAYER_DEV1816_DB}"))
-    assert (await storage.get_datasource("pg")).database == "db1"
-    monkeypatch.setenv("SLAYER_DEV1816_DB", "db2")
-    assert (await storage.get_datasource("pg")).database == "db2"  # cache hit, env re-read
+async def test_datasource_env_reference_kept_on_hit(storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SLAYER_TEST_DB", "db1")
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", database="${SLAYER_TEST_DB}"))
+    loads = _install_counter(monkeypatch, _yaml_storage.yaml, "safe_load")
+    first = await storage.get_datasource("pg")
+    assert first is not None
+    assert first.database == "${SLAYER_TEST_DB}"
+    monkeypatch.setenv("SLAYER_TEST_DB", "db2")
+    second = await storage.get_datasource("pg")
+    assert second is not None
+    assert second.database == "${SLAYER_TEST_DB}"
+    assert loads["n"] == 1  # cache hit
+    assert second is not first
 
 
 async def test_datasource_mutation_safe(storage: YAMLStorage) -> None:
@@ -640,27 +650,24 @@ async def test_datasource_invalid_config_wrapped(storage: YAMLStorage) -> None:
         await storage.get_datasource("pg")
 
 
-async def test_datasource_env_resolution_validationerror_wrapped(
-    storage: YAMLStorage, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Stored config validates unresolved; env substitution then yields an invalid
-    # name ('/' is forbidden), so resolve_env_vars()'s reconstruction raises
-    # ValidationError — which must stay wrapped as "invalid config" (resolve is
-    # inside the try).
-    monkeypatch.setenv("SLAYER_DEV1816_NAME", "bad/name")
+async def test_datasource_referenced_name_is_invalid_config(storage: YAMLStorage) -> None:
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     with open(path, "w") as f:
-        _yaml.dump({"name": "${SLAYER_DEV1816_NAME}"}, f)
-    with pytest.raises(ValueError, match="invalid config"):
+        _yaml.dump({"name": "${SLAYER_TEST_NAME}"}, f)
+    with pytest.raises(ValueError, match="invalid config") as raised:
         await storage.get_datasource("pg")
+    assert re.search(r"(?<![\w=])name(?![\w=])", str(raised.value))
 
 
-async def test_datasource_unresolved_var_propagates(storage: YAMLStorage) -> None:
+async def test_datasource_unresolved_var_kept_until_connect(storage: YAMLStorage) -> None:
     path = os.path.join(storage.datasources_dir, "pg.yaml")
     with open(path, "w") as f:
-        _yaml.dump({"name": "pg", "database": "${SLAYER_DEV1816_MISSING}"}, f)
-    with pytest.raises(ValueError, match="unresolved environment variable"):
-        await storage.get_datasource("pg")
+        _yaml.dump({"name": "pg", "database": "${SLAYER_TEST_MISSING}"}, f)
+    loaded = await storage.get_datasource("pg")
+    assert loaded is not None
+    assert loaded.database == "${SLAYER_TEST_MISSING}"
+    with pytest.raises(UnresolvedEnvironmentVariableError, match="SLAYER_TEST_MISSING"):
+        SlayerSQLClient(datasource=loaded)
 
 
 # ---- smoke through the resolve_storage factory path -----------------------

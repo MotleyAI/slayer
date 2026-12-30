@@ -1936,9 +1936,9 @@ A re-aggregation operand's partition key, written absolutely or through `plus`, 
 
 ### Requirement: A filled inner level crosses its fill set with the other keys' tuples
 
-A member of a re-aggregation operand's grain that is finer than its consumer SHALL be **filled** when it is a time-spine bucket (`queries/time-spine` › A filled spine member) or is written `fill(k, V)`. The operand's cells SHALL then be every value of the member's fill set crossed with the tuples of the other members, a coarser bucket of the filled member's column derived from it, never crossed; several filled members SHALL cross all their fill sets. A filled cell with no rows SHALL take the inner aggregation's empty value — 0 for the count family, `[]` for `collect`, NULL otherwise — and every transform or window inside the operand SHALL evaluate over the filled cells. Filled cells SHALL change the outer aggregation's values, never the query's rows: the query's row supply SHALL be the unfilled operand's.
+A member of a re-aggregation operand's grain that is finer than its consumer SHALL be **filled** when it is a time-spine bucket (`queries/time-spine` › A filled spine member) or is written `fill(k, V)` or `fill(k)` (`fill(k)` ≡ `fill(k, k)`). The operand's cells SHALL then be its own cells together with every value of the member's fill set crossed with the tuples of the other members, a coarser bucket of the filled member's column derived from it, never crossed; several filled members SHALL cross all their fill sets. A filled cell with no rows SHALL take the inner aggregation's empty value — 0 for the count family, `[]` for `collect`, NULL otherwise — and every transform or window inside the operand SHALL evaluate over the filled cells. Filled cells SHALL change the outer aggregation's values, never the query's rows: the query's row supply SHALL be the unfilled operand's.
 
-`fill(k, V)` SHALL take its fill set from `V`, a field reference on a dataset or a query stage: the distinct non-NULL values of `V` over its dataset's rows that the query's field filters reading that dataset, directly or over its to-one hops, keep, a filter on any other dataset never restricting it. A value SHALL match a cell by SLayer's typed equality of the two values, each read in the query's zone; when `k` is a time bucket, `V`'s values SHALL be bucketed to `k`'s granularity. A fact row whose `k` is NULL SHALL keep its own cell. `V` incomparable with `k` SHALL fail at plan time with a typed error. `fill` anywhere other than a member finer than its consumer in a re-aggregation operand SHALL fail with a typed error naming `population` and a spine time dimension as remedies.
+`k` SHALL be any row-level expression with a home dataset, and `fill(k)` SHALL take `k`'s own values over that dataset's rows. `fill(k, V)` SHALL take its fill set from `V`, a field reference on a dataset or a query stage, or `k` itself: the distinct non-NULL values of `V` over its dataset's rows that the query's field filters reading that dataset, directly or over its to-one hops, keep, a filter on any other dataset never restricting it. A value SHALL match a cell by SLayer's typed equality of the two values, each read in the query's zone; when `k` is a time bucket, `V`'s values SHALL be bucketed to `k`'s granularity. A fact row whose `k` is NULL SHALL keep its own cell. `V` incomparable with `k`, and a `k` that is aggregate-valued or has no home dataset, SHALL fail at plan time with a typed error. `fill` anywhere other than a member finer than its consumer in a re-aggregation operand or a query dimension (`queries/population` › A filled dimension lists every value of its fill set as a row) SHALL fail with a typed error naming a filled dimension and `population` as remedies.
 
 #### Scenario: Customers without orders count as zero
 - **WHEN** on the spine seed a query with the time dimension `orders.order_date` at month selects `avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id, customers.id))), 0))`
@@ -1969,9 +1969,17 @@ A member of a re-aggregation operand's grain that is finer than its consumer SHA
 - **THEN** it fails before any SQL runs with a typed error naming both types
 
 #### Scenario: A fill outside an inner level is refused
-- **WHEN** a query by `orders.customer_id` selects `sum(orders.amount, partition_by=[fill(orders.customer_id, customers.id)])`, and another lists `fill(orders.customer_id, customers.id)` as a dimension
-- **THEN** both fail with the typed error naming `population` as the remedy
+- **WHEN** a query by `orders.customer_id` selects `sum(orders.amount, partition_by=[fill(orders.customer_id, customers.id)])`, and another selects `rank(sum(orders.amount), partition_by=[fill(orders.customer_id)])`
+- **THEN** both fail with the typed error naming a filled dimension and `population` as remedies
 
 #### Scenario: A fill is the same under every to_many_handling mode
 - **WHEN** the customers fill query runs with `to_many_handling` omitted and set to `error`
 - **THEN** both return the same rows and values
+
+#### Scenario: An inner level filled from its own values
+- **WHEN** on the spine seed a query with the time dimension `orders.order_date` at month selects `avg(coalesce(sum(orders.amount, partition_by=plus(fill(orders.customer_id))), 0))`
+- **THEN** January reads 75 and February 35: customer 2, an order customer, counts as 0 in February, and customer 3, who has no order, is no cell
+
+#### Scenario: An expression key on an inner level
+- **WHEN** the same query fills `plus(fill(orders.customer_id * 10))`, and another fills `plus(fill(count(orders.*, partition_by=[orders.customer_id])))`
+- **THEN** the first reads 75 and 35, and the second fails before any SQL runs with the typed error naming the aggregate-valued key

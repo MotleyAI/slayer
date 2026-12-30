@@ -260,12 +260,12 @@ class TestDriftScope:
         client = _Listing(ds_type="clickhouse", listed=_CLICKHOUSE_LISTED, default=system, schema_name=system)
         named = [_clickhouse_location(t) for t in ('"system.x".t', '"System".t', "system.t", "information_schema.t",
                                                     "INFORMATION_SCHEMA.t")]
-        scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource, locations=named)
+        scope = await schema_drift._live_schema_refs(client=client, locations=named)
         assert {str(ref.location.name) for ref in scope.refs if ref.location is not None} == {"system.x", "System"}
 
     async def test_a_user_default_is_still_read(self) -> None:
         client = _Listing(ds_type="clickhouse", listed=_CLICKHOUSE_LISTED, default="default")
-        scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource,
+        scope = await schema_drift._live_schema_refs(client=client,
                                                      locations=[_clickhouse_location("system.t")])
         assert {str(ref.location.name) for ref in scope.refs if ref.location is not None} == {"default"}
 
@@ -275,14 +275,14 @@ class TestDriftScope:
                           schema_name="information_schema")
         named = sql_table_location("slayer.orders", dialect=get_dialect("spark")).schema_location
         assert named is not None
-        scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource, locations=[named])
+        scope = await schema_drift._live_schema_refs(client=client, locations=[named])
         assert {str(ref.location.name) for ref in scope.refs if ref.location is not None} == {
             "information_schema", "slayer"}
 
     async def test_duckdb_system_catalogs_are_never_read(self) -> None:
         client = _DuckdbListing()
         named = [SchemaLocation(name="main", catalog=c) for c in ("system", "temp", "SYSTEM", "other")]
-        scope = await schema_drift._live_schema_refs(client=client, datasource=client.datasource, locations=named)
+        scope = await schema_drift._live_schema_refs(client=client, locations=named)
         assert {(ref.location.catalog, ref.location.name) for ref in scope.refs if ref.location is not None} == {
             ("memory", "main"), ("other", "main")}
 
