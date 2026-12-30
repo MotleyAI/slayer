@@ -391,6 +391,15 @@ async def test_a_filter_with_a_variable_takes_the_querys_value(backend: Backend,
     assert_rows(gold, [(2,)], backend=backend)
 
 
+async def test_a_filter_with_a_variable_holding_a_time_point(backend: Backend, tmp_path: Path) -> None:
+    # February: orders 11 and 12, and the return processed on 2025-02-02
+    definition = edited(sales_def(), filters=["date = '{month}'"])
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await engine.save_dataset(composite(definition))
+        response = await engine.execute({"metrics": ["count(sales.*)"], "variables": {"month": "2025-02"}})
+    assert_rows(response, [(3,)], backend=backend)
+
+
 async def test_an_own_field_with_a_variable_defaults_to_the_composites_value(backend: Backend, tmp_path: Path) -> None:
     definition = edited(order_desk_def(), fields=[{"name": "scaled", "expression": "orders.amount * {k}"}],
                         query_variables={"k": 2})

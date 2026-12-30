@@ -2396,6 +2396,15 @@ def variable_names(text: str) -> List[str]:
     return list(names)
 
 
+def string_variable_names(text: str) -> List[str]:
+    """The variables binding ``text`` looks up inside a string literal, in text order."""
+    names: Dict[str, None] = {}
+    for m, in_string in _lookups(text, [r for r in _regions(text) if r.kind == "string"]):
+        if in_string and re.fullmatch(_VAR_NAME, m.group(1)):
+            names[m.group(1)] = None
+    return list(names)
+
+
 def look_alike_names(value: str) -> List[str]:
     """The variables a string literal of value ``value`` spells as ``{name}``, in text order."""
     return variable_names("'" + value.replace("'", "''") + "'")

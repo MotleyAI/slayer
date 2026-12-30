@@ -121,4 +121,4 @@ Standing conditions for every stage:
   ClickHouse (design.md, Risks).
 - [x] 6.2 `poetry run ruff check slayer/ tests/`, `trmv-typecheck`, `la-check-conventions --base main`,
   `la-arch-check`, `npx -y likec4@1.47.0 validate architecture`, the Sonar pre-check.
-- [ ] 6.3 Merge `origin/main`, push, and ask before opening the PR.
+- [x] 6.3 Merge `origin/main`, push, and ask before opening the PR.
