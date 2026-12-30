@@ -244,7 +244,10 @@ class _Translation:
         reader = next((r for r in self.readers.values() if r.name == leaf), None)
         if not ref.path and reader is not None:
             return exp.column(exp.to_identifier(reader.physical_name, quoted=reader.physical_quoted))
-        return _dotted((*map(display_token, ref.path or (self.dataset.name,)), leaf))
+        path = tuple(map(display_token, ref.path))
+        if not path or path[0] == self.dataset.name:  # a path named like the dataset is spelled from the dataset
+            path = (self.dataset.name, *path)
+        return _dotted((*path, leaf))
 
 
 class _Carried(BaseModel):

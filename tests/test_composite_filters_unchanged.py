@@ -9,10 +9,12 @@ import datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from slayer.core.models import SlayerDataset
 from tests._composite_shop import (
-    SHOP_DS, Backend, asc, composite, customer_def, edited, member, month, order_desk_def, sales_def, shop_engine,
-    shop_fixtures,
+    SHOP_DS, Backend, asc, composite, customer_def, edited, member, month, order_desk_def, plain_datasets,
+    plain_definitions, sales_def, shop_engine, shop_fixtures,
 )
 from tests._dev2501_fixtures import join, joined
 from tests._slayer_sql_fixtures import assert_rows
@@ -328,6 +330,35 @@ async def test_a_filter_over_two_aliases_keeping_an_unmatched_row(backend: Backe
         (_counts("paid", *PAID_MEMBERS), [(2, 105, 1, 2)]),
         ({"population": "paid", "dimensions": ["paid.c.name", "paid.p.name"], "metrics": ["sum(paid.o.amount)"]},
          [("Ann", "Bob", 100), (None, "Cy", 5)]))
+
+
+@pytest.mark.parametrize("filters, want", [
+    ([], [("gold", 300, 150), ("silver", 140, 70), (None, 10, 5)]),
+    (["o.amount > 60"], [("gold", 200, 100), ("silver", 140, 70)]),
+], ids=["unfiltered", "filtered"])
+async def test_an_own_field_reads_the_member_aliased_like_its_relation_composite(
+    backend: Backend, tmp_path: Path, filters: list[str], want: list[tuple[Any, ...]],
+) -> None:
+    relation = joined("orders", "o", join("left", "customers", "c", on="o.customer_id = c.id"))
+    definition = {"name": "o", "data_source": SHOP_DS, "filters": filters,
+                  "fields": [{"name": "doubled", "expression": "o.amount * 2"}],
+                  "composite": {"relation": relation, "members": [{"alias": "o"}, {"alias": "c"}]}}
+    await _assert_reads(
+        backend, tmp_path, definition,
+        ({"population": "o", "dimensions": ["o.c.tier"], "metrics": ["sum(o.doubled)", "sum(o.o.amount)"]}, want))
+
+
+async def test_an_own_field_reads_a_keyless_member_aliased_like_its_relation_composite(backend: Backend,
+                                                                                      tmp_path: Path) -> None:
+    orders = plain_definitions()["orders"]
+    del orders["primary_key"]
+    relation = joined("orders", "o", join("left", "customers", "c", on="o.customer_id = c.id"))
+    definition = {"name": "o", "data_source": SHOP_DS, "fields": [{"name": "doubled", "expression": "o.amount * 2"}],
+                  "composite": {"relation": relation, "members": [{"alias": "o"}, {"alias": "c"}]}}
+    async with shop_engine(backend, tmp_path, composites=[], datasets=plain_datasets(orders=orders)) as engine:
+        await engine.save_dataset(composite(definition))
+        response = await engine.execute({"population": "o", "dimensions": ["o.c.tier"], "metrics": ["sum(o.doubled)"]})
+    assert_rows(response, [("gold", 300), ("silver", 140), (None, 10)], backend=backend, ordered=False)
 
 
 async def test_own_field_filters_over_two_aliases_of_a_relation_composite(backend: Backend, tmp_path: Path) -> None:

@@ -75,6 +75,15 @@ async def test_a_string_variable_with_no_value_hides_no_other_problem(backend: B
             await save_all(engine, definition)
 
 
+async def test_a_field_reads_through_a_relationship_named_like_its_dataset(backend: Backend, tmp_path: Path) -> None:
+    orders = _declaring("orders", declared("buyer", "orders.orders.name"))
+    orders["relationships"] = [{**orders["relationships"][0], "name": "orders"}]
+    async with shop_engine(backend, tmp_path, composites=[]) as engine:
+        await save_all(engine, orders)
+        response = await engine.execute({"dimensions": ["orders.buyer"], "metrics": ["sum(orders.amount)"]})
+    assert_rows(response, [("Ann", 150), ("Bob", 70), (None, 5)], backend=backend, ordered=False)
+
+
 async def test_a_stage_supplies_the_value_its_sibling_takes_the_default(backend: Backend, tmp_path: Path) -> None:
     """Spec scenario: A stage supplies the value."""
     stage = {"population": "orders", "dimensions": ["orders.id"], "metrics": [{"metric": SCALED, "alias": "v"}]}

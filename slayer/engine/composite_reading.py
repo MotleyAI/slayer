@@ -570,7 +570,9 @@ class _Reduction:
         if len(parts) == 2 and head == base and parts[1] in self.base_fields:
             return Ref(name=self.base_fields[parts[1]])
         if self.resolution.member(head) is not None:
-            return DottedRef(parts=(self.read_edge(head), *parts[1:]))
+            edge = self.read_edge(head)
+            # a member aliased like the reading is read from the reading, as a metric reads it
+            return DottedRef(parts=(self.out, edge, *parts[1:]) if edge == self.out else (edge, *parts[1:]))
         return DottedRef(parts=parts)
 
     def declare(self) -> None:
