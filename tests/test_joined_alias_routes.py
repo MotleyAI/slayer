@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from slayer.core.enums import RelationshipCardinality
 from slayer.core.errors import SlayerError
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests import _conditioned_fixtures as cf
 from tests._dev2501_fixtures import join, joined
@@ -128,6 +129,25 @@ async def test_an_extensions_relationship_past_an_alias(shop: SlayerQueryEngine)
                                                             "to_columns": ["id"], "cardinality": "many_to_one"}]}
     await _rows(shop, {"population": TAGGED, "extensions": [extension], "dimensions": ["c.products.category"],
                        "metrics": ["count(*)"]}, [("a", 3)])
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="referred", params=DECLARED_ON)
+async def referred_fixture(request: pytest.FixtureRequest,
+                           tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    """``customers`` also declares ``referrer``, a relationship to itself on ``id``."""
+    referrer = DatasetRelationship(name="referrer", to="customers", from_columns=["id"], to_columns=["id"],
+                                   cardinality=RelationshipCardinality.MANY_TO_ONE)
+    datasets = [d.model_copy(update={"relationships": [*d.relationships, referrer]}) if d.name == "customers" else d
+                for d in either_end_datasets(request.param)]
+    async with either_end_engine(tmp_path_factory.mktemp(f"referred_{request.param}"), request.param,
+                                 datasets=datasets) as engine:
+        yield engine
+
+
+@MODULE_LOOP
+async def test_an_alias_keeps_its_datasets_relationship_to_itself(referred: SlayerQueryEngine) -> None:
+    await _rows(referred, {"population": TAGGED, "dimensions": ["c.referrer.name"], "metrics": ["count(*)"],
+                           "order": _asc("c.referrer.name")}, [("Ann", 2), ("Bob", 1)])
 
 
 # --------------------------------------------------------------------------- #

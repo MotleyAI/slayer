@@ -490,7 +490,9 @@ async def _walked(path: Path, *, datasets: Datasets, written: str) -> Path:
     assert relation is not None
     current, hops = relation.dataset, []
     for i, name in enumerate(path.rest):
-        edges = [e for e in current.relationships if same_name(name, e.name) or same_name(name, e.to)]
+        # A relationship's own name precedes a dataset's, as natively.
+        edges = [e for e in current.traversal if e.named and same_name(name, e.name)] or [
+            e for e in current.traversal if same_name(name, e.to)]
         if len(edges) > 1:
             before, after = [sql_name_text(h.name) for h in hops], _spelled(path.rest[i + 1:])
             spelled = [relation.spelled(*before, sql_name_text(e.name), *after) for e in edges]

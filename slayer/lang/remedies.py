@@ -6,7 +6,10 @@ from collections.abc import Callable
 
 from typing import Any, Optional
 
-from slayer.core.errors import QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError, SlayerError, remedies_text
+from slayer.core.errors import (
+    DistinctDimensionValuesError, QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError,
+    SlayerError, remedies_text,
+)
 from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, statement_text
 from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload, WholeListWarning
 from slayer.lang.lower import Conversion
@@ -171,13 +174,66 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
         restated = repeated_rows_in_sql(error.repeated, conversion)
         return RepeatedRowsError(summary=restated.human_message(), part=error.part, suggestion=restated.fix)
     entry = getattr(error, "entry", None)
-    place = conversion.written(entry) if entry is not None else None
+    naked = _naked_over_path(error, conversion=conversion, entry=entry)
+    if naked is not None:
+        return naked
+    # A column the lowering added is no place a statement writes.
+    place = conversion.written(entry) if entry is not None and entry.stage not in conversion.added_named else None
     stage = entry.stage if entry is not None else None
     remedies = [r.spelled(lambda ref: _respelled(_written(ref, conversion=conversion, stage=stage, entry=entry),
                                                  conversion))
                 for r in getattr(error, "remedies", [])]
     fix = remedies_text(remedies, lambda r: remedy_sql(r, element=conversion.element)) if remedies else error.suggestion
     return error.restated(location=place, suggestion=fix, summary=_respelled(error.summary, conversion))
+
+
+def _naked_over_path(error: QueryTypeError, *, conversion: Conversion,
+                     entry: Optional[QueryPart]) -> Optional[QueryTypeError]:
+    """``error`` refusing a raw-row column the lowering added for a naked aggregate's argument, a path that may reach
+    several rows: placed at the part holding that aggregate, its fix the two spellings reading those rows
+    (lang/entry-point); ``None`` for any other refusal."""
+    if not isinstance(error, DistinctDimensionValuesError) or entry is None or entry.stage not in conversion.added_named:
+        return None
+    path = conversion.respelled.get(str(entry.name))
+    reached = _before_leaf(path) if path is not None else None
+    if path is None or reached is None:
+        return None
+    leaf = path[len(reached) + 1:]
+    for part in conversion.parts:
+        if part.stage == entry.stage:
+            continue
+        written = _respelled(part.expression or part.text, conversion) or ""
+        aggregate = next((a for a in _naked_in(written) if path in _spellings(leaf, [a])), None)
+        if aggregate is not None:
+            alias = conversion.element
+            read = next((r.reference(0, path) for r in error.remedies), path)
+            return error.restated(
+                location=_respelled(part.text, conversion),
+                summary=f"{aggregate} aggregates the joined rows of FROM, which hold no value of {read}: the path "
+                        f"may reach several rows.",
+                suggestion=f"Write AGG({aggregate}) to aggregate the rows the path reaches, each once; or add CROSS "
+                           f"JOIN UNNEST({reached}) AS {alias} to FROM and aggregate {alias}.{leaf}.")
+    return None
+
+
+def _naked_in(text: str) -> list[str]:
+    """The naked aggregates of a statement part's ``text``, as written; none when it does not parse."""
+    try:
+        return naked_aggregates(parse_expr(text), every=True)
+    except ValueError:
+        return []
+
+
+def _before_leaf(path: str) -> Optional[str]:
+    """Dotted ``path`` up to its last segment, as written; ``None`` for anything but a dotted reference."""
+    try:
+        tree = parse_expr(path)
+    except ValueError:
+        return None
+    if not isinstance(tree, DottedRef) or len(tree.parts) < 2:
+        return None
+    leaf = statement_text(Ref(name=tree.parts[-1], quoted=tree.quoted_at(len(tree.parts) - 1)))
+    return path[:-(len(leaf) + 1)] if path.endswith(f".{leaf}") else None
 
 
 def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:

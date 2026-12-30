@@ -160,10 +160,13 @@ def _reach(
     spellings = explicit_spellings(reader=reader, anchor=anchor, datasets_by_name=universe, rest=rest)
     remedy = (f"spell the path: {', '.join(repr(s) for s in spellings)}." if spellings else "; ".join(
         p.describe() for p in blocking_pairs(root=reader, target=anchor.name, datasets_by_name=dict(universe))) + ".")
+    # A joined relation is named by its aliases, as its query writes them.
+    aliases = reader.joined_aliases
+    where = f"aliases {', '.join(repr(a) for a in aliases)}" if aliases else repr(reader.spelling)
     raise UnresolvableDimensionRelationshipError(
         reference=".".join((anchor.spelling, *map(display_token, rest))),
-        root_dataset=reader.spelling,
-        reason=f"{anchor.spelling!r} is reached by more than one path from {reader.spelling!r}; {remedy}",
+        root_dataset=", ".join(aliases) or reader.spelling,
+        reason=f"{anchor.spelling!r} is reached by more than one path from {where}; {remedy}",
         suggested_path=spellings[0] if spellings else None,
     )
 
@@ -173,13 +176,14 @@ def explicit_spellings(
     rest: Sequence[PathToken] = (),
 ) -> list[str]:
     """Each executable explicit spelling of a path ``reader → anchor``: its to-one paths when it has several, else
-    its routes; best first."""
+    its routes; best first. A joined relation's start at its alias."""
     universe = dict(datasets_by_name)
     found = routes(root=reader, target=anchor.name, datasets_by_name=universe, hop_filter=HopFilter.TO_ONE,
                    cap=_SPELLINGS_CAP)
     if len(found) < 2:
         found = routes(root=reader, target=anchor.name, datasets_by_name=universe, cap=_SPELLINGS_CAP)
-    return [".".join((spelled_name(reader.spelling), *map(display_token, (*r.tokens, *rest)))) for r in found]
+    head = () if reader.joined_aliases else (spelled_name(reader.spelling),)
+    return [".".join((*head, *map(display_token, (*r.tokens, *rest)))) for r in found]
 
 
 def edge_first_refusal(

@@ -133,6 +133,22 @@ async def test_a_naked_sum_in_having_and_order_by(shop: SlayerQueryEngine, rest:
 
 
 @MODULE_LOOP
+async def test_an_aggregate_no_join_repeats_beside_one_a_join_does(shop: SlayerQueryEngine) -> None:
+    refused = await _refusal(shop, ALIASED.format(select="MAX(c.orders.amount) AS m, SUM(c.id) AS s", rest=""))
+    assert _place(refused) == "m", refused
+    _assert_names_both_spellings(refused, path="c.orders", aggregate="MAX(c.orders.amount)")
+
+
+@MODULE_LOOP
+async def test_a_path_outside_an_aggregate_beside_a_naked_aggregate_names_no_added_column(
+        shop: SlayerQueryEngine) -> None:
+    refused = await _refusal(shop, ALIASED.format(select="c.orders.amount AS a, SUM(c.id) AS s", rest=", 2"))
+    assert fix_text(refused) == TODAYS_FIX
+    for name in ("__slayer_", "sql_stage_", "_r2"):
+        assert name not in str(refused), refused
+
+
+@MODULE_LOOP
 async def test_a_path_outside_an_aggregate_keeps_its_fix(shop: SlayerQueryEngine) -> None:
     refused = await _refusal(shop, "SELECT e AS tag, c.orders.amount AS a FROM customers c "
                                    "CROSS JOIN UNNEST(c.tags) AS e")

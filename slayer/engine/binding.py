@@ -2411,6 +2411,10 @@ def _source_anchors(
                              datasets_by_name=bundle.datasets_by_name)
         if anchor is None or is_spine(anchor):
             return None
+        if scope.population is not None and scope.population.joined_aliases:
+            # Several aliases reaching it is the dimension's ambiguity (semantics Axiom 16).
+            anchor_route(reader=scope.population, anchor=anchor, datasets_by_name=bundle.datasets_by_name,
+                         rest=node.parts[1:])
         observe_read(anchor.name)
         found.append(anchor)
     return found or None

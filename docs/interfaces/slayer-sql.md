@@ -76,6 +76,9 @@ The response has a `repeated_rows` warning for `summed`. It names the join that 
 matches at most one row, such as a join to a primary key. Add `WITH (to_many_handling = 'error')` to refuse the
 statement instead.
 
+Over a join, a path to many related rows, such as `c.orders.amount`, is aggregated as `AGG(SUM(c.orders.amount))`, or
+over a `CROSS JOIN UNNEST(c.orders) AS o` table as `SUM(o.amount)`; a plain `SUM(c.orders.amount)` is refused.
+
 ### Totals with `ROLLUP`
 
 The last row is the total over all stores.
@@ -205,7 +208,7 @@ The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed v
 | `orders` | The same, when only one semantic model has a dataset of that name. |
 | `<datasource>.orders` | The same dataset, named by its datasource: the id `search` and `inspect` show. |
 | `o.status` | A column of the `FROM` item with alias `o`. An alias hides the table's own name. |
-| `stores.name` | A field of a related dataset, through a relationship. In a join, it reads from the one table that has a relationship with `stores`. Not under `ossie`. |
+| `stores.name` | A field of a related dataset, through a relationship, whichever of the two datasets declares it. In a join, it reads from the one table that has a relationship with `stores`. Not under `ossie`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
 
 A dataset outside any named semantic model is in a model named after its datasource.

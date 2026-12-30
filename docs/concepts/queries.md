@@ -265,6 +265,10 @@ to their items, `sum(o.order_total)` adds each order once. `count(*)` reads no a
 To add up the joined rows themselves, list them in a [stage](saved-and-multistage-queries.md) with `distinct_dimension_values: false` and
 aggregate over that stage. The response then has a `repeated_rows` warning.
 
+A path past an alias, such as `c.orders.amount`, follows the relationships of the alias's dataset, whichever of the
+two datasets declares them. A dataset that several aliases reach is read through one of them: over `customers c`
+joined to `customers d`, write `c.orders.amount`, since `orders.amount` is refused.
+
 A join can read a path from an alias instead of a dataset, with `unnest`:
 
 ```json
