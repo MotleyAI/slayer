@@ -72,7 +72,7 @@ from slayer.core.vocabulary import deprecated_spelling, renamed_arguments
 from slayer.core.field_expression import portable_text
 from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
-from slayer.core.keys import AsOfKey, display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
+from slayer.core.keys import AsOfKey, prepend_value_key, display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
 from slayer.engine.relative_grains import (
     check_fill_key, check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
 )
@@ -106,6 +106,7 @@ from slayer.core.models import (
 from slayer.core.deprecation import scheduled_notice
 from slayer.core.warnings import ChangedReferenceWarning, LibraryNameShadowWarning, ReturningReferenceWarning
 from slayer.engine.population import dimension_routing
+from slayer.engine.population.home_reading import alias_behind
 from slayer.engine.population.anchors import (
     anchor_route,
     edge_first_refusal,
@@ -116,7 +117,7 @@ from slayer.engine.population.anchors import (
     unknown_metric,
     unqualified_count,
 )
-from slayer.engine.key_metadata import bundle_dialect, scope_field_type
+from slayer.engine.key_metadata import SlotTyping, bundle_dialect, scope_field_type
 from slayer.engine.normalization import DATASET_PARTITION_KEY
 from slayer.core.time_zones import check_bucketed_zones
 from slayer.engine.param_binding import QuotedArgumentRefused, bind_aggregation_params, check_percentile_fraction
@@ -1051,10 +1052,11 @@ def _bind_cast(
     except ValueError as e:
         raise CastTypeError(summary=str(e), suggestion="cast to a type this database has.") from None
     data_type, element_type = cast_slayer_type(parsed.type_text, dialect=dialect)
-    field_type = scope_field_type(scope=scope, bundle=bundle)
+    typing = SlotTyping(scope=scope, bundle=bundle)
+    field_type = typing.field_type
     temporal_source = _time_cast_source(parsed, source=source, data_type=data_type, field_type=field_type)
     if temporal_source is None and data_type in (DataType.DATE, DataType.DATETIME):
-        source_type = value_type(source, field_type=field_type)
+        source_type = typing.value_type(source)
         temporal_source = source_type if source_type in _MOMENT_SOURCES else None
     if parsed.try_ and data_type in NUMERIC_DATATYPES and boolean_valued(source, field_type=field_type):
         source = CastKey(source=source, type_text="INT", data_type=DataType.INTEGER)  # a boolean reads as its 1 / 0
@@ -1063,6 +1065,7 @@ def _bind_cast(
         element_type=element_type,
         numeric_source=_cast_source(source, field_type=field_type),
         temporal_source=temporal_source,
+        decimal_source=typing.value_type(source) is DataType.DECIMAL,
     )
 
 
@@ -1431,7 +1434,7 @@ def _anchored_saved_metric(
 
     return _resolve_saved_metric(
         metric=metric, terminal_dataset=terminal, scope=scope, bundle=bundle, metric_ctx=metric_ctx,
-        host_path=host_path,
+        host_path=host_path, written_from_host=anchor.name == host.name or anchor.alias_key is not None,
     )
 
 
@@ -1996,11 +1999,12 @@ def _resolve_saved_metric(
     bundle: ResolvedSourceBundle,
     metric_ctx: MetricResolutionCtx,
     host_path: KeyPath | Callable[[], KeyPath],
+    written_from_host: bool = True,
 ) -> ValueKey:
     """Resolve a saved ``DatasetMetric`` into a bound ``ValueKey``, in any position. ``host_path``
-    is the host→terminal relationship path (``()`` for bare/local); a cross-dataset
-    metric binds against the target, its aggregations read from it (semantics Axiom 2.6), any other reference
-    through ``host_path``."""
+    is the host→terminal relationship path (``()`` for bare/local), the reference's own written one when
+    ``written_from_host``; a cross-dataset metric binds against the target, its aggregations read from it (semantics
+    Axiom 2.6), any other reference through ``host_path``."""
     child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
     assert metric.name is not None  # a saved metric is named
     records = _bind_records.get()
@@ -2034,8 +2038,28 @@ def _resolve_saved_metric(
         parsed, scope=target_scope, bundle=target_bundle, in_filter=False,
         metric_ctx=child,
     )
+    return _read_from_host(
+        _stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host=scope.population,
+        bundle=bundle, host_path=host_path, written_from_host=written_from_host,
+    )
+
+
+def _read_from_host(
+    bound: ValueKey,
+    *,
+    frame: str,
+    host: Optional[SlayerDataset],
+    bundle: ResolvedSourceBundle,
+    host_path: KeyPath | Callable[[], KeyPath],
+    written_from_host: bool,
+) -> ValueKey:
+    """``bound``, bound against the dataset ``frame``, as ``host`` reads it along ``host_path``."""
     route = host_path if callable(host_path) else (lambda: cast(Tuple[str, ...], host_path))
-    return compose_frame(_stored_literals(bound) if stored else bound, frame=terminal_dataset.name, host_path=route)
+    if written_from_host and host is not None and (host.joined_aliases or host.carried_aliases) and alias_behind(
+            (host, route()), datasets_by_name={**bundle.datasets_by_name, host.name: host}):
+        # Past an alias, read back along the written path as the same aggregation written by hand is (Axiom 16).
+        return prepend_value_key(bound, host_path=route())
+    return compose_frame(bound, frame=frame, host_path=route)
 
 
 def _stored_literals(key: ValueKey) -> ValueKey:
