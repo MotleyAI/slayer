@@ -129,6 +129,14 @@ change alters:
 24. **A non-final stage's unaliased item gets an alias only where another item of the stage shares its column
     name.** Printing every stage item with an alias would be exact too, and noisier. `(default)`
 
+25. **A relation name its alias hides is captured and refused, as DEV-2914 decided; the printer writes the path
+    out.** Options: refuse / pass it through to the engine. Taken: refuse. Passed through, the engine reads a
+    relationship path where the reader sees a joined relation: `SELECT customers.name FROM orders o JOIN customers c
+    ON …` would read the customer of `o`, not `c`. Probed on `364a68f8e` (DEV-2913's branch, holding DEV-2914): the
+    statement is refused, the JSON query with the same text runs. The other heads DEV-2914 accepts or refuses (one
+    reached only from its own side, a relationship on each side, two relations of one dataset) are read and refused
+    by the engine exactly as by DEV-2914's resolver, naming the same paths. `(user)`
+
 ## Risks / Trade-offs
 
 - **The engine question does not exist yet** → task 2.1 probes it first, on model-scoped metrics, stages, `EXTEND`

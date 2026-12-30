@@ -43,7 +43,9 @@ enclosing query's `FROM`, nearest first, before it is read as a JSON query reads
 
 A bare name that two columns of `FROM` have SHALL fail with a typed error naming the relations; a `USING` or
 `NATURAL` key SHALL be one column, and the two columns it merges SHALL be read only qualified. An alias SHALL hide
-its relation's own name. In `ORDER BY`, a bare name SHALL resolve to a select alias first, then to a column; in
+its relation's own name: a dotted name headed by a relation of `FROM` that an alias hides is captured, and SHALL
+fail with the typed column error saying the relation is named by its alias here, under every conformance; it SHALL
+NOT be read as a JSON query reads it. In `ORDER BY`, a bare name SHALL resolve to a select alias first, then to a column; in
 `GROUP BY`, to a column first, then to a select alias. A whole-number literal in `GROUP BY` or `ORDER BY` SHALL name
 the select item at that 1-based position; one outside the select list SHALL fail with a typed error. No setting
 SHALL change how a name is read.
@@ -55,6 +57,10 @@ SHALL change how a name is read.
 #### Scenario: An alias hides the relation name
 - **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie`
 - **THEN** it fails with a typed error naming `emp`
+
+#### Scenario: A hidden relation name is refused, never passed on
+- **WHEN** `orders` relates many-to-one to `customers`, and `SELECT customers.name FROM orders o JOIN customers c ON c.id = o.customer_id`, `SELECT orders.amount FROM orders o JOIN customers c ON c.id = o.customer_id` and `SELECT orders.amount FROM orders o` run under `slayer`, with the database sealed
+- **THEN** each fails with the typed column error saying `customers`, or `orders`, is named by its alias here, although the JSON query over the same joined population reads `customers.name` as the path from `o`; and `SELECT c.name FROM` the first join runs
 
 #### Scenario: A column two relations have
 - **WHEN** `SELECT deptno FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno` runs

@@ -54,7 +54,9 @@ Expression text SHALL be copied as written, save that:
   `{s}`), a longer one as a concatenation (`'%{q}%'` as `'%' || {q} || '%'`), a doubled brace as one brace;
 - given a catalog, a bare name the query reads as a name it declares, or as a model-scoped metric, while a column of
   its `FROM` has that name, SHALL print as what it names written out: the declaring entry's expression (with the
-  entry's declared type, as a cast to it), or the metric's expression.
+  entry's declared type, as a cast to it), or the metric's expression;
+- given a catalog, a name headed by a dataset that an alias of the query's population hides SHALL print as the
+  alias-qualified path the query reads it by (`customers.name` as `o.customers.name`).
 
 The printer SHALL never write `native_names`.
 
@@ -113,6 +115,10 @@ The printer SHALL never write `native_names`.
 #### Scenario: A name FROM would capture
 - **WHEN** `orders` has a dataset metric `revenue` and the model a model-scoped metric `revenue`, and a query over `orders` with the metric `revenue` is printed with the catalog; and `orders` has a dataset metric `amount_sum` defined as `count(*)`, and a query over `orders` with the dimension `orders.status`, the metric `sum(orders.amount)` and the filter `amount_sum > 100` is printed with the catalog
 - **THEN** the first prints the model-scoped metric's expression, the second `HAVING AGG(sum(orders.amount)) > 100`, and each converts back to a query generating its original's SQL; printed with no catalog, the second prints `amount_sum > 100`
+
+#### Scenario: A name headed by a dataset an alias hides
+- **WHEN** `orders` relates many-to-one to `customers`, and `{"population": {"dataset": "orders", "alias": "o", "joins": [{"type": "inner", "dataset": "customers", "alias": "c", "on": "c.id = o.customer_id"}]}, "dimensions": ["customers.name"]}` is printed with the catalog and converted back
+- **THEN** the dimension prints as `o.customers.name`, and the converted query generates its original's SQL; printed with no catalog it prints `customers.name`, which the statement refuses as named by its alias
 
 ### Requirement: A printed query converts back to an equivalent query
 For every valid query or stage list `q`, the statement `to_slayer_sql(q)`, printed with the catalog `q` runs on,
