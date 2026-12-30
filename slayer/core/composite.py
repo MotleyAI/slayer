@@ -574,7 +574,7 @@ class _Resolver:
         read = [self.reached(path, label=label, metric=metric) for path in paths]
         if field is not None:
             self.check_home(field, [r for r in read if r is not None])
-            if field.datatype is not None:
+            if _declares_type(field):
                 self.types[field.name] = field.datatype
             elif len(paths) == 1 and (reading := reference_reading(text)) is not None and reading.parts == paths[0]:
                 self.types[field.name] = self.path_type(paths[0])
@@ -876,7 +876,7 @@ class _Resolver:
                                   datatype=self.types.get(name.name)))
             elif name.kind == "field":
                 field = own[name.name]
-                out.append(field if field.datatype is not None else field.model_copy(
+                out.append(field if _declares_type(field) else field.model_copy(
                     update={"datatype": self.types.get(name.name)}))
         return out
 
@@ -892,6 +892,11 @@ class _Resolver:
                 out.append(source.model_copy(update=update) if source is not None else DatasetMetric(
                     name=name.name, expression=update["expression"]))
         return out
+
+
+def _declares_type(field: DatasetField) -> bool:
+    """Whether ``field`` was given a datatype: one given none takes the type its definition evaluates to."""
+    return field.datatype is not None and "datatype" in field.model_fields_set
 
 
 def _type_family(datatype: DataType) -> str:

@@ -4,6 +4,7 @@ own SQL through Mode B), the deprecated field ``sql`` converted, and the runtime
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Literal
 
 import hashlib
@@ -19,7 +20,9 @@ from slayer.core.errors import AggInFieldError, FieldExpressionError, QueryTypeE
 from slayer.core.field_expression import (
     ExpressionObject, column_reading, dialect_entries, portable_text, running_form, unquoted_identifier,
 )
-from slayer.core.keys import FieldKey, FieldSqlKey, Phase, display_token
+from slayer.core.keys import (
+    FieldKey, FieldSqlKey, Phase, TimePointCmpKey, display_token, value_type, walk_value_keys,
+)
 from slayer.core.minting import mint
 from slayer.core.models import (
     DatasetField,
@@ -37,7 +40,7 @@ from slayer.core.syntax import (
     DottedRef, Ref, bind_variables, has_bindings, parse_bound_expr, parse_expr, variable_names, walk_parsed,
 )
 from slayer.engine.binding import bind_expr
-from slayer.engine.elaborate_env import check_numeric_arguments
+from slayer.engine.elaborate_env import check_numeric_arguments, resolve_time_points
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.engine.relationship_conditions import resolved_relationships
 from slayer.sql.definitions import check_metric_forms, with_converted_sql
@@ -48,13 +51,29 @@ from slayer.sql.render.row_expr import render_row_expression
 from slayer.sql.window_detect import holds_window
 
 __all__ = [
-    "ColumnTypes", "check_metric_forms", "check_portable_fields", "needs_live_types",
+    "ColumnTypes", "Reading", "check_metric_forms", "check_portable_fields", "needs_live_types",
     "portable_columns",
     "portable_native", "resolved_dataset", "source_reader",
 ]
 
 #: A dataset's live source columns and their types, by name.
 ColumnTypes = Mapping[str, DataType]
+
+
+class Reading(BaseModel):
+    """What a row definition is resolved under."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: ``live`` and the dataset's physical readers are all its source columns: a query-backed dataset's output
+    #: columns. A definition reading any other column does not resolve, and one with no datatype is typed.
+    closed: bool = False
+    #: The values a portable expression's ``{var}`` binds as literals; ``None`` keeps each as written.
+    variables: Mapping[str, Any] | None = None
+    #: The clock a relative time point reads; ``None``: the host's.
+    now: datetime | None = None
+    #: The datasource's custom granularities.
+    units: Mapping[str, Any] = {}
 
 
 def _column_type(dataset: SlayerDataset, *, column: str, live: ColumnTypes) -> DataType:
@@ -269,10 +288,10 @@ class _BoundPortable(BaseModel):
 
 def _bound_portable(
     text: str, *, field: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
-    live: ColumnTypes, closed: bool = False, lists: Mapping[str, Any] | None = None,
+    live: ColumnTypes, reading: Reading = Reading(), lists: Mapping[str, Any] | None = None,
 ) -> _BoundPortable:
     sql_dialect = dialect_for_ds_type(ds_type)
-    translation = _Translation(dataset=dataset, live=live, field=field, closed=closed)
+    translation = _Translation(dataset=dataset, live=live, field=field, closed=reading.closed)
     parsed = parse_bound_expr(text, lists) if lists else parse_expr(text)
     if any(isinstance(n, (Ref, DottedRef)) and n.evaluated for n in walk_parsed(parsed)):
         raise AggInFieldError(field=field)
@@ -283,6 +302,10 @@ def _bound_portable(
                                   referenced_datasets=peers)
     try:
         key = bind_expr(rewritten, scope=DatasetScope(population=host), bundle=bundle).value_key
+        if any(isinstance(k, TimePointCmpKey) for k in walk_value_keys(key)):
+            key = resolve_time_points(
+                key, field_type=dataset_field_type(dataset=host, datasets_by_name={d.name: d for d in peers}),
+                now=reading.now or datetime.now(), units=reading.units)
     except QueryTypeError as e:
         raise e.reworded(translation.written) from e
     if key.phase is not Phase.ROW:
@@ -300,14 +323,13 @@ def _checked_field_type(bound: _BoundPortable) -> Callable[[Any], DataType | Non
 
 def portable_native(
     text: str, *, field: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
-    live: ColumnTypes, closed: bool = False, lists: Mapping[str, Any] | None = None,
+    live: ColumnTypes, reading: Reading = Reading(), lists: Mapping[str, Any] | None = None,
 ) -> str:
     """A portable definition as the datasource's own SQL: Mode B's meaning, source columns bare, fields by path;
-    ``closed``: ``live`` and the dataset's physical readers are all its source columns; ``lists``: the value of each
-    placeholder filling a whole ``IN`` list."""
+    ``lists``: the value of each placeholder filling a whole ``IN`` list."""
     sql_dialect = dialect_for_ds_type(ds_type)
     bound = _bound_portable(text, field=field, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live,
-                            closed=closed, lists=lists)
+                            reading=reading, lists=lists)
     rendered = render_row_expression(
         key=bound.key, dialect=sql_dialect,
         resolve_field=bound.translation.column,
@@ -340,7 +362,7 @@ def check_portable_fields(dataset: SlayerDataset, *, datasets: Sequence[SlayerDa
 
 def _resolved_field(
     field: DatasetField, *, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
-    live: ColumnTypes, closed: bool = False, variables: Mapping[str, Any] | None = None,
+    live: ColumnTypes, reading: Reading,
 ) -> DatasetField:
     if field.resolved or field.load_warning is not None or field.binding_error is not None:
         return field
@@ -349,30 +371,77 @@ def _resolved_field(
     form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
     if form.native:
         return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
-    if (reading := column_reading(form.text)) is not None:
-        if closed:
+    if (read := column_reading(form.text)) is not None:
+        if reading.closed:
             try:
-                _check_output_column(reading[0], field=field.name, dataset=dataset, live=live)
+                _check_output_column(read[0], field=field.name, dataset=dataset, live=live)
             except FieldExpressionError as exc:
                 return field.with_binding_error(exc)
-        column = exp.column(exp.to_identifier(reading[0], quoted=True if reading[1] else None))
+        column = exp.column(exp.to_identifier(read[0], quoted=True if read[1] else None))
         return field.with_native(column.sql(dialect=dialect_for_ds_type(ds_type).sqlglot_name))
     dialect = dialect_for_ds_type(ds_type)
     try:
         carried = _Carried.of(form.text, field=field.name)
         native = portable_native(carried.text if carried else form.text, field=field.name, dataset=dataset,
-                                 datasets=datasets, ds_type=ds_type, live=live, closed=closed,
+                                 datasets=datasets, ds_type=ds_type, live=live, reading=reading,
                                  lists=carried.lists if carried else None)
         windowed = holds_window(native, dialect=dialect.sqlglot_name)
         if carried is not None:
             native = carried.restored(native)
-            if variables is not None:
-                native = bind_mode_a(native, variables, dialect=dialect, field=f"Field {field.name!r} expression")
+            if reading.variables is not None:
+                native = bind_mode_a(native, reading.variables, dialect=dialect,
+                                     field=f"Field {field.name!r} expression")
     except VariableError as exc:  # it reads a variable, or a field reading one, that has no value
         return field.with_binding_error(exc)
     except SlayerError as exc:  # a stored definition that cannot resolve fails only its readers
         return field.with_binding_error(_naming_field(exc, field=field.name))
     return field.with_native(native, windowed=windowed, states_nulls=True)
+
+
+def _definition_type(
+    field: DatasetField, *, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
+    live: ColumnTypes, reading: Reading,
+) -> DataType | None:
+    """The type ``field``'s portable definition evaluates to; ``None`` when it is not known yet."""
+    try:
+        form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
+        if form.native:
+            return None
+        if (column := column_reading(form.text)) is not None:
+            found = _column_type(dataset, column=column[0], live=live)
+            return None if found.is_opaque else found
+        carried = _Carried.of(form.text, field=field.name)
+        bound = _bound_portable(carried.text if carried else form.text, field=field.name, dataset=dataset,
+                                datasets=datasets, ds_type=ds_type, live=live, reading=reading,
+                                lists=carried.lists if carried else None)
+        found = value_type(bound.key, field_type=dataset_field_type(
+            dataset=bound.host, datasets_by_name={d.name: d for d in bound.peers}))
+    except Exception:  # noqa: BLE001 — a definition that does not bind is reported where it is resolved
+        return None
+    return None if found is None or found.is_opaque or found is DataType.ARRAY else found
+
+
+def _typed_declarations(
+    dataset: SlayerDataset, *, datasets: Sequence[SlayerDataset], ds_type: str | None, live: ColumnTypes,
+    reading: Reading,
+) -> SlayerDataset:
+    """``dataset`` with each unresolved field declaring no datatype typed as its definition evaluates, a field
+    another reads first."""
+    pending = [f.name for f in dataset.fields if f.datatype is None and f.expression is not None and not f.resolved]
+    progressed = True
+    while pending and progressed:
+        progressed = False
+        for name in list(pending):
+            field = next(f for f in dataset.fields if f.name == name)
+            found = _definition_type(field, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live,
+                                     reading=reading)
+            if found is None:
+                continue
+            fields = [f.model_copy(update={"datatype": found}) if f.name == name else f for f in dataset.fields]
+            dataset = dataset.model_copy(update={"fields": fields})
+            pending.remove(name)
+            progressed = True
+    return dataset
 
 
 def _naming_field(exc: SlayerError, *, field: str) -> SlayerError:
@@ -406,16 +475,15 @@ def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str |
 
 def resolved_dataset(
     dataset: SlayerDataset, *, ds_type: str | None, datasets: Sequence[SlayerDataset], live: ColumnTypes,
-    closed: bool = False, variables: Mapping[str, Any] | None = None,
+    reading: Reading = Reading(),
 ) -> SlayerDataset:
     """``dataset`` as it runs on a datasource of ``ds_type``: each field carrying its native SQL, plus the readers its
-    metrics' ``source.x`` bind; ``datasets`` are its peers, ``live`` its source columns' types; ``closed``: a field
-    reading a source column that neither ``live`` nor a physical reader names does not resolve. A portable
-    expression's ``{var}`` is bound from ``variables`` as a literal (``None``: kept as written)."""
+    metrics' ``source.x`` bind; ``datasets`` are its peers, ``live`` its source columns' types."""
     dataset = with_converted_sql(dataset, ds_type=ds_type)
     check_metric_forms(dataset, ds_type=ds_type)
-    fields = [_resolved_field(c, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live, closed=closed,
-                              variables=variables)
+    if reading.closed:
+        dataset = _typed_declarations(dataset, datasets=datasets, ds_type=ds_type, live=live, reading=reading)
+    fields = [_resolved_field(c, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live, reading=reading)
               for c in dataset.fields]
     readers = _metric_readers(dataset, live=live, ds_type=ds_type)
     fields = _filter_windows(fields, dataset=dataset.name, dialect=dialect_for_ds_type(ds_type).sqlglot_name,

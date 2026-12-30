@@ -39,7 +39,7 @@ from slayer.core.scope import (
 )
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.compile import stages as compile_stages
-from slayer.engine.definitions import resolved_dataset
+from slayer.engine.definitions import Reading, resolved_dataset
 from slayer.engine.elaborate import bind_inferred_stage, check_inferred_stage, elaborate_query
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
 from slayer.engine.field_dependency import row_read_closure
@@ -186,8 +186,9 @@ def read_query_backed(dataset: SlayerDataset, *, schema: StageSchema, bundle: Re
     saved = bundle.query_backed.get(dataset.name)
     defaults = (saved.query_variables if saved is not None else None) or {}
     return resolved_dataset(dataset, ds_type=bundle.datasource_type, datasets=_definition_peers(bundle),
-                            live={c.name: c.datatype for c in schema.fields}, closed=True,
-                            variables={**defaults, **bundle.variable_layers})
+                            live={c.name: c.datatype for c in schema.fields},
+                            reading=Reading(closed=True, variables={**defaults, **bundle.variable_layers},
+                                            now=bundle.now, units=bundle.granularities))
 
 
 def _declarations_resolved(
@@ -1012,7 +1013,8 @@ def resolve_rebound(
         return dataset
     return resolved_dataset(dataset, ds_type=bundle.datasource_type, datasets=_definition_peers(bundle),
                             live=bundle.live_source_types.get(dataset.name, {}),
-                            variables={**(dataset.query_variables or {}), **layers})
+                            reading=Reading(variables={**(dataset.query_variables or {}), **layers}, now=bundle.now,
+                                            units=bundle.granularities))
 
 
 def _definition_peers(bundle: ResolvedSourceBundle) -> List[SlayerDataset]:
