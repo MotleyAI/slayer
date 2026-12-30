@@ -237,7 +237,7 @@ def _same(a: Any, b: Any) -> bool:
     """``a == b``, scalar kinds included (``1``, ``1.0`` and ``True`` differ), mapping order ignored."""
     if isinstance(a, MutableMapping) and isinstance(b, MutableMapping):
         return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
-    if isinstance(a, list) and isinstance(b, list):
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
     return _kind(a) is _kind(b) and a == b
 
@@ -519,6 +519,8 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
         return _re_emitted(desired)
     dumped = theirs.getvalue()
     result = _faithful(ours=text, base=base, theirs=dumped)
+    if not _same(parse_document_text(result), desired):  # one tree node holds what the desired data splits
+        return _re_emitted(desired)
     if result == dumped and not _merges(tree):
         _keep_tree(result, guess=guess, rt=rt, tree=tree)
     return result

@@ -243,6 +243,13 @@ def test_edit_list_items_keeps_untouched_keys_as_written() -> None:
     assert out == LIST_TEXT.replace("description: d", "description: e").replace("'no': 1", "'no': 2")
 
 
+@pytest.mark.parametrize("text", ["a: &x {v: 1}\nb: *x\n", "a: &x [1]\nb: *x\n"], ids=["mapping", "list"])
+def test_an_edit_splitting_an_anchor_from_its_alias_reads_as_desired(text: str) -> None:
+    held = parse_document_text(text)
+    desired = {"a": {"v": 2}, "b": {"v": 3}} if isinstance(held["a"], dict) else {"a": [2], "b": [3]}
+    assert typed(parse_document_text(edit_text(text, lambda _doc: desired))) == typed(desired)
+
+
 @pytest.mark.parametrize(("old", "new"), [("1", True), ("0", False), ("1", 1.0), ("true", 1)])
 def test_an_edit_changing_only_a_values_kind_writes_it(old: str, new: Any) -> None:
     text = f"name: x\nitems:\n- name: a\n  flag: {old}\n"

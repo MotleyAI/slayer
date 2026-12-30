@@ -87,6 +87,9 @@ The decisions log. Tags: `(user)` the user's choice, `(default)` an obvious defa
 18. **Rejected: comparing parsed documents in the `v4_migration` resume check.** The only case that newly fails is a
     target that old code wrote from a misread source (`true:` for a source `on:`). It holds wrong data, so refusing it
     for manual resolution is correct, and comparing parsed documents would not match it either. (rejected (codex))
+19. **An edit's result reads as the desired data.** When the round-trip tree cannot carry the desired data (an anchor
+    and its alias given different values), the edit writes the desired data fresh, losing that text's formatting.
+    (user)
 
 ## Risks / Trade-offs
 
