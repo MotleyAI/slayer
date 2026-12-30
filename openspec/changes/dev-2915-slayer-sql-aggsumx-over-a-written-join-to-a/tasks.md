@@ -27,27 +27,27 @@
 
 ## 2. Engine
 
-- [ ] 2.1 `RowRepetition` (`slayer/core/models.py`): the closure of an alias set is public; `repeated()` and
+- [x] 2.1 `RowRepetition` (`slayer/core/models.py`): the closure of an alias set is public; `repeated()` and
   `slayer/engine/repeated_rows.py` read it unchanged in behaviour. Verified by `tests/test_slayer_sql_repeated_rows.py`
   passing untouched.
-- [ ] 2.2 One function in `slayer/engine/cardinality/` answers "is the step from these aliases' rows (an alias's
+- [x] 2.2 One function in `slayer/engine/cardinality/` answers "is the step from these aliases' rows (an alias's
   rows or joint rows) into their joined relation and out to alias `b` to-one?" from the relation's repetition.
   Audit every hop-chain judgement and caller (`safe_reachable`, `attributable_from_root`,
   `grain_member_attributable`, `_hop_pins`, `_path_grain_determined`, `broadcast_reason`, the ranking-key and
   input-safety checks in `slayer/engine/bind_inputs.py`, `home_reach`) and make each chain judgement call it.
   Verified by 1.4 and by no second copy of the rule (`grep`).
-- [ ] 2.3 Producer synthesis (`_synthesize_cross_dataset_producer` in `slayer/engine/compile/stages.py`): a
+- [x] 2.3 Producer synthesis (`_synthesize_cross_dataset_producer` in `slayer/engine/compile/stages.py`): a
   dimension determined only through a pin is its own classification: association evaluation, no `associated`
   warning, not refused under `"error"`, never the direct-join path (design decision 11). Verified by 1.2, the
   "another alias repeats the home's rows" figures in particular.
-- [ ] 2.4 Keep comments and docstrings terse, with no issue numbers; bring each touched file into compliance with
+- [x] 2.4 Keep comments and docstrings terse, with no issue numbers; bring each touched file into compliance with
   the repo conventions.
 
 ## 3. Harnesses and gates
 
-- [ ] 3.1 `architecture/semantics.arc42.md` Axiom 16: add the sentence and the tag of design decision 9, verbatim.
+- [x] 3.1 `architecture/semantics.arc42.md` Axiom 16: add the sentence and the tag of design decision 9, verbatim.
   Verified by `poetry run la-arch-check`.
-- [ ] 3.2 `poetry run la-arch-check`, LikeC4 validation, `poetry run basedpyright` (no new errors against the
+- [x] 3.2 `poetry run la-arch-check`, LikeC4 validation, `poetry run basedpyright` (no new errors against the
   baseline), `poetry run ruff check slayer/ tests/`. No new import arrow is expected; if one is needed, STOP and
   present the model edit.
 - [ ] 3.3 Local test scope per the flow (`la-affected-tests --base main` plus the joined-relation and association

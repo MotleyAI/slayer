@@ -266,7 +266,7 @@ def _determines_all(
     return dataset_at_p is not None and all(
         attributable_from_root(
             host_path=q, target_path=path, root_dataset=dataset_at_p,
-            datasets_by_name=datasets_by_name, host_name=host_dataset.name,
+            datasets_by_name=datasets_by_name, host_name=host_dataset.name, pins=False,
         )
         for q in input_paths
     )
