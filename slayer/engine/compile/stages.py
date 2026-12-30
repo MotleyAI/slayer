@@ -6194,7 +6194,7 @@ def _row_leaves_outside_aggregates(key: ValueKey, *, dims: FrozenSet[ValueKey]) 
 def _pinning_members(leaf: ValueKey, *, grain_keys: Sequence[ValueKey], witness: GrainWitness) -> Tuple[ValueKey, ...]:
     """A minimal subset of ``grain_keys`` still determining ``leaf``, in grain order."""
     members = list(grain_keys)
-    for m in list(members):
+    for m in grain_keys:
         rest = [k for k in members if k != m]
         if witness(leaf, Grain.of(rest)) is None:
             members = rest

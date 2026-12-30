@@ -1032,6 +1032,16 @@ class _SelectArgs(BaseModel):
     stage: Optional[str] = None
 
 
+class _Relowering(BaseModel):
+    """How a ``SELECT`` lowers again: the subqueries decorrelated and nulled, and whether it joins its population."""
+
+    model_config = ConfigDict(frozen=True)
+
+    decorrelated: FrozenSet[str] = frozenset()
+    nulled: FrozenSet[str] = frozenset()
+    joined: bool = False
+
+
 class _SelectLowering:
     """One ``SELECT`` with its query's ordering, row limits, settings and extensions; a stage named ``stage`` unless
     it is composed into its reader. Inside a subquery, each correlation with ``outer`` (an equality with one of its
@@ -1041,16 +1051,17 @@ class _SelectLowering:
     def __init__(self, owner: Lowering, query: SqlQuery, *, scope: Tuple[Any, ...], top: bool,
                  outer: Optional[OuterScope] = None, outermost: bool = False, empty: bool = False,
                  group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = (),
-                 keyed: Sequence[Tuple[Any, OuterRef]] = (), decorrelated: FrozenSet[str] = frozenset(),
-                 joined: bool = False, stage: Optional[str] = None, nulled: FrozenSet[str] = frozenset()) -> None:
+                 keyed: Sequence[Tuple[Any, OuterRef]] = (), relowering: Optional[_Relowering] = None,
+                 stage: Optional[str] = None) -> None:
         self._args = _SelectArgs(owner=owner, query=query, scope=scope, top=top, outer=outer, outermost=outermost,
                                  empty=empty, group_by=group_by, absent=absent, keyed=keyed, stage=stage)
+        again = relowering or _Relowering()
         #: The subqueries lowered over the distinct tuples of this query's columns they read (``SubqueryLowering``).
-        self.decorrelated = decorrelated
+        self.decorrelated = again.decorrelated
         #: The subqueries correlated on a key this grouping set does not hold: lowered over no rows.
-        self.nulled = nulled
+        self.nulled = again.nulled
         #: Its relation lowered as a joined population, each subquery's stage joined onto it.
-        self.joined = joined or bool(decorrelated)
+        self.joined = again.joined or bool(again.decorrelated)
         self.owner = owner
         self.query = query
         self.select: SqlSelect = query.body
@@ -1197,21 +1208,23 @@ class _SelectLowering:
                         raise
                     self.owner.rollback(mark)
                     tuples = {decorrelate.key} if decorrelate.tuples else set()
-                    self.relowered(decorrelated=self.decorrelated | tuples, joined=True, nulled=self.nulled)
+                    self.relowered(_Relowering(decorrelated=self.decorrelated | tuples, nulled=self.nulled,
+                                               joined=True))
                 except NullCorrelated as null:
                     if null.host is not self:
                         raise
                     self.owner.rollback(mark)
-                    self.relowered(decorrelated=self.decorrelated, joined=self.joined, nulled=self.nulled | null.texts)
+                    self.relowered(_Relowering(decorrelated=self.decorrelated, nulled=self.nulled | null.texts,
+                                               joined=self.joined))
         finally:
             self.owner.open_queries.pop()
 
-    def relowered(self, *, decorrelated: FrozenSet[str], joined: bool, nulled: FrozenSet[str]) -> None:
-        """This query reset to lower again, with these subqueries decorrelated and nulled."""
+    def relowered(self, relowering: _Relowering) -> None:
+        """This query reset to lower again as ``relowering`` says."""
         a = self._args
         self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
                       empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
-                      decorrelated=decorrelated, joined=joined, stage=a.stage, nulled=nulled)
+                      relowering=relowering, stage=a.stage)
 
     @property
     def own_variables(self) -> Set[str]:
@@ -1769,8 +1782,8 @@ class _SelectLowering:
             group = GroupBy(elements=_key_elements(keys=in_set, group=self.group), start=self.group.start)
             branch = _SelectLowering(self.owner, SqlQuery(body=select), scope=self.scope, top=False,
                                      outer=self.outer, outermost=self.outermost, empty=self.empty, group_by=group,
-                                     absent=every, keyed=self._args.keyed, decorrelated=self.decorrelated,
-                                     joined=self.joined)
+                                     absent=every, keyed=self._args.keyed,
+                                     relowering=_Relowering(decorrelated=self.decorrelated, joined=self.joined))
             source = (await branch.run())[1]
             stage, stage_keys = self.owner.materialized(source, operator=_GROUP_BY)
             inputs.append(stage)
