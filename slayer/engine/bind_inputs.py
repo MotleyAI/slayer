@@ -745,7 +745,8 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
     for entry, root in _located_roots(declared_metrics=declared_metrics, bound_filters=bound_filters,
                                       filter_texts=bound_filter_texts, order_specs=order_specs):
         with located(entry):
-            check_transform_inputs(roots=[root], projected_grain_keys=projected_grain_keys)
+            check_transform_inputs(roots=[root], projected_grain_keys=projected_grain_keys,
+                                   witness=query_grain_witness(scope=scope, bundle=bundle))
 
     declared_metrics, bound_filters, order_specs = _map_bound_keys(
         lambda vk: _resolve_shift_units(vk, bundle=bundle),

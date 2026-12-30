@@ -500,9 +500,16 @@ class AssociationProducerKernel(BaseModel):
     ranking_key: Optional[ValueKey] = None
 
 
+class SingleValueProducerKernel(BaseModel):
+    """A grouped producer read one row per join tuple: each value slot reads NULL where its tuple holds several rows."""
+
+    kind: Literal["single_value"] = "single_value"
+    value_slot_ids: List[SlotId] = Field(default_factory=list)
+
+
 ProducerKernel = Union[
     PlainProducerKernel, RankedProducerKernel, TrailingWindowProducerKernel,
-    AssociationProducerKernel,
+    AssociationProducerKernel, SingleValueProducerKernel,
 ]
 
 

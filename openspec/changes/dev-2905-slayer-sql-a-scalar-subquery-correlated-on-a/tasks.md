@@ -21,7 +21,7 @@
   with the plan: DEV-2903 pinned the issue's statement as refused; it now returns `1.0` per department (the "share
   over a subquery correlated on the grouping key" scenario). Approved with the plan; no further ask. Verified by the
   test asserting the rows.
-- [ ] 1.5 Regression pins that must stay green throughout: every existing test of `tests/test_slayer_sql_subqueries.py`
+- [x] 1.5 Regression pins that must stay green throughout: every existing test of `tests/test_slayer_sql_subqueries.py`
   (including "having correlated to a group key" and every `CORRELATED` and grouping-set case),
   `tests/test_unrelated_singletons.py`, `tests/test_dev2426_determined_partition_keys.py`,
   `tests/test_nullable_unique_key_determination.py`, and the "Declared measures type at query grain" scenarios
@@ -29,45 +29,45 @@
 
 ## 2. Engine
 
-- [ ] 2.1 One typing of off-grain references: `row_refs_off_grain` asks the grain witness about the query grain, not
+- [x] 2.1 One typing of off-grain references: `row_refs_off_grain` asks the grain witness about the query grain, not
   the empty grain, for measures, order keys and filter conjuncts (both readers, `slayer/engine/elaborate_env.py` and
   `slayer/engine/compile/stages.py`); every user-facing refusal still raises in the checker (engine P9). Verified by
   the refusal scenarios of 1.2 naming the right field and the legal ones reaching planning.
-- [ ] 2.2 The determined read (design decisions 4, 5, 11, 12): generalise `_with_singleton_reads` so each determined,
+- [x] 2.2 The determined read (design decisions 4, 5, 11, 12): generalise `_with_singleton_reads` so each determined,
   non-dimension reference outside an aggregation in a combined position is read through one value-only producer over
   the population's rows — no query field filters, dataset filters kept — grouped by the pinning members' bound keys
   and the field, joined null-safely on those members after aggregation; a singleton column keeps its own-rows read.
   The `ORDER BY` MIN/MAX wrap stays only for undetermined values. SQL built as AST; one producer per body (engine P4).
   Verified by every legal test of 1.2 passing, the supply, filter, product, transform and bucket ones in particular.
-- [ ] 2.3 Untrusted pins (design decision 6): one producer row per member tuple, the field read only where the tuple
+- [x] 2.3 Untrusted pins (design decision 6): one producer row per member tuple, the field read only where the tuple
   holds one value, NULL otherwise; a pin Axiom 4 trusts reads directly. Verified by the dirty-data test.
-- [ ] 2.4 A conjunct mixing aggregates with a determined field types as a measure filter. Verified by the
+- [x] 2.4 A conjunct mixing aggregates with a determined field types as a measure filter. Verified by the
   coarser-sibling and parity scenarios.
 
 ## 3. SLayer SQL lowering
 
-- [ ] 3.1 A subquery's reads of the enclosing rows are registered as its correlation columns as written, for every
+- [x] 3.1 A subquery's reads of the enclosing rows are registered as its correlation columns as written, for every
   subquery kind, so `grouping_keys` in `slayer/lang/lower.py` judges them (design decision 7). Verified by the `ossie`
   item, ordinal and qualified-spelling scenarios passing, and the `ossie` refusals naming `e.job`.
-- [ ] 3.2 In a grouping-set branch that does not group an outer column, the column reads NULL inside the subquery;
+- [x] 3.2 In a grouping-set branch that does not group an outer column, the column reads NULL inside the subquery;
   under `slayer` the item is not made a grouping key for it (design decision 9). Verified by the grand-total scenario
   under both conformances.
-- [ ] 3.3 The conversion records each lowered relationship's written correlation columns, and `slayer/lang/remedies.py`
+- [x] 3.3 The conversion records each lowered relationship's written correlation columns, and `slayer/lang/remedies.py`
   respells an engine refusal naming a read over it to those not among the `GROUP BY` keys, all of them when every one
   is (design decision 8). Verified by the `slayer`-conformance refusal scenarios.
 
 ## 4. Architecture and docs
 
-- [ ] 4.1 Apply the Axiom 5 tag of design.md decision 2 verbatim to `architecture/semantics.arc42.md` (approved
+- [x] 4.1 Apply the Axiom 5 tag of design.md decision 2 verbatim to `architecture/semantics.arc42.md` (approved
   wording; ask again only if it has to change). Verified by `poetry run la-arch-check` passing.
-- [ ] 4.2 `docs/concepts/expressions.md`: after "Outside an aggregation, a metric can read a field only if that field
+- [x] 4.2 `docs/concepts/expressions.md`: after "Outside an aggregation, a metric can read a field only if that field
   is a dimension of the query.", say in one sentence, in the docs' voice (`docs/CLAUDE.md`), that it can also read a
   field the dimensions fix to one value, such as an employee's name when you group by the employee number. Verified by
   `poetry run pytest tests/test_docs_guards.py` passing.
 
 ## 5. Gates
 
-- [ ] 5.1 The local test scope (`la-affected-tests --base main` plus the files of 1.5) passes.
-- [ ] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
+- [x] 5.1 The local test scope (`la-affected-tests --base main` plus the files of 1.5) passes.
+- [x] 5.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, and
   `poetry run la-arch-check` pass.
-- [ ] 5.3 `openspec validate dev-2905-slayer-sql-a-scalar-subquery-correlated-on-a --strict` passes.
+- [x] 5.3 `openspec validate dev-2905-slayer-sql-a-scalar-subquery-correlated-on-a --strict` passes.

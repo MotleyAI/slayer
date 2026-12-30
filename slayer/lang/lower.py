@@ -44,7 +44,7 @@ from slayer.lang.scope import (
     Column, Measure, OuterScope, Source, find_column, reference_names, resolve, same_name, typed, unknown_column,
     written_name,
 )
-from slayer.lang.subqueries import Decorrelate, PendingGuard, SubqueryLowering, SubqueryRows
+from slayer.lang.subqueries import Decorrelate, NullCorrelated, PendingGuard, SubqueryLowering, SubqueryRows
 
 _SELECT, _WHERE, _GROUP_BY, _HAVING, _ORDER_BY = "SELECT", "WHERE", "GROUP BY", "HAVING", "ORDER BY"
 _QUALIFY = "QUALIFY"
@@ -105,6 +105,9 @@ class Conversion(BaseModel):
     strict: bool = False
     #: Each column of a raw-row subquery the lowering added, by its name: the reference it holds, as written.
     respelled: Dict[str, str] = {}
+    #: Each query-local relationship a correlated subquery lowered to, by its name: the correlation columns a refusal
+    #: of a read over it names, as written.
+    correlations: Dict[str, List[str]] = {}
     #: A list's element in the statement's fixes.
     element: str = "e"
 
@@ -480,6 +483,7 @@ class Lowering:
         self._staged_aggregates: Dict[int, List[str]] = {}
         self._staged_shown: Dict[int, str] = {}
         self.respelled: Dict[str, str] = {}
+        self.correlations: Dict[str, List[str]] = {}
         #: The ``native_names`` queries whose ``AGG(<aggregate>)`` calls were read as their aggregates.
         self._unwrapped: List[SqlQuery] = []
         #: A ``SELECT`` of constants without ``FROM``: its population until the statement names the dataset it is
@@ -634,7 +638,8 @@ class Lowering:
         return Conversion(queries=self.pinned([*self.stages, final]), columns=outputs, data_source=self.data_source,
                           guards=guards, warnings=[*self.warnings, *self.look_alike_warnings()],
                           native_named=sorted(self.native_named), added_named=sorted(self.added_named), native_final=self.native_final,
-                          parts=self.written, strict=self.strict, respelled=self.respelled, element=self.element)
+                          parts=self.written, strict=self.strict, respelled=self.respelled,
+                          correlations=self.correlations, element=self.element)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -1027,11 +1032,13 @@ class _SelectLowering:
                  outer: Optional[OuterScope] = None, outermost: bool = False, empty: bool = False,
                  group_by: Optional[GroupBy] = None, absent: Sequence[SqlExpr] = (),
                  keyed: Sequence[Tuple[Any, OuterRef]] = (), decorrelated: FrozenSet[str] = frozenset(),
-                 joined: bool = False, stage: Optional[str] = None) -> None:
+                 joined: bool = False, stage: Optional[str] = None, nulled: FrozenSet[str] = frozenset()) -> None:
         self._args = _SelectArgs(owner=owner, query=query, scope=scope, top=top, outer=outer, outermost=outermost,
                                  empty=empty, group_by=group_by, absent=absent, keyed=keyed, stage=stage)
         #: The subqueries lowered over the distinct tuples of this query's columns they read (``SubqueryLowering``).
         self.decorrelated = decorrelated
+        #: The subqueries correlated on a key this grouping set does not hold: lowered over no rows.
+        self.nulled = nulled
         #: Its relation lowered as a joined population, each subquery's stage joined onto it.
         self.joined = joined or bool(decorrelated)
         self.owner = owner
@@ -1048,6 +1055,8 @@ class _SelectLowering:
         self.items: List[_Item] = []
         self.source: Source = Source(population=None, columns=[])
         self.relationships: List[Dict[str, Any]] = []
+        #: Each relationship a correlated subquery lowered to, by name: its outer columns as written, and their trees.
+        self.correlated_on: Dict[str, List[Tuple[str, Any]]] = {}
         self.guards: List[PendingGuard] = []
         self.where_filters: List[Tuple[Any, int]] = []
         self.conjunct: Optional[int] = None
@@ -1174,12 +1183,21 @@ class _SelectLowering:
                         raise
                     self.owner.rollback(mark)
                     tuples = {decorrelate.key} if decorrelate.tuples else set()
-                    a = self._args
-                    self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
-                                  empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
-                                  decorrelated=self.decorrelated | tuples, joined=True, stage=a.stage)
+                    self.relowered(decorrelated=self.decorrelated | tuples, joined=True, nulled=self.nulled)
+                except NullCorrelated as null:
+                    if null.host is not self:
+                        raise
+                    self.owner.rollback(mark)
+                    self.relowered(decorrelated=self.decorrelated, joined=self.joined, nulled=self.nulled | null.texts)
         finally:
             self.owner.open_queries.pop()
+
+    def relowered(self, *, decorrelated: FrozenSet[str], joined: bool, nulled: FrozenSet[str]) -> None:
+        """This query reset to lower again, with these subqueries decorrelated and nulled."""
+        a = self._args
+        self.__init__(a.owner, a.query, scope=a.scope, top=a.top, outer=a.outer, outermost=a.outermost,
+                      empty=a.empty, group_by=a.group_by, absent=a.absent, keyed=a.keyed,
+                      decorrelated=decorrelated, joined=joined, stage=a.stage, nulled=nulled)
 
     @property
     def own_variables(self) -> Set[str]:
@@ -1977,6 +1995,9 @@ class _SelectLowering:
         # The enclosing query's tuples are constant within it: keys before any loose field is judged.
         tuples = [inner for inner, _ in self.keyed[:self.null_safe] if not any(inner == k for k in keys)]
         keys = self.grouping_keys([*keys, *tuples], explicit=explicit)
+        for name, columns in self.correlated_on.items():
+            loose = [w for w, tree in columns if not any(k == tree for k in keys)]
+            self.owner.correlations[name] = loose or [w for w, _ in columns]
         inner_keys = [inner for inner, _ in self.keyed]
         self.unique = all(any(k == i for i in inner_keys) for k in keys)
         keys = [*keys, *(i for i in inner_keys if not any(i == k for k in keys))]
@@ -1994,6 +2015,10 @@ class _SelectLowering:
         """Each key of another grouping set read as a typed NULL in the select list and ``having``, and each
         ``GROUPING(…)`` its integer; the row ``filters`` then ``having``."""
         absent = await self.absent_keys(keys) if self.absent else []
+        nulled = frozenset(text for text, reads in self.subqueries.outer.items()
+                           if any(tree == a for _, tree in reads for a in absent))
+        if nulled:
+            raise NullCorrelated(host=self, texts=nulled)
         every = [*keys, *absent]
         for item in self.items:
             nulled = _absent_nulls(item.tree, absent, dataset=self.source.dataset)

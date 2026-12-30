@@ -339,16 +339,16 @@ def every_grain_determines(key: ValueKey, *, witness: GrainWitness) -> bool:
 
 
 def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitness) -> List[ValueKey]:
-    """Row-level refs outside aggregate subtrees not available at query grain.
-    A subtree equal to a query dimension's bound key IS the grouped value —
-    available at query grain wholesale."""
+    """Row-level refs outside aggregate subtrees the query grain does not determine (Axiom 5); a dimension's bound
+    key is its grouped value."""
     blockers: List[ValueKey] = []
+    grain = Grain.of(dim_keys)
 
     def _walk(k: ValueKey) -> None:
         if k in dim_keys or isinstance(k, AggregateKey):
             return
         if is_row_leaf(k):
-            blockers.extend(() if every_grain_determines(k, witness=witness) else (k,))
+            blockers.extend(() if witness(k, grain) is None else (k,))
             return
         for c in _row_ref_children(k):
             _walk(c)
@@ -2599,22 +2599,24 @@ def check_window_duration(*, window_val) -> None:
     parse_window_duration(window_val)
 
 
-def _first_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
-    """First row-level leaf of ``key`` (a transform: of its input) not in
-    ``exempt``, or None. Aggregates and nested transforms are opaque."""
+def _first_row_leaf(key: ValueKey, *, exempt: frozenset, determined: Callable[[ValueKey], bool]) -> Optional[ValueKey]:
+    """First row-level leaf of ``key`` (a transform: of its input) neither in ``exempt`` nor ``determined``, or None.
+    Aggregates and nested transforms are opaque."""
     if isinstance(key, TransformKey):
-        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(o, exempt=exempt)) is not None),
-                    None)
-    return _first_opaque_row_leaf(key, exempt=exempt)
+        return next((leaf for o in key.operands if (leaf := _first_opaque_row_leaf(
+            o, exempt=exempt, determined=determined)) is not None), None)
+    return _first_opaque_row_leaf(key, exempt=exempt, determined=determined)
 
 
-def _first_opaque_row_leaf(key: ValueKey, *, exempt: frozenset) -> Optional[ValueKey]:
+def _first_opaque_row_leaf(
+    key: ValueKey, *, exempt: frozenset, determined: Callable[[ValueKey], bool],
+) -> Optional[ValueKey]:
     if key in exempt or isinstance(key, (AggregateKey, TransformKey)):
         return None
     if is_row_leaf(key):
-        return key
+        return None if determined(key) else key
     for c in key.children():
-        found = _first_opaque_row_leaf(c, exempt=exempt)
+        found = _first_opaque_row_leaf(c, exempt=exempt, determined=determined)
         if found is not None:
             return found
     return None
@@ -2626,10 +2628,15 @@ _RELATIONSHIP_REMEDY = "Declare relationship cardinality or a covering unique ke
 _TRANSFORM_INPUT_RULES = {"reject_boolean": frozenset({"change", "change_pct"})}
 
 
-def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
+def check_transform_inputs(*, roots, projected_grain_keys: frozenset, witness: GrainWitness) -> None:
     """Judge every transform node's own input (pre-lowering): no boolean-shaped
     input for ``change`` / ``change_pct``, and no row-level leaf refining the
-    consumer grain — a leaf that is not a projected query dimension."""
+    consumer grain — one the projected grain does not determine (Axiom 5)."""
+    grain = Grain.of(projected_grain_keys)
+
+    def determined(leaf: ValueKey) -> bool:
+        return witness(leaf, grain) is None
+
     for root in roots:
         for k in walk_value_keys(root):
             if not isinstance(k, TransformKey):
@@ -2643,7 +2650,7 @@ def check_transform_inputs(*, roots, projected_grain_keys: frozenset) -> None:
                     suggestion="Shift the predicate itself with time_shift, or compare "
                     "the shifted values instead.",
                 )
-            leaf = _first_row_leaf(k, exempt=projected_grain_keys)
+            leaf = _first_row_leaf(k, exempt=projected_grain_keys, determined=determined)
             if leaf is None:
                 continue
             disp = dotted_key_display(leaf)

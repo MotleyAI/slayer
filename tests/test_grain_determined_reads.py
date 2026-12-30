@@ -32,18 +32,24 @@ DIRTY = Table(name="t", columns=(("k", "INT"), ("name", "TEXT")), rows=((1, "a")
 #: The same rows behind a dataset filter that keeps one name per key.
 KEPT = Table(name="t2", columns=(("k", "INT"), ("name", "TEXT"), ("keep", "INT")),
              rows=((1, "a", 1), (1, "bb", 0), (2, "ccc", 1)))
+#: Clean rows under a key the database enforces.
+ENFORCED = Table(name="t3", columns=(("k", "INT"), ("name", "TEXT")), rows=((1, "a"), (2, "ccc")))
+#: The determined read's check that a key's tuple holds one value.
+SINGLE_VALUE = "COUNT(*) = 1"
 
 
 def _dirty_datasets() -> list[SlayerDataset]:
     fields = [DatasetField(name="k", datatype=DataType.INTEGER), DatasetField(name="name", datatype=DataType.STRING)]
     return [SlayerDataset(name="t", source="t", data_source=QUERY_DS, primary_key=["k"], fields=fields),
             SlayerDataset(name="t2", source="t2", data_source=QUERY_DS, primary_key=["k"], filters=["keep = 1"],
-                          fields=[*fields, DatasetField(name="keep", datatype=DataType.INTEGER)])]
+                          fields=[*fields, DatasetField(name="keep", datatype=DataType.INTEGER)]),
+            SlayerDataset(name="t3", source="t3", data_source=QUERY_DS, primary_key=["k"], enforced_keys=[["k"]],
+                          fields=fields)]
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def dirty(backend: Backend, tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
-    async with scott_engine(backend, tmp_path_factory.mktemp(f"dirty_{backend}"), tables=[DIRTY, KEPT],
+    async with scott_engine(backend, tmp_path_factory.mktemp(f"dirty_{backend}"), tables=[DIRTY, KEPT, ENFORCED],
                             datasets=_dirty_datasets()) as engine:
         yield engine
 
@@ -214,6 +220,15 @@ async def test_a_declared_key_the_data_breaks_reads_null_never_a_repeated_row(di
     response = await dirty.execute({"dimensions": ["t.k"], "order": [{"field": "t.k"}],
                                     "metrics": [{"metric": "length(t.name) * count(t.*)", "alias": "m"}]})
     assert _rows(response, "t.k", "m") == [(1, None), (2, 3)]
+    assert SINGLE_VALUE in (response.sql or "")
+
+
+@MODULE_LOOP
+async def test_a_trusted_pin_reads_its_value_directly(dirty: SlayerQueryEngine) -> None:
+    response = await dirty.execute({"dimensions": ["t3.k"], "order": [{"field": "t3.k"}],
+                                    "metrics": [{"metric": "length(t3.name) * count(t3.*)", "alias": "m"}]})
+    assert _rows(response, "t3.k", "m") == [(1, 1), (2, 3)]
+    assert SINGLE_VALUE not in (response.sql or "")
 
 
 @MODULE_LOOP
