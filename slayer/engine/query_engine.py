@@ -2198,7 +2198,7 @@ class SlayerQueryEngine:
         # same-name repoint can't migrate the entry. Resolved here (before Mode-A
         # substitution) because escaping is dialect-aware; safe since substitution
         # never touches ``dataset.data_source``.
-        datasource = override_datasource or await self._resolve_datasource(dataset=dataset)
+        datasource = override_datasource.pinned() if override_datasource else await self._resolve_datasource(dataset=dataset)
         dialect = self._dialect_for_type(datasource.type)
         bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
 
@@ -4918,7 +4918,7 @@ class SlayerQueryEngine:
         ds = await self.storage.get_datasource(ds_name)
         if ds is None:
             raise ValueError(f"Datasource '{ds_name}' not found for dataset '{dataset.name}'")
-        return ds
+        return ds.pinned()  # one statement reads the environment once
 
     @staticmethod
     def _dialect_for_type(ds_type: Optional[str]) -> str:

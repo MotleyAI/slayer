@@ -180,6 +180,47 @@ class TestReferencesAreResolvedWhereAConnectionIsMade:
             hit = await engine.execute(COUNT_ORDERS, cache=True)
         assert (missed.data[0]["n"], hit.data[0]["n"]) == (4, 4)
 
+    async def test_a_query_reads_its_variables_once_from_prepare_to_execute(
+        self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A change after the policy's column check reaches neither the statement's run nor a second client."""
+        monkeypatch.setenv("DB_PATH", shops.first)
+        store = YAMLStorage(base_dir=str(tmp_path / "store"))
+        await store.save_dataset(orders_dataset(), _validate=False)
+        factory = RecordingFactory()
+        policy = SessionPolicy(ruleset=ColumnFilterRuleset(column="org", value="acme"))
+        async with owned_query_engine(
+            storage=store, datasources=[_shop_ref()], client_factory=factory, policy=policy,
+        ) as engine:
+            apply_policy = engine._apply_policy
+
+            async def switching(**kwargs: Any) -> Any:
+                scoped = await apply_policy(**kwargs)
+                monkeypatch.setenv("DB_PATH", shops.second)
+                return scoped
+
+            monkeypatch.setattr(engine, "_apply_policy", switching)
+            response = await engine.execute(COUNT_ORDERS)
+        assert response.data[0]["n"] == 3
+        assert [ds.database for ds in factory.received] == [shops.first]
+
+    def test_a_pinned_datasource_keeps_its_first_reading(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DB_PATH", "first.db")
+        stored = _shop_ref()
+        pinned = stored.pinned()
+        first = pinned.resolve_env_vars()
+        monkeypatch.setenv("DB_PATH", "second.db")
+        assert pinned.resolve_env_vars() is first
+        assert stored.resolve_env_vars().database == "second.db"
+        assert first.resolve_env_vars() is first
+
+    def test_a_pinned_datasource_rereads_after_a_setting_changes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DB_PATH", "first.db")
+        pinned = _shop_ref().pinned()
+        pinned.resolve_env_vars()
+        pinned.schema_name = "main"
+        assert pinned.resolve_env_vars().schema_name == "main"
+
     async def test_a_zone_check_is_keyed_by_its_clients_connection(
         self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
