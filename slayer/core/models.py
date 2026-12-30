@@ -2936,6 +2936,9 @@ class DatasourceConfig(AtomicAssignment):
 
     # The variables resolution substituted; a datasource carrying any is refused on save.
     _resolved_references: frozenset[str] = PrivateAttr(default=frozenset())
+    # A pinned copy's first reading of the environment, keyed by the settings it was read for.
+    _pins_reading: bool = PrivateAttr(default=False)
+    _pinned_reading: "tuple[dict[str, Any], DatasourceConfig] | None" = PrivateAttr(default=None)
 
     @field_validator("time_zone")
     @classmethod
@@ -3061,6 +3064,9 @@ class DatasourceConfig(AtomicAssignment):
         }
         if not referenced:
             return self
+        settings = self.model_dump() if self._pins_reading else None
+        if self._pinned_reading is not None and self._pinned_reading[0] == settings:
+            return self._pinned_reading[1]
         variables = list(dict.fromkeys(m.group(1) for v in referenced.values() for m in ENV_REFERENCE.finditer(v)))
         unset = [v for v in variables if v not in os.environ]
         if unset:
@@ -3071,7 +3077,16 @@ class DatasourceConfig(AtomicAssignment):
             raise UnresolvedEnvironmentVariableError(datasource_name=self.name, variables=left)
         resolved = self.model_copy(update=values)
         resolved._resolved_references = self._resolved_references | set(variables)
+        resolved._pins_reading, resolved._pinned_reading = False, None
+        if settings is not None:
+            self._pinned_reading = (settings, resolved)
         return resolved
+
+    def pinned(self) -> "DatasourceConfig":
+        """A copy that reads the environment once: each ``resolve_env_vars`` returns its first reading."""
+        copy = self.model_copy()
+        copy._pins_reading, copy._pinned_reading = True, None
+        return copy
 
     def shown(self, *, mask: str) -> dict[str, Any]:
         """The stored settings for display: each secret is ``mask`` unless its whole value is one reference."""
