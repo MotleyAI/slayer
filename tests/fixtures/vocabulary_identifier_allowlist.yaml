@@ -371,6 +371,9 @@ carve_outs:
   - {name: _collect_semi_join_pushed_warnings, file: slayer/engine/query_engine.py, reason: "SQL JOIN as an operation"}
   - {name: _column_presence_cache, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _column_present, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
+  - {name: _column_db_type, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
+  - {name: _column_db_types, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
+  - {name: _column_keys, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _has_column, file: slayer/engine/query_engine.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _live_column_types, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: _source_column_types, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
@@ -830,6 +833,8 @@ carve_outs:
   - {name: columns, file: slayer/sql/scope_check.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: minted_columns, file: slayer/sql/scope_check.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: HasColumn, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
+  - {name: ColumnDbType, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
+  - {name: column_db_type, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _apply_column_ruleset, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _apply_join_ruleset, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}
   - {name: _wrap_table_join_rules, file: slayer/sql/session_policy.py, reason: "session-policy (RLS) name: physical column and SQL JOIN carve-out"}

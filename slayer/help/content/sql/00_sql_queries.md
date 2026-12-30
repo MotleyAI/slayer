@@ -149,7 +149,8 @@ Standard SQL functions work as written. Calling an unknown function fails with t
 - Dates: `date_part('dow', x)`, `date_diff('day', start, end)`, `date_add(x, 3, 'month')`, `interval(n, 'week')`,
   `now()`.
 - Conditions and NULLs: `iif(condition, a, b)`, `ifnull(x, y)`, `zeroifnull(x)`, `nullifzero(x)`,
-  `greatest(a, b)`, `least(a, b)`.
+  `greatest(a, b)`, `least(a, b)` (NULL when any argument is NULL, unlike Postgres and DuckDB; to skip NULLs write
+  `least(ifnull(a, b), ifnull(b, a))`).
 - Text: `concat(a, b)`, `concat_ws(separator, a, b)`, `length(s)`, `left(s, n)`, `right(s, n)`,
   `substr(s, start, n)`, `instr(s, part)`, `replace(s, old, new)`, `reverse(s)`, `repeat(s, n)`,
   `lpad(s, n, fill)`, `rpad(s, n, fill)`, `ltrim(s)`, `rtrim(s)`, `split_part(s, delimiter, n)`,
@@ -159,7 +160,8 @@ Standard SQL functions work as written. Calling an unknown function fails with t
 - Lists: `contains(list, value)`, `contains_any(list, values)`, `contains_all(list, values)`; `length(list)`
   counts the elements.
 - Numbers: `round(x, digits)`, `trunc(x, digits)`, `log(x)` (base 10) and `log(b, x)`, `log2(x)`, `pow(x, y)`,
-  `div(a, b)` (integer division), `sign(x)`, `cbrt(x)`, `atan2(y, x)`, `degrees(x)`, `radians(x)`, `pi()`.
+  `div(a, b)` (integer division), `sign(x)`, `cbrt(x)`, `atan2(y, x)`, `degrees(x)`, `radians(x)`, `pi()`. A bare
+  `x::numeric` keeps the fraction (a float to 9 decimal places); `DECIMAL(p)` has none.
 
 ```sql
 SELECT customers.name, weighted_avg(orders.amount, weight=orders.id) AS weighted,

@@ -6,8 +6,10 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+import sqlglot
 from pytest_postgresql import factories
 from sqlalchemy.dialects import mssql, postgresql
+from sqlglot import exp
 
 from slayer.core.enums import DataType
 from slayer.core.keys import AggregateKey, FieldKey
@@ -67,7 +69,7 @@ class TestInformationSchemaStrings:
     @pytest.mark.parametrize("name", MONEY_NAMES)
     def test_column_keeps_its_raw_type(self, name: str) -> None:
         column = column_from_type_string(name="amount", data_type=name)
-        assert (column.type, column.db_type) == (DataType.FLOAT, name)
+        assert (column.type, column.db_type) == (DataType.DECIMAL, name)
 
 
 class TestSqlAlchemyTypes:
@@ -76,7 +78,7 @@ class TestSqlAlchemyTypes:
     ], ids=["postgres-money", "mssql-money", "mssql-smallmoney"])
     def test_column_keeps_its_raw_type(self, sa_type: Any, name: str) -> None:
         column = column_from_sa_type(name="amount", sa_type=sa_type)
-        assert column.type is DataType.FLOAT
+        assert column.type is DataType.DECIMAL
         assert column.db_type is not None
         assert column.db_type.upper() == name
         assert is_exact_numeric_db_type(column.db_type)
@@ -86,28 +88,34 @@ class TestCursorDescriptions:
     def test_postgres_oid(self) -> None:
         described = describe_pg_cursor_column(("amount", _PG_MONEY_OID, None, None, None, None, None))
         assert described is not None
-        assert (described.type, described.lossy_db_type) == (DataType.FLOAT, "money")
+        assert (described.type, described.lossy_db_type) == (DataType.DECIMAL, "money")
 
     @pytest.mark.parametrize("name", ["money", "smallmoney"])
     def test_sql_server_result_description(self, name: str) -> None:
         (described,) = get_dialect("tsql").read_result_description(
             [{"name": "amount", "system_type_name": name, "is_hidden": False}]).values()
-        assert (described.type, described.lossy_db_type) == (DataType.FLOAT, name)
+        assert (described.type, described.lossy_db_type) == (DataType.DECIMAL, name)
+
+
+def assert_one_numeric_read(sql: str | None) -> None:
+    """Postgres ``sql`` reads money through plain ``numeric`` casts, each read converted once (a GROUP BY repeats
+    the read)."""
+    assert sql is not None
+    casts = list(sqlglot.parse_one(sql, dialect="postgres").find_all(exp.Cast))
+    assert casts, sql
+    assert all(c.to.this is exp.DataType.Type.DECIMAL and not c.to.expressions for c in casts), sql
+    assert not any(c.this.find(exp.Cast) for c in casts), sql
 
 
 class TestEmission:
-    @pytest.mark.parametrize(("dialect", "db_type"), [
-        ("postgres", "money"), ("tsql", "money"), ("tsql", "smallmoney"),
-    ])
-    async def test_sum_carries_no_float_cast(self, dialect: str, db_type: str) -> None:
-        sql = await _engine_generate(query=_SUM_QUERY, dataset=_ledger(db_type=db_type), dialect=dialect)
-        assert "CAST(" not in sql.upper(), sql
+    @pytest.mark.parametrize("query", [_SUM_QUERY, _DOUBLED_QUERY], ids=["sum", "derived"])
+    async def test_postgres_reads_money_as_numeric_once(self, query: SlayerQuery) -> None:
+        assert_one_numeric_read(await _engine_generate(query=query, dataset=_ledger(), dialect="postgres"))
 
-    @pytest.mark.parametrize(("dialect", "db_type"), [
-        ("postgres", "money"), ("tsql", "money"), ("tsql", "smallmoney"),
-    ])
-    async def test_derived_column_carries_no_float_cast(self, dialect: str, db_type: str) -> None:
-        sql = await _engine_generate(query=_DOUBLED_QUERY, dataset=_ledger(db_type=db_type), dialect=dialect)
+    @pytest.mark.parametrize("db_type", ["money", "smallmoney"])
+    @pytest.mark.parametrize("query", [_SUM_QUERY, _DOUBLED_QUERY], ids=["sum", "derived"])
+    async def test_sql_server_carries_no_cast(self, query: SlayerQuery, db_type: str) -> None:
+        sql = await _engine_generate(query=query, dataset=_ledger(db_type=db_type), dialect="tsql")
         assert "CAST(" not in sql.upper(), sql
 
 
@@ -136,13 +144,6 @@ async def _probe(datasource: DatasourceConfig, sql: str) -> dict[str, ResultColu
         client.close()
 
 
-def _money(value: Any) -> Decimal:
-    """psycopg reads ``money`` as its locale-formatted text."""
-    if isinstance(value, Decimal):
-        return value
-    return Decimal(str(value).replace("$", "").replace(",", ""))
-
-
 class TestExecutedPostgres:
     async def test_reflected_money_keeps_its_raw_type(self, postgresql_proc: Any) -> None:
         with pg_database(postgresql_proc, statements=_LEDGER, name="money_reflect") as datasource:
@@ -157,7 +158,7 @@ class TestExecutedPostgres:
         with pg_database(postgresql_proc, statements=_LEDGER, name="money_probe") as datasource:
             types = await _probe(datasource, "SELECT amount, amount * 2 AS doubled FROM ledger")
         assert {name: (t.type, t.lossy_db_type) for name, t in types.items()} == {
-            "amount": (DataType.FLOAT, "money"), "doubled": (DataType.FLOAT, "money"),
+            "amount": (DataType.DECIMAL, "money"), "doubled": (DataType.DECIMAL, "money"),
         }
 
     async def test_sum_and_derived_column_are_exact(self, tmp_path: Any, postgresql_proc: Any) -> None:
@@ -169,13 +170,11 @@ class TestExecutedPostgres:
                 doubled_sql = (await engine.execute(query=_DOUBLED_QUERY, dry_run=True)).sql
                 total = await engine.execute(query=_SUM_QUERY)
                 doubled = await engine.execute(query=_DOUBLED_QUERY)
-        assert sum_sql is not None
-        assert "CAST(" not in sum_sql.upper(), sum_sql
-        assert doubled_sql is not None
-        assert "CAST(" not in doubled_sql.upper(), doubled_sql
+        assert_one_numeric_read(sum_sql)
+        assert_one_numeric_read(doubled_sql)
         (row,) = total.data
-        assert not isinstance(row["ledger.amount_sum"], float), row
-        assert _money(row["ledger.amount_sum"]) == Decimal("0.30")
+        assert isinstance(row["ledger.amount_sum"], Decimal), row
+        assert row["ledger.amount_sum"] == Decimal("0.30")
         values = {r["ledger.id"]: r["ledger.doubled"] for r in doubled.data}
-        assert not any(isinstance(v, float) for v in values.values()), values
-        assert {k: _money(v) for k, v in values.items()} == {1: Decimal("0.20"), 2: Decimal("0.40")}
+        assert all(isinstance(v, Decimal) for v in values.values()), values
+        assert values == {1: Decimal("0.20"), 2: Decimal("0.40")}
