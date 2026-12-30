@@ -205,7 +205,7 @@ The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed v
 | `orders` | The same, when only one semantic model has a dataset of that name. |
 | `<datasource>.orders` | The same dataset, named by its datasource: the id `search` and `inspect` show. |
 | `o.status` | A column of the `FROM` item with alias `o`. An alias hides the table's own name. |
-| `stores.name` | A field of a related dataset, through a relationship. Not under `ossie`. |
+| `stores.name` | A field of a related dataset, through a relationship. In a join, it reads from the one table that has a relationship with `stores`. Not under `ossie`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
 
 A dataset outside any named semantic model is in a model named after its datasource.
@@ -354,7 +354,8 @@ QUALIFY RANK() OVER (ORDER BY AGG(sum_sal) DESC) = 1;
 ```
 
 **`UNNEST`.** `UNNEST(<path>) AS alias` joins the rows a path reaches from a table to its left, or from the outer
-query in a subquery's `FROM`.
+query in a subquery's `FROM`. The path can start at a dataset that such a table has a relationship with:
+`FROM orders CROSS JOIN UNNEST(customers.tags) AS e`.
 
 | Path | Rows |
 |------|------|

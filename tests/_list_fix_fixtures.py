@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Any, Optional
 
@@ -39,6 +39,8 @@ LISTS = ("ALTER TABLE products ADD COLUMN ratings DOUBLE[]",
          "ALTER TABLE customers ADD COLUMN tags VARCHAR[]",
          "UPDATE customers SET tags = ['a', 'b'] WHERE id = 1",
          "UPDATE customers SET tags = ['b'] WHERE id = 2")
+#: The list model's third order: its customer has no tags.
+THIRD_ORDER = "INSERT INTO orders VALUES (3, 3, 5.0, TIMESTAMP '2024-03-07 11:00:00', DATE '2024-03-08', 9)"
 
 
 def _f(name: str, datatype: DataType, **extra: Any) -> DatasetField:
@@ -63,10 +65,19 @@ def list_datasets() -> list[SlayerDataset]:
     return [products, customers, orders]
 
 
+def named_edge_datasets(*names: str) -> list[SlayerDataset]:
+    """The list datasets, ``orders`` declaring one relationship to ``customers`` per name."""
+    edges = [DatasetRelationship(name=name, to="customers", from_columns=["customer_id"], to_columns=["id"],
+                                 cardinality=RelationshipCardinality.MANY_TO_ONE) for name in names]
+    return [d.model_copy(update={"relationships": edges}) if d.name == "orders" else d for d in list_datasets()]
+
+
 @contextlib.asynccontextmanager
-async def list_engine(base: Path, *, datasets: Optional[list[SlayerDataset]] = None) -> AsyncGenerator[SlayerQueryEngine]:
+async def list_engine(base: Path, *, datasets: Optional[list[SlayerDataset]] = None,
+                      statements: Sequence[str] = ()) -> AsyncGenerator[SlayerQueryEngine]:
+    """The list engine on DuckDB; ``statements`` run after seeding."""
     provider = file_provider("duckdb", base / "db", [PRODUCTS, CUSTOMERS, ORDERS])
-    provider.run(LISTS)
+    provider.run((*LISTS, *statements))
     async with gate_engine(provider, base / "engine", data_source=LIST_DS,
                            datasets=datasets if datasets is not None else list_datasets()) as engine:
         yield engine
@@ -81,6 +92,19 @@ def list_fixture() -> Any:
             yield engine
 
     return lists
+
+
+def list_model_fixture(name: str, *edges: str) -> Any:
+    """Module fixture ``name``: the three-order list model, ``orders``' relationships to ``customers`` named ``edges``."""
+
+    @pytest_asyncio.fixture(scope="module", loop_scope="module", name=name)
+    async def model(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+        datasets = named_edge_datasets(*edges) if edges else None
+        async with list_engine(tmp_path_factory.mktemp(name), datasets=datasets,
+                               statements=(THIRD_ORDER,)) as engine:
+            yield engine
+
+    return model
 
 
 async def refusal(engine: SlayerQueryEngine, text: str, kind: type[Exception]) -> Any:
