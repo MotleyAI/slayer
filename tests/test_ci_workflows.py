@@ -873,6 +873,15 @@ def test_latest_deps_has_one_pyparsing_floor_step_after_the_unit_tests() -> None
     assert index > unit
 
 
+def test_latest_deps_installs_the_ci_poetry_outside_the_venv_before_the_unit_tests() -> None:
+    steps = load("latest-deps.yml")["jobs"]["unit-test-latest-deps"]["steps"]
+    [unit] = [i for i, s in enumerate(steps) if "--shard" in s.get("run", "")]
+    [(index, run)] = [(i, s["run"]) for i, s in enumerate(steps) if s.get("run", "").startswith("pipx install poetry")]
+    assert index < unit
+    pin = re.compile(r"\bpoetry==[\w.]+")
+    assert pin.findall(run) == pin.findall((ROOT / POETRY_ENV / "action.yml").read_text())
+
+
 def test_the_floor_step_runs_only_on_the_311_shard_1_leg() -> None:
     [(_job_id, _index, step)] = floor_steps()
     terms = {term.split("==")[0].strip(): term.split("==")[1].strip() for term in bare(step["if"]).split("&&")}
