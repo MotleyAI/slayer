@@ -74,7 +74,7 @@ from slayer.core.ossie_validity import distinct_source_agg
 from slayer.core.source_measures import catalog_measure
 from slayer.core.keys import AsOfKey, display_token, KeyPath, FieldTypeFn, AttachedKey, aggregate_frame, split_top_level_and, unanchored_leaves, unframed_aggregate, without_condition, present_rows, substitute_value_keys, anchor_token, compose_frame, framed_aggregate, interior_unanchored, filters_rows, input_masked, is_ranked, source_anchor_path, DATE_ADD_COUNT_ARG, DATE_OPERAND_ARGS, DIGITS_SCALARS, MIRRORED_TIME_POINT_OP, SCALAR_FUNCTIONS, cast_type_parts, check_scalar_arity, type_date_values, AggregateKey, AggregateSource, ArithmeticKey, ArrayLiteralKey, CastKey, FieldKey, FieldSqlKey, Grain, InKey, LiteralKey, ScalarCallKey, SqlFragmentKey, StarKey, TimePointCmpKey, TimePointOp, TimeTruncKey, TransformKey, VALUE_KEY_TYPES, ValueKey, boolean_valued, field_leaf, field_path, is_attached_source, normalize_scalar, temporal_type, walk_value_keys, TEXT_RESULT_SCALARS, integer_text_valued, integer_valued, list_valued, numeric_valued, WindowFrameSpec, WindowKey, SPINE_TOKEN, value_type, SourceMeasureKey, Phase, RelativeGrainKey, FillMemberKey
 from slayer.engine.relative_grains import (
-    check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
+    check_fill_key, check_relative_value, check_window_partition, fill_values_error, misplaced_fill_error, misplaced_relative_error,
 )
 from slayer.core.relationship_condition import in_condition_binding
 from slayer.core.relationship_walker import (
@@ -2133,6 +2133,25 @@ def _anchored_grain_key(
     return compose_frame(bound, frame=anchor.name, host_path=lambda: (anchor_token(anchor.name),))
 
 
+def bind_fill_values(
+    parsed: ParsedExpr, *, scope: DatasetScope, bundle: ResolvedSourceBundle, names: Optional[QueryNames] = None,
+) -> ValueKey:
+    """A fill set's values ``V``: read as the query reads it, else at its own dataset or stage, keyed by its anchor."""
+    try:
+        return bind_expr(parsed, scope=scope, bundle=bundle, names=names).value_key
+    except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
+        if not isinstance(parsed, DottedRef) or len(parsed.parts) < 2:
+            raise
+        anchor = find_anchor(parsed.parts[0], quoted=dotted_quoting(parsed)[0], reader=scope.population,
+                             datasets_by_name=bundle.datasets_by_name)
+        if anchor is None:
+            raise
+    observe_read(anchor.name)
+    bound = _bind(parsed, scope=DatasetScope(population=anchor, anchored=True), bundle=bundle.rerooted(anchor),
+                  in_filter=False, metric_ctx=_root_metric_ctx())
+    return compose_frame(bound, frame=anchor.name, host_path=lambda: (anchor_token(anchor.name),))
+
+
 def _bind_partition_keys(
     value, *,
     scope: DatasetScope,
@@ -2163,11 +2182,15 @@ def _partition_member(
     members = _partition_key(elem.key, scope=scope, bundle=bundle, names=names, metric_ctx=metric_ctx)
     if len(members) != 1:
         raise misplaced_fill_error(elem)
+    (member,) = members
+    check_fill_key(elem, member=member)
+    if elem.values is None:
+        return [FillMemberKey(member=member, values=member.source if isinstance(member, TimeTruncKey) else member)]
     values = _bind(parsed=elem.values, scope=scope, bundle=bundle, in_filter=False, metric_ctx=metric_ctx,
                    names=names)
     if not isinstance(values, (FieldKey, FieldSqlKey)):
         raise fill_values_error(elem)
-    return [FillMemberKey(member=members[0], values=values)]
+    return [FillMemberKey(member=member, values=values)]
 
 
 def _partition_key(
@@ -2401,19 +2424,29 @@ def _source_anchors(
                 isinstance(node, (Ref, DottedRef))
                 and _binds_to_aggregate(node, scope=scope, bundle=bundle, metric_ctx=metric_ctx)):
             continue
-        if not isinstance(node, DottedRef):
+        anchor = _leaf_anchor(node, scope=scope, bundle=bundle) if isinstance(node, DottedRef) else None
+        if anchor is None:
             return None
-        if _reads_own_fields(scope) and scope.population is not None and _joined_field(
-                node.parts, host=scope.population, quoted=dotted_quoting(node)) is not None:
-            found.append(scope.population)  # a joined population's own column (semantics Axiom 16)
-            continue
-        anchor = find_anchor(node.parts[0], quoted=dotted_quoting(node)[0], reader=scope.population,
-                             datasets_by_name=bundle.datasets_by_name)
-        if anchor is None or is_spine(anchor):
-            return None
-        observe_read(anchor.name)
         found.append(anchor)
     return found or None
+
+
+def _leaf_anchor(node: DottedRef, *, scope: DatasetScope, bundle: ResolvedSourceBundle) -> Optional[SlayerDataset]:
+    """The dataset a row-level dotted reference is anchored at; ``None`` when its head names none (or the spine)."""
+    population = scope.population
+    if _reads_own_fields(scope) and population is not None and _joined_field(
+            node.parts, host=population, quoted=dotted_quoting(node)) is not None:
+        return population  # a joined population's own column (semantics Axiom 16)
+    anchor = find_anchor(node.parts[0], quoted=dotted_quoting(node)[0], reader=population,
+                         datasets_by_name=bundle.datasets_by_name)
+    if anchor is None or is_spine(anchor):
+        return None
+    if population is not None and population.joined_aliases:
+        # Several aliases reaching it is the dimension's ambiguity (semantics Axiom 16).
+        anchor_route(reader=population, anchor=anchor, datasets_by_name=bundle.datasets_by_name,
+                     rest=node.parts[1:])
+    observe_read(anchor.name)
+    return anchor
 
 
 def _frame_spelling(
@@ -2479,9 +2512,9 @@ def _bind_agg_call(
     query's population."""
     if parsed.agg.lower() in SORT_ITEMS:
         raise sort_item_outside_order_by(written=canonical_metric_text(parsed))
-    if parsed.agg.lower() == FILL_CALL and len(parsed.args) == 1 and all(
+    if parsed.agg.lower() == FILL_CALL and len(parsed.args) <= 1 and all(
             aggregation_definition(owner=m, agg=parsed.agg) is None for m in _bundle_datasets(bundle)):
-        raise misplaced_fill_error(FillKey(key=parsed.source, values=parsed.args[0]))
+        raise misplaced_fill_error(FillKey(key=parsed.source, values=parsed.args[0] if parsed.args else None))
     frame = _aggregation_frame(parsed, scope=scope, bundle=bundle, metric_ctx=metric_ctx)
     if frame is None:
         return _bind_agg_call_in(

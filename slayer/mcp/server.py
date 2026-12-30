@@ -39,6 +39,7 @@ from slayer.core.errors import (
     MemoryNotFoundError,
     SlayerError,
     StoredDependentBreakError,
+    UnresolvedEnvironmentVariableError,
 )
 from slayer.core.models import (
     Aggregation,
@@ -1934,7 +1935,6 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         except ValueError as exc:
             return f"Cannot create datasource: {exc}"
         verb = "replaced" if existed else "created"
-        # Re-read: storage resolves ${ENV_VAR} credentials.
         ds = await storage.get_datasource(name) or ds
         client = engine.client_for(ds)
 
@@ -2015,7 +2015,11 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
         if ds.connection_string:
             lines.append("Connection string: (set)")
 
-        client = engine.client_for(ds)
+        try:
+            client = engine.client_for(ds)
+        except UnresolvedEnvironmentVariableError as exc:
+            lines.append(f"\nConnection: FAILED\n{exc}")
+            return "\n".join(lines)
         ok, msg = await _test_connection(client)
         lines.append(f"\nConnection: {'OK' if ok else 'FAILED'}")
         if not ok:

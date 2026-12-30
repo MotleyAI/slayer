@@ -29,6 +29,7 @@ from tests._dev2015_fixtures import (
     spine_query,
     value,
 )
+from tests._filled_dimension_fixtures import TRANSITIONS, check_filled, transitions_dataset
 
 def _tables() -> list[TableSpec]:
     orders_ts = orders_table(
@@ -36,7 +37,7 @@ def _tables() -> list[TableSpec]:
     ).model_copy(update={"name": "orders_ts"})
     return [
         CUSTOMERS, orders_table(), orders_ts, RETURNS, ORDER_ITEMS, EVENTS,
-        CG_ORDERS.model_copy(update={"name": "fy_orders"}),
+        CG_ORDERS.model_copy(update={"name": "fy_orders"}), TRANSITIONS,
     ]
 
 
@@ -56,11 +57,12 @@ def _on(dataset: SlayerDataset, *, data_source: str, **update: Any) -> SlayerDat
 
 
 def server_datasets(*, data_source: str) -> list[SlayerDataset]:
-    """DATE axes: the spine datasets, ``events`` and ``fy_orders``."""
+    """DATE axes: the spine datasets, ``events``, ``fy_orders`` and ``transitions``."""
     return [
         *(_on(x, data_source=data_source) for x in spine_datasets()),
         _on(events_dataset(), data_source=data_source),
         _on(cg_orders_dataset(), data_source=data_source, name="fy_orders", source="fy_orders"),
+        transitions_dataset(data_source=data_source),
     ]
 
 
@@ -124,8 +126,9 @@ async def check_custom_buckets(engine: SlayerQueryEngine, *, data_source: str) -
 
 
 async def check_all(engine: SlayerQueryEngine, *, data_source: str, ts_data_source: str) -> None:
-    """Every server scenario: two facts on DATE and TIMESTAMP axes, the quarter-hour day, custom buckets."""
+    """Every server scenario: two facts on DATE and TIMESTAMP axes, the quarter-hour day, custom buckets, fills."""
     await check_spine(engine, data_source=data_source)
     await check_spine(engine, data_source=ts_data_source)
     await check_quarter_hour_day(engine, data_source=data_source)
     await check_custom_buckets(engine, data_source=data_source)
+    await check_filled(engine, data_source=data_source)

@@ -76,6 +76,10 @@ The response has a `repeated_rows` warning for `summed`. It names the join that 
 matches at most one row, such as a join to a primary key. Add `WITH (to_many_handling = 'error')` to refuse the
 statement instead.
 
+A path can reach many rows, such as `c.orders.amount` for a `customers c` table. Over a join, write
+`AGG(SUM(c.orders.amount))` to add them up. You can also add `CROSS JOIN UNNEST(c.orders) AS o` and write
+`SUM(o.amount)`. A plain `SUM(c.orders.amount)` over a join is refused.
+
 ### Totals with `ROLLUP`
 
 The last row is the total over all stores.
@@ -205,7 +209,7 @@ The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed v
 | `orders` | The same, when only one semantic model has a dataset of that name. |
 | `<datasource>.orders` | The same dataset, named by its datasource: the id `search` and `inspect` show. |
 | `o.status` | A column of the `FROM` item with alias `o`. An alias hides the table's own name. |
-| `stores.name` | A field of a related dataset, through a relationship. Not under `ossie`. |
+| `stores.name` | A field of a related dataset. It works when either dataset has the relationship. In a join, it reads from the one table related to `stores`. Not under `ossie`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
 
 A dataset outside any named semantic model is in a model named after its datasource.
@@ -338,10 +342,11 @@ SELECT deptno, AVG(SUM(sal) PER (job)) AS avg_job_payroll FROM scott_model.emp G
 | Key | Fills from |
 |-----|------------|
 | `deptno WITH FILL FROM (SELECT deptno FROM scott_model.dept)` | The query's distinct non-NULL values. |
+| `deptno WITH FILL FROM dept.deptno` | The field's values, kept by the statement's filters on its dataset. |
 | `dept.deptno WITH FILL` | The field's own values. |
 | `date_trunc('year', time_spine.timestamp) WITH FILL` | The time spine, within the statement's bounds on `time_spine.timestamp`. |
 
-A fill never adds a result row.
+A `PER` fill never adds a result row. A `GROUP BY` key takes the same forms and lists every value as a row.
 
 **`PARTITION BY EXCLUDING`.** `SUM(AGG(sum_sal)) OVER (PARTITION BY EXCLUDING job)` partitions by the statement's
 groups less `job`. It works only on a window over aggregates.
@@ -354,7 +359,8 @@ QUALIFY RANK() OVER (ORDER BY AGG(sum_sal) DESC) = 1;
 ```
 
 **`UNNEST`.** `UNNEST(<path>) AS alias` joins the rows a path reaches from a table to its left, or from the outer
-query in a subquery's `FROM`.
+query in a subquery's `FROM`. The path can start at a dataset that such a table has a relationship with:
+`FROM orders CROSS JOIN UNNEST(customers.tags) AS e`.
 
 | Path | Rows |
 |------|------|
