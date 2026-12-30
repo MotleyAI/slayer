@@ -150,6 +150,23 @@ def test_an_exponent_without_digits_is_null_where_empty_text_reads_as_zero(cls: 
     assert _value(cls(), text, 10, 2, try_=True) is None
 
 
+@pytest.mark.parametrize("cls", [_EmptyIntIsZero, _LambdaEmptyIntIsZero], ids=_BIND_IDS)
+@pytest.mark.parametrize("text", ["1e", "1e-", "1e+", "1e 1"])
+def test_cast_of_an_exponent_without_digits_refuses_the_text_as_written(cls: type[_NoTextExponent],
+                                                                        text: str) -> None:
+    statement = f"SELECT {_cast(cls(), text, 10, 2).sql(dialect='duckdb')}"
+    with pytest.raises(duckdb.ConversionException, match=re.escape(f'"{text.upper()}"')):
+        duckdb.execute(statement)
+
+
+@pytest.mark.parametrize("try_", [False, True], ids=["cast", "try_cast"])
+def test_null_text_casts_to_null(dialect: _NoTextExponent, try_: bool) -> None:
+    null = exp.Cast(this=exp.Null(), to=exp.DataType.build("VARCHAR"))
+    cast = dialect.build_decimal_cast(null, exp.DataType.build("DECIMAL(10, 2)"), precision=10, scale=2, source=None,
+                                      try_=try_)
+    assert duckdb.execute(f"SELECT {cast.sql(dialect='duckdb')}").fetchall() == [(None,)]
+
+
 class _ConjoinedIntegerText(_NoTextExponent):
     """Integer text as a conjunction, as SQL Server's ``LIKE`` form is."""
 
@@ -162,7 +179,7 @@ class _ConjoinedIntegerText(_NoTextExponent):
 def test_cast_of_an_exponent_that_is_no_integer_fails_where_integer_text_is_a_conjunction(text: str) -> None:
     """The cast refuses the text as written, never a shifted reading of it."""
     statement = f"SELECT {_cast(_ConjoinedIntegerText(), text, 10, 2).sql(dialect='duckdb')}"
-    with pytest.raises(duckdb.ConversionException, match=f'"{text.upper()}"'):
+    with pytest.raises(duckdb.ConversionException, match=re.escape(f'"{text.upper()}"')):
         duckdb.execute(statement)
     assert _value(_ConjoinedIntegerText(), text, 10, 2, try_=True) is None
 
