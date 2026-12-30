@@ -29,7 +29,7 @@ operand has it, and SHALL fail with a typed error naming the aliases when severa
 - **THEN** it returns `(Ann, 2, 15.0)`, `(Bob, 1, 20.0)`
 
 #### Scenario: A filter through the path
-- **WHEN** the relationship is declared on `orders` and the population of the first scenario selects `count(*)` by `e.e` with the filter `c.orders.amount > 6`
+- **WHEN** the relationship is declared on `orders` and the population of Scenario: A relationship declared on the other dataset selects `count(*)` by `e.e` with the filter `c.orders.amount > 6`
 - **THEN** it returns `(a, 1)`, `(b, 2)`
 
 #### Scenario: A dataset one alias reaches
@@ -41,19 +41,19 @@ operand has it, and SHALL fail with a typed error naming the aliases when severa
 - **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 2)`
 
 #### Scenario: An operand with no primary key
-- **WHEN** `customers` declares no `primary_key`, the relationship is declared on `orders`, and the query of the first scenario runs
+- **WHEN** `customers` declares no `primary_key`, the relationship is declared on `orders`, and the query of Scenario: A relationship declared on the other dataset runs
 - **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 2)`
 
 #### Scenario: A named relationship from both ends
-- **WHEN** the only relationship is declared on `customers`, named `placed`, and the population of the first scenario selects `sum(c.placed.amount)` by `e.e`, and `orders o` joined to `products p` on `p.id = 1` selects `count(*)` by `o.customers.name`
+- **WHEN** the only relationship is declared on `customers`, named `placed`, and the population of Scenario: A relationship declared on the other dataset selects `sum(c.placed.amount)` by `e.e`, and `orders o` joined to `products p` on `p.id = 1` selects `count(*)` by `o.customers.name`
 - **THEN** the first returns `(a, 15.0)`, `(b, 35.0)` and the second `(Ann, 2)`, `(Bob, 1)`
 
 #### Scenario: Through a raw-row stage
-- **WHEN** stage `s` lists raw rows of `c.id` and `e.e` (as `tag`) of the first scenario's population, and the next query selects `sum(s.c.orders.amount)` and `count(s.*)` by `s.tag`, under each declaration
+- **WHEN** stage `s` lists raw rows of `c.id` and `e.e` (as `tag`) of the population of Scenario: A relationship declared on the other dataset, and the next query selects `sum(s.c.orders.amount)` and `count(s.*)` by `s.tag`, under each declaration
 - **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 2)`
 
 #### Scenario: Repeated elements and a NULL key
-- **WHEN** customer 3 holds `tags` `[b, b]`, a fourth order `(4, NULL, 7.0)` names no customer, and the query of the first scenario runs
+- **WHEN** customer 3 holds `tags` `[b, b]`, a fourth order `(4, NULL, 7.0)` names no customer, and the query of Scenario: A relationship declared on the other dataset runs
 - **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 4)`: each order of a group's customers once, each element a joined row
 
 #### Scenario: A dataset several aliases reach
