@@ -50,7 +50,14 @@ from testcontainers.postgres import PostgresContainer
 from tests._array_agg_fixtures import check_array_agg
 from tests._array_agg_fixtures import orders_dataset as array_agg_orders
 from tests._array_agg_fixtures import orders_statements as array_agg_statements
-from tests._cast_fixtures import check_author_casts, check_boolean_casts, check_try_cast_targets
+from tests._cast_fixtures import (
+    check_author_casts,
+    check_boolean_casts,
+    check_decimal_cast_dimension_and_filter,
+    check_many_decimal_casts,
+    check_shifted_text_casts,
+    check_try_cast_targets,
+)
 from tests._dev1737_fixtures import (
     DateCase,
     all_datasets,
@@ -389,6 +396,15 @@ class QueriesChecks:
     async def test_author_casts(self, base_env: SlayerQueryEngine) -> None:
         await check_author_casts(base_env, dataset="orders")
         await check_boolean_casts(base_env, dataset="orders")
+
+    async def test_shifted_text_casts(self, base_env: SlayerQueryEngine) -> None:
+        await check_shifted_text_casts(base_env, dataset="orders")
+
+    async def test_decimal_cast_dimension_and_filter(self, base_env: SlayerQueryEngine) -> None:
+        await check_decimal_cast_dimension_and_filter(base_env, dataset="orders")
+
+    async def test_many_decimal_casts_in_one_query(self, base_env: SlayerQueryEngine) -> None:
+        await check_many_decimal_casts(base_env, dataset="orders")
 
     async def test_count_all(self, base_env: SlayerQueryEngine) -> None:
         result = await base_env.execute(query=SlayerQuery.model_validate({

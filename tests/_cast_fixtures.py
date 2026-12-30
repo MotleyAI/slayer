@@ -8,6 +8,7 @@ tags (id, codes): 1 [1, 3] | 2 [2] | 3 NULL — ``codes`` is TEXT in each databa
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
@@ -268,6 +269,79 @@ async def check_author_casts(engine: SlayerQueryEngine, *, dataset: str, exact_d
         except AssertionError as exc:
             problems.append(str(exc))
     assert not problems, "\n".join(problems) + f"\nSQL:\n{resp.sql}"
+
+
+#: Where the database reads no exponent in a cast to DECIMAL: an exponent outside INT, and CHAR input.
+SHIFTED_TEXT_CASES: list[CastCase] = [
+    _c("CAST('1e-2147483649' AS DECIMAL(10,2))", 0.0),
+    _c("TRY_CAST('1e-2147483649' AS DECIMAL(10,2))", 0.0),
+    _c("TRY_CAST('1e2147483648' AS DECIMAL(10,2))", None),
+    _c("CAST(CAST('12.5' AS CHAR(10)) AS DECIMAL(10,2))", 12.5),
+    _c("CAST(CAST('1.5e1' AS CHAR(10)) AS DECIMAL(10,2))", 15.0),
+]
+
+
+def _failure_kind(message: str) -> str:
+    return re.sub(r"\d+", "0", re.sub(r"'[^']*'|\"[^\"]*\"", "''", message.splitlines()[0]))
+
+
+async def _cast_failure(engine: SlayerQueryEngine, *, dataset: str, expr: str) -> str:
+    with pytest.raises(Exception) as failed:  # noqa: PT011 — the database's own error
+        await engine.execute(SlayerQuery.model_validate({
+            "population": dataset, "metrics": [{"metric": f"max({expr})", "alias": "v"}],
+        }))
+    return _failure_kind(str(failed.value))
+
+
+async def check_shifted_text_casts(engine: SlayerQueryEngine, *, dataset: str) -> None:
+    """``SHIFTED_TEXT_CASES`` in one query; a huge positive exponent fails as any value past the precision does."""
+    metrics = [{"metric": f"max({c.expr})", "alias": f"c{i}"} for i, c in enumerate(SHIFTED_TEXT_CASES)]
+    resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": metrics}))
+    for i, case in enumerate(SHIFTED_TEXT_CASES):
+        assert_cast_value(resp.data[0][f"c{i}"], case.expected, where=f"{case.expr}\n{resp.sql}")
+    huge = await _cast_failure(engine, dataset=dataset, expr="CAST('1e2147483648' AS DECIMAL(10,2))")
+    assert huge == await _cast_failure(engine, dataset=dataset, expr="CAST('1e20' AS DECIMAL(10,2))")
+
+
+_MANY_CASTS = 60
+
+
+def many_decimal_cast_metrics(*, dataset: str) -> list[dict[str, str]]:
+    """``_MANY_CASTS`` distinct text-to-DECIMAL casts over a column, through the exponent branch."""
+    return [{"metric": f"max(CAST(concat(CAST({dataset}.id AS VARCHAR), '.{i}e1') AS DECIMAL(20,2)))", "alias": f"c{i}"}
+            for i in range(_MANY_CASTS)]
+
+
+async def check_many_decimal_casts(engine: SlayerQueryEngine, *, dataset: str) -> None:
+    """``many_decimal_cast_metrics`` run in one query: cast ``i`` of the largest ``id`` is ``<id>.<i>`` × 10."""
+    ids = await engine.execute(SlayerQuery.model_validate({"population": dataset, "dimensions": [f"{dataset}.id"]}))
+    top = max(int(r[f"{dataset}.id"]) for r in ids.data)
+    resp = await engine.execute(SlayerQuery.model_validate({
+        "population": dataset, "metrics": many_decimal_cast_metrics(dataset=dataset),
+    }))
+    got = [Decimal(str(resp.data[0][f"c{i}"])) for i in range(_MANY_CASTS)]
+    assert got == [Decimal(f"{top}.{i}") * 10 for i in range(_MANY_CASTS)]
+
+
+#: A text-to-DECIMAL cast over a column, through the exponent branch: ``id`` × 10.
+_ID_TIMES_TEN = "CAST(concat(CAST({dataset}.id AS VARCHAR), 'e1') AS DECIMAL(10,2))"
+
+
+async def check_decimal_cast_dimension_and_filter(engine: SlayerQueryEngine, *, dataset: str) -> None:
+    """A text-to-DECIMAL cast over a column as a grouped dimension and in a filter."""
+    cast = _ID_TIMES_TEN.format(dataset=dataset)
+    ids = await engine.execute(SlayerQuery.model_validate({"population": dataset, "dimensions": [f"{dataset}.id"]}))
+    want = sorted(int(r[f"{dataset}.id"]) * 10 for r in ids.data)
+    grouped = await engine.execute(SlayerQuery.model_validate({
+        "population": dataset, "dimensions": [{"field": cast, "alias": "v"}],
+        "metrics": [{"metric": f"count({dataset}.*)", "alias": "n"}],
+    }))
+    assert sorted(Decimal(str(r["v"])) for r in grouped.data) == [Decimal(w) for w in want], grouped.sql
+    assert {int(r["n"]) for r in grouped.data} == {1}, grouped.sql
+    filtered = await engine.execute(SlayerQuery.model_validate({
+        "population": dataset, "dimensions": [f"{dataset}.id"], "filters": [f"{cast} = {want[0]}"],
+    }))
+    assert [int(r[f"{dataset}.id"]) for r in filtered.data] == [want[0] // 10], filtered.sql
 
 
 # --------------------------------------------------------------------------- #

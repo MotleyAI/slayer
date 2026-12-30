@@ -96,6 +96,9 @@ the dialects one way to compute a value once and one shift whose steps each read
     (codex)
 21. Rejected (codex): computing each step literally once on SQL Server — decision 1. Rejected (codex): an overflowing
     exponent turning the shifted branch NULL — decision 13 covers it.
+22. **Redshift's `TRY_CAST` reads the shifted text a fixed small number of times:** its rounding works from the shift's
+    padded digits and point instead of pasting the shifted text into each step, so the shared shift (decision 2) shrinks
+    Redshift's SQL instead of growing it (main: the shift is pasted 14 times, 420 copies of the input). (user)
 
 ## Risks / Trade-offs
 
@@ -104,3 +107,5 @@ the dialects one way to compute a value once and one shift whose steps each read
 - [Lambda binding changes every Presto-family cast's SQL shape] → live matrix, dimension and filter tests on Trino and
   Presto; Athena pinned by emission only.
 - [The pad clamp changes results at extreme exponents] → the invariant in decision 4 and boundary tests (decision 12).
+- [Redshift's rounding is restructured (decision 22)] → Redshift's live cast matrix and `TRY_CAST` exponent cases in CI,
+  and its existing unit tests.

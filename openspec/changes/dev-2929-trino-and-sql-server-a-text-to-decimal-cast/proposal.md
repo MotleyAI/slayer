@@ -33,7 +33,8 @@ runs as one Trino query (DEV-2929, found on DEV-2853).
 
 - `slayer/sql/dialects/base.py`: the `bind` hook, the shared shift, `build_decimal_cast`.
 - `slayer/sql/dialects/trino.py` (Presto family, Athena included): the lambda `bind`; the input read as `VARCHAR`.
-- `slayer/sql/dialects/redshift.py`: `_exponent_plain` removed; `_decimal_text_try_cast` uses the shared shift.
+- `slayer/sql/dialects/redshift.py`: `_exponent_plain` removed; `_decimal_text_try_cast` uses the shared shift and
+  reads the shifted text a fixed small number of times.
 - `slayer/sql/dialects/tsql.py`: unchanged hooks; its emitted cast SQL shrinks.
 - Tests: `tests/dialects/test_exponent_decimal_text.py`, new emission-size tests, `tests/test_law_ast_dialect_hooks.py`
   coverage, live Trino / Presto / SQL Server / Redshift suites.
