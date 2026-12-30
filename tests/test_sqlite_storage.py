@@ -92,12 +92,13 @@ class TestSQLiteDatasourceStorage:
         assert await storage.delete_datasource("test_ds") is True
         assert await storage.get_datasource("test_ds") is None
 
-    async def test_env_var_resolution(self, storage: SQLiteStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_env_var_reference_kept_on_read(self, storage: SQLiteStorage, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SQLITE_TEST_HOST", "resolved-host")
         ds = DatasourceConfig(name="env_ds", type="postgres", host="${SQLITE_TEST_HOST}")
         await storage.save_datasource(ds)
         loaded = await storage.get_datasource("env_ds")
-        assert loaded.host == "resolved-host"
+        assert loaded is not None
+        assert loaded.host == "${SQLITE_TEST_HOST}"
 
 
 def test_a_folder_read_takes_both_document_tables_in_one_transaction(

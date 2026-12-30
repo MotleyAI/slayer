@@ -26,6 +26,11 @@ def _digest(statements: list[str]) -> str:
     return hashlib.sha256("\n".join(statements).encode()).hexdigest()
 
 
+def _spine_seed(backend: str) -> list[str]:
+    """The time-spine server seed's statements, without the ``transitions`` table appended after it."""
+    return [s for s in server_statements(backend) if "transitions" not in s]
+
+
 @pytest.mark.parametrize("backend,digest", [
     ("postgres", "c75b24464cd3c8cbea4801478da2065e4050a0ff81c04b81009f0235ce69dbc6"),
     ("mysql", "4cb027f29bfd29d4eacbc15fa39cfd6454df319ca9eb92c2b4f3fdd7c002f2a9"),
@@ -43,7 +48,7 @@ def test_date_matrix_seed_unchanged(backend: str, digest: str) -> None:
     ("tsql", "7834b1a1e35ad38de7816d7c7e79c21003f54837a5a0e2ea0a73d144da1f23de"),
 ])
 def test_time_spine_seed_unchanged(backend: str, digest: str) -> None:
-    assert _digest(server_statements(backend)) == digest
+    assert _digest(_spine_seed(backend)) == digest
 
 
 @pytest.mark.parametrize("kwargs,digest", [
@@ -70,7 +75,7 @@ _UNCHANGED = {
         "snowflake": "cca6215bcb9519859b5e960b358a642c48e3c9c9c19874c339c6a04659efe849",
         "bigquery": "17e2b773a7391212d94ced2f33ab41bf53fcf8f11ace82d51782c8a2a0c8d5af",
     }),
-    "time_spine": (server_statements, {
+    "time_spine": (_spine_seed, {
         "trino": "62374df6bedbec6d057f9983278bc950261ccd1fdde2c26d12c6ad8c95f1b4fd",
         "snowflake": "5cfd5cad5c8bcb6244e10f39aa35850295227c7448f1fbc7048b124bf5e77aaa",
         "bigquery": "031a2dbc901eb0a12cacb3e915b95a9595f05feb1b18a14d048553cb870d1866",

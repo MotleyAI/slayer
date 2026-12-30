@@ -123,10 +123,10 @@ def _cache_key(datasource: DatasourceConfig, connection_string: str) -> EngineCa
 
 
 def _sql_client_cache_key(datasource: DatasourceConfig) -> EngineCacheKey:
-    """A datasource's connection identity — delegates to :func:`_cache_key` so a memoized client can't disagree with the engine's creds."""
-    return _cache_key(
-        datasource=datasource, connection_string=datasource.get_connection_string(),
-    )
+    """A datasource's connection identity, from its resolved settings — delegates to :func:`_cache_key` so a memoized
+    client can't disagree with the engine's creds."""
+    connected = datasource.resolve_env_vars()
+    return _cache_key(datasource=connected, connection_string=connected.get_connection_string())
 
 
 ClientCacheKey = tuple[str, EngineCacheKey]
@@ -473,7 +473,7 @@ def _discard_unused(engine: sa.Engine, *, reason: str) -> None:
 def get_engine(datasource: DatasourceConfig) -> sa.Engine:
     """Return a cached engine, building on a miss. The cap is re-applied on hits too, so a lowered ``SLAYER_MAX_CACHED_ENGINES`` takes effect next call."""
     # Snapshot first: a credential rotation mid-build would cache an engine under a wrong fingerprint.
-    snapshot = datasource.model_copy()
+    snapshot = datasource.resolve_env_vars().model_copy()
     connection_string = snapshot.get_connection_string()
     cache_key = _cache_key(datasource=snapshot, connection_string=connection_string)
     with _cache_lock:
@@ -528,7 +528,7 @@ def release_idle(engine: sa.Engine) -> None:
 
 def invalidate_engine(datasource: DatasourceConfig) -> bool:
     """Drop and dispose the cached engine (returns whether one was cached) — creds are baked in at construction, so only eviction lets ``get_engine`` rebuild after a rotation/revocation."""
-    snapshot = datasource.model_copy()
+    snapshot = datasource.resolve_env_vars().model_copy()
     connection_string = snapshot.get_connection_string()
     cache_key = _cache_key(datasource=snapshot, connection_string=connection_string)
     with _cache_lock:
