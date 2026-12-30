@@ -361,6 +361,15 @@ class UnresolvedEnvironmentVariableError(SlayerError):
                          f"{', '.join(self.variables)}")
 
 
+class ResolvedDatasourceSaveError(SlayerError):
+    """A datasource whose ``${…}`` references were resolved is saved; saving it would store their values."""
+
+    def __init__(self, *, datasource_name: str) -> None:
+        self.datasource_name = datasource_name
+        super().__init__(f"Datasource {datasource_name!r} has its environment references resolved and cannot be "
+                         f"saved; save the stored datasource (storage.get_datasource) instead")
+
+
 class DatasourceFieldError(SlayerError):
     """A datasource's connection fields cannot connect it; names its fields, never their values."""
 

@@ -55,6 +55,7 @@ from slayer.core.enums import (
 )
 from slayer.core.ossie_content import AIContext, AIContextObject, Dimension, ai_context_data
 from slayer.core.errors import AIContextError, AmbiguousAggregationError, SlayerError, AmbiguousReferenceError, DatasetKeyError, DatasetSourceModeError, DatasourceFieldError, DocumentIndexError, FieldExpressionError, FieldSqlStatementError, GranularityDefinitionError, RangeKeyError, RelationshipConditionError, RelationshipKeyError, SpellingConflictError, TimeZoneError, UnknownKeyError, UnresolvedEnvironmentVariableError, VariableError
+from slayer.core.env_references import ENV_REFERENCE, holds_reference, is_whole_reference
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
@@ -2925,6 +2926,17 @@ class DatasourceConfig(AtomicAssignment):
         description="The IANA zone its datasets' DateTime columns are stored in, unless a field declares its own.",
     )
 
+    #: The fields holding secrets: a display masks each unless its whole value is one ``${NAME}`` reference.
+    SECRET_FIELDS: ClassVar[tuple[str, ...]] = (
+        "password", "connection_string", "credentials_json", "oauth_credentials_json", "client_secret",
+        "ca_certificate",
+    )
+    #: The text fields ``resolve_env_vars`` leaves as stored.
+    _UNRESOLVED_FIELDS: ClassVar[frozenset[str]] = frozenset({"name", "type", "description"})
+
+    # The variables resolution substituted; a datasource carrying any is refused on save.
+    _resolved_references: frozenset[str] = PrivateAttr(default=frozenset())
+
     @field_validator("time_zone")
     @classmethod
     def _validate_time_zone(cls, v: str | None) -> str | None:
@@ -2951,6 +2963,13 @@ class DatasourceConfig(AtomicAssignment):
         _NO_BACK_SLASH.check(name=v, context=label)
         _NO_DOT.check(name=v, context=label)
         _NO_COLON.check(name=v, context=label)
+        return v
+
+    @field_validator("name", "type")
+    @classmethod
+    def _refuse_reference(cls, v: str | None, info: ValidationInfo) -> str | None:
+        if holds_reference(v):
+            raise ValueError(f"Datasource {info.field_name!r} cannot hold a ${{…}} environment reference")
         return v
 
     @field_validator("postgres_schema")
@@ -3028,18 +3047,39 @@ class DatasourceConfig(AtomicAssignment):
             )
         return host, int(embedded_port)
 
+    @property
+    def is_resolved_copy(self) -> bool:
+        """Whether this is a copy whose ``${NAME}`` references resolution substituted."""
+        return bool(self._resolved_references)
+
     def resolve_env_vars(self) -> "DatasourceConfig":
-        data = self.model_dump()
-        unresolved = []
-        for key, value in data.items():
-            if isinstance(value, str):
-                resolved = _resolve_env_string(value)
-                data[key] = resolved
-                for match in re.finditer(r"\$\{(\w+)\}", resolved):
-                    unresolved.append(match.group(1))
-        if unresolved:
-            raise UnresolvedEnvironmentVariableError(datasource_name=self.name, variables=unresolved)
-        return DatasourceConfig(**data)
+        """A copy with each ``${NAME}`` in its connection settings read from the environment; ``self`` when it holds
+        none. Raises ``UnresolvedEnvironmentVariableError`` naming every unset variable."""
+        referenced = {
+            field: value for field in type(self).model_fields
+            if field not in self._UNRESOLVED_FIELDS and holds_reference(value := getattr(self, field))
+        }
+        if not referenced:
+            return self
+        variables = list(dict.fromkeys(m.group(1) for v in referenced.values() for m in ENV_REFERENCE.finditer(v)))
+        unset = [v for v in variables if v not in os.environ]
+        if unset:
+            raise UnresolvedEnvironmentVariableError(datasource_name=self.name, variables=unset)
+        values = {field: ENV_REFERENCE.sub(lambda m: os.environ[m.group(1)], v) for field, v in referenced.items()}
+        left = list(dict.fromkeys(m.group(1) for v in values.values() for m in ENV_REFERENCE.finditer(v)))
+        if left:  # a variable's value is itself a reference: never resolved further
+            raise UnresolvedEnvironmentVariableError(datasource_name=self.name, variables=left)
+        resolved = self.model_copy(update=values)
+        resolved._resolved_references = self._resolved_references | set(variables)
+        return resolved
+
+    def shown(self, *, mask: str) -> dict[str, Any]:
+        """The stored settings for display: each secret is ``mask`` unless its whole value is one reference."""
+        data = self.model_dump(mode="json", exclude_none=True)
+        for field in self.SECRET_FIELDS:
+            if field in data and not is_whole_reference(data[field]):
+                data[field] = mask
+        return data
 
 
 def reserved_granularity_names() -> dict[str, str]:
@@ -3051,14 +3091,6 @@ def reserved_granularity_names() -> dict[str, str]:
     out.update(dict.fromkeys(GRANULARITY_NAMES, "granularity"))
     out.update(dict.fromkeys(RESERVED_NAMES, "reserved function"))
     return out
-
-
-def _resolve_env_string(value: str) -> str:
-    def replacer(match: re.Match[str]) -> str:
-        var_name = match.group(1)
-        return os.environ.get(var_name, match.group(0))
-
-    return re.sub(r"\$\{(\w+)\}", replacer, value)
 
 
 def case_collisions(dataset: SlayerDataset) -> list[tuple[str, list[str]]]:

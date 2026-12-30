@@ -442,7 +442,8 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
     conn = mod.Connection(db)
     _create_schema(conn)
 
-    datasource_names = await storage.list_datasources()
+    loaded_datasources = await storage.loadable_datasources()
+    datasource_names = list(loaded_datasources)
     failures = failures or DocumentLoadFailures()
     visible_datasets: dict[str, SlayerDataset] = {
         entity_reference(m.data_source, m.name): m
@@ -453,12 +454,7 @@ async def build_graph(storage: StorageBackend, *, failures: DocumentLoadFailures
 
     # Load datasource descriptions so the graph schema can
     # expose `Datasource.description` for cypher_filter queries.
-    datasource_descriptions: dict[str, str | None] = {}
-    for ds_name in datasource_names:
-        cfg = await storage.get_datasource(ds_name)
-        datasource_descriptions[ds_name] = (
-            cfg.description if cfg is not None else None
-        )
+    datasource_descriptions = {name: ds.description for name, ds in loaded_datasources.items()}
 
     _insert_nodes(
         conn,
