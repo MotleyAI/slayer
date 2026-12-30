@@ -79,6 +79,8 @@ class Resolution(BaseModel):
     primary_key: list[str]
     problems: list[str]
     warnings: list[str]
+    #: Its own fields reading nothing but columns of its rows and, in a ``base`` composite, fields of its base.
+    row_fields: list[str] = []
 
     @property
     def definition(self) -> CompositeDefinition:
@@ -97,9 +99,10 @@ class Resolution(BaseModel):
 
     @property
     def columns(self) -> list[str]:
-        """The names its rows carry: key parts, shared relationships, and a ``base`` composite's flattened base
-        fields."""
-        return _row_columns(self.names, base=self.members[0].alias if self.kind == "base" and self.members else None)
+        """The names its rows carry: key parts, shared relationships, a ``base`` composite's flattened base fields,
+        and each own field reading only its rows."""
+        base = self.members[0].alias if self.kind == "base" and self.members else None
+        return [*_row_columns(self.names, base=base), *self.row_fields]
 
     @property
     def base_columns(self) -> list[CompositeName]:
@@ -477,7 +480,7 @@ class _Resolver:
                 self.check_on_side(alias=alias, dataset=side.dataset, name=name, label=label)
 
     def check_on_side(self, *, alias: str, dataset: SlayerDataset, name: str, label: str) -> None:
-        """A join side names a field it has; a composite only a column of its rows (until DEV-2807)."""
+        """A join side names a field it has; a composite only a column of its rows."""
         field = dataset.get_field(name)
         if field is None:
             self.problems.append(f"member '{alias}' joins on '{name}', which '{label}' does not have")
@@ -755,10 +758,45 @@ class _Resolver:
         return parts[1]
 
     # -- relationships --------------------------------------------------------------------------------------------
-    def check_relationships(self) -> None:
+    def row_fields(self) -> list[str]:
+        """Each own field reading nothing but columns of the rows and, in a ``base`` composite, fields of its base: a
+        column of the rows itself."""
+        base = self.members[0] if self.definition.row_definition == "base" and self.members else None
+        columns = set(_row_columns(self.names, base=base.alias if base is not None else None))
+        pending = {f.name: expression_text(f.expression) for f in self.dataset.fields
+                   if f.name not in columns and f.filter is None and not _dialect_specific(f.expression)}
+        found: list[str] = []
+        grew = True
+        while grew:
+            grew = False
+            for name, text in list(pending.items()):
+                if text is not None and self.reads_rows_only(text, columns=columns, base=base):
+                    found.append(name)
+                    columns.add(name)
+                    del pending[name]
+                    grew = True
+        order = [f.name for f in self.dataset.fields]
+        return sorted(found, key=order.index)
+
+    def reads_rows_only(self, text: str, *, columns: set[str], base: ResolvedMember | None) -> bool:
+        try:
+            paths = list(_paths(text))
+        except Exception:  # noqa: BLE001 — reported by ``check_definition``
+            return False
+        for path in paths:
+            parts = path[1:] if path[0] == self.dataset.name and len(path) > 1 and self.member(path[0]) is None \
+                else path
+            if len(parts) == 1 and parts[0] in columns:
+                continue
+            if base is not None and len(parts) == 2 and parts[0] == base.alias and parts[1] in base.fields:
+                continue
+            return False
+        return bool(paths)
+
+    def check_relationships(self, *, row_fields: list[str]) -> None:
         """Each relationship declared on the composite targets a dataset, on its fields, from columns of its rows."""
         base = self.members[0].alias if self.definition.row_definition == "base" and self.members else None
-        columns = _row_columns(self.names, base=base)
+        columns = [*_row_columns(self.names, base=base), *row_fields]
         for relationship in self.dataset.relationships:
             self.check_relationship(relationship, columns=columns)
 
@@ -767,7 +805,7 @@ class _Resolver:
         for source in [s for s, _ in relationship.column_pairs if s not in columns]:
             self.problems.append(
                 f"{label} keys on '{source}', which is no column of the composite's rows; key it on a key part, a "
-                f"shared relationship or a field of a base composite's base (the rows carry: "
+                f"shared relationship, a field of a base composite's base or a field reading only those (the rows carry: "
                 f"{', '.join(columns) or 'none'})")
         offered = self.target_columns(relationship.to, own=columns, label=label)
         for key in [k for _, k in relationship.column_pairs if offered is not None and k not in offered]:
@@ -804,12 +842,13 @@ class _Resolver:
         self.add_own()
         self.check_collisions()
         self.check_own()
-        self.check_relationships()
+        row_fields = self.row_fields()
+        self.check_relationships(row_fields=row_fields)
         self.check_unheld_keys()
         primary = self.primary_key()
         return Resolution(dataset=self.dataset, members=self.members, names=self.names, fields=self.fields(),
                           metrics=self.metrics(), primary_key=primary, problems=list(dict.fromkeys(self.problems)),
-                          warnings=list(dict.fromkeys(self.warnings)))
+                          warnings=list(dict.fromkeys(self.warnings)), row_fields=row_fields)
 
     def check_unheld_keys(self) -> None:
         """Ingestion sets enforced keys, and the reading reads no range keys: a composite declares none."""

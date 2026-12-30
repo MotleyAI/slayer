@@ -187,7 +187,7 @@ from slayer.core.recommend import (
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import (
     AggCall, Ref, StarSource, entity_segments, metric_dependency_problems, name_segments, parse_expr,
-    split_entity_agg_ref,
+    split_entity_agg_ref, variable_names,
 )
 from slayer.engine.cache import (
     CacheConfig,
@@ -2242,8 +2242,7 @@ class SlayerQueryEngine:
             source = stage_sources.get(nm)
             layers = stage_layers[nm] = {**(root_vars or {}), **(nq.variables or {}), **(runtime_kwarg or {})}
             # The stage's text reads its own source-dataset defaults as the lowest layer.
-            stage_vars = {**nq.definition_variables,
-                          **((source.query_variables if source is not None else fallback_vars) or {}), **layers}
+            stage_vars = {**((source.query_variables if source is not None else fallback_vars) or {}), **layers}
             normed_named[nm] = bind_extension_metrics(
                 query=apply_variables_to_query(query=nq, variables=stage_vars), variables=stage_vars,
             )
@@ -4591,9 +4590,12 @@ class SlayerQueryEngine:
         try:
             fields = [f.name for f in (await self._composite_resolution(dataset.name,
                                                                         data_source=dataset.data_source)).fields]
+            # A variable with no default has no value until a query gives one: the plan takes a stand-in.
+            texts = [t for f in dataset.fields if (t := portable_text(f.expression))] + list(dataset.filters)
+            unset = {n: 0 for t in texts for n in variable_names(t) if n not in dataset.query_variables}
             await self.execute({"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
                                 "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True,
-                               data_source=dataset.data_source)
+                               data_source=dataset.data_source, variables=unset or None)
         except Exception:
             if await self.storage.get_dataset(dataset.name, data_source=dataset.data_source) == trial:
                 if prior is None:
