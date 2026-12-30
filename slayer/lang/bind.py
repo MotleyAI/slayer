@@ -611,12 +611,7 @@ class Binder:
         if dataset is None or self.source.population != dataset.name or not rest:
             raise self.unknown(written, name=rest[-1].name if rest else None, names=names)
         if len(rest) == 1:
-            head = next((n for n in dataset.model_metrics if same_name(rest[0], n)), None)
-            if head is None or enclosing is not None:
-                raise self.unknown(written, name=rest[0].name)
-            self.reading(written, self.clause, "a model-scoped metric is read only under the slayer conformance", None)
-            use.aggregate = True
-            return Ref(name=head)
+            return self._model_metric(rest[0], written=written, use=use, enclosing=enclosing)
         head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
         if head is None and qualified:
             head = self._field_path(rest[0], written=written)
@@ -628,6 +623,15 @@ class Binder:
             use.fields.append((written, path))
         return path
 
+    def _model_metric(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Ref:
+        """The relation's model-scoped metric bare ``name`` reads, outside an aggregate."""
+        dataset = self.source.dataset
+        head = next((n for n in dataset.model_metrics if same_name(name, n)), None) if dataset is not None else None
+        if head is None or enclosing is not None:
+            raise self.unknown(written, name=name.name)
+        self.reading(written, self.clause, "a model-scoped metric is read only under the slayer conformance", None)
+        use.aggregate = True
+        return Ref(name=head)
 
     def _list_elements(self, names: Tuple[SqlName, ...], *, written: str, use: Use,
                        enclosing: Optional[str]) -> Optional[DottedRef]:

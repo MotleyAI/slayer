@@ -160,9 +160,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="cross-model", user=True, owner="checker"),
     _row(module=_EE, function="check_raw_row_determined", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False lists one row per row of …, but the … reads … across the fanning or "
-         "unproven relationship hop to …, which would repeat rows of …." + AT + "… …"
-         + SUGGEST + "Name the finer dataset as `population`, declare the hop's cardinality or a covering unique key, "
-         "or set distinct_dimension_values=True (the default).",
+         "unproven relationship hop to …, which would repeat rows of …." + AT + "… …" + SUGGEST + "…",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_entry_dependencies_analyzable", exc="UnanalyzableDependencyError",
          message="The … reads derived field …, whose definition no supported dialect can analyse for relationship "

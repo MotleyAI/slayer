@@ -423,7 +423,7 @@ def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = Mcp
 
 def _variables_statement(dataset: str, variables: list[str]) -> str:
     """The statement reading ``dataset`` with a value for each of ``variables``."""
-    setting = SqlOption(key=SqlName(name="variables"), value={v: "<value>" for v in variables})
+    setting = SqlOption(key=SqlName(name="variables"), value=dict.fromkeys(variables, "<value>"))
     select = SqlSelect(items=(SelectItem(star=()),), source=TableName(parts=(SqlName(name=dataset),)))
     return render_statement(SqlQuery(body=select, settings=SqlOptions(entries=(setting,))))
 

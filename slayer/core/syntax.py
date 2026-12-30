@@ -5551,26 +5551,32 @@ class _StatementParser:
 
     def literal_pairs(self, first: int, end: int) -> bool:
         """Whether tokens ``first`` to ``end`` are ``name = literal`` pairs, comma-separated."""
-        def sym(i: int, raw: str) -> bool:
-            return i < end and self.tokens[i].kind == "sym" and self.tokens[i].raw == raw
-
         i = first
         while i < end:
-            if self.tokens[i].kind not in ("word", "ident") or not sym(i + 1, "="):
+            after = self.literal_pair(i, end)
+            if after is None:
                 return False
-            i += 3 if sym(i + 2, "-") else 2
-            value = self.tokens[i] if i < end else None
-            signed = sym(i - 1, "-")
-            if value is None or not (value.kind == "number" or not signed and (
-                    value.kind == "string" or value.word() in _VALUE_WORDS)):
-                return False
-            i += 1
-            if i == end:
+            if after == end:
                 return True
-            if not sym(i, ","):
+            if self.tokens[after].kind != "sym" or self.tokens[after].raw != ",":
                 return False
-            i += 1
+            i = after + 1
         return False
+
+    def literal_pair(self, i: int, end: int) -> Optional[int]:
+        """The index after the ``name = literal`` pair at token ``i``, before ``end``; else ``None``."""
+        def sym(j: int, raw: str) -> bool:
+            return j < end and self.tokens[j].kind == "sym" and self.tokens[j].raw == raw
+
+        if self.tokens[i].kind not in ("word", "ident") or not sym(i + 1, "="):
+            return None
+        signed = sym(i + 2, "-")
+        at = i + (3 if signed else 2)
+        if at >= end:
+            return None
+        value = self.tokens[at]
+        literal = value.kind == "number" or not signed and (value.kind == "string" or value.word() in _VALUE_WORDS)
+        return at + 1 if literal else None
 
     def unnest(self, start: int) -> UnnestTable:
         """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]``."""
