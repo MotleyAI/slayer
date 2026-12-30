@@ -411,7 +411,7 @@ cat statement.sql | slayer query --sql -
 | <span style="white-space: nowrap">`--sql <STATEMENT or @file or ->`</span> | Run a SLayer SQL statement instead of a JSON query: the statement, @file, or - to read standard input. |
 | <span style="white-space: nowrap">`--parameters <JSON or @file>`</span> | With `--sql`: the values for the statement's $1, $2, … or ? placeholders, as a JSON array. To send a date, time, timestamp, timestamptz or decimal, give {"type": "date", "value": "2024-01-31"}. |
 | <span style="white-space: nowrap">`--data-source <value>`</span> | With `--sql`: the datasource whose tables the statement reads. |
-| <span style="white-space: nowrap">`--format <value>`</span> | Output format. One of `json`, `table`. Default: `table`. |
+| <span style="white-space: nowrap">`--format <value>`</span> | Output format. box draws an aligned table; `--explain` ignores it. One of `json`, `table`, `box`. Default: `table`. |
 | <span style="white-space: nowrap">`--formatted`</span> | Show each number in its column's display format (e.g. $193.65K), in JSON output as a string. |
 | <span style="white-space: nowrap">`--dry-run`</span> | Generate SQL without executing. |
 | <span style="white-space: nowrap">`--explain`</span> | Run the database's EXPLAIN on the query. |
