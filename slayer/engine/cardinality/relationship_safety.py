@@ -132,7 +132,7 @@ def mixes_untrusted_branch(
     return len(groups) > 1 and any(g is not None for g in groups)
 
 
-def determined_through_pin(key: ValueKey, *, root: SlayerDataset, bundle: ResolvedSourceBundle) -> bool:
+def determined_through_pin(*, key: ValueKey, root: SlayerDataset, bundle: ResolvedSourceBundle) -> bool:
     """Whether ``key``, read from ``root``, reaches a field through an alias ``root``'s aliases pin: the joined relation
     may still repeat ``root``'s rows, so no join of them to it evaluates ``key`` once per row."""
     datasets = bundle.datasets_by_name
@@ -145,7 +145,7 @@ def determined_through_pin(key: ValueKey, *, root: SlayerDataset, bundle: Resolv
                 chain = follow(root=root, path=path, datasets_by_name=datasets) or []
             except AmbiguousRelationshipPathError:
                 continue
-            if pinned_hops(chain, datasets_by_name=datasets):
+            if pinned_hops(chain=chain, datasets_by_name=datasets):
                 return True
     return False
 
@@ -180,10 +180,10 @@ def _path_hops(
         chain = follow(root=root, path=path, datasets_by_name=datasets_by_name) or []
     except AmbiguousRelationshipPathError:
         return None
-    if not all(to_one_hops(chain, datasets_by_name=datasets_by_name)):
+    if not all(to_one_hops(chain=chain, datasets_by_name=datasets_by_name)):
         return None
     # A pinned hop is evaluated by association, which assumes no arity.
-    pinned = pinned_hops(chain, datasets_by_name=datasets_by_name)
+    pinned = pinned_hops(chain=chain, datasets_by_name=datasets_by_name)
     return [(edge.source_dataset, edge.to) for i, edge in enumerate(chain)
             if i not in pinned and not trusted_to_one(edge=edge, target_dataset=datasets_by_name[edge.to])]
 
@@ -271,7 +271,7 @@ def provably_fans(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
     )
 
 
-def _rows_of(relation: SlayerDataset, *, rows: str) -> Optional[FrozenSet[str]]:
+def _rows_of(*, relation: SlayerDataset, rows: str) -> Optional[FrozenSet[str]]:
     """The aliases of joined ``relation`` whose rows, or joint rows, dataset ``rows`` holds."""
     for members, name in relation.joint_rows.items():
         if name == rows:
@@ -280,7 +280,7 @@ def _rows_of(relation: SlayerDataset, *, rows: str) -> Optional[FrozenSet[str]]:
                  if j.to == rows and j.name in relation.joined_aliases), None)
 
 
-def pinned_hops(chain: Sequence[OrientedRelationship], *, datasets_by_name: Mapping[str, SlayerDataset]) -> Set[int]:
+def pinned_hops(*, chain: Sequence[OrientedRelationship], datasets_by_name: Mapping[str, SlayerDataset]) -> Set[int]:
     """The hops of ``chain`` that step from aliases' rows into their joined relation, or out of it to rows of aliases
     those pin (semantics Axiom 16): each such pair is to-one."""
     out: Set[int] = set()
@@ -288,19 +288,19 @@ def pinned_hops(chain: Sequence[OrientedRelationship], *, datasets_by_name: Mapp
         relation = datasets_by_name.get(back.to)
         if relation is None or relation.repetition is None or ahead.source_dataset != relation.name:
             continue
-        home = _rows_of(relation, rows=back.source_dataset)
-        reached = _rows_of(relation, rows=ahead.to)
+        home = _rows_of(relation=relation, rows=back.source_dataset)
+        reached = _rows_of(relation=relation, rows=ahead.to)
         if home is not None and reached is not None and reached <= relation.repetition.closure(home):
             out.update((i, i + 1))
     return out
 
 
 def to_one_hops(
-    chain: Sequence[OrientedRelationship], *, datasets_by_name: Mapping[str, SlayerDataset], pins: bool = True,
+    *, chain: Sequence[OrientedRelationship], datasets_by_name: Mapping[str, SlayerDataset], pins: bool = True,
 ) -> List[bool]:
     """Each hop of ``chain`` as provably many-to-one or not: the one judgement of a hop chain. A hop to an unknown
     dataset is not. ``pins`` off judges each hop alone."""
-    pinned = pinned_hops(chain, datasets_by_name=datasets_by_name) if pins else set()
+    pinned = pinned_hops(chain=chain, datasets_by_name=datasets_by_name) if pins else set()
     out: List[bool] = []
     for i, edge in enumerate(chain):
         target = datasets_by_name.get(edge.to)
@@ -319,7 +319,7 @@ def safe_reachable(
     from ``root``? Any declared edge traverses in either orientation; an unresolvable
     hop fails the walk. Empty path is safe. An ambiguous hop raises."""
     chain = follow(root=root, path=path, datasets_by_name=datasets_by_name)
-    return chain is not None and all(to_one_hops(chain, datasets_by_name=datasets_by_name, pins=pins))
+    return chain is not None and all(to_one_hops(chain=chain, datasets_by_name=datasets_by_name, pins=pins))
 
 
 class RelationshipSafetyFinding(BaseModel):
@@ -820,7 +820,7 @@ def _hop_walk_reason(
         return None
     if chain is None:
         return None
-    for i, (edge, to_one) in enumerate(zip(chain, to_one_hops(chain, datasets_by_name=datasets_by_name))):
+    for i, (edge, to_one) in enumerate(zip(chain, to_one_hops(chain=chain, datasets_by_name=datasets_by_name))):
         if edge.to not in datasets_by_name:
             return None
         if not to_one:
@@ -1188,7 +1188,7 @@ def _path_grain_determined(
     if path and chain is None:
         return False
     pinned = host_dataset.singleton or _entity_seeded(grain=grain, dataset=host_dataset, at=())
-    for i, (e, to_one) in enumerate(zip(chain or [], to_one_hops(chain or [], datasets_by_name=datasets_by_name))):
+    for i, (e, to_one) in enumerate(zip(chain or [], to_one_hops(chain=chain or [], datasets_by_name=datasets_by_name))):
         tgt = datasets_by_name.get(e.to)
         if tgt is None:
             return False

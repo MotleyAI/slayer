@@ -2614,7 +2614,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
             if mixes_untrusted_branch(g_home, root_dataset=home, host_dataset=home, bundle=home_bundle):
                 untrusted_mixed.append(_UnattributableDim(
                     key=g, name=context.dim_display(g), reason="", routed=g_home))
-            elif determined_through_pin(g_home, root=home, bundle=home_bundle):
+            elif determined_through_pin(key=g_home, root=home, bundle=home_bundle):
                 pinned.append(_UnattributableDim(key=g, name=context.dim_display(g), reason="", routed=g_home))
             else:
                 safe_pairs.append((g, g_home))
