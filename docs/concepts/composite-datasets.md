@@ -14,9 +14,9 @@ the members, fields and metrics the composite lists.
     composite:
       key: [id]
       members:
-        - {dataset: profiles, 'on': {id: id}}
-        - {dataset: acquisition, 'on': {id: customer_id}}
-        - {dataset: delivery, 'on': {id: customer_id}}
+        - {dataset: profiles, on: {id: id}}
+        - {dataset: acquisition, on: {id: customer_id}}
+        - {dataset: delivery, on: {id: customer_id}}
     fields:
       - {name: plan, expression: profiles.plan}
       - {name: channel, expression: acquisition.channel}
@@ -106,9 +106,9 @@ composite:
     - {name: date, time: true}
     - {name: customer, to: customers}
   members:
-    - {dataset: orders, 'on': {date: order_date, customer: customer_id}}
-    - {dataset: returns, 'on': {date: processed_at, customer: customer_id}}
-    - {dataset: events, 'on': {date: event_date}}
+    - {dataset: orders, on: {date: order_date, customer: customer_id}}
+    - {dataset: returns, on: {date: processed_at, customer: customer_id}}
+    - {dataset: events, on: {date: event_date}}
 ```
 
 ```json
@@ -142,8 +142,8 @@ data_source: shop
 composite:
   base: orders
   members:
-    - {dataset: customers, 'on': {customer_id: id}, type: inner}
-    - {dataset: regions, from: customers, 'on': {region_id: id}}
+    - {dataset: customers, on: {customer_id: id}, type: inner}
+    - {dataset: regions, from: customers, on: {region_id: id}}
 ```
 
 ```json
@@ -174,7 +174,7 @@ composite:
     dataset: profiles
     alias: p
     joins:
-      - {type: full, dataset: delivery, alias: d, 'on': "p.id = d.customer_id"}
+      - {type: full, dataset: delivery, alias: d, on: "p.id = d.customer_id"}
   members:
     - {alias: p}
     - {alias: d}
@@ -197,7 +197,7 @@ out. `flatten` also names each exposed item on the composite itself, with an opt
 ```yaml
 members:
   - dataset: orders
-    'on': {date: order_date}
+    on: {date: order_date}
     fields: ['*', '!payer_id']
     metrics: [revenue]
     flatten: {prefix: orders_}
@@ -363,7 +363,6 @@ loads the dataset from it as a plain SQL dataset and warns.
 
 ## Worth knowing
 
-- **Quote `'on'` in YAML.** A bare `on` key reads as `true`, and the save is refused.
 - **A composite's rows never depend on what a query reads.** Reading more or fewer of its members changes no row.
 - **A member reads only the rows the composite reaches.** `count(order_desk.customers.*)` returns 2 where
   `count(customers.*)` returns 3.

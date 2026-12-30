@@ -7,11 +7,12 @@ Defines casts in Mode-B expressions: `CAST` / `::` with one meaning on every dia
 
 ### Requirement: CAST has one meaning on every dialect
 
-`CAST(x AS <type>)` and `x::<type>` SHALL be accepted in every Mode-B position, chains included (`x::int::text`). A type SHALL be written as type words with an optional parenthesised integer parameter list that may sit between words (`TIMESTAMP(6) WITH TIME ZONE`, `CHARACTER VARYING(10)`, `DECIMAL(10,2) UNSIGNED`), followed by an optional `[]` array suffix; a malformed type SHALL fail at parse time with an error about the type. The cast SHALL render the author's type, parameters included (`DECIMAL(10,2)`, `VARCHAR(3)`), changing only its spelling to the target dialect's. For every valid input its value SHALL be the same on every Tier-1 dialect, save the documented exceptions below:
+`CAST(x AS <type>)` and `x::<type>` SHALL be accepted in every Mode-B position, chains included (`x::int::text`). A type SHALL be written as type words with an optional parenthesised integer parameter list that may sit between words (`TIMESTAMP(6) WITH TIME ZONE`, `CHARACTER VARYING(10)`, `DECIMAL(10,2) UNSIGNED`), followed by an optional `[]` array suffix; a malformed type SHALL fail at parse time with an error about the type. The cast SHALL render the author's type, parameters included (`DECIMAL(10,2)`, `VARCHAR(3)`), changing only its spelling to the target dialect's, save a bare decimal type as stated below. For every valid input its value SHALL be the same on every Tier-1 dialect, save the documented exceptions below:
 
 - To `BOOLEAN`: a number SHALL be true exactly when it is not zero, a boolean SHALL be itself, and NULL SHALL stay NULL. The result SHALL be a nullable boolean in the dialect's own representation (1 and 0 where booleans are integers).
 - To an integer type, a non-integral number SHALL round half away from zero. An exact-numeric tie SHALL round exactly so; a floating-point tie SHALL be the database's own, since a binary value is rarely an exact tie; this is documented.
-- To `DECIMAL(p, s)` or `NUMERIC(p, s)`, a number or numeric text (an optionally signed decimal with an optional fraction and exponent, surrounding spaces ignored) SHALL keep every digit and round to `s` fractional digits half away from zero, exponent-form text included. An omitted scale SHALL be 0 and an omitted precision 38: `DECIMAL` and `NUMERIC` mean `DECIMAL(38, 0)`, and `DECIMAL(p)` means `DECIMAL(p, 0)`.
+- To `DECIMAL(p, s)` or `NUMERIC(p, s)`, a number or numeric text (an optionally signed decimal with an optional fraction and exponent, surrounding spaces ignored) SHALL keep every digit and round to `s` fractional digits half away from zero, exponent-form text included. An omitted scale SHALL be 0: `DECIMAL(p)` and `NUMERIC(p)` mean `DECIMAL(p, 0)`.
+- To a bare `DECIMAL` or `NUMERIC`, with no parameters (on MySQL also `DECIMAL UNSIGNED`), the value SHALL keep its fraction: a value typed `Decimal` SHALL be returned unchanged, every digit kept, and no cast SHALL be rendered; any other value SHALL be cast as to `DECIMAL(38, 9)` (`DECIMAL(38, 9) UNSIGNED`), rendered in the dialect's spelling of that type. A value is typed `Decimal` by its derived type, which a field's declaration decides (`queries/exact-decimals`).
 - To `VARCHAR(n)` or `STRING(n)`, the value SHALL be the first `n` characters (Unicode code points) of its text, never an error for a longer value.
 
 Invalid input — text that is not a literal of the target type, or a value outside the target's range or precision — SHALL follow the database's own `CAST` unless a requirement below says otherwise. A type Ossie does not define SHALL keep the database's own conversion. These rules govern the casts an author writes; the casts SLayer emits itself to read or type a value SHALL keep their values. A type the target dialect cannot express SHALL be rejected at plan time with a typed query error naming the type and the dialect; a type is not expressed when the target's rendering would drop or change any part of it — its family, precision or scale, time-zone modifier, signedness, or array suffix — save a `VARCHAR` length, and on BigQuery a `DECIMAL` precision and scale, which the cast applies itself (`TRY_CAST` yields NULL past the precision). An array of arrays (`T[][]`) SHALL be rejected.
@@ -98,8 +99,38 @@ Invalid input — text that is not a literal of the target type, or a value outs
 
 #### Scenario: An omitted scale is zero
 
-- **WHEN** dimensions are `CAST(12.5 AS DECIMAL)`, `CAST(12.4 AS NUMERIC)` and `CAST(12.5 AS DECIMAL(5))`
-- **THEN** they yield `13`, `12` and `13` on every Tier-1 dialect
+- **WHEN** dimensions are `CAST(12.5 AS DECIMAL(5))` and `CAST(12.4 AS NUMERIC(5))`
+- **THEN** they yield `13` and `12` on every Tier-1 dialect
+
+#### Scenario: A bare decimal keeps the fraction
+
+- **WHEN** dimensions are `CAST(12.5 AS DECIMAL)`, `CAST(12.4 AS NUMERIC)`, `CAST(-12.5 AS DECIMAL)`, `CAST('0.125' AS NUMERIC)`, `CAST(CAST(2.55 AS DOUBLE) AS NUMERIC)`, `CAST('0.1234567891234' AS NUMERIC)` and `CAST(12 AS DECIMAL)`
+- **THEN** they yield `12.5`, `12.4`, `-12.5`, `0.125`, `2.55`, `0.123456789` and `12` on every Tier-1 dialect, each typed `Decimal`
+
+#### Scenario: A bare decimal in an aggregate
+
+- **WHEN** a query over a DOUBLE column `price` holding `1.25` and `2.5` selects `sum(CAST(items.price AS NUMERIC))` and `sum(items.price::numeric)`, and a SLayer SQL statement selects `round(avg(price)::numeric, 2)` from the same dataset
+- **THEN** they yield `3.75`, `3.75` and `1.88` on every Tier-1 dialect
+
+#### Scenario: A bare decimal over an exact decimal keeps every digit
+
+- **WHEN** over the `queries/exact-decimals` table `big`, dimensions are `CAST(big.amount AS NUMERIC)` and `coalesce(big.small, 0)::numeric`, and a metric is `sum(big.amount)::numeric`
+- **THEN** for row `B` the dimensions are `0.1000000002` and `3.33`, the metric is `12345678901234567.3000000006`, and the generated SQL casts none of them to a decimal type
+
+#### Scenario: A bare decimal in a chain
+
+- **WHEN** a dimension is `price::numeric::int` over a DOUBLE row holding `2.5`
+- **THEN** it yields `3` on every Tier-1 dialect
+
+#### Scenario: A bare unsigned decimal on MySQL
+
+- **WHEN** a dimension is `CAST(price AS DECIMAL UNSIGNED)` on MySQL over a DOUBLE column
+- **THEN** the generated SQL casts to `DECIMAL(38, 9) UNSIGNED`
+
+#### Scenario: A bare BIGNUMERIC keeps BigQuery's own conversion
+
+- **WHEN** a dimension is `CAST(price AS BIGNUMERIC)` rendered for BigQuery over a DOUBLE column
+- **THEN** the generated SQL casts to `BIGNUMERIC` and does not round the value to an integer
 
 #### Scenario: A VARCHAR length keeps the first characters
 
@@ -152,7 +183,7 @@ A cast SHALL type as SLayer's data type for its target: the integer family as IN
 
 ### Requirement: TRY_CAST turns invalid input into NULL on every dialect
 
-`TRY_CAST(x AS <type>)` SHALL render the author's type like `CAST`, SHALL yield the value `CAST(x AS <type>)` yields per "CAST has one meaning on every dialect" for every input that cast converts, and SHALL yield NULL, never an error or a substitute value, for an input the cast cannot convert, on every Tier-1 dialect. For an integer-family target, on every Tier-1 dialect, a text input SHALL be valid exactly when it is an optionally signed run of decimal digits, surrounding spaces ignored; a numeric input SHALL round half away from zero as `CAST` does; and either SHALL be valid only when the resulting integer is within the target's range. A boolean input to a number target SHALL read as 1 or 0, and a number input to a `BOOLEAN` target SHALL be true exactly when it is not zero. For a `DECIMAL(p, s)` target a valid input SHALL round to `s` fractional digits as `CAST` does and SHALL be NULL when the rounded value has more than `p` digits. Where the database cannot itself tell a valid input from an invalid one (SQLite, MySQL numeric targets): any other number target SHALL accept an optionally signed decimal with an optional fraction and exponent, surrounding spaces ignored; a boolean SHALL be one of `true`, `false`, `t`, `f`, `yes`, `no`, `1`, `0` in any case; a date or timestamp SHALL be an ISO time-point shape naming a real calendar value. `TRY_CAST` to an array type SHALL be rejected with a typed query error on every dialect. On Postgres, a server older than 16 — or one whose version cannot be determined, including a dry run without a connection — SHALL get a plain `CAST`, so an invalid input fails the query there; this is documented.
+`TRY_CAST(x AS <type>)` SHALL render the author's type like `CAST`, SHALL yield the value `CAST(x AS <type>)` yields per "CAST has one meaning on every dialect" for every input that cast converts, and SHALL yield NULL, never an error or a substitute value, for an input the cast cannot convert, on every Tier-1 dialect. For an integer-family target, on every Tier-1 dialect, a text input SHALL be valid exactly when it is an optionally signed run of decimal digits, surrounding spaces ignored; a numeric input SHALL round half away from zero as `CAST` does; and either SHALL be valid only when the resulting integer is within the target's range. A boolean input to a number target SHALL read as 1 or 0, and a number input to a `BOOLEAN` target SHALL be true exactly when it is not zero. For a `DECIMAL(p, s)` target a valid input SHALL round to `s` fractional digits as `CAST` does and SHALL be NULL when the rounded value has more than `p` digits. For a bare `DECIMAL` or `NUMERIC` target a value typed `Decimal` SHALL be returned unchanged and SHALL never be NULL, and any other input SHALL be read as for `DECIMAL(38, 9)`. Where the database cannot itself tell a valid input from an invalid one (SQLite, MySQL numeric targets): any other number target SHALL accept an optionally signed decimal with an optional fraction and exponent, surrounding spaces ignored; a boolean SHALL be one of `true`, `false`, `t`, `f`, `yes`, `no`, `1`, `0` in any case; a date or timestamp SHALL be an ISO time-point shape naming a real calendar value. `TRY_CAST` to an array type SHALL be rejected with a typed query error on every dialect. On Postgres, a server older than 16 — or one whose version cannot be determined, including a dry run without a connection — SHALL get a plain `CAST`, so an invalid input fails the query there; this is documented.
 
 #### Scenario: Invalid text becomes NULL
 
@@ -233,6 +264,11 @@ A cast SHALL type as SLayer's data type for its target: the integer family as IN
 
 - **WHEN** dimensions are `TRY_CAST(12.345 AS DECIMAL(10,2))`, `TRY_CAST('12.345' AS DECIMAL(10,2))` and `TRY_CAST(12345.6 AS DECIMAL(3,1))`
 - **THEN** they yield `12.35`, `12.35` and NULL on every Tier-1 dialect
+
+#### Scenario: A bare decimal target keeps the fraction
+
+- **WHEN** dimensions are `TRY_CAST('12.5' AS DECIMAL)`, `TRY_CAST('abc' AS NUMERIC)` and `TRY_CAST('1e30' AS NUMERIC)`
+- **THEN** they yield `12.5`, NULL and NULL on every Tier-1 dialect, the last having more than 29 integer digits
 
 ### Requirement: SQLite casts to timestamp and time types
 
