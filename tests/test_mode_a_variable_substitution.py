@@ -863,7 +863,8 @@ class TestSubstituteVariablesHardened:
     @pytest.mark.parametrize(("value", "text"), [(True, "true"), (False, "false")])
     def test_bool_inside_a_string_literal(self, value: bool, text: str) -> None:
         node = _parse(_bind(template="x = '{v}'", variables={"v": value})).expression
-        assert isinstance(node, exp.Literal) and node.is_string, node
+        assert isinstance(node, exp.Literal), node
+        assert node.is_string, node
         assert node.this == text
 
     def test_nan_value_raises(self) -> None:
