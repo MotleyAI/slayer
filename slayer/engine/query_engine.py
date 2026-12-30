@@ -33,6 +33,7 @@ from slayer.sql.minted_columns import minted_in
 from slayer.async_utils import run_sync
 from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
+from slayer.core.granularity import CustomGranularity
 from slayer.core.enums import (
     DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, ResultBinding,
     TimeGranularity,
@@ -1512,16 +1513,17 @@ class SlayerQueryEngine:
     async def _resolved(
         self, dataset: SlayerDataset, *, datasource: DatasourceConfig, datasets: Sequence[SlayerDataset],
         layers: Optional[Mapping[str, Any]] = None, now: Optional[datetime] = None,
+        units: Optional[Mapping[str, CustomGranularity]] = None,
     ) -> SlayerDataset:
         """``dataset`` as it runs on ``datasource`` (each field carrying its native SQL); with ``layers``, the query's
         variable layers, a portable expression's ``{var}`` is bound under them over the dataset's own defaults; a
-        relative time point reads ``now`` (``None``: the engine's clock)."""
+        relative time point reads ``now`` (``None``: the engine's clock) in the custom granularities ``units``."""
         if dataset.source_queries:
             return dataset
         live = await self._live_column_types(datasource=datasource, dataset=dataset)
         variables = None if layers is None else {**(dataset.query_variables or {}), **layers}
         return resolved_dataset(dataset, ds_type=datasource.type, datasets=datasets, live=live, reading=Reading(
-            variables=variables, now=now or self._clock(), units=datasource.granularity_definitions))
+            variables=variables, now=now or self._clock(), units=units or {}))
 
     async def resolved_datasets(
         self, datasets: Sequence[SlayerDataset], *, datasource: DatasourceConfig,
@@ -1530,7 +1532,8 @@ class SlayerQueryEngine:
         out: dict[str, SlayerDataset | Exception] = {}
         for dataset in datasets:
             try:
-                out[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=datasets)
+                out[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=datasets,
+                                                         units=datasource.granularity_definitions)
             except Exception as exc:  # noqa: BLE001 — reported by the caller per dataset
                 out[dataset.name] = exc
         return out
@@ -1547,7 +1550,8 @@ class SlayerQueryEngine:
         async def one(dataset: SlayerDataset) -> SlayerDataset:
             if dataset.name not in done:
                 done[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=peers,
-                                                          layers=bundle.variable_layers, now=bundle.now)
+                                                          layers=bundle.variable_layers, now=bundle.now,
+                                                          units=bundle.granularities)
             return done[dataset.name]
 
         population = await one(bundle.population) if bundle.population is not None else None
@@ -1555,7 +1559,7 @@ class SlayerQueryEngine:
                       for d in bundle.referenced_datasets]
         stages = {name: await self._resolved(d, datasource=datasource, datasets=peers,
                                              layers=bundle.stage_variable_layers.get(name, bundle.variable_layers),
-                                             now=bundle.now)
+                                             now=bundle.now, units=bundle.granularities)
                   for name, d in bundle.stage_source_datasets.items()}
         # A stage rebinding a dataset from its stored definition resolves it with the same live types.
         live = {d.name: await self._live_column_types(datasource=datasource, dataset=d)
@@ -4648,7 +4652,8 @@ class SlayerQueryEngine:
                                         reading=Reading(closed=True, now=self._clock(),
                                                         units=datasource.granularity_definitions))
         else:
-            resolved = await self._resolved(dataset, datasource=datasource, datasets=peers)
+            resolved = await self._resolved(dataset, datasource=datasource, datasets=peers,
+                                            units=datasource.granularity_definitions)
         unresolved = next((f.binding_error for f in resolved.fields
                            if f.binding_error is not None and not isinstance(f.binding_error, VariableError)), None)
         if unresolved is not None:
