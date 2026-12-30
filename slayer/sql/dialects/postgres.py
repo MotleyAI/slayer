@@ -232,8 +232,8 @@ def _interval_sum(gen: Generator, expression: Expr, original: _Render) -> str:
     elif amount.is_number or amount.is_string:
         interval = exp.Interval(this=exp.Literal.string(amount.to_py()), unit=unit)
     else:
-        interval = binop(exp.Mul, exp.Interval(this=exp.Literal.number(1), unit=unit), amount)
-    return binary_date_delta(gen, expression, binop(exp.Add, expression.this, interval))
+        interval = binop(exp.Mul, left=exp.Interval(this=exp.Literal.number(1), unit=unit), right=amount)
+    return binary_date_delta(gen, expression=expression, binary=binop(exp.Add, left=expression.this, right=interval))
 
 
 def _cardinality(gen: Generator, expression: Expr, original: _Render) -> str:
@@ -259,7 +259,7 @@ _OPENERS = {TokenType.L_PAREN: TokenType.R_PAREN, TokenType.L_BRACKET: TokenType
             TokenType.CASE: TokenType.END}
 
 
-def _operand_end(tokens: list[Token], at: int) -> int:
+def _operand_end(*, tokens: list[Token], at: int) -> int:
     """The text offset just past the operand of the ``@`` at token ``at``."""
     closers: list[TokenType] = []
     end, i = tokens[at].end + 1, at + 1
@@ -281,7 +281,7 @@ def _absolute_values(sql: str, parse: Callable[[str], list[Expr | None]]) -> lis
     """``sql`` parsed with each ``@ x`` as ``ABS(x)``, Postgres's prefix operator, where sqlglot reads a parameter."""
     tokens = SqlglotDialect.get_or_raise("postgres").tokenize(sql) if "@" in sql else []
     edits = [edit for i, t in enumerate(tokens) if t.token_type is TokenType.PARAMETER and t.text == "@"
-             for edit in ((t.start, t.end + 1, "ABS("), (_operand_end(tokens, i),) * 2 + (")",))]
+             for edit in ((t.start, t.end + 1, "ABS("), (_operand_end(tokens=tokens, at=i),) * 2 + (")",))]
     for start, end, text in sorted(edits, key=lambda e: e[0], reverse=True):
         sql = f"{sql[:start]}{text}{sql[end:]}"
     return parse(sql)

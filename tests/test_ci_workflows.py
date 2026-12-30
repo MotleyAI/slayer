@@ -949,6 +949,12 @@ def test_each_release_leg_runs_the_newest_legs_unit_suite() -> None:
     assert unit_pytest_commands(job) == unit_pytest_commands(newest)
 
 
+def test_each_release_leg_gives_its_unit_suite_the_newest_legs_time() -> None:
+    def limits(job: dict) -> list:
+        return [s.get("timeout-minutes") for s in job["steps"] if "--shard" in s.get("run", "")]
+    assert limits(latest_deps_job("unit-test-sqlglot")) == limits(latest_deps_job("unit-test-latest-deps"))
+
+
 def test_each_release_leg_installs_its_release_after_the_fresh_resolve() -> None:
     runs = [s.get("run", "") for s in latest_deps_job("unit-test-sqlglot")["steps"]]
     [resolve] = [i for i, r in enumerate(runs) if 'pip install ".[all]"' in r]

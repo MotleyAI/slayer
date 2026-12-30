@@ -988,18 +988,29 @@ def _cast_as_function(gen: Generator, expression: Expr, original: Callable[[Gene
     return original(gen, expression)
 
 
-def _date_modifiers(gen: Generator, expression: exp.DateAdd) -> tuple[str, list[Expr]]:
-    """A date addition's unit and its date-function modifiers (``'<n> <unit>'``; months clamped by ``'floor'``)."""
-    unit, modifier = expression.args.get("unit"), expression.expression
-    if isinstance(modifier, exp.Interval):
-        unit, modifier = unit or modifier.unit, modifier.this
-    unit_name = unit.name.upper().removesuffix("S") if unit else ""
-    if unit_name in ("WEEK", "QUARTER"):
-        factor = exp.Literal.number(7 if unit_name == "WEEK" else 3)
-        modifier, unit = binop(exp.Mul, modifier, factor), exp.var("DAY" if unit_name == "WEEK" else "MONTH")
-    spelled = _spelled_modifier(gen, modifier.unnest(), unit=unit)
-    # SQLite otherwise rolls an overflowing day into the next month.
-    return unit_name, [spelled, *([exp.Literal.string("floor")] if unit_name in ("MONTH", "QUARTER", "YEAR") else [])]
+#: Units SQLite's own modifiers roll past month-end in (``'floor'`` clamps only from 3.46).
+_MONTH_UNITS = ("MONTH", "QUARTER", "YEAR")
+
+
+def _amount_and_unit(expression: exp.DateAdd) -> tuple[Expr, Expr | None, str]:
+    """A date addition's amount, unit and unit name (singular, upper case)."""
+    unit, amount = expression.args.get("unit"), expression.expression
+    if isinstance(amount, exp.Interval):
+        unit, amount = unit or amount.unit, amount.this
+    return amount.unnest(), unit, unit.name.upper().removesuffix("S") if unit else ""
+
+
+def _date_modifier(gen: Generator, *, amount: Expr, unit: Expr | None, unit_name: str) -> Expr:
+    """The date-function modifier ``'<n> <unit>'`` of a move by days or less."""
+    if unit_name == "WEEK":
+        amount, unit = binop(exp.Mul, left=amount, right=exp.Literal.number(7)), exp.var("DAY")
+    return _spelled_modifier(gen, amount.unnest(), unit=unit)
+
+
+def _clamped_move(base: Expr, *, amount: Expr, unit_name: str) -> Expr:
+    """``slayer_date_add``: a month-based move clamped at month-end on every SQLite build."""
+    count = exp.cast(amount, DType.INT) if amount.is_string else amount
+    return anon("slayer_date_add", base, count, exp.Literal.string(unit_name.lower()))
 
 
 def _spelled_modifier(gen: Generator, modifier: Expr, *, unit: Expr | None) -> Expr:
@@ -1012,10 +1023,10 @@ def _spelled_modifier(gen: Generator, modifier: Expr, *, unit: Expr | None) -> E
 
 
 def _date_addition(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:
-    """``DATE``, ``TIME`` or ``DATETIME(base, modifiers…)`` by the result's type and unit: ``DATE`` drops the time."""
+    """``DATE``, ``TIME`` or ``DATETIME`` of the moved value, by the result's type and unit: ``DATE`` drops the time."""
     assert isinstance(expression, exp.DateAdd)
     base = expression.this
-    unit_name, modifiers = _date_modifiers(gen, expression)
+    amount, unit, unit_name = _amount_and_unit(expression)
     if expression.is_type(DType.DATE, DType.DATE32):
         function = "DATE"
     elif expression.is_type(DType.TIME, DType.TIMETZ):
@@ -1025,7 +1036,9 @@ def _date_addition(gen: Generator, expression: Expr, _original: Callable[[Genera
         function = "DATETIME"
     else:
         function = "DATE"
-    return gen.func(function, base, *modifiers)
+    if unit_name in _MONTH_UNITS:
+        return gen.func(function, _clamped_move(base, amount=amount, unit_name=unit_name))
+    return gen.func(function, base, _date_modifier(gen, amount=amount, unit=unit, unit_name=unit_name))
 
 
 class SqliteDialect(SqlDialect):

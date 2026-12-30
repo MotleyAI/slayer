@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, sentinel
 
 import pytest
 import sqlalchemy
+import sqlglot
 from sqlalchemy.engine.url import make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expression
@@ -516,3 +517,17 @@ async def test_a_typed_timestamp_literal_keeps_its_microseconds(item: dict[str, 
     """Spec: compatibility/sqlglot-releases › A Trino timestamp literal renders the same."""
     sql = await emit(SlayerQuery.model_validate({"population": "orders", **item}), dialect="trino")
     assert "CAST('2024-01-02 10:00:00.123456' AS TIMESTAMP(6))" in sql, sql
+
+
+@pytest.mark.parametrize(("cast", "kept"), [
+    # 30.41 reads Trino's ``TIMESTAMP '…'`` as ``TIMESTAMP(0)``, 30.20 as bare: bare on both.
+    ("CAST('2024-01-01 10:00:00' AS TIMESTAMP(0))", "CAST('2024-01-01 10:00:00' AS TIMESTAMP)"),
+    ("CAST('2024-01-01 10:00:00' AS TIMESTAMP)", "CAST('2024-01-01 10:00:00' AS TIMESTAMP)"),
+    ("CAST('2024-01-01 10:00:00.12' AS TIMESTAMP(0))", "CAST('2024-01-01 10:00:00.12' AS TIMESTAMP(2))"),
+    ("CAST('2024-01-01 10:00:00.1' AS TIMESTAMP(6))", "CAST('2024-01-01 10:00:00.1' AS TIMESTAMP(6))"),
+], ids=["written-zero", "bare", "widened", "wider-kept"])
+def test_a_timestamp_literal_keeps_its_written_precision(cast: str, kept: str) -> None:
+    """Spec: compatibility/sqlglot-releases › A Trino timestamp literal renders the same."""
+    parsed = sqlglot.parse_one(f"SELECT {cast}", read="trino")
+    assert isinstance(parsed, Expression)
+    assert TrinoDialect().rewrite_statement(parsed).sql(dialect="trino") == f"SELECT {kept}"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -62,14 +63,23 @@ def test_a_duckdb_lambda_keeps_its_arrow() -> None:
     assert out == "LIST_FILTER(orders.tags, e -> NOT e IS NULL)"
 
 
-async def test_a_lambda_field_runs_on_duckdb() -> None:
+_DUCKDB = tuple(int(part) for part in duckdb.__version__.split(".")[:2])
+
+
+@pytest.mark.parametrize(("expression", "keyword"), [
+    pytest.param("LEN(LIST_FILTER(skills, e -> e IS NOT NULL))", False,
+                 marks=pytest.mark.skipif(_DUCKDB >= (2, 0), reason="DuckDB 2 refuses the -> lambda")),
+    pytest.param("LEN(LIST_FILTER(skills, LAMBDA e : e IS NOT NULL))", True,
+                 marks=pytest.mark.skipif(_DUCKDB < (1, 3), reason="DuckDB before 1.3 has no LAMBDA keyword")),
+], ids=["arrow", "keyword"])
+async def test_a_lambda_field_runs_on_duckdb(expression: str, keyword: bool) -> None:
     """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
     dataset = contractors_dataset()
     dataset.fields.append(DatasetField.model_validate({"name": "kept", "datatype": DataType.INTEGER, "expression": {
-        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": "LEN(LIST_FILTER(skills, e -> e IS NOT NULL))"}]}}))
+        "nonportable_dialects": [{"dialect": "DUCKDB", "expression": expression}]}}))
     async with contractors_engine("duckdb", datasets=[dataset]) as engine:
         resp = await engine.execute(SlayerQuery.model_validate(
             {"population": "contractors", "dimensions": ["contractors.name", "contractors.kept"]}))
-    assert "LAMBDA" not in (resp.sql or "").upper(), resp.sql
+    assert ("LAMBDA" in (resp.sql or "").upper()) is keyword, resp.sql
     assert {r["contractors.name"]: r["contractors.kept"] for r in resp.data} == {
         "Ann": 3, "Bob": 1, "Cid": 0, "Dee": None, "Eve": 1}

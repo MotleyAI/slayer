@@ -79,6 +79,8 @@ def test_a_bigquery_timestamp_diff_counts_boundaries() -> None:
     ("LIST_TRANSFORM(xs, LAMBDA a, b : a + b)", True), ("LIST_FILTER(xs, e -> e > 1)", False),
     ("LIST_TRANSFORM(xs, (a, b) -> a + b)", False), ("LIST_FILTER(lambda_list, e -> e > 1)", False),
     ("LIST_FILTER(xs, e -> e = 'lambda ')", False), ("CONCAT('lambda ', LIST_FILTER(xs, e -> e > 1))", False),
+    ("LIST_FILTER(xs, LAMBDA /* keep */ e : e > 1)", True), ("LIST_FILTER(xs, LAMBDA -- keep\n e : e > 1)", True),
+    ('LIST_FILTER("lambda", e -> e > 1)', False),
 ])
 def test_a_duckdb_lambda_records_its_spelling(sql: str, keyword: bool) -> None:
     tree = sqlglot.parse_one(sql, read="duckdb")
@@ -105,7 +107,7 @@ def test_an_at_sign_elsewhere_is_not_rewritten() -> None:
 def test_the_dialects_refuse_to_import_without_a_pinned_builder() -> None:
     script = ("from sqlglot.dialects.dialect import Dialect; p = Dialect.get_or_raise('bigquery').parser_class; "
               "p.FUNCTIONS = {k: v for k, v in p.FUNCTIONS.items() if k != 'TIMESTAMP_DIFF'}; import slayer.sql.dialects")
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert done.returncode != 0
     assert "TIMESTAMP_DIFF" in done.stderr
 

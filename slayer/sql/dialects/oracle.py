@@ -589,8 +589,8 @@ _WEEKDAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
 def _week_from(value: Expr, *, start: str) -> Expr:
     """The week starting on ``start`` holding ``value``: ``TRUNC(value - k, 'IW') + k``, whatever the territory."""
     shift = _WEEKDAYS.index(start.upper()) if start.upper() in _WEEKDAYS else 0
-    monday = anon("TRUNC", binop(exp.Sub, value, lit(shift)) if shift else value.copy(), lit("IW"))
-    return binop(exp.Add, monday, lit(shift)) if shift else monday
+    monday = anon("TRUNC", binop(exp.Sub, left=value, right=lit(shift)) if shift else value.copy(), lit("IW"))
+    return binop(exp.Add, left=monday, right=lit(shift)) if shift else monday
 
 
 def _masked_trunc(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:

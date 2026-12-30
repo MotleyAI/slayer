@@ -60,13 +60,13 @@ protocol receives — SHALL mean the same on every sqlglot release the range all
 - **THEN** the session setting `x` is captured with the value `5`
 
 ### Requirement: CI proves the range
-CI SHALL run the full unit suite at the `pyproject.toml` floor and at the newest `sqlglot[c]` release, on every
-supported Python, on every pull request that changes dependencies and every night, and SHALL offer a by-hand run on
+CI SHALL run the full unit suite at the `pyproject.toml` floor and at the newest `sqlglot[c]` release, on
+the lowest and the highest supported Python, on every pull request that changes dependencies and every night, and SHALL offer a by-hand run on
 one named release or on every release in range.
 
 #### Scenario: The floor leg reads the declared floor
 - **WHEN** the latest-deps workflow runs
-- **THEN** one leg per supported Python installs `sqlglot[c]` at the floor `pyproject.toml` declares and runs the full unit suite
+- **THEN** one leg on each of the lowest and the highest supported Python installs `sqlglot[c]` at the floor `pyproject.toml` declares and runs the full unit suite
 
 #### Scenario: The nightly run tests the newest release
 - **WHEN** the latest-deps workflow runs on its schedule
@@ -74,4 +74,4 @@ one named release or on every release in range.
 
 #### Scenario: A by-hand run covers every release
 - **WHEN** the latest-deps workflow is dispatched with `sqlglot` set to `all`
-- **THEN** it runs the full unit suite, on every supported Python, with each final, non-yanked `sqlglot[c]` release from the floor to the newest that publishes wheels for that Python, and fails if any of them fails
+- **THEN** it runs the full unit suite, on the lowest and the highest supported Python, with each final, non-yanked `sqlglot[c]` release from the floor to the newest that publishes wheels for that Python, and fails if any of them fails

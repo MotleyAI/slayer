@@ -231,7 +231,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
-        timeout-minutes: 35
+        timeout-minutes: 40  # FIXME(DEV-2589): as unit-test-latest-deps; cut the suite's cost
         # The same duration-balanced module groups and hang watchdog as full-tier.yml's unit tests.
         run: >-
           python -m pytest tests/ -m "not integration and not nightly" --timeout=120 -n logical --dist worksteal --durations=25

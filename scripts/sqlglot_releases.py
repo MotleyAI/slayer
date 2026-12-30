@@ -50,7 +50,7 @@ def _wheels(files: list[dict[str, Any]]) -> list[str]:
     return [f["filename"] for f in files if f.get("packagetype") == "bdist_wheel" and not f.get("yanked")]
 
 
-def _runs_on(wheel: str, cp_tag: str) -> bool:
+def _runs_on(*, wheel: str, cp_tag: str) -> bool:
     """A wheel with ``cp_tag`` for linux x86_64 (manylinux or plain linux)."""
     *_, python_tags, _abi, platforms = wheel.removesuffix(".whl").split("-")
     return cp_tag in python_tags.split(".") and any(
@@ -67,7 +67,7 @@ def _discovered(*, floor: str, pythons: Sequence[str], fetch: Fetch) -> list[dic
     return [
         {"sqlglot": v, "python": python}
         for v in versions for python in pythons
-        if any(_runs_on(w, f"cp{python.replace('.', '')}") for w in _wheels(compiled.get(v, [])))
+        if any(_runs_on(wheel=w, cp_tag=f"cp{python.replace('.', '')}") for w in _wheels(compiled.get(v, [])))
     ]
 
 

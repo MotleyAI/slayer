@@ -3,11 +3,13 @@ compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot re
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from typing import Any, ClassVar
 
+import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -16,6 +18,7 @@ from sqlglot.generator import _DISPATCH_CACHE, Generator
 
 import slayer.sql.dialects as dialects
 from slayer.sql.dialects import SQLGLOT_NAMES, PostgresDialect, SqlDialect, get_dialect
+from slayer.sql.dialects.sqlite import register_sqlite_udfs
 
 #: Pinned node → a statement holding it, rendered on every other dialect. Every pin needs one.
 SAMPLES: dict[type[exp.Expr], str] = {
@@ -168,10 +171,18 @@ def test_a_pin_receives_sqlglots_own_rendering() -> None:
 
 def test_the_dialects_refuse_to_import_without_sqlglots_dispatch_cache() -> None:
     script = "import sqlglot.generator as g; del g._DISPATCH_CACHE; import slayer.sql.dialects"
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert done.returncode != 0
     assert "_DISPATCH_CACHE" in done.stderr
 
+
+
+@pytest.mark.parametrize("helper", ["_replace_line_breaks", "_escaped_quote_end"])
+def test_the_dialects_refuse_to_import_without_a_string_pins_sqlglot_helper(helper: str) -> None:
+    script = f"import sqlglot.generator as g; del g.Generator.{helper}; import slayer.sql.dialects"
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0
+    assert "relies on a missing sqlglot internal" in done.stderr
 
 @pytest.mark.parametrize(("amount", "sql"), [
     (exp.Literal.number(1), "ts + INTERVAL '1 DAY'"),
@@ -183,3 +194,36 @@ def test_the_dialects_refuse_to_import_without_sqlglots_dispatch_cache() -> None
 def test_a_postgres_date_addition_keeps_its_amount_as_written(amount: exp.Expr, sql: str) -> None:
     """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
     assert exp.DateAdd(this=exp.column("ts"), expression=amount, unit=exp.var("DAY")).sql("postgres") == sql
+
+
+@pytest.mark.parametrize(("start", "amount", "unit", "moved"), [
+    ("2024-01-31", exp.Literal.number(1), "MONTH", "2024-02-29"),
+    ("2024-01-15", exp.Literal.number(1), "MONTH", "2024-02-15"),
+    ("2024-03-31", exp.Neg(this=exp.Literal.number(1)), "MONTH", "2024-02-29"),
+    ("2024-05-31", exp.Interval(this=exp.Literal.string("1"), unit=exp.var("QUARTER")), None, "2024-08-31"),
+    ("2023-11-30", exp.Literal.number(1), "QUARTER", "2024-02-29"),
+    ("2024-02-29", exp.Literal.number(1), "YEAR", "2025-02-28"),
+    ("2024-01-31", exp.Literal.number(1), "DAY", "2024-02-01"),
+], ids=["month-end", "mid-month", "back", "string-interval", "quarter", "year", "day"])
+def test_a_sqlite_date_addition_clamps_at_month_end_on_every_build(
+        start: str, amount: exp.Expr, unit: str | None, moved: str) -> None:
+    """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
+    added = exp.DateAdd(this=exp.column("d"), expression=amount, unit=exp.var(unit) if unit else None)
+    row = exp.select(exp.Literal.string(start).as_("d")).subquery("t")
+    connection = sqlite3.connect(":memory:")
+    register_sqlite_udfs(connection)
+    try:
+        assert connection.execute(exp.select(added).from_(row).sql("sqlite")).fetchone() == (moved,)
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(("sql", "value"), [
+    ("TIMESTAMP_DIFF(a, b, DAY)", 1), ("2 * TIMESTAMP_DIFF(a, b, DAY)", 2), ("-TIMESTAMP_DIFF(a, b, DAY)", -1),
+    ("TIMESTAMP_DIFF(a, b, DAY) + 1", 2),
+], ids=["alone", "multiplied", "negated", "added"])
+def test_a_duckdb_day_difference_is_a_whole_quotient_as_an_operand(sql: str, value: int) -> None:
+    """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
+    stamps = "SELECT TIMESTAMP '2024-01-02 16:00:00' AS a, TIMESTAMP '2024-01-01 00:00:00' AS b"
+    [rendered] = sqlglot.transpile(f"SELECT {sql} FROM ({stamps}) AS t", read="bigquery", write="duckdb")
+    assert duckdb.sql(rendered).fetchall() == [(value,)], rendered

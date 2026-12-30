@@ -215,4 +215,5 @@ async def test_a_postgres_struct_literal_exports_as_a_row(tmp_path: Path) -> Non
         engine.close()
     exported = field(dataset(document, "orders"), "pair")
     assert exported is not None
+    # Not valid PostgreSQL; DEV-2943 refuses it instead of exporting it.
     assert exported["expression"] == {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "ROW(1).a"}]}

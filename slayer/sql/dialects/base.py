@@ -202,7 +202,7 @@ BuilderPin = Callable[[Expr], Expr]
 ParsePin = Callable[[str, Callable[[str], list[Expr | None]]], list[Expr | None]]
 
 
-def _filter_folded(gen: _SqlglotGenerator, agg: Expr, arg: Expr | None, cond: Expr) -> str | None:
+def _filter_folded(gen: _SqlglotGenerator, *, agg: Expr, arg: Expr | None, cond: Expr) -> str | None:
     """``COUNT_IF`` for a count, else ``None`` once each value under ``arg`` reads ``IF(cond, value, NULL)``."""
     if isinstance(agg, exp.CountIf) and not isinstance(arg, exp.Distinct):
         return gen.sql(exp.CountIf(this=exp.and_(cond, arg)))
@@ -222,7 +222,7 @@ def _aggregate_argument(agg: Expr) -> Expr | None:
     return agg.this
 
 
-def _filtered_within_group(gen: _SqlglotGenerator, filtered: Expr, agg: Expr, cond: Expr) -> str | None:
+def _filtered_within_group(gen: _SqlglotGenerator, *, filtered: Expr, agg: Expr, cond: Expr) -> str | None:
     """An ordered-set aggregate's ``FILTER``, conditioning its order key; ``None`` for one taking its values as
     arguments, whose argument the caller conditions."""
     arg = _aggregate_argument(agg)
@@ -244,16 +244,16 @@ def conditional_aggregates() -> GeneratorPin:
         cond = filtered.expression.this
         arg = _aggregate_argument(agg)
         if isinstance(agg, exp.WithinGroup):
-            ordered_set = _filtered_within_group(gen, filtered, agg, cond)
+            ordered_set = _filtered_within_group(gen, filtered=filtered, agg=agg, cond=cond)
             if ordered_set is not None:
                 return ordered_set
             arg = arg.this if arg is not None else None
-        folded = _filter_folded(gen, agg, arg, cond)
-        return folded if folded is not None else _conditioned_sql(gen, filtered, agg)
+        folded = _filter_folded(gen, agg=agg, arg=arg, cond=cond)
+        return folded if folded is not None else _conditioned_sql(gen, filtered=filtered, agg=agg)
     return pin
 
 
-def _conditioned_sql(gen: _SqlglotGenerator, filtered: Expr, agg: Expr) -> str:
+def _conditioned_sql(gen: _SqlglotGenerator, *, filtered: Expr, agg: Expr) -> str:
     """The conditioned aggregate; a database whose ARRAY_AGG keeps NULLs drops the rows the condition rejects."""
     if isinstance(agg, exp.ArrayAgg) and getattr(gen.dialect, "ARRAY_AGG_INCLUDES_NULLS", True):
         agg.set("nulls_excluded", None)
@@ -262,17 +262,17 @@ def _conditioned_sql(gen: _SqlglotGenerator, filtered: Expr, agg: Expr) -> str:
     return gen.sql(filtered.this)
 
 
-def _wrapped(node: Expr, kind: type[Expr]) -> Expr:
+def _wrapped(node: Expr, *, kind: type[Expr]) -> Expr:
     return exp.Paren(this=node) if isinstance(node, kind) else node
 
 
-def binop(klass: type[exp.Binary], left: Expr, right: Expr) -> exp.Binary:
+def binop(klass: type[exp.Binary], *, left: Expr, right: Expr) -> exp.Binary:
     """``left <klass> right`` over copies, an operand parenthesised as it must be (sqlglot's operators differ by
     release)."""
-    left, right = _wrapped(left.copy(), exp.Not), _wrapped(right.copy(), exp.Not)
+    left, right = _wrapped(left.copy(), kind=exp.Not), _wrapped(right.copy(), kind=exp.Not)
     if not isinstance(left, klass) or isinstance(left, exp.Predicate):
-        left = _wrapped(left, exp.Binary)
-    return klass(this=left, expression=_wrapped(right, exp.Binary))
+        left = _wrapped(left, kind=exp.Binary)
+    return klass(this=left, expression=_wrapped(right, kind=exp.Binary))
 
 
 def integer_division(*, operator: str | None = None, cast_rounds: bool = False) -> GeneratorPin:
@@ -280,13 +280,13 @@ def integer_division(*, operator: str | None = None, cast_rounds: bool = False) 
     through ``TRUNC`` where that cast rounds."""
     def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
         if operator is None:
-            quotient: Expr = binop(exp.Div, expression.this, expression.expression)
+            quotient: Expr = binop(exp.Div, left=expression.this, right=expression.expression)
             quotient = exp.Trunc(this=quotient) if cast_rounds else quotient
             return gen.sql(exp.Cast(this=quotient, to=exp.DataType(this=exp.DType.BIGINT)))
         # Integer division binds like %, so those operators chain on its left without parentheses.
         this = expression.this
-        left = this if isinstance(this, _PRODUCT_NODES) else _wrapped(this.copy(), exp.Binary)
-        sql = f"{gen.sql(left)} {operator} {gen.sql(_wrapped(expression.expression.copy(), exp.Binary))}"
+        left = this if isinstance(this, _PRODUCT_NODES) else _wrapped(this.copy(), kind=exp.Binary)
+        sql = f"{gen.sql(left)} {operator} {gen.sql(_wrapped(expression.expression.copy(), kind=exp.Binary))}"
         parent = expression.parent
         if isinstance(parent, (exp.Neg, exp.BitwiseNot)) or (
                 isinstance(parent, _PRODUCT_NODES) and parent.expression is expression):
@@ -312,7 +312,7 @@ def renamed(name: str) -> GeneratorPin:
     return pin
 
 
-def binary_date_delta(gen: _SqlglotGenerator, expression: Expr, binary: Expr) -> str:
+def binary_date_delta(gen: _SqlglotGenerator, *, expression: Expr, binary: Expr) -> str:
     """``binary`` standing in for date arithmetic ``expression``, parenthesised where it is an operand."""
     parent = expression.parent
     if isinstance(parent, (exp.Binary, exp.Unary, exp.AtTimeZone)) and not (
@@ -461,7 +461,7 @@ def set_statement(*, name: str, value: int, kind: str | None = None) -> exp.Set:
     return exp.Set(expressions=[item])
 
 
-def anon(name: str, *args: Expression) -> exp.Anonymous:
+def anon(name: str, *args: Expr) -> exp.Anonymous:
     """``NAME(args)`` emitted as written on every dialect (no transpilation)."""
     return exp.Anonymous(this=name, expressions=[a.copy() for a in args])
 

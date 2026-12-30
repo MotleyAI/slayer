@@ -8,7 +8,6 @@ the Postgres catalog queries duckdb-engine inherits.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, time
 from decimal import Decimal
@@ -22,6 +21,7 @@ from sqlglot.errors import SqlglotError
 from sqlglot.expressions.core import Expr, Expression
 from sqlglot.dialects.dialect import unit_to_var
 from sqlglot.generator import Generator
+from sqlglot.tokenizer_core import TokenType
 from sqlalchemy.engine.url import URL
 
 from slayer.core.keys import WindowKey
@@ -161,19 +161,28 @@ def _plain_index_columns(sql: str | None) -> list[str] | None:
 
 
 _Render = Callable[[Generator, Expr], str]
-_LAMBDA_KEYWORD = re.compile(r"(?<![\w$])lambda\s*$", re.IGNORECASE)
+_QUOTED_TOKENS = frozenset({TokenType.STRING, TokenType.IDENTIFIER})
 
 
 def _mark_keyword_lambdas(sql: str, parse: Callable[[str], list[Expr | None]]) -> list[Expr | None]:
-    """``sql`` parsed, each lambda it writes ``LAMBDA x : …`` marked: the keyword just before its first parameter."""
+    """``sql`` parsed, each lambda it writes ``LAMBDA x : …`` marked: the keyword is the token before its first
+    parameter (comments are no tokens)."""
     statements = parse(sql)
-    for statement in statements:
-        for node in statement.find_all(exp.Lambda) if statement is not None else ():
-            first = node.expressions[0] if node.expressions else None
-            start = first.meta.get("start") if first is not None else None
-            if isinstance(start, int) and _LAMBDA_KEYWORD.search(sql, 0, start):
-                node.args["colon"] = True  # an arg releases from 30.22 do not declare
+    lambdas = [node for statement in statements if statement is not None for node in statement.find_all(exp.Lambda)]
+    if lambdas:
+        _mark_written_keywords(sql, lambdas=lambdas)
     return statements
+
+
+def _mark_written_keywords(sql: str, *, lambdas: list[exp.Lambda]) -> None:
+    tokens = sqlglot.tokenize(sql, read="duckdb")
+    after_keyword = {token.start for keyword, token in zip(tokens, tokens[1:])
+                     if keyword.text.upper() == "LAMBDA" and keyword.token_type not in _QUOTED_TOKENS}
+    for node in lambdas:
+        first = node.expressions[0] if node.expressions else None
+        if first is not None and first.meta.get("start") in after_keyword:
+            node.args["colon"] = True  # an arg releases from 30.22 do not declare
+
 
 
 def _written_lambda(gen: Generator, expression: Expr, _original: _Render) -> str:
@@ -209,7 +218,7 @@ def _interval_added(gen: Generator, expression: Expr, original: _Render) -> str:
     if not isinstance(amount, exp.Interval) and amount.is_type(*exp.DataType.REAL_TYPES):
         amount = exp.cast(exp.func("ROUND", amount), "INT")
     interval = amount if isinstance(amount, exp.Interval) else exp.Interval(this=amount, unit=unit_to_var(expression))
-    return binary_date_delta(gen, expression, binop(exp.Add, this, interval))
+    return binary_date_delta(gen, expression=expression, binary=binop(exp.Add, left=this, right=interval))
 
 
 _BOUNDED_TYPES = (DType.DATE, DType.DATETIME, DType.TIMESTAMP)
@@ -229,7 +238,7 @@ def _whole_intervals(gen: Generator, expression: Expr, original: _Render) -> str
     this, other = (exp.cast(e, DType.TIMESTAMPTZ) if isinstance(e, (exp.Null, exp.Literal)) else e for e in (this, other))
     if unit_name == "DAY":
         hours = exp.Anonymous(this="DATE_SUB", expressions=[exp.Literal.string("HOUR"), other, this])
-        return gen.sql(exp.IntDiv(this=hours, expression=exp.Literal.number(24)))
+        return binary_date_delta(gen, expression=expression, binary=exp.IntDiv(this=hours, expression=exp.Literal.number(24)))
     return gen.func("DATE_SUB", exp.Literal.string(unit_name), other, this)
 
 
