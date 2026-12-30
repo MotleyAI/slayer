@@ -78,6 +78,7 @@ def test_a_bigquery_timestamp_diff_counts_boundaries() -> None:
     ("LIST_FILTER(xs, LAMBDA e : e > 1)", True), ("LIST_FILTER(xs, lambda e: e > 1)", True),
     ("LIST_TRANSFORM(xs, LAMBDA a, b : a + b)", True), ("LIST_FILTER(xs, e -> e > 1)", False),
     ("LIST_TRANSFORM(xs, (a, b) -> a + b)", False), ("LIST_FILTER(lambda_list, e -> e > 1)", False),
+    ("LIST_FILTER(xs, e -> e = 'lambda ')", False), ("CONCAT('lambda ', LIST_FILTER(xs, e -> e > 1))", False),
 ])
 def test_a_duckdb_lambda_records_its_spelling(sql: str, keyword: bool) -> None:
     tree = sqlglot.parse_one(sql, read="duckdb")
@@ -127,3 +128,9 @@ def test_installing_the_tokenizer_pins_twice_adds_nothing() -> None:
     before = {n: list(Dialect.get_or_raise(n).tokenizer_class.IDENTIFIER_ESCAPES) for n in SQLGLOT_NAMES}
     dialects.install_tokenizer_pins([get_dialect(n) for n in SQLGLOT_NAMES])
     assert {n: list(Dialect.get_or_raise(n).tokenizer_class.IDENTIFIER_ESCAPES) for n in SQLGLOT_NAMES} == before
+
+
+def test_a_keyword_lambda_marks_only_itself() -> None:
+    sql = "SELECT LIST_FILTER(a, lambda x: x > 1), LIST_FILTER(b, e -> e > 1)"
+    assert sqlglot.parse_one(sql, read="duckdb").sql("duckdb") == (
+        "SELECT LIST_FILTER(a, LAMBDA x : x > 1), LIST_FILTER(b, e -> e > 1)")

@@ -224,7 +224,9 @@ def _interval_sum(gen: Generator, expression: Expr, original: _Render) -> str:
     if isinstance(expression, exp.TsOrDsAdd):
         return original(gen, expression)
     unit = expression.args.get("unit")
-    amount = gen._simplify_unless_literal(expression.expression.copy())  # noqa: SLF001 — sqlglot's own folding
+    amount = expression.expression.unnest()
+    if isinstance(amount, exp.Neg) and isinstance(amount.this, exp.Literal) and amount.this.is_number:
+        amount = exp.Literal.number(f"-{amount.this.name}")
     if isinstance(amount, exp.Interval):
         interval: Expr = amount
     elif amount.is_number or amount.is_string:

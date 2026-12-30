@@ -171,3 +171,15 @@ def test_the_dialects_refuse_to_import_without_sqlglots_dispatch_cache() -> None
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert done.returncode != 0
     assert "_DISPATCH_CACHE" in done.stderr
+
+
+@pytest.mark.parametrize(("amount", "sql"), [
+    (exp.Literal.number(1), "ts + INTERVAL '1 DAY'"),
+    (exp.Neg(this=exp.Literal.number(2)), "ts + INTERVAL '-2 DAY'"),
+    (exp.Paren(this=exp.Add(this=exp.Literal.number(1), expression=exp.Literal.number(0))),
+     "ts + (INTERVAL '1 DAY' * (1 + 0))"),
+    (exp.column("n"), "ts + (INTERVAL '1 DAY' * n)"),
+], ids=["literal", "negative", "foldable", "column"])
+def test_a_postgres_date_addition_keeps_its_amount_as_written(amount: exp.Expr, sql: str) -> None:
+    """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
+    assert exp.DateAdd(this=exp.column("ts"), expression=amount, unit=exp.var("DAY")).sql("postgres") == sql
