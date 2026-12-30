@@ -197,3 +197,13 @@ def test_exponent_text_never_reads_through_a_float(dialect: TrinoDialect | TsqlD
     cast = dialect.build_decimal_cast(exp.Literal.string("9007199254740993e0"), to, precision=20, scale=0,
                                       source=None, try_=False)
     assert not any(isinstance(n, exp.DataType) and n.this in exp.DataType.FLOAT_TYPES for n in cast.walk())
+
+
+@pytest.mark.parametrize("try_", [False, True], ids=["cast", "try_cast"])
+def test_sql_server_cast_needs_no_2022_function(try_: bool) -> None:
+    """SQL Server 2019 has no ``GREATEST`` / ``LEAST``."""
+    to = exp.DataType.build("DECIMAL(10, 2)")
+    cast = TsqlDialect().build_decimal_cast(exp.column("t"), to, precision=10, scale=2, source=None, try_=try_)
+    names = {n.name.upper() for n in cast.find_all(exp.Anonymous)}
+    names |= {type(n).__name__.upper() for n in cast.find_all(exp.Greatest, exp.Least)}
+    assert not names & {"GREATEST", "LEAST"}, cast.sql(dialect="tsql")

@@ -52,7 +52,7 @@ def _unnest_sequence(*, size: int, name: str) -> exp.Unnest:
     )
 
 
-def _through(value: Expression, each: exp.Lambda) -> Expression:
+def _through(value: Expression, *, each: exp.Lambda) -> Expression:
     """``element_at(transform(repeat(value, 1), each), 1)``: ``repeat``, as sqlglot parses nested ``ARRAY[…]``
     super-linearly."""
     return anon("ELEMENT_AT", anon("TRANSFORM", anon("REPEAT", value, lit(1)), each), lit(1))
@@ -118,7 +118,7 @@ class PrestoFamilyDialect(SqlDialect):
 
     def bind(self, value: Expression, body: Expression, *, name: exp.Column) -> Expression:
         """``element_at(transform(repeat(value, 1), name -> body), 1)``: ``value`` computed once."""
-        return _through(value, exp.Lambda(this=body.copy(), expressions=[exp.to_identifier(name.name)]))
+        return _through(value, each=exp.Lambda(this=body.copy(), expressions=[exp.to_identifier(name.name)]))
 
     def bind_steps(self, steps: Sequence[BoundStep], body: Expression) -> Expression:
         """A pipeline through the array argument: each lambda computes the steps reading only earlier ones, returning a
@@ -152,17 +152,17 @@ class PrestoFamilyDialect(SqlDialect):
 
             return tree.transform(named)
 
-        def through(rows: Expression, out: Expression) -> Expression:
-            return _through(rows, exp.Lambda(this=out, expressions=[row.copy()]))
+        def through(rows: Expression, *, out: Expression) -> Expression:
+            return _through(rows, each=exp.Lambda(this=out, expressions=[row.copy()]))
 
         layout = [s.name.name for s in stages[0]]
         rows: Expression = anon("ROW", *(s.value for s in stages[0]))
         for k, stage in enumerate(stages[1:], start=1):
             kept = [name for name in layout if name in wanted[k]]
             fields = [read(exp.column(name), layout) for name in kept]
-            rows = through(rows, anon("ROW", *fields, *(read(s.value, layout) for s in stage)))
+            rows = through(rows, out=anon("ROW", *fields, *(read(s.value, layout) for s in stage)))
             layout = [*kept, *(s.name.name for s in stage)]
-        return through(rows, read(body, layout))
+        return through(rows, out=read(body, layout))
 
     def decimal_cast_text(self, value: Expression) -> Expression:
         """``VARCHAR``: ``strpos`` takes no ``CHAR``."""

@@ -613,6 +613,11 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
         self.require_version(minimum=_SQL_SERVER_2022, what=f"{fn}()", release="SQL Server 2022")
         return super().build_extremum(fn, args)
 
+    def clamp(self, value: Expression, *, low: Expression, high: Expression) -> Expression:
+        """``CASE``: ``GREATEST`` / ``LEAST`` need SQL Server 2022."""
+        return case((exp.LT(this=value.copy(), expression=low.copy()), low.copy()),
+                    (exp.GT(this=value.copy(), expression=high.copy()), high.copy()), default=value.copy())
+
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         """``REGEXP_INSTR(…) > 0``: ``REGEXP_LIKE`` needs compatibility level 170, this does not."""
         self._require_regex("regexp_like")

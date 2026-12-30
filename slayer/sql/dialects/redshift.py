@@ -505,8 +505,9 @@ class RedshiftDialect(SqlDialect):
         params = [int(e.this.this) for e in to.expressions if isinstance(e.this, exp.Literal)]
         precision, scale = (params + [_DEFAULT_PRECISION, 0][len(params):])[:2]
         stripped = exp.Trim(this=text.copy())
-        exponent = self.build_regexp_like(stripped, parse_regex(_EXPONENT_DECIMAL), False)
-        plain = either(exponent.copy(), self.build_regexp_like(stripped, parse_regex(_PLAIN_DECIMAL), False))
+        exponent = self.build_regexp_like(stripped, pattern=parse_regex(_EXPONENT_DECIMAL), case_insensitive=False)
+        plain = either(exponent.copy(), self.build_regexp_like(stripped, pattern=parse_regex(_PLAIN_DECIMAL),
+                                                               case_insensitive=False))
         negative = exp.EQ(this=anon("LEFT", stripped, lit(1)), expression=lit("-"))
 
         def rounded(shifted: ShiftedDigits) -> Expression:
@@ -538,7 +539,7 @@ class RedshiftDialect(SqlDialect):
                         (exp.GT(this=anon("LEN", whole), expression=lit(precision - scale)), exp.Null()),
                         default=exp.Cast(this=sum_, to=to.copy()))
 
-        return with_shifted_digits(self, exp.Upper(this=stripped.copy()), rounded)
+        return with_shifted_digits(self, text=exp.Upper(this=stripped.copy()), body=rounded)
 
     def build_decimal_cast(
         self, value: Expression, to: exp.DataType, *, precision: int, scale: int, source: Optional[DataType],
@@ -656,7 +657,7 @@ class RedshiftDialect(SqlDialect):
         """``e`` extracts the first capturing group: only ``group`` captures."""
         found = anon("REGEXP_SUBSTR", value, self._pcre(pattern, case_insensitive, capture=group or None), lit(1),
                      lit(1), self._regex_parameters(extract=group > 0))
-        matched = self.build_regexp_like(value, pattern, case_insensitive)
+        matched = self.build_regexp_like(value, pattern=pattern, case_insensitive=case_insensitive)
         return self._on_empty(value, empty=python_regexp_extract("", self._python(pattern), group),
                               other=case((matched, exp.Coalesce(this=found, expressions=[lit("")]))))
 

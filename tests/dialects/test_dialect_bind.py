@@ -89,10 +89,12 @@ def test_bind_never_mutates_its_inputs(dialect: SqlDialect) -> None:
     body = exp.Concat(expressions=[name.copy(), exp.Literal.string("x"), name.copy()])
     before = (value.sql(), body.sql())
     out = dialect.bind(value, body, name=name)
-    assert (value.sql(), body.sql()) == before
+    after_bind = (value.sql(), body.sql())
+    assert after_bind == before
     for column in list(out.find_all(exp.Column)):
         column.set("this", exp.to_identifier("changed"))
-    assert (value.sql(), body.sql()) == before
+    after_mutation = (value.sql(), body.sql())
+    assert after_mutation == before
 
 
 @pytest.mark.parametrize("dialect", [*_INLINE, *_LAMBDA], ids=lambda d: type(d).__name__)
@@ -158,7 +160,8 @@ def test_bind_steps_never_mutate_their_inputs(dialect: SqlDialect) -> None:
     steps, body = _chain()
     before = ([s.value.sql() for s in steps], body.sql())
     dialect.bind_steps(steps, body)
-    assert ([s.value.sql() for s in steps], body.sql()) == before
+    after = ([s.value.sql() for s in steps], body.sql())
+    assert after == before
 
 
 @pytest.mark.parametrize("dialect", _LAMBDA, ids=lambda d: type(d).__name__)

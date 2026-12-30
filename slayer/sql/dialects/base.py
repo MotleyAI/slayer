@@ -313,15 +313,15 @@ class ShiftedDigits(BaseModel):
     malformed: Expression
 
 
-def _at(of: Expression, char: str) -> Expression:
+def _at(of: Expression, *, char: str) -> Expression:
     return exp.StrPosition(this=of.copy(), substr=lit(char))
 
 
-def _sub(of: Expression, start: Expression, length: Expression) -> Expression:
+def _sub(of: Expression, *, start: Expression, length: Expression) -> Expression:
     return exp.Substring(this=of.copy(), start=start, length=length)
 
 
-def _plus(value: Expression, n: int) -> Expression:
+def _plus(value: Expression, *, n: int) -> Expression:
     return exp.Add(this=value.copy(), expression=lit(n)) if n >= 0 else exp.Sub(this=value.copy(), expression=lit(-n))
 
 
@@ -334,7 +334,7 @@ class BoundStep(BaseModel):
     value: Expression
 
 
-def with_shifted_digits(dialect: SqlDialect, text: Expression,
+def with_shifted_digits(dialect: SqlDialect, *, text: Expression,
                         body: Callable[[ShiftedDigits], Expression]) -> Expression:
     """``body`` over upper-case exponent text's ``ShiftedDigits`` (``-1.2345E1``: ``-``, 12345 at point 2), its steps
     bound through ``dialect.bind_steps``; each step is total, so a branch not taken may be folded."""
@@ -345,19 +345,17 @@ def with_shifted_digits(dialect: SqlDialect, text: Expression,
         steps.append(BoundStep(name=name, value=value))
         return name
 
-    def clamp(value: Expression, low: Expression, high: Expression) -> Expression:
-        return dialect.native("GREATEST", dialect.native("LEAST", value, high), low)
-
     def first(of: Expression) -> Expression:
-        return _sub(of, lit(1), lit(1))
+        return _sub(of, start=lit(1), length=lit(1))
 
     upper = let(text.copy())
-    mark = let(_at(exp.Concat(expressions=[upper.copy(), lit("E")]), "E"))
-    mantissa = let(_sub(upper, lit(1), _plus(mark, -1)))
-    power_text = let(_sub(upper, _plus(mark, 1), exp.Length(this=upper.copy())))
+    mark = let(_at(exp.Concat(expressions=[upper.copy(), lit("E")]), char="E"))
+    mantissa = let(_sub(upper, start=lit(1), length=_plus(mark, n=-1)))
+    power_text = let(_sub(upper, start=_plus(mark, n=1), length=exp.Length(this=upper.copy())))
     signed = exp.In(this=first(mantissa), expressions=[lit("+"), lit("-")])
-    unsigned = let(_sub(mantissa, case((signed, lit(2)), default=lit(1)), exp.Length(this=mantissa.copy())))
-    dot = let(_at(exp.Concat(expressions=[unsigned.copy(), lit(".")]), "."))
+    unsigned = let(_sub(mantissa, start=case((signed, lit(2)), default=lit(1)),
+                        length=exp.Length(this=mantissa.copy())))
+    dot = let(_at(exp.Concat(expressions=[unsigned.copy(), lit(".")]), char="."))
     digits = let(anon("REPLACE", unsigned, lit("."), lit("")))
     count = let(exp.Length(this=digits.copy()))
     # The exponent as INT, its magnitude clamped to ``_EXPONENT_LIMIT``: read as text, never through a float.
@@ -365,29 +363,31 @@ def with_shifted_digits(dialect: SqlDialect, text: Expression,
     power_digits = let(anon("REPLACE", anon("REPLACE", power_text, lit("+"), lit("")), lit("-"), lit("")))
     size = exp.Length(this=power_digits.copy())
     padded_power = exp.Concat(expressions=[lit("0" * places), power_digits.copy()])
-    beyond = exp.NEQ(this=anon("REPLACE", _sub(padded_power, lit(1), size), lit("0"), lit("")), expression=lit(""))
-    low = dialect.build_try_cast(_sub(padded_power, _plus(size, 1), lit(places)), exp.DataType.build("INT"))
+    beyond = exp.NEQ(this=anon("REPLACE", _sub(padded_power, start=lit(1), length=size), lit("0"), lit("")),
+                     expression=lit(""))
+    low = dialect.build_try_cast(_sub(padded_power, start=_plus(size, n=1), length=lit(places)),
+                                 exp.DataType.build("INT"))
     magnitude = let(case((beyond, lit(_EXPONENT_LIMIT)), default=low))
     power = exp.Mul(this=magnitude.copy(), expression=case(
         (exp.EQ(this=first(power_text), expression=lit("-")), lit(-1)), default=lit(1)))
     padded = let(exp.Concat(expressions=[lit(_SHIFT_PAD), digits.copy(), lit(_SHIFT_PAD)]))
-    point = let(clamp(exp.Add(this=_plus(dot, _SHIFT_PAD_LIMIT - 1), expression=power), lit(1),
-                      _plus(count, 2 * _SHIFT_PAD_LIMIT - 1)))
+    unclamped = let(exp.Add(this=_plus(dot, n=_SHIFT_PAD_LIMIT - 1), expression=power))
+    point = let(dialect.clamp(unclamped, low=lit(1), high=_plus(count, n=2 * _SHIFT_PAD_LIMIT - 1)))
     malformed = either(exp.EQ(this=count.copy(), expression=lit(0)),
                        exp.GT(this=exp.Sub(this=exp.Length(this=unsigned.copy()), expression=count.copy()),
                               expression=lit(1)),
                        exp.Not(this=exp.Paren(this=dialect.integer_text(power_text))),
-                       exp.GT(this=_at(power_text, " "), expression=lit(0)))
+                       exp.GT(this=_at(power_text, char=" "), expression=lit(0)))
     shifted = ShiftedDigits(text=upper, negative=exp.EQ(this=first(mantissa), expression=lit("-")), padded=padded,
-                            point=point, width=_plus(count, 2 * _SHIFT_PAD_LIMIT), malformed=malformed)
+                            point=point, width=_plus(count, n=2 * _SHIFT_PAD_LIMIT), malformed=malformed)
     return dialect.bind_steps(steps, body(shifted))
 
 
 def _plain_decimal_text(digits: ShiftedDigits) -> Expression:
     """``digits`` as plain decimal text; malformed text as is."""
     sign = case((digits.negative, lit("-")), default=lit(""))
-    whole = _sub(digits.padded, lit(1), digits.point)
-    fraction = _sub(digits.padded, _plus(digits.point, 1), digits.width)
+    whole = _sub(digits.padded, start=lit(1), length=digits.point)
+    fraction = _sub(digits.padded, start=_plus(digits.point, n=1), length=digits.width)
     return case((digits.malformed, digits.text.copy()),
                 default=exp.Concat(expressions=[sign, whole, lit("."), fraction]))
 
@@ -1784,7 +1784,7 @@ class SqlDialect(BaseModel):
         if source is None and not self.decimal_text_exponent:
             text = exp.Trim(this=self.decimal_cast_text(value))
             name = bind_name(text)
-            shifted = with_shifted_digits(self, exp.Upper(this=name.copy()), _plain_decimal_text)
+            shifted = with_shifted_digits(self, text=exp.Upper(this=name.copy()), body=_plain_decimal_text)
             body = case((self.build_ilike(name, lit("%e%")), convert(shifted, to.copy())),
                         default=convert(name.copy(), to.copy()))
             return self.bind(text, body, name=name)
@@ -2055,6 +2055,10 @@ class SqlDialect(BaseModel):
     def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
         """The engine's own ``GREATEST`` / ``LEAST`` call."""
         return self.native(_EXTREMUM_NAMES[fn], *args)
+
+    def clamp(self, value: Expression, *, low: Expression, high: Expression) -> Expression:
+        """Non-NULL ``value`` held within ``low`` ≤ ``high``; default: ``GREATEST(LEAST(value, high), low)``."""
+        return self.native("GREATEST", self.native("LEAST", value.copy(), high.copy()), low.copy())
 
     def build_modulo(self, left: Expression, right: Expression, integer: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
         """``left % right`` truncated (the result takes the dividend's sign); ``integer``: both are integers."""
