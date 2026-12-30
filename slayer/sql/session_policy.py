@@ -71,7 +71,7 @@ HasColumn = Callable[[ScopedTable, str], Optional[bool]]
 ColumnDbType = Callable[[ScopedTable, str], Optional[str]]
 
 
-def _no_db_type(_scoped: ScopedTable, _column: str) -> Optional[str]:
+def _no_db_type(_scoped: ScopedTable, _name: str) -> Optional[str]:
     return None
 
 
