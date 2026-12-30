@@ -106,7 +106,7 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     }),
     "snowflake": frozenset({
         "by", "connect", "current", "delete", "exists", "following", "minus", "nulls", "of", "row", "rows",
-        "sample", "set", "start", "top", "trigger", "update", "values",
+        "sample", "set", "start", "top", "trigger", "try_cast", "update", "values",
     }),
     "oracle": frozenset({
         "access", "add", "audit", "av_cache", "binary_double_infinity", "binary_double_nan", "binary_float_infinity",
