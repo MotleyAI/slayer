@@ -279,29 +279,20 @@ def assert_cast_type(actual: DataType | None, case: CastCase) -> None:
         assert actual is case.datatype, f"{case.expr}: expected type {case.datatype}, got {actual}"
 
 
-#: Rows per query: a text-to-DECIMAL cast is ~90 KB of SQL on Trino, whose limit is 1 MB (DEV-2929 shrinks it).
-_CAST_BATCH = 8
-
-
 async def check_author_casts(engine: SlayerQueryEngine, *, dataset: str, exact_decimals: bool = True) -> None:
-    """Every ``CAST_MATRIX`` row as ``max(expr)``, ``_CAST_BATCH`` per query, over any non-empty ``dataset``."""
+    """Every ``CAST_MATRIX`` row as ``max(expr)`` in one query over any non-empty ``dataset``."""
     cases = [c for c in CAST_MATRIX if exact_decimals or not c.exact]
+    metrics = [{"metric": f"max({c.expr})", "alias": f"c{i}"} for i, c in enumerate(cases)]
+    resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": metrics}))
+    assert len(resp.data) == 1, resp.data
     problems = []
-    for start in range(0, len(cases), _CAST_BATCH):
-        batch = cases[start:start + _CAST_BATCH]
-        metrics = [{"metric": f"max({c.expr})", "alias": f"c{i}"} for i, c in enumerate(batch)]
-        resp = await engine.execute(SlayerQuery.model_validate({"population": dataset, "metrics": metrics}))
-        assert len(resp.data) == 1, resp.data
-        failed = []
-        for i, case in enumerate(batch):
-            try:
-                assert_cast_value(resp.data[0][f"c{i}"], case.expected, where=case.expr)
-                assert_cast_type(resp.column_types.get(f"c{i}"), case)
-            except AssertionError as exc:
-                failed.append(str(exc))
-        if failed:
-            problems.append("\n".join(failed) + f"\nSQL:\n{resp.sql}")
-    assert not problems, "\n\n".join(problems)
+    for i, case in enumerate(cases):
+        try:
+            assert_cast_value(resp.data[0][f"c{i}"], case.expected, where=case.expr)
+            assert_cast_type(resp.column_types.get(f"c{i}"), case)
+        except AssertionError as exc:
+            problems.append(str(exc))
+    assert not problems, "\n".join(problems) + f"\nSQL:\n{resp.sql}"
 
 
 #: Where the database reads no exponent in a cast to DECIMAL: an exponent outside INT, and CHAR input.

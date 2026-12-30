@@ -23,11 +23,12 @@ Where the database cannot itself read exponent text in a cast to `DECIMAL(p, s)`
 
 ### Requirement: CAST has one meaning on every dialect
 
-`CAST(x AS <type>)` and `x::<type>` SHALL be accepted in every Mode-B position, chains included (`x::int::text`). A type SHALL be written as type words with an optional parenthesised integer parameter list that may sit between words (`TIMESTAMP(6) WITH TIME ZONE`, `CHARACTER VARYING(10)`, `DECIMAL(10,2) UNSIGNED`), followed by an optional `[]` array suffix; a malformed type SHALL fail at parse time with an error about the type. The cast SHALL render the author's type, parameters included (`DECIMAL(10,2)`, `VARCHAR(3)`), changing only its spelling to the target dialect's. For every valid input its value SHALL be the same on every Tier-1 dialect, save the documented exceptions below:
+`CAST(x AS <type>)` and `x::<type>` SHALL be accepted in every Mode-B position, chains included (`x::int::text`). A type SHALL be written as type words with an optional parenthesised integer parameter list that may sit between words (`TIMESTAMP(6) WITH TIME ZONE`, `CHARACTER VARYING(10)`, `DECIMAL(10,2) UNSIGNED`), followed by an optional `[]` array suffix; a malformed type SHALL fail at parse time with an error about the type. The cast SHALL render the author's type, parameters included (`DECIMAL(10,2)`, `VARCHAR(3)`), changing only its spelling to the target dialect's, save a bare decimal type as stated below. For every valid input its value SHALL be the same on every Tier-1 dialect, save the documented exceptions below:
 
 - To `BOOLEAN`: a number SHALL be true exactly when it is not zero, a boolean SHALL be itself, and NULL SHALL stay NULL. The result SHALL be a nullable boolean in the dialect's own representation (1 and 0 where booleans are integers).
 - To an integer type, a non-integral number SHALL round half away from zero. An exact-numeric tie SHALL round exactly so; a floating-point tie SHALL be the database's own, since a binary value is rarely an exact tie; this is documented.
-- To `DECIMAL(p, s)` or `NUMERIC(p, s)`, a number or numeric text (an optionally signed decimal with an optional fraction and exponent, surrounding spaces ignored) SHALL keep every digit and round to `s` fractional digits half away from zero, exponent-form text included. An omitted scale SHALL be 0 and an omitted precision 38: `DECIMAL` and `NUMERIC` mean `DECIMAL(38, 0)`, and `DECIMAL(p)` means `DECIMAL(p, 0)`.
+- To `DECIMAL(p, s)` or `NUMERIC(p, s)`, a number or numeric text (an optionally signed decimal with an optional fraction and exponent, surrounding spaces ignored) SHALL keep every digit and round to `s` fractional digits half away from zero, exponent-form text included. An omitted scale SHALL be 0: `DECIMAL(p)` and `NUMERIC(p)` mean `DECIMAL(p, 0)`.
+- To a bare `DECIMAL` or `NUMERIC`, with no parameters (on MySQL also `DECIMAL UNSIGNED`), the value SHALL keep its fraction: a value typed `Decimal` SHALL be returned unchanged, every digit kept, and no cast SHALL be rendered; any other value SHALL be cast as to `DECIMAL(38, 9)` (`DECIMAL(38, 9) UNSIGNED`), rendered in the dialect's spelling of that type. A value is typed `Decimal` by its derived type, which a field's declaration decides (`queries/exact-decimals`).
 - To `VARCHAR(n)` or `STRING(n)`, the value SHALL be the first `n` characters (Unicode code points) of its text, never an error for a longer value.
 
 Invalid input — text that is not a literal of the target type, or a value outside the target's range or precision — SHALL follow the database's own `CAST` unless a requirement below says otherwise. A type Ossie does not define SHALL keep the database's own conversion. These rules govern the casts an author writes; the casts SLayer emits itself to read or type a value SHALL keep their values. A type the target dialect cannot express SHALL be rejected at plan time with a typed query error naming the type and the dialect; a type is not expressed when the target's rendering would drop or change any part of it — its family, precision or scale, time-zone modifier, signedness, or array suffix — save a `VARCHAR` length, and on BigQuery a `DECIMAL` precision and scale, which the cast applies itself (`TRY_CAST` yields NULL past the precision). An array of arrays (`T[][]`) SHALL be rejected.
@@ -124,8 +125,38 @@ Invalid input — text that is not a literal of the target type, or a value outs
 
 #### Scenario: An omitted scale is zero
 
-- **WHEN** dimensions are `CAST(12.5 AS DECIMAL)`, `CAST(12.4 AS NUMERIC)` and `CAST(12.5 AS DECIMAL(5))`
-- **THEN** they yield `13`, `12` and `13` on every Tier-1 dialect
+- **WHEN** dimensions are `CAST(12.5 AS DECIMAL(5))` and `CAST(12.4 AS NUMERIC(5))`
+- **THEN** they yield `13` and `12` on every Tier-1 dialect
+
+#### Scenario: A bare decimal keeps the fraction
+
+- **WHEN** dimensions are `CAST(12.5 AS DECIMAL)`, `CAST(12.4 AS NUMERIC)`, `CAST(-12.5 AS DECIMAL)`, `CAST('0.125' AS NUMERIC)`, `CAST(CAST(2.55 AS DOUBLE) AS NUMERIC)`, `CAST('0.1234567891234' AS NUMERIC)` and `CAST(12 AS DECIMAL)`
+- **THEN** they yield `12.5`, `12.4`, `-12.5`, `0.125`, `2.55`, `0.123456789` and `12` on every Tier-1 dialect, each typed `Decimal`
+
+#### Scenario: A bare decimal in an aggregate
+
+- **WHEN** a query over a DOUBLE column `price` holding `1.25` and `2.5` selects `sum(CAST(items.price AS NUMERIC))` and `sum(items.price::numeric)`, and a SLayer SQL statement selects `round(avg(price)::numeric, 2)` from the same dataset
+- **THEN** they yield `3.75`, `3.75` and `1.88` on every Tier-1 dialect
+
+#### Scenario: A bare decimal over an exact decimal keeps every digit
+
+- **WHEN** over the `queries/exact-decimals` table `big`, dimensions are `CAST(big.amount AS NUMERIC)` and `coalesce(big.small, 0)::numeric`, and a metric is `sum(big.amount)::numeric`
+- **THEN** for row `B` the dimensions are `0.1000000002` and `3.33`, the metric is `12345678901234567.3000000006`, and the generated SQL casts none of them to a decimal type
+
+#### Scenario: A bare decimal in a chain
+
+- **WHEN** a dimension is `price::numeric::int` over a DOUBLE row holding `2.5`
+- **THEN** it yields `3` on every Tier-1 dialect
+
+#### Scenario: A bare unsigned decimal on MySQL
+
+- **WHEN** a dimension is `CAST(price AS DECIMAL UNSIGNED)` on MySQL over a DOUBLE column
+- **THEN** the generated SQL casts to `DECIMAL(38, 9) UNSIGNED`
+
+#### Scenario: A bare BIGNUMERIC keeps BigQuery's own conversion
+
+- **WHEN** a dimension is `CAST(price AS BIGNUMERIC)` rendered for BigQuery over a DOUBLE column
+- **THEN** the generated SQL casts to `BIGNUMERIC` and does not round the value to an integer
 
 #### Scenario: A VARCHAR length keeps the first characters
 
