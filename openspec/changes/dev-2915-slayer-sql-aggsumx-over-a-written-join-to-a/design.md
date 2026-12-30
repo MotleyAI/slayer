@@ -76,6 +76,10 @@ relations); system principle 10 (one typing); engine principle 10 (dependencies 
 14. **The existing "another alias's field" case is kept** as the contrasting scenario of the modified requirement.
     `(codex)`
 15. **The promise is unchanged result rows and the association evaluation**, not byte-identical SQL. `(codex)`
+16. **Choosing a home judges each hop alone.** Choosing an expression's or aggregation's home asks whether every
+    row of the relation that reads a field also holds a row of the candidate home. A pin does not prove that: in
+    a `full` join, a `using` key reads the other alias's value on a row where the candidate is padded. So the pin
+    rule applies to attribution and grain determination, never to choosing a home. `(implement)`
 
 ## Risks / Trade-offs
 
