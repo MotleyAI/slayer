@@ -36,7 +36,7 @@ from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persiste
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     renamed,
-    GeneratorPin, integer_division,
+    GeneratorPin, binop, integer_division,
     CorrelatedReads,
     _INTERVAL_UNITS,
     DEFAULT_DECIMAL_PRECISION,
@@ -583,14 +583,22 @@ _PART_MASKS = {"CENTURY": "CC", "YEAR": "YEAR", "YY": "YEAR", "YYYY": "YEAR", "I
                 "WEEK_OF_YEAR": "WW", "ISOWEEK": "IW", "DAY": "DD", "HOUR": "HH", "MINUTE": "MI"}
 
 
+_WEEKDAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+
+
+def _week_from(value: Expr, *, start: str) -> Expr:
+    """The week starting on ``start`` holding ``value``: ``TRUNC(value - k, 'IW') + k``, whatever the territory."""
+    shift = _WEEKDAYS.index(start.upper()) if start.upper() in _WEEKDAYS else 0
+    monday = anon("TRUNC", binop(exp.Sub, value, lit(shift)) if shift else value.copy(), lit("IW"))
+    return binop(exp.Add, monday, lit(shift)) if shift else monday
+
+
 def _masked_trunc(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:
     """``TRUNC(x, '<mask>')``: a date part as Oracle's format mask."""
     unit = expression.args.get("unit")
     if isinstance(unit, exp.WeekStart):
-        if unit.name.upper() != "MONDAY":
-            gen.unsupported(f"Oracle weeks start on Monday, not {unit.name}")
-        unit = exp.Literal.string("IW" if unit.name.upper() == "MONDAY" else "DAY")
-    elif isinstance(unit, (exp.Literal, exp.Var)):
+        return gen.sql(_week_from(expression.this, start=unit.name))
+    if isinstance(unit, (exp.Literal, exp.Var)):
         mask = _PART_MASKS.get(unit.name.upper())
         if mask is None:
             gen.unsupported(f"Unexpected interval unit: {unit.name.upper()}")
