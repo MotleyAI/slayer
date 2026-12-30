@@ -1965,7 +1965,7 @@ async def _retype_sql_datasets(
             types = await sql_result_types(sql=sql, client=client)
             # Re-read after the slow trial so a concurrent edit is not reverted.
             current = await storage.get_dataset(dataset.name, data_source=datasource.name)
-            if current is None or current.source_query(dialect) != dataset.source_query(dialect):
+            if current is None or bound_source(current, dialect=dialect).sql != sql:
                 continue
             updated, fields = retyped_sql_fields(current, lists=types.lists)
             if fields:

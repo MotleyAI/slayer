@@ -271,3 +271,24 @@ class TestSqlMode:
         scores = loaded.get_field("scores")
         assert scores is not None
         assert (loaded.description, scores.datatype) == ("edited meanwhile", DataType.ARRAY)
+
+    async def test_re_ingest_skips_a_model_whose_variables_changed_meanwhile(self) -> None:
+        model = stale_sql_dataset(sql="SELECT id, scores FROM players WHERE id > {min_id}", field="scores",
+                                  data_source="ds").model_copy(update={"query_variables": {"min_id": 0}})
+        async with _env(model) as (engine, ds):
+            real = ingestion.sql_result_types
+
+            async def edited_meanwhile(**kwargs: Any) -> Any:
+                result = await real(**kwargs)
+                stored = await engine.storage.get_dataset(DATASET, data_source="ds")
+                assert stored is not None
+                await engine.storage.save_dataset(stored.model_copy(update={"query_variables": {"min_id": 5}}))
+                return result
+
+            with patch.object(ingestion, "sql_result_types", side_effect=edited_meanwhile):
+                await engine.ingest_idempotent(ds, include_tables=["players"])
+            loaded = await engine.storage.get_dataset(DATASET, data_source="ds")
+        assert loaded is not None
+        scores = loaded.get_field("scores")
+        assert scores is not None
+        assert (loaded.query_variables, scores.datatype) == ({"min_id": 5}, DataType.FLOAT)
