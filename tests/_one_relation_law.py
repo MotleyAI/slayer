@@ -8,8 +8,6 @@ recursive WITH is exempt: every entry hoisted from it is recursive. Violations a
 from __future__ import annotations
 
 import functools
-import inspect
-import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
@@ -25,6 +23,19 @@ TARGETS: tuple[tuple[str, str], ...] = (
 GUARD_MARK = "__one_relation_law__"
 
 _VIOLATIONS: list[str] = []
+_GUARDS = render_law.LawGuards()
+
+
+def armed() -> bool:
+    return _GUARDS.armed
+
+
+def arm() -> None:
+    _GUARDS.armed = True
+
+
+def disarm() -> None:
+    _GUARDS.armed = False
 
 
 def take_violations() -> list[str]:
@@ -162,28 +173,29 @@ def guard_builder(fn: Callable, *, where: str) -> Callable:
     @functools.wraps(fn)
     def guarded(*args, **kwargs):
         built = fn(*args, **kwargs)
-        check(built.statement, where=where)
+        if _GUARDS.armed:
+            check(built.statement, where=where)
         return built
     setattr(guarded, GUARD_MARK, where)
     return guarded
 
 
 def install(mp: pytest.MonkeyPatch) -> list[str]:
-    """Guard every present target (and its by-name imports); returns the targets that could not be resolved."""
+    """Guard every present target (and its by-name imports); idempotent. Returns the targets that could not be
+    resolved."""
     missing: list[str] = []
     for module_name, qualname in TARGETS:
         target: Optional[tuple[Any, str, Callable]] = render_law.resolve(module_name, qualname)
         if target is None:
             missing.append(f"{module_name}.{qualname}")
             continue
-        owner, attr, fn = target
-        guarded = guard_builder(fn, where=f"{module_name}.{qualname}")
-        mp.setattr(owner, attr, guarded)
-        if inspect.ismodule(owner):
-            for mod_name, mod in sys.modules.copy().items():
-                if mod_name.startswith("slayer.") and vars(mod).get(attr) is fn:
-                    mp.setattr(mod, attr, guarded)
+        owner, attr, _ = target
+        _GUARDS.guard(mp, owner=owner, attr=attr, wrap=functools.partial(guard_builder, where=f"{module_name}.{qualname}"))
+    _GUARDS.guard_copies(mp)
     return missing
 
 
-__all__ = ["GUARD_MARK", "TARGETS", "check", "guard_builder", "install", "take_violations", "twin_relations"]
+__all__ = [
+    "GUARD_MARK", "TARGETS", "arm", "armed", "check", "disarm", "guard_builder", "install", "take_violations",
+    "twin_relations",
+]

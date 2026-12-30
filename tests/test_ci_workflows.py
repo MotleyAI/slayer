@@ -1141,6 +1141,16 @@ def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
     assert ".github/workflows/full-tier.yml" in gate_paths("hang-watchdog")
 
 
+@pytest.mark.parametrize(("workflow", "job_id"), [("full-tier.yml", "unit-tests"), ("latest-deps.yml", "unit-test-latest-deps")])
+def test_hang_reports_print_through_the_watchdogs_helper(
+    workflow: str, job_id: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [step] = [s for s in load(workflow)["jobs"][job_id]["steps"] if s.get("name") == "Print hang reports"]
+    monkeypatch.setenv("RUNNER_TEMP", "/runner-temp")
+    assert stubbed_args(step, {}) == ["-m", "tests._hang_watchdog", "print", "/runner-temp/hang-reports"]
+    assert "cat " not in step["run"]
+
+
 #: Every reader of sqlglot's AGG(...) parse shape, its tests, and the dependency files.
 SQLGLOT_LATEST_PATHS = (
     "slayer/core/ossie_validity.py", "slayer/storage/declared_aggregations.py", "slayer/storage/semantic_models.py",

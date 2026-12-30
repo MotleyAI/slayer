@@ -533,12 +533,12 @@ The repository SHALL provide a command that prints, for the tool surface `slayer
 - **THEN** it names that flavour and toolset, lists exactly the seven tools of the `query` toolset, and its total equals the surface size of that server
 
 ### Requirement: Server instructions hold the workflow and the one-query rule
-The server `instructions` SHALL be shorter than 1000 characters for every combination of flavour, toolset and
-read-only storage. They SHALL state the order in which the served tools are used to answer a question and SHALL
+The server `instructions` SHALL be shorter than 1000 characters for every combination of flavour, toolset,
+read-only storage and ablation switch (`mcp/flavours` › The SQL flavour takes two ablation switches). They SHALL state the order in which the served tools are used to answer a question and SHALL
 state once that one question is answered by one `query` call. In the `json` flavour they SHALL give one `inspect`
 call with `entity_type='help'` whose references are `help:<topic>` ids of the served catalog; in the `sql` flavour
 they SHALL name no help topic, the `query` tool description giving that call. Everything they state SHALL also be
-stated by a tool description or a help topic. Building a server whose instructions reach 1000 characters SHALL fail.
+stated by a tool description or a help topic, except the line the capability-list switch adds. Building a server whose instructions reach 1000 characters SHALL fail.
 
 #### Scenario: Instructions within the limit
 - **WHEN** a client initializes a session, for each combination of the two flavours, the two toolsets and read-only
@@ -602,3 +602,24 @@ such a token (`window=`, `FILTER (WHERE`, `WITH FILL`, `QUALIFY`, `PARTITION BY 
 #### Scenario: Examples group by readable columns
 - **WHEN** the same texts and every help topic body are collected
 - **THEN** no example groups, partitions or flattens by a column whose name ends in `_id`
+
+### Requirement: Search hits leave out their empty fields
+Each hit of the MCP `search` tool's reply SHALL leave out every field whose value is null, an empty string, an empty
+list or an empty object, in both flavours, compact or not; a field whose value is `false` or `0` SHALL stay, and so
+SHALL the fields nested inside a kept value and the reply's own top-level fields. REST search SHALL be unchanged.
+
+#### Scenario: A compact entity hit
+- **WHEN** `search(question='revenue')` returns a compact dataset hit with no description, instructions, query, section, matched entities or heading trail
+- **THEN** the hit holds none of those fields, in a `json`-flavour and in a `sql`-flavour server
+
+#### Scenario: A memory hit with a query
+- **WHEN** `search` returns a memory hit carrying an example query and an empty `matched_entities`, with `compact=false`
+- **THEN** the hit keeps its query whole and leaves out `matched_entities`
+
+#### Scenario: False and zero stay
+- **WHEN** a hit has a field whose value is `false` or `0`
+- **THEN** the hit keeps that field
+
+#### Scenario: An empty reply keeps its shape
+- **WHEN** `search` finds no hit
+- **THEN** the reply keeps its top-level fields, its hit list empty

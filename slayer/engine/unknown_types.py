@@ -80,7 +80,7 @@ async def _probe(
     else:
         source = exp.maybe_parse(dataset.source_query(dialect) or "", dialect=name).subquery("_src")
     select = exp.select(*(
-        exp.alias_(exp.maybe_parse(f.definition_sql or f.name, dialect=name), f.name, quoted=True) for f in fields
+        exp.alias_(exp.maybe_parse(f.running_sql(dialect), dialect=name), f.name, quoted=True) for f in fields
     )).from_(source)
     if dialect.result_census_rows is None:
         select = select.where(exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0)))

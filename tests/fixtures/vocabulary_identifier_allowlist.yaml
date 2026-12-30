@@ -77,6 +77,9 @@ carve_outs:
   - {name: joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: with_joined_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: declared_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: column_identifier, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: column_name, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: denoted_column, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: measure_reader, file: slayer/core/models.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: measures, file: slayer/core/ossie_conformance.py, reason: "Ossie Layer 2's measure column"}
   - {name: column, file: slayer/core/ossie_validity.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -357,6 +360,9 @@ carve_outs:
   - {name: _model_metric_problems, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: model_metric, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: default_model, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
+  - {name: models_of, file: slayer/engine/ossie_l3.py, reason: "Ossie's semantic model (the document)"}
   - {name: _Column, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
   - {name: _columns, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/ossie_l3.py, reason: "physical database or result-set column"}
@@ -554,6 +560,11 @@ carve_outs:
   - {name: introspect_table_to_model, file: slayer/live_schema/ingestion.py, reason: "deprecated twin until 3.0"}
   - {name: pk_columns, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
   - {name: result_column_types, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
+  - {name: _column_expression, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
+  - {name: _column_fields, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
+  - {name: _own_columns, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
+  - {name: column, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
+  - {name: column_fields, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
   - {name: reflect_columns, file: slayer/live_schema/introspect_utils.py, reason: "physical database or result-set column"}
   - {name: EditModelDelete, file: slayer/live_schema/schema_drift.py, reason: "deprecated twin until 3.0"}
   - {name: ModelAddition, file: slayer/live_schema/schema_drift.py, reason: "deprecated twin until 3.0"}
@@ -804,6 +815,8 @@ carve_outs:
   - {name: producer_column_names, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: _joined_column, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: joined_columns, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
+  - {name: column_spelling, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
+  - {name: denoted_live_column, file: slayer/sql/dialects/schema_names.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/render/cte_assembly.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/render/row_expr.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/render/value_expr.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -913,7 +926,9 @@ carve_outs:
   - {name: _semantic_models_edit, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_create_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_models_edit_parser, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
-  - {name: _model_documents, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _ModelInput, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model_inputs, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model, file: slayer/cli.py, reason: "Ossie's semantic model (the document)"}
   - {name: _semantic_model_path, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model_sync, file: slayer/client/slayer_client.py, reason: "Ossie's semantic model (the document)"}
@@ -987,6 +1002,7 @@ carve_outs:
   - {name: model_context, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_model_scoped, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_semantic_model, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _semantic_models_named, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _source_measure_type, file: slayer/inspect/service.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: semantic_model, file: slayer/live_schema/schema_drift.py, reason: "Ossie's semantic model (the document)"}
   - {name: _JoinEdge, file: slayer/live_schema/schema_drift.py, reason: "deprecated twin until 3.0"}
@@ -1045,6 +1061,10 @@ carve_outs:
   - {name: semantic_model_document, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_members, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: store_split_model, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
+  - {name: ModelScopedStorage, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _model, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: list_model_scoped_metrics, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
+  - {name: model, file: slayer/storage/model_scope.py, reason: "Ossie's semantic model (the document)"}
   - {name: adopt_semantic_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: edit_semantic_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
@@ -1060,6 +1080,7 @@ carve_outs:
   - {name: store_split_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: store_upgraded_model, file: slayer/storage/base.py, reason: "Ossie's semantic model (the document)"}
   - {name: _cross_model, file: slayer/storage/document_mapping.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _own_column, file: slayer/storage/document_mapping.py, reason: "physical database or result-set column"}
   - {name: semantic_model_document, file: slayer/storage/engine_view.py, reason: "Ossie's semantic model (the document)"}
   - {name: semantic_model_members, file: slayer/storage/engine_view.py, reason: "Ossie's semantic model (the document)"}
   - {name: store_split_model, file: slayer/storage/engine_view.py, reason: "Ossie's semantic model (the document)"}

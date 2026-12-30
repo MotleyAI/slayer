@@ -95,6 +95,8 @@ from slayer.core.semantic_model import OSSIE_VERSION, ModelScopedMetric, Semanti
 from slayer.core.syntax import entity_segments, parse_expr, text_references
 from slayer.core.vocabulary import Spellings, bridge_renamed_hooks, method_twin
 from slayer.core.warnings import (
+    SlayerCompositeDatasetWarning,
+    SlayerUnaddressableRelationshipWarning,
     SlayerUnreadConnectionFieldWarning,
     DeprecatedSpellingWarning,
     IgnoredStoredEntityWarning,
@@ -645,7 +647,7 @@ def _warn_unnamed_parallel_edges(
                 f"them are unnamed — the bare path token is ambiguous and "
                 f"an unnamed edge has no token of its own. Name the edges "
                 f"to make them addressable.",
-                UserWarning,
+                SlayerUnaddressableRelationshipWarning,
                 stacklevel=2,
             )
 
@@ -1755,7 +1757,7 @@ class StorageBackend(ABC):
         refuse_filter_cycle(dataset=dataset, reachable=peers,
                             dialect=dialect_for_ds_type(datasource.type) if datasource is not None else None)
         for message in resolution.warnings:
-            warnings.warn(message, UserWarning, stacklevel=outside_stacklevel())
+            warnings.warn(message, SlayerCompositeDatasetWarning, stacklevel=outside_stacklevel())
 
     async def _check_case_collisions(self, dataset: SlayerDataset) -> None:
         """Refuse a name that newly collides by case with another in its namespace (the datasource's dataset names

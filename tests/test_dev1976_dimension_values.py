@@ -50,6 +50,9 @@ from tests._dev1865_fixtures import month_td
 from tests._dev1865_fixtures import plan as orders_plan
 from tests._dev1865_fixtures import q as orders_q
 from tests._engine_helpers import _extract_cte_body
+from tests._slayer_sql_fixtures import MODULE_LOOP, scott_fixtures
+
+backend, scott = scott_fixtures()
 
 P = "sum(sales.amount, partition_by=sales.region)"
 R = "avg(sum(sales.amount, partition_by=[sales.city, sales.region]), partition_by=sales.region)"
@@ -505,6 +508,27 @@ class TestMeasureTypingErrors:
         with pytest.raises(PositionTypingError) as measure_ei:
             orders_plan(as_measure)
         _assert_typing_error(measure_ei.value, blocker="ordered_at", position="metric 'm'")
+
+
+SINGLETON = {"name": "s", "population": "emp", "metrics": [{"metric": "emp.avg_sal", "alias": "v"}]}
+
+
+@MODULE_LOOP
+async def test_a_measure_combining_a_singletons_column_with_an_aggregate_is_legal(scott):
+    resp = await scott.execute([SINGLETON, {"population": "emp", "dimensions": ["emp.deptno"],
+                                            "metrics": [{"metric": "emp.sum_sal / s.v", "alias": "m"}]}])
+    avg_sal = 29025 / 14
+    got = {r["emp.deptno"]: float(r["m"]) for r in resp.data}
+    assert got == pytest.approx({10: 8750 / avg_sal, 20: 10875 / avg_sal, 30: 9400 / avg_sal})
+
+
+@MODULE_LOOP
+async def test_a_measure_mixing_a_singletons_column_with_a_non_dimension_column_still_fails(scott):
+    with pytest.raises(PositionTypingError) as ei:
+        await scott.execute([SINGLETON, {"population": "emp", "dimensions": ["emp.deptno"],
+                                         "metrics": [{"metric": "emp.sal / s.v + emp.sum_sal", "alias": "m"}]}])
+    _assert_typing_error(ei.value, blocker="sal", position="metric 'm'")
+    assert not re.search(r"(?<![\w.])s\.v(?![\w(])", ei.value.summary), ei.value.summary
 
 
 class TestExistingMeasureErrorsTakePrecedence:

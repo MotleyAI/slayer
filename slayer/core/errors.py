@@ -16,6 +16,7 @@ from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
     from slayer.core.relationship_walker import OrientedRelationship  # noqa: F401
+    from slayer.core.warnings import AssociatedWarningPayload, BroadcastGrainWarningPayload
     from slayer.live_schema.schema_drift import ToDeleteEntry
 
 
@@ -115,6 +116,14 @@ class QueryExtensionError(SlayerError):
 
 class EntityResolutionError(SlayerError):
     """An entity ref can't resolve to canonical ``<datasource>.<dataset>[.<leaf>]`` form; distinct from ``AmbiguousDatasetError`` (the dataset leg of bare-name resolution)."""
+
+
+class AmbiguousEntityError(EntityResolutionError):
+    """A bare name names members of several datasets."""
+
+
+class UntoldKindError(SlayerError):
+    """``inspect`` cannot tell which kind of entity its reference names."""
 
 
 class MemoryLinkError(SlayerError):
@@ -322,11 +331,15 @@ class MissingDriverError(SlayerError, ImportError):
 
     def __init__(
         self, *, datasource_name: str, ds_type: str | None, missing: str, hint: str, detail: str,
+        install_extra: str | None = None,
     ) -> None:
         self.datasource_name = datasource_name
         self.ds_type = ds_type
         self.missing = missing
         self.hint = hint
+        self.detail = detail
+        #: The SLayer extra installing the missing driver, when one does.
+        self.install_extra = install_extra
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=(
@@ -336,6 +349,16 @@ class MissingDriverError(SlayerError, ImportError):
             suggestion=hint,
         ))
         self.name = missing
+
+
+class UnresolvedEnvironmentVariableError(SlayerError):
+    """A datasource reads ``${…}`` environment variables that are unset."""
+
+    def __init__(self, *, datasource_name: str, variables: Sequence[str]) -> None:
+        self.datasource_name = datasource_name
+        self.variables = list(variables)
+        super().__init__(f"Datasource {datasource_name!r}: unresolved environment variable(s): "
+                         f"{', '.join(self.variables)}")
 
 
 class DatasourceFieldError(SlayerError):
@@ -488,14 +511,22 @@ class RemedyKind(StrEnum):
     METRIC_CONDITION = "metric_condition"
     TRANSFORM_LEAF = "transform_leaf"
     NON_CELL_KEYS = "non_cell_keys"
+    LIST_AGGREGATE = "list_aggregate"
+    LIST_ORDERED_COMPARISON = "list_ordered_comparison"
+    LIST_MEMBERSHIP = "list_membership"
+    LIST_ELEMENT_COMPARISON = "list_element_comparison"
+    LIST_IN = "list_in"
+    LIST_ARGUMENT = "list_argument"
+    LIST_ORDER_KEY = "list_order_key"
 
 
 class RemedyReference(BaseModel):
     """A name a fix gives: its ``native`` spelling, and the native ``entry`` it names where another language spells
-    that entry otherwise."""
+    that entry otherwise; a ``field`` the refused entry reads, which another language spells as written there."""
 
     native: str
     entry: QueryPart | None = None
+    field: bool = False
 
 
 class Remedy(BaseModel):
@@ -575,7 +606,27 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                           f"query dimension, or compute it in an earlier stage of a multi-stage "
                                           f"`source_queries` dataset."),
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_remedy_subject(r)}.",
+    RemedyKind.LIST_AGGREGATE: lambda r: (f"Aggregate its elements: {r.reference(index=1, default='op')}("
+                                          f"{_remedy_subject(r)}.value)."),
+    RemedyKind.LIST_ORDERED_COMPARISON: lambda r: (f"Compare whole lists with = or <>, or its elements through "
+                                                   f"{_remedy_subject(r)}.value."),
+    RemedyKind.LIST_MEMBERSHIP: lambda r: (f"Test membership with {r.reference(index=1, default='contains')}("
+                                           f"{_remedy_subject(r)}, "
+                                           f"x), compare it with another list, or compare its elements through "
+                                           f"{_remedy_subject(r)}.value."),
+    RemedyKind.LIST_ELEMENT_COMPARISON: lambda r: f"Compare its elements through {_remedy_subject(r)}.value.",
+    RemedyKind.LIST_IN: lambda r: (f"Use contains_any({_remedy_subject(r)}, [...]), compare whole lists with "
+                                   f"{_remedy_subject(r)} IN ([...], [...]), or filter {_remedy_subject(r)}.value IN "
+                                   f"(...)."),
+    RemedyKind.LIST_ARGUMENT: lambda r: f"Read its elements through {_remedy_subject(r)}.value, or use contains / length.",
+    RemedyKind.LIST_ORDER_KEY: lambda r: "Order by a scalar field, or by length(...) of the list.",
 }
+
+
+def list_remedy(*, kind: RemedyKind, field: str, op: str | None = None) -> Remedy:
+    """A list refusal's fix over the list ``field`` (its display) and the refused ``op``."""
+    references = [RemedyReference(native=field, field=True)]
+    return Remedy(kind=kind, references=[*references, RemedyReference(native=op)] if op is not None else references)
 
 
 def remedies_text(remedies: Sequence[Remedy], render: Callable[[Remedy], str]) -> str:
@@ -1682,10 +1733,11 @@ class UnresolvedPlaceholderError(SlayerError):
 class BroadcastGrainWarning(UserWarning):
     """A cross-dataset aggregate's implicit grain lost a dimension (not attributable from its root) to broadcasting; result grain unchanged. Visibility warning, not an error."""
 
-    def __init__(self, metric: str, reason: str) -> None:
+    def __init__(self, metric: str, reason: str, *, payload: BroadcastGrainWarningPayload | None = None) -> None:
         super().__init__(metric, reason)  # args mirror params so cls(*w.args) reconstructs across pytest-xdist
         self.metric = metric
         self.reason = reason
+        self.payload = payload
 
     def __str__(self) -> str:
         return (
@@ -1697,10 +1749,11 @@ class BroadcastGrainWarning(UserWarning):
 class AssociatedGrainWarning(UserWarning):
     """An aggregate resolved by distinct-entity association over unattributable dimension(s); cells' populations may overlap and are not additive. Visibility warning, not an error."""
 
-    def __init__(self, metric: str, dimensions: str) -> None:
+    def __init__(self, metric: str, dimensions: str, *, payload: AssociatedWarningPayload | None = None) -> None:
         super().__init__(metric, dimensions)  # args mirror params so cls(*w.args) reconstructs across pytest-xdist
         self.metric = metric
         self.dimensions = dimensions
+        self.payload = payload
 
     def __str__(self) -> str:
         return (
@@ -1964,6 +2017,10 @@ class MeasureTypeError(_ConstructError):
 
 class OssieL2RefusalError(_ConstructError):
     """A statement only the ``slayer`` conformance accepts."""
+
+
+class MisplacedConstructError(_ConstructError):
+    """A construct written where a statement cannot read it, such as a ``FROM`` item called as a function."""
 
 
 class SlayerSqlOptionError(SlayerSqlError):

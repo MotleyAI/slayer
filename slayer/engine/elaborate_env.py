@@ -50,6 +50,7 @@ from slayer.core.errors import (
     DistinctDimensionValuesError,
     DuplicateMetricNameError,
     ListTypeError,
+    list_remedy,
     DatasetFilterError,
     NameCollisionError,
     NoResultColumnError,
@@ -268,7 +269,7 @@ def undetermined_partition_keys(
 
 def _metric_failure(cj: ValueKey, *, classes: "PositionClasses", witness: GrainWitness) -> Optional[str]:
     """Why ``cj`` is not legal as a measure, or ``None``."""
-    off_grain = row_refs_off_grain(cj, classes.dim_keys)
+    off_grain = row_refs_off_grain(cj, classes.dim_keys, witness=witness)
     if off_grain:
         return (
             f"it references row-level {', '.join(_key_display(k) for k in off_grain)}, not available at the query "
@@ -332,7 +333,12 @@ def type_filter_conjunct(
     )
 
 
-def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
+def every_grain_determines(key: ValueKey, *, witness: GrainWitness) -> bool:
+    """The empty grain, so every grain, determines ``key`` (Axiom 5): a literal or a singleton's column."""
+    return witness(key, Grain.EMPTY) is None
+
+
+def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset, *, witness: GrainWitness) -> List[ValueKey]:
     """Row-level refs outside aggregate subtrees not available at query grain.
     A subtree equal to a query dimension's bound key IS the grouped value —
     available at query grain wholesale."""
@@ -342,19 +348,21 @@ def row_refs_off_grain(cj: ValueKey, dim_keys: frozenset) -> List[ValueKey]:
         if k in dim_keys or isinstance(k, AggregateKey):
             return
         if is_row_leaf(k):
-            blockers.append(k)
+            blockers.extend(() if every_grain_determines(k, witness=witness) else (k,))
             return
-        if isinstance(k, TransformKey):
-            for o in k.operands:  # partition/time keys are transform machinery, not refs
-                _walk(o)
-            return
-        if is_transform(k):
-            return  # its keys and operands are judged against its operand grain
-        for c in k.children():
+        for c in _row_ref_children(k):
             _walk(c)
 
     _walk(cj)
     return blockers
+
+
+def _row_ref_children(k: ValueKey) -> Sequence[ValueKey]:
+    if isinstance(k, TransformKey):
+        return k.operands  # partition/time keys are transform machinery, not refs
+    if is_transform(k):
+        return ()  # its keys and operands are judged against its operand grain
+    return k.children()
 
 
 def _key_display(k: ValueKey) -> str:
@@ -380,6 +388,7 @@ def type_position_conjunct(
     cj: ValueKey,
     *,
     dim_keys: frozenset,
+    witness: GrainWitness,
     row_agg_set: frozenset = frozenset(),
     has_metric_position: bool = True,
     position: str = "filter",
@@ -391,7 +400,7 @@ def type_position_conjunct(
     if not field_blockers:
         return ConjunctTyping(MaskTyping.FIELD, 1 if attached or reads_query_window(cj) else 0)
     if has_metric_position:
-        metric_blockers = row_refs_off_grain(cj, dim_keys)
+        metric_blockers = row_refs_off_grain(cj, dim_keys, witness=witness)
         if not metric_blockers:
             return ConjunctTyping(MaskTyping.METRIC, 1)
         raise PositionTypingError(
@@ -445,8 +454,9 @@ def metric_part(dm: DeclaredMetric) -> QueryPart:
     return QueryPart(kind=PartKind.METRICS, name=dm.public_name, index=metric_index(dm))
 
 
-def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
-    """Every row-level ref of a declared metric outside aggregations is a dimension value."""
+def check_metrics_at_query_grain(prebound: PreboundQuery, *, witness: GrainWitness) -> None:
+    """Every row-level ref of a declared metric outside aggregations is a dimension value or determined by every
+    grain."""
     if prebound.distinct_dimension_values is False:
         return
     dim_keys = position_classes(prebound.declared_metrics, grain=prebound.grain_keys).dim_keys
@@ -454,7 +464,7 @@ def check_metrics_at_query_grain(prebound: PreboundQuery) -> None:
         if dm.is_dimension:
             continue
         root = dm.bound.value_key
-        blockers = row_refs_off_grain(root, dim_keys)
+        blockers = row_refs_off_grain(root, dim_keys, witness=witness)
         if not blockers:
             continue
         names = ", ".join(_key_display(k) for k in blockers)
@@ -724,7 +734,7 @@ def type_and_split_filters(
     def _typed(cj: ValueKey) -> Tuple[ValueKey, ConjunctTyping]:
         if not has_metric_position:
             return cj, type_position_conjunct(
-                cj, dim_keys=dim_keys, row_agg_set=row_agg_set, has_metric_position=False,
+                cj, dim_keys=dim_keys, witness=witness, row_agg_set=row_agg_set, has_metric_position=False,
             )
         grounded = ground_filter_constituents(cj, dim_keys=dim_keys, query_grain=query_grain)
         typing = type_filter_conjunct(
@@ -770,20 +780,6 @@ def _retyped_filter(
         grounded = bound_filter_from_key(typed[0][0]).model_copy(update={"row_restriction": bf.row_restriction})
         return [(grounded, text, typed[0][1])]
     return [(bf, text, max((ct for _, ct in typed), key=lambda ct: ct.stratum))]
-
-
-def type_order_positions(prebound: "PreboundQuery") -> None:
-    """Type every ORDER target (field / metric / typing error) — the same pass
-    ``build_environment`` runs; kept callable for compiler-synthesized sub-plans."""
-    dim_keys, row_agg_set = position_typing_context(prebound)
-    for spec in prebound.order_specs:
-        type_position_conjunct(
-            spec.bound.value_key,
-            dim_keys=dim_keys,
-            row_agg_set=row_agg_set,
-            has_metric_position=prebound.distinct_dimension_values is not False,
-            position="order",
-        )
 
 
 def check_computed_dim_name_collision(*, name: str, query_metric_collision: bool) -> None:
@@ -2199,9 +2195,11 @@ class ListTyping(BaseModel):
         return list_element_type(key, field_type=self.field_type, field_element=self.field_element)
 
 
-def _list_display(key: object) -> str:
-    """``L.value``, the element spelling of a list field; else the key's display."""
-    return f"{_operand_display(key)}.value" if isinstance(key, (FieldKey, FieldSqlKey)) else _operand_display(key)
+def _list_fix(*, kind: RemedyKind, key: object, op: Optional[str] = None, neutral: str) -> Dict[str, Any]:
+    """A list refusal's fix over ``key``: a typed remedy for a field, else the ``neutral`` wording."""
+    if isinstance(key, (FieldKey, FieldSqlKey)):
+        return {"remedies": [list_remedy(kind=kind, field=_operand_display(key), op=op)]}
+    return {"suggestion": neutral}
 
 
 def _check_native_lists(key: ValueKey, *, typing: ListTyping) -> None:
@@ -2268,12 +2266,15 @@ def _check_list_comparison(key: ArithmeticKey, *, typing: ListTyping) -> None:
     if key.op not in _SET_COMPARISONS:
         raise ListTypeError(
             summary=f"`{shown}` is a list, which has no order: it cannot be compared with {op}.",
-            suggestion=f"Compare whole lists with = or <>, or its elements through {_list_display(offender)}.",
+            **_list_fix(kind=RemedyKind.LIST_ORDERED_COMPARISON, key=offender,
+                        neutral="Compare whole lists with = or <>, or compare the list's elements."),
         )
     remedy = _LIST_COMPARISONS[key.op]
-    hint = (f"Test membership with {remedy}({shown}, x), compare it with another list, or compare its elements "
-            f"through {_list_display(offender)}.") if remedy else f"Compare its elements through {_list_display(offender)}."
-    raise ListTypeError(summary=f"`{shown}` is a list and cannot be compared with a scalar by {op}.", suggestion=hint)
+    fix = _list_fix(kind=RemedyKind.LIST_MEMBERSHIP, key=offender, op=remedy,
+                    neutral=f"Test membership with {remedy}(<list>, x), compare it with another list, or compare "
+                    f"the list's elements.") if remedy else _list_fix(
+        kind=RemedyKind.LIST_ELEMENT_COMPARISON, key=offender, neutral="Compare the list's elements.")
+    raise ListTypeError(summary=f"`{shown}` is a list and cannot be compared with a scalar by {op}.", **fix)
 
 
 def _check_comparable_sets(left: ValueKey, right: ValueKey, *, typing: ListTyping) -> None:
@@ -2305,8 +2306,9 @@ def _check_list_in(key: InKey, *, typing: ListTyping) -> None:
         field = _operand_display(key.field)
         raise ListTypeError(
             summary=f"`{field}` is a list and cannot be IN a list of scalars.",
-            suggestion=f"Use contains_any({field}, [...]), compare whole lists with {field} IN ([...], [...]), "
-            f"or filter {_list_display(key.field)} IN (...).",
+            **_list_fix(kind=RemedyKind.LIST_IN, key=key.field,
+                        neutral="Use contains_any(<list>, [...]), compare whole lists with <list> IN ([...], [...]), "
+                        "or filter the list's elements."),
         )
 
 
@@ -2361,7 +2363,8 @@ def _check_list_arguments(key: ScalarCallKey, *, typing: ListTyping) -> None:
         if typing.is_list(arg) and not (branch and i in returned):
             raise ListTypeError(
                 summary=f"{key.name}() does not take the list `{_operand_display(arg)}`.",
-                suggestion=f"Read its elements through {_list_display(arg)}, or use contains / length.",
+                **_list_fix(kind=RemedyKind.LIST_ARGUMENT, key=arg,
+                            neutral="Read the list's elements, or use contains / length."),
             )
 
 
@@ -2378,11 +2381,11 @@ def _check_list_aggregation(key: AggregateKey, *, typing: ListTyping) -> None:
             _check_known_elements(source, typing=typing, reading="counted as distinct sets")
         if agg in _LIST_SOURCE_AGGREGATIONS:
             return
-        remedy = f"{key.agg}({_list_display(source)})" if isinstance(source, (FieldKey, FieldSqlKey)) else None
         raise ListTypeError(
             summary=f"`{_operand_display(source)}` is a list: an aggregation over a list is only count or "
             f"count_distinct; {key.agg}() cannot take it.",
-            suggestion=f"Aggregate its elements: {remedy}." if remedy else "Aggregate the list's elements instead.",
+            **_list_fix(kind=RemedyKind.LIST_AGGREGATE, key=source, op=key.agg,
+                        neutral="Aggregate the list's elements instead."),
         )
     if list_valued(key, field_type=typing.field_type):
         source_type = value_type(source, field_type=typing.field_type)
@@ -2429,8 +2432,9 @@ def check_list_order_key(*, key: ValueKey, typing: ListTyping) -> None:
     """A list has no sort order."""
     if typing.is_list(key):
         raise ListTypeError(
-            summary=f"Order key {_list_display(key)} is a list, which has no sort order.",
-            suggestion="Order by a scalar field, or by length(...) of the list.",
+            summary=f"Order key {_operand_display(key)} is a list, which has no sort order.",
+            **_list_fix(kind=RemedyKind.LIST_ORDER_KEY, key=key,
+                        neutral="Order by a scalar field, or by length(...) of the list."),
         )
 
 
@@ -3143,6 +3147,7 @@ def build_environment(
     row_agg_set: frozenset,
     filter_typings: List[ConjunctTyping],
     homes: AggregateHomes,
+    witness: GrainWitness,
 ) -> ElaboratedQuery:
     """Assemble the typing environment for one typed, split prebound query."""
     query_grain = Grain.of(dim_keys)
@@ -3165,6 +3170,7 @@ def build_environment(
         return _VERDICT_OF[type_position_conjunct(
             root,
             dim_keys=dim_keys,
+            witness=witness,
             row_agg_set=row_agg_set,
             has_metric_position=prebound.distinct_dimension_values is not False,
             position="order",

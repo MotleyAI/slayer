@@ -34,7 +34,7 @@ from slayer.core.enums import DataType, RelationshipCardinality, JoinType
 from slayer.core.errors import (
     AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError,
 )
-from slayer.core.keys import Hop, hop_spelling, PathToken, KeyPath, EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, FillMemberKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key
+from slayer.core.keys import Hop, hop_spelling, PathToken, KeyPath, EdgeRole, child_edges, map_child_edges, is_attached_source, present_rows, without_present_rows, AttachedKey, CastKey, TRANSFORM_KINDS, WINDOW_OP, WindowKey, is_transform, transform_operands, is_slot_composite, display_token, is_framed_path, is_ranked_over_cells, token_anchor, AggregateKey, SourceMeasureKey, AggregateSource, Grain, ArithmeticKey, FieldKey, FieldSqlKey, InKey, LiteralKey, Phase, PREDICATE_COMPARISON_OPS, StarKey, TimeTruncKey, TransformKey, ValueKey, FillMemberKey, field_leaf, effective_root_grain, constituent_grain, attached_parameter_grain, substitute_value_keys, substitute_consumer_keys, walk_value_keys, is_kernel_requiring, is_ranked, restricts_own_rows, input_masked, split_top_level_and, window_kwarg_of, is_row_attach_root, attached_inputs, value_grain, NULL_SAFE_COMPARISON_OPS, NON_IDENTITY_KEY_FIELDS, spelled_key_field, operand_aggregates, operand_constituents, parameter_row_leaves, source_anchor_path, source_row_leaves, shift_offset_of, value_type, VALUE_KEY_TYPES, unanchored_leaves, cell_read_keys, written_grained_aggregates, without_defaulted_keys, anchor_token, is_reaggregation_key, ScalarCallKey, is_query_window, reroot_value_key, is_row_leaf
 from slayer.core.names import spelled_name
 from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
@@ -84,6 +84,7 @@ from slayer.engine.cardinality.relationship_safety import (
     is_untrusted_hop,
     mixes_untrusted_branch,
     untrusted_branch,
+    query_grain_witness,
     refuse_untrusted_inputs,
     safe_reachable,
 )
@@ -105,6 +106,8 @@ from slayer.engine.elaborate_env import (
     consumer_roots,
     uniform_coercions,
     ConsumerPosition,
+    GrainWitness,
+    every_grain_determines,
     row_refs_off_grain,
     is_dimension_transform_root,
     position_classes,
@@ -225,18 +228,20 @@ __all__ = [
 ]
 
 
-def _order_wrap_source(key: ValueKey, *, dim_keys: frozenset) -> Optional[Tuple[AggregateSource, tuple]]:
+def _order_wrap_source(
+    key: ValueKey, *, dim_keys: frozenset, witness: GrainWitness,
+) -> Optional[Tuple[AggregateSource, tuple]]:
     """(source, relationship path) of the MIN/MAX wrap a grouped ORDER BY row value needs, else ``None``."""
     if isinstance(key, TimeTruncKey):
         # Not a legal aggregate source; wrap its untruncated source (DATE_TRUNC is monotonic).
-        return _order_wrap_source(key.source, dim_keys=dim_keys)
+        return _order_wrap_source(key.source, dim_keys=dim_keys, witness=witness)
     if isinstance(key, (FieldKey, FieldSqlKey)):
         return key, key.path
     if not isinstance(key, EXPRESSION_SOURCE_KINDS) or any(
         isinstance(k, (AggregateKey, TransformKey, AttachedKey)) or is_transform(k) for k in walk_value_keys(key)
     ):
         return None
-    off_grain = row_refs_off_grain(key, dim_keys)
+    off_grain = row_refs_off_grain(key, dim_keys, witness=witness)
     if not off_grain:
         return None
     return key, next((p for p in map(source_anchor_path, off_grain) if p), ())
@@ -6117,6 +6122,101 @@ def _with_window_routing(
     return env.model_copy(update=update), routing.layer
 
 
+def _with_singleton_reads(env: ElaboratedStage, *, producer_registry: ProducerRegistry) -> ElaboratedStage:
+    """``env`` reading each singleton column a measure position reads outside an aggregation through an attached
+    value joined after aggregation: once per cell, NULL when the singleton has no row (semantics Axioms 3.1, 5)."""
+    prebound, scope, bundle = env.prebound, env.scope, env.bundle
+    host = scope.population
+    if host is None or prebound.distinct_dimension_values is False:
+        return env
+    dims = frozenset(prebound.grain_keys)
+    witness = query_grain_witness(scope=scope, bundle=bundle)
+    positions: List[ConsumerPosition] = [_filter_position(ct) for ct in env.filter_typings]
+    roots = [
+        *(dm.bound.value_key for dm in prebound.declared_metrics if not dm.is_dimension),
+        *(bf.value_key for bf, p in zip(prebound.bound_filters, positions, strict=True)
+          if _answer_phase(p) == "combined"),
+        *(sp.bound.value_key for sp in prebound.order_specs),
+    ]
+    by_home: Dict[KeyPath, List[ValueKey]] = {}
+    for leaf in dict.fromkeys(k for r in roots for k in _outside_aggregates(r, dims=dims)):
+        if not is_row_leaf(leaf) or not every_grain_determines(leaf, witness=witness):
+            continue
+        path = key_host_path(leaf)
+        at = next((path[:i] for i in range(len(path) + 1) if getattr(
+            walk_key_path(dataset=host, path=path[:i], bundle=bundle), "singleton", False)), None)
+        if at is not None:
+            by_home.setdefault(at, []).append(leaf)
+    if not by_home:
+        return env
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for at, leaves in by_home.items():
+        attach = _singleton_producer(leaves, at=at, env=env, producer_registry=producer_registry)
+        mapping.update({sub.original_key: sub.placeholder for sub in attach.substitutions})
+
+    def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
+        if p == "dimension" or _answer_phase(p) == "row":
+            return lambda *, key, **_: key
+        return lambda *, key, **_: _substituted_outside_aggregates(key, mapping=mapping, dims=dims)
+
+    return env.model_copy(update={"prebound": _substitute_prebound(
+        prebound, mapping, law=law, filter_positions=positions)})
+
+
+def _outside_aggregates(key: ValueKey, *, dims: FrozenSet[ValueKey]) -> Iterator[ValueKey]:
+    """``key``'s sub-keys outside its aggregations and its dimension values."""
+    if key in dims or isinstance(key, AggregateKey):
+        return
+    yield key
+    for c in key.children():
+        yield from _outside_aggregates(c, dims=dims)
+
+
+def _substituted_outside_aggregates(
+    key: ValueKey, *, mapping: Mapping[ValueKey, ValueKey], dims: FrozenSet[ValueKey],
+) -> ValueKey:
+    """``key`` with each sub-key of ``_outside_aggregates`` in ``mapping`` replaced."""
+    if key in dims or isinstance(key, AggregateKey):
+        return key
+    if key in mapping:
+        return mapping[key]
+    return cast(ValueKey, key.map_children(
+        lambda c: _substituted_outside_aggregates(c, mapping=mapping, dims=dims)))
+
+
+def _singleton_producer(
+    leaves: Sequence[ValueKey], *, at: KeyPath, env: ElaboratedStage, producer_registry: ProducerRegistry,
+) -> RegroupAttachPlan:
+    """A raw-row producer over the singleton at ``at`` reading ``leaves``, attached keyless after aggregation."""
+    scope, bundle = env.scope, env.bundle
+    assert scope.population is not None
+    home = walk_key_path(dataset=scope.population, path=at, bundle=bundle)
+    assert home is not None
+    home_bundle = bundle.rerooted(home)
+    local = [reroot_value_key(k, target_path=at) for k in leaves]
+    typing = _typing(scope=DatasetScope(population=home), bundle=home_bundle, producer_registry=producer_registry)
+    names = producer_column_names(0, len(local), home=home)
+    producer_prebound = PreboundQuery(
+        declared_metrics=[
+            DeclaredMetric(bound=BoundExpr(value_key=k), declared_name=n, public_name=n, datatype=typing.value_type(k),
+                           is_dimension=True)
+            for k, n in zip(local, names, strict=True)
+        ],
+        n_dims=len(names), distinct_dimension_values=False, mode_policy=env.prebound.mode_policy,
+    )
+    producer_plan = compile_synthesized(
+        prebound=producer_prebound, source_dataset=home.name, bundle=home_bundle,
+        scope=DatasetScope(population=home), stage_schemas=dict(env.stage_schemas),
+        producer_registry=producer_registry,
+        population=NoInheritedPopulation(reason="a singleton's one row, read by every cell"),
+    )
+    slots = list(producer_plan.projection)
+    return _minted(RegroupAttachPlan(
+        producer_plan=producer_plan, alias_hint=f"{home.name}_row", attach_phase="combined",
+    ), answers=[(k, slots[i], None) for i, k in enumerate(leaves)], producer_registry=producer_registry,
+        typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry))
+
+
 def _wrapped_window_orders(
     prebound: PreboundQuery, *, answers: FrozenSet[ValueKey],
 ) -> Tuple[List[OrderSpec], Dict[AggregateKey, AggregateHome]]:
@@ -6228,6 +6328,7 @@ def _route_top_level(
 ) -> _Routed:
     typed = env.prebound
     env, layer = _with_window_routing(env, producer_registry=producer_registry)
+    env = _with_singleton_reads(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     if prebound.fills:
         # Every producer of the stage, shifted ones included, reads the fills off its bundle.
@@ -6268,7 +6369,7 @@ def _route_top_level(
         population=population,
         evaluation=_EvaluationRows(stage=bundle.stage_anchor is not None),
     )
-    check_metrics_at_query_grain(typed)
+    check_metrics_at_query_grain(typed, witness=query_grain_witness(scope=scope, bundle=bundle))
     _assert_total_routing(regrouped.prebound, homes=regrouped.homes, inline=regrouped.inline)
     # The host's own aggregations are in measure position and its cells are supplied rows: every field mask, read
     # through its attached values.
@@ -6511,6 +6612,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
     order_wraps: set = set()
     host_dataset_for_wraps = scope.population
     grain_dim_keys = frozenset(prebound.grain_keys)
+    order_witness = query_grain_witness(scope=scope, bundle=bundle)
     for spec in order_specs:
         okey = spec.bound.value_key
         osid = projection.registry.find_by_key(okey)
@@ -6523,7 +6625,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
             continue
         if grain is None:
             continue  # raw-rows query -> split emission, no wrap needed
-        wrap = _order_wrap_source(okey, dim_keys=grain_dim_keys)
+        wrap = _order_wrap_source(okey, dim_keys=grain_dim_keys, witness=order_witness)
         if wrap is not None:
             src, path = wrap
             # ASC orders each group by its MIN, DESC by its MAX.

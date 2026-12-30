@@ -1,4 +1,4 @@
-"""In-process CLI invocation for tests (DEV-1815).
+"""In-process CLI invocation for tests.
 
 Replaces ``subprocess.run([sys.executable, "-m", "slayer.cli", ...])`` for
 argparse-plumbing tests: spawning a Python process just to parse args costs
@@ -11,15 +11,22 @@ retained elsewhere to cover the console-script/process boundary.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
+import re
 import sys
 import traceback
+import warnings
+from collections.abc import Generator
 from contextlib import redirect_stderr, redirect_stdout
 
 from pydantic import BaseModel
 
 from slayer.cli import main
+
+#: A line in Python's warning form: ``<file>:<line>: <Category>: <text>``.
+PYTHON_WARNING_FORM = re.compile(r":\d+: \w*Warning: ")
 
 
 class CliResult(BaseModel):
@@ -66,3 +73,17 @@ def run_cli_in_process(
         os.environ.clear()
         os.environ.update(old_environ)
     return CliResult(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+
+@contextlib.contextmanager
+def python_warning_display(action: str = "default") -> Generator[None]:
+    """Warnings shown as a ``python`` process shows them, in Python's form on the current stderr, not pytest's."""
+
+    def show(message, category, filename, lineno, file=None, line=None) -> None:  # noqa: ANN001 — showwarning's signature
+        del file
+        sys.stderr.write(warnings.formatwarning(message, category, filename, lineno, line))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter(action)  # pyright: ignore[reportArgumentType]
+        warnings.showwarning = show
+        yield

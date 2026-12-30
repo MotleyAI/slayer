@@ -39,6 +39,7 @@ def _missing_driver(
     return MissingDriverError(
         datasource_name=datasource.name, ds_type=datasource.type, missing=missing,
         hint=_hint(facts, missing=missing, bundled=bundled), detail=str(exc),
+        install_extra=facts.install_extra if bundled else None,
     )
 
 

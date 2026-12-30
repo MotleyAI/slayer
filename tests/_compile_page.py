@@ -2,7 +2,8 @@
 
 A titled ``yaml`` / ``json`` block (```` ```yaml title="retail.ossie.yaml" ````) is a file the commands read. A shell
 block holds at most one ``slayer compile`` command (``uvx --from <spec>`` and ``cat <file> |`` may lead it); the next
-block is its output: ``sql`` for the SQL it prints, ``text`` for the one error line it fails with.
+block is its output: ``sql`` for the SQL it prints, ``text`` for the one error line it fails with. A shell block right
+after a ``<!-- compile-check: no-output -->`` line shows a command without its output, and is not run.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ OUTPUT_LANGS = frozenset({"sql", "text"})
 _FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^`]*)$")
 _TITLE = re.compile(r'title="(?P<title>[^"]+)"')
 _COMPILE = re.compile(r"(?:^|\s)slayer\s+compile(?:\s|$)")
+NO_OUTPUT = "<!-- compile-check: no-output -->"
 
 
 class Fence(BaseModel):
@@ -30,6 +32,8 @@ class Fence(BaseModel):
     lang: str
     title: str | None
     body: str
+    #: Marked as shown without its output.
+    no_output: bool = False
 
 
 class Command(BaseModel):
@@ -52,27 +56,40 @@ def fences(text: str) -> list[Fence]:
         while j < len(lines) and not close.match(lines[j]):
             j += 1
         title = _TITLE.search(info)
+        above = next((line.strip() for line in reversed(lines[:i]) if line.strip()), "")
         out.append(Fence(line=i + 1, lang=(info.split() or [""])[0].strip("{}.").lower(),
                          title=title["title"] if title else None,
-                         body="\n".join(line[indent:] for line in lines[i + 1:j])))
+                         body="\n".join(line[indent:] for line in lines[i + 1:j]), no_output=above == NO_OUTPUT))
         i = j + 1
     return out
 
 
 def _logical_lines(fence: Fence) -> list[tuple[int, str]]:
-    """The block's commands, continuation lines joined, prompts dropped, with their page lines."""
+    """The block's commands, continuation lines and lines inside an open quote joined, prompts dropped, with their
+    page lines."""
     out: list[tuple[int, str]] = []
     pending: tuple[int, str] | None = None
+    quoted = False
     for offset, raw in enumerate(fence.body.splitlines(), start=fence.line + 1):
-        text = raw.strip().removeprefix("$ ")
+        text = raw.strip() if quoted else raw.strip().removeprefix("$ ")
         start, joined = pending if pending is not None else (offset, "")
-        joined = f"{joined} {text.removesuffix(chr(92)).strip()}".strip()
-        pending = (start, joined) if text.endswith("\\") else None
+        joined = f"{joined}\n{text}" if quoted else f"{joined} {text.removesuffix(chr(92)).strip()}".strip()
+        quoted = _quote_open(joined)
+        pending = (start, joined) if quoted or text.endswith("\\") else None
         if pending is None and joined:
             out.append((start, joined))
     if pending is not None:
         out.append((pending[0], f"{pending[1]} \\"))
     return out
+
+
+def _quote_open(text: str) -> bool:
+    """Whether ``text`` ends inside a quoted string."""
+    try:
+        shlex.split(text, comments=True)
+    except ValueError:
+        return True
+    return False
 
 
 def _command(line: int, text: str) -> Command | str:
@@ -115,7 +132,7 @@ def checked_commands(text: str) -> list[tuple[Command, Fence]]:
     blocks = fences(text)
     out = []
     for n, fence in enumerate(blocks):
-        if fence.lang not in SHELL_LANGS:
+        if fence.lang not in SHELL_LANGS or fence.no_output:
             continue
         for line, joined in _logical_lines(fence):
             command = _command(line, joined) if _COMPILE.search(joined) else None
@@ -135,6 +152,10 @@ def page_failures(path: str, text: str) -> list[str]:
                 (workdir / fence.title).write_text(fence.body + "\n", encoding="utf-8")
         for n, fence in enumerate(blocks):
             if fence.lang not in SHELL_LANGS:
+                continue
+            if fence.no_output:
+                if n + 1 < len(blocks) and blocks[n + 1].lang in OUTPUT_LANGS:
+                    failures.append(f"{path}:{fence.line}: marked no-output, but an output block follows")
                 continue
             found = [(line, joined) for line, joined in _logical_lines(fence) if _COMPILE.search(joined)]
             if len(found) > 1:

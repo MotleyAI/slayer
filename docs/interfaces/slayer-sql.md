@@ -387,7 +387,8 @@ To run SLayer SQL from Python, see
 
 - **A rollup total is computed from the rows,** not averaged from the group values.
 - **`SUM`, `MIN` and `MAX` over a decimal field keep every digit.** `AVG` returns a float.
-- **Through MCP, a statement without its own `LIMIT` returns 20 rows.** A warning says when there are more.
+- **Through MCP, a statement without its own `LIMIT` returns 20 rows.** A warning says when there are more. A reply
+  over 20,000 characters is cut by whole rows, even with a `LIMIT`.
 - **A window over aggregates sees only the groups `HAVING` keeps,** and every grouping set's rows together.
 - **A look-back still reads rows `WHERE` drops.** `change(m)` with `WHERE` from 1981 on compares 1981 with 1980.
 

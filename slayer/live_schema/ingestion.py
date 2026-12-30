@@ -30,11 +30,12 @@ from slayer.core.models import (
     DatasourceConfig,
     DatasetRelationship,
     SlayerDataset,
+    denoted_column,
     is_key_set_unique,
     sanitize_dataset_name,
 )
 from slayer.core.relationship_edges import edge_reference
-from slayer.core.names import name_taken
+from slayer.core.names import name_taken, quoted_name
 from slayer.core.query import extract_variable_refs
 from slayer.core.syntax import entity_segments
 from slayer.core.time_spine import default_time_field
@@ -54,9 +55,9 @@ from slayer.database.client import (
     sql_dataset_trial_query,
 )
 from slayer.sql.dialects import UNTYPED_LIST_TYPES, SqlDialect, dialect_for_ds_type
-from slayer.sql.naming import render_table_name
+from slayer.sql.naming import column_spelling, render_table_name
 from slayer.sql.ossie_source import ossie_source
-from slayer.sql.dialects.schema_names import schema_name_key
+from slayer.sql.dialects.schema_names import denoted_live, denoted_live_column, schema_name_key
 from slayer.sql.dialects.reflection import (
     NameEquality,
     ReflectedColumn,
@@ -178,14 +179,22 @@ def _fk_groups(
     return result
 
 
-def _key_sets(keys: TableKeys) -> list[list[str]]:
-    """Every key set of a table: its primary key, then its unique keys."""
-    return ([keys.primary_key] if keys.primary_key else []) + keys.unique_key_sets
+def _key_sets(keys: TableKeys, *, dialect: SqlDialect | None) -> list[list[str]]:
+    """Every key set of a table by exact live name: its primary key, then its unique keys."""
+    sets = ([keys.primary_key] if keys.primary_key else []) + keys.unique_key_sets
+    return [[denoted_live(n, dialect=dialect) for n in key] for key in sets]
 
 
 def _logical_field_name(live_name: str) -> str:
     """A live column's field name: ``_count`` would shadow the COUNT(*) alias."""
     return "count_col" if live_name == "_count" else live_name
+
+
+def _column_fields(columns: Sequence[ReflectedColumn | IntrospectedColumn], *, dialect: SqlDialect | None,
+                   ) -> list[tuple[str, str]]:
+    """Each live column's exact name and its field's name, in column order."""
+    names = case_distinct_names([_logical_field_name(c.name) for c in columns])
+    return [(denoted_live_column(c.name, quoted=c.quoted, dialect=dialect), n) for c, n in zip(columns, names)]
 
 
 class _Unread:
@@ -212,6 +221,7 @@ async def _generate_relationships(
     dataset_name_by_table: dict[str, str] | None = None,
     ref: SchemaRef | None = None,
     keys_by_table: dict[str, TableKeys] | None = None,
+    fields_by_table: dict[str, dict[str, str] | None] | None = None,
     default_schema: str | None | _Unread = _UNREAD,
     lost: list[TableKeyReadFailure] | None = None,
     ctx: SchemaContext | None = None,
@@ -220,24 +230,22 @@ async def _generate_relationships(
 
     ``schema`` names the table's schema (``ref`` locates it, default: that name alone). Relationships name the
     DATASET (via ``dataset_name_by_table``); a target with no dataset is dropped. ``keys_by_table`` memoizes each
-    table's keys across calls; ``default_schema`` is read when not given; ``lost`` collects each key read that fails;
-    names compare by ``ctx`` (read when not given).
+    table's keys across calls, ``fields_by_table`` each table's field names by exact live column name;
+    ``default_schema`` is read when not given; ``lost`` collects each key read that fails; names compare by ``ctx``
+    (read when not given).
     """
     resolved_default, ctx = await _relationship_context(client, default_schema=default_schema, ctx=ctx)
     if ref is None and schema is not None:
         ref = SchemaRef(location=SchemaLocation(name=schema))
     cache = keys_by_table if keys_by_table is not None else {}
+    fields_cache: dict[str, dict[str, str] | None] = fields_by_table if fields_by_table is not None else {}
+    dialect = dialect_of(client)
+
+    async def fields_of(table: str) -> dict[str, str] | None:
+        return await _cached_fields(client=client, table=table, ref=ref, cache=fields_cache)
 
     async def keys_of(table: str) -> TableKeys:
-        if table not in cache:
-            cache[table] = await reflect_table_keys(client=client, table_name=table, ref=ref)
-            if lost is not None:
-                location = table_location(table, ref)
-                lost.extend(
-                    TableKeyReadFailure(location=location, read=f.read, error=f.error)
-                    for f in cache[table].failed_reads
-                )
-        return cache[table]
+        return await _cached_keys(client=client, table=table, ref=ref, cache=cache, lost=lost)
 
     source_keys = await keys_of(source_table)
     groups = _fk_groups(
@@ -255,30 +263,72 @@ async def _generate_relationships(
         # Dataset names strip `__`, so the live name is not always the dataset name; ``None``: the target collided
         # on sanitization and was never ingested.
         target_name = ref_table if dataset_name_by_table is None else dataset_name_by_table.get(ref_table)
-        signature = (ref_table, tuple(pairs))
+        exact = [(denoted_live(s, dialect=dialect), denoted_live(t, dialect=dialect)) for s, t in pairs]
+        signature = (ref_table, tuple(exact))
         if target_name is None or signature in seen_signatures:
             continue
         seen_signatures.add(signature)
+        source_fields, target_fields = await fields_of(source_table), await fields_of(ref_table)
+        if source_fields is None or target_fields is None:
+            continue
         relationships.append(_fk_relationship(
-            to=target_name, pairs=pairs, source_keys=source_keys, target_keys=await keys_of(ref_table),
+            to=target_name, pairs=exact, source=_KeyedTable(keys=source_keys, fields=source_fields),
+            target=_KeyedTable(keys=await keys_of(ref_table), fields=target_fields), dialect=dialect,
         ))
     return relationships
 
 
+async def _cached_fields(*, client: SqlClient, table: str, ref: SchemaRef | None,
+                         cache: dict[str, dict[str, str] | None]) -> dict[str, str] | None:
+    """``table``'s field names by exact live column name, read once into ``cache``; ``None``: its columns are
+    unreadable, so it is never ingested."""
+    if table not in cache:
+        dialect = dialect_of(client)
+        try:
+            columns = await reflect_columns(client=client, table_name=table, ref=ref)
+        except Exception:  # noqa: BLE001 — an unreadable table is never ingested
+            logger.warning("table %r: its columns cannot be read; no relationship to it", table, exc_info=True)
+            cache[table] = None
+        else:
+            cache[table] = dict(_column_fields(_own_columns(columns, dialect=dialect), dialect=dialect))
+    return cache[table]
+
+
+async def _cached_keys(*, client: SqlClient, table: str, ref: SchemaRef | None, cache: dict[str, TableKeys],
+                       lost: list[TableKeyReadFailure] | None) -> TableKeys:
+    """``table``'s keys, read once into ``cache``; each failed read is appended to ``lost``."""
+    if table not in cache:
+        cache[table] = await reflect_table_keys(client=client, table_name=table, ref=ref)
+        if lost is not None:
+            location = table_location(table, ref)
+            lost.extend(TableKeyReadFailure(location=location, read=f.read, error=f.error)
+                        for f in cache[table].failed_reads)
+    return cache[table]
+
+
+class _KeyedTable(BaseModel):
+    """One side of an FK: the table's keys, and its field names by exact live column name."""
+
+    keys: TableKeys
+    fields: dict[str, str]
+
+
 def _fk_relationship(
-    *, to: str, pairs: list[tuple[str, str]], source_keys: TableKeys, target_keys: TableKeys,
+    *, to: str, pairs: list[tuple[str, str]], source: _KeyedTable, target: _KeyedTable, dialect: SqlDialect | None,
 ) -> DatasetRelationship:
-    """The relationship one FK group spells, its cardinality from both sides' unique keys."""
+    """The relationship one FK group spells (``pairs`` by exact live column name), its cardinality from both sides'
+    unique keys."""
     cardinality = infer_structural_cardinality(
-        source_unique=is_key_set_unique(key_fields=[s for s, _ in pairs], unique_key_sets=_key_sets(source_keys)),
+        source_unique=is_key_set_unique(key_fields=[s for s, _ in pairs],
+                                        unique_key_sets=_key_sets(source.keys, dialect=dialect)),
         target_verified_unique=is_key_set_unique(
-            key_fields=[t for _, t in pairs], unique_key_sets=_key_sets(target_keys),
+            key_fields=[t for _, t in pairs], unique_key_sets=_key_sets(target.keys, dialect=dialect),
         ),
     )
     return DatasetRelationship(
         to=to,
-        from_columns=[_logical_field_name(s) for s, _ in pairs],
-        to_columns=[_logical_field_name(t) for _, t in pairs],
+        from_columns=[source.fields[s] for s, _ in pairs],
+        to_columns=[target.fields[t] for _, t in pairs],
         cardinality=cardinality,
     )
 
@@ -311,14 +361,25 @@ async def _introspect_table_columns(
     """Introspect the table's own columns; ``primary_key`` defaults to the table's reflected one."""
     if primary_key is None:
         primary_key = (await reflect_table_keys(client=client, table_name=table_name, ref=ref)).primary_key
-    pk_columns = set(primary_key)
-    # Dotted names (BigQuery STRUCT subfields, quoted dotted identifiers) cannot be dataset fields.
-    columns = [
-        _introspected_field(col, name=col.name, primary_key=col.name in pk_columns)
-        for col in await reflect_columns(client=client, table_name=table_name, ref=ref)
-        if "." not in col.name
-    ]
+    dialect = dialect_of(client)
+    pk_columns = {denoted_live(n, dialect=dialect) for n in primary_key}
+    reflected = _own_columns(await reflect_columns(client=client, table_name=table_name, ref=ref), dialect=dialect)
+    columns = [_introspected_field(col, name=col.name, primary_key=denoted_live_column(
+        col.name, quoted=col.quoted, dialect=dialect) in pk_columns) for col in reflected]
     return [await _inferred_elements(c, client=client, table_name=table_name, ref=ref) for c in columns]
+
+
+def _own_columns(columns: list[ReflectedColumn], *, dialect: SqlDialect) -> list[ReflectedColumn]:
+    """``columns`` less each STRUCT subfield the dialect reports as one (``parent.child``, after its parent)."""
+    if not dialect.reflects_struct_subfields:
+        return columns
+    seen: set[str] = set()
+    out: list[ReflectedColumn] = []
+    for col in columns:
+        if "." not in col.name or col.name.rsplit(".", 1)[0] not in seen:
+            out.append(col)
+        seen.add(col.name)
+    return out
 
 
 def _reads_elements(field: IntrospectedColumn, *, dialect: SqlDialect) -> bool:
@@ -560,14 +621,14 @@ def _fields_to_dataset(
     ``unique_keys`` (live column names); ``enforces_keys``: the database enforces them, recorded as ``enforced_keys``
     (the primary key only when every member of the reflected ``primary_key`` is a field)."""
     cols: list[DatasetField] = []
-    field_of: dict[str, str] = {}
-    for col, field_name in zip(fields, case_distinct_names([_logical_field_name(c.name) for c in fields])):
+    column_fields = _column_fields(fields, dialect=dialect)
+    field_of = dict(column_fields)
+    for col, (_, field_name) in zip(fields, column_fields):
         fmt = _ingested_format(col)
         cols.append(
             DatasetField(
                 name=field_name,
-                # A quoted lower-case Snowflake / Oracle column names itself exactly.
-                expression=exp.to_identifier(col.name, quoted=True).sql() if col.quoted else col.name,
+                expression=_column_expression(col, field_name=field_name, dialect=dialect),
                 datatype=col.type,
                 element_type=(col.element_type or DataType.OPAQUE) if col.type is DataType.ARRAY else None,
                 db_type=col.db_type,
@@ -575,11 +636,11 @@ def _fields_to_dataset(
                 description=col.comment,
             )
         )
-        field_of[col.name] = field_name
 
     primary, unique, keys = _ingested_keys(fields, field_of=field_of, unique_keys=unique_keys,
-                                           primary_key=primary_key)
-    not_null = {field_of[c.name] for c in fields if c.nullable is False}
+                                           primary_key=primary_key, dialect=dialect)
+    not_null = {field_of[denoted_live_column(c.name, quoted=c.quoted, dialect=dialect)]
+                for c in fields if c.nullable is False}
     return SlayerDataset(
         name=name,
         source=ossie_source(sql_table, dialect=dialect) if sql_table is not None else None,
@@ -597,6 +658,14 @@ def _fields_to_dataset(
     ).read_on(dialect)
 
 
+def _column_expression(col: IntrospectedColumn, *, field_name: str, dialect: SqlDialect | None) -> str | None:
+    """The expression of field ``field_name`` for live column ``col``: none when the name denotes the column, else
+    the column's spelling (a quoted name exactly)."""
+    if col.quoted:
+        return quoted_name(str(col.name))
+    return None if field_name == col.name else column_spelling(str(col.name), dialect=dialect)
+
+
 def _ingested_format(col: IntrospectedColumn) -> NumberFormat | None:
     if col.is_float:
         return NumberFormat(type=NumberFormatType.FLOAT)
@@ -604,12 +673,16 @@ def _ingested_format(col: IntrospectedColumn) -> NumberFormat | None:
 
 
 def _ingested_keys(fields: list[IntrospectedColumn], *, field_of: dict[str, str], unique_keys: Sequence[Sequence[str]],
-                   primary_key: Sequence[str]) -> tuple[list[str], list[list[str]], list[list[str]]]:
-    """The primary key, the other unique keys, and the keys to record as enforced, in field names."""
-    primary = [field_of[c.name] for c in fields if c.primary_key]
-    unique = [[field_of[n] for n in key] for key in unique_keys if key and all(n in field_of for n in key)]
+                   primary_key: Sequence[str], dialect: SqlDialect | None,
+                   ) -> tuple[list[str], list[list[str]], list[list[str]]]:
+    """The primary key, the other unique keys, and the keys to record as enforced, in field names; ``field_of``
+    maps each column's exact live name to its field."""
+    primary = [field_of[denoted_live_column(c.name, quoted=c.quoted, dialect=dialect)] for c in fields if c.primary_key]
+    exact_keys = [[denoted_live(n, dialect=dialect) for n in key] for key in unique_keys]
+    unique = [[field_of[n] for n in key] for key in exact_keys if key and all(n in field_of for n in key)]
     unique = [k for k in unique if k != primary]
-    keys = ([primary] if primary and set(primary_key) <= set(field_of) else []) + unique
+    keys = ([primary] if primary and {denoted_live(n, dialect=dialect) for n in primary_key} <= set(field_of)
+            else []) + unique
     return primary, unique, keys
 
 
@@ -888,6 +961,7 @@ async def _build_one_dataset(
     dataset_name_by_table: dict[str, str] | None = None,
     internal_tool: str | None = None,
     keys_by_table: dict[str, TableKeys] | None = None,
+    fields_by_table: dict[str, dict[str, str] | None] | None = None,
     default_schema: str | None | _Unread = _UNREAD,
     lost: list[TableKeyReadFailure] | None = None,
     ctx: SchemaContext | None = None,
@@ -895,11 +969,18 @@ async def _build_one_dataset(
     """Introspect one live object into a dataset; raises on failure.
 
     A set ``internal_tool`` builds it ``hidden`` with a ``meta.internal_table`` breadcrumb.
-    ``keys_by_table`` memoizes each table's keys across the schema's objects; ``lost`` collects failed key reads.
+    ``keys_by_table`` and ``fields_by_table`` memoize each table's keys and field names across the schema's objects;
+    ``lost`` collects failed key reads.
     """
     table = obj.live_name
     sql_table = ref.qualify(table, dialect=dialect_of(client))
     keys_by_table = keys_by_table if keys_by_table is not None else {}
+    fields_by_table = fields_by_table if fields_by_table is not None else {}
+    keys = await _cached_keys(client=client, table=table, ref=ref, cache=keys_by_table, lost=lost)
+    columns = await _introspect_table_columns(
+        client=client, table_name=table, ref=ref, primary_key=keys.primary_key,
+    )
+    fields_by_table[table] = dict(_column_fields(columns, dialect=dialect_of(client)))
     dataset_relationships = await _generate_relationships(
         client=client,
         source_table=table,
@@ -908,13 +989,10 @@ async def _build_one_dataset(
         dataset_name_by_table=dataset_name_by_table,
         ref=ref,
         keys_by_table=keys_by_table,
+        fields_by_table=fields_by_table,
         default_schema=default_schema,
         lost=lost,
         ctx=ctx,
-    )
-    keys = keys_by_table[obj.name]
-    columns = await _introspect_table_columns(
-        client=client, table_name=table, ref=ref, primary_key=keys.primary_key,
     )
     columns = await _sqlite_probe_integer_columns(client=client, sql_table=sql_table, columns=columns)
     meta = {"internal_table": internal_tool} if internal_tool else None
@@ -985,6 +1063,7 @@ async def _scan_one_schema(
     skipped: list[SkippedTable] = []
     internal_tables: list[InternalTable] = []
     keys_by_table: dict[str, TableKeys] = {}
+    fields_by_table: dict[str, dict[str, str] | None] = {}
     lost: list[TableKeyReadFailure] = []
     default_schema: str | None | _Unread = _UNREAD
     try:
@@ -1006,6 +1085,7 @@ async def _scan_one_schema(
                     dataset_name_by_table=name_by_object,
                     internal_tool=None if surface_internals else tool,
                     keys_by_table=keys_by_table,
+                    fields_by_table=fields_by_table,
                     default_schema=default_schema,
                     lost=lost,
                     ctx=ctx,
@@ -1401,6 +1481,7 @@ def _merge_one_field(
     dataset_name: str,
     sqlite_widen_enabled: bool,
     time_axis: bool = False,
+    dialect: SqlDialect | None = None,
 ) -> tuple[DatasetField, bool, bool]:
     """Merge one persisted field against its fresh one → ``(merged, did_widen, described)``;
     ``time_axis``: the field is its dataset's default time dimension, never re-typed to a time of day."""
@@ -1413,7 +1494,7 @@ def _merge_one_field(
     described = False
     if fresh_col is not None:
         retyped = None
-        if _reads(persisted_col, fresh_col):
+        if _reads(persisted_col, fresh_col, dialect=dialect):
             retyped = (_retyped_list(persisted=merged_col, fresh=fresh_col)
                        or _retyped_instant(persisted=merged_col, fresh=fresh_col)
                        or (None if time_axis else _retyped_time_of_day(persisted=merged_col, fresh=fresh_col)))
@@ -1438,32 +1519,56 @@ class _FieldsMerge(BaseModel):
     metadata_changed: bool = False
 
 
-def _spelling(field: DatasetField) -> str:
-    return field.physical_name if field.is_base else field.name
+def _spelling(field: DatasetField, *, dialect: SqlDialect | None) -> str:
+    """The exact name of the column a base field reads on ``dialect``; any other field's name."""
+    return field.column_name(dialect) if field.is_base else field.name
 
 
-def _reads(persisted_col: DatasetField, fresh_col: DatasetField) -> bool:
+def _persisted_live_names(persisted: SlayerDataset, *, dialect: SqlDialect | None) -> dict[str, str]:
+    """Each stored field's live column by exact name: the column a base field reads, unless another field named
+    like that column reads it too (or computes it); else the column the field's name denotes."""
+    reads = {c.name: _spelling(c, dialect=dialect) for c in persisted.fields if c.is_base}
+    denotes = {c.name: denoted_column(c.name, dialect=dialect) for c in persisted.fields}
+
+    def yields(field: str, column: str) -> bool:
+        return any(other != field and named == column and reads.get(other, column) == column
+                   for other, named in denotes.items())
+
+    out: dict[str, str] = {}
+    for c in persisted.fields:
+        column = reads.get(c.name, denotes[c.name])
+        out[c.name] = denotes[c.name] if yields(c.name, column) else column
+    return out
+
+
+def _reads(persisted_col: DatasetField, fresh_col: DatasetField, *, dialect: SqlDialect | None) -> bool:
     """Whether ``persisted_col`` reads the live column ``fresh_col``: key metadata describes only that one."""
-    return persisted_col.is_base and persisted_col.physical_name == _spelling(fresh_col)
+    return persisted_col.is_base and _spelling(persisted_col, dialect=dialect) == _spelling(fresh_col, dialect=dialect)
 
 
-def _live_key_lands_whole(*, persisted: SlayerDataset, fresh: SlayerDataset, live_name: dict[str, str]) -> bool:
+def _covered(field: DatasetField, *, covered: set[str], dialect: SqlDialect | None) -> bool:
+    """Whether the live column of fresh ``field`` is already a stored field's live column."""
+    return _spelling(field, dialect=dialect) in covered
+
+
+def _live_key_lands_whole(*, persisted: SlayerDataset, fresh: SlayerDataset, covered: set[str],
+                          dialect: SqlDialect | None) -> bool:
     """Whether a keyless dataset takes the live primary key: each member is a stored base field reading it, or new."""
     if persisted.primary_key:
         return False
-    readers = {c.physical_name for c in persisted.fields if c.is_base}
-    matched = {c.name for c in persisted.fields} | set(live_name.values())
+    readers = {_spelling(c, dialect=dialect) for c in persisted.fields if c.is_base}
     key = [c for c in fresh.fields if c.name in fresh.primary_key]
     return bool(key) and all(
-        _spelling(c) in readers or (c.name not in matched and _spelling(c) not in matched) for c in key
+        _spelling(c, dialect=dialect) in readers or not _covered(c, covered=covered, dialect=dialect) for c in key
     )
 
 
 def _merge_persisted_fields(
     *, persisted: SlayerDataset, fresh: SlayerDataset, live_name: dict[str, str], sqlite_widen_enabled: bool,
+    dialect: SqlDialect | None,
 ) -> _FieldsMerge:
     """Each persisted field merged with the live column of its spelling."""
-    fresh_by_spelling = {_spelling(c): c for c in fresh.fields}
+    fresh_by_spelling = {_spelling(c, dialect=dialect): c for c in fresh.fields}
     axis = default_time_field(persisted)
     out = _FieldsMerge(fields=[])
     for persisted_col in persisted.fields:
@@ -1474,8 +1579,9 @@ def _merge_persisted_fields(
             dataset_name=persisted.name,
             sqlite_widen_enabled=sqlite_widen_enabled,
             time_axis=axis is not None and axis.name == persisted_col.name,
+            dialect=dialect,
         )
-        if fresh_col is not None and _reads(persisted_col, fresh_col):
+        if fresh_col is not None and _reads(persisted_col, fresh_col, dialect=dialect):
             out.reading[fresh_col.name] = merged_col.name
         out.fields.append(merged_col)
         if described:
@@ -1485,7 +1591,8 @@ def _merge_persisted_fields(
     return out
 
 
-def _case_free_new_fields(fields: list[DatasetField], *, taken: list[str], dataset: str) -> list[DatasetField]:
+def _case_free_new_fields(fields: list[DatasetField], *, taken: list[str], dataset: str,
+                          dialect: SqlDialect | None) -> list[DatasetField]:
     """``fields``, each whose name a dataset name takes in another case renamed ``<name>_<n>`` (smallest free n)."""
     out: list[DatasetField] = []
     for field in fields:
@@ -1495,7 +1602,9 @@ def _case_free_new_fields(fields: list[DatasetField], *, taken: list[str], datas
         if name != field.name:
             logger.warning("dataset %r: live column %r differs from a dataset name only in case; ingested as %r",
                            dataset, field.name, name)
-            field = field.model_copy(update={"name": name, "expression": field.expression or field.name})
+            expression = field.expression if field.expression is not None else column_spelling(
+                field.name, dialect=dialect)
+            field = field.model_copy(update={"name": name, "expression": expression})
         taken.append(name)
         out.append(field)
     return out
@@ -1506,30 +1615,27 @@ def _additive_merge_existing(
     persisted: SlayerDataset,
     fresh: SlayerDataset,
     sqlite_widen_enabled: bool = False,
+    dialect: SqlDialect | None = None,
 ) -> AdditiveMergeResult:
     """Merge ``fresh`` into ``persisted`` additively: existing entries are never overwritten.
 
     Exceptions: SQLite INT→DOUBLE/TEXT widening, a TEXT field re-typed to its live list, empty-field
     gap-fills, and a non-None ``source_kind`` refresh.
     """
-    persisted_names = {c.name for c in persisted.fields}
-    # A live column matches the persisted field it is the physical spelling of, else the one named like it.
-    live_name = {
-        c.name: c.physical_name if c.is_base and c.physical_name not in persisted_names - {c.name} else c.name
-        for c in persisted.fields
-    }
+    live_name = _persisted_live_names(persisted, dialect=dialect)
+    covered = set(live_name.values())
     # The primary key is gap-filled whole or not at all; a key the dataset has is never changed.
-    fill_key = _live_key_lands_whole(persisted=persisted, fresh=fresh, live_name=live_name)
+    fill_key = _live_key_lands_whole(persisted=persisted, fresh=fresh, covered=covered, dialect=dialect)
     field_merge = _merge_persisted_fields(
         persisted=persisted, fresh=fresh, live_name=live_name, sqlite_widen_enabled=sqlite_widen_enabled,
+        dialect=dialect,
     )
     merged_fields = field_merge.fields
 
-    matched = persisted_names | set(live_name.values())
-    fresh_new = [c for c in fresh.fields if c.name not in matched and _spelling(c) not in matched]
+    fresh_new = [c for c in fresh.fields if not _covered(c, covered=covered, dialect=dialect)]
     new_cols = _case_free_new_fields(
         fresh_new, taken=[*(c.name for c in merged_fields), *(m.name for m in persisted.metrics if m.name)],
-        dataset=persisted.name,
+        dataset=persisted.name, dialect=dialect,
     )
     merged_fields.extend(new_cols)
     new_field_names = [c.name for c in new_cols]
@@ -1540,9 +1646,10 @@ def _additive_merge_existing(
         persisted=persisted, fresh=fresh
     )
     enforced_keys = _merged_enforced_keys(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
-                                          declared=[*([primary_key] if primary_key else []), *unique_keys])
+                                          declared=[*([primary_key] if primary_key else []), *unique_keys],
+                                          dialect=dialect)
     enforced_not_null = _merged_enforced_not_null(persisted=persisted, fresh=fresh, merged_fields=merged_fields,
-                                                  primary_key=primary_key, unique_keys=unique_keys)
+                                                  primary_key=primary_key, unique_keys=unique_keys, dialect=dialect)
     metadata_changed = (relationships_metadata_changed or enforced_keys != persisted.enforced_keys
                         or enforced_not_null != persisted.enforced_not_null
                         or (primary_key, unique_keys) != (persisted.primary_key, persisted.unique_keys))
@@ -1600,12 +1707,12 @@ def _merged_keys(*, persisted: SlayerDataset, fresh: SlayerDataset, reading: dic
 
 def _merged_enforced_keys(
     *, persisted: SlayerDataset, fresh: SlayerDataset, merged_fields: list[DatasetField],
-    declared: list[list[str]],
+    declared: list[list[str]], dialect: SqlDialect | None,
 ) -> list[list[str]]:
     """``persisted``'s enforced keys plus each fresh one that names a ``declared`` key of the merged fields; none
     removed."""
-    columns = {c.name: c.physical_name for c in merged_fields if c.is_base}
-    live = {c.name: _spelling(c) for c in fresh.fields}
+    columns = {c.name: _spelling(c, dialect=dialect) for c in merged_fields if c.is_base}
+    live = {c.name: _spelling(c, dialect=dialect) for c in fresh.fields}
     out = [list(k) for k in persisted.enforced_keys]
     for key in fresh.enforced_keys:
         enforced = sorted(live.get(n, n) for n in key)
@@ -1618,16 +1725,16 @@ def _merged_enforced_keys(
 
 def _merged_enforced_not_null(
     *, persisted: SlayerDataset, fresh: SlayerDataset, merged_fields: list[DatasetField], primary_key: list[str],
-    unique_keys: list[list[str]],
+    unique_keys: list[list[str]], dialect: SqlDialect | None,
 ) -> list[str]:
     """``persisted``'s enforced non-null entries plus each merged unique-key member outside the primary key that reads,
     unfiltered, a column a fresh entry names; none removed."""
-    live = {c.name: _spelling(c) for c in fresh.fields}
+    live = {c.name: _spelling(c, dialect=dialect) for c in fresh.fields}
     members = {n for k in unique_keys for n in k} - set(primary_key)
     out = list(persisted.enforced_not_null)
     for name in fresh.enforced_not_null:
         spelling = live.get(name, name)
-        out.extend(c.name for c in merged_fields if c.is_physical_reader and c.physical_name == spelling
+        out.extend(c.name for c in merged_fields if c.is_physical_reader and _spelling(c, dialect=dialect) == spelling
                    and c.name in members and c.name not in out)
     return out
 
@@ -1732,6 +1839,7 @@ def _merge_one_table(
         persisted=persisted,
         fresh=fresh,
         sqlite_widen_enabled=dialect_for_ds_type(datasource.type).probes_integer_affinity,
+        dialect=dialect_for_ds_type(datasource.type),
     )
     kind_change = None
     if outcome.kind_changed:
