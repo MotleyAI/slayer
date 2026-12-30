@@ -171,9 +171,38 @@ def _stage_bundle_unframed(
     else:
         assert stage_dataset is not None
         source = stage_dataset
-    return stage_bundle_with_siblings(
+    built = stage_bundle_with_siblings(
         bundle=bundle, source_dataset=source, sibling_schemas=named, data_source=data_source,
     )
+    return _declarations_resolved(built, stage_schemas=stage_schemas)
+
+
+def read_query_backed(dataset: SlayerDataset, *, schema: StageSchema, bundle: ResolvedSourceBundle) -> SlayerDataset:
+    """Spliced query-backed ``dataset`` with its declared fields resolved over ``schema``'s output columns, as a
+    table dataset's are over its source columns."""
+    if all(f.resolved or f.expression is None for f in dataset.fields):
+        return dataset
+    peers = [bundle.unresolved_datasets.get(d.name, d) for d in bundle.referenced_datasets]
+    return resolved_dataset(dataset, ds_type=bundle.datasource_type, datasets=peers,
+                            live={c.name: c.datatype for c in schema.fields}, closed=True)
+
+
+def _declarations_resolved(
+    bundle: ResolvedSourceBundle, *, stage_schemas: Mapping[str, StageSchema],
+) -> ResolvedSourceBundle:
+    """``bundle`` with each spliced query-backed dataset read through ``read_query_backed``."""
+    done: Dict[str, SlayerDataset] = {}
+    for dataset in bundle.referenced_datasets:
+        if dataset.name in bundle.query_backed and dataset.name in stage_schemas:
+            read = read_query_backed(dataset, schema=stage_schemas[dataset.name], bundle=bundle)
+            if read is not dataset:
+                done[dataset.name] = read
+    if not done:
+        return bundle
+    population = bundle.population
+    return bundle.model_copy(update={
+        "population": None if population is None else done.get(population.name, population),
+        "referenced_datasets": [done.get(d.name, d) for d in bundle.referenced_datasets]})
 
 
 def _has_hops(query: SlayerQuery) -> bool:
@@ -282,8 +311,10 @@ class _StagePlanner:
         for name, schema in self.state.schemas.items():
             cached = self._stage_datasets.get(id(schema))
             if cached is None or cached[1].name != name:
-                cached = self._stage_datasets[id(schema)] = (schema, dataset_from_stage_schema(
-                    name=name, schema=schema, data_source=self.data_source, saved=self.bundle.query_backed.get(name)))
+                built = dataset_from_stage_schema(
+                    name=name, schema=schema, data_source=self.data_source, saved=self.bundle.query_backed.get(name))
+                cached = self._stage_datasets[id(schema)] = (
+                    schema, read_query_backed(built, schema=schema, bundle=self.bundle))
             (datasets if name in self.bundle.query_backed else stages)[name] = cached[1]
         return datasets, stages
 
@@ -391,9 +422,10 @@ class _StagePlanner:
 
         def lookup(operand: str) -> Optional[SlayerDataset]:
             if operand in self.state.schemas:
-                return dataset_from_stage_schema(name=operand, schema=self.state.schemas[operand],
-                                                 data_source=self.data_source,
-                                                 saved=self.bundle.query_backed.get(operand))
+                schema = self.state.schemas[operand]
+                built = dataset_from_stage_schema(name=operand, schema=schema, data_source=self.data_source,
+                                                  saved=self.bundle.query_backed.get(operand))
+                return read_query_backed(built, schema=schema, bundle=self.bundle)
             return extended.datasets_by_name.get(operand)
 
         def alias_name(alias: str) -> str:

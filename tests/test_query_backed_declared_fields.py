@@ -167,12 +167,12 @@ async def test_a_declared_field_is_a_column_in_slayer_sql(backend: Backend, tmp_
 
 
 async def test_a_dataset_filter_reads_a_declared_field(backend: Backend, tmp_path: Path) -> None:
-    async with _saved(backend, tmp_path, qb_def(DOUBLE, filters=["qb.double > 200"])) as engine:
+    async with _saved(backend, tmp_path, qb_def(CID, filters=["qb.cid = 1"])) as engine:
         assert_rows(await engine.execute(QB_QUERY), [(1, 150)], backend=backend)
 
 
 async def test_a_declared_fields_filter_reads_an_output_column(backend: Backend, tmp_path: Path) -> None:
-    big = declared("big", "amount_sum", datatype="Decimal", filter="amount_sum > 100")
+    big = declared("big", "amount_sum", datatype="Decimal", filter="customer_id = 1")
     async with _saved(backend, tmp_path, qb_def(big)) as engine:
         response = await engine.execute({"population": "qb", "dimensions": ["qb.customer_id", "qb.big"]})
     assert_rows(response, [(1, 150), (2, None), (None, None)], backend=backend, ordered=False)
@@ -249,14 +249,18 @@ async def test_a_declaration_is_stored_as_written_and_output_columns_follow_the_
 # --------------------------------------------------------------------------- #
 async def test_a_computed_field_of_a_query_backed_dataset_keys_its_relationship(backend: Backend,
                                                                                 tmp_path: Path) -> None:
-    async with _saved(backend, tmp_path, qb_def(CID, relationships=[to_customers("cid")])) as engine:
-        response = await engine.execute({"population": "qb", "dimensions": ["qb.cid", "customers.tier"]})
+    buyer = {**to_customers("cid"), "name": "buyer"}
+    async with _saved(backend, tmp_path, qb_def(CID, relationships=[buyer])) as engine:
+        response = await engine.execute({"population": "qb", "dimensions": ["qb.cid", "qb.buyer.tier"]})
     assert_rows(response, [(1, "gold"), (2, "silver"), (None, None)], backend=backend, ordered=False)
 
 
 async def test_a_computed_field_of_a_query_backed_dataset_is_a_target_key(backend: Backend, tmp_path: Path) -> None:
-    async with _saved(backend, tmp_path, qb_def(CID), customers_to_qb(to_column="cid")) as engine:
-        response = await engine.execute({"population": "customers", "dimensions": ["customers.id", "qb.amount_sum"]})
+    customers = customers_to_qb(to_column="cid")
+    customers["relationships"][-1]["name"] = "spend"
+    query = {"population": "customers", "dimensions": ["customers.id", "customers.spend.amount_sum"]}
+    async with _saved(backend, tmp_path, qb_def(CID), customers) as engine:
+        response = await engine.execute(query)
     assert_rows(response, [(1, 150), (2, 70), (3, None)], backend=backend, ordered=False)
 
 

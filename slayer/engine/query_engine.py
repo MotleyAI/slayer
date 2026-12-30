@@ -4514,23 +4514,25 @@ class SlayerQueryEngine:
         if dataset.composite is not None:
             return await self._save_composite(dataset, warnings_out=warnings_out)
         notices: List[DateOnlyMidnightWarning] = []
+        columns: Dict[str, DataType] = {}
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
         prior_data_source = await self._prior_data_source(dataset)
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
-            if dataset.fields:
+            supplied = [f.name for f in dataset.output_columns]
+            if supplied:
                 raise ValueError(
-                    f"Dataset '{dataset.name}' is query-backed; fields are "
+                    f"Dataset '{dataset.name}' is query-backed; its output columns are "
                     f"auto-generated and must not be supplied "
-                    f"(got {len(dataset.fields)} fields)."
+                    f"(got {supplied}, each a field with no expression)."
                 )
-            dataset = await self._validate_and_populate_cache(dataset, notices_out=notices)
+            dataset = await self._validate_and_populate_cache(dataset, notices_out=notices, columns_out=columns)
         failures = DocumentLoadFailures()
         loaded = await self._preload_relationship_targets(dataset, failures=failures)
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
-        dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
+        dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded, columns=columns)
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_relative_keys_bind(resolved, datasets=[d for d in loaded.values() if d is not None],
@@ -4619,16 +4621,20 @@ class SlayerQueryEngine:
 
     async def _resolved_for_save(
         self, dataset: SlayerDataset, *, datasource: Optional[DatasourceConfig],
-        loaded: Dict[str, Optional[SlayerDataset]],
+        loaded: Dict[str, Optional[SlayerDataset]], columns: Mapping[str, DataType],
     ) -> Tuple[SlayerDataset, SlayerDataset]:
         """``(dataset with its sql converted, dataset resolved)`` for its datasource; raises the first field whose
-        definition cannot be resolved."""
-        if datasource is None or dataset.source_queries:
+        definition cannot be resolved. A query-backed dataset's declared fields resolve over ``columns``, its output
+        columns' types."""
+        if datasource is None or (dataset.source_queries and not dataset.declared_fields):
             return dataset, dataset
         check_forms(dataset, ds_type=datasource.type)  # the dataset tools refuse a field only a load's translation runs
         dataset = with_converted_sql(dataset, ds_type=datasource.type)
-        resolved = await self._resolved(dataset, datasource=datasource,
-                                        datasets=[d for d in loaded.values() if d is not None])
+        peers = [d for d in loaded.values() if d is not None]
+        if dataset.source_queries:
+            resolved = resolved_dataset(dataset, ds_type=datasource.type, datasets=peers, live=columns, closed=True)
+        else:
+            resolved = await self._resolved(dataset, datasource=datasource, datasets=peers)
         unresolved = next((f.binding_error for f in resolved.fields
                            if f.binding_error is not None and not isinstance(f.binding_error, VariableError)), None)
         if unresolved is not None:
@@ -4803,18 +4809,24 @@ class SlayerQueryEngine:
 
     async def _validate_and_populate_cache(
         self, dataset: SlayerDataset, *, notices_out: Optional[List[DateOnlyMidnightWarning]] = None,
+        columns_out: Optional[Dict[str, DataType]] = None,
     ) -> SlayerDataset:
-        """Dry-run-validate a query-backed dataset → copy with cache fields populated (an undefaulted ``{var}`` refuses);
-        its date-only notices go to ``notices_out``."""
+        """Dry-run-validate a query-backed dataset → copy with its output columns generated and its declared fields
+        kept (an undefaulted ``{var}`` its stages read refuses); its date-only notices go to ``notices_out``, each
+        output column's type to ``columns_out``."""
         if not (dataset.source_queries or []):
             return dataset
         _refuse_view_source_measures(dataset)
         await self._refuse_stage_filter_cycle(dataset)
         virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
-        _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
+        declared = {f.name for f in dataset.declared_fields}
+        if columns_out is not None:
+            columns_out.update({c.name: c.datatype or DataType.OPAQUE for c in virtual.fields})
+        fields = [*(c for c in virtual.fields if c.name not in declared), *dataset.declared_fields]
+        _check_view_metrics(dataset, fields=[c.name for c in fields])
         _refuse_undetermined_keys(dataset, determined=virtual.key_sets)
         return dataset.model_copy(update={
-            "fields": list(virtual.fields),
+            "fields": fields,
             "primary_key": list(virtual.primary_key),
             "unique_keys": [list(k) for k in virtual.unique_keys],
             # Refreshed from the resolved virtual dataset: the backing query may now

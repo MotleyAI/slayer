@@ -155,12 +155,26 @@ def _dotted(parts: Sequence[str]) -> SqlExpression:
     return exp.Dot.build([exp.column(quals[1], table=quals[0]), *(exp.to_identifier(p) for p in (*quals[2:], leaf))])
 
 
+def _check_output_column(column: str, *, field: str, dataset: SlayerDataset, live: ColumnTypes) -> None:
+    """Refuse ``column``, read by ``field``, when neither ``live`` nor a physical reader of ``dataset`` names it."""
+    names = {*live, *(c.physical_name for c in dataset.fields if c.is_physical_reader and c.name != field)}
+    if column in names or column.casefold() in {n.casefold() for n in names}:
+        return
+    raise FieldExpressionError(
+        owner=f"Field {field!r}",
+        reason=f"it reads {column!r}, which is no output column of query-backed dataset {dataset.name!r}.",
+        suggestion="Read one of the dataset's output columns.")
+
+
 class _Translation:
     """One portable definition's references, bound against ``dataset`` with its source columns as typed readers."""
 
-    def __init__(self, *, dataset: SlayerDataset, live: ColumnTypes) -> None:
+    def __init__(self, *, dataset: SlayerDataset, live: ColumnTypes, field: str, closed: bool = False) -> None:
         self.dataset = dataset
         self.live = live
+        self.field = field
+        #: ``live`` and the dataset's physical readers are all its source columns: any other name is refused.
+        self.closed = closed
         self.readers: dict[tuple[str, bool], DatasetField] = {}
         self._taken = declared_columns(dataset)
 
@@ -179,6 +193,8 @@ class _Translation:
 
     def reader_ref(self, column: str, *, quoted: bool) -> Ref:
         key = (column, quoted)
+        if self.closed and key not in self.readers:
+            _check_output_column(column, field=self.field, dataset=self.dataset, live=self.live)
         if key not in self.readers:
             name = mint(f"column_{len(self.readers)}", taken=self._taken)
             self._taken.add(name)
@@ -217,10 +233,10 @@ class _BoundPortable(BaseModel):
 
 def _bound_portable(
     text: str, *, field: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
-    live: ColumnTypes,
+    live: ColumnTypes, closed: bool = False,
 ) -> _BoundPortable:
     sql_dialect = dialect_for_ds_type(ds_type)
-    translation = _Translation(dataset=dataset, live=live)
+    translation = _Translation(dataset=dataset, live=live, field=field, closed=closed)
     parsed = parse_expr(text)
     if any(isinstance(n, (Ref, DottedRef)) and n.evaluated for n in walk_parsed(parsed)):
         raise AggInFieldError(field=field)
@@ -248,11 +264,13 @@ def _checked_field_type(bound: _BoundPortable) -> Callable[[Any], DataType | Non
 
 def portable_native(
     text: str, *, field: str, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
-    live: ColumnTypes,
+    live: ColumnTypes, closed: bool = False,
 ) -> str:
-    """A portable definition as the datasource's own SQL: Mode B's meaning, source columns bare, fields by path."""
+    """A portable definition as the datasource's own SQL: Mode B's meaning, source columns bare, fields by path;
+    ``closed``: ``live`` and the dataset's physical readers are all its source columns."""
     sql_dialect = dialect_for_ds_type(ds_type)
-    bound = _bound_portable(text, field=field, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
+    bound = _bound_portable(text, field=field, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live,
+                            closed=closed)
     rendered = render_row_expression(
         key=bound.key, dialect=sql_dialect,
         resolve_field=bound.translation.column,
@@ -285,7 +303,7 @@ def check_portable_fields(dataset: SlayerDataset, *, datasets: Sequence[SlayerDa
 
 def _resolved_field(
     field: DatasetField, *, dataset: SlayerDataset, datasets: Sequence[SlayerDataset], ds_type: str | None,
-    live: ColumnTypes,
+    live: ColumnTypes, closed: bool = False,
 ) -> DatasetField:
     if field.resolved or field.load_warning is not None or field.binding_error is not None:
         return field
@@ -295,11 +313,16 @@ def _resolved_field(
     if form.native:
         return field.with_native(form.text, windowed=holds_window(form.text, dialect=dialect_for_ds_type(ds_type).sqlglot_name))
     if (reading := column_reading(form.text)) is not None:
+        if closed:
+            try:
+                _check_output_column(reading[0], field=field.name, dataset=dataset, live=live)
+            except FieldExpressionError as exc:
+                return field.with_binding_error(exc)
         column = exp.column(exp.to_identifier(reading[0], quoted=True if reading[1] else None))
         return field.with_native(column.sql(dialect=dialect_for_ds_type(ds_type).sqlglot_name))
     try:
         native = portable_native(form.text, field=field.name, dataset=dataset, datasets=datasets, ds_type=ds_type,
-                                 live=live)
+                                 live=live, closed=closed)
     except VariableError as exc:  # it reads a field lacking a variable's value
         return field.with_binding_error(exc)
     except SlayerError as exc:  # a stored definition that cannot resolve fails only its readers
@@ -339,12 +362,14 @@ def _metric_readers(dataset: SlayerDataset, *, live: ColumnTypes, ds_type: str |
 
 def resolved_dataset(
     dataset: SlayerDataset, *, ds_type: str | None, datasets: Sequence[SlayerDataset], live: ColumnTypes,
+    closed: bool = False,
 ) -> SlayerDataset:
     """``dataset`` as it runs on a datasource of ``ds_type``: each field carrying its native SQL, plus the readers its
-    metrics' ``source.x`` bind; ``datasets`` are its peers, ``live`` its source columns' types."""
+    metrics' ``source.x`` bind; ``datasets`` are its peers, ``live`` its source columns' types; ``closed``: a field
+    reading a source column that neither ``live`` nor a physical reader names does not resolve."""
     dataset = with_converted_sql(dataset, ds_type=ds_type)
     check_metric_forms(dataset, ds_type=ds_type)
-    fields = [_resolved_field(c, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live)
+    fields = [_resolved_field(c, dataset=dataset, datasets=datasets, ds_type=ds_type, live=live, closed=closed)
               for c in dataset.fields]
     readers = _metric_readers(dataset, live=live, ds_type=ds_type)
     fields = _filter_windows(fields, dataset=dataset.name, dialect=dialect_for_ds_type(ds_type).sqlglot_name,
