@@ -50,5 +50,5 @@
 - [x] 3.2 `poetry run la-arch-check`, LikeC4 validation, `poetry run basedpyright` (no new errors against the
   baseline), `poetry run ruff check slayer/ tests/`. No new import arrow is expected; if one is needed, STOP and
   present the model edit.
-- [ ] 3.3 Local test scope per the flow (`la-affected-tests --base main` plus the joined-relation and association
+- [x] 3.3 Local test scope per the flow (`la-affected-tests --base main` plus the joined-relation and association
   test files); the full suite is CI's.
