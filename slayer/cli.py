@@ -4,13 +4,16 @@ import argparse
 import asyncio
 import contextlib
 import copy
+import decimal
 import json
 import os
 import re
+import shutil
 import signal
 import sys
 import tempfile
 import threading
+import unicodedata
 import warnings
 from collections.abc import Callable, Coroutine, Generator, Sequence
 from importlib.metadata import PackageNotFoundError, version
@@ -42,7 +45,7 @@ from slayer.core.errors import (
 from slayer.core.minting import mint
 from slayer.core.markdown import link_targets
 from slayer.core.models import DatasourceConfig, SlayerDataset, refuse_document_index_input
-from slayer.core.format import encode_json, read_parameters
+from slayer.core.format import encode_json, encode_text, read_parameters
 from slayer.core.ossie_conformance import NATIVE_OSSIE, STATEMENT_OSSIE
 from slayer.core.recommend import render_recommendation_markdown
 from slayer.core.time_points import host_clock
@@ -978,9 +981,9 @@ examples:
     _add_storage_arg(query_parser)
     query_parser.add_argument(
         "--format",
-        choices=["json", "table"],
+        choices=["json", "table", "box"],
         default="table",
-        help="Output format (default: table)",
+        help="Output format (default: table). box draws an aligned table; --explain ignores it",
     )
     query_parser.add_argument(
         "--formatted",
@@ -2482,6 +2485,84 @@ def _run_statement(args: argparse.Namespace, *, variables: dict | None, engine: 
     _print_query_result(args, result)
 
 
+def _print_box(result: SlayerResponse) -> None:
+    """The rows as a table with borders: numbers to the right, long text cut to fit a terminal."""
+    top, middle, bottom = "┌┬┐", "├┼┤", "└┴┘"  # each: left corner, joint, right corner
+    horizontal, vertical, ellipsis = "─", "│", "…"
+    min_text_width = 12
+
+    def width_of(text: str) -> int:
+        """Terminal cells: 2 for a wide character, 0 for a combining one."""
+        width = 0
+        for char in text:
+            if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+                continue
+            width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        return width
+
+    def one_line(text: str) -> str:
+        """Control characters as escapes: a line break as ``\\n``."""
+        return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda match: repr(match[0]).strip("'"), text)
+
+    def is_number(value: object) -> bool:
+        return isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool)
+
+    def cut(text: str, width: int) -> str:
+        if width_of(text) <= width:
+            return text
+        kept = ""
+        room = width - width_of(ellipsis)
+        for char in text:
+            room -= width_of(char)
+            if room < 0:
+                break
+            kept += char
+        return kept + ellipsis
+
+    def pad(text: str, width: int, to_right: bool) -> str:
+        space = " " * (width - width_of(text))
+        return space + text if to_right else text + space
+
+    def line(cells: list[str]) -> str:
+        padded = [pad(text=cut(text=cell, width=width), width=width, to_right=number)
+                  for cell, width, number in zip(cells, widths, numeric)]
+        return f"{vertical} " + f" {vertical} ".join(padded) + f" {vertical}"
+
+    def border(corners: str) -> str:
+        left, joint, right = corners
+        return left + joint.join(horizontal * (width + 2) for width in widths) + right
+
+    names = [one_line(name) for name in result.columns]
+    values = result.positional_rows()
+    rows = [[one_line(encode_text(value)) for value in row] for row in values]
+
+    # Per column: whether it holds numbers, its width, and the least width it may shrink to.
+    numeric, widths, least = [], [], []
+    for i, (name, number_format) in enumerate(zip(names, result.column_formats())):
+        # With --formatted, a column with a number format already holds text.
+        numeric.append(number_format is not None or all(row[i] is None or is_number(row[i]) for row in values))
+        widths.append(max(width_of(name), *(width_of(row[i]) for row in rows)))
+        least.append(widths[i] if numeric[i] else min(widths[i], max(width_of(name), min_text_width)))
+
+    if sys.stdout.isatty():
+        borders = 3 * len(widths) + 1
+        room = shutil.get_terminal_size().columns - borders
+        while sum(widths) > room:
+            shrinkable = [i for i in range(len(widths)) if widths[i] > least[i]]
+            if not shrinkable:
+                break
+            widest = max(shrinkable, key=lambda i: widths[i])
+            widths[widest] -= 1
+
+    print(border(top))
+    print(line(names))
+    print(border(middle))
+    for row in rows:
+        print(line(row))
+    print(border(bottom))
+    print(f"{result.row_count} row(s)")
+
+
 def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> None:
     """A query's or statement's result on stdout, its warnings on stderr."""
     _print_query_warnings(result)
@@ -2501,6 +2582,9 @@ def _print_query_result(args: argparse.Namespace, result: SlayerResponse) -> Non
             print("Query Plan:")
         if not result.data and not result.rows:
             print("No results.")
+            return
+        if args.format == "box" and not args.explain:
+            _print_box(result)
             return
         header = " | ".join(result.columns)
         separator = " | ".join("-" * len(c) for c in result.columns)
