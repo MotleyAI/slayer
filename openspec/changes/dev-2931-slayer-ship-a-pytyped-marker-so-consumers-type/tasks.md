@@ -14,13 +14,13 @@
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 Add an empty `slayer/py.typed` (git add it) — verify 1.1's marker assertions pass
-- [ ] 2.2 Add `"Typing :: Typed"` to `[tool.poetry] classifiers` in `pyproject.toml` — verify 1.1's classifier
+- [x] 2.1 Add an empty `slayer/py.typed` (git add it) — verify 1.1's marker assertions pass
+- [x] 2.2 Add `"Typing :: Typed"` to `[tool.poetry] classifiers` in `pyproject.toml` — verify 1.1's classifier
       assertion passes
-- [ ] 2.3 `scripts/release_gate.py`: a `typed` check — the wheel's namelist contains `slayer/py.typed`, and on the
+- [x] 2.3 `scripts/release_gate.py`: a `typed` check — the wheel's namelist contains `slayer/py.typed`, and on the
       `[all]` install the directory of the probed `slayer.__file__` has `py.typed` as a regular file; its failure is
       collected alongside the other legs' failures, not short-circuiting them — verify 1.2–1.4 pass
-- [ ] 2.4 `docs/getting-started/python.md`: after "Skip the second command…" add "SLayer ships its type hints, so
+- [x] 2.4 `docs/getting-started/python.md`: after "Skip the second command…" add "SLayer ships its type hints, so
       mypy and pyright check your calls to it." — verify `tests/test_docs_guards.py` passes
-- [ ] 2.5 Run the enforcement bundle (`poetry run la-arch-check`, LikeC4 validation, `poetry run basedpyright`
+- [x] 2.5 Run the enforcement bundle (`poetry run la-arch-check`, LikeC4 validation, `poetry run basedpyright`
       against the baseline) and `poetry run ruff check slayer/ tests/ scripts/` — verify all green

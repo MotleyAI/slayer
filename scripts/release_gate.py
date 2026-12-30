@@ -1,5 +1,5 @@
-"""Release gate: a freshly installed ``slayer`` runs the README's queries through its CLI and MCP server; the same
-wheel installed without extras compiles Ossie queries offline on every Tier-1 dialect.
+"""Release gate: a freshly installed ``slayer`` carries the typing marker and runs the README's queries through its
+CLI and MCP server; the same wheel installed without extras compiles Ossie queries offline on every Tier-1 dialect.
 
 Run from the repo root: ``python -m scripts.release_gate --slayer <bin> --wheel <path> [--base-slayer <bin>]``.
 """
@@ -36,6 +36,8 @@ COMMAND_TIMEOUT = 900.0
 MCP_HANDSHAKE_LIMIT = 10.0
 TRAMPOLINE = "'''exec' "
 BASE_COMPILE = "base compile"
+TYPED = "typed"
+TYPED_MARKER = "slayer/py.typed"
 CORPUS = REPO_ROOT / "tests" / "fixtures" / "ossie_corpus" / "compliance"
 #: (kind, vendored model, query flags): one Ossie Layer 2 and one Layer 3 case.
 COMPILE_CASES = (
@@ -169,7 +171,9 @@ def _interpreter(slayer: Path) -> list[str]:
     return shlex.split(lines[0][2:])
 
 
-def check_provenance(opts: Options, *, leg: Path, slayer: Path | None = None, check: str = "provenance") -> None:
+def check_provenance(
+    opts: Options, *, leg: Path, slayer: Path | None = None, check: str = "provenance",
+) -> ProbeResult:
     """The install (``slayer``, else ``opts.slayer``) reports the wheel's version and imports nothing from the
     checkout; a failure names ``check``."""
     slayer = slayer or opts.slayer
@@ -192,6 +196,24 @@ def check_provenance(opts: Options, *, leg: Path, slayer: Path | None = None, ch
             raise GateFailure(check, f"{label} {entry!r} is not a usable path: {exc}") from exc
         if inside:
             raise GateFailure(check, f"{label} {entry} lies inside the checkout {opts.checkout}")
+    return found
+
+
+def typed_failures(opts: Options, *, package: str) -> list[GateFailure]:
+    """The wheel and the install at ``package`` (the probed ``slayer.__file__``) both carry the typing marker."""
+    failures: list[GateFailure] = []
+    try:
+        with zipfile.ZipFile(opts.wheel) as zf:
+            in_wheel = TYPED_MARKER in zf.namelist()
+    except (OSError, zipfile.BadZipFile) as exc:
+        failures.append(GateFailure(TYPED, f"cannot read {opts.wheel}: {exc}"))
+    else:
+        if not in_wheel:
+            failures.append(GateFailure(TYPED, f"{opts.wheel.name} has no {TYPED_MARKER}"))
+    marker = Path(package).parent / "py.typed"
+    if not marker.is_file():
+        failures.append(GateFailure(TYPED, f"the installed package has no {marker}"))
+    return failures
 
 
 def readme_queries() -> list[DocQuery]:
@@ -354,11 +376,12 @@ def _base_legs(opts: Options, *, workdir: Path) -> list[GateFailure]:
 
 def run_gate(opts: Options, *, workdir: Path) -> list[GateFailure]:
     try:
-        check_provenance(opts, leg=_leg_dir(workdir, "provenance"))
+        probe = check_provenance(opts, leg=_leg_dir(workdir, "provenance"))
         queries = readme_queries()
     except GateFailure as failure:
         return [failure]
     return [
+        *typed_failures(opts, package=probe.package),
         *cli_leg(opts, queries, leg=_leg_dir(workdir, "cli")),
         *asyncio.run(mcp_leg(opts, queries, leg=_leg_dir(workdir, "mcp"))),
         *_base_legs(opts, workdir=workdir),
