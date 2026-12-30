@@ -2540,19 +2540,19 @@ def _box_border(corners: str, widths: list[int]) -> str:
     return left + joint.join("─" * (width + 2) for width in widths) + right
 
 
-def _box_columns(result: SlayerResponse, names: list[str],
-                 rows: list[list[str]]) -> tuple[list[bool], list[int], list[int]]:
+def _box_layout(result: SlayerResponse, names: list[str],
+                rows: list[list[str]]) -> tuple[list[bool], list[int], list[int]]:
     """Per column: whether it holds numbers, its width, and the least width it may shrink to."""
     values = result.positional_rows()
     numeric, widths, least = [], [], []
     for i, (name, number_format) in enumerate(zip(names, result.column_formats())):
-        column = [row[i] for row in values]
+        raw = [row[i] for row in values]
         cells = [row[i] for row in rows]
         # With --formatted, a column with a number format already holds text.
-        number = number_format is not None or all(value is None or _box_is_number(value) for value in column)
+        number = number_format is not None or all(value is None or _box_is_number(value) for value in raw)
         width = max(_box_width(name), *(_box_width(cell) for cell in cells))
         # A text column may still hold some numbers, which are never cut.
-        numbers = [_box_width(cell) for cell, value in zip(cells, column) if _box_is_number(value)]
+        numbers = [_box_width(cell) for cell, value in zip(cells, raw) if _box_is_number(value)]
         numeric.append(number)
         widths.append(width)
         least.append(width if number else min(width, max(_box_width(name), _BOX_MIN_TEXT_WIDTH, *numbers)))
@@ -2575,7 +2575,7 @@ def _print_box(result: SlayerResponse) -> None:
     """The rows as a table with borders: numbers to the right, long text cut to fit a terminal."""
     names = [_box_escape(name) for name in result.columns]
     rows = [[_box_escape(cell) for cell in cells] for cells in result.text_rows()]
-    numeric, widths, least = _box_columns(result=result, names=names, rows=rows)
+    numeric, widths, least = _box_layout(result=result, names=names, rows=rows)
     widths = _box_fit(widths=widths, least=least)
     print(_box_border(corners="┌┬┐", widths=widths))
     print(_box_line(cells=names, widths=widths, numeric=numeric))
