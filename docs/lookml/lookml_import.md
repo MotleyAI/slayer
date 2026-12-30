@@ -91,7 +91,7 @@ name: orders
 composite:
   base: {dataset: orders_view, alias: orders, flatten: {prefix: orders_}}
   members:
-    - {dataset: customers_view, alias: customers, 'on': {customer_id: id}, cardinality: many_to_one,
+    - {dataset: customers_view, alias: customers, on: {customer_id: id}, cardinality: many_to_one,
        flatten: {prefix: customers_}}
 ```
 

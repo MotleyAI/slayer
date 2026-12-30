@@ -202,6 +202,7 @@ async def test_yaml_and_sqlite_forms_of_one_document_load_equal(tmp_path: Path) 
     loaded: dict[str, Any] = {}
     for kind, spelling in (("yaml", "yaml"), ("sqlite", "yaml"), ("yaml", "json"), ("sqlite", "json")):
         base = tmp_path / f"{kind}-{spelling}"
+        base.mkdir()
         storage = await shop_store(kind, base)
         await storage.save_dataset(meta_dataset(RETYPED), _validate=False)
         written = (lambda text: bare(text, *RETYPED)) if spelling == "yaml" else (

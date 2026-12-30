@@ -37,7 +37,14 @@ except ImportError:  # pragma: no cover — Windows
     _fcntl = None  # type: ignore[assignment]
 
 from slayer.core.deprecation import outside_stacklevel, warn_deprecated
-from slayer.core.errors import IdCollisionError, ReadOnlyOpenError, StoredDocumentLoadError, upgrade_needed
+from slayer.core.document_text import parse_document_text
+from slayer.core.errors import (
+    IdCollisionError,
+    ReadOnlyOpenError,
+    StoredDocumentLoadError,
+    UnreadableDocumentError,
+    upgrade_needed,
+)
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.memories.models import Memory, _validate_memory_id_charset
 from slayer.storage.atomic_write import _atomic_write_text, _atomic_write_yaml, _fsync_dir
@@ -116,7 +123,7 @@ def _md_to_memory_dict(memory_id: str, text: str) -> dict[str, Any]:
     if text.startswith(_MD_FENCE):
         head, sep, body = text.partition("\n" + _MD_FENCE)
         if sep:
-            fm = yaml.safe_load(head[len(_MD_FENCE):])
+            fm = parse_document_text(head[len(_MD_FENCE):])
             data = dict(fm) if isinstance(fm, dict) else {}
             data["id"] = memory_id
             data["learning"] = body
@@ -279,7 +286,7 @@ def _legacy_memory_rows(legacy: str) -> list[Any]:
     """The rows of legacy file ``legacy``; raises on a non-list root, a non-dict row or an id that cannot migrate
     (normalising would drop the row, and the file would then be deleted)."""
     with open(legacy, encoding="utf-8") as f:  # NOSONAR(S7493) — sync I/O in async by design
-        raw = yaml.safe_load(f)  # YAMLError propagates → fail loud
+        raw = parse_document_text(f.read())  # UnreadableDocumentError propagates → fail loud
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -483,8 +490,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             return None
         try:
             with open(path) as f:  # NOSONAR(S7493) — local read
-                raw = yaml.safe_load(f)
-        except (FileNotFoundError, yaml.YAMLError):
+                raw = parse_document_text(f.read())
+        except (FileNotFoundError, UnreadableDocumentError):
             return None
         return raw if isinstance(raw, dict) else None
 
@@ -504,8 +511,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 continue
             try:
                 with open(self._datasource_path(name), encoding="utf-8") as f:  # NOSONAR(S7493) — local read
-                    data = yaml.safe_load(f)
-            except (ValueError, OSError, yaml.YAMLError):  # ValueError: a name the store refuses
+                    data = parse_document_text(f.read())
+            except (ValueError, OSError):  # ValueError: a name the store refuses, or unreadable text
                 continue
             if isinstance(data, dict):
                 out[name] = data
@@ -522,7 +529,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             try:
                 with open(self._memory_md_path(memory_id), encoding="utf-8") as f:  # NOSONAR(S7493) — local read
                     out[memory_id] = _md_to_memory_dict(memory_id, f.read())
-            except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            except (OSError, UnicodeDecodeError, UnreadableDocumentError):
                 continue
         return out
 
@@ -594,8 +601,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             return None
         with stored_document_boundary(kind="dataset", name=name, data_source=data_source):
             try:
-                data = yaml.safe_load(text)
-            except yaml.YAMLError as exc:
+                data = parse_document_text(text)
+            except UnreadableDocumentError as exc:
                 # e.g. a file truncated mid-write by a full disk.
                 raise ValueError(
                     f"invalid YAML in {path} — {exc}. Delete the file and re-run "
@@ -637,7 +644,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 f"{data_source!r} not found."
             )
         with open(path) as f:  # NOSONAR(S7493) — YAMLStorage uses sync I/O inside async by design
-            data = yaml.safe_load(f) or {}
+            data = parse_document_text(f.read()) or {}
         _write_dataset_sample(data, data_source=data_source, dataset_name=dataset_name, field_name=field_name,
                               sampled=sampled, sampled_values=sampled_values, distinct_count=distinct_count)
         _atomic_write_yaml(path=path, data=data)
@@ -755,8 +762,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             return None
         try:
             with open(self._dataset_path(data_source, name), encoding="utf-8") as f:  # NOSONAR(S7493) — local read
-                raw = yaml.safe_load(f)
-        except (OSError, yaml.YAMLError):
+                raw = parse_document_text(f.read())
+        except (OSError, UnreadableDocumentError):
             return None
         return raw if isinstance(raw, dict) else None
 
@@ -764,8 +771,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         """``data_source``'s stored config as written; ``None`` when there is none or it does not read."""
         try:
             with open(self._datasource_path(data_source), encoding="utf-8") as f:  # NOSONAR(S7493) — local read
-                raw = yaml.safe_load(f)
-        except (ValueError, OSError, yaml.YAMLError):
+                raw = parse_document_text(f.read())
+        except (ValueError, OSError):  # ValueError: a name the store refuses, or unreadable text
             return None
         return raw if isinstance(raw, dict) else None
 
@@ -979,7 +986,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
                 ds = cached[1]
             else:
                 with open(path) as f:  # NOSONAR(S2083,S8707,S7493) — path from _datasource_path, which validates the name; sync I/O by design
-                    data = yaml.safe_load(f)
+                    data = parse_document_text(f.read())
                 ds = await self._datasource_from_stored(name=name, data=data)
                 admit = _cache_admit(path=path, key_before=key)  # skip if changed mid-read
                 if admit is not None:
@@ -988,7 +995,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         except FileNotFoundError:  # deleted between the stat and the open
             self._datasource_cache.pop(path, None)
             return None
-        except yaml.YAMLError as exc:
+        except UnreadableDocumentError as exc:
             raise ValueError(
                 f"Datasource '{name}': invalid YAML in {path} — {exc}"
             ) from exc
@@ -1022,7 +1029,7 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         if not os.path.exists(self._priority_path):
             return []
         with open(self._priority_path) as f:  # NOSONAR(S7493) — YAMLStorage uses sync I/O inside async by design (CLAUDE.md, Async Architecture)
-            data = yaml.safe_load(f) or {}
+            data = parse_document_text(f.read()) or {}
         priority = data.get("priority", [])
         if not isinstance(priority, list):
             return []

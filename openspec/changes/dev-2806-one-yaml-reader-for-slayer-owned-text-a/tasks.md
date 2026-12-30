@@ -10,20 +10,20 @@
 
 ## 2. Reader (pr-implement)
 
-- [ ] 2.1 The key rule in `_Loader`, applied at composition where `event.tag` shows explicitness (design 11), and in the problems pass. The `=` special case is subsumed, and `<<` keeps merging. Verify with 1.1.
-- [ ] 2.2 Editor parity (design 3 and 12): probe ruamel's YAML 1.1 mode for a `%YAML` directive and for value parity with PyYAML, then pick the mechanism. `plain()` no longer `str()`-converts keys. Verify with 1.2.
-- [ ] 2.3 One key-writing rule used by `_written`, `_apply`, `renamed_keys` and `edit_list_items`' new items (design 13). Verify with 1.3.
+- [x] 2.1 The key rule in `_Loader`, applied at composition where `event.tag` shows explicitness (design 11), and in the problems pass. The `=` special case is subsumed, and `<<` keeps merging. Verify with 1.1.
+- [x] 2.2 Editor parity (design 3 and 12): probe ruamel's YAML 1.1 mode for a `%YAML` directive and for value parity with PyYAML, then pick the mechanism. `plain()` no longer `str()`-converts keys. Verify with 1.2.
+- [x] 2.3 One key-writing rule used by `_written`, `_apply`, `renamed_keys` and `edit_list_items`' new items (design 13). Verify with 1.3.
 
 ## 3. One reader at every site (pr-implement)
 
-- [ ] 3.1 Switch the 10 `yaml_storage.py` reads, the 2 `cli.py` reads and the `v4_migration.py` read to `parse_document_text`, mapping `UnreadableDocumentError` to each site's current contract. Verify with 1.4, 1.5, 1.6 and 1.7.
+- [x] 3.1 Switch the 10 `yaml_storage.py` reads, the 2 `cli.py` reads and the `v4_migration.py` read to `parse_document_text`, mapping `UnreadableDocumentError` to each site's current contract. Verify with 1.4, 1.5, 1.6 and 1.7.
 
 ## 4. Harnesses and docs (pr-implement)
 
-- [ ] 4.1 Add system §3 item 18 to `architecture/system.arc42.md` exactly as quoted in design.md decision 7 (user, approved wording). Verify `la-arch-check` passes.
-- [ ] 4.2 `docs/concepts/composite-datasets.md`: remove the "Quote `'on'` in YAML" note and unquote every `'on'` key in its examples. Grep `docs/` for other quoted `'on'`, `'no'` or `'yes'` keys and unquote them. Verify the docs examples still load in their doc tests, if any.
+- [x] 4.1 Add system §3 item 18 to `architecture/system.arc42.md` exactly as quoted in design.md decision 7 (user, approved wording). Verify `la-arch-check` passes.
+- [x] 4.2 `docs/concepts/composite-datasets.md`: remove the "Quote `'on'` in YAML" note and unquote every `'on'` key in its examples. Grep `docs/` for other quoted `'on'`, `'no'` or `'yes'` keys and unquote them. Verify the docs examples still load in their doc tests, if any.
 
 ## 5. Performance and gates (pr-implement)
 
-- [ ] 5.1 Measure a cold `get_dataset` read and folder classification through `_PARSES` before and after (design 16). Record the numbers in the PR description. If the slowdown is more than marginal, stop and report to the user.
-- [ ] 5.2 Enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`, `poetry run basedpyright` with no new errors), `poetry run ruff check slayer/ tests/`, and the local test scope. All green.
+- [x] 5.1 Measure a cold `get_dataset` read and folder classification through `_PARSES` before and after (design 16). Record the numbers in the PR description. If the slowdown is more than marginal, stop and report to the user.
+- [x] 5.2 Enforcement bundle (`la-arch-check`, `npx -y likec4@1.47.0 validate architecture`, `poetry run basedpyright` with no new errors), `poetry run ruff check slayer/ tests/`, and the local test scope. All green.
