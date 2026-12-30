@@ -59,8 +59,12 @@ their REST round trip do not change.
    differing form, or break the qualified form. (user)
 2. Reading `UNNEST(x)` as a call as `x.value` on the MCP door lands in DEV-2926, not here: the per-door mechanism is
    designed once. DEV-2913, DEV-2914 and DEV-2915 were asked; none covers it. (user)
-3. No surface change for the struggle signals; the capability-list and function-names ablation runs are the
-   measurement. Options: none / capability line on by default / a change for cut results. (user)
+3. The capability line is on by default in the SQL flavour; function names stay off. The round-2 ablation runs
+   (Opus 5.5) decided it: with the line, tune +12 passes at +11% tokens per task and hold-out +4 at +9%, tokens per
+   pass down on both (37.8k → 34.9k, 37.2k → 36.0k); function names gave +2 passes at +15%, tokens per pass up. The
+   instructions grow by 263 characters (213 → 476), under their 1000 limit; `--no-capability-list` turns the line
+   off. Options: none / capability line on by default / a change for cut results; "none, measure first" held until
+   the runs. (user)
 4. A statement's list fixes keep naming `CROSS JOIN UNNEST`. An earlier answer (teach `.value`) was withdrawn after the
    probe showed `.value` fails row-level and counts differently. (user)
 5. A keyword other than `with` is an alias after an explicit `AS`, on every door; the places that still refuse a
@@ -100,6 +104,11 @@ their REST round trip do not change.
 27. Reversing `lang/entry-point`'s "never names `<field>.value`": rejected (codex) — decision 4 keeps it.
 28. The row cap and the size cap apply to data queries only; an explain reply and a dry run are never cut, on the MCP
     tool and on the engine's `row_cap`. Found in pr-tests: a 34,366-character DuckDB plan was cut to no rows. (user)
+29. Compact `inspect`, the default view, lists a query-backed dataset's variables in both flavours, as the full view
+    does; in the SQL flavour a dataset's compact view also shows the statement that passes them. Found in review: the
+    compact view read only a dataset's SQL, filters and fields, so `tier_revenue` showed no `tier`, and the statement
+    of decision 9 appeared only with `compact=False`. A datasource's listing of its datasets gains the variables
+    line and no statement. Options: SQL flavour only / both flavours / a separate issue. (user)
 
 ## Risks / Trade-offs
 

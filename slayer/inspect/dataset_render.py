@@ -29,6 +29,7 @@ from slayer.core.models import (
 from slayer.core.ossie_content import AIContext, ai_context_data, ai_instructions
 from slayer.core.names import entity_reference, qualified_reference
 from slayer.core.query import (
+    DatasetVariables,
     SlayerQuery,
     extension_variable_refs,
     extract_dataset_variables,
@@ -399,16 +400,8 @@ def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = Mcp
     with a warning keeps them."""
     if not dataset.source_queries:
         return None
-    all_placeholders: set = set()
-    stage_dicts: list[dict] = []
-    # Required = no default in dataset.query_variables nor in the stage's own variables.
-    defaulted: set = set(dataset.query_variables.keys())
-    for q in dataset.source_queries:
-        if isinstance(q, SlayerQuery):
-            all_placeholders |= extract_placeholder_names(q) | extension_variable_refs(q)
-            defaulted |= set((q.variables or {}).keys())
-        stage_dicts.append(q.model_dump(mode="json", exclude_none=True))
-    required = sorted(all_placeholders - defaulted)
+    stage_dicts = [q.model_dump(mode="json", exclude_none=True) for q in dataset.source_queries]
+    required = _backing_variables(dataset).required
     printed = query_payload(list(dataset.source_queries), flavor=flavor, shown=shown)
     stale = shown is not None and shown.warning is not None
     passed = required or sorted(dataset.query_variables)
@@ -420,6 +413,20 @@ def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = Mcp
         **({"variables_statement": _variables_statement(dataset=dataset, variables=passed)}
            if flavor is McpFlavor.SQL and passed else {}),
     }
+
+
+def _backing_variables(dataset: SlayerDataset) -> DatasetVariables:
+    """The variables ``dataset``'s backing query reads: required with no default in the dataset nor in the stage
+    reading it, else optional; the dataset's defaults are optional too."""
+    placeholders: set[str] = set()
+    defaults = set(dataset.query_variables or {}) if dataset.source_queries else set()
+    defaulted = set(defaults)
+    for q in dataset.source_queries or []:
+        if isinstance(q, SlayerQuery):
+            placeholders |= extract_placeholder_names(q) | extension_variable_refs(q)
+            defaulted |= set(q.variables or {})
+    return DatasetVariables(required=sorted(placeholders - defaulted),
+                            optional=sorted((placeholders & defaulted) | defaults))
 
 
 def _variables_statement(*, dataset: SlayerDataset, variables: list[str]) -> str:
@@ -563,15 +570,19 @@ def dataset_skeleton_fields(
     dataset: SlayerDataset,
     max_chars: int | None = None,
     saved_queries: list[dict[str, Any]] | None = None,
+    flavor: McpFlavor = McpFlavor.JSON,
 ) -> dict[str, Any]:
-    """Cheap, DB-free structured skeleton of a dataset.
+    """Cheap, DB-free structured skeleton of a dataset; in the ``sql`` flavour a query-backed one that takes variables
+    carries the statement passing them.
 
     ``canonical_id`` falls back to the bare name when ``data_source`` is unset.
     """
     canonical_id = (
         entity_reference(dataset.data_source, dataset.name) if dataset.data_source else dataset.name
     )
-    mv = extract_dataset_variables(dataset)
+    own, backing = extract_dataset_variables(dataset), _backing_variables(dataset)
+    required = sorted({*own.required, *backing.required})
+    optional = sorted({*own.optional, *backing.optional} - set(required))
     fields: dict[str, Any] = {
         "name": dataset.name,
         "canonical_id": canonical_id,
@@ -581,8 +592,10 @@ def dataset_skeleton_fields(
         "metric_names": [m.name for m in dataset.listed_metrics if m.name is not None],
         "aggregation_names": [a.name for a in dataset.aggregations],
         "relationships_to": sorted({edge_reference(dataset=dataset, relationship=j) for j in dataset.relationships}),
-        "variables": {"required": mv.required, "optional": mv.optional},
+        "variables": {"required": required, "optional": optional},
     }
+    if flavor is McpFlavor.SQL and dataset.source_queries and (required or optional):
+        fields["variables_statement"] = _variables_statement(dataset=dataset, variables=required or optional)
     if saved_queries:
         fields["saved_queries"] = saved_queries
     return fields
@@ -612,9 +625,10 @@ def render_dataset_skeleton(
     dataset: SlayerDataset,
     max_chars: int | None = None,
     saved_queries: list[dict[str, Any]] | None = None,
+    flavor: McpFlavor = McpFlavor.JSON,
 ) -> str:
     """Heading-less, DB-free markdown schema skeleton; the caller prepends the heading."""
-    fields = dataset_skeleton_fields(dataset=dataset, max_chars=max_chars, saved_queries=saved_queries)
+    fields = dataset_skeleton_fields(dataset=dataset, max_chars=max_chars, saved_queries=saved_queries, flavor=flavor)
     lines: list[str] = []
     if fields["description"]:
         lines.append(fields["description"])
@@ -629,6 +643,8 @@ def render_dataset_skeleton(
     var_line = _render_variables_line(fields["variables"])
     if var_line:
         lines.append(var_line)
+    if "variables_statement" in fields:
+        lines.append(_passing_line(fields["variables_statement"]))
     if saved_queries:
         lines.append(f"Saved queries: {', '.join(q['name'] for q in saved_queries)}")
     return "\n".join(lines)

@@ -76,3 +76,21 @@ wording (`tests/test_grammar_reading_cost.py`, `tests/test_dev1836_warning_colle
 - [x] 5.5 After the push, send the branch and commit to the DEV-2065 slayer-evals session (found with `ListAgents`) for
   the Opus 5.5 run on `slayer-sql`, the two ablation arms and the hold-out split; note that `c-first-order-cohorts`'
   prompt changed since the round-1 runs (DEV-2916's comment)
+
+## 6. The capability list on by default
+
+- [x] 6.1 Tests in `tests/test_mcp_ablation_switches.py`: an unset switch serves the capability line and equals
+  `--no-function-names --capability-list`; `--no-capability-list` drops the line; the instructions stay under 1000
+  characters for every combination
+- [x] 6.2 Default on in the MCP server factory and the REST app factory; the `--capability-list` help text; the row in
+  `docs/reference/mcp.md`; regenerate `docs/reference/cli.md`
+- [ ] 6.3 Tell the DEV-2065 slayer-evals session the default changed, so its capability-list arm needs no wrapper
+
+## 7. Compact inspect lists a query-backed dataset's variables
+
+- [x] 7.1 Tests in `tests/test_mcp_sql_variables_shown.py`: compact inspect of a query-backed dataset lists its
+  required variable in both flavours and both formats, and a defaulted one as optional; the SQL flavour shows the
+  statement, the JSON flavour none; a datasource's listing shows the variables and no statement
+- [x] 7.2 The skeleton reads the backing query's variables (`slayer/inspect/dataset_render.py`); the SQL flavour's
+  dataset skeleton carries the statement (`slayer/inspect/service.py`)
+- [ ] 7.3 Reply on CodeRabbit's compact-inspect thread with the commit

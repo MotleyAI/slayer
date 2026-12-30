@@ -21,6 +21,9 @@ round fixes those in the statement language, on every door, and closes the class
   sentence and no null or empty field.
 - System principle 17 covers warnings and internal terms; its law tests are extended.
 - An `explain` reply is never cut: the row cap and the 20,000-character cap apply to data rows only.
+- The SQL flavour's instructions carry the capability line by default; `--no-capability-list` turns it off.
+- Compact `inspect` lists a query-backed dataset's variables in both flavours, and in the SQL flavour the statement
+  that passes them.
 
 ## Capabilities
 
@@ -33,7 +36,9 @@ round fixes those in the statement language, on every door, and closes the class
 - `lang/entry-point`: no internal term in a statement's errors; a statement's warnings name a statement part; an
   explain plan is never cut.
 - `mcp/query-tool`: a JSON reply's warnings carry their sentence and no empty field.
-- `mcp/flavours`: the SQL flavour shows how a statement passes a variable and reads a list's elements.
+- `mcp/flavours`: the SQL flavour shows how a statement passes a variable and reads a list's elements; the
+  capability list is on by default.
+- `queries/variables`: the compact view reports a query-backed dataset's variables.
 - `mcp/response-row-cap`: an explain plan and a dry run are never cut.
 
 ## Impact

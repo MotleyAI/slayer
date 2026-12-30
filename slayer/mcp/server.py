@@ -892,7 +892,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     """``flavor`` is the query language the texts and the ``query`` schema advertise; ``toolset`` the tools listed;
     ``read_only_storage`` lists only the read-only tools. No text names an unlisted tool. ``help_catalog`` (default:
     the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored. ``function_names`` and
-    ``capability_list`` are the SQL flavour's ablation switches, off when unset."""
+    ``capability_list`` are the SQL flavour's ablation switches: unset, function names are off and the capability list
+    is on."""
     del _seed_help
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
     check_ablation_switches(flavor=flavor, switches={"function_names": function_names,
@@ -2614,7 +2615,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             payload = await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine)
         return json.dumps(_without_empty_fields(payload), indent=2, ensure_ascii=False)
 
-    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=bool(capability_list))
+    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=capability_list is not False)
     return mcp
 
 

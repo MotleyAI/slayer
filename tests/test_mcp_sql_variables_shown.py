@@ -17,7 +17,7 @@ from slayer.api.server import create_app
 from slayer.core.enums import McpFlavor
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
-from slayer.inspect.dataset_render import _backing_query_markdown_section
+from slayer.inspect.dataset_render import _backing_query_markdown_section, dataset_skeleton_fields
 from tests._mcp_flavours import call, flavoured_server, statement_fences
 from tests._slayer_sql_surfaces import SCOTT_DS, open_store, scott_store
 
@@ -32,10 +32,10 @@ DATASETS = {
 FORMATS = ("markdown", "json")
 
 
-def _backed(name: str, filters: list[str]) -> SlayerDataset:
+def _backed(name: str, filters: list[str], *, defaults: dict[str, Any] | None = None) -> SlayerDataset:
     query = SlayerQuery.model_validate({"population": "emp", "dimensions": ["emp.job"], "filters": filters,
                                         "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}]})
-    return SlayerDataset(name=name, data_source=SCOTT_DS, source_queries=[query])
+    return SlayerDataset(name=name, data_source=SCOTT_DS, source_queries=[query], query_variables=defaults or {})
 
 
 @pytest.fixture
@@ -44,6 +44,7 @@ async def base(tmp_path: Path) -> Path:
     storage = await scott_store(tmp_path)
     for name, filters in DATASETS.items():
         await storage.save_dataset(_backed(name, filters))
+    await storage.save_dataset(_backed("defaulted", DATASETS["tiered"], defaults={"tier": "CLERK"}))
     return tmp_path
 
 
@@ -57,6 +58,10 @@ async def _on(base: Path, flavour: str, tool: str, **arguments: Any) -> str:
 
 async def _inspected(base: Path, flavour: str, dataset: str, *, fmt: str = "markdown") -> str:
     return await _on(base, flavour, "inspect", reference=dataset, entity_type="dataset", compact=False, format=fmt)
+
+
+async def _compact(base: Path, flavour: str, dataset: str, *, fmt: str = "markdown") -> str:
+    return await _on(base, flavour, "inspect", reference=dataset, entity_type="dataset", compact=True, format=fmt)
 
 
 def _shown(text: str) -> list[str]:
@@ -142,3 +147,70 @@ async def test_the_json_flavours_backing_query_keeps_its_keys(base: Path) -> Non
     assert set(backing) == {"variables", "required_variables", "stages"}
     assert backing["required_variables"] == ["tier"]
     assert statement_fences(await _inspected(base, "json", "tiered")) == []
+
+
+# --------------------------------------------------------------------------- #
+# The compact view
+# --------------------------------------------------------------------------- #
+FLAVOURS = ("sql", "json")
+
+
+def _variables_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("Variables:")]
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+async def test_the_compact_view_lists_a_required_variable(base: Path, flavour: str) -> None:
+    (line,) = _variables_lines(await _compact(base, flavour, "tiered"))
+    assert "tier (required)" in line
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+@pytest.mark.parametrize(("dataset", "variables"), [
+    ("tiered", {"required": ["tier"], "optional": []}),
+    ("ranged", {"required": ["floor", "tier"], "optional": []}),
+    ("defaulted", {"required": [], "optional": ["tier"]}),
+    ("plain", {"required": [], "optional": []}),
+])
+async def test_the_compact_json_view_lists_the_variables(base: Path, flavour: str, dataset: str,
+                                                         variables: dict[str, list[str]]) -> None:
+    assert json.loads(await _compact(base, flavour, dataset, fmt="json"))["variables"] == variables
+
+
+def test_a_stages_own_default_makes_its_variable_optional() -> None:
+    query = SlayerQuery.model_validate({"population": "emp", "dimensions": ["emp.job"],
+                                        "filters": ["emp.job = {tier}", "emp.sal > {floor}"],
+                                        "variables": {"tier": "CLERK"}})
+    dataset = SlayerDataset(name="staged", data_source=SCOTT_DS, source_queries=[query])
+    assert dataset_skeleton_fields(dataset=dataset)["variables"] == {"required": ["floor"], "optional": ["tier"]}
+
+
+async def test_the_compact_view_of_a_dataset_with_no_variable(base: Path) -> None:
+    text = await _compact(base, "sql", "plain")
+    assert _variables_lines(text) == []
+    assert "WITH (variables" not in text
+
+
+async def test_the_sql_flavours_compact_view_shows_the_statement(base: Path) -> None:
+    (passed,) = _passed(await _compact(base, "sql", "ranged"), dataset="ranged")
+    assert re.search(r"\btier = ", passed)
+    assert re.search(r"\bfloor = ", passed)
+
+
+async def test_the_sql_flavours_compact_json_view_carries_the_statement(base: Path) -> None:
+    statement = json.loads(await _compact(base, "sql", "tiered", fmt="json"))["variables_statement"]
+    assert f"FROM {SCOTT_DS}.tiered" in statement
+    assert f"{SETTING}tier = " in statement
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("dataset", [*DATASETS, "defaulted"])
+async def test_the_json_flavours_compact_view_shows_no_statement(base: Path, dataset: str, fmt: str) -> None:
+    assert "WITH (variables" not in await _compact(base, "json", dataset, fmt=fmt)
+
+
+@pytest.mark.parametrize("flavour", FLAVOURS)
+async def test_a_datasources_listing_shows_the_variables_and_no_statement(base: Path, flavour: str) -> None:
+    text = await _on(base, flavour, "inspect", reference=SCOTT_DS, entity_type="datasource", compact=False)
+    assert [line for line in _variables_lines(text) if "tier (required)" in line] != []
+    assert "WITH (variables" not in text

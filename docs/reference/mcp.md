@@ -328,7 +328,7 @@ query but not change datasets or memories. See [Read-only storage](../configurat
 | `--flavor` | `SLAYER_MCP_FLAVOR` | `json` (default) or `sql`: the query language the tools take. A `sql` server takes only statements. |
 | `--toolset` | `SLAYER_MCP_TOOLSET` | `all` (default) or `query`: only the tools for answering questions. |
 | `--function-names` | | `sql` flavour only: lists every function name on the `query` tool's `sql` argument. Off by default. |
-| `--capability-list` | | `sql` flavour only: adds a line to the instructions on what one statement can compute. Off by default. |
+| `--no-capability-list` | | `sql` flavour only: drops the line of the instructions on what one statement can compute. |
 | `--demo` | | Creates the bundled Jaffle Shop demo before starting. |
 | `--debug` | | Shows the full traceback when the command fails. |
 | | `SLAYER_NOW` | Fixes "now" for relative dates such as `last 3 months`. See [Time](../concepts/time.md#relative-tokens). |
