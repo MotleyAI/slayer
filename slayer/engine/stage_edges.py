@@ -4,16 +4,19 @@ from __future__ import annotations
 
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from slayer.core.enums import JoinType, RelationshipCardinality
+from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousRelationshipPathError
 from slayer.core.keys import FieldKey, FieldSqlKey, ValueKey
 from slayer.core.models import DatasetRelationship, RelationshipOrigin, SlayerDataset, condition_identity
 from slayer.core.relationship_condition import ConditionRef, condition_reading, respelled_condition
-from slayer.core.relationship_walker import OrientedRelationship, follow, neighbors, unobserved
+from slayer.core.relationship_walker import (
+    OrientedRelationship, follow, neighbors, orient_relationship, unobserved,
+)
 from slayer.core.syntax import DottedRef, Ref
 from slayer.core.scope import InheritedEdge, PassThrough, StageField
 
 __all__ = [
+    "alias_edges",
     "inherited_edges",
     "pass_through",
 ]
@@ -113,20 +116,34 @@ def _cardinality(
 
 def inherited_edges(
     *, fields: Sequence[StageField], grain: Optional[Sequence[str]], root: Optional[SlayerDataset],
-    datasets_by_name: Dict[str, SlayerDataset],
+    datasets_by_name: Dict[str, SlayerDataset], whole: bool = False,
 ) -> Tuple[InheritedEdge, ...]:
-    """Every edge touching a dataset the stage reads whose key the stage passes through, oriented from the stage."""
+    """Every edge touching a dataset the stage reads whose key the stage passes through, oriented from the stage;
+    ``whole``: the stage is ``root``'s own rows, keeping ``root``'s edges to itself and a declared condition it
+    cannot restate."""
     if root is None:
         return ()
-    out = _candidates(fields=fields, root=root, grain=grain, datasets_by_name=datasets_by_name)
+    out = _candidates(fields=fields, root=root, grain=grain, datasets_by_name=datasets_by_name, whole=whole)
     keeps = _name_keepers([inherited for inherited, _, _ in out])
     return tuple(inherited if i in keeps else _unnamed(inherited=inherited, edge=edge, own=own)
                  for i, (inherited, edge, own) in enumerate(out))
 
 
+def alias_edges(*, operand: SlayerDataset, fields: Sequence[str],
+                datasets_by_name: Mapping[str, SlayerDataset]) -> List[DatasetRelationship]:
+    """The edges of a joined alias's rows: every edge incident to ``operand``, from either end, over its ``fields``
+    under their own names, at the grain of its row identity (none when no field set identifies a row)."""
+    held = [StageField(name=f, sql_alias=f, datatype=DataType.OPAQUE, pass_through=PassThrough(field=f))
+            for f in fields]
+    universe = {**datasets_by_name, **{r.name: r for r in operand.carried_rows}, operand.name: operand}
+    edges = inherited_edges(fields=held, grain=operand.row_identity_key or None, root=operand,
+                            datasets_by_name=universe, whole=True)
+    return [e.as_relationship() for e in edges]
+
+
 def _candidates(
     fields: Sequence[StageField], *, root: SlayerDataset, grain: Optional[Sequence[str]],
-    datasets_by_name: Dict[str, SlayerDataset],
+    datasets_by_name: Dict[str, SlayerDataset], whole: bool,
 ) -> List[Tuple[InheritedEdge, OrientedRelationship, Mapping[str, str]]]:
     """Each inherited edge under its source name, with the edge it derives from and the stage's fields at its
     position."""
@@ -140,8 +157,9 @@ def _candidates(
             if dataset is None or dataset.list_of is not None:
                 continue
             own = names.get(key, {})
-            for edge in neighbors(dataset=dataset, datasets_by_name=datasets_by_name):
-                inherited = _inherit(edge=edge, at=key, names=names, grain=grain, datasets_by_name=datasets_by_name)
+            for edge in _incident(dataset, own=whole and not path, datasets_by_name=datasets_by_name):
+                inherited = _inherit(edge=edge, at=key, names=names, grain=grain, datasets_by_name=datasets_by_name,
+                                     whole=whole)
                 if inherited is None:
                     continue
                 # One source edge is inherited once per key mapping; mappings the relationships equate are one mapping.
@@ -150,6 +168,16 @@ def _candidates(
                     seen.add(mapping)
                     out.append((inherited, edge, own))
     return out
+
+
+def _incident(dataset: SlayerDataset, *, own: bool,
+              datasets_by_name: Dict[str, SlayerDataset]) -> List[OrientedRelationship]:
+    """Every hop incident to ``dataset``; ``own``: its relationships to itself too, as declared."""
+    edges = neighbors(dataset=dataset, datasets_by_name=datasets_by_name)
+    if own:
+        edges.extend(orient_relationship(relationship=j, declaring=dataset, other=dataset, from_dataset=dataset.name)
+                     for j in dataset.relationships if j.to == dataset.name)
+    return edges
 
 
 def _name_keepers(edges: Sequence[InheritedEdge]) -> set[int]:
@@ -169,7 +197,8 @@ def _name_keepers(edges: Sequence[InheritedEdge]) -> set[int]:
 
 def _unnamed(inherited: InheritedEdge, *, edge: OrientedRelationship, own: Mapping[str, str]) -> InheritedEdge:
     """``inherited`` without its name, its condition spelled by its target."""
-    condition = _stage_condition(edge=edge, own=own, name=None) if edge.condition is not None else None
+    condition = (_stage_condition(edge=edge, own=own, name=None) or inherited.condition) \
+        if edge.condition is not None else None
     return inherited.model_copy(update={"name": None, "lost_name": inherited.name, "condition": condition})
 
 
@@ -215,7 +244,7 @@ def _positions(
 
 def _inherit(
     edge: OrientedRelationship, *, at: _Position, names: Mapping[_Position, Mapping[str, str]],
-    grain: Optional[Sequence[str]], datasets_by_name: Mapping[str, SlayerDataset],
+    grain: Optional[Sequence[str]], datasets_by_name: Mapping[str, SlayerDataset], whole: bool = False,
 ) -> Optional[InheritedEdge]:
     if edge.product is not None or edge.lateral is not None or edge.to not in datasets_by_name:
         return None
@@ -226,6 +255,8 @@ def _inherit(
         return None
     origin = _origin(edge=edge, declaration=declaration, datasets_by_name=datasets_by_name)
     condition = _stage_condition(edge=edge, own=own, name=origin.name) if edge.condition is not None else None
+    if condition is None and whole and edge.forward:
+        condition = edge.condition
     if (edge.condition is not None and condition is None) or (not picked and condition is None):
         return None
     from_columns = tuple(c for c in picked if c is not None)

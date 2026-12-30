@@ -839,13 +839,13 @@ class OracleDialect(SqlDialect):
 
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
-        temporal: Optional[DataType] = None,
+        temporal: Optional[DataType] = None, decimal: bool = False,
     ) -> Expression:
         """A date or timestamp target: a date or timestamp as it is (a ``DATE`` truncated to its day), text by its
         ISO format (a ``CAST`` reads the session's)."""
         date_target = to.this is exp.DataType.Type.DATE
         if source is not None or to.this not in _MOMENT_TYPES:
-            return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal)
+            return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal, decimal=decimal)
         if temporal is not None:
             return _trunc(value, "DD") if date_target else exp.Cast(this=value, to=self.naive_timestamp_type())
         if try_:

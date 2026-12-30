@@ -1462,9 +1462,11 @@ class SQLGenerator:
         path: KeyPath = (), context: Context = VALUE, reads_naive: bool = True,
     ) -> Expression:
         """``column``, a read of ``dataset``'s source column, through the one read path (a non-column is a definition
-        whose reads went through it already)."""
+        whose reads went through it already, read by its database type)."""
         if not isinstance(column, exp.Column):
-            return column
+            if field is None:
+                return column
+            return self._dialect.read_field(value=column, money=self._dialect.is_money_db_type(field.db_type))
         site = ReadSite(dataset=dataset, field=field, column=column.name, path=tuple(path), context=context,
                         reads_naive=reads_naive)
         return read_column(column, site=site, dialect=self._dialect, setting=zone_setting(bundle))
@@ -7442,7 +7444,8 @@ class SQLGenerator:
         if bundle is None:  # no stage, so no zone: as stored
             if is_list_position(col):
                 return self._dialect.read_list_position(resolved)
-            return self._dialect.read_column(resolved, zoned=self._dialect.is_zoned_db_type(col.db_type))
+            read = self._dialect.read_column(column=resolved, zoned=self._dialect.is_zoned_db_type(col.db_type))
+            return self._dialect.read_field(value=read, money=self._dialect.is_money_db_type(col.db_type))
         return self._read(resolved, field=col, dataset=source_dataset, bundle=bundle)
 
     def _bucket_source_expr(
@@ -7534,6 +7537,7 @@ class SQLGenerator:
             crossed_paths=crossed_paths, read=mark_read,
         )
         value = apply_ast_rewrites(tree=value, target_dialect=self._dialect, parse_dialect=self._dialect)
+        value = self._dialect.read_field(value=value, money=self._dialect.is_money_db_type(col.db_type))
         if cast:
             value = _wrap_cast_for_type(dialect=self._dialect, expr=value, dt=self._field_cast_type(col))
         if predicate is not None:
