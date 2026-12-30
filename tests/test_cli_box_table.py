@@ -166,6 +166,18 @@ def test_display_formats_apply_by_column() -> None:
 # --------------------------------------------------------------------------- #
 # Narrow terminals
 # --------------------------------------------------------------------------- #
+def test_a_number_in_a_text_column_is_never_cut() -> None:
+    response = _response({"v": 1234567890123456789}, {"v": "waiting for a very long approval"})
+    lines = _lines(response, terminal_width=20)
+    assert lines[3] == "│ 1234567890123456789 │"
+    assert lines[4] == "│ waiting for a very… │"
+
+
+def test_long_text_columns_shrink_together() -> None:
+    lines = _lines(_response({"a": "x" * 200, "b": "y" * 30, "c": "short"}), terminal_width=60)
+    assert lines[3] == f"│ {'x' * 21}… │ {'y' * 21}… │ short │"
+
+
 def test_long_text_is_cut_only_on_a_terminal() -> None:
     response = _response({"id": 1, "note": "word " * 40})
     lines = _lines(response, terminal_width=40)

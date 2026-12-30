@@ -2542,17 +2542,21 @@ def _print_box(result: SlayerResponse) -> None:
         # With --formatted, a column with a number format already holds text.
         numeric.append(number_format is not None or all(row[i] is None or is_number(row[i]) for row in values))
         widths.append(max(width_of(name), *(width_of(row[i]) for row in rows)))
-        least.append(widths[i] if numeric[i] else min(widths[i], max(width_of(name), min_text_width)))
+        if numeric[i]:
+            least.append(widths[i])
+        else:
+            # A text column may still hold some numbers, which are never cut.
+            numbers = [width_of(cells[i]) for cells, row in zip(rows, values) if is_number(row[i])]
+            least.append(min(widths[i], max(width_of(name), min_text_width, *numbers)))
 
     if sys.stdout.isatty():
         borders = 3 * len(widths) + 1
         room = shutil.get_terminal_size().columns - borders
-        while sum(widths) > room:
-            shrinkable = [i for i in range(len(widths)) if widths[i] > least[i]]
-            if not shrinkable:
-                break
-            widest = max(shrinkable, key=lambda i: widths[i])
-            widths[widest] -= 1
+        # Lower one shared limit until the table fits, or until text is at its least width.
+        limit = max(room, min_text_width)
+        while sum(widths) > room and limit >= min_text_width:
+            widths = [max(smallest, min(width, limit)) for width, smallest in zip(widths, least)]
+            limit -= 1
 
     print(border(top))
     print(line(names))
