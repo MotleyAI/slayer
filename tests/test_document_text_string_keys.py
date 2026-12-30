@@ -250,6 +250,11 @@ def test_an_edit_splitting_an_anchor_from_its_alias_reads_as_desired(text: str) 
     assert typed(parse_document_text(edit_text(text, lambda _doc: desired))) == typed(desired)
 
 
+def test_an_edit_beside_a_nan_keeps_its_comment() -> None:
+    text = "a: .nan  # kept\nb: 1\n"
+    assert edit_text(text, lambda doc: {**doc, "b": 2}) == text.replace("b: 1", "b: 2")
+
+
 @pytest.mark.parametrize(("old", "new"), [("1", True), ("0", False), ("1", 1.0), ("true", 1)])
 def test_an_edit_changing_only_a_values_kind_writes_it(old: str, new: Any) -> None:
     text = f"name: x\nitems:\n- name: a\n  flag: {old}\n"

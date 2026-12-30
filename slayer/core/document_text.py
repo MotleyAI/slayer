@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -234,12 +235,15 @@ def _kind(value: Any) -> type:
 
 
 def _same(a: Any, b: Any) -> bool:
-    """``a == b``, scalar kinds included (``1``, ``1.0`` and ``True`` differ), mapping order ignored."""
+    """``a == b``, scalar kinds included (``1``, ``1.0`` and ``True`` differ), NaN equal to NaN, mapping order
+    ignored."""
     if isinstance(a, MutableMapping) and isinstance(b, MutableMapping):
         return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    return _kind(a) is _kind(b) and a == b
+    if _kind(a) is not _kind(b):
+        return False
+    return a == b or (isinstance(a, float) and math.isnan(a) and math.isnan(b))
 
 
 _ITEM_KEYS = ("name", "concept")
