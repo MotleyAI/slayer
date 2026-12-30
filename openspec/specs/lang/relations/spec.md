@@ -101,8 +101,12 @@ fail with a typed error naming the relations; a `USING` or `NATURAL` key SHALL b
 merges SHALL be read only qualified. A dotted name `a.b…` SHALL resolve, first match winning: `a` as a `FROM` alias;
 `a` as the name of a relation of `FROM` that has no alias; `a.b` as `<model>.<dataset>` naming a relation of `FROM`;
 else, where `lang/conformance` allows, as a native query resolves it: a relationship path from the relation, a dataset
-reached from it, `<dataset>.*` as that dataset's row, or a column of a stage by its native name. An alias SHALL hide
-its relation's own name. In `ORDER BY`, a bare name SHALL resolve to a select alias first, then to a column; in
+reached from it, `<dataset>.*` as that dataset's row, or a column of a stage by its native name; in a `FROM` holding
+joins, a path headed by a dataset SHALL instead resolve as Requirement: A path headed by a reached dataset is read from
+the one relation that reaches it requires. An alias SHALL hide
+its relation's own name in its own query: a dotted name headed by a hidden name SHALL resolve to the relation of that
+name in an enclosing query when one has it, and SHALL fail with a typed error naming it otherwise. In `ORDER BY`, a
+bare name SHALL resolve to a select alias first, then to a column; in
 `GROUP BY`, to a column first, then to a select alias. A whole-number literal in `GROUP BY` or `ORDER BY` SHALL name
 the select item at that 1-based position; one outside the select list SHALL fail with a typed error. Under
 `native_names = TRUE` every name SHALL instead resolve as a native query resolves it (`lang/extensions`).
@@ -114,6 +118,14 @@ the select item at that 1-based position; one outside the select list SHALL fail
 #### Scenario: An alias hides the relation name
 - **WHEN** `SELECT emp.deptno FROM scott_model.emp e` runs under `ossie`
 - **THEN** it fails with a typed error naming `emp`
+
+#### Scenario: A hidden name read from the enclosing query
+- **WHEN** `SELECT name FROM customers WHERE EXISTS (SELECT 1 FROM customers c2 WHERE c2.id = customers.id AND c2.tier = 'gold') ORDER BY name` runs over the list model
+- **THEN** `customers.id` reads the enclosing query's row, and it returns `Ann`, `Cy`
+
+#### Scenario: A hidden name no enclosing query has
+- **WHEN** `SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM customers c2 WHERE customers.id = orders.customer_id)` runs
+- **THEN** it fails with the typed error naming `customers`
 
 #### Scenario: A column two relations have
 - **WHEN** `SELECT deptno FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno` runs
@@ -173,7 +185,11 @@ readable through `<alias>.*` and, with `*`, every relation's columns in `FROM` o
 ### Requirement: UNNEST reads a list's elements or a relationship's rows as a joined operand
 `UNNEST(<path>) [AS] alias [(column)]` SHALL be read as a join operand of `CROSS JOIN`, `[INNER] JOIN … ON` and
 `LEFT [OUTER] JOIN … ON`, and as the `FROM` of a subquery, `<path>` reading a row of a relation to its left or of an
-enclosing query, resolved as any column reference is. Its rows SHALL be, for each such row:
+enclosing query, resolved as any column reference is: a column of a relation in scope, a path from an alias or a
+relation name, or a path headed by a reached dataset (Requirement: A path headed by a reached dataset is read from the
+one relation that reaches it). Each hop of the path SHALL be spelled by its relationship's name or by the name of the
+dataset it reaches, as in an expression; a hop two relationships of its dataset match SHALL fail as ambiguous, listing
+each. Its rows SHALL be, for each such row:
 - for a relationship path, of any cardinality, the rows of the dataset the path reaches (`queries/joined-relations` ›
   An unnest operand reads a path's rows per row of an earlier alias);
 - for a list field, its list child's rows (`queries/list-children`): one per non-NULL element, repeats kept.
@@ -183,8 +199,10 @@ ON TRUE` keeps it null-padded; `COUNT(*)` SHALL count the joined rows, and `AGG`
 each of that relation's rows once per group (`lang/measures` › AGG over a join counts each source row of its relation
 once). A list operand SHALL have one column, the element, named by `column`, else by `alias`; a relationship
 operand's columns SHALL be its dataset's fields and measures. Each of these SHALL fail with a typed error naming the
-construct, before any database is read: `UNNEST` of a field that is no list; a path that no relation to its left or
-enclosing query begins; a column list on a relationship operand, or of more than one column; `RIGHT` or `FULL JOIN
+construct or the path, before any database is read: `UNNEST` of a field that is no list; a path that no relation to its
+left or enclosing query begins or reaches; a path whose hop or last segment names nothing, the last segment guessed
+among the columns of the dataset the path reaches before it and no guess made from the path as a whole; a column list
+on a relationship operand, or of more than one column; `RIGHT` or `FULL JOIN
 UNNEST`; and, as not supported yet, `UNNEST` with several arguments, `WITH ORDINALITY`, and `UNNEST` of a literal.
 Under `ossie`, `UNNEST` SHALL be refused as an extension.
 
@@ -216,6 +234,30 @@ Under `ossie`, `UNNEST` SHALL be refused as an extension.
 - **WHEN** statements read `UNNEST(c.region)`, `UNNEST(x.tags)` with no relation `x`, `UNNEST(c.orders) AS o(a)`, `UNNEST(c.tags) AS u(a, b)`, `RIGHT JOIN UNNEST(c.tags) AS u ON TRUE`, `UNNEST(c.tags, c.tags)`, `UNNEST(c.tags) WITH ORDINALITY AS u(t, n)` and `UNNEST(['a', 'b']) AS u`
 - **THEN** each fails with the typed error naming the construct, before any database is read
 
+#### Scenario: A list of a reached dataset
+- **WHEN** `SELECT e AS tag, COUNT(*) AS n, SUM(amount) AS s FROM orders CROSS JOIN UNNEST(customers.tags) AS e GROUP BY 1 ORDER BY 1` runs over the list model of Requirement: A path headed by a reached dataset is read from the one relation that reaches it
+- **THEN** it returns `(a, 1, 10.0)`, `(b, 2, 30.0)`, as `UNNEST(orders.customers.tags)` does
+
+#### Scenario: A reached list under LEFT JOIN and under a condition
+- **WHEN** the same statement joins `LEFT JOIN UNNEST(customers.tags) AS e ON TRUE` ordered `NULLS LAST`, and `JOIN UNNEST(customers.tags) AS e ON e = 'b'`
+- **THEN** the first returns `(a, 1, 10.0)`, `(b, 2, 30.0)`, `(NULL, 1, 5.0)` and the second `(b, 2, 30.0)`
+
+#### Scenario: A reached dataset's rows
+- **WHEN** `SELECT c2.name, COUNT(*) AS n FROM orders CROSS JOIN UNNEST(customers) AS c2 GROUP BY 1 ORDER BY 1` runs over the list model
+- **THEN** it returns `(Ann, 1)`, `(Bob, 1)`, `(Cy, 1)`
+
+#### Scenario: A hop spelled by the dataset it reaches
+- **WHEN** `orders`' relationship to `customers` is named `buyer`, and `SELECT e AS tag, COUNT(*) AS n FROM orders o CROSS JOIN UNNEST(o.customers.tags) AS e GROUP BY 1 ORDER BY 1` and the same with `UNNEST(o.buyer.tags)` run
+- **THEN** each returns `(a, 1)`, `(b, 2)`
+
+#### Scenario: A reached list in a subquery, without aliases
+- **WHEN** `SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM UNNEST(customers.tags) AS e WHERE e = 'a') ORDER BY id` and `SELECT id FROM customers WHERE EXISTS (SELECT 1 FROM UNNEST(tags) AS e WHERE e = 'b') ORDER BY id` run over the list model, and the second also with `UNNEST(customers.tags)`
+- **THEN** the first returns `1` and the others `1`, `2`
+
+#### Scenario: A path that names nothing
+- **WHEN** `UNNEST(customers.tagz)`, `UNNEST(o.customers.tagz)`, `UNNEST(o.custmers.tags)`, `UNNEST(custmers.tags)` and `UNNEST(customers.name)` are joined to `orders o` (or to `orders` for the paths without `o`) in the list model
+- **THEN** the first two fail with the typed column error listing `customers`' columns and suggesting `Did you mean 'tags'?`; the next two fail with the typed column error naming the path; the last fails with the typed relation error saying `customers.name` is no list field or relationship path; and none suggests a column of `orders`
+
 ### Requirement: A name that names nothing suggests the closest visible name
 A relation name or a column name that names nothing SHALL fail with its typed error carrying a guess: the one
 candidate closest to the written name, compared ignoring letter case and whatever its quoting, at one similarity
@@ -223,7 +265,9 @@ cutoff, shown as `Did you mean '<candidate>'?` with the candidate in its declare
 writes it (double-quoted when it is not a regular identifier). A name with no candidate at or above the cutoff SHALL get
 no guess. A dotted column name whose leading part names a field, and a `FROM` name ending in a list field, SHALL instead
 fail as Requirement: A dotted name headed by a field names the field's fix and Requirement: A list field read as a
-relation names the UNNEST form require. The candidates SHALL be the names the written position could resolve to for this caller: for a relation,
+relation names the UNNEST form require. An `UNNEST` path, like a dotted name in an expression, SHALL never be guessed
+as a whole: only its last segment SHALL be compared, with the columns of the relation or dataset the segments before
+it reach when they reach one. The candidates SHALL be the names the written position could resolve to for this caller: for a relation,
 names of its shape — a bare name among the datasets in scope, the statement's CTE names and the time spine; a
 `<model>.<dataset>` name among the `<model>.<dataset>` names; for a column, the columns of `FROM` (of the qualifying
 relation, when qualified; every column no `USING` or `NATURAL` key consumed, in a join), plus the select aliases and
@@ -285,6 +329,10 @@ SHALL report the same error.
 #### Scenario: Every door reports the guess
 - **WHEN** `SELECT SUM(order_total) FROM ordrs` runs through MCP, REST, the CLI, the Python client, the Postgres wire and Flight SQL
 - **THEN** each reports the typed relation error with `Did you mean 'orders'?`
+
+#### Scenario: A dotted path is never guessed as a whole
+- **WHEN** the dataset `orders` holds the field `customer_id` and `SELECT e FROM orders CROSS JOIN UNNEST(customer.tags) AS e` runs, where no dataset or relationship is named `customer`
+- **THEN** it fails with the typed column error naming `customer.tags` and no `Did you mean 'customer_id'?`
 
 ### Requirement: A dotted name headed by a field names the field's fix
 A dotted column name in a statement that names no column, and whose leading part resolves to a field of a relation in
@@ -370,3 +418,67 @@ declared on its dataset.
 #### Scenario: DESCRIBE lists declared relationships only
 - **WHEN** `DESCRIBE customers` and `DESCRIBE orders` run under each declaration
 - **THEN** each lists the relationship only on the relation whose dataset declares it
+
+### Requirement: A path headed by a reached dataset is read from the one relation that reaches it
+In a `FROM` holding joins, and in every `UNNEST` path, a dotted name `h.…` that no earlier step of Requirement: Names
+in an expression resolve by one order resolves, and whose head `h` names no field of a relation in scope
+(Requirement: A dotted name headed by a field names the field's fix), SHALL resolve by its head against the relations
+in scope: `FROM`'s relations for an expression, the relations to its left for an `UNNEST` in `FROM`, the enclosing
+query's relations for an `UNNEST` that is a subquery's `FROM`. An `UNNEST` path of one segment SHALL be read the same
+way. For each relation in scope that is a dataset, `h` reaches it when `h` names a dataset and a relationship is
+declared between the two, on either of them.
+- One relation reaches `h`, by one relationship: the name SHALL be read as the same path from that relation's alias
+  (`customers.tags` as `orders.customers.tags`), and SHALL then return, warn or fail exactly as that spelling does.
+- Several relations reach `h`, or one does by several relationships: it SHALL fail with the typed column error marked
+  ambiguous, listing each reading as a path from its relation's alias, a relationship with a name spelled by that name.
+- `h` names no dataset and is the name of a relationship of a relation in scope: it SHALL fail with the typed column
+  error whose fix is the path from that relation's alias.
+- `h` names a dataset in scope that no relation in scope reaches, or the time spine: it SHALL fail with the typed
+  column error saying that no relation of `FROM` has a relationship to it.
+- Otherwise it SHALL fail as Requirement: A name that names nothing suggests the closest visible name requires.
+
+A relation name that an alias hides SHALL NOT be read this way. Such a reading SHALL be a relationship path read only
+where `lang/conformance` allows one. A `FROM` of one relation with no `UNNEST` SHALL resolve as before. Every SQL door
+SHALL report the same error.
+
+The scenarios read the **list model**: `customers` (primary key `id`) holds `(1, Ann, gold)` with the list field `tags`
+`[a, b]`, `(2, Bob, silver)` with `[b]` and `(3, Cy, gold)` with `NULL`; `orders` (primary key `id`) holds `(1,
+customer 1, amount 10.0)`, `(2, customer 2, 20.0)` and `(3, customer 3, 5.0)` and declares an unnamed many-to-one
+relationship to `customers` on `customer_id = id`; `products` holds three rows with a `category` and has no
+relationship.
+
+#### Scenario: A reached dataset beside an UNNEST
+- **WHEN** `SELECT customers.name, COUNT(*) AS n FROM orders CROSS JOIN UNNEST(customers.tags) AS e GROUP BY 1 ORDER BY 1` runs over the list model
+- **THEN** it returns `(Ann, 2)`, `(Bob, 1)`
+
+#### Scenario: A reached dataset beside a join
+- **WHEN** `SELECT customers.name, COUNT(*) AS n FROM orders o CROSS JOIN products p GROUP BY 1 ORDER BY 1` runs
+- **THEN** it returns `(Ann, 3)`, `(Bob, 3)`, `(Cy, 3)`, as `o.customers.name` does
+
+#### Scenario: Two relations reach the head
+- **WHEN** `SELECT customers.name FROM orders a JOIN orders b ON a.id = b.id` runs
+- **THEN** it fails with the typed column error marked ambiguous, listing `a.customers.name` and `b.customers.name`
+
+#### Scenario: Two relationships reach the head
+- **WHEN** `orders` declares two relationships to `customers`, `buyer` and `payer`, and `SELECT customers.name FROM orders o CROSS JOIN products p` and `SELECT e FROM orders CROSS JOIN UNNEST(customers.tags) AS e` run
+- **THEN** the first fails with the typed column error marked ambiguous listing `o.buyer.name` and `o.payer.name`, and the second listing `orders.buyer.tags` and `orders.payer.tags`
+
+#### Scenario: A relationship name as the head
+- **WHEN** `orders`' relationship to `customers` is named `buyer`, and `SELECT buyer.name FROM orders o CROSS JOIN products p` and `SELECT e FROM orders CROSS JOIN UNNEST(buyer.tags) AS e` run
+- **THEN** each fails with the typed column error, the first with the fix `o.buyer.name` and the second `orders.buyer.tags`, while `SELECT buyer.name FROM orders` runs with its `deprecated_input` warning as before
+
+#### Scenario: A dataset no relation reaches
+- **WHEN** `SELECT products.category FROM orders o CROSS JOIN UNNEST(o.customers.tags) AS e` runs
+- **THEN** it fails with the typed column error naming `products.category`, saying no relation of `FROM` has a relationship to `products`, with no `Did you mean`
+
+#### Scenario: A relation name its alias hides
+- **WHEN** `SELECT e FROM orders o JOIN customers c ON c.id = o.customer_id CROSS JOIN UNNEST(customers.tags) AS e` runs
+- **THEN** it fails with the typed column error saying `customers` is named by its alias here, as before
+
+#### Scenario: A relationship declared on the other dataset
+- **WHEN** `SELECT e, SUM(orders.amount) AS s FROM customers CROSS JOIN UNNEST(tags) AS e GROUP BY 1` runs
+- **THEN** it returns or fails exactly as the same statement reading `customers.orders.amount` does, and never with a column error naming `orders.amount`
+
+#### Scenario: Under the ossie conformance
+- **WHEN** `SELECT customers.name, COUNT(*) AS n FROM orders o CROSS JOIN products p GROUP BY 1` runs under `ossie`
+- **THEN** it fails as `SELECT o.customers.name, COUNT(*) AS n FROM orders o CROSS JOIN products p GROUP BY 1` does there
