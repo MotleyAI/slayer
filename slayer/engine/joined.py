@@ -29,6 +29,7 @@ from slayer.core.syntax import (
 )
 from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import bundle_dialect
+from slayer.engine.stage_edges import inherited_edges
 from slayer.ir.planned import (
     JoinedList, JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
 )
@@ -547,7 +548,8 @@ def joined_population(
     trees = _collect(builder, relation)
     operands = builder.operands
     aliases = list(operands)
-    alias_datasets = {a: _alias_dataset(a, name=alias_names(a), operand=operands[a], data_source=data_source)
+    alias_datasets = {a: _alias_dataset(a, name=alias_names(a), operand=operands[a], data_source=data_source,
+                                        datasets_by_name=bundle.datasets_by_name)
                       for a in aliases}
     joint = _joints(joints, aliases=aliases, operands=operands, columns=builder.columns, alias_datasets=alias_datasets,
                     taken=builder.taken, names=alias_names, host=name, data_source=data_source)
@@ -561,10 +563,11 @@ def joined_population(
     host = host.with_repetition(_repetition(tree, relation=relation, operands=operands, columns=builder.columns))
     binding = binding.model_copy(update={"population": host, "referenced_datasets": [
         host, *(m for m in binding.referenced_datasets if m.name != host.name)]})
+    carried = list({r.name: r for o in operands.values() for r in o.all_carried_rows}.values())
     staged = binding.model_copy(update={"referenced_datasets": [
         *binding.referenced_datasets, *(o for a, o in operands.items()
                                         if a not in builder.lists and binding.get_referenced_dataset(o.name) is None),
-        *(r for o in operands.values() for r in o.carried_rows if binding.get_referenced_dataset(r.name) is None)]})
+        *(r for r in carried if binding.get_referenced_dataset(r.name) is None)]})
     numbered = tuple((j.column, tuple(builder.columns[a].identity for a in j.members)) for j in joint)
     planned = [_planned(name=name, dataset=host, relation=PlannedJoinedRelation(tree=tree, joints=numbered),
                         reads=builder.reads, bundle=staged)]
@@ -582,7 +585,6 @@ def joined_population(
                                     source=name, alias="_".join(j.members), identity=j.column,
                                     columns=tuple((f.name, f.name) for f in j.dataset.fields[1:]),
                                     key=j.dataset.primary_key[0], present=held)))
-    carried = [r for o in operands.values() for r in o.carried_rows]
     return JoinedPopulation(dataset=host, aliases=[*rows, *carried], planned=planned, reads=builder.reads)
 
 
@@ -704,9 +706,19 @@ def _host_dataset(*, name: str, operands: Dict[str, SlayerDataset], columns: Dic
     }).with_joined_columns(columns).with_joint_rows({frozenset(j.members): j.dataset.name for j in joints})
 
 
-def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source: str) -> SlayerDataset:
+def _pointing_at(operand: SlayerDataset, *, datasets_by_name: Mapping[str, SlayerDataset]) -> List[DatasetRelationship]:
+    """The relationships other datasets declare to ``operand``, as its rows inherit them: walked backwards."""
+    passed = [StageField(name=f.name, sql_alias=f.name, datatype=f.datatype or DataType.OPAQUE,
+                         pass_through=PassThrough(field=f.name)) for f in _readable(operand)]
+    inherited = inherited_edges(fields=passed, grain=operand.primary_key or None, root=operand,
+                                datasets_by_name={**datasets_by_name, operand.name: operand})
+    return [e.as_relationship() for e in inherited if e.origin.dataset != operand.name and not e.origin.forward]
+
+
+def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source: str,
+                   datasets_by_name: Mapping[str, SlayerDataset]) -> SlayerDataset:
     """One alias's distinct rows: its operand's fields as columns keyed by its identity, its metrics, and its edges
-    (inherited, so a route back to the joined relation runs through the alias)."""
+    in both directions (inherited, so a route back to the joined relation runs through the alias)."""
     readable = _readable(operand)
     fields = [_identity_field(identity_token(f.name for f in readable)),
               *(_plain_field(f, name=f.name).written_as(alias, f.name) for f in readable)]
@@ -714,12 +726,16 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
     edges = [j if j.inherited_from is not None else j.as_inherited(RelationshipOrigin(
         dataset=operand.name, dataset_spelling=operand.spelling, relationship=j.name or j.to, to=j.to, name=j.name,
         pairs=frozenset(zip(j.from_columns, j.to_columns)), forward=True)) for j in operand.relationships]
+    edges.extend(_pointing_at(operand, datasets_by_name=datasets_by_name))
     out = dataset.model_copy(update={
         "name": name, "source": name, "fields": fields, "primary_key": [fields[0].name], "metrics": list(operand.metrics),
         "aggregations": list(operand.aggregations), "relationships": edges,
         "default_time_dimension": operand.default_time_dimension,
     })
-    return out.with_spelling(alias).with_alias_key(fields[0].name)
+    # The aliases a stage operand carries, its rows carry: they hold each one's identity and fields.
+    return out.with_spelling(alias).with_alias_key(fields[0].name).with_carried(
+        aliases=operand.carried_aliases, rows=operand.carried_rows, fields=operand.carried_fields,
+        shadowed=frozenset(), columns=operand.carried_columns)
 
 
 def _planned(*, name: str, dataset: SlayerDataset, relation: PlannedJoinedRelation | PlannedAliasRelation,
@@ -828,7 +844,7 @@ def carried_aliases(carried: Carried, *, relation: str, data_source: str) -> Lis
     """The aliases a raw-row stage ``relation`` carries, each with its rows over that stage."""
     return [CarriedAlias(alias=alias, identity=identity, fields=pairs, key=identity_token(f for _, f in pairs),
                          rows=_alias_dataset(alias, name=f"{relation}__{alias}", operand=template,
-                                             data_source=data_source))
+                                             data_source=data_source, datasets_by_name={}))
             for alias, identity, pairs, template in carried.aliases]
 
 

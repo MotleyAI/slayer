@@ -138,7 +138,7 @@ from slayer.ir.terms import Aggregate, AggregateHome, AggregateHomes
 from slayer.engine.population.anchors import anchor_route
 from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.home_reading import (
-    home_reach, outside_aggregates, product_anchors, reads_the_spine,
+    alias_behind, home_frame, home_reach, outside_aggregates, product_anchors, reads_the_spine,
 )
 from slayer.ir.planned import (
     PlannedFill,
@@ -2422,6 +2422,20 @@ def _home_filters(
     return out
 
 
+def _alias_matched(
+    path: KeyPath, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> List[Tuple[BoundFilter, Optional[str]]]:
+    """A home at ``path`` past an alias holds the rows that alias's rows reach (semantics Axiom 16): the alias matched
+    back along the path. Written by no one (empty text): pushed unwarned."""
+    frame = home_frame(path, host=host, datasets_by_name=datasets_by_name)
+    behind = None if frame is None else alias_behind(frame, datasets_by_name=datasets_by_name)
+    if behind is None:
+        return []
+    rows, back = behind
+    assert rows.alias_key is not None
+    return [(bound_filter_from_key(_hop_matched(back, key=rows.alias_key)), "")]
+
+
 def _meets_as_product(*, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
     """No relationship path joins ``home`` to the population ``host``."""
     if home.name == host.name or host.population_spine:
@@ -2558,6 +2572,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     base_filters_with_text = _home_filters([*context.masks.with_text, *present], read=lambda key: home_reach(
         key, home=home, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
         fanning=policy.associates, source=agg.source))
+    base_filters_with_text.extend(_alias_matched(target_path, host=host_dataset, datasets_by_name=home_datasets))
 
     def attributable_at_home(key: ValueKey) -> bool:
         return grain_member_attributable(

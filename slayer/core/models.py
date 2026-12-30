@@ -2663,6 +2663,18 @@ class SlayerDataset(DatasetPart):
         return self._carried_rows
 
     @property
+    def all_carried_rows(self) -> tuple["SlayerDataset", ...]:
+        """``carried_rows``, and the rows those carry in turn."""
+        out: dict[str, SlayerDataset] = {}
+        frontier = list(self._carried_rows)
+        while frontier:
+            rows = frontier.pop(0)
+            if rows.name not in out:
+                out[rows.name] = rows
+                frontier.extend(rows.carried_rows)
+        return tuple(out.values())
+
+    @property
     def shadowed_metrics(self) -> frozenset[str]:
         """Carried metric names a field of this stage shadows: refused when read."""
         return self._shadowed_metrics
