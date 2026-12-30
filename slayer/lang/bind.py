@@ -11,13 +11,13 @@ from slayer.core.errors import MeasureTypeError, MisplacedConstructError, Slayer
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
-    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs,
+    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs, walk_parsed,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
-    Column, Measure, OuterScope, Resolved, Source, field_member, qualifier_of, reference_names, refuse_hidden, resolve,
-    resolve_outer, same_name, unknown_column, written_name,
+    Column, Datasets, Measure, OuterScope, Resolved, Source, field_member, qualifier_of, reference_names, refuse_hidden,
+    resolve, resolve_outer, resolve_path, same_name, unknown_column, written_name,
 )
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
@@ -145,6 +145,8 @@ class Binder:
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
                  strict: bool = False, calls: Optional[CallHook] = None, element: str = "e") -> None:
         self.source = source
+        #: Set by its owner: reads the datasets a path of a joined relation is headed by.
+        self.datasets: Optional[Datasets] = None
         #: A list's element in a fix.
         self.element = element
         #: Under the ``ossie`` conformance.
@@ -267,6 +269,14 @@ class Binder:
             refuse_correlation(written, f"a correlated {PER} key")
         if not key.fill:
             return bound
+        if key.values is not None and not isinstance(key.values, SUBQUERY_NODES):
+            field_use = Use()
+            values = await self._node(key.values, use=field_use, enclosing=None, window=False)
+            if field_use.aggregate or field_use.outer or not isinstance(values, (Ref, DottedRef)):
+                raise MeasureTypeError(construct=f"{written} {WITH_FILL} FROM {text_of(key.values)}", clause=self.clause,
+                                       reason="a fill field is a column the statement reads",
+                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
+            return FillKey(key=bound, values=values)
         if key.values is not None:
             if self.fills is None:
                 raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")
@@ -274,11 +284,11 @@ class Binder:
         field = bound.value if isinstance(bound, DateTrunc) else bound
         if field == DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)):
             return bound  # a spine bucket: natively filled within the spine's bounds
-        if isinstance(field, DottedRef) and not field.evaluated and len(field.parts) > 1:
-            return FillKey(key=bound, values=DottedRef(parts=field.parts[-2:]))
+        if any(isinstance(n, DottedRef) and not n.evaluated for n in walk_parsed(bound)):
+            return FillKey(key=bound)
         raise MeasureTypeError(construct=f"{written} {WITH_FILL}", clause=self.clause,
-                               reason=f"{WITH_FILL} without FROM fills a time-spine bucket from the spine, and a field "
-                                      "or a bucket of one from its own values",
+                               reason=f"{WITH_FILL} without FROM fills a key from its own values, and {written} reads "
+                                      "no column",
                                hint=f"Write {written} {WITH_FILL} FROM (<query>)")
 
     def _inside(self, measure: Optional[Measure], definition: Any) -> Any:
@@ -395,7 +405,10 @@ class Binder:
             return self._row(node)
         if self.source.population is None and not self.source.joined:
             return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
-        found = resolve(self.source, node)
+        found = resolve(self.source, node, outer=None if node.evaluated else self.outer)
+        if found.depth:
+            assert found.column is not None
+            return self._outer(found.column, depth=found.depth, written=written, use=use)
         if found.native:
             self.reading(written, self.clause, "a stage column by its native name is read only under the slayer "
                                                "conformance", None)
@@ -413,8 +426,8 @@ class Binder:
 
     async def _unbound(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
                        enclosing: Optional[str], window: bool) -> Any:
-        """A reference the relation does not bind: an enclosing query's, a native read, a path beyond a joined alias,
-        else what ``_unresolved`` reads it as."""
+        """A reference the relation does not bind: an enclosing query's, a native read, a path beyond a joined alias
+        or headed by a dataset a joined relation reaches, else what ``_unresolved`` reads it as."""
         if not node.evaluated:
             hit = resolve_outer(self.outer, node)
             if hit is not None:
@@ -434,8 +447,21 @@ class Binder:
             if member is not None:
                 raise member
             return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
+        if self.source.joined and self.datasets is not None and len(found.rest) > 1:
+            return await self._headed(node, datasets=self.datasets, written=written, use=use, enclosing=enclosing)
         return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
                                 enclosing=enclosing)
+
+    async def _headed(self, node: Ref | DottedRef, *, datasets: Datasets, written: str, use: Use,
+                      enclosing: Optional[str]) -> Any:
+        """A path headed by a dataset one joined relation reaches: the same path from that relation's alias."""
+        dataset = self.source.dataset
+        also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
+        path = await resolve_path(source=self.source, names=reference_names(node), datasets=datasets,
+                                  element=self.element, also=also)
+        assert path.relation is not None and path.relation.alias is not None
+        return self._joined_path(alias=path.relation.alias, rest=path.rest, written=written, use=use,
+                                 enclosing=enclosing)
 
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:

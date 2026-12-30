@@ -428,7 +428,7 @@ _TEXT_DECIMALS: list[tuple[str, str, Decimal | None]] = [
     (f"{_NINES}.6", "DECIMAL(38,0)", None), (f"{_NINES}.4", "DECIMAL(38,0)", Decimal(_NINES)),
     ("-12.345", "DECIMAL(10,2)", Decimal("-12.35")), (" +1.2345e1 ", "DECIMAL(10,2)", Decimal("12.35")),
     ("99.96", "DECIMAL(3,1)", None), ("9.96", "DECIMAL(3,1)", Decimal("10.0")), ("0.996", "DECIMAL(2,2)", None),
-    (".5", "DECIMAL", Decimal(1)), ("-0.004", "DECIMAL(10,2)", Decimal(0)), ("1.", "DECIMAL(10,2)", Decimal(1)),
+    (".5", "DECIMAL", Decimal("0.5")), ("-0.004", "DECIMAL(10,2)", Decimal(0)), ("1.", "DECIMAL(10,2)", Decimal(1)),
 ]
 
 

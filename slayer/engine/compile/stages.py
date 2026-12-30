@@ -139,7 +139,7 @@ from slayer.ir.terms import Aggregate, AggregateHome, AggregateHomes
 from slayer.engine.population.anchors import anchor_route
 from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.home_reading import (
-    home_reach, outside_aggregates, product_anchors, reads_the_spine,
+    alias_behind, home_frame, home_reach, outside_aggregates, product_anchors, reads_the_spine,
 )
 from slayer.ir.planned import (
     PlannedFill,
@@ -2423,6 +2423,20 @@ def _home_filters(
     return out
 
 
+def _alias_matched(
+    path: KeyPath, *, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> List[Tuple[BoundFilter, Optional[str]]]:
+    """A home at ``path`` past an alias holds the rows that alias's rows reach (semantics Axiom 16): the alias matched
+    back along the path. Written by no one (empty text): pushed unwarned."""
+    frame = home_frame(path, host=host, datasets_by_name=datasets_by_name)
+    behind = None if frame is None else alias_behind(frame, datasets_by_name=datasets_by_name)
+    if behind is None:
+        return []
+    rows, back = behind
+    assert rows.alias_key is not None
+    return [(bound_filter_from_key(_hop_matched(back, key=rows.alias_key)), "")]
+
+
 def _meets_as_product(*, home: SlayerDataset, host: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
     """No relationship path joins ``home`` to the population ``host``."""
     if home.name == host.name or host.population_spine:
@@ -2559,6 +2573,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     base_filters_with_text = _home_filters([*context.masks.with_text, *present], read=lambda key: home_reach(
         key, home=home, host=host_dataset, datasets_by_name=home_datasets, path=target_path,
         fanning=policy.associates, source=agg.source))
+    base_filters_with_text.extend(_alias_matched(target_path, host=host_dataset, datasets_by_name=home_datasets))
 
     def attributable_at_home(key: ValueKey) -> bool:
         return grain_member_attributable(
@@ -4198,6 +4213,7 @@ def _supply_typing(context: _ProducerSynthesisContext) -> row_supply_rule.Supply
         associates=context.prebound.mode_policy.associates,
         buckets=row_supply_rule.spine_buckets(keys, host=host, datasets_by_name=context.datasets_by_name)
         if spine else (),
+        filled=bool(context.prebound.dimension_fills),
     )
 
 
@@ -4535,19 +4551,51 @@ def _leaf_at_home(
     return None
 
 
+def _values_at_home(
+    values: ValueKey, *, context: _ProducerSynthesisContext,
+) -> Optional[Tuple[SlayerDataset, ValueKey]]:
+    """A fill set's values read at their home: a field's dataset, else the deepest dataset on its fields' common
+    path that determines them all."""
+    if isinstance(values, (FieldKey, FieldSqlKey)):
+        home = walk_key_path(dataset=context.host_dataset, path=source_anchor_path(values), bundle=context.bundle)
+        return None if home is None else (home, _anchored_at(values.model_copy(update={"path": ()}), home=home))
+    leaves = list(dict.fromkeys(k for k in walk_value_keys(values) if isinstance(k, (FieldKey, FieldSqlKey))))
+    common = source_anchor_path(values)
+    for depth in range(len(common), -1, -1):
+        home = walk_key_path(dataset=context.host_dataset, path=common[:depth], bundle=context.bundle)
+        mapping = None if home is None else _leaves_below(leaves, home=home, depth=depth, context=context)
+        if home is not None and mapping is not None:
+            return home, substitute_value_keys(values, mapping)
+    return None
+
+
+def _leaves_below(
+    leaves: Sequence[FieldKey | FieldSqlKey], *, home: SlayerDataset, depth: int, context: _ProducerSynthesisContext,
+) -> Optional[Dict[ValueKey, ValueKey]]:
+    """Each leaf spelled from ``home``, reached by its path's first ``depth`` hops, when ``home`` determines it."""
+    datasets = {**context.datasets_by_name, home.name: home}
+    mapping: Dict[ValueKey, ValueKey] = {}
+    for leaf in leaves:
+        rest = leaf.model_copy(update={"path": tuple(leaf.path)[depth:], "anchor": None})
+        if not grain_member_attributable(
+                key=rest, target_path=(), root_dataset=home, datasets_by_name=datasets,
+                bundle=_hosted(context.bundle, home), host_dataset=home, host_name=home.name):
+            return None
+        mapping[leaf] = _anchored_at(rest, home=home)
+    return mapping
+
+
 def _fill_cells(
     fill: FillMemberKey, *, context: _ProducerSynthesisContext, inherited: Sequence[BoundFilter],
     name: Callable[[ValueKey], str], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
 ) -> PlannedQuery:
     """``fill``'s fill set: the distinct non-NULL values of its fill field, bucketed as its member is, over the rows
     of the field's dataset the filters reading that dataset keep (never by association, whatever the mode)."""
-    home = walk_key_path(dataset=context.host_dataset, path=source_anchor_path(fill.values), bundle=context.bundle)
-    if home is None:
+    found = _values_at_home(values=fill.values, context=context)
+    if found is None:
         raise misplaced_fill_key_error(fill)
     # Read at its own dataset, whatever the route that reached it.
-    # Binding admits only a field as a fill set (``fill_values_error``).
-    field = cast("FieldKey | FieldSqlKey", fill.values)
-    at_home = _anchored_at(field.model_copy(update={"path": ()}), home=home)
+    home, at_home = found
     values: ValueKey = at_home
     if isinstance(fill.member, TimeTruncKey):
         values = TimeTruncKey(source=values, granularity=fill.member.granularity)
@@ -4555,7 +4603,7 @@ def _fill_cells(
         update={"mode_policy": ModePolicy(mode="error")})})
     present = bound_filter_from_key(ArithmeticKey(op="is not", operands=(at_home, LiteralKey(value=None))))
     own = [bound_filter_from_key(f) for bf in inherited for cj in split_top_level_and(bf.value_key)
-           if (f := _filter_at_home(cj, home=home, context=context)) is not None]
+           if (f := _filter_at_home(conjunct=cj, home=home, context=context)) is not None]
     planned = _plan_operand_cells(
         row_supply_rule.CellsSpec(home=home.name, keys=(values,)),
         name=lambda k: name(fill.member) if k == values else name(k), context=unassociating,
@@ -4573,12 +4621,17 @@ def _stage_supply(
     """An inferred stage's row plan and, when its rows are a supply of their own, that supply (semantics 12.4); its
     cells keep the rows ``masks`` (every field mask) keep."""
     anchor = bundle.stage_anchor
-    if anchor is None or scope.population is None:
+    if scope.population is None or (anchor is None and not prebound.dimension_fills):
         return None, None
     context = _synthesis_context(prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
                                  stage_schemas=stage_schemas, homes=homes, population=population,
                                  own_window_cells=False).model_copy(update={"masks": masks})
-    plan, rows_on = _stage_rows(context, producer_registry=producer_registry)
+    plan: Optional[RowPlan] = None
+    if anchor is None:
+        # A named population's rows: its own cells, filled.
+        rows_on: Optional[_RowsOn] = _host_rows(context=context, producer_registry=producer_registry)
+    else:
+        plan, rows_on = _stage_rows(context=context, producer_registry=producer_registry)
     if rows_on is None:
         return None, plan
     names: Dict[ValueKey, str] = {}
@@ -4586,7 +4639,22 @@ def _stage_supply(
         names.setdefault(dm.bound.value_key, dm.public_name or dm.declared_name)
     for k, name in unshown_grain_names(prebound.unshown_dimensions, metrics=prebound.declared_metrics).items():
         names.setdefault(k, name)
-    return rows_on(prebound.grain_keys, functools.partial(_cell_name, names=names)), plan
+    name = functools.partial(_cell_name, names=names)
+    supply = rows_on(prebound.grain_keys, name)
+    return _filled(supply=supply, fills=prebound.fills, context=context, name=name, producer_registry=producer_registry), plan
+
+
+def _filled(
+    supply: PlannedRowSupply, *, fills: Sequence[FillMemberKey], context: _ProducerSynthesisContext,
+    name: Callable[[ValueKey], str], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+) -> PlannedRowSupply:
+    """``supply`` with each filled dimension crossed with its fill set over the stage's field masks (semantics 12.6)."""
+    if not fills:
+        return supply
+    planned = [PlannedFill(column=name(f.member), cells=_fill_cells(
+        f, context=context, inherited=context.masks.filters, name=name, producer_registry=producer_registry))
+        for f in fills]
+    return supply.model_copy(update={"fills": [*supply.fills, *planned]})
 
 
 def _reader_rows(
@@ -6283,6 +6351,10 @@ def _route_top_level(
     env, layer = _with_window_routing(env, producer_registry=producer_registry)
     env = _with_singleton_reads(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
+    if prebound.fills:
+        # Every producer of the stage, shifted ones included, reads the fills off its bundle.
+        bundle = bundle.model_copy(update={"dimension_fills": prebound.fills})
+        env = env.model_copy(update={"bundle": bundle})
     filter_typings = list(env.filter_typings)
     population = _population_of(dispose_population_filters(
         prebound=prebound, filter_typings=filter_typings, scope=scope, bundle=bundle,
@@ -6346,6 +6418,8 @@ def _route_producer(
     env, layer = _with_window_routing(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     _assert_in_place_transform_grains(prebound, in_place=context.in_place)
+    if context.domain_of is not None and context.row_supply is None:
+        context = _with_filled_domain(env=env, context=context, producer_registry=producer_registry)
     nests = _producer_nesting_rule(prebound, context=context)
     dispositions = discover_roots(
         prebound, filter_typings=env.filter_typings, scope=scope, bundle=bundle, homes=env.homes,
@@ -6379,6 +6453,25 @@ def _route_producer(
         row_supply=context.row_supply,
         population_windows=layer,
     )
+
+
+def _with_filled_domain(
+    env: ElaboratedProducer, *, context: ProducerContext, producer_registry: ProducerRegistry,
+) -> ProducerContext:
+    """A transform producer whose grain holds a filled dimension of its stage: its rows its host's cells, filled
+    (semantics 11.6)."""
+    grain = env.prebound.grain_keys
+    fills = [f for f in env.bundle.dimension_fills if f.member in grain]
+    if not fills or env.scope.population is None:
+        return context
+    synth = _synthesis_context(prebound=env.prebound, filter_typings=env.filter_typings, scope=env.scope,
+                               bundle=env.bundle, stage_schemas=dict(env.stage_schemas), homes=env.homes,
+                               population=context.population, own_window_cells=False)
+    names = {dm.bound.value_key: dm.public_name or dm.declared_name for dm in env.prebound.grain_declared_metrics}
+    name = functools.partial(_cell_name, names=names)
+    supply = _host_rows(context=synth, producer_registry=producer_registry)(grain, name)
+    return context.model_copy(update={"row_supply": _filled(
+        supply=supply, fills=fills, context=synth, name=name, producer_registry=producer_registry)})
 
 
 def _producer_source_dataset(env: ElaboratedStage | ElaboratedProducer) -> Optional[str]:

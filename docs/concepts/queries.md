@@ -140,6 +140,38 @@ customers with the same name stay two rows.
 The key is the dataset's `primary_key`. It must be a field of the dataset, and it can be `hidden`. A stage's key is
 its dimensions.
 
+### List every value as a row
+
+<a id="filled-dimensions"></a>A query returns only the values that have rows. Write a dimension as `fill(k)` to list
+every value of `k`, or `fill(k, V)` to list every value of the field `V`, from a dataset or a stage.
+
+```json
+{
+  "dimensions": ["fill(stores.name)"],
+  "metrics": ["count(orders.*)"]
+}
+```
+
+| stores.name | orders._count |
+|-------------|---------------|
+| Brooklyn | 132830 |
+| Chicago | 13348 |
+| Los Angeles | 0 |
+| New Orleans | 0 |
+| Philadelphia | 118138 |
+| San Francisco | 10849 |
+
+Without `fill`, Los Angeles and New Orleans are missing. Several filled dimensions give the full grid, such as every
+loyalty tier by every store. Your months and numbers depend on the day you built the demo.
+
+- Each filled value is crossed with the rows of the other dimensions. A row the query returns without `fill` is kept.
+- An empty cell takes each aggregation's empty value: 0 for counts, `[]` for `collect`, NULL otherwise. For another
+  value, write `coalesce(sum(orders.amount), 0)`.
+- Filters on `V`'s dataset, or on a dataset it reaches many-to-one, restrict the values. Other filters never do.
+- Transforms such as `rank` and `cumsum` run over the filled rows. A metric filter such as `count(orders.*) > 0`
+  removes the empty cells again.
+- The column is named, filtered and ordered as `k`.
+
 ### List rows
 
 <a id="raw-rows-distinct_dimension_values"></a>A query without metrics returns each distinct combination of its
@@ -200,7 +232,7 @@ A dimension is a string, or an object when it needs a name or a label.
 
 | Key | What it does |
 |-----|--------------|
-| `field` | A field, such as `stores.regions.name`, an expression, or a dataset's rows, such as `customers.*`. |
+| `field` | A field, such as `stores.regions.name`, an expression, a dataset's rows, such as `customers.*`, or [`fill(k)`](#list-every-value-as-a-row). |
 | `alias` | The column name. |
 | `label` | A display name. It comes back in the response's `attributes`. |
 
@@ -240,7 +272,8 @@ query lists only customers who have tweeted:
 {"dimensions": ["customers.name"], "metrics": ["count(tweets.*)"]}
 ```
 
-Add `"population": "customers"` to list every customer, with 0 for those who have not.
+Add `"population": "customers"` to list every customer, with 0 for those who have not. To list every value of a
+dimension instead, [fill it](#list-every-value-as-a-row).
 
 #### Joined population
 
@@ -264,6 +297,10 @@ An aggregation counts each row of the aliases it reads once, however often the j
 to their items, `sum(o.order_total)` adds each order once. `count(*)` reads no alias, so it counts the joined rows.
 To add up the joined rows themselves, list them in a [stage](saved-and-multistage-queries.md) with `distinct_dimension_values: false` and
 aggregate over that stage. The response then has a `repeated_rows` warning.
+
+A path past an alias, such as `c.orders.amount`, follows the relationships of the alias's dataset, whichever of the
+two datasets declares them. A dataset that several aliases reach is read through one of them: over `customers c`
+joined to `customers d`, write `c.orders.amount`, since `orders.amount` is refused.
 
 A join can read a path from an alias instead of a dataset, with `unnest`:
 

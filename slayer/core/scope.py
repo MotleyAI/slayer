@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.errors import AmbiguousReferenceError, UnknownReferenceError
+from slayer.core.field_expression import Expression
 from slayer.core.format import NumberFormat
 from slayer.core.granularity import CustomGranularity, GranularitySpec
 from slayer.core.ossie_content import Dimension
@@ -57,8 +58,9 @@ class InheritedEdge(BaseModel):
     cardinality: Optional[RelationshipCardinality] = None
     trusted: bool = False
     origin: RelationshipOrigin
-    #: The edge's condition over the stage's fields and the target's, as the stage declares it.
-    condition: Optional[str] = None
+    #: The edge's condition over the stage's fields and the target's, as the stage declares it; as its dataset
+    #: declares it where the stage is that dataset's own rows and cannot restate it.
+    condition: Optional[Expression] = None
     #: The source edge's name, when another inherited edge of the stage carries it too and this one gave it up.
     lost_name: Optional[str] = None
 
