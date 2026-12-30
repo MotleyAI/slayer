@@ -72,11 +72,13 @@ def named_edge_datasets(*names: str) -> list[SlayerDataset]:
     return [d.model_copy(update={"relationships": edges}) if d.name == "orders" else d for d in list_datasets()]
 
 
-def inbound_edge_datasets(*names: str) -> list[SlayerDataset]:
-    """The list datasets, ``customers`` declaring one relationship to ``orders`` per name and ``orders`` none."""
+def inbound_edge_datasets(*names: str, forward: Sequence[str] = ()) -> list[SlayerDataset]:
+    """The list datasets, ``customers`` declaring one relationship to ``orders`` per name and ``orders`` one to
+    ``customers`` per ``forward`` name."""
     edges = [DatasetRelationship(name=name, to="orders", from_columns=["id"], to_columns=["customer_id"],
                                  cardinality=RelationshipCardinality.ONE_TO_MANY) for name in names]
-    return [d.model_copy(update={"relationships": edges if d.name == "customers" else []}) for d in list_datasets()]
+    return [d.model_copy(update={"relationships": edges}) if d.name == "customers" else d
+            for d in named_edge_datasets(*forward)]
 
 
 @contextlib.asynccontextmanager
@@ -101,13 +103,14 @@ def list_fixture() -> Any:
     return lists
 
 
-def list_model_fixture(name: str, *edges: str, inbound: bool = False) -> Any:
-    """Module fixture ``name``: the three-order list model, ``orders``' relationships to ``customers`` named ``edges``;
-    with ``inbound``, declared on ``customers`` instead."""
+def list_model_fixture(name: str, *edges: str, inbound: Sequence[str] = ()) -> Any:
+    """Module fixture ``name``: the three-order list model, ``orders``' relationships to ``customers`` named ``edges``
+    and ``customers``' to ``orders`` named ``inbound``."""
 
     @pytest_asyncio.fixture(scope="module", loop_scope="module", name=name)
     async def model(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
-        datasets = (inbound_edge_datasets if inbound else named_edge_datasets)(*edges) if edges else None
+        datasets = inbound_edge_datasets(*inbound, forward=edges) if inbound else None
+        datasets = datasets or (named_edge_datasets(*edges) if edges else None)
         async with list_engine(tmp_path_factory.mktemp(name), datasets=datasets,
                                statements=(THIRD_ORDER,)) as engine:
             yield engine

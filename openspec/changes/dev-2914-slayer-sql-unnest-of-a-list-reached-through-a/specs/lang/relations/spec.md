@@ -11,8 +11,7 @@ declared between the two, on either of them.
 - One relation reaches `h`, by one relationship: the name SHALL be read as the same path from that relation's alias
   (`customers.tags` as `orders.customers.tags`), and SHALL then return, warn or fail exactly as that spelling does.
 - Several relations reach `h`, or one does by several relationships: it SHALL fail with the typed column error marked
-  ambiguous, listing each reading as a path from its relation's alias, a relationship with a name spelled by that name;
-  a relationship declared on `h`'s dataset is listed as `h.<relationship>`.
+  ambiguous, listing each reading as a path from its relation's alias, a relationship with a name spelled by that name.
 - `h` names no dataset and is the name of a relationship of a relation in scope: it SHALL fail with the typed column
   error whose fix is the path from that relation's alias.
 - `h` names a dataset in scope that no relation in scope reaches, or the time spine: it SHALL fail with the typed
