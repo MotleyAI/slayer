@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 from sqlglot import exp
 
@@ -20,7 +20,7 @@ from slayer.storage.base import StorageBackend
 
 logger = logging.getLogger(__name__)
 
-#: ``(storage fingerprint, datasource, dataset)``.
+#: ``(storage fingerprint, connection identity, dataset)``.
 _Key = tuple[str, str, str]
 
 
@@ -36,23 +36,29 @@ def untyped_reads(fields: Iterable[tuple[str, str]], *, datasets: Iterable[Slaye
 
 
 class UnknownTypes:
-    """One engine's resolved unknown types, cached per storage fingerprint."""
+    """One engine's resolved unknown types, cached per storage fingerprint and connection."""
 
     def __init__(self) -> None:
         self._cache: dict[_Key, dict[str, DatasetField]] = {}
 
     async def resolve(
-        self, dataset: SlayerDataset, *, storage: StorageBackend, client_for: Callable[[DatasourceConfig], SqlClient],
+        self, dataset: SlayerDataset, *, storage: StorageBackend,
+        datasource_for: Callable[[str], Awaitable[DatasourceConfig | None]],
+        client_for: Callable[[DatasourceConfig], SqlClient], identity_of: Callable[[DatasourceConfig], str],
     ) -> SlayerDataset:
-        """``dataset`` with each untyped field over its own source typed by its live type, where the probe finds one."""
+        """``dataset`` with each untyped field over its own source typed by its live type, where the probe finds one;
+        its datasource is ``datasource_for``'s, its connection ``identity_of`` it."""
         untyped = [f for f in dataset.fields if _probeable(f)]
-        if not untyped or dataset.source_queries or not dataset.source:
+        if not untyped or dataset.source_queries or not dataset.source or not dataset.data_source:
+            return dataset
+        datasource = await datasource_for(dataset.data_source)
+        if datasource is None:
             return dataset
         fingerprint = await storage.graph_fingerprint()
-        key = (fingerprint or "", dataset.data_source, dataset.name)
+        key = (fingerprint or "", identity_of(datasource), dataset.name)
         typed = self._cache.get(key) if fingerprint is not None else None
         if typed is None:
-            typed = await _probe(dataset, untyped, storage=storage, client_for=client_for)
+            typed = await _probe(dataset, untyped, datasource=datasource, client_for=client_for)
             if typed is None:  # the probe did not run: retried on the next resolve
                 return dataset
             if fingerprint is not None:
@@ -63,15 +69,12 @@ class UnknownTypes:
 
 
 async def _probe(
-    dataset: SlayerDataset, fields: list[DatasetField], *, storage: StorageBackend,
+    dataset: SlayerDataset, fields: list[DatasetField], *, datasource: DatasourceConfig,
     client_for: Callable[[DatasourceConfig], SqlClient],
 ) -> dict[str, DatasetField] | None:
     """Each probed field typed by its expression's result type over ``dataset``'s source: a zero-row query where the
     cursor types results, else a census over sampled rows; on SQLite a plain column read as ingestion types it.
     ``None`` when the probe could not run."""
-    datasource = await storage.get_datasource(dataset.data_source)
-    if datasource is None:
-        return {}
     dialect = dialect_for_ds_type(datasource.type)
     name = dialect.sqlglot_name
     table = dataset.source_table(dialect)
