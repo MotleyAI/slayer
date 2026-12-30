@@ -1002,6 +1002,7 @@ carve_outs:
   - {name: model_context, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_model_scoped, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _inspect_semantic_model, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
+  - {name: _semantic_models_named, file: slayer/inspect/service.py, reason: "Ossie's semantic model (the document)"}
   - {name: _source_measure_type, file: slayer/inspect/service.py, reason: "Ossie's measure relation and source measures (AGG(source.measure))"}
   - {name: semantic_model, file: slayer/live_schema/schema_drift.py, reason: "Ossie's semantic model (the document)"}
   - {name: _JoinEdge, file: slayer/live_schema/schema_drift.py, reason: "deprecated twin until 3.0"}
