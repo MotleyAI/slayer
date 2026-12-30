@@ -24,4 +24,4 @@
 
 ## 5. Gates
 
-- [ ] 5.1 Local test scope of the flow, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`. Verify: all pass.
+- [x] 5.1 Local test scope of the flow, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors against the baseline), `poetry run la-arch-check`, `npx -y likec4@1.47.0 validate architecture`. Verify: all pass.

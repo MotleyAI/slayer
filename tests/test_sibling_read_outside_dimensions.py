@@ -219,7 +219,8 @@ async def test_a_spine_only_stage_naming_only_siblings_takes_their_datasource(en
     await _elsewhere(engine, dataset="widgets", key="id")
     stage = {**pin, "time_dimensions": [SPINE], "metrics": [{"metric": "count(s.*)", "alias": "n"}]}
     resp = await read(engine, stage, ALIASED)
-    assert {r["n"] for r in resp.data} == {4}
+    by_month = sorted(resp.data, key=lambda r: str(r["time_spine.timestamp"]))
+    assert [r["n"] for r in by_month] == [2, 2, 0]
     assert len(resp.data) == 3
 
 
