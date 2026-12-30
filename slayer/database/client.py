@@ -76,7 +76,6 @@ from slayer.core import probes
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
-_ENV_REF = re.compile(r"\$\{\w+\}")
 
 # Who disposes a client's sync engine: the caller who passed it, the client (private in-memory), or the factory.
 EngineOwner = Literal["caller", "client", "factory"]
@@ -821,7 +820,7 @@ class SlayerSQLClient:
     """
 
     def __init__(self, datasource: DatasourceConfig, *, sa_engine: sa.Engine | None = None):
-        self.datasource = datasource
+        self.datasource = datasource.resolve_env_vars()
         self._async_engines: dict[asyncio.AbstractEventLoop, AsyncEngine] = {}
         # Guards the per-loop registry; never held across engine construction or disposal.
         self._async_lock = threading.Lock()
@@ -902,13 +901,6 @@ class SlayerSQLClient:
         closed = [loop for loop in self._async_engines if loop.is_closed()]
         return [self._async_engines.pop(loop) for loop in closed]
 
-    def _connection_datasource(self) -> DatasourceConfig:
-        """``datasource`` with its ``${ENV_VAR}`` references resolved (itself when it has none)."""
-        ds = self.datasource
-        if any(isinstance(v, str) and _ENV_REF.search(v) for v in ds.model_dump().values()):
-            return ds.resolve_env_vars()
-        return ds
-
     @property
     def _dialect(self) -> SqlDialect:
         return dialect_for_ds_type(self.datasource.type)
@@ -918,7 +910,7 @@ class SlayerSQLClient:
         engine = self._running_loop_async_engine() or self._sync_engine
         if engine is not None:
             return engine.url
-        return make_url(self._connection_datasource().get_connection_string())
+        return make_url(self.datasource.get_connection_string())
 
     def _running_loop_async_engine(self) -> AsyncEngine | None:
         try:
@@ -932,7 +924,7 @@ class SlayerSQLClient:
         """Whether this client's database is an in-memory one, which it may write."""
         if self._sync_engine_owner == "caller" and self._sync_engine is not None:
             return engine_factory.local_database(self._sync_engine.url).kind == "memory"
-        return engine_factory.local_database(self._connection_datasource().get_connection_string()).kind == "memory"
+        return engine_factory.local_database(self.datasource.get_connection_string()).kind == "memory"
 
     def _async_url(self) -> URL | None:
         """The connection URL when its driver runs async; ``None`` for a caller's engine, a sync-only driver, or a type
@@ -941,7 +933,7 @@ class SlayerSQLClient:
             return None
         if self._dialect.builds_sync_engines:
             return None
-        ds = self._connection_datasource()
+        ds = self.datasource
         conn_str = ds.get_connection_string()
         if engine_factory._is_in_memory_sqlite(conn_str):
             return None
@@ -972,7 +964,7 @@ class SlayerSQLClient:
         _abandon(closed)
         if engine is not None:
             return engine
-        ds = self._connection_datasource()
+        ds = self.datasource
         conn_str = ds.get_connection_string()
         connection_policy.check_transaction_pooler_backend(ds, url=conn_str)
         load_driver(ds, conn_str, dialect=self._dialect, is_async=True)
@@ -1013,7 +1005,7 @@ class SlayerSQLClient:
 
     def _build_sync_engine(self) -> sa.Engine:
         """Build and retain this client's sync engine; the caller holds ``_sync_engine_lock``."""
-        ds = self._connection_datasource()
+        ds = self.datasource
         conn_str = ds.get_connection_string()
         connection_policy.check_transaction_pooler_backend(ds, url=conn_str)
         if engine_factory._is_in_memory_sqlite(conn_str):
@@ -1049,7 +1041,7 @@ class SlayerSQLClient:
             self._sync_engine = None
             self._sync_engine_owner = None
             try:
-                engine_factory.invalidate_engine(self._connection_datasource())
+                engine_factory.invalidate_engine(self.datasource)
             except Exception:
                 logger.warning(
                     "Failed to invalidate engine for datasource %r after an "

@@ -16,6 +16,7 @@ import sqlite3
 from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
+from pydantic import ValidationError
 from sqlglot import exp
 
 from slayer.core.deprecation import outside_stacklevel, warn_deprecated
@@ -811,8 +812,10 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         raw = await asyncio.to_thread(self._get_datasource_sync, name)
         if raw is None:
             return None
-        ds = await self._datasource_from_stored(name=name, data=json.loads(raw))
-        return ds.resolve_env_vars()
+        try:
+            return await self._datasource_from_stored(name=name, data=json.loads(raw))
+        except ValidationError as exc:
+            raise ValueError(f"Datasource '{name}': invalid config — {exc}") from exc
 
     async def list_datasources(self) -> list[str]:
         return await asyncio.to_thread(self._list_datasources_sync)

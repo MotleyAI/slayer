@@ -57,7 +57,7 @@ from slayer.sql.dialects.base import (
     trimmed_fraction,
     zone_name,
 )
-from slayer.sql.dialects.connection import refusal, require, require_choice, unverified_tls, url_flag
+from slayer.sql.dialects.connection import referenced, refusal, require, require_choice, unverified_tls, url_flag
 from slayer.sql.dialects.patterns import JAVA, RegexFlavour
 from slayer.sql.dialects.reflection import (
     CatalogConnection,
@@ -802,13 +802,16 @@ class SparkDialect(SparkFamilyDialect):
         names impyla (PyHive's Hive dialect takes no connect limit and no CA file) and verifies its TLS."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            _check_url(datasource, make_url(datasource.connection_string))
+            if not referenced(datasource=datasource, field="connection_string"):
+                _check_url(datasource, make_url(datasource.connection_string))
             return warnings
         require(datasource, "host")
         require_choice(datasource, "transport", choices=_TRANSPORTS)
         require_choice(datasource, "auth_mechanism", choices=_MECHANISMS)
-        if datasource.http_path and datasource.transport != "http":
+        if datasource.http_path and datasource.transport != "http" and not referenced(datasource=datasource, field="transport"):
             raise refusal(datasource, "http_path", reason="http_path applies only with transport: http")
+        if referenced(datasource=datasource, field="auth_mechanism"):
+            return warnings
         if datasource.auth_mechanism == "ldap":
             require(datasource, "username", "password")
         elif datasource.auth_mechanism in (None, "plain"):
