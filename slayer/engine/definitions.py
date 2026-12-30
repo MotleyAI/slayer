@@ -403,6 +403,8 @@ def _definition_type(
     live: ColumnTypes, reading: Reading,
 ) -> DataType | None:
     """The type ``field``'s portable definition evaluates to; ``None`` when it is not known yet."""
+    if field.expression is None:
+        return None
     try:
         form = running_form(owner=f"Field {field.name!r}", expression=field.expression, dialect=ossie_token(ds_type))
         if form.native:

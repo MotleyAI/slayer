@@ -47,7 +47,7 @@ Standing conditions for every stage:
   `queries/composite-datasets` › Composites run on every Tier-1 database).
 - [x] 1.12 Check the format-freeze corpus and migration fixtures for a stored query-backed dataset whose field
   carries an expression. If one exists, stop and ask (design.md, Risks).
-- [ ] 1.13 Align existing tests, as approved in the plan:
+- [x] 1.13 Align existing tests, as approved in the plan:
   - `tests/test_composite_model.py::test_two_composites_defaulting_a_variable_differently_leave_it_undefined`:
     expects `(10, "pro-a", "free-b")` with no variables and `(10, "pro-z", "free-z")` with `k = -z`; renamed to
     say each keeps its own default.
@@ -64,56 +64,56 @@ Standing conditions for every stage:
 
 ## 2. Query-backed datasets declare derived fields
 
-- [ ] 2.1 `slayer/core/models.py`: a query-backed dataset's field with an expression is a declaration, one without
+- [x] 2.1 `slayer/core/models.py`: a query-backed dataset's field with an expression is a declaration, one without
   a generated column; `awaits_fields` is "no generated column yet"; construction checks follow (design A1).
-- [ ] 2.2 One builder of the dataset a query-backed dataset is read as, used by
+- [x] 2.2 One builder of the dataset a query-backed dataset is read as, used by
   `ir/source_bundle.dataset_from_stage_schema` and `engine/population/stage_reading`: output columns, then
   declarations (design A1). Remove the second definition.
-- [ ] 2.3 Resolve declared fields with `engine/definitions.resolved_dataset` in every reading context, including
+- [x] 2.3 Resolve declared fields with `engine/definitions.resolved_dataset` in every reading context, including
   `plan.resolve_rebound`, which skips query-backed datasets today (design A1, decision 15).
-- [ ] 2.4 `engine/query_engine.py` save: keep declarations, regenerate output columns, run the table dataset's
+- [x] 2.4 `engine/query_engine.py` save: keep declarations, regenerate output columns, run the table dataset's
   save-time checks on the result; refuse a supplied field with no expression; edit and re-save paths (design A2).
-- [ ] 2.5 Readers of `fields` (design A8): bring each in line; tests of 1.10 pass.
-- [ ] 2.6 Tests of 1.2 and 1.3 pass.
+- [x] 2.5 Readers of `fields` (design A8): bring each in line; tests of 1.10 pass.
+- [x] 2.6 Tests of 1.2 and 1.3 pass.
 
 ## 3. A field definition is a read; variables
 
-- [ ] 3.1 Bind a field definition that reaches a query-backed dataset after its splice, demanded as a
+- [x] 3.1 Bind a field definition that reaches a query-backed dataset after its splice, demanded as a
   query-written reference is; no stored binding error for "not spliced yet"; cycles detected (design A3). Tests
   of 1.4 pass.
-- [ ] 3.2 Portable field expressions keep and bind `{var}` (design A4). Tests of 1.5 pass.
-- [ ] 3.3 Delete `SlayerQuery.definition_variables`, `with_definition_variables` and their readers in
+- [x] 3.2 Portable field expressions keep and bind `{var}` (design A4). Tests of 1.5 pass.
+- [x] 3.3 Delete `SlayerQuery.definition_variables`, `with_definition_variables` and their readers in
   `engine/bundle_builder.py`, `engine/plan.py` and `engine/query_engine.py`.
 
 ## 4. The composite's reading
 
-- [ ] 4.1 `slayer/core/composite.py`: `Resolution.columns` gains the fields that read only the rows;
+- [x] 4.1 `slayer/core/composite.py`: `Resolution.columns` gains the fields that read only the rows;
   `check_relationship`, `target_columns` and the `base` join check judge by it; the refusal's wording follows
   (design A7).
-- [ ] 4.2 `slayer/engine/composite_reading.py`: one translation function for own fields, filters and metrics; the
+- [x] 4.2 `slayer/engine/composite_reading.py`: one translation function for own fields, filters and metrics; the
   reading declares own and flattened fields, `filters` and `metrics`; base fields read by row-only fields are
   projected under minted names; a restricted member reading only where a restriction applies (design A5).
-- [ ] 4.3 Run 1.8 before deleting anything. If a row definition cannot keep its results with dataset-level
+- [x] 4.3 Run 1.8 before deleting anything. If a row definition cannot keep its results with dataset-level
   filters, stop and ask.
-- [ ] 4.4 Delete `own_field_expressions`, `_Reduction.expanded`, `filtered`, `routed`, `stored_edge`, the rewriting
+- [x] 4.4 Delete `own_field_expressions`, `_Reduction.expanded`, `filtered`, `routed`, `stored_edge`, the rewriting
   in `member_filter`, the filter branch of `wrapped` and the expansion in `own_metric`.
 - [ ] 4.5 `slayer/engine/composite_queries.py`: `_Respeller` becomes the boundary check; delete `own_field`,
   `default`, `defaults`, `columns`, `changed`, `item_aliases`, `trusted`, `respell_items`, `respell_clauses`, the
   `Written` attachment and `_CLASH`; rename `respelled()` and the class for what they do with `trmv:rename-move`
   (design A6).
-- [ ] 4.6 The composite save's dry run no longer refuses an own field whose `{var}` has no default (decision 11).
+- [x] 4.6 The composite save's dry run no longer refuses an own field whose `{var}` has no default (decision 11).
 - [ ] 4.7 Tests of 1.6, 1.7, 1.9 and every existing composite test file pass.
 
 ## 5. Docs
 
-- [ ] 5.1 `docs/concepts/composite-datasets.md`: own fields as relationship keys and in filters; which fields are
+- [x] 5.1 `docs/concepts/composite-datasets.md`: own fields as relationship keys and in filters; which fields are
   columns of the rows; variables per composite.
-- [ ] 5.2 The datasets concept page and `slayer/help/content/01_datasets.md`: declared fields on a query-backed
+- [x] 5.2 The datasets concept page and `slayer/help/content/01_datasets.md`: declared fields on a query-backed
   dataset.
-- [ ] 5.3 The variables page: `{var}` in a field's portable expression.
-- [ ] 5.4 MCP, REST and client reference wherever they say a query-backed dataset's fields are generated; MCP
+- [x] 5.3 The variables page: `{var}` in a field's portable expression.
+- [x] 5.4 MCP, REST and client reference wherever they say a query-backed dataset's fields are generated; MCP
   surface text stays within `tests/test_mcp_surface_report.py`'s budget.
-- [ ] 5.5 Grep `docs/` for "auto-generated" and "definition_variables".
+- [x] 5.5 Grep `docs/` for "auto-generated" and "definition_variables".
 
 ## 6. Gates
 
