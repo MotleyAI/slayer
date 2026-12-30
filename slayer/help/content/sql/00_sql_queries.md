@@ -149,7 +149,7 @@ Standard SQL functions work as written. Calling an unknown function fails with t
   `now()`.
 - Conditions and NULLs: `iif(condition, a, b)`, `ifnull(x, y)`, `zeroifnull(x)`, `nullifzero(x)`,
   `greatest(a, b)`, `least(a, b)` (NULL when any argument is NULL, unlike Postgres and DuckDB; to skip NULLs write
-  `least(coalesce(a, b), coalesce(b, a))`).
+  `least(ifnull(a, b), ifnull(b, a))`).
 - Text: `concat(a, b)`, `concat_ws(separator, a, b)`, `length(s)`, `left(s, n)`, `right(s, n)`,
   `substr(s, start, n)`, `instr(s, part)`, `replace(s, old, new)`, `reverse(s)`, `repeat(s, n)`,
   `lpad(s, n, fill)`, `rpad(s, n, fill)`, `ltrim(s)`, `rtrim(s)`, `split_part(s, delimiter, n)`,
