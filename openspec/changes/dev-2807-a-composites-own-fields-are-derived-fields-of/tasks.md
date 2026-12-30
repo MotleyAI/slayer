@@ -117,8 +117,8 @@ Standing conditions for every stage:
 
 ## 6. Gates
 
-- [ ] 6.1 Live run of `tests/integration/test_integration_composites.py` on Postgres, and on Presto, Trino and
+- [x] 6.1 Live run of `tests/integration/test_integration_composites.py` on Postgres, and on Presto, Trino and
   ClickHouse (design.md, Risks).
-- [ ] 6.2 `poetry run ruff check slayer/ tests/`, `trmv-typecheck`, `la-check-conventions --base main`,
+- [x] 6.2 `poetry run ruff check slayer/ tests/`, `trmv-typecheck`, `la-check-conventions --base main`,
   `la-arch-check`, `npx -y likec4@1.47.0 validate architecture`, the Sonar pre-check.
 - [ ] 6.3 Merge `origin/main`, push, and ask before opening the PR.
