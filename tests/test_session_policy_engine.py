@@ -183,6 +183,7 @@ async def test_schema_resolves_ast_first(engine: SlayerQueryEngine, tmp_path, mo
 class _CapturingClient:
     def __init__(self) -> None:
         self.locations: list[TableLocation] = []
+        self.datasource: DatasourceConfig | None = None
 
     async def reflect_columns(self, location: TableLocation) -> list[ReflectedColumn]:
         self.locations.append(location)
@@ -193,6 +194,7 @@ async def test_a_quoted_default_schema_is_probed_quoted(engine: SlayerQueryEngin
     client = _CapturingClient()
     monkeypatch.setattr(engine, "client_for", lambda _ds: client)
     ds = DatasourceConfig(name="sf", type="snowflake", host="acct", schema_name='"tenant"')
+    client.datasource = ds
     assert await engine._column_present(datasource=ds, scoped_table=ScopedTable(name="orders"), column="org") is True
     (location,) = client.locations
     assert location.schema_name == "tenant"

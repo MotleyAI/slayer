@@ -110,6 +110,7 @@ from slayer.core.query import (
     mode_a_texts,
     refine_query,
     render_probe_text,
+    unfilled_query,
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
@@ -136,7 +137,7 @@ from slayer.engine.population.inference import (
 )
 from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
-from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, respell_spine, spine_variant_warnings
+from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, reads_spine, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
@@ -676,9 +677,12 @@ UNIT_ROWS = "unit"
 def _row_sources(inference: "_Inference", *, planned: PlannedQuery, displays: Dict[str, StageDisplay],
                  root: str) -> List[str]:
     """The datasets supplying the main query's rows: its row plan's when its metrics plan them."""
+    fills = [f.cells.source_relation for f in planned.row_supply.fills] if planned.row_supply is not None else []
     if root not in inference.anchors or planned.row_plan is None:
-        return list(inference.row_sources)
-    return [displays[s].name if s in displays else s for s in planned.row_plan.row_sources]
+        sources = list(inference.row_sources)
+    else:
+        sources = list(planned.row_plan.row_sources)
+    return list(dict.fromkeys(displays[s].name if s in displays else s for s in [*sources, *fills]))
 
 
 def _inferred_rows(
@@ -736,6 +740,16 @@ def _reported_population(reported: Optional[str], *, query: SlayerQuery,
     if is_spine_query(query) and population != TIME_SPINE_DATASET:
         return f"{TIME_SPINE_DATASET} × {population}"
     return population
+
+
+def _filled_population(population: Optional[str], *, query: SlayerQuery) -> Optional[str]:
+    """A query's reported population: each filled dimension as written, then its rows' population (semantics 12.6)."""
+    unfilled = unfilled_query(query)
+    fills = [e.fill.written for e in [*(unfilled.dimensions or []), *(unfilled.time_dimensions or [])]
+             if e.fill is not None and not (e.fill.values is None and reads_spine(e.field))]
+    if not fills:
+        return population
+    return " × ".join([*fills, *([population] if population is not None else [])])
 
 
 class _SiblingLender:
@@ -1662,13 +1676,14 @@ class SlayerQueryEngine:
     async def _own_catalog(self, datasource: DatasourceConfig, *, catalog: str) -> tuple[bool, str | None]:
         """Whether ``catalog`` is the connection's own (read, else the configured ``database``), by the database's
         name equality (unreadable: no), and its spelling as reads take it."""
+        client = self.client_for(datasource)
         try:
-            ctx = await SchemaContext.read(self.client_for(datasource))
+            ctx = await SchemaContext.read(client)
         except Exception:  # noqa: BLE001 — unknown: fail closed
             logger.debug("Reading the connection's catalog failed", exc_info=True)
             return False, None
         if ctx.current_catalog is None:
-            ctx = ctx.model_copy(update={"current_catalog": datasource.database})
+            ctx = ctx.model_copy(update={"current_catalog": client.datasource.database})
         if ctx.current_catalog is None or ctx.catalog_key(catalog) is not None:
             return False, None
         return True, ctx.readable(SchemaLocation(name="", catalog=catalog)).catalog
@@ -1681,6 +1696,9 @@ class SlayerQueryEngine:
         column: str,
     ) -> bool | None:
         """Whether ``column`` exists on ``scoped_table``: ``True``/``False``/``None`` (only confirmed results cached)."""
+        client = self.client_for(datasource)
+        if not self.offline:
+            datasource = client.datasource
         default = persisted_schema_location(
             datasource.schema_name, dialect=dialect_for_ds_type(datasource.type), catalog=datasource.database,
         )
@@ -1703,7 +1721,7 @@ class SlayerQueryEngine:
             return self._column_presence_cache[key]
         try:
             # Carry the catalog so a same-named twin in another catalog never unions in.
-            cols = await self.client_for(datasource).reflect_columns(
+            cols = await client.reflect_columns(
                 TableLocation(name=scoped_table.name, schema_name=schema, catalog=catalog),
             )
         except Exception as exc:  # introspection failed -> cannot confirm
@@ -2194,7 +2212,7 @@ class SlayerQueryEngine:
         # same-name repoint can't migrate the entry. Resolved here (before Mode-A
         # substitution) because escaping is dialect-aware; safe since substitution
         # never touches ``dataset.data_source``.
-        datasource = override_datasource or await self._resolve_datasource(dataset=dataset)
+        datasource = override_datasource.pinned() if override_datasource else await self._resolve_datasource(dataset=dataset)
         dialect = self._dialect_for_type(datasource.type)
         bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
 
@@ -2390,13 +2408,27 @@ class SlayerQueryEngine:
 
         row_sources = [stage_displays[s].name if s in stage_displays else s for s in main.row_sources]
         return _Inference(
-            query=main.query, named_queries=rewritten, population=_reported_population(
-                main.reported, query=query, displays=stage_displays),
+            query=main.query, named_queries=rewritten, population=_filled_population(population=_reported_population(
+                reported=main.reported, query=query, displays=stage_displays), query=query),
             population_inferred=main.supply is not None, data_source=inferred_data_source,
             row_sources=row_sources, supplies=supplies, anchors=anchors, pins=pins,
         )
 
     async def _infer_population_of(
+        self, *, query: SlayerQuery, data_source: Optional[str], siblings: Dict[str, SiblingStage],
+        reads: Dict[str, Set[str]],
+    ) -> "_StageInference":
+        """``query``'s rows inferred with each filled dimension read as its key (semantics 12.6); the stage keeps its
+        filled dimensions as written."""
+        unfilled = unfilled_query(query)
+        found = await self._infer_unfilled_population_of(query=unfilled, data_source=data_source, siblings=siblings,
+                                                         reads=reads)
+        if unfilled is query:
+            return found
+        return found.model_copy(update={"query": query.model_copy(update={
+            "population": found.query.population, "population_inferred": found.query.population_inferred})})
+
+    async def _infer_unfilled_population_of(
         self, *, query: SlayerQuery, data_source: Optional[str], siblings: Dict[str, SiblingStage],
         reads: Dict[str, Set[str]],
     ) -> "_StageInference":
@@ -2503,11 +2535,12 @@ class SlayerQueryEngine:
         the one offline client."""
         if self._offline_client is not None:
             return self._offline_client
-        key = self._client_key(datasource)
+        connected = datasource.resolve_env_vars()
+        key = self._client_key(connected)
         client = self._sql_clients.get(key)
         if client is None:
             factory = self._client_factory
-            client = factory(datasource) if factory is not None else SlayerSQLClient(datasource=datasource)
+            client = factory(connected) if factory is not None else SlayerSQLClient(datasource=connected)
             self._sql_clients[key] = client
         return client
 
@@ -2568,13 +2601,18 @@ class SlayerQueryEngine:
                 column_types=prepared.column_types,
             )
 
+        # A dialect without EXPLAIN refuses before any database access.
+        explain_statements = get_dialect(prepared.dialect).explain_statements(prepared.sql) if explain else None
+
         use_cache = cache and not dry_run and not explain and not prepared.reads_clock
         # Bind the cache once so a concurrent ``cache_config`` reassignment can't
         # split the get / put across two caches.
         cache_obj = self._cache
+        # One resolved snapshot keys the cache, picks the client and records the entry.
+        connected = prepared.datasource if self.offline else prepared.datasource.resolve_env_vars()
         key: Optional[str] = None
         if use_cache:
-            key = QueryCache.make_key(prepared.sql, self._ds_fingerprint(prepared.datasource))
+            key = QueryCache.make_key(prepared.sql, self._ds_fingerprint(connected))
             entry = await cache_obj.get(key)
             if entry is not None:
                 # Deep copy so caller mutation can't poison the cached response.
@@ -2589,11 +2627,8 @@ class SlayerQueryEngine:
                     "warnings": list(prepared.slack_warnings),
                 })
 
-        # A dialect without EXPLAIN refuses before any database access.
-        explain_statements = get_dialect(prepared.dialect).explain_statements(prepared.sql) if explain else None
-
         # Miss (or cache=False) → a SQL client is required.
-        client = self.client_for(prepared.datasource)
+        client = self.client_for(connected)
 
         # explain: run dialect-appropriate EXPLAIN on the query. NEVER cached.
         if explain_statements is not None:
@@ -2630,6 +2665,7 @@ class SlayerQueryEngine:
             assert key is not None
             entry = self._build_cache_entry(
                 prepared=prepared,
+                connected=connected,
                 response=response,
                 original_input=original_input,
                 variables=runtime_kwarg,
@@ -2644,8 +2680,10 @@ class SlayerQueryEngine:
     async def _check_zones(self, *, prepared: _Prepared, client: SqlClient) -> None:
         """Before the statement runs, the server resolves each zone it converts to: checked once per client and zone
         through the client (concurrent statements share the one check), a failure raised every time."""
+        if not prepared.zones:
+            return
         dialect = get_dialect(prepared.dialect)
-        key = self._client_identity(prepared.datasource)
+        key = self._client_identity(client.datasource)
         for zone in prepared.zones:
             failure = await self._zone_check(key=key, zone=zone, dialect=dialect, client=client)
             if failure is not None:
@@ -2791,6 +2829,7 @@ class SlayerQueryEngine:
         self,
         *,
         prepared: _Prepared,
+        connected: DatasourceConfig,
         response: SlayerResponse,
         original_input: Any,
         variables: Optional[Dict[str, Any]],
@@ -2799,8 +2838,9 @@ class SlayerQueryEngine:
         applicable: "list[tuple[str, str]]",
         refresh_key_values: "list[RefreshKeyValue]",
     ) -> _CacheEntry:
-        """Build a ``_CacheEntry`` with deep copies of the response and original input."""
-        ds_key = self._client_identity(prepared.datasource)
+        """Build a ``_CacheEntry`` with deep copies of the response and original input; ``connected`` is the resolved
+        datasource the response was read from."""
+        ds_key = self._client_identity(connected)
         return _CacheEntry(
             response=response.model_copy(deep=True),
             sql=prepared.sql,
@@ -2883,6 +2923,7 @@ class SlayerQueryEngine:
         response = await self._data_response(prepared=prepared, client=client)
         return self._build_cache_entry(
             prepared=prepared,
+            connected=client.datasource,
             response=response,
             original_input=entry.original_input,
             variables=entry.variables,
@@ -4905,7 +4946,7 @@ class SlayerQueryEngine:
         ds = await self.storage.get_datasource(ds_name)
         if ds is None:
             raise ValueError(f"Datasource '{ds_name}' not found for dataset '{dataset.name}'")
-        return ds
+        return ds.pinned()  # one statement reads the environment once
 
     @staticmethod
     def _dialect_for_type(ds_type: Optional[str]) -> str:

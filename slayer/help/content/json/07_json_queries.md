@@ -105,6 +105,13 @@ per record (no metrics; a dimension the population reaches over a fanning hop ra
 `DistinctDimensionValuesError`). For rows plus a count, keep the default and add `count(<dataset>.*)`. Without a
 `limit` the MCP response stops at 20 rows with a notice; for a longer list set a `limit` covering it.
 
+## Every value as a row
+
+A dimension `fill(k)` lists every value of `k` as a row, `fill(k, V)` every value of the field `V`: two filled tiers
+give the full matrix, an empty cell reading the empty value (0 for counts; `coalesce(sum(x), 0)` for another).
+A row the query has without `fill` is kept. Filters on `V`'s dataset restrict the values; metric filters, order,
+limit and transforms apply over the filled rows.
+
 ## Functions
 
 Conditions and expressions take one portable function library, the same on every database that translates it
