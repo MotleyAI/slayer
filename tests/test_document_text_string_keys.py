@@ -243,6 +243,15 @@ def test_edit_list_items_keeps_untouched_keys_as_written() -> None:
     assert out == LIST_TEXT.replace("description: d", "description: e").replace("'no': 1", "'no': 2")
 
 
+@pytest.mark.parametrize(("old", "new"), [("1", True), ("0", False), ("1", 1.0), ("true", 1)])
+def test_an_edit_changing_only_a_values_kind_writes_it(old: str, new: Any) -> None:
+    text = f"name: x\nitems:\n- name: a\n  flag: {old}\n"
+    by_text = edit_text(text, lambda doc: {**doc, "items": [{"name": "a", "flag": new}]})
+    by_items = edit_list_items(text, key="items", item_key="name", desired=[{"name": "a", "flag": new}])
+    for out in (by_text, by_items):
+        assert typed(parse_document_text(out)) == typed({"name": "x", "items": [{"name": "a", "flag": new}]})
+
+
 # --------------------------------------------------------------------------- #
 # Writing keys
 # --------------------------------------------------------------------------- #

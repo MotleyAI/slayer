@@ -226,13 +226,20 @@ class _KeyResolver(VersionedResolver):
         return super().resolve(kind, value, implicit)
 
 
+_KINDS = (bool, int, float, str)
+
+
+def _kind(value: Any) -> type:
+    return next((k for k in _KINDS if isinstance(value, k)), type(value))
+
+
 def _same(a: Any, b: Any) -> bool:
-    """``a == b``, types included (``1`` is not ``True``), mapping order ignored."""
+    """``a == b``, scalar kinds included (``1``, ``1.0`` and ``True`` differ), mapping order ignored."""
     if isinstance(a, MutableMapping) and isinstance(b, MutableMapping):
         return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    return type(a) is type(b) and a == b
+    return _kind(a) is _kind(b) and a == b
 
 
 _ITEM_KEYS = ("name", "concept")
@@ -502,7 +509,7 @@ def edit_text(text: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> st
     loaded = _take_tree(text, guess=guess) or _round_trip(text)
     desired = _string_keys(edit(parse_document_text(text)))
     if loaded is None:
-        return text if desired == parse_document_text(text) else _re_emitted(desired)
+        return text if _same(desired, parse_document_text(text)) else _re_emitted(desired)
     rt, tree, base = loaded
     try:
         _apply(tree, desired, held=parse_document_text(text))
@@ -591,7 +598,7 @@ def renamed_keys(text: str, rename: Rename) -> str:
         spans: list[tuple[int, int, str, str]] = []
         _key_spans(loaded[1], path=(), rename=rename, out=spans)
         respelled = _respelled(text, spans)
-        if respelled is not None and parse_document_text(respelled) == wanted:
+        if respelled is not None and _same(parse_document_text(respelled), wanted):
             return respelled
     return _re_emitted(wanted)
 
@@ -665,7 +672,7 @@ def _as_json(data: Any, *, indent: str | None) -> str:
         text = json.dumps(data, indent=indent, ensure_ascii=False)
     except (TypeError, ValueError, RecursionError):
         text = None
-    if text is None or parse_document_text(text) != data:
+    if text is None or not _same(parse_document_text(text), data):
         raise UnreadableDocumentError(reasons=["the document is too deeply nested"])
     return text
 
@@ -678,7 +685,7 @@ def _faithful(*, ours: str, base: str, theirs: str) -> str:
         return theirs
     spliced = _splice(ours=ours, base=base, theirs=theirs)
     try:
-        if parse_document_text(spliced) == wanted:
+        if _same(parse_document_text(spliced), wanted):
             return spliced
     except UnreadableDocumentError:
         pass
@@ -747,7 +754,7 @@ def edit_list_items(text: str, *, key: str, item_key: str, desired: list[dict[st
         found = chunks.get(str(item.get(item_key)))
         if found is None:
             out.append(_new_item_text(item, dash=dash))
-        elif found[0] == item:
+        elif _same(found[0], item):
             out.append("".join(found[1]))
         else:
             out.append(_item_text(found[1], dash=dash, desired=item))
@@ -756,7 +763,7 @@ def edit_list_items(text: str, *, key: str, item_key: str, desired: list[dict[st
     result = "".join(lines[:starts[0]] + out + lines[end:])
     expected = {**held, key: desired}
     try:
-        if parse_document_text(result) == expected:
+        if _same(parse_document_text(result), expected):
             return result
     except UnreadableDocumentError:
         pass
