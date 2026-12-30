@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 import sqlglot
+from sqlglot import exp
 from sqlalchemy import event
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import DBAPIError
@@ -2424,3 +2425,14 @@ class TestOracleToManyRestrictions:
     @pytest.mark.parametrize("name", sorted(TO_MANY_SCENARIOS))
     async def test_a_restriction_across_a_to_many_relationship(self, _oracle_to_many, name: str) -> None:
         await run_scenario(SlayerQueryEngine(storage=_oracle_to_many), name)
+
+
+@pytest.mark.parametrize(("value", "week"), [
+    ("DATE '2024-01-06'", "2023-12-31 SUN 00:00:00"),
+    ("TIMESTAMP '2024-01-07 13:45:12.345678'", "2024-01-07 SUN 00:00:00"),
+], ids=["date", "timestamp"])
+def test_a_sunday_week_truncation_reads_the_same_in_any_territory(oracle: _Server, value: str, week: str) -> None:
+    """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
+    trunc = exp.DateTrunc(this=sqlglot.parse_one(value, read="oracle"), unit=exp.WeekStart(this=exp.var("SUNDAY")))
+    sql = f"SELECT TO_CHAR({trunc.sql(dialect='oracle')}, 'YYYY-MM-DD DY HH24:MI:SS') FROM dual"
+    assert oracle.system_rows(sql) == [(week,)]

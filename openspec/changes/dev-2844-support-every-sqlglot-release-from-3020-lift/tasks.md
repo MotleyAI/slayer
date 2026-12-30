@@ -64,7 +64,7 @@
   internals are missing, and, for a flag only some parser in range sets, as a parser pin (design decisions 6, 16).
   Verify: every test in 2.1, 2.3 and 2.4 passes on 30.20 and on the
   newest release.
-- [ ] 4.3 Run each touched live suite: MySQL, ClickHouse, SQL Server, Trino and Oracle through testcontainers;
+- [x] 4.3 Run each touched live suite: MySQL, ClickHouse, SQL Server, Trino and Oracle through testcontainers;
   BigQuery through ADC; Snowflake with credentials. Verify: the run log of each, with no test skipped, is recorded in
   the PR description.
 
