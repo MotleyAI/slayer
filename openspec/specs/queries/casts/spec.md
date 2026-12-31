@@ -97,6 +97,16 @@ Invalid input — text that is not a literal of the target type, or a value outs
 - **WHEN** dimensions are `CAST('9007199254740993e0' AS DECIMAL(20,0))`, `CAST('12345e-2' AS DECIMAL(10,2))`, `CAST('1.2345e1' AS DECIMAL(10,3))` and `CAST('1.25e0' AS DECIMAL(5,1))`
 - **THEN** they yield `9007199254740993`, `123.45`, `12.345` and `1.3` on every Tier-1 dialect, Trino and SQL Server included
 
+#### Scenario: An exponent of any size reads exactly
+
+- **WHEN** dimensions are `CAST('1e-2147483649' AS DECIMAL(10,2))`, `TRY_CAST('1e-2147483649' AS DECIMAL(10,2))`, `TRY_CAST('1e2147483648' AS DECIMAL(10,2))` and `CAST('1e2147483648' AS DECIMAL(10,2))`
+- **THEN** on Trino, Presto and SQL Server the first two yield `0.00`, the third yields NULL, and the fourth fails as a value past the precision does
+
+#### Scenario: A CHAR value casts to a decimal
+
+- **WHEN** dimensions are `CAST(CAST('12.5' AS CHAR(10)) AS DECIMAL(10,2))` and `CAST(CAST('1.5e1' AS CHAR(10)) AS DECIMAL(10,2))`
+- **THEN** they yield `12.50` and `15.00` on Trino, Presto and SQL Server
+
 #### Scenario: An omitted scale is zero
 
 - **WHEN** dimensions are `CAST(12.5 AS DECIMAL(5))` and `CAST(12.4 AS NUMERIC(5))`
@@ -317,3 +327,22 @@ SQLite has no boolean or fixed-point decimal type and ignores a character type's
 
 - **WHEN** a dimension on SQLite is `CAST(12345.6 AS DECIMAL(3,1))`
 - **THEN** it yields NULL
+
+### Requirement: A text-to-DECIMAL cast's SQL grows linearly with its input
+
+Where the database cannot itself read exponent text in a cast to `DECIMAL(p, s)` (Trino, Presto, Athena, SQL Server, and Redshift's `TRY_CAST`), the SQL of a cast of text to `DECIMAL(p, s)` or `NUMERIC(p, s)` SHALL hold its input a fixed number of times, whatever the input: once on Trino, Presto and Athena, which compute each step of the cast once. The SQL of a cast SHALL therefore grow at most linearly with the SQL of its input, and SHALL never grow with the number of steps the cast takes.
+
+#### Scenario: Trino holds the input once
+
+- **WHEN** a dimension is `CAST(status AS DECIMAL(10,2))` on Trino
+- **THEN** the generated SQL reads `status` once in that cast
+
+#### Scenario: SQL Server and Redshift grow linearly
+
+- **WHEN** the input of `CAST(x AS DECIMAL(10,2))` on SQL Server, or of `TRY_CAST(x AS DECIMAL(10,2))` on Redshift, is made longer by `n` characters
+- **THEN** the generated SQL of the cast grows by at most a fixed multiple of `n`, the same multiple for every input
+
+#### Scenario: Many casts fit one Trino query
+
+- **WHEN** one query on Trino holds 60 casts of text to `DECIMAL`
+- **THEN** its SQL, as executed, is shorter than Trino's limit of 1,000,000 characters and the query runs
