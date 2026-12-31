@@ -254,6 +254,16 @@ class TestTypedLiteral:
         literals = [lit.this for lit in _then_literal(sql, dialect=dialect).find_all(exp.Literal)]
         assert literals == [kept, "x"], sql
 
+    async def test_a_sqlite_typed_timestamp_reads_as_a_timestamp(self) -> None:
+        """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+        agg = _agg(_DATED.replace("{kind}", "TIMESTAMP"), name="dated", d="'2024-01-02'")
+        sql = await _dry("dated(orders.amount)", agg=agg, dialect="sqlite")
+        assert "DATETIME('2024-01-02')" in sql, sql
+        # A CAST to TIMESTAMP has NUMERIC affinity in SQLite: it would read '2024-01-02' as 2024.
+        async with seeded_exec_engine(dialect="sqlite", seed=_seed, datasets=[_orders(agg)]) as (engine, _db):
+            resp = await engine.execute(_q("dated(orders.amount)"))
+        assert str(resp.data[0]["m"]).startswith("2024-01-02 00:00:00"), resp.data
+
     async def test_typed_literal_placeholder_executes(self) -> None:
         agg = _agg("SUM({value}) * EXTRACT(DAY FROM DATE '{d}')", name="dated", d="'2024-01-02'")
         async with seeded_exec_engine(dialect="duckdb", seed=_seed, datasets=[_orders(agg)]) as (engine, _db):

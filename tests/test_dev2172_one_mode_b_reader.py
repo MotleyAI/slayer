@@ -54,6 +54,8 @@ SQL_TOKENIZE_ALLOWED = {
     "core/ossie_validity.py": "Ossie SQL expressions checked for vendor syntax",
     "database/client.py": "statements sent to the database",
     "importers/aggregates.py": "source-dialect measure SQL, counting ARRAY_AGG operands",
+    "sql/dialects/duckdb.py": "DuckDB SQL, finding the LAMBDA keyword before a lambda's parameter",
+    "sql/dialects/postgres.py": "PostgreSQL SQL, finding its @ prefix operator",
     "sql/render/parse.py": "dialect SQL being rendered",
     "sql/reserved_keywords.py": "dialect SQL being rendered",
     "sql/sql_predicate.py": "SQL-mode predicates generic SQL does not parse (a dialect operator such as @>)",

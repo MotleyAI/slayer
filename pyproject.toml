@@ -31,8 +31,7 @@ classifiers = [
 
 [tool.poetry.dependencies]
 python = "^3.11"
-# 30.18+ changes emitted SQL and drops Scope.union_scopes; DEV-2468 lifts the cap.
-sqlglot = {version = ">=30.20,<30.21", extras = ["c"]}
+sqlglot = {version = ">=30.20", extras = ["c"]}
 sqlalchemy = ">=2.0.45,<2.1"
 greenlet = ">=1"
 pydantic = ">=2.12"
