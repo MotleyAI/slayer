@@ -74,6 +74,10 @@ CASES: dict[str, _Case] = {
         dimensions=[{"field": "orders.customer_id", "alias": "cid"}])]),
     "raw_row_stage": _Case(target="s", stages=[_stage(
         dimensions=["orders.customer_id", "orders.amount"], metrics=[], **RAW)]),
+    "raw_row_stage_showing_a_key": _Case(target="s", stages=[_stage(
+        dimensions=["orders.id", "orders.customer_id"], metrics=[], **RAW)]),
+    "stored_query_backed_raw_row_stage": _Case(target="pc", stored=[_stored("pc", _stage(
+        None, dimensions=["orders.id", "orders.customer_id"], metrics=[], **RAW))]),
     "stage_over_a_stage": _Case(target="b", stages=[
         _stage("a", dimensions=["orders.customer_id"]),
         q(name="b", population="a", dimensions=["a.customer_id"], metrics=[m("sum(a.revenue)", "rev_b")])]),
@@ -221,3 +225,18 @@ async def test_a_grain_with_a_time_dimension_is_a_key_set(readings: _Readings) -
         assert [sorted(k) for k in keys] == [["customer_id", "ordered_at"]]
         assert not is_key_set_unique(key_fields=["customer_id"], unique_key_sets=keys)
         assert not is_key_set_unique(key_fields=["ordered_at"], unique_key_sets=keys)
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["stage", "stored_final_stage"])
+async def test_a_raw_row_stages_derived_key_is_read_by_every_reader(readings: _Readings, stored: bool) -> None:
+    """Spec scenario: A raw-row stage's derived key is read by every reader."""
+    stage = q(name=None if stored else "s", population="customers", dimensions=["customers.id", "customers.tier"],
+              **RAW)
+    target = "pc" if stored else "s"
+    async with shop("sqlite") as engine:
+        if stored:
+            await engine.save_dataset(_stored("pc", stage))
+        found = await readings.read(engine, [] if stored else [stage], target=target, dimensions=[f"{target}.id"],
+                                    extensions=[])
+    for dataset, _ in found:
+        assert (dataset.primary_key, dataset.unique_keys) == ([], [["id"]])

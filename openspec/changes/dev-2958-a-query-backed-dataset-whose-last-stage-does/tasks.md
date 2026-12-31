@@ -2,27 +2,27 @@
 
 Every test that executes SQL runs on SQLite and DuckDB (the in-process engines; unit tests, not `integration`).
 
-- [ ] 1.1 The issue's reproduction as a test: cases 0a, 1 (key inferred), 2, 3 and 4 succeed, 0b and 0c keep
+- [x] 1.1 The issue's reproduction as a test: cases 0a, 1 (key inferred), 2, 3 and 4 succeed, 0b and 0c keep
   succeeding, and the composite reads `amount` 12, 0 and 1. Verify 0a, 1, 2, 3 and 4 fail today with the errors the
   issue quotes.
-- [ ] 1.2 `models/join-cardinality` › *Stage outputs carry their provable uniqueness*: one test per new scenario
+- [x] 1.2 `models/join-cardinality` › *Stage outputs carry their provable uniqueness*: one test per new scenario
   (projection, expression, to-one `left` and `inner`, to-many, null-padded part, `right` / `full`, `cross`, chain with
   a window function, keyless sources, every cell key, zoned timestamp, `using`, raw-row query stage, join onto a
   keyed raw-row sibling stage).
-- [ ] 1.3 › *Trusted hops*: a derived key over an enforced key is trusted; over a declared key it is not, and each
+- [x] 1.3 › *Trusted hops*: a derived key over an enforced key is trusted; over a declared key it is not, and each
   order counts once on data that violates the key.
-- [ ] 1.4 › *A grain determines a dataset only through a cell key*: a derived key with a null-padded part determines.
-- [ ] 1.5 `queries/multi-stage`: the two new inherited-edge scenarios and *A raw-row stage's derived key is read by
+- [x] 1.4 › *A grain determines a dataset only through a cell key*: a derived key with a null-padded part determines.
+- [x] 1.5 `queries/multi-stage`: the two new inherited-edge scenarios and *A raw-row stage's derived key is read by
   every reader* (binding, population inference, a stored model's final stage).
-- [ ] 1.6 `models/composite-datasets`: the two new base scenarios and the `key` composite member scenario.
-- [ ] 1.7 `models/save-validation`: inferred key, declared key kept, a stored dataset saved again, and the three
+- [x] 1.6 `models/composite-datasets`: the two new base scenarios and the `key` composite member scenario.
+- [x] 1.7 `models/save-validation`: inferred key, declared key kept, a stored dataset saved again, and the three
   refusals with their cause as structured fields.
-- [ ] 1.8 Round trip: a query-backed dataset with a derived key exported and imported into an empty datasource
+- [x] 1.8 Round trip: a query-backed dataset with a derived key exported and imported into an empty datasource
   carries the same keys, an untrusted key stays untrusted, and a composite on it still saves.
-- [ ] 1.9 Regression tests that a keyed raw-row stage still carries its population's metrics and aliases, its
+- [x] 1.9 Regression tests that a keyed raw-row stage still carries its population's metrics and aliases, its
   presence column and its `repeated` record, and that a `UNION ALL` of keyed stages and a restricted raw-row stage
   behave as before (the `grain is None` branches).
-- [ ] 1.10 Find the existing tests that pin the old behaviour (a raw-row stage or an ungrouped query-backed dataset
+- [x] 1.10 Find the existing tests that pin the old behaviour (a raw-row stage or an ungrouped query-backed dataset
   has no key; a join onto a raw-row sibling stage broadcasts or is unproven; `tests/test_law_stage_dataset_parity.py`
   and the DEV-2623 / DEV-2878 tests). List each file and the change it needs, and ask for approval before aligning
   any.
