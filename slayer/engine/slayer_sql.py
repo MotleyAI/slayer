@@ -530,6 +530,14 @@ def printed_statement(query_or_stages: Any) -> Optional[str]:
         return None
 
 
+async def printed_on(engine: "SlayerQueryEngine", query_or_stages: Any) -> Optional[str]:
+    """``printed_statement``, the names ``FROM`` would capture written out over ``engine``'s catalog."""
+    try:
+        return await to_slayer_sql(query_or_stages, catalog=StorageCatalog(engine.storage, engine=engine))
+    except ValueError:  # a SlayerSqlError included
+        return None
+
+
 @contextlib.contextmanager
 def _typed_values() -> Generator[None]:
     """A value the native query refuses (pydantic's ``ValidationError``) raised as ``SlayerSqlValueError``."""

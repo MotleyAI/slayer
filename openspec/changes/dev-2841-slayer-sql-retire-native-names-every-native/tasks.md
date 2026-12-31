@@ -43,7 +43,7 @@
 
 ## 6. The setting and concept queries
 
-- [ ] 6.1 Delete the second reading: `native_query` … `native_order_key` (`lower.py:2292-2370`) and its call sites, `Conversion.native_named` / `native_final`, the native branches of `staged_joins.py`, `options.py:77-81`. Verify: `grep -rn native_names slayer/` finds only the deprecated-key handling.
+- [x] 6.1 Delete the second reading: `native_query` … `native_order_key` (`lower.py:2292-2370`) and its call sites, `Conversion.native_named` / `native_final`, the native branches of `staged_joins.py`, `options.py:77-81`. Verify: `grep -rn native_names slayer/` finds only the deprecated-key handling.
 - [x] 6.2 `native_names` accepted, boolean, inert, with one deprecation warning naming 3.0 and each construct found (a placeholder in a string, a plain aggregate over a path, a name a column captures) with its spelling, in statement terms; the same for `slayer.native_names` (`slayer/facade/statements.py:93`). Verify: tests 1.6.
 - [x] 6.3 `ontology` on its own: relation names and name heads are concepts, datasets not visible; with and without `FROM`. Verify: tests 1.6 and `tests/test_dev2476_concept_queries.py`.
 
@@ -51,7 +51,7 @@
 
 - [x] 7.1 Never write `native_names`; `AGG(<call>)` in every query; a one-reference metric bare; `GROUP BY` as specified; an aliased single dataset. Verify: tests 1.7.
 - [x] 7.2 In-string placeholders as parameters, a doubled brace as one. Verify: tests 1.7.
-- [ ] 7.3 The optional catalog and the written-out name (an entry with a declared type as its cast); `slayer/inspect/learnings.py` `printed_statement` and the SQL-flavour `inspect` / `search` pass it. Verify: tests 1.7 and the `mcp/flavours` scenarios "A memory's example query…" and "A query-backed dataset…".
+- [x] 7.3 The optional catalog and the written-out name (an entry with a declared type as its cast); `slayer/inspect/learnings.py` `printed_statement` and the SQL-flavour `inspect` / `search` pass it. Verify: tests 1.7 and the `mcp/flavours` scenarios "A memory's example query…" and "A query-backed dataset…".
 - [x] 7.4 PROBE FIRST: a non-final stage's unaliased item printed `AS` its JSON column name generates identical SQL; if not, STOP and ask. Then alias only items sharing a column name. Verify: the stage scenario of 1.7.
 
 ## 8. Harness and CI
@@ -67,7 +67,7 @@
 - [ ] 9.1 `architecture/system.arc42.md` Principle 13: apply the approved wording of design.md decision 13 verbatim. Verify: `poetry run la-arch-check`.
 - [ ] 9.2 `slayer/help/content/sql/00_sql_queries.md`: "Paths and joins" states one rule (an aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`), with one example of the to-one warning and one of the to-many fix; no query-object term; the page no longer than today. Re-run every example. Verify: the `mcp/flavours` text and example tests; no wording test added.
 - [ ] 9.3 `slayer/help/content/json/08_sql_queries.md`, `docs/interfaces/slayer-sql.md` (names, measures, settings, the shortcuts table), `docs/interfaces/pg-facade.md`, `docs/concepts/ontologies.md`: drop the flag, state the one reading, add an entry under `docs/upgrading/` for the changed plain aggregate. Verify: `tests/test_docs_guards.py` and `tests/test_doc_examples.py`.
-- [ ] 9.4 A stored statement carrying the flag that no longer converts to its stored JSON shows the existing "save the statement again" warning on `inspect` and `search`. Verify: a scenario test.
+- [x] 9.4 A stored statement carrying the flag that no longer converts to its stored JSON shows the existing "save the statement again" warning on `inspect` and `search`. Verify: a scenario test.
 
 ## 10. Gates
 
