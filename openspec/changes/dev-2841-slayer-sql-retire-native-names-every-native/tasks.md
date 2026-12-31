@@ -59,7 +59,7 @@
 - [ ] 8.1 `tests/_slayer_sql_roundtrip.py`: compare against the JSON-reloaded query; run the converted side through `_engine_queries`. Verify: `test_slayer_sql_repeated_rows` under the harvest loses its `_r1` / `_r2` label differences.
 - [ ] 8.2 The harvest skips a query carrying runtime-only row filters, and its dry runs emit no telemetry spans. Verify: `tests/test_query_row_filters.py` and `tests/gql/test_otel.py::test_two_root_fields_are_two_queries_under_one_request` pass under the harvest.
 - [ ] 8.3 Guard the spies in `tests/_inferred_host_fixtures.py` (`observing`) and `tests/test_law_stage_dataset_parity.py` (`readings`) with `harvesting_now()`, as `tests/_dev2000_fixtures.py:106` does. Verify: both files pass under the harvest, save the three composite `EXTEND` cases and the two set-query cases, which then show as DEV-2945 and DEV-2570.
-- [ ] 8.4 Update the workflow comment and the law's exception list to DEV-2570 and DEV-2945. Verify: no mention of DEV-2571, DEV-2572, DEV-2573 in `tests/` or `.github/`.
+- [ ] 8.4 Update the workflow comment and the law's exception list to DEV-2570, DEV-2945 and DEV-2961. Verify: no mention of DEV-2571, DEV-2572, DEV-2573 in `tests/` or `.github/`.
 - [ ] 8.5 PROBE FIRST: find why harvest shard 4 crashes its workers locally (two runs on `6d2f81183`, with 6 and with 3 workers). Then give `.github/workflows/slayer-sql-harvest.yml` enough shards or time that every shard uploads its report. Verify: a `workflow_dispatch` run with four (or more) JUnit artifacts.
 
 ## 9. Docs, the SQL-flavour surface, architecture
@@ -72,6 +72,6 @@
 ## 10. Gates
 
 - [ ] 10.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `poetry run la-arch-check`, the local test scope. Verify: all green.
-- [ ] 10.2 Run the harvest over the files this change names and compare with the 2026-12-30 baseline (shard 1: 242 failures, shard 2: 530, shard 3: 349). Verify: what remains is set-query printing and DEV-2945's six; anything else is reported before the PR.
+- [ ] 10.2 Run the harvest over the files this change names and compare with the 2026-12-30 baseline (shard 1: 242 failures, shard 2: 530, shard 3: 349). Verify: what remains is set-query printing, DEV-2945's six and the fill refusal of DEV-2961; anything else is reported before the PR.
 - [ ] 10.3 Hand the build to the evals session for the `slayer-sql` profile, tune and hold-out, and compare passes and tokens per task with DEV-2916's last run. If either is worse, STOP and report both numbers. Verify: the numbers quoted in the PR.
 - [ ] 10.4 After the PR: comment on DEV-2926 adding the to-many plain aggregate as a case, if not done at plan time. Verify: the comment exists.

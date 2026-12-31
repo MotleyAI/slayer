@@ -58,4 +58,4 @@ None.
 - Architecture: `architecture/system.arc42.md` Principle 13; no model change.
 - Tests and CI: `tests/_slayer_sql_harvest.py`, `tests/_slayer_sql_roundtrip.py`, two call-counting fixtures,
   `.github/workflows/slayer-sql-harvest.yml`.
-- Tracker: closes DEV-2573, DEV-2571 and DEV-2938 (duplicates of DEV-2841). DEV-2570 and DEV-2945 stay open.
+- Tracker: closes DEV-2573, DEV-2571 and DEV-2938 (duplicates of DEV-2841). DEV-2570, DEV-2945 and DEV-2961 stay open.

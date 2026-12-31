@@ -71,7 +71,8 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
 
 **Non-Goals:**
 
-- Printing set queries (DEV-2570).
+- Printing set queries (DEV-2570), and printing a `fill` whose values are no field (DEV-2961; the refusal came with
+  DEV-2883 and is recorded in `lang/printer` here).
 - The six converter defects of DEV-2945: a window grouping key beside `HAVING`, `OFFSET 0`, a renamed non-plain
   alias, a scalar over a grouping expression, `WITH EXTEND` on a composite, a quoted field named `*`.
 - A measure homed past an alias ignoring the join (DEV-2834); the false `associated` warning (DEV-2915).

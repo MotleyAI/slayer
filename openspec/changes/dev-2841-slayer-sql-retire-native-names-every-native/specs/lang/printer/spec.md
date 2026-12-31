@@ -7,7 +7,8 @@ catalog: the columns of each relation its `FROM` names, and how the query reads 
 catalog only as › The printed statement has one canonical form states, and SHALL return the same text for equal
 input and catalog. Input that is not a valid query SHALL fail with the query's own validation error. Every
 valid query SHALL print; no query field SHALL be dropped or refused, save that a stage list holding a native set query
-SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is DEV-2570).
+SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is DEV-2570), and a `fill` whose values
+are no field SHALL be refused with an `UnsupportedSlayerSqlError` naming them (printing it is DEV-2961).
 
 #### Scenario: A query and its dict form
 - **WHEN** a `SlayerQuery` and its `model_dump()` are printed
@@ -16,6 +17,10 @@ SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is D
 #### Scenario: A set query is refused
 - **WHEN** a stage list whose last entry is `{"operation": "union", "inputs": ["a", "b"]}` over two stages is printed
 - **THEN** it fails with an `UnsupportedSlayerSqlError` naming the set query, and nothing is read
+
+#### Scenario: A fill of written values is refused
+- **WHEN** `{"population": "emp", "dimensions": ["fill(emp.deptno, [10, 20])"], "metrics": ["count(*)"]}` is printed
+- **THEN** it fails with an `UnsupportedSlayerSqlError` naming `[10, 20]`, and nothing is read
 
 #### Scenario: No catalog is read
 - **WHEN** a query naming datasets that exist nowhere is printed with no catalog
@@ -140,7 +145,7 @@ not hold SHALL be compared as its JSON form reloaded.
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
 - **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a
-  family DEV-2570 or DEV-2945 tracks
+  family DEV-2570, DEV-2945 or DEV-2961 tracks
 
 #### Scenario: Joined populations, unnest operands and window filters
 - **WHEN** each query of `queries/joined-relations`' scenarios, and the two queries of the window-filter printing scenario, are printed and converted back
