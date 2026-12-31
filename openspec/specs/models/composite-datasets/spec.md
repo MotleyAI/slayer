@@ -65,6 +65,10 @@ other member SHALL be to-many.
 - **THEN** it saves, `inspect` shows the field `id` as its primary key and the fields `plan`, `channel` and `zone`, and
   each of its three members as to-one
 
+#### Scenario: A member keyed by an ungrouped backing query
+- **WHEN** `cell_totals` is a query-backed dataset whose last stage selects `c.month`, `c.region`, `c.target` and `coalesce(t.amount, 0) AS amount` from `cells c` (primary key `[month, region]`) `left`-joined to a stage grouping `sales` by `month` and `region`, and a `key` composite on `[month, region]` lists it as a member binding both, with the field `amount` reading it
+- **THEN** it saves with that member to-one, and a query through it reads one row per cell with `amount` 12, 0 and 1
+
 #### Scenario: A member that is not unique on the key
 - **WHEN** `orders` is added to `customer` as a member on `customer_id`
 - **THEN** it saves, and `inspect` shows `orders` as to-many
@@ -103,7 +107,9 @@ member (`from`) by pairs of fields (`on`), with `type` `left` (the default) or `
 dataset: table-backed, query-backed or a composite. The base's rows SHALL be told apart by the first key no two of them
 share: its primary key, else, for a query-backed base whose last stage groups, its grouping columns as the dataset
 names them, NULL counting as one value, whether the dataset holds them as its primary key or as a unique key, and, for
-a composite base, its key fields that flatten such columns of its own base, else a
+a composite base, its key fields that flatten such columns of its own base, else, for a
+query-backed base whose last stage does not group, the first key that stage derives
+(`models/join-cardinality` › Stage outputs carry their provable uniqueness), NULL counting as one value, else a
 unique key none of whose fields can be NULL. These relationships
 SHALL belong to the composite alone: no stored relationship SHALL take part in a read through it, and no stored
 dataset SHALL gain a relationship from it.
@@ -120,6 +126,14 @@ dataset SHALL gain a relationship from it.
 - **WHEN** a `base` composite's base dataset declares no primary key and the unique key `customer_id`, a field that
   cannot be NULL
 - **THEN** it saves, and a query through it reads one row per row of the base
+
+#### Scenario: A base whose last stage does not group
+- **WHEN** a `base` composite's base is the query-backed dataset `cell_totals`, whose last stage selects `c.month`, `c.region`, `c.target` and `coalesce(t.amount, 0) AS amount` from `cells c` (primary key `[month, region]`) `left`-joined to a stage grouping `sales` by `month` and `region`
+- **THEN** it saves, and a query through it reads one row per cell with `amount` 12, 0 and 1
+
+#### Scenario: An ungrouped base with a null-padded key part
+- **WHEN** a `base` composite's base is a query-backed dataset selecting `o.id AS order_id`, `l.id AS line_id` and `l.qty` from `orders o` `left`-joined to `lines l` on `l.order_id = o.id`, one order having no line
+- **THEN** it saves, and a query through it reads each row of the base, the order with no line included
 
 #### Scenario: A grouped base with a NULL group
 - **WHEN** a `base` composite's base is a query-backed dataset grouping `orders` by `customer_id`, one order having no
