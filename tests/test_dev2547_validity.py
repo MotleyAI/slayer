@@ -1,6 +1,6 @@
 """The tightened validity rules: an alias root in every dialect, vendor syntax in portable ``sql``.
 
-Spec: models/semantic-model-documents › The native validity check agrees with upstream's validator;
+Spec: models/semantic-model-documents › SLayer's validity check agrees with upstream's validator;
 Portable SQL SLayer writes is valid OSSIE_SQL_2026.
 """
 

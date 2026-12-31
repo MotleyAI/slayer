@@ -7,15 +7,20 @@ Skipped when ``testcontainers[trino]`` or the Trino driver is missing, or Docker
 import contextlib
 import json
 from collections.abc import Generator, Iterator, Mapping
-from datetime import time
+from datetime import datetime, time
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
 import pytest
 
-from slayer.core.models import DatasourceConfig
+from slayer.async_utils import run_sync
+from slayer.core.enums import DataType
+from slayer.core.models import Aggregation, DatasetField, DatasourceConfig, SlayerDataset
+from slayer.core.query import SlayerQuery
 from slayer.database.client import SlayerSQLClient
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.storage.yaml_storage import YAMLStorage
 from tests.integration._container_memory import TRINO_MEMORY
 from tests.integration._live_env import skip_unavailable
 
@@ -82,6 +87,7 @@ from tests.integration._presto_family_suite import (  # ALLOW(import-not-top): i
     log_env,
     logical_types_storage,
     planets_env,
+    seeded_schema,
     spine_storage,
     windows,
     windows_storage,
@@ -265,8 +271,42 @@ class TestTrinoTimeOfDay(TimeOfDayChecks):
 
 
 class TestTrinoTimePoints(TimePointChecks):
-    pass
+    async def test_a_typed_timestamp_literal_keeps_its_fraction_in_a_query(
+        self, base_env: SlayerQueryEngine,  # noqa: F811 — the imported fixture
+    ) -> None:
+        """A typed literal as a dimension and in an inline metric returns its microseconds."""
+        stamp = "TIMESTAMP '2024-01-02 10:00:00.123456'"
+        resp = await base_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "filters": ["orders.id = 1"],
+            "dimensions": [{"field": stamp, "alias": "d"}], "metrics": [{"metric": f"max({stamp})", "alias": "m"}]}))
+        want = datetime(2024, 1, 2, 10, 0, 0, 123456)
+        assert [(r["d"], r["m"]) for r in resp.data] == [(want, want)], resp.sql
 
 
 class TestTrinoToManyRestrictions(ToManyRestrictionsChecks):
     pass
+
+
+_STAMPED = Aggregation(name="stamped", expression="MAX(CASE WHEN {value} > 0 THEN TIMESTAMP '2024-01-02 10:00:00.123456' END)")
+
+
+@pytest.fixture(scope="module")
+def stamped_storage(server: Server, tmp_path_factory) -> Iterator[YAMLStorage]:
+    with seeded_schema(server, ["CREATE TABLE amounts (id INTEGER, amount INTEGER)",
+                                "INSERT INTO amounts VALUES (1, 5), (2, -5)"]) as schema:
+        storage = YAMLStorage(base_dir=str(tmp_path_factory.mktemp("trino_stamped")))
+        run_sync(storage.save_datasource(FAMILY.datasource(server, schema=schema)))
+        run_sync(storage.save_dataset(SlayerDataset(
+            name="amounts", source="amounts", data_source=DS, primary_key=["id"], aggregations=[_STAMPED],
+            fields=[DatasetField(name="id", datatype=DataType.INTEGER),
+                    DatasetField(name="amount", datatype=DataType.INTEGER)])))
+        yield storage
+
+
+async def test_a_typed_timestamp_literal_keeps_its_fraction(stamped_storage: YAMLStorage) -> None:
+    """Spec scenario "A Trino timestamp literal renders the same": Trino returns the fractional seconds."""
+    resp = await SlayerQueryEngine(storage=stamped_storage).execute(SlayerQuery.model_validate({
+        "population": "amounts", "dimensions": ["amounts.id"],
+        "metrics": [{"metric": "stamped(amounts.amount)", "alias": "m"}]}))
+    assert {int(r["amounts.id"]): r["m"] for r in resp.data} == {
+        1: datetime(2024, 1, 2, 10, 0, 0, 123456), 2: None}, resp.sql

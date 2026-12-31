@@ -59,7 +59,7 @@ def keyword_argument(name: exp.Column) -> bool:
     eq = name.parent
     call = eq.parent if isinstance(eq, exp.EQ) else None
     return (not name.table and isinstance(eq, exp.EQ) and eq.this is name and isinstance(call, exp.Anonymous)
-            and not is_agg_call(call) and eq is not _value_argument(call))
+            and eq is not _value_argument(call))
 
 
 class AggregateCalls(BaseModel):
@@ -81,7 +81,7 @@ class AggregateCalls(BaseModel):
 
     def declared_call(self, node: exp.Expr) -> str | None:
         """The written name of a call to a declared aggregation, else ``None``."""
-        if not self.declared or not isinstance(node, exp.Func) or isinstance(node, exp.AggFunc) or is_agg_call(node):
+        if not self.declared or not isinstance(node, exp.Func) or isinstance(node, exp.AggFunc):
             return None
         name = _written_name(node, text=self.text)
         folded = name.casefold()
@@ -98,7 +98,7 @@ class AggregateCalls(BaseModel):
         """An aggregate call or ``AGG(d.m)``, not applied by a window."""
         if isinstance(_unfiltered(node).parent, exp.Window):
             return False
-        return isinstance(node, exp.AggFunc) or is_agg_call(node) or self.declared_call(node) is not None
+        return isinstance(node, exp.AggFunc) or self.declared_call(node) is not None
 
     def ownership_problems(self, tree: exp.Expr, *, datasets: Mapping[str, SlayerDataset]) -> list[str]:
         """Why each declared call of ``tree`` is not declared by the single dataset its value reads (``datasets``:
