@@ -142,7 +142,7 @@ def _comprehension_bound_ids(parsed: exp.Expr) -> set[int]:
     bound: set[int] = set()
     for node in parsed.find_all(exp.Comprehension):
         var = node.expression
-        if not isinstance(var, exp.Column):
+        if not isinstance(var, (exp.Column, exp.Identifier)):
             continue
         for part in (node.this, var, node.args.get("condition")):
             if isinstance(part, exp.Expr):

@@ -127,6 +127,18 @@ class TestEmission:
         assert "REPLACE(" in sql.upper(), sql
         assert "[[]" in sql, sql
 
+    # A column pattern's escapes held aside as bytes 1-3: escaped where the literal decodes an escape, else raw.
+    @pytest.mark.parametrize(("dialect", "marks"), [
+        ("bigquery", ("'\\x01'", "'\\x02'", "'\\x03'")), ("clickhouse", ("'\\x01'", "'\\x02'", "'\\x03'")),
+        ("snowflake", ("'\\x01'", "'\\x02'", "'\\x03'")), ("redshift", ("'\\001'", "'\\002'", "'\\003'")),
+        ("spark", ("'\\001'", "'\\002'", "'\\003'")), ("mysql", ("'\x01'", "'\x02'", "'\x03'")),
+    ])
+    async def test_a_column_pattern_spells_its_placeholder_bytes(self, dialect: str, marks: tuple[str, ...]) -> None:
+        """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+        sql = await emit_lib(lib_query(filters=["lib.code LIKE lib.prefix || '%'"]), dialect=dialect)
+        assert all(mark in sql for mark in marks), sql
+        assert ("\x01" in sql) is (dialect == "mysql"), sql
+
     @pytest.mark.parametrize("dialect", TIER1_DIALECTS)
     async def test_every_pattern_form_emits(self, dialect: str) -> None:
         await emit_lib(lib_query(filters=["lib.code LIKE 'a\\_%'", "lib.code NOT LIKE '[ab]%'", "lib.word ILIKE 'c:\\x%'",

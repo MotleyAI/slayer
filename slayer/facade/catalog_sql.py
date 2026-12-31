@@ -1012,7 +1012,7 @@ class _AstRewriter:
 
     @staticmethod
     def _rewrite_current_schemas_indexed(node: exp.Expression) -> exp.Expression:
-        # Only ``current_schemas(...)[1]`` (sqlglot: 0-based ``Literal(0)``) collapses to 'public'.
+        # Only ``current_schemas(...)[1]`` collapses to 'public'.
         if not isinstance(node, exp.Bracket):
             return node
         inner = node.this
@@ -1027,9 +1027,11 @@ class _AstRewriter:
         if not (isinstance(index, exp.Literal) and not index.is_string):
             return node
         try:
-            if int(str(index.this)) != 0:  # 0-based — user's [1]
-                return node
+            # A release keeping the written index records its base; an earlier one rebased it to 0.
+            written = int(str(index.this)) + (0 if node.args.get("source_offset") is not None else 1)
         except ValueError:
+            return node
+        if written != 1:
             return node
         return exp.Literal.string("public")
 

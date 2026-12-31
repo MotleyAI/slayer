@@ -30,6 +30,8 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects._ordered_set_split import Columns, NodeColumns, ranked_percentiles, split_selects
 from slayer.sql.dialects._peer_windows import peer_windows
 from slayer.sql.dialects.base import (
+    integer_division,
+    GeneratorPin, escaped_strings, string_escapes, octal_escape,
     FIXED_DECIMAL_PRECISION,
     FIXED_DECIMAL_SCALE,
     LIST_POSITION,
@@ -307,6 +309,10 @@ def _split_aggregate(node: Expr) -> NodeColumns | None:
 
 
 class RedshiftDialect(SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.IntDiv: integer_division(cast_rounds=True),
+        exp.Literal: escaped_strings(string_escapes(letters="btnfr", numeric=octal_escape))}
+
     greatest_date_sql: ClassVar[str] = "DATE '5874897-12-31'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
     enforces_unique_keys: ClassVar[bool] = False
