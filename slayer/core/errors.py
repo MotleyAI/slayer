@@ -361,6 +361,15 @@ class UnresolvedEnvironmentVariableError(SlayerError):
                          f"{', '.join(self.variables)}")
 
 
+class ResolvedDatasourceSaveError(SlayerError):
+    """A datasource whose ``${…}`` references were resolved is saved; saving it would store their values."""
+
+    def __init__(self, *, datasource_name: str) -> None:
+        self.datasource_name = datasource_name
+        super().__init__(f"Datasource {datasource_name!r} has its environment references resolved and cannot be "
+                         f"saved; save the stored datasource (storage.get_datasource) instead")
+
+
 class DatasourceFieldError(SlayerError):
     """A datasource's connection fields cannot connect it; names its fields, never their values."""
 
@@ -504,6 +513,7 @@ class RemedyKind(StrEnum):
     RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
     RAW_ROWS_FINER = "raw_rows_finer"
     RAW_ROWS_DATASET = "raw_rows_dataset"
+    RAW_ROWS_LIST = "raw_rows_list"
     SPINE_USE = "spine_use"
     SPINE_BUCKET = "spine_bucket"
     SPINE_FILTER = "spine_filter"
@@ -557,6 +567,9 @@ def _remedy_subject(remedy: Remedy) -> str:
     return remedy.reference(0, "the field")
 
 
+_RAW_ROWS_FINER = ("Name the finer dataset as `population`, declare the hop's cardinality or a covering unique key, or "
+                   "set distinct_dimension_values=True (the default).")
+
 #: Each remedy as a native query object's advice: today's text, byte for byte.
 _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.TIME_AXIS: lambda r: ("Add a single time_dimensions entry, or set main_time_dimension to select among "
@@ -569,8 +582,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.PARTITION_KEY: lambda r: (f"Add it to dimensions/time_dimensions (as a computed dimension), or choose "
                                          f"one of: {_remedy_list(r.names[1:])}."),
     RemedyKind.PARTITION_BUCKET: lambda r: f"Add it to time_dimensions, or choose one of: {_remedy_list(r.names[1:])}.",
-    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, name a population, or use a spine time "
-                                       "dimension."),
+    RemedyKind.EVERY_VALUE: lambda r: ("To list every value as a query row, write the dimension as fill(k) or "
+                                       "fill(k, V), or name a population."),
     RemedyKind.SPLIT_OR_GROUP: lambda r: ("Split the top-level AND conjuncts so each resolves in one typing, or add the "
                                           "row-level reference to the query dimensions."),
     RemedyKind.GROUP_OR_AGGREGATE: lambda r: "Add the row-level reference to the query dimensions, or aggregate it.",
@@ -587,8 +600,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                                  "auto-aggregating behaviour."),
     RemedyKind.RAW_ROWS_DATASET: lambda r: ("Name the fields to list, or set distinct_dimension_values=True (the "
                                             "default) to group."),
-    RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
-                                          "covering unique key, or set distinct_dimension_values=True (the default)."),
+    RemedyKind.RAW_ROWS_FINER: lambda r: _RAW_ROWS_FINER,
+    RemedyKind.RAW_ROWS_LIST: lambda r: _RAW_ROWS_FINER,
     RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "
                                      "(time_dimensions=[{dimension: time_spine.timestamp, granularity: month, "
                                      "date_range: [...]}]) or inside a date_range / bound filter; for other date logic "
@@ -1713,7 +1726,11 @@ class MetricCycleError(SlayerError, ValueError):
 
 
 class VariableError(SlayerError):
-    """A ``{name}`` placeholder whose name is invalid or whose variable is undefined."""
+    """A ``{name}`` placeholder whose name is invalid or whose variable is undefined (``variable``)."""
+
+    def __init__(self, message: str, *, variable: str | None = None) -> None:
+        super().__init__(message)
+        self.variable = variable
 
 
 class UnresolvedPlaceholderError(SlayerError):

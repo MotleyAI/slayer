@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DATE_PART_ALIASES, DataType, DatePart
 from slayer.core.errors import SlayerSqlColumnError
 from slayer.core.names import close_match
+from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import DottedRef, Ref, SqlName, sql_name_text
-from slayer.lang.catalog import CatalogDataset
+from slayer.lang.catalog import CatalogDataset, CatalogRelationship
 from slayer.lang.guesses import guess_text
 
 
@@ -56,6 +57,8 @@ class Column(BaseModel):
     unlisted: bool = False
     #: A field's type (a ``DataType`` value), where known.
     datatype: Optional[str] = None
+    #: An ``UNNEST``'s element: how the statement reads it.
+    element: Optional[str] = None
 
 
 class Source(BaseModel):
@@ -104,6 +107,10 @@ class Resolved(BaseModel):
     rest: Tuple[SqlName, ...] = ()
     alias: Optional[str] = None
     qualified: bool = False
+    #: The relation name heading it that an alias hides in this query.
+    hidden: Optional[Tuple[SqlName, ...]] = None
+    #: How many queries out its column is read: 0 for this query's.
+    depth: int = 0
 
 
 def same_name(written: SqlName, name: str) -> bool:
@@ -129,6 +136,26 @@ def _prefixed(names: Sequence[SqlName], qualifier: Sequence[SqlName]) -> bool:
 def qualifier_of(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
     """The longest qualifier of ``source`` that ``names`` starts with."""
     return next((q for q in sorted(source.qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+
+
+def _relation_qualifier(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
+    """The longest qualifier of a relation of ``source`` that ``names`` starts with."""
+    if not source.joined:
+        return qualifier_of(source, names)
+    qualifiers = {q for c in source.columns for q in c.qualifiers}
+    return next((q for q in sorted(qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+
+
+def _hidden_by(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
+    """The relation name heading ``names`` that an alias of ``source`` hides."""
+    hidden = [h for c in source.columns for h in c.hidden] if source.joined else source.hidden
+    return next((h for h in hidden if _prefixed(names, h)), None)
+
+
+def hidden_name(source: Source, hidden: Sequence[SqlName], *, written: str) -> SlayerSqlColumnError:
+    """``written``, headed by a relation name its alias hides: no guess is made from a dotted name."""
+    return SlayerSqlColumnError(name=written, candidates=[c.name for c in source.columns if not c.unlisted],
+                                reason=f"{written_name(hidden)!r} is named by its alias here")
 
 
 def find_column(source: Source, name: SqlName, *, written: str) -> Optional[Column]:
@@ -169,13 +196,12 @@ def _joined_column(source: Source, name: SqlName, *, written: str) -> Optional[C
 
 
 def _resolve_joined(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Resolved:
-    qualifiers = {q for c in source.columns for q in c.qualifiers}
-    qualifier = next((q for q in sorted(qualifiers, key=len, reverse=True) if _prefixed(names, q)), None)
+    qualifier = _relation_qualifier(source=source, names=names)
     if qualifier is not None:
         return _resolve_qualified(source, names, qualifier=qualifier, written=written)
-    hidden = next((h for c in source.columns for h in c.hidden if _prefixed(names, h)), None)
+    hidden = _hidden_by(source=source, names=names)
     if hidden is not None:
-        raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+        return Resolved(rest=tuple(names), hidden=hidden)
     if len(names) == 1:
         column = _joined_column(source, names[0], written=written)
         return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
@@ -198,21 +224,32 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
                                           "of that name")
     if not found:
+        element = next((c for c in own if c.element is not None), None)
+        if element is not None:
+            raise element_member(source, names, column=element)
         raise unknown_column(source, written, name=names[-1].name, among=own)
     return Resolved(column=found[0])
 
 
 def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:
     """Refuse ``names`` headed by a relation name its alias hides."""
-    for hidden in source.hidden:
-        if _prefixed(names, hidden):
-            raise unknown_column(source, written, reason=f"{written_name(hidden)!r} is named by its alias here")
+    hidden = _hidden_by(source=source, names=names)
+    if hidden is not None:
+        raise hidden_name(source=source, hidden=hidden, written=written)
 
 
-def resolve(source: Source, node: Ref | DottedRef) -> Resolved:
+def resolve(source: Source, node: Ref | DottedRef, *, outer: Optional["OuterScope"] = None) -> Resolved:
     """Resolve ``node`` in ``source``: a qualifier then a column (or a stage column by native name), a bare column, or
-    an unresolved rest."""
-    return _resolve_names(source=source, names=reference_names(node))
+    an unresolved rest. A name headed by a relation name its alias hides is the column of the query of ``outer`` whose
+    relation has that name, and refused when none has."""
+    names = reference_names(node)
+    found = _resolve_names(source=source, names=names)
+    if found.hidden is None:
+        return found
+    hit = resolve_outer(outer, node)
+    if hit is None:
+        raise hidden_name(source=source, hidden=found.hidden, written=written_name(names))
+    return Resolved(column=hit[0], depth=hit[1])
 
 
 def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
@@ -231,7 +268,9 @@ def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
         if native is None:
             raise unknown_column(source, written, name=names[-1].name)
         return Resolved(column=native, native=True)
-    refuse_hidden(source, names, written=written)
+    hidden = _hidden_by(source=source, names=names)
+    if hidden is not None:
+        return Resolved(rest=tuple(names), hidden=hidden)
     if len(names) == 1:
         column = find_column(source, names[0], written=written)
         return Resolved(column=column) if column is not None else Resolved(rest=(names[0],))
@@ -249,9 +288,9 @@ class OuterScope(BaseModel):
 
 def resolve_outer(outer: Optional[OuterScope], node: Ref | DottedRef) -> Optional[Tuple[Column, int]]:
     """The column of an enclosing query ``node`` names and how many levels out it is; ``None`` when none does."""
-    depth = 1
+    depth, names = 1, reference_names(node)
     while outer is not None:
-        column = resolve(outer.source, node).column
+        column = _resolve_names(source=outer.source, names=names).column
         if column is not None:
             return column, depth
         outer, depth = outer.parent, depth + 1
@@ -281,6 +320,8 @@ def field_member(*, source: Source, names: Tuple[SqlName, ...], element: str = "
         return None
     if column is None or column.measure is not None or not lists and column.datatype == DataType.ARRAY.value:
         return None
+    if column.element is not None:
+        return element_member(source, names, column=column)
     field, member = written_name(names[:-1]), names[-1].name
     kind = {DataType.ARRAY.value: "a list", DataType.DATE.value: "a date"}.get(column.datatype or "") or (
         "a timestamp" if column.datatype in _TIMESTAMPS else None)
@@ -289,6 +330,14 @@ def field_member(*, source: Source, names: Tuple[SqlName, ...], element: str = "
     return SlayerSqlColumnError(name=written_name(names), candidates=[c.name for c in source.columns if not c.unlisted],
                                 reason=reason, suggestion=_member_fix(datatype=column.datatype, field=spelled,
                                                                       member=member, element=element))
+
+
+def element_member(source: Source, names: Sequence[SqlName], *, column: Column) -> SlayerSqlColumnError:
+    """``names``, a member read off the ``UNNEST`` element ``column``: the element is read by its own name."""
+    return SlayerSqlColumnError(
+        name=written_name(names), candidates=[c.name for c in source.columns if not c.unlisted],
+        reason=f"{written_name(names[:-1])!r} is an UNNEST alias and has no member {names[-1].name!r}",
+        suggestion=f"{column.element} is the list's element itself: read {column.element}.")
 
 
 def _member_fix(*, datatype: Optional[str], field: str, member: str, element: str) -> Optional[str]:
@@ -304,3 +353,176 @@ def _member_fix(*, datatype: Optional[str], field: str, member: str, element: st
     if part is None or date and part in _TIME_OF_DAY:
         return None
     return f"Read it with date_part('{unit}', {field})."
+
+
+class Datasets(Protocol):
+    """The stored datasets a path reads beyond the relations in scope."""
+
+    async def named(self, name: SqlName) -> Optional[CatalogDataset]:
+        """The one dataset bare ``name`` names for the statement, if any."""
+        ...
+
+    async def reached(self, relationship: CatalogRelationship) -> CatalogDataset:
+        """The dataset ``relationship`` reaches."""
+        ...
+
+
+class Relation(BaseModel):
+    """A relation in scope read from a stored dataset: its native ``alias`` in a join, the ``qualifier`` a statement
+    names it by, and that ``dataset``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    alias: Optional[str] = None
+    qualifier: Tuple[SqlName, ...]
+    dataset: CatalogDataset
+
+    def spelled(self, *segments: str) -> str:
+        """The path ``segments`` take from this relation, as a statement writes it."""
+        return ".".join((*(sql_name_text(n.name, quoted=n.quoted) for n in self.qualifier), *segments))
+
+
+class Path(BaseModel):
+    """What a dotted path names: a ``column`` of a relation in scope, else the ``relation`` it starts at and the
+    segments ``rest`` past it. Once walked: the relationships ``rest`` takes (``hops``), the dataset they reach
+    (``target``), and the field or measure of it the last segment names (``member``), if it names one."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    column: Optional[Column] = None
+    relation: Optional[Relation] = None
+    rest: Tuple[SqlName, ...] = ()
+    hops: Tuple[CatalogRelationship, ...] = ()
+    target: Optional[CatalogDataset] = None
+    member: Optional[str] = None
+
+
+def relations(source: Source) -> List[Relation]:
+    """The relations of ``source`` read from a stored dataset."""
+    if source.composed:
+        return []
+    if not source.joined:
+        dataset = source.dataset
+        if dataset is None or source.population != dataset.name or not source.qualifiers:
+            return []
+        return [Relation(qualifier=source.qualifiers[0], dataset=dataset)]
+    out: List[Relation] = []
+    for alias, dataset in source.operands.items():
+        qualifier = next((c.qualifiers[0] for c in source.columns if c.alias == alias and c.qualifiers and not c.outer),
+                         None)
+        if qualifier is not None:
+            out.append(Relation(alias=alias, qualifier=qualifier, dataset=dataset))
+    return out
+
+
+def _spelled(names: Sequence[SqlName]) -> List[str]:
+    return [sql_name_text(n.name, quoted=n.quoted) for n in names]
+
+
+async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets, walk: bool = False,
+                       element: str = "e", also: Sequence[str] = ()) -> Path:
+    """``names`` by the one order of a dotted path: a column; a path from an alias or a relation name; a member of a
+    field, refused with the field's fix; a path headed by a dataset one relation of ``source`` reaches. With ``walk``
+    (an ``UNNEST`` path) the segments past the relation are resolved too; ``also`` joins the guess of a path naming
+    nothing."""
+    written = written_name(names)
+    path = _started(source=source, names=names, written=written)
+    if path.column is not None:
+        return path
+    relation = path.relation
+    member = field_member(source=source, names=names, element=element) if relation is None or len(path.rest) > 1 \
+        else None
+    if member is not None:
+        raise member
+    if relation is None:
+        relation = await _reaching(source=source, names=names, datasets=datasets, also=also)
+    path = path.model_copy(update={"relation": relation})
+    return await _walked(path=path, datasets=datasets, written=written) if walk else path
+
+
+def _started(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Path:
+    """The column ``names`` names, else the relation whose alias or name heads them and the rest; no relation for
+    names no qualifier heads."""
+    qualifier = _relation_qualifier(source=source, names=names)
+    if qualifier is None:
+        found = _resolve_names(source=source, names=names)
+        if found.hidden is not None:
+            raise hidden_name(source=source, hidden=found.hidden, written=written)
+        return Path(column=found.column, rest=names)
+    own = [c for c in source.columns if not source.joined or qualifier in c.qualifiers]
+    rest = names[len(qualifier):]
+    if len(rest) == 1 and any(same_name(rest[0], c.name) for c in own):
+        return Path(column=_resolve_names(source=source, names=names).column)
+    alias = next((c.alias for c in own if not c.outer), None)
+    relation = next((r for r in relations(source) if not source.joined or r.alias == alias), None)
+    if relation is None:
+        raise unknown_column(source, written, name=names[-1].name, among=own)
+    return Path(relation=relation, rest=rest)
+
+
+async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets,
+                    also: Sequence[str]) -> Relation:
+    """The one relation of ``source`` with a declared relationship, on either side, to the dataset heading ``names``;
+    every other head is refused."""
+    head, written, scope = names[0], written_name(names), relations(source)
+    rest = _spelled(names[1:])
+    named = await datasets.named(head)
+    readings = [(r, e.name) for r in scope for e in r.dataset.relationships if same_name(head, e.to)]
+    readings += [(r, e.name) for r in scope if named is not None for e in named.relationships
+                 if e.to == r.dataset.name and e.model == r.dataset.model]
+    if len(readings) == 1:
+        return readings[0][0]
+    listed = [c.name for c in source.columns if not c.unlisted]
+    if readings:
+        spelled = [r.spelled(sql_name_text(hop), *rest) for r, hop in readings]
+        raise SlayerSqlColumnError(name=written, candidates=spelled, ambiguous=True,
+                                   reason=f"the path {written!r} is ambiguous: {', '.join(spelled)} each read it")
+    if named is not None or same_name(head, TIME_SPINE_DATASET):
+        raise SlayerSqlColumnError(name=written, candidates=listed,
+                                   reason=f"no relation of FROM has a relationship to {head.name!r}")
+    owners = [r for r in scope if any(same_name(head, e.name) for e in r.dataset.relationships)]
+    if owners:
+        fixes = [r.spelled(*_spelled(names)) for r in owners]
+        raise SlayerSqlColumnError(name=written, candidates=listed,
+                                   reason=f"{head.name!r} is a relationship, read from its relation",
+                                   suggestion=f"Write {' or '.join(fixes)}.")
+    raise unknown_column(source, written, name=names[-1].name, also=also)
+
+
+def _members(dataset: CatalogDataset) -> Tuple[List[str], List[str]]:
+    """``dataset``'s fields and measures: those an error lists, and all of them."""
+    hidden = {f.name for f in dataset.listed if f.hidden} | {m.name for m in dataset.measures if m.hidden}
+    every = [*dataset.fields, *(m.name for m in dataset.measures)]
+    return [n for n in every if n not in hidden], every
+
+
+async def _walked(path: Path, *, datasets: Datasets, written: str) -> Path:
+    """``path`` with each segment past its relation resolved: a hop by its relationship's name or by the name of the
+    dataset it reaches, the last segment also as a field or measure of the dataset reached before it."""
+    relation = path.relation
+    assert relation is not None
+    current, hops = relation.dataset, []
+    for i, name in enumerate(path.rest):
+        # A relationship's own name precedes a dataset's, as natively.
+        edges = [e for e in current.traversal if e.named and same_name(name, e.name)] or [
+            e for e in current.traversal if same_name(name, e.to)]
+        if len(edges) > 1:
+            before, after = [sql_name_text(h.name) for h in hops], _spelled(path.rest[i + 1:])
+            spelled = [relation.spelled(*before, sql_name_text(e.name), *after) for e in edges]
+            raise SlayerSqlColumnError(name=written, candidates=spelled, ambiguous=True,
+                                       reason=f"the path {written!r} is ambiguous: {', '.join(spelled)} each read it")
+        if edges:
+            hops.append(edges[0])
+            current = await datasets.reached(edges[0])
+            continue
+        listed, every = _members(current)
+        if i < len(path.rest) - 1:
+            raise SlayerSqlColumnError(name=written, candidates=listed,
+                                       reason=f"{name.name!r} names no relationship of {current.name!r}")
+        member = next((n for n in every if same_name(name, n)), None)
+        if member is None:
+            guess = close_match(name=name.name, candidates=every)
+            raise SlayerSqlColumnError(name=written, candidates=listed,
+                                       suggestion=guess_text(sql_name_text(guess) if guess else None))
+        return path.model_copy(update={"hops": tuple(hops), "target": current, "member": member})
+    return path.model_copy(update={"hops": tuple(hops), "target": current})

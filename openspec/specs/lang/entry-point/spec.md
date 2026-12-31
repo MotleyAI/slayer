@@ -22,8 +22,8 @@ detected without reading the rest, and a response cut short SHALL carry a trunca
 `LIMIT` to the statement. Whether the outermost query sets a row limit SHALL be judged from the converted statement,
 never from its text: a limit inside a subquery, a CTE or a set operation's input does not count, and an `OFFSET`
 alone sets none. A statement answered without a database (`DESCRIBE`, a select list of constants) SHALL be cut to
-`row_cap` rows the same way. A dry run SHALL never carry the truncation warning; an explain plan SHALL be cut like
-rows. The Postgres wire and Flight SQL SHALL run their data statements through this entry point
+`row_cap` rows the same way. A dry run and an explain plan SHALL never be cut nor carry the truncation warning.
+The Postgres wire and Flight SQL SHALL run their data statements through this entry point
 (`facade/statements`), and so SHALL MCP, REST, the CLI and the Python client (`lang/surfaces`).
 
 #### Scenario: A statement runs
@@ -167,3 +167,82 @@ query's refusal and warning SHALL keep the element spelling `<field>.value`.
 #### Scenario: A native query keeps the element spelling
 - **WHEN** `{"population": "products", "dimensions": ["products.category"], "metrics": ["avg(products.ratings)"]}` runs
 - **THEN** it fails with the list type error whose fix names the element spelling `ratings.value`, as today
+
+### Requirement: A naked aggregate over a to-many path in a joined FROM names AGG and UNNEST
+In a statement whose `FROM` joins relations, an ordinary aggregate, outside `AGG(…)`, whose argument reads a
+relationship path that may reach several rows SHALL fail with the native refusal's error type
+(`DistinctDimensionValuesError`), before any database is read: the joined rows hold no value for such a path. Its
+place SHALL be the select item, the `HAVING` condition or the `ORDER BY` item holding the aggregate, as written. Its
+fix SHALL name both spellings that read those rows, each as the statement writes its path: `AGG(<the aggregate>)`,
+and `CROSS JOIN UNNEST(<the path up to its last relationship>)` in `FROM` with the aggregate over that operand's
+column. Neither its summary, its place nor its fix SHALL name a name SLayer minted or a part of a query object a
+statement does not spell (`lang/entry-point` › A refusal of a statement names its place and its fix in SQL). This
+SHALL hold for a statement run, dry-run and described. A path read outside any aggregate SHALL keep the refusal and
+the fix it has today.
+
+#### Scenario: A naked sum over a to-many path
+- **WHEN** a dataset `customers` holds the list field `tags` and reaches `orders` over a to-many relationship, and `SELECT e AS tag, SUM(customers.orders.amount) AS s FROM customers CROSS JOIN UNNEST(tags) AS e GROUP BY 1` runs, is dry-run and is described
+- **THEN** each fails with `DistinctDimensionValuesError` placed at `s`, its fix naming `AGG(SUM(customers.orders.amount))` and `CROSS JOIN UNNEST(customers.orders)`, and no part of the error names `__slayer_`, `sql_stage_`, `_r1` or `distinct_dimension_values`
+
+#### Scenario: Through an alias
+- **WHEN** `SELECT e AS tag, SUM(c.orders.amount) AS s FROM customers c CROSS JOIN UNNEST(c.tags) AS e GROUP BY 1` runs
+- **THEN** its fix names `AGG(SUM(c.orders.amount))` and `CROSS JOIN UNNEST(c.orders)`
+
+#### Scenario: A path outside an aggregate
+- **WHEN** `SELECT e AS tag, c.orders.amount AS a FROM customers c CROSS JOIN UNNEST(c.tags) AS e` runs
+- **THEN** it fails with `DistinctDimensionValuesError` whose fix is today's: read the finer dataset in `FROM`, declare the cardinality, or aggregate with `GROUP BY`
+
+### Requirement: A statement's errors and warnings use no internal term
+No error and no warning of a statement SHALL contain "Mode A", "Mode B" or a hyphenated form of either; an expression
+of a statement that cannot be read SHALL be reported as an expression of the statement, quoted as written. A native
+query's errors SHALL be exactly today's. The refusal of an unknown `date_trunc` unit in a statement SHALL list the
+built-in units and, by name, every granularity the statement's datasource defines; with none defined, or no datasource
+resolved, it SHALL list the built-in units only.
+
+#### Scenario: An unknown unit over a datasource with its own granularity
+- **WHEN** a datasource defines the granularity `quarter_hour` and `SELECT date_trunc('15 minutes', order_date) AS b, COUNT(*) AS n FROM orders GROUP BY 1` runs
+- **THEN** it fails naming `'15 minutes'`, lists `quarter_hour` among the units, and contains no "Mode"
+
+#### Scenario: An unknown unit with no datasource granularity
+- **WHEN** the same statement runs over a datasource that defines none
+- **THEN** it fails listing the built-in units and contains no "Mode"
+
+#### Scenario: Every unreadable expression
+- **WHEN** a statement holds, in turn, an empty parenthesis, an unbalanced one, a reserved function, a function outside the allowed set, a wrong `date_trunc` shape and a malformed interval
+- **THEN** each fails with an error that contains neither "Mode A" nor "Mode B" in any spelling
+
+#### Scenario: A native query's error is unchanged
+- **WHEN** a native query's dimension is `date_trunc('15 minutes', orders.order_date)`
+- **THEN** its error is exactly today's
+
+### Requirement: A statement's warnings name a statement part
+Every warning of a statement that carries a place — a normalization, broadcast, associated, unrelated-dataset,
+degenerate re-aggregation, pushed semi-join, whole-periods, absent-value or repeated-rows warning — SHALL name it as a
+part of the statement: the select item as written when exactly one select item carries the warned metric or
+expression, else the CTE by its name or the subquery by its alias when the warned query is one, else the statement. Its
+metric SHALL be named as the statement names it. Neither its place nor its sentence SHALL name a stage by its index, a
+query object's key or a name SLayer minted. A native query's warnings SHALL be exactly today's.
+
+#### Scenario: An associated warning
+- **WHEN** `SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1` runs
+- **THEN** its associated warning names `n` and a part of the statement, and neither `stages[` nor a minted name
+
+#### Scenario: A warning inside a CTE
+- **WHEN** `WITH t AS (SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1) SELECT tag, n FROM t` runs
+- **THEN** its associated warning names the CTE `t`
+
+#### Scenario: Two select items of one metric
+- **WHEN** a statement returns the warned metric under two select items
+- **THEN** the warning names the statement, not one of the items
+
+#### Scenario: A warning with no metric
+- **WHEN** `SELECT name FROM customers WHERE tags.value = 'b'` runs
+- **THEN** its pushed semi-join warning names the condition as written and no `stages[`
+
+#### Scenario: Every located kind
+- **WHEN** each warning kind that carries a place is restated for a statement
+- **THEN** its place is a statement part or the statement
+
+#### Scenario: A native query's warning is unchanged
+- **WHEN** the native query those statements convert to runs
+- **THEN** its warnings name `stages[0]`, as before this change

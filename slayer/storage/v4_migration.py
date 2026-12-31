@@ -31,6 +31,7 @@ import sqlite3
 
 import yaml
 
+from slayer.core.document_text import parse_document_text
 from slayer.storage.atomic_write import _atomic_write_yaml
 from slayer.storage.migrations import register_migration
 from slayer.storage.sqlite_conn import transaction
@@ -174,7 +175,7 @@ def migrate_yaml_layout(base_dir: str) -> None:
     for filename in flat_files:
         path = os.path.join(models_dir, filename)
         with open(path) as f:
-            data = yaml.safe_load(f) or {}
+            data = parse_document_text(f.read()) or {}
         ds = data.get("data_source") or ""
         if not ds:
             ds = _resolve_orphan_data_source(name=filename, available_datasources=available)

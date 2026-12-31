@@ -246,8 +246,8 @@ _TYPE_NAME_MAP = {
     "DOUBLE": DataType.FLOAT,
     "DOUBLE_PRECISION": DataType.FLOAT,
     "DOUBLE PRECISION": DataType.FLOAT,
-    "MONEY": DataType.FLOAT,
-    "SMALLMONEY": DataType.FLOAT,
+    "MONEY": DataType.DECIMAL,
+    "SMALLMONEY": DataType.DECIMAL,
     "VARCHAR": DataType.STRING,
     "CHAR": DataType.STRING,
     "TEXT": DataType.STRING,
@@ -405,12 +405,12 @@ def info_schema_type(
     time_of_day = time_of_day_type(name)
     if time_of_day is not None:
         return time_of_day, False
-    if is_exact_numeric_db_type(base):
-        is_float = parse_info_schema_is_float(name)
-        return (DataType.FLOAT if is_float else DataType.INTEGER), is_float
     mapped = _TYPE_NAME_MAP.get(base)
     if mapped is not None:
         return mapped, base in _FLOAT_LIKE_TYPE_NAMES
+    if is_exact_numeric_db_type(base):
+        is_float = parse_info_schema_is_float(name)
+        return (DataType.FLOAT if is_float else DataType.INTEGER), is_float
     return next(((datatype, is_float) for fragments, datatype, is_float in _TYPE_NAME_FRAGMENTS
                  if any(fragment in base for fragment in fragments)), (DataType.STRING, False))
 
@@ -641,11 +641,11 @@ def _sa_type_to_data_type(sa_type: sa.types.TypeEngine) -> DataType:
         return time_of_day
     if type_name in _OPAQUE_TYPE_NAMES or type_str in _OPAQUE_TYPE_NAMES:
         return DataType.OPAQUE
-    if is_exact_numeric_db_type(type_name) or is_exact_numeric_db_type(type_str):
-        return DataType.FLOAT if _sa_type_is_float(sa_type) else DataType.INTEGER
     mapped = _TYPE_NAME_MAP.get(type_name, _TYPE_NAME_MAP.get(type_str))
     if mapped is not None:
         return mapped
+    if is_exact_numeric_db_type(type_name) or is_exact_numeric_db_type(type_str):
+        return DataType.FLOAT if _sa_type_is_float(sa_type) else DataType.INTEGER
     if type_name not in _logged_unmapped_sa_types:
         _logged_unmapped_sa_types.add(type_name)
         logger.warning(

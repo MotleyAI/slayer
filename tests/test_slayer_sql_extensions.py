@@ -12,19 +12,21 @@ from typing import Any
 import pytest
 import sqlglot
 
+from slayer.core.enums import DataType, RelationshipCardinality
 from slayer.core.errors import NoRowSourceError, SlayerSqlSyntaxError, SlayerSqlValueError
 from slayer.core.field_expression import OSSIE_SQL
-from slayer.core.models import DatasourceConfig
+from slayer.core.models import DatasetField, DatasetRelationship, DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import convert
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._dev2243_fixtures import store_document
 from tests._engine_helpers import owned_query_engine
-from tests._ossie_gate_fixtures import QUERY_DS, model_text
+from tests._ossie_gate_fixtures import QUERY_DS, Placement, model_text
 from tests._slayer_sql_fixtures import (
     BASE_ERROR,
     MODULE_LOOP,
     SYNTAX_ERROR,
+    Backend,
     assert_rows,
     converted,
     error,
@@ -32,6 +34,7 @@ from tests._slayer_sql_fixtures import (
     refused,
     result_rows,
     run,
+    scott_engine,
     scott_fixtures,
 )
 from tests._tier2_connect import minimal_fields
@@ -232,6 +235,20 @@ async def test_a_query_scoped_relationship(scott: SlayerQueryEngine, backend: st
     [relationship] = query["extensions"][0]["relationships"]
     assert {k: relationship[k] for k in ("name", "to", "from_columns", "to_columns")} == {
         "name": "home", "to": "dept", "from_columns": ["deptno"], "to_columns": ["deptno"]}
+
+
+async def test_an_extended_dataset_follows_a_relationship_another_model_declares(backend: Backend,
+                                                                                 tmp_path: Path) -> None:
+    solo = SlayerDataset(
+        name="solo", data_source=QUERY_DS, source=Placement(engine=backend).source("scott", "dept"),
+        fields=[DatasetField(name="deptno", datatype=DataType.INTEGER)], primary_key=["deptno"],
+        relationships=[DatasetRelationship(to="dept", from_columns=["deptno"], to_columns=["deptno"],
+                                           cardinality=RelationshipCardinality.MANY_TO_ONE)])
+    async with scott_engine(backend, tmp_path) as engine:
+        await engine.storage.save_dataset(solo, _validate=False)
+        response = await run(engine, "WITH EXTEND dept (METRIC n AS count(dept.*)) SELECT d.deptno, COUNT(*) AS k "
+                                     "FROM scott_model.dept d CROSS JOIN UNNEST(d.solo) AS s GROUP BY 1 ORDER BY 1")
+    assert_rows(response, [(10, 1), (20, 1), (30, 1), (40, 1)], backend=backend)
 
 
 @MODULE_LOOP

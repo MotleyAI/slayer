@@ -160,9 +160,7 @@ ROWS: Tuple[LedgerRow, ...] = (
          category="checker", family="cross-model", user=True, owner="checker"),
     _row(module=_EE, function="check_raw_row_determined", exc="DistinctDimensionValuesError",
          message="distinct_dimension_values=False lists one row per row of …, but the … reads … across the fanning or "
-         "unproven relationship hop to …, which would repeat rows of …." + AT + "… …"
-         + SUGGEST + "Name the finer dataset as `population`, declare the hop's cardinality or a covering unique key, "
-         "or set distinct_dimension_values=True (the default).",
+         "unproven relationship hop to …, which would repeat rows of …." + AT + "… …" + SUGGEST + "…",
          category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_entry_dependencies_analyzable", exc="UnanalyzableDependencyError",
          message="The … reads derived field …, whose definition no supported dialect can analyse for relationship "
@@ -485,6 +483,12 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_BI, function="_assert_equivalent_tds_agree", exc="GranularityCallError",
          message="Conflicting time dimensions on … at … granularity: equivalent spellings must not differ in date range, name or label.",
          category="bind", family="time-axis", user=True, owner="bind"),
+    _row(module=_BI, function='_check_filled_entries', exc='filled_dimension_error', message='',
+         category='bind', family='local-partitioned', user=True, owner='bind'),
+    _row(module=_BI, function='_check_filled_entries', exc='filled_raw_rows_error', message='',
+         category='bind', family='local-partitioned', user=True, owner='bind'),
+    _row(module=_BI, function='_fill_values', exc='filled_dimension_error', message='',
+         category='bind', family='local-partitioned', user=True, owner='bind', sites=3),
     _row(module=_EE, function="type_position_conjunct", exc="PositionTypingError",
          message="This … expression is valid as neither a field nor a metric. Field typing failed: it references …, available only after aggregation. Metric typing failed: it references row-level …, not available at the query grain (not among the query dimensions)."
          + SUGGEST + "Split the top-level AND conjuncts so each resolves in one typing, or add the row-level reference to the query dimensions.",
@@ -548,7 +552,7 @@ ROWS: Tuple[LedgerRow, ...] = (
     _row(module=_SP, function='_fill_cells', exc='misplaced_fill_key_error', message='',
          category='compiler', family='local-partitioned', user=True, owner='compiler', sites=2),
     _row(module=_EE, function='check_comparable_fill', exc='PartitionKeyError',
-         message="fill(…, …): its values are …, the member it fills is …; a fill set's values must compare with "
+         message="…: its values are …, the member it fills is …; a fill set's values must compare with "
          "its member's." + SUGGEST + "Fill from a field of the member's type.",
          category='checker', family='local-partitioned', user=True, owner='checker'),
     _row(module=_EE, function='_check_native_lists', exc='ArrayAggUnsupportedError', message='',

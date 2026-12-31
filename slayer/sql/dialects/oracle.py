@@ -64,7 +64,7 @@ from slayer.sql.dialects.base import (
     time_precision,
     trimmed_fraction,
 )
-from slayer.sql.dialects.connection import refusal, require, require_one, unverified_tls, url_option
+from slayer.sql.dialects.connection import referenced, refusal, require, require_one, unverified_tls, url_option
 from slayer.sql.dialects.drivers import import_driver
 from slayer.sql.dialects.patterns import ORACLE, RegexFlavour
 from slayer.sql.dialects.reflection import (
@@ -839,13 +839,13 @@ class OracleDialect(SqlDialect):
 
     def build_author_cast(
         self, value: Expression, to: exp.DataType, *, source: Optional[DataType], try_: bool,
-        temporal: Optional[DataType] = None,
+        temporal: Optional[DataType] = None, decimal: bool = False,
     ) -> Expression:
         """A date or timestamp target: a date or timestamp as it is (a ``DATE`` truncated to its day), text by its
         ISO format (a ``CAST`` reads the session's)."""
         date_target = to.this is exp.DataType.Type.DATE
         if source is not None or to.this not in _MOMENT_TYPES:
-            return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal)
+            return super().build_author_cast(value, to, source=source, try_=try_, temporal=temporal, decimal=decimal)
         if temporal is not None:
             return _trunc(value, "DD") if date_target else exp.Cast(this=value, to=self.naive_timestamp_type())
         if try_:
@@ -1229,8 +1229,7 @@ class OracleDialect(SqlDialect):
         """A host, a user and password, and exactly one of service name and SID; a URL whose TLS matches the host."""
         warnings = super().check_connection_fields(datasource)
         if datasource.connection_string:
-            url = make_url(datasource.connection_string)
-            if _skips_dn_match(url):
+            if not referenced(datasource=datasource, field="connection_string") and _skips_dn_match(make_url(datasource.connection_string)):
                 raise unverified_tls(datasource, reason="turns ssl_server_dn_match off")
             return warnings
         require(datasource, "host", "username", "password")

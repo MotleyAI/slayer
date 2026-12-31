@@ -98,9 +98,15 @@ this way on its own, and a field filter SHALL restrict through the joined rows i
 
 ### Requirement: References into a joined relation
 A reference whose first segment names an alias of the joined population SHALL be anchored at the joined relation,
-the alias its first hop; the rest of its path SHALL follow the alias's operand's relationships as from that operand. A
-bare metric name SHALL resolve to the metric of the one alias whose operand has it, and SHALL fail with a typed error
-naming the aliases when several have it or none does.
+the alias its first hop; the rest of its path SHALL follow the alias's operand's relationships as from that operand:
+each relationship from either of its ends, whichever dataset declares it, under the names it has from that operand.
+This SHALL hold alike for an alias named as its operand's dataset, for an operand with no `primary_key`, for a stage
+operand, and for an alias a raw-row stage carries. A relationship an alias follows SHALL keep its condition. A
+reference whose first segment names a dataset that is no alias SHALL be reached from the joined relation as from any
+population; where several aliases' paths reach it and no rule chooses one, the reference SHALL fail, as a dimension,
+a filter and an aggregation's source alike, with a typed error naming each alias's path as the query writes it
+(`c.orders.amount`) and no name SLayer minted. A bare metric name SHALL resolve to the metric of the one alias whose
+operand has it, and SHALL fail with a typed error naming the aliases when several have it or none does.
 
 #### Scenario: A path beyond an alias
 - **WHEN** the `inner` self-join `emp e` to `emp m` on `e.mgr = m.empno` selects `m.dept.dname` and `e.emp_count` by `m.dept.dname`
@@ -109,6 +115,50 @@ naming the aliases when several have it or none does.
 #### Scenario: An ambiguous bare metric
 - **WHEN** the self-join selects the bare metric `sum_sal`
 - **THEN** it fails with the typed error naming `e` and `m`
+
+#### Scenario: A relationship walked backwards past an alias
+- **WHEN** `dept d` is `inner`-joined to `emp e` on `e.deptno = d.deptno AND e.job = 'PRESIDENT'`, selecting `d.emp.emp_count`, `count(d.emp.empno)`, `d.emp.sum_sal` and `d.dept_count`
+- **THEN** it returns `(3, 3, 8750.00, 1)`: the three employees of `KING`'s department, the only one the join reaches
+
+#### Scenario: A relationship declared on the other dataset
+- **WHEN** customers 1, 2 and 3 hold `tags` `[a, b]`, `[b]` and none, orders are `(1, customer 1, 10.0)`, `(2, customer 2, 20.0)` and `(3, customer 1, 5.0)`, the only relationship is declared on `orders` (to `customers`, many-to-one on `customer_id = id`), and a query whose population joins `customers c` to the unnest operand `c.tags` aliased `e` selects `sum(c.orders.amount)` and `count(*)` by `e.e`; and the same runs with the only relationship declared on `customers` (to `orders`, one-to-many)
+- **THEN** each returns `(a, 15.0, 1)`, `(b, 35.0, 2)` with one `associated` warning
+
+#### Scenario: A to-one path declared on the other dataset
+- **WHEN** the only relationship is declared on `customers` (to `orders`, one-to-many), and `orders o` is `inner`-joined to `products p` on `p.id = 1`, selecting `count(*)` and `sum(o.amount)` by `o.customers.name`
+- **THEN** it returns `(Ann, 2, 15.0)`, `(Bob, 1, 20.0)`
+
+#### Scenario: A filter through the path
+- **WHEN** the relationship is declared on `orders` and the population of Scenario: A relationship declared on the other dataset selects `count(*)` by `e.e` with the filter `c.orders.amount > 6`
+- **THEN** it returns `(a, 1)`, `(b, 2)`
+
+#### Scenario: A dataset one alias reaches
+- **WHEN** the same population selects `sum(orders.amount)` by `e.e`, under each declaration
+- **THEN** it returns `(a, 15.0)`, `(b, 35.0)` with no `unrelated_dataset` warning
+
+#### Scenario: An alias named as its dataset
+- **WHEN** the population is `customers` with no alias, joined to the unnest operand `customers.tags` aliased `e`, selecting `sum(customers.orders.amount)` and `count(*)` by `e.e`, under each declaration
+- **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 2)`
+
+#### Scenario: An operand with no primary key
+- **WHEN** `customers` declares no `primary_key`, the relationship is declared on `orders`, and the query of Scenario: A relationship declared on the other dataset runs
+- **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 2)`
+
+#### Scenario: A named relationship from both ends
+- **WHEN** the only relationship is declared on `customers`, named `placed`, and the population of Scenario: A relationship declared on the other dataset selects `sum(c.placed.amount)` by `e.e`, and `orders o` joined to `products p` on `p.id = 1` selects `count(*)` by `o.customers.name`
+- **THEN** the first returns `(a, 15.0)`, `(b, 35.0)` and the second `(Ann, 2)`, `(Bob, 1)`
+
+#### Scenario: Through a raw-row stage
+- **WHEN** stage `s` lists raw rows of `c.id` and `e.e` (as `tag`) of the population of Scenario: A relationship declared on the other dataset, and the next query selects `sum(s.c.orders.amount)` and `count(s.*)` by `s.tag`, under each declaration
+- **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 2)`
+
+#### Scenario: Repeated elements and a NULL key
+- **WHEN** customer 3 holds `tags` `[b, b]`, a fourth order `(4, NULL, 7.0)` names no customer, and the query of Scenario: A relationship declared on the other dataset runs
+- **THEN** it returns `(a, 15.0, 1)`, `(b, 35.0, 4)`: each order of a group's customers once, each element a joined row
+
+#### Scenario: A dataset several aliases reach
+- **WHEN** `customers c` is `inner`-joined to `customers d` on `c.id < d.id`, and one query selects the metric `sum(orders.amount)` by `c.name`, and another the dimension `orders.amount` with `count(*)`
+- **THEN** each fails with the typed error naming `c.orders.amount` and `d.orders.amount`, and neither names a relation SLayer minted
 
 ### Requirement: An alias's row identity
 An alias's source row SHALL be identified by its operand's `primary_key`, compared so that a key with a NULL component
@@ -234,8 +284,24 @@ rows. A join's `on` SHALL be read against its operands as before.
 ### Requirement: A field of an alias is determined by that alias
 A dimension, filter or order key reading fields of one alias SHALL be determined by that alias: a metric or
 aggregation through the same alias SHALL be attributed to it with no `associated` warning, its result rows adding up
-to the ungrouped value, and SHALL run under `to_many_handling: "error"`. One reading fields of another alias SHALL
-keep associating, with its warning, and SHALL be refused under `"error"`.
+to the ungrouped value, and SHALL run under `to_many_handling: "error"`.
+
+A set of aliases SHALL **pin** an alias `b` when the joined relation provably holds at most one row of `b` per
+combination of their rows: when a join condition equates, as a top-level conjunct, every field of a primary key,
+unique key or key unique by construction of `b` with a value of those aliases; when `b` is a stage of at most one
+row by construction; or when one of them is an unnest operand of a list of `b`. Pinning SHALL be transitive: aliases
+pin what the aliases they pin, together with them, pin. A condition under `or`, a comparison other than equality and
+an equality that leaves a field of the key unequated SHALL pin nothing. This SHALL be the proof by which the
+`repeated_rows` warning decides that a join repeats no row of an alias (An aggregation over rows a join may have
+repeated is warned).
+
+A dimension, filter or order key reading fields of an alias that the aliases an aggregation reads pin SHALL be
+determined by those aliases' rows: the aggregation SHALL carry no `associated` warning for it, SHALL run under
+`to_many_handling: "error"`, and SHALL be typed, wherever its home's determination of a key is asked (its grain, its
+default ranking key, a partition key, a nested aggregation's grain), as the same aggregation is over a field reached
+by a declared to-one relationship. Its rows SHALL be those association returns: each of its home rows counted once in
+each result row it is associated with, whatever other alias repeats them. One reading fields of an alias they do not
+pin SHALL keep associating, with its warning, and SHALL be refused under `"error"`.
 
 #### Scenario: A metric by its own alias's field
 - **WHEN** the `inner` self-join selects `m.sum_sal`, `m.emp_count` and `sum(m.sal)` by `m.job`, ordered by `m.job`, under the default mode and under `to_many_handling: "error"`
@@ -243,7 +309,55 @@ keep associating, with its warning, and SHALL be refused under `"error"`.
 
 #### Scenario: A metric by another alias's field
 - **WHEN** the `inner` self-join selects `m.sum_sal` by `e.job`
-- **THEN** under the default mode it returns its rows with an `associated` warning naming `e.job`, and under `to_many_handling: "error"` it fails with the typed error naming `e.job`
+- **THEN** under the default mode it returns its rows with an `associated` warning naming `e.job`, and under `to_many_handling: "error"` it fails with the typed error naming `e.job`: `e.mgr = m.empno` equates no key of `e`, so `m` does not pin `e`
+
+#### Scenario: A stage keyed by the join key
+- **WHEN** the shop statement `WITH f AS (SELECT customer_id, MIN(created_at) AS fd FROM orders WHERE customer_id IS NOT NULL GROUP BY customer_id) SELECT DATE_TRUNC('quarter', f.fd) AS q, AGG(SUM(o.amount)) AS revenue FROM orders o JOIN f ON o.customer_id = f.customer_id GROUP BY 1` runs, and the same statement with `SUM(o.amount)`
+- **THEN** each returns `(2024-01-01, 315.50)`, `(2024-04-01, 210.00)` with no warning, and the first runs under `to_many_handling: "error"`
+
+#### Scenario: A dataset pinned by its primary key
+- **WHEN** `orders o` is `left`-joined to `customers c` on `o.customer_id = c.id`, selecting `AGG(SUM(o.amount))` and `AGG(o.revenue)` by `c.region`, ordered by `c.region`, under the default mode and under `to_many_handling: "error"`, as a SLayer SQL statement and as a query object
+- **THEN** each returns `(APAC, 210.00, 210.00)`, `(EU, 247.50, 247.50)`, `(US, 68.00, 68.00)`, `(NULL, 33.00, 33.00)` with no warning: the rows `orders` grouped by `customers.region` returns
+
+#### Scenario: Right and full joins
+- **WHEN** the join of `A dataset pinned by its primary key` is written `right` and `full`, selecting `AGG(SUM(o.amount))` by `c.region`
+- **THEN** each returns its rows with no `associated` warning
+
+#### Scenario: An unmatched home row
+- **WHEN** `orders o` is `left`-joined to the stage `f` of `A stage keyed by the join key`, selecting `AGG(SUM(o.amount))` by `f.fd`
+- **THEN** it returns one row per customer's first order date and `(NULL, 33.00)` for the order with no customer, with no warning
+
+#### Scenario: Another alias repeats the home's rows
+- **WHEN** `orders o` is joined to `f` as in `A stage keyed by the join key` and to `orders o2` on `o2.customer_id = o.customer_id`, selecting `AGG(SUM(o.amount))` by `f.fd`, and separately `SUM(o.amount)` by `f.fd`
+- **THEN** the first returns `115.50`, `132.00`, `68.00` and `210.00` in date order with no `associated` warning, each order counted once, and the second carries a `repeated_rows` warning naming alias `o`
+
+#### Scenario: Pinned through another alias
+- **WHEN** `emp e` is `inner`-joined to `emp m` on `e.mgr = m.empno` and to `dept d` on `m.deptno = d.deptno`, selecting `AGG(SUM(e.sal))` by `d.dname`
+- **THEN** its rows add up to `24025.00` with no warning: `e` pins `m`, and `m` pins `d`
+
+#### Scenario: Joint rows pin an alias
+- **WHEN** the join of `Pinned through another alias` selects `AGG(SUM(e.sal + 0 * m.sal))` by `d.dname`
+- **THEN** its rows add up to `24025.00` with no warning
+
+#### Scenario: A further condition beside the key equality
+- **WHEN** `orders o` is `left`-joined to `customers c` on `o.customer_id = c.id AND c.tier = 'gold'`, selecting `AGG(SUM(o.amount))` by `c.region`
+- **THEN** it returns its rows, adding up to `558.50`, with no warning
+
+#### Scenario: A filter on the joined relation
+- **WHEN** the statement of `A dataset pinned by its primary key` adds `WHERE c.region = 'EU'`, under `to_many_handling: "error"`
+- **THEN** it returns `(EU, 247.50, 247.50)` with no warning
+
+#### Scenario: Conditions that pin nothing
+- **WHEN** `orders o` is joined to `customers c` on `o.customer_id = c.id OR c.tier = 'gold'`, and separately to `orders o2` on `o2.customer_id = o.customer_id`, each selecting `AGG(SUM(o.amount))` by a field of the other alias
+- **THEN** each returns its rows with an `associated` warning naming that field, and fails under `to_many_handling: "error"`
+
+#### Scenario: A one-row stage and an unnested list
+- **WHEN** a stage of one row by construction is `cross`-joined to `orders o` and `AGG(SUM(o.amount))` is grouped by the stage's column; and a list field of a dataset alias `d` is unnested as `u` and an aggregation over `u.value` is grouped by a field of `d`
+- **THEN** each returns its rows with no `associated` warning
+
+#### Scenario: Ranked, nested and partitioned aggregations
+- **WHEN** the join of `A dataset pinned by its primary key` selects, by `c.region`, each of `AGG(LAST(o.amount))`, `AGG(LAST(o.amount, o.created_at))` and `AGG(AVG(SUM(o.amount) PER (o.status)))`, by `o.status` `AGG(SUM(SUM(o.amount) PER (c.region)))`, and by `o.status` and `c.region` `AGG(SUM(o.amount, partition_by=c.region))`, under the default mode and under `to_many_handling: "error"`
+- **THEN** each returns the rows and warnings of the same aggregation over `orders` reading `customers.region` through the declared relationship: `(APAC, 210.00)`, `(EU, 120.00)`, `(US, 8.00)`, `(NULL, 33.00)` for each `LAST`, and `(APAC, 210.00)`, `(EU, 123.75)`, `(US, 34.00)`, `(NULL, 33.00)` for the nested average, with no `associated` warning
 
 ### Requirement: An aggregation over rows a join may have repeated is warned
 A column of a raw-row stage SHALL remember the alias whose rows it reads, when the stage's population is a joined
@@ -286,3 +400,101 @@ carry no such warning.
 #### Scenario: A stored query-backed dataset
 - **WHEN** stage `s` is saved as a query-backed dataset `pairs` and a query selects `sum(pairs.m_sal)`
 - **THEN** it returns `43650.00` with no `repeated_rows` warning
+
+### Requirement: A measure past an alias counts the rows its alias reaches
+A dataset read through an alias — over a relationship of the alias's operand in either direction, an alias a stage
+operand carries, or a relationship a metric's own definition crosses — SHALL hold only the rows the alias's rows reach
+there, the alias's rows being those the joined rows passing every field filter derive from. An aggregation homed on
+such a dataset SHALL count those rows, each once, in each result row: with no dimension and no filter it SHALL NOT
+count a row no row of the alias reaches. It SHALL reach every other alias back along its own written path, through the
+joined rows: a dimension or a filter reading another alias groups or restricts it through the joined rows of its own
+alias, never through another route between the datasets, and field filters restrict it jointly. A saved metric and the
+same aggregation written by hand SHALL return the same figure, in a metric, a filter, an order key and a
+re-aggregation alike. The restriction SHALL carry no warning, SHALL hold under every `to_many_handling` mode, and
+SHALL read each dataset after its own dataset filters and row-level policy. A dimension the home determines SHALL be
+attributed with no warning; one it does not SHALL associate with its warning. A query whose figure this changes SHALL
+carry no read-path notice.
+
+In the scenarios, the self-join is `emp e` joined to `emp m` on `e.mgr = m.empno`, `inner` unless stated; stage `s1`
+lists the raw rows of `x.empno` over `emp x` `inner`-joined to `dept d` on `x.deptno = d.deptno`, and the stage join is
+`emp e` `inner`-joined to `s1 m` on `e.mgr = m.empno`.
+
+#### Scenario: A stored relationship past an alias
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` and `count(m.emp_to_dept.deptno)` with no dimensions
+- **THEN** it returns `(3, 3)`: the departments of the six managers, department 40 not among them
+
+#### Scenario: A condition in the join restricts it
+- **WHEN** the self-join's `on` is `e.mgr = m.empno AND e.ename = 'SMITH'` and it selects the same two metrics
+- **THEN** it returns `(1, 1)`: `SMITH`'s manager `FORD`'s department
+
+#### Scenario: A stage operand that itself joins
+- **WHEN** the stage join selects `m.x.sum_sal`, `m.x.emp_count`, `sum(m.x.sal)` and `m.d.dept_count`
+- **THEN** it returns `(19275.00, 6, 19275.00, 3)`; with `AND e.ename = 'SMITH'` in its `on`, `(3000.00, 1, 3000.00, 1)`
+
+#### Scenario: Grouped by another alias's field
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` by `e.job`, ordered by `e.job`
+- **THEN** it returns `(ANALYST, 1)`, `(CLERK, 3)`, `(MANAGER, 1)`, `(SALESMAN, 1)` with an `associated` warning naming `e.job`: each job's employees' managers' departments
+
+#### Scenario: A stage operand grouped by another alias's field
+- **WHEN** the stage join selects `m.x.sum_sal` and `m.x.emp_count` by `e.job`, ordered by `e.job`
+- **THEN** it returns `(ANALYST, 2975.00, 1)`, `(CLERK, 11300.00, 4)`, `(MANAGER, 5000.00, 1)`, `(SALESMAN, 2850.00, 1)`; filtered by `e.job = 'CLERK'` with no dimension, `(11300.00, 4)`
+
+#### Scenario: Filters on another alias restrict jointly
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` filtered by `e.ename = 'SMITH'`, and filtered by `e.deptno = 30` and `e.sal > 2900`
+- **THEN** they return `1` and `0`
+
+#### Scenario: A plain stage's relationship past its alias
+- **WHEN** stage `s` lists the raw rows of `emp.empno` and `emp.deptno` of the clerks, and `s x` is `inner`-joined to `dept d` on `x.deptno = d.deptno`, filtered by `d.dname = 'SALES'`, selecting `x.dept.dept_count` and `x.emp_count`
+- **THEN** it returns `(1, 1)`; without the filter, `(3, 4)`
+
+#### Scenario: A null-padded alias reaches nothing
+- **WHEN** the `left` self-join selects `m.emp_to_dept.dept_count` by `e.job`
+- **THEN** the `PRESIDENT` row is `(PRESIDENT, 0)`, beside `(ANALYST, 1)`, `(CLERK, 3)`, `(MANAGER, 1)`, `(SALESMAN, 1)`
+
+#### Scenario: A left join padded by its condition
+- **WHEN** `dept d` is `left`-joined to `emp e` on `e.deptno = d.deptno AND e.job = 'CLERK'`, selecting `e.emp_to_manager.emp_count` by `d.dname`
+- **THEN** it returns `(ACCOUNTING, 1)`, `(OPERATIONS, 0)`, `(RESEARCH, 2)`, `(SALES, 1)`: the clerks' managers `CLARK`; `FORD` and `SCOTT`; `BLAKE`
+
+#### Scenario: A full join
+- **WHEN** `emp e` is `full`-joined to `dept d` on `e.deptno = d.deptno`, selecting `e.emp_to_dept.dept_count` and `d.dept_count`
+- **THEN** it returns `(3, 4)`: department 40 is a row of `d`, and no row of `e` reaches it
+
+#### Scenario: A metric whose definition reads another dataset
+- **WHEN** a query extension of `emp` defines `dept_n` as `count(dept.deptno)` and `max_dname` as `max(dept.dname)`, and the self-join selects `m.dept_n` and `m.max_dname`
+- **THEN** it returns `(3, SALES)`; with `AND e.ename = 'SMITH'` in its `on`, `(1, RESEARCH)`
+
+#### Scenario: Attributed by a field on its own path
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` by `m.emp_to_dept.dname`, ordered by it, under the default mode and under `to_many_handling: "error"`
+- **THEN** each returns `(ACCOUNTING, 1)`, `(RESEARCH, 1)`, `(SALES, 1)` with no warning
+
+#### Scenario: Associated by its alias's own field
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` by `m.job`, ordered by `m.job`
+- **THEN** it returns `(ANALYST, 1)`, `(MANAGER, 3)`, `(PRESIDENT, 1)` with an `associated` warning naming `m.job`
+
+#### Scenario: Ungrouped under the error mode
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` with no dimensions under `to_many_handling: "error"`
+- **THEN** it returns `3` with no warning
+
+#### Scenario: As a filter and an order key
+- **WHEN** the self-join selects `m.emp_to_dept.dept_count` by `e.job` with the filter `m.emp_to_dept.dept_count > 1`, and, without the filter, ordered by that metric descending with limit 1
+- **THEN** each returns `(CLERK, 3)`
+
+#### Scenario: Re-aggregated
+- **WHEN** the self-join selects the greatest `m.emp_to_dept.dept_count` over the cells of `e.job`, with no dimensions
+- **THEN** it returns `3`
+
+#### Scenario: A keyless carried alias
+- **WHEN** stage `t` lists the raw rows of `x.k` over `dup x` `inner`-joined to `ids i` on `i.id = x.k`, and `ids e` is `inner`-joined to `t m` on `e.id = m.k`, selecting `m.x.n`
+- **THEN** it returns `2`: `dup`'s two equal rows, each once; with `AND e.id = 2` in the outer `on`, `0`
+
+#### Scenario: Under a row-level policy
+- **WHEN** a session policy admits only `emp` rows of department 20 and the `left` self-join selects `e.emp_to_dept.dept_count` and `m.emp_to_dept.dept_count`
+- **THEN** it returns `(1, 1)`
+
+#### Scenario: A statement and its query objects agree
+- **WHEN** the statement `SELECT AGG(m.rev) FROM scott_model.emp e JOIN (SELECT x.empno, x.sum_sal AS rev FROM scott_model.emp x JOIN scott_model.dept d ON x.deptno = d.deptno) m ON e.mgr = m.empno` is run, then with `AND e.ename = 'SMITH'` in the outer `ON`, then with `e.job` selected and grouped by
+- **THEN** they return `19275.00`, `3000.00`, and `(ANALYST, 2975.00)`, `(CLERK, 11300.00)`, `(MANAGER, 5000.00)`, `(SALESMAN, 2850.00)`, as the query objects each converts to do
+
+#### Scenario: No read-path notice
+- **WHEN** any query of this requirement is run
+- **THEN** its response carries no read-path notice

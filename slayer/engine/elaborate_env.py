@@ -1320,20 +1320,26 @@ def check_row_expression_home(*, location: str, home: RowExpressionHome) -> None
     )
 
 
+_RAW_ROW_PARTS = {"dimension": PartKind.DIMENSIONS, "time dimension": PartKind.TIME_DIMENSIONS}
+
+
 def check_raw_row_determined(
-    *, kind: str, name: str, crossing: Optional[Tuple[str, Optional[str]]], population: str,
+    *, kind: str, name: str, crossing: Optional[Tuple[str, Optional[str], Optional[str]]], population: str,
 ) -> None:
-    """Raw rows: the population determines every leaf a dimension reads over provably to-one hops (Axiom 12.5)."""
+    """Raw rows: the population determines every leaf a dimension reads over provably to-one hops (Axiom 12.5);
+    ``crossing`` is ``population_crossing``'s."""
     if crossing is None:
         return
-    leaf, hop = crossing
+    leaf, hop, listed = crossing
     if hop is None:
         check_entry_dependencies_analyzable(kind=kind, name=name, field=leaf)
     raise DistinctDimensionValuesError(
         summary=f"distinct_dimension_values=False lists one row per row of {population}, but the {kind} reads "
         f"{leaf} across the fanning or unproven relationship hop to {hop}, which would repeat rows of {population}.",
         location=f"{kind} {name!r}",
-        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER)],
+        part=QueryPart(kind=_RAW_ROW_PARTS[kind], name=name) if kind in _RAW_ROW_PARTS else None,
+        remedies=[Remedy(kind=RemedyKind.RAW_ROWS_FINER, references=[RemedyReference(native=leaf, field=True)])
+                  if listed is None else list_remedy(kind=RemedyKind.RAW_ROWS_LIST, field=listed)],
     )
 
 
@@ -3203,9 +3209,25 @@ def build_environment(
 # --------------------------------------------------------------------------- #
 def misplaced_fill_key_error(fill: FillMemberKey) -> PartitionKeyError:
     return PartitionKeyError(
-        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}) fills an inner level of a "
-        "re-aggregation: it stands only as a partition_by= member of an aggregation inside another aggregation.",
+        summary=f"{key_display(fill)} stands only as a query dimension or "
+        "as a partition_by= member of an aggregation inside another aggregation, finer than its consumer.",
         remedies=[Remedy(kind=RemedyKind.EVERY_VALUE)],
+    )
+
+
+def filled_dimension_error(written: str, *, problem: str) -> PartitionKeyError:
+    return PartitionKeyError(
+        summary=f"The filled dimension {written}: {problem}.",
+        suggestion="Fill a row-level expression over a dataset's fields, e.g. fill(orders.status), or "
+        "fill(orders.status, statuses.code) from another field's values.",
+    )
+
+
+def filled_raw_rows_error(written: str) -> DistinctDimensionValuesError:
+    return DistinctDimensionValuesError(
+        summary=f"distinct_dimension_values=False lists rows ungrouped, but the filled dimension {written} lists a "
+        "grid of grouped cells.",
+        suggestion="Remove the flag (the default groups), or write the dimension without fill().",
     )
 
 
@@ -3216,7 +3238,7 @@ def check_comparable_fill(fill: FillMemberKey, *, field_type: FieldTypeFn) -> No
     if member is None or values is None or _kind(member) == _kind(values):
         return
     raise PartitionKeyError(
-        summary=f"fill({key_display(fill.member)}, {key_display(fill.values)}): its values are {values.value}, "
+        summary=f"{key_display(fill)}: its values are {values.value}, "
         f"the member it fills is {member.value}; a fill set's values must compare with its member's.",
         suggestion="Fill from a field of the member's type.",
     )

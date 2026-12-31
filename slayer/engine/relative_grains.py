@@ -7,6 +7,8 @@ from typing import Any, Optional, Tuple, cast
 from slayer.core.errors import PartKind, QueryPart, Remedy, RemedyKind, TimeAxisError
 from slayer.core.keys import (
     AggregateKey,
+    FieldKey,
+    FieldSqlKey,
     FieldTypeFn,
     FillMemberKey,
     Grain,
@@ -15,9 +17,11 @@ from slayer.core.keys import (
     TransformKey,
     ValueKey,
     WindowKey,
+    Phase,
     is_attached_source,
     is_ranked_over_cells,
     transform_operand_grain,
+    walk_value_keys,
     window_kwarg_of,
 )
 from slayer.core.enums import TIME_TRANSFORMS
@@ -67,9 +71,23 @@ def misplaced_relative_error(node: RelativeGrain) -> PartitionKeyError:
 
 def misplaced_fill_error(node: FillKey) -> PartitionKeyError:
     return PartitionKeyError(
-        summary=f"`{canonical_metric_text(node)}` fills an inner level of a re-aggregation: it stands only as a "
-        "partition_by= member of an aggregation inside another aggregation, finer than its consumer.",
+        summary=f"`{canonical_metric_text(node)}` stands only as a query dimension or as a partition_by= member of "
+        "an aggregation inside another aggregation, finer than its consumer.",
         remedies=[Remedy(kind=RemedyKind.EVERY_VALUE)],
+    )
+
+
+def check_fill_key(node: FillKey, *, member: ValueKey) -> None:
+    """A filled member's key is a row-level expression over some dataset's fields."""
+    if member.phase is not Phase.ROW:
+        problem = "it is aggregate-valued, and a fill lists a row-level expression's values"
+    elif not any(isinstance(k, (FieldKey, FieldSqlKey)) for k in walk_value_keys(member)):
+        problem = "it reads no dataset, so it has no values to list"
+    else:
+        return
+    raise PartitionKeyError(
+        summary=f"`{canonical_metric_text(node)}` fills `{canonical_metric_text(node.key)}`: {problem}.",
+        suggestion="Fill a row-level expression over a dataset's fields, e.g. fill(orders.customer_id).",
     )
 
 

@@ -85,8 +85,9 @@ QUALIFY RANK() OVER (PARTITION BY EXCLUDING customers.name ORDER BY SUM(orders.a
 ## Aggregates of aggregates: PER and WITH FILL
 
 `AVG(SUM(orders.amount) PER (customers.name))` sums per customer inside each group, then averages those sums. A
-`PER` key `WITH FILL` also counts the key's values that have no rows, as 0 or NULL; a fill never adds a result
-row.
+`PER` key `WITH FILL` also counts the key's values that have no rows, as 0 or NULL, and adds no result row.
+`GROUP BY k WITH FILL` lists every value of `k` as a row; `WITH FILL FROM customers.id` takes that field's values
+under the statement's filters on `customers`, `WITH FILL FROM (<query>)` the query's one column.
 
 ```sql
 SELECT customers.regions.name AS region, AVG(SUM(orders.amount) PER (customers.name)) AS avg_customer_total
@@ -125,7 +126,8 @@ SELECT customers.name, AGG(orders.paid) AS paid FROM orders GROUP BY 1
 ## List fields
 
 A list field groups and compares as the set of its distinct elements and is counted, never summed. `UNNEST`
-reads its elements, one row each.
+reads its elements, one row each; `<list>.value` reads them without repeating rows, so `COUNT(*)` beside it counts
+rows, not elements.
 
 ```sql
 SELECT t AS tag, COUNT(*) AS items FROM order_items i CROSS JOIN UNNEST(i.tags) AS t GROUP BY 1
@@ -148,7 +150,8 @@ Standard SQL functions work as written. Calling an unknown function fails with t
 - Dates: `date_part('dow', x)`, `date_diff('day', start, end)`, `date_add(x, 3, 'month')`, `interval(n, 'week')`,
   `now()`.
 - Conditions and NULLs: `iif(condition, a, b)`, `ifnull(x, y)`, `zeroifnull(x)`, `nullifzero(x)`,
-  `greatest(a, b)`, `least(a, b)`.
+  `greatest(a, b)`, `least(a, b)` (NULL when any argument is NULL, unlike Postgres and DuckDB; to skip NULLs write
+  `least(ifnull(a, b), ifnull(b, a))`).
 - Text: `concat(a, b)`, `concat_ws(separator, a, b)`, `length(s)`, `left(s, n)`, `right(s, n)`,
   `substr(s, start, n)`, `instr(s, part)`, `replace(s, old, new)`, `reverse(s)`, `repeat(s, n)`,
   `lpad(s, n, fill)`, `rpad(s, n, fill)`, `ltrim(s)`, `rtrim(s)`, `split_part(s, delimiter, n)`,
@@ -158,7 +161,8 @@ Standard SQL functions work as written. Calling an unknown function fails with t
 - Lists: `contains(list, value)`, `contains_any(list, values)`, `contains_all(list, values)`; `length(list)`
   counts the elements.
 - Numbers: `round(x, digits)`, `trunc(x, digits)`, `log(x)` (base 10) and `log(b, x)`, `log2(x)`, `pow(x, y)`,
-  `div(a, b)` (integer division), `sign(x)`, `cbrt(x)`, `atan2(y, x)`, `degrees(x)`, `radians(x)`, `pi()`.
+  `div(a, b)` (integer division), `sign(x)`, `cbrt(x)`, `atan2(y, x)`, `degrees(x)`, `radians(x)`, `pi()`. A bare
+  `x::numeric` keeps the fraction (a float to 9 decimal places); `DECIMAL(p)` has none.
 
 ```sql
 SELECT customers.name, weighted_avg(orders.amount, weight=orders.id) AS weighted,
@@ -198,3 +202,6 @@ FROM customers
 
 Without its own `LIMIT`, a statement returns at most 20 rows, with a notice; add a `LIMIT` for more. Result columns
 come back in select-list order.
+
+A `{name}` variable, a saved query's included, takes its value from the statement's trailing setting:
+`SELECT * FROM tier_revenue WITH (variables = (tier = 'gold'))`.

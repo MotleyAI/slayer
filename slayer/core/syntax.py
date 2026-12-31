@@ -11,11 +11,13 @@ aliases → ``json_value``, ``date_trunc(unit, x)`` → ``unit(x)``.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import math
 import re
 import threading
 import unicodedata
+from collections.abc import Generator
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from functools import lru_cache, partial
@@ -190,7 +192,7 @@ class AggCall(_BaseNode):
 
 
 class PerKey(_BaseNode):
-    """A statement's ``PER`` key: ``key [WITH FILL [FROM (query)]]``; ``values`` is the ``FROM`` subquery."""
+    """A statement's ``PER`` key: ``key [WITH FILL [FROM (query) | FROM field]]``; ``values`` is what ``FROM`` reads."""
 
     key: Any
     fill: bool = False
@@ -334,10 +336,10 @@ class RelativeGrain(_BaseNode):
 
 
 class FillKey(_BaseNode):
-    """A filled partition member ``fill(k, V)``: ``key`` filled from the distinct values of ``values``."""
+    """A filled member ``fill(k[, V])``: ``key`` filled from the distinct values of ``values``, ``None`` for its own."""
 
     key: Any
-    values: Any
+    values: Any = None
 
 
 class AsOf(_BaseNode):
@@ -397,9 +399,12 @@ _PH_OPEN, _PH_CLOSE = "", ""
 _VAR_NAME = r"(?a:[A-Za-z_]\w*)"
 _CODE_PLACEHOLDER_RE = re.compile(r"\{\{|\}\}|\{(" + _VAR_NAME + r")\}")
 _LITERAL_VALUES = "variables supply literal values"
-_OPTIONAL_BLOCKS = (
-    "Optional blocks '{? ... ?}' are supported only on raw-SQL dataset surfaces, not in Mode-B expressions."
-)
+def _optional_blocks() -> str:
+    return (f"Optional blocks '{{? ... ?}}' are supported only on raw-SQL dataset surfaces, not in "
+            f"{_reader('Mode-B')} expressions.")
+
+
+
 _DISTINCT_ONLY = ("DISTINCT is supported only over one value other than *, as count(distinct x), sum(distinct x), "
                   "avg(distinct x), min(distinct x) and max(distinct x), i.e. count_distinct(x), sum_distinct(x), "
                   "avg_distinct(x), min(x) and max(x), and as array_agg(distinct x)")
@@ -516,6 +521,23 @@ def comments_blanked(text: str) -> str:
     return _blanked(text, regions)
 
 
+def code_replaced(text: str, *, old: str, new: str) -> str:
+    """``text`` with each ``old`` that starts in code, never in a literal, quoted name or comment, as ``new``."""
+    try:
+        regions = _regions(text)
+    except _Problem:
+        return text
+    out, i = [], 0
+    while (j := text.find(old, i)) >= 0:
+        if any(r.kind == "code" and r.start <= j < r.end for r in regions):
+            out.append(text[i:j] + new)
+            i = j + len(old)
+        else:
+            out.append(text[i:j + 1])
+            i = j + 1
+    return "".join(out) + text[i:]
+
+
 class StringLiteralSpan(BaseModel):
     """A ``'…'`` literal at ``text[start:end]`` (quotes included) and its ``value``."""
 
@@ -540,7 +562,7 @@ def string_literal_spans(text: str) -> List[StringLiteralSpan]:
 
 def _mask_code(chunk: str) -> str:
     if "{?" in chunk or "?}" in chunk:
-        raise _Problem(_OPTIONAL_BLOCKS)
+        raise _Problem(_optional_blocks())
     chunk = _CODE_PLACEHOLDER_RE.sub(
         lambda m: f"{_PH_OPEN}{m.group(1)}{_PH_CLOSE}" if m.group(1) else m.group(0), chunk,
     )
@@ -613,6 +635,8 @@ class _State:
         self.statement = False
         #: While a statement's expression reads or is judged: the spellings only a statement reads are read.
         self.statement_spellings = False
+        #: While a statement's text is read: an unreadable text is reported in a statement's terms.
+        self.worded = False
 
     def reset(self, text: str) -> None:
         self.text, self.farthest, self.calls, self.methods, self.spellings = text, 0, {}, {}, {}
@@ -621,6 +645,35 @@ class _State:
 _STATE = _State()
 # Re-entrant: rendering inside a parse action probes the grammar (``_probe_tree``).
 _PARSE_LOCK = threading.RLock()
+
+
+def _reader(native: str) -> str:
+    """The language being read, as its errors name it: ``native`` unless a statement is read."""
+    return "SLayer SQL" if _statement_read() else native
+
+
+def _statement_read() -> bool:
+    """Whether this thread reads a statement; another thread's read is waited out."""
+    with _PARSE_LOCK:
+        return _STATE.worded or _STATE.statement_spellings
+
+
+def _unread(text: str) -> str:
+    """How an expression ``text`` that does not read is named, in the language being read."""
+    if _statement_read():
+        return f"cannot read the expression {text!r}"
+    return f"Invalid Mode-B expression {text!r}"
+
+
+@contextlib.contextmanager
+def _statement_wording() -> Generator[None]:
+    """Within the block, an unreadable text is reported in a statement's terms."""
+    with _PARSE_LOCK:
+        outer, _STATE.worded = _STATE.worded, True
+        try:
+            yield
+        finally:
+            _STATE.worded = outer
 
 
 def _spelled(kind: str) -> None:
@@ -902,7 +955,8 @@ _ORDER = _on(
     lambda toks: ("order", tuple(toks[0])),
 )
 
-_PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>)]]."
+_PER_FORM = "a PER key is <key> [WITH FILL [FROM (<query>) | FROM <field>]]."
+_GROUP_FILL_FORM = "a WITH after a GROUP BY key is WITH FILL [FROM (<query>) | FROM <field>]"
 _FILL = _on(pp.Suppress(_kw("with")) + _need(pp.Suppress(_kw("fill")), _PER_FORM)
             + pp.Optional(pp.Suppress(_kw("from")) + _need(expr, _PER_FORM)),
             lambda toks: ("fill", toks[0] if toks else None))
@@ -1640,10 +1694,9 @@ def _fold_arith(toks: Sequence[Sequence[Any]]) -> Any:
     return node
 
 
-_BARE_ARROW = (
-    "'->' yields a JSON value, which Mode B does not read; end the chain with ->> to read the value as text, "
-    "e.g. payload -> 'a' ->> 'b'."
-)
+def _bare_arrow() -> str:
+    return (f"'->' yields a JSON value, which {_reader('Mode B')} does not read; end the chain with ->> to read the "
+            f"value as text, e.g. payload -> 'a' ->> 'b'.")
 
 
 def _arrow_steps(operand: Any) -> Tuple[Any, ...]:
@@ -1670,7 +1723,7 @@ def _fold_concat(toks: Sequence[Sequence[Any]]) -> Any:
     for op, right in zip(items[1::2], items[2::2]):
         if op == "||":
             if chain is not None:
-                raise _Problem(_BARE_ARROW)
+                raise _Problem(_bare_arrow())
             node = ScalarCall(name="concat", args=(node, right))
             continue
         _spelled(op)
@@ -1681,7 +1734,7 @@ def _fold_concat(toks: Sequence[Sequence[Any]]) -> Any:
         else:
             node, chain = ScalarCall(name="json_value", args=(base, Literal(value=json_path_text(steps)))), None
     if chain is not None:
-        raise _Problem(_BARE_ARROW)
+        raise _Problem(_bare_arrow())
     return node
 
 
@@ -2035,7 +2088,7 @@ def parse_expr(text: str) -> ParsedExpr:
     reserved = next((c for c in reading.calls if not c.quoted and c.name.casefold() in RESERVED_NAMES
                      and c.name.casefold() != AGG_FUNCTION), None)
     if reserved is not None:
-        raise ReservedFunctionNameError(name=reserved.callee, where=f"Invalid Mode-B expression {text!r}")
+        raise ReservedFunctionNameError(name=reserved.callee, where=f"{_unread(text)}")
     if reading.legacy:
         note_legacy_spellings(reading.legacy)
     return reading.parsed
@@ -2202,18 +2255,18 @@ def _nesting(text: str) -> int:
 def _parse_tree(text: str) -> Any:
     """``text`` parsed by the grammar (the caller holds ``_PARSE_LOCK``); raises ``ValueError`` when it does not parse."""
     if _nesting(text) > MAX_NESTING:
-        raise ValueError(f"Invalid Mode-B expression {text!r}: parentheses nest more than {MAX_NESTING} deep.")
+        raise ValueError(f"{_unread(text)}: parentheses nest more than {MAX_NESTING} deep.")
     try:
         masked = _mask_placeholders(text)
         if not masked.strip():
-            raise ValueError("Empty Mode-B expression.")
+            raise ValueError(f"Empty {_reader('Mode-B')} expression.")
         return _EXPRESSION.parse_string(masked, parse_all=True)[0]
     except _Problem as problem:
-        raise ValueError(f"Invalid Mode-B expression {text!r}: {problem.detail}") from None
+        raise ValueError(f"{_unread(text)}: {problem.detail}") from None
     except pp.ParseBaseException as e:
-        raise ValueError(f"Invalid Mode-B expression {text!r}: {_syntax_message(text, e)}") from None
+        raise ValueError(f"{_unread(text)}: {_syntax_message(text, e)}") from None
     except RecursionError:
-        raise ValueError(f"Invalid Mode-B expression {text!r}: it nests too deeply to read.") from None
+        raise ValueError(f"{_unread(text)}: it nests too deeply to read.") from None
 
 
 @lru_cache(maxsize=8192)
@@ -2221,12 +2274,12 @@ def _read(text: str) -> _Reading:
     try:
         return _reading(text)
     except RecursionError:
-        raise ValueError(f"Invalid Mode-B expression {text!r}: it nests too deeply to read.") from None
+        raise ValueError(f"{_unread(text)}: it nests too deeply to read.") from None
 
 
 def _reading(text: str) -> _Reading:
     if not text or not text.strip():
-        raise ValueError("Empty Mode-B expression.")
+        raise ValueError(f"Empty {_reader('Mode-B')} expression.")
     with _PARSE_LOCK:
         _STATE.reset(text)
         parsed = cast(ParsedExpr, _parse_tree(text))
@@ -2235,7 +2288,7 @@ def _reading(text: str) -> _Reading:
     legacy = tuple(sorted([*_text_legacy_spans(text), *methods], key=lambda s: (s.start, s.end)))
     if any(_is_interval(n) for n in walk_parsed(parsed)):
         parsed = _deferred_intervals(parsed, message=(
-            f"Invalid Mode-B expression {text!r}: interval(n, unit) is only valid as "
+            f"{_unread(text)}: interval(n, unit) is only valid as "
             f"`x + interval(n, unit)`, `interval(n, unit) + x` or `x - interval(n, unit)`; "
             f"otherwise use date_add(x, n, unit)."
         ))
@@ -2393,11 +2446,11 @@ def bind_variables(text: str, variables: Mapping[str, Any], *, statement: bool =
     try:
         regions = [r for r in _regions(text) if r.kind in _BINDING_KINDS]
     except _Problem as problem:
-        raise ValueError(f"Invalid Mode-B expression {text!r}: {problem.detail}") from None
+        raise ValueError(f"{_unread(text)}: {problem.detail}") from None
     for region in regions:
         chunk = text[region.start:region.end]
         if region.kind == "code" and ("{?" in chunk or "?}" in chunk):
-            raise ValueError(f"{_OPTIONAL_BLOCKS} Got: {text!r}.")
+            raise ValueError(f"{_optional_blocks()} Got: {text!r}.")
     for m, in_string in _lookups(text, regions):
         _check_variable(m, text=text, variables=variables, in_string=in_string)
     # Strings bound and ``{{`` / ``}}`` outside strings read as braces: the grammar judges the variable slots.
@@ -2556,7 +2609,8 @@ def _check_variable(match: "re.Match[str]", *, text: str, variables: Mapping[str
     if name not in variables:
         hint = " For literal braces in a string (e.g. a regex), write {{ and }}." if in_string else ""
         raise VariableError(
-            f"Undefined variable '{name}' in filter: {text!r}. Available variables: {sorted(variables)}.{hint}"
+            f"Undefined variable '{name}' in filter: {text!r}. Available variables: {sorted(variables)}.{hint}",
+            variable=name,
         )
 
 
@@ -2889,7 +2943,7 @@ def _validated_agg_source(source: Any, *, func_name: str, original: str) -> Any:
         return source
     if not isinstance(source, _AGG_SOURCE_KINDS):
         raise ValueError(
-            f"Invalid Mode-B expression {original!r}: {func_name!r} cannot "
+            f"{_unread(original)}: {func_name!r} cannot "
             f"aggregate a {type(source).__name__}; the aggregated expression "
             f"must be built from fields, literals, arithmetic, comparisons, "
             f"and scalar functions."
@@ -2908,7 +2962,7 @@ def _reject_bare_star_args(
     values = list(args) + [v for _, v in kwargs]
     if any(isinstance(v, StarSource) for v in values):
         raise ValueError(
-            f"Invalid Mode-B expression {original!r}: '*' is only valid as "
+            f"{_unread(original)}: '*' is only valid as "
             f"an aggregation source (e.g. count(*)), not as an argument to "
             f"{func_name!r}."
         )
@@ -3086,7 +3140,7 @@ def _method_call(
     twin_args: Tuple[Any, ...] = (onto_path(args[0], path), *args[1:]) if args else ()
     reason = _method_call_refusal(name, args=args, kwargs=kwargs)
     message = (
-        f"Invalid Mode-B expression {original!r}: the method call {'.'.join(path)}.{name}(...) "
+        f"{_unread(original)}: the method call {'.'.join(path)}.{name}(...) "
         f"{reason}; write the functional form, e.g. {name}{_canonical_call_params(twin_args, kwargs)}."
     )
     deferred = reason is not None and twin_args and name.lower() in RESERVED_SCALAR_NAMES and (
@@ -3151,8 +3205,8 @@ def partition_member(node: Any) -> Any:
         name = node.agg.lower()
         if name in RELATIVE_OPS:
             return RelativeGrain(op=name, keys=tuple(partition_member(k) for k in (node.source, *node.args)))
-        if name == FILL_CALL and len(node.args) == 1 and not isinstance(node.args[0], NamedArg):
-            return FillKey(key=node.source, values=node.args[0])
+        if name == FILL_CALL and len(node.args) <= 1 and not any(isinstance(a, NamedArg) for a in node.args):
+            return FillKey(key=node.source, values=node.args[0] if node.args else None)
     return node
 
 
@@ -3204,14 +3258,14 @@ def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builti
     if canonical_agg in BUILTIN_AGGREGATIONS:
         if not args:
             raise ValueError(
-                f"Invalid Mode-B expression {original!r}: aggregation "
+                f"{_unread(original)}: aggregation "
                 f"{func_name!r} requires a value argument, e.g. "
                 f"{func_name}(field)."
             )
         if canonical_agg in _SCALAR_MIN_MAX and len(args) == 2 and not any(isinstance(a, NamedArg) for a in args):
             scalar = _SCALAR_MIN_MAX[canonical_agg]
             raise ValueError(
-                f"Invalid Mode-B expression {original!r}: {func_name}() with two values is the "
+                f"{_unread(original)}: {func_name}() with two values is the "
                 f"aggregation, not a scalar; use {scalar}{_canonical_call_params(args, ())}."
             )
         source = _validated_agg_source(
@@ -3222,7 +3276,7 @@ def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builti
     if func_name.lower() in ALL_TRANSFORMS:
         if not args:
             raise ValueError(
-                f"Invalid Mode-B expression {original!r}: transform "
+                f"{_unread(original)}: transform "
                 f"{func_name!r} requires at least one positional argument "
                 f"(the value to transform)."
             )
@@ -3243,7 +3297,7 @@ def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builti
                 raise _Problem(f"date_trunc() takes a unit string literal and one value: {DATE_TRUNC_FORM}.")
             built = spelling(args)
         except _Problem as problem:
-            message = f"Invalid Mode-B expression {original!r}: {problem.detail}"
+            message = f"{_unread(original)}: {problem.detail}"
             if bucket:
                 message += f" Units: {', '.join(g.value for g in TimeGranularity)} or a datasource granularity."
             unknown = func_name.lower() in _ISO_PARSERS
@@ -3263,7 +3317,7 @@ def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builti
     if library in SCALAR_FUNCTIONS:
         if kwargs:
             message = (
-                f"Invalid Mode-B expression {original!r}: scalar function "
+                f"{_unread(original)}: scalar function "
                 f"{func_name!r} does not accept keyword arguments. Pass "
                 f"values positionally."
             )
@@ -3285,7 +3339,7 @@ def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builti
     if part is not None:
         if kwargs or len(args) != 1:
             raise CallArgumentError(
-                f"Invalid Mode-B expression {original!r}: date-part function {func_name!r} "
+                f"{_unread(original)}: date-part function {func_name!r} "
                 f"takes 1 argument; got {len(args) + len(kwargs)}."
             )
         _reject_bare_star_args(args, kwargs, func_name=func_name, original=original)
@@ -3308,14 +3362,14 @@ def _dispatched_call(  # NOSONAR(S3776) — the one call-dispatch ladder (builti
         return AggCall(source=source, agg=func_name, args=args[1:], kwargs=kwargs)
 
     if func_name.lower() in RESERVED_NAMES:
-        raise ReservedFunctionNameError(name=func_name, where=f"Invalid Mode-B expression {original!r}")
+        raise ReservedFunctionNameError(name=func_name, where=f"{_unread(original)}")
     if func_name.lower() in GRANULARITY_NAMES:
         raise GranularityCallError.no_call_form(func_name.lower(), operand=", ".join(map(canonical_metric_text, args)))
     raise UnknownFunctionError(
         name=func_name,
         location=original,
         suggestion=unknown_call_hint(func_name) or (
-            f"Mode-B accepts the closed scalar allowlist "
+            f"{_reader('Mode-B')} accepts the closed scalar allowlist "
             f"({sorted(SCALAR_FUNCTIONS)}), transforms "
             f"({sorted(ALL_TRANSFORMS)}), and aggregations "
             f"(`sum(revenue)`); custom "
@@ -3336,12 +3390,20 @@ def _date_trunc(args: Tuple[Any, ...]) -> ParsedExpr:
     if _statement_placeholder(args[0].value):
         return DateTrunc(unit=args[0].value, value=args[1])
     unit = args[0].value.lower()
-    if not unit.isidentifier() or (unit not in GRANULARITY_NAMES and (
-        unit in RESERVED_SCALAR_NAMES or unit in ALL_TRANSFORMS or normalize_aggregation_name(unit) in BUILTIN_AGGREGATIONS
-        or unit in DATE_PART_ALIASES or unit in WEEKDAY_CALLS or unit in SHADOWABLE_PART_CALLS
-    )):
+    if unreadable_unit(unit):
+        if _STATE.statement:  # refused where the statement's datasource is known
+            return DateTrunc(unit=args[0].value, value=args[1])
         raise _Problem(f"unknown date_trunc() unit {args[0].value!r}; use a granularity such as 'month'.")
     return DateTrunc(unit=unit, value=args[1])
+
+
+def unreadable_unit(unit: str) -> bool:
+    """Whether ``unit`` can name no granularity: no identifier, or a name the library reserves."""
+    unit = unit.lower()
+    return not unit.isidentifier() or (unit not in GRANULARITY_NAMES and (
+        unit in RESERVED_SCALAR_NAMES or unit in ALL_TRANSFORMS or normalize_aggregation_name(unit) in BUILTIN_AGGREGATIONS
+        or unit in DATE_PART_ALIASES or unit in WEEKDAY_CALLS or unit in SHADOWABLE_PART_CALLS
+    ))
 
 
 def _timestamp_trunc(args: Tuple[Any, ...]) -> ParsedExpr:
@@ -3612,13 +3674,13 @@ def _unit_word(arg: Any, *, name: str, words: Tuple[str, ...], original: str) ->
     if not (isinstance(arg, Literal) and isinstance(arg.value, str)):
         spelled = keyword_spelling(arg)
         raise ValueError(
-            f"Invalid Mode-B expression {original!r}: the {what} of {name}() must be a "
+            f"{_unread(original)}: the {what} of {name}() must be a "
             f"string literal, one of: {accepted}." + (f" Note: {positional_hint(spelled)}" if spelled else "")
         )
     word = _part_word(arg.value, original=original) if name == "date_part" else arg.value.lower()
     if word not in words:
         raise ValueError(
-            f"Invalid Mode-B expression {original!r}: unknown {name}() {what} "
+            f"{_unread(original)}: unknown {name}() {what} "
             f"{arg.value!r}; accepted: {accepted}."
         )
     return word
@@ -3628,7 +3690,7 @@ def _part_word(value: str, *, original: str) -> str:
     """``date_part``'s part word ``value``, lower-cased and its alias resolved; an ambiguous weekday name refused."""
     word = value.lower()
     if word in AMBIGUOUS_WEEKDAY_NAMES:
-        raise ValueError(f"Invalid Mode-B expression {original!r}: {part_call_hint(value)}")
+        raise ValueError(f"{_unread(original)}: {part_call_hint(value)}")
     alias = DATE_PART_ALIASES.get(word) or PART_ONLY_WORDS.get(word)
     return alias.value if alias is not None else word
 
@@ -4393,7 +4455,8 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, AsOf):
         return f"{AS_OF}()"
     if isinstance(parsed, FillKey):
-        return f"fill({_argument_text(parsed.key, style=style)}, {_argument_text(parsed.values, style=style)})"
+        values = "" if parsed.values is None else f", {_argument_text(parsed.values, style=style)}"
+        return f"fill({_argument_text(parsed.key, style=style)}{values})"
     if isinstance(parsed, Filtered):
         operand = _render(parsed.operand, style=style)
         if isinstance(parsed.operand, (AggCall, WindowCall)) or _precedence(parsed.operand, style=style) < _P_ATOM:
@@ -4894,11 +4957,15 @@ class JoinedTable(_BaseNode):
 
 class GroupingElement(_BaseNode):
     """One ``GROUP BY`` element: a ``key`` (``expr``), ``()`` (``empty``), a parenthesised ``composite`` of keys, or
-    ``ROLLUP`` / ``CUBE`` / ``GROUPING SETS`` over its ``members``."""
+    ``ROLLUP`` / ``CUBE`` / ``GROUPING SETS`` over its ``members``; a key ``WITH FILL`` (``fill``) from its own values,
+    ``FROM`` the one column of ``fill_from``, or ``FROM`` the field ``fill_field``."""
 
     kind: str
     expr: Optional[SqlExpr] = None
     members: Tuple["GroupingElement", ...] = ()
+    fill: bool = False
+    fill_from: Optional["SqlQuery"] = None
+    fill_field: Optional[SqlExpr] = None
 
 
 class GroupBy(_BaseNode):
@@ -5101,12 +5168,14 @@ class _Token:
 
 
 class _StatementSyntax(Exception):
-    def __init__(self, detail: str, position: int, *, relation_word: Optional[str] = None) -> None:
+    def __init__(self, detail: str, position: int, *, relation_word: Optional[str] = None,
+                 suggestion: Optional[str] = None) -> None:
         super().__init__(detail)
         self.detail = detail
         self.position = position
         #: The keyword written where a relation name stands.
         self.relation_word = relation_word
+        self.suggestion = suggestion
 
 
 def _statement_tokens(text: str) -> List[_Token]:
@@ -5257,9 +5326,11 @@ class _StatementParser:
         following = self.tokens[i + 1] if i + 1 < len(self.tokens) else None
         return not (word in _CALLABLE_CLAUSE_WORDS and following is not None and following.raw == "(")
 
-    def name(self, what: str, *, relation: bool = False) -> SqlName:
+    def name(self, what: str, *, relation: bool = False, keywords: bool = False) -> SqlName:
+        """A name; with ``keywords``, any keyword but ``with`` is one too."""
         token = self.peek()
-        if token is None or token.kind not in ("word", "ident") or (token.kind == "word" and self.is_clause_word(self.pos)):
+        refused = self.at("with") if keywords else token is not None and token.kind == "word" and self.is_clause_word(self.pos)
+        if token is None or token.kind not in ("word", "ident") or refused:
             raise self.fail(f"expected {what}" + (f"; {_WITH_HINT}" if self.at("with") else ""), relation=relation)
         self.pos += 1
         if token.kind == "ident":
@@ -5268,7 +5339,7 @@ class _StatementParser:
 
     def alias(self) -> Optional[SqlName]:
         if self.take("as"):
-            return self.name(_AN_ALIAS)
+            return self.name(_AN_ALIAS, keywords=True)
         token = self.peek()
         if token is not None and (token.kind == "ident" or (
                 token.kind == "word" and not self.is_clause_word(self.pos) and token.word() != _QUALIFY)):
@@ -5491,7 +5562,52 @@ class _StatementParser:
         while self.at_sym("."):
             self.pos += 1
             parts.append(self.name("a relation", relation=True))
+        if self.at_sym("("):
+            raise self.relation_arguments()
         return TableName(parts=tuple(parts), alias=self.alias(), start=start)
+
+    def relation_arguments(self) -> _StatementSyntax:
+        """The refusal of the ``(`` here, after a relation name: its fix is the variables setting, carrying the
+        arguments when they are ``name = literal`` pairs."""
+        opened = self.tokens[self.pos]
+        close = self.matching(self.pos)
+        pairs = self.literal_pairs(first=self.pos + 1, end=close)
+        # From the first argument token to the last: a trailing comment would swallow the fix's parentheses.
+        shown = (self.text[self.tokens[self.pos + 1].start:self.tokens[close - 1].end] if pairs
+                 else "<name> = <value>, …")
+        return _StatementSyntax(
+            detail="a relation takes no arguments", position=opened.start,
+            suggestion=f"Pass a saved query's variables in the statement's trailing setting: "
+                       f"WITH (variables = ({shown})).")
+
+    def literal_pairs(self, *, first: int, end: int) -> bool:
+        """Whether tokens ``first`` to ``end`` are ``name = literal`` pairs, comma-separated."""
+        i = first
+        while i < end:
+            after = self.literal_pair(at=i, end=end)
+            if after is None:
+                return False
+            if after == end:
+                return True
+            if self.tokens[after].kind != "sym" or self.tokens[after].raw != ",":
+                return False
+            i = after + 1
+        return False
+
+    def literal_pair(self, *, at: int, end: int) -> Optional[int]:
+        """The index after the ``name = literal`` pair at token ``at``, before ``end``; else ``None``."""
+        def sym(*, index: int, raw: str) -> bool:
+            return index < end and self.tokens[index].kind == "sym" and self.tokens[index].raw == raw
+
+        if self.tokens[at].kind not in ("word", "ident") or not sym(index=at + 1, raw="="):
+            return None
+        signed = sym(index=at + 2, raw="-")
+        at += 3 if signed else 2
+        if at >= end:
+            return None
+        value = self.tokens[at]
+        literal = value.kind == "number" or not signed and (value.kind == "string" or value.word() in _VALUE_WORDS)
+        return at + 1 if literal else None
 
     def unnest(self, start: int) -> UnnestTable:
         """``UNNEST(expr, …) [WITH ORDINALITY] [[AS] alias [(column, …)]]``."""
@@ -5550,7 +5666,26 @@ class _StatementParser:
             tree = DottedRef(parts=(*(n.name for n in star), "*"), quoted=any(n.quoted for n in star),
                              quoted_parts=(*(n.quoted for n in star), False))
             return GroupingElement(kind="key", expr=SqlExpr(tree=tree, text=text, start=start))
-        return GroupingElement(kind="key", expr=self.expression("a grouping key"))
+        key = GroupingElement(kind="key", expr=self.expression("a grouping key"))
+        if not self.at("with") or self.at_sym("(", ahead=1):
+            return key
+        return self.filled_key(key)
+
+    def filled_key(self, key: GroupingElement) -> GroupingElement:
+        """``key`` read with its ``WITH FILL [FROM (<query>) | FROM <field>]``, the ``WITH`` here."""
+        if not self.at("fill", ahead=1):
+            raise self.fail(_GROUP_FILL_FORM)
+        self.pos += 2
+        if not self.take("from"):
+            return key.model_copy(update={"fill": True})
+        if self.at_sym("("):
+            return key.model_copy(update={"fill": True, "fill_from": self.parenthesised_query()})
+        if self.at(*_QUERY_START):
+            raise self.fail(_GROUP_FILL_FORM)
+        field = self.expression("a fill field")
+        if not isinstance(field.tree, (Ref, DottedRef)):
+            raise self.fail(_GROUP_FILL_FORM)
+        return key.model_copy(update={"fill": True, "fill_field": field})
 
     def grouping_list(self) -> Tuple[GroupingElement, ...]:
         self.expect_sym("(")
@@ -6153,11 +6288,22 @@ def _body_text(body: Any) -> str:
 def _grouping_text(element: GroupingElement) -> str:
     if element.kind == "key":
         assert element.expr is not None
-        return _expression_text(element.expr)
+        return _expression_text(element.expr) + _fill_text(element)
     if element.kind == "empty":
         return "()"
     members = f"({', '.join(_grouping_text(m) for m in element.members)})"
     return members if element.kind == "composite" else f"{element.kind} {members}"
+
+
+def _fill_text(element: GroupingElement) -> str:
+    """A grouping key's ``WITH FILL [FROM (<query>) | FROM <field>]``, else nothing."""
+    if not element.fill:
+        return ""
+    if element.fill_field is not None:
+        return f" WITH FILL FROM {element.fill_field.text}"
+    if element.fill_from is None:
+        return " WITH FILL"
+    return f" WITH FILL FROM ({render_statement(element.fill_from)})"
 
 
 def _order_text(item: SqlOrderItem) -> str:
@@ -6193,19 +6339,41 @@ def render_statement(query: SqlQuery | SqlDescribe) -> str:
 def parse_statement(text: str) -> SqlQuery | SqlDescribe:
     """Parse one SLayer SQL statement (an optional trailing ``;``). Raises ``SlayerSqlSyntaxError`` with the offset
     where reading failed."""
+    tokens: List[_Token] = []
     try:
-        tokens = _statement_tokens(text)
-        if tokens and tokens[-1].raw == ";" and tokens[-1].kind == "sym":
-            tokens = tokens[:-1]
-        if not tokens:
-            raise _StatementSyntax("an empty statement", 0)
-        parser = _StatementParser(text, tokens)
-        return parser.describe() if tokens[0].word() == "describe" else parser.whole()
+        with _statement_wording():
+            tokens = _statement_tokens(text)
+            if tokens and tokens[-1].raw == ";" and tokens[-1].kind == "sym":
+                tokens = tokens[:-1]
+            if not tokens:
+                raise _StatementSyntax("an empty statement", 0)
+            parser = _StatementParser(text, tokens)
+            return parser.describe() if tokens[0].word() == "describe" else parser.whole()
     except _StatementSyntax as problem:
-        raise SlayerSqlSyntaxError(detail=problem.detail, position=problem.position,
-                                   relation_word=problem.relation_word) from None
+        raise SlayerSqlSyntaxError(
+            detail=problem.detail, position=problem.position, relation_word=problem.relation_word,
+            suggestion=problem.suggestion or _quoted_alias_fix(tokens, position=problem.position)) from None
     except RecursionError:
         raise SlayerSqlSyntaxError(detail="the statement nests too deeply to read", position=0) from None
+
+
+def _quoted_alias_fix(tokens: Sequence[_Token], *, position: int) -> Optional[str]:
+    """The fix of a syntax error at ``position`` where a bare keyword stands for an alias the statement defines after
+    ``AS``: the alias in double quotes. The keyword is the token there, or the one before a ``,``, ``FROM`` or the end
+    there (an alias written without ``AS``)."""
+    at = next((i for i, t in enumerate(tokens) if t.start >= position), len(tokens))
+    here = tokens[at] if at < len(tokens) else None
+    if here is None or here.raw == "," or here.word() == "from":
+        at -= 1
+    word = tokens[at].word() if 0 <= at < len(tokens) else None
+    if word is None or word == "with" or word not in (*_CLAUSE_WORDS, _QUALIFY):
+        return None
+    for marker, named in zip(tokens, tokens[1:]):
+        name = named.raw[1:-1].replace('""', '"') if named.kind == "ident" else named.raw
+        if marker.word() == "as" and named.kind in ("word", "ident") and name.lower() == word:
+            quoted = sql_name_text(name, quoted=True)
+            return f"{tokens[at].raw} is a keyword here: write the alias in double quotes, {quoted}."
+    return None
 
 
 def parse_option_value(text: str) -> Any:
@@ -6751,7 +6919,7 @@ def unbound_positionals(statement: SqlQuery | SqlDescribe,
 
 __all__ = [
     "Positional", "PositionalUse", "SqlDescribe", "bind_positionals", "positional_count", "positional_literal",
-    "positional_uses", "statement_expression_reading", "unbound_positionals",
+    "positional_uses", "statement_expression_reading", "unbound_positionals", "unreadable_unit",
     "FORMULA_AGGREGATES", "FormulaAggregate", "FormulaCall", "FormulaExists", "FormulaFact", "FormulaStep",
     "FormulaWhere", "read_formula",
     "AggOf", "Filtered", "Cte", "DerivedTable", "Exists", "GroupBy", "GroupingElement", "InSubquery", "JoinedTable", "Quantified",
