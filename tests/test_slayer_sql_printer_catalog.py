@@ -1,0 +1,185 @@
+"""Spec: lang/printer › the optional catalog: the same text save where ``FROM`` would capture a name, which prints
+as what it names; each such statement converts back to its query's SQL."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from slayer.engine.query_engine import SlayerQueryEngine
+from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
+from tests._ossie_gate_fixtures import Table, file_provider, gate_engine
+from tests._slayer_sql_fixtures import BASE_ERROR, MODULE_LOOP, error, scott_engine
+from tests._slayer_sql_printing import (
+    SCOTT_GOLDENS, SHOP_JOIN, SPEC_GOLDENS, converted, holds, printed, printed_on, round_trip_problem_on, spacing,
+)
+from tests._slayer_sql_shop import shop_engine
+
+# ``orders`` holds a measure named as the model-scoped metric ``revenue`` and one named as a metric's result name.
+ORDERS = Table(name="orders", columns=(("id", "INT"), ("customer_id", "INT"), ("status", "TEXT"), ("amount", "DOUBLE")),
+               rows=((1, 1, "paid", 40.0), (2, 1, "paid", 75.5), (3, 2, "void", 12.0)))
+CUSTOMERS = Table(name="customers", columns=(("id", "INT"), ("name", "TEXT")), rows=((1, "Ann"), (2, "Bob")))
+MODEL_REVENUE = "AGG(orders.revenue) / AGG(customers.customer_count)"
+CAPTURE_MODEL = document_text(
+    name="capture_model",
+    datasets=[
+        dataset("orders", primary_key=["id"], fields=[
+            field("id", datatype="Integer"), field("customer_id", datatype="Integer"), field("status"),
+            field("amount", datatype="Float")],
+            metrics=[metric("revenue", "SUM(amount)"), metric("amount_sum", "COUNT(*)")]),
+        dataset("customers", primary_key=["id"], fields=[field("id", datatype="Integer"), field("name")],
+                metrics=[metric("customer_count", "COUNT(*)")]),
+    ],
+    relationships=[relationship("orders_to_customers", src="orders", to="customers", from_columns=["customer_id"],
+                                to_columns=["id"])],
+    metrics=[metric("revenue", MODEL_REVENUE)],
+)
+MODEL_SCOPED = {"population": "orders", "metrics": ["revenue"]}
+RESULT_NAME = {"population": "orders", "dimensions": ["orders.status"], "metrics": ["sum(orders.amount)"],
+               "filters": ["amount_sum > 100"]}
+HIDDEN_DATASET = {"population": {"dataset": "orders", "alias": "o", "joins": [
+    {"type": "inner", "dataset": "customers", "alias": "c", "on": "c.id = o.customer_id"}]},
+    "dimensions": ["customers.name"]}
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="scott")
+async def _scott(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with scott_engine("duckdb", tmp_path_factory.mktemp("scott")) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="shop")
+async def _shop(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    async with shop_engine(tmp_path_factory.mktemp("shop")) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", name="capture")
+async def _capture(tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    base = tmp_path_factory.mktemp("capture")
+    provider = file_provider("duckdb", base / "db", [ORDERS, CUSTOMERS])
+    async with gate_engine(provider, base / "engine", data_source="shop", documents=[CAPTURE_MODEL]) as engine:
+        yield engine
+
+
+# --------------------------------------------------------------------------- #
+# The catalog is optional, and changes nothing where FROM captures no name
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+@pytest.mark.parametrize("name", SCOTT_GOLDENS)
+async def test_a_scenario_prints_its_statement_with_a_catalog(scott: SlayerQueryEngine, name: str) -> None:
+    query, want = SPEC_GOLDENS[name]
+    assert spacing(await printed_on(scott, query)) == spacing(want)
+
+
+@MODULE_LOOP
+async def test_equal_input_and_catalog_print_the_same_text(shop: SlayerQueryEngine) -> None:
+    query = {"population": "orders", "dimensions": ["orders.status"],
+             "metrics": [{"metric": "sum(orders.discount)", "alias": "revenue"}], "filters": ["revenue > 1"]}
+    assert await printed_on(shop, query) == await printed_on(shop, dict(query))
+
+
+#: Queries whose every bare name is no column of their population.
+UNCAPTURED: dict[str, Any] = {
+    "an alias in a filter and an order entry": {
+        "population": "orders", "dimensions": ["orders.status"],
+        "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}], "filters": ["total > 50"],
+        "order": [{"field": "total"}]},
+    "a model-scoped metric": {"population": "orders", "dimensions": ["orders.status"],
+                              "metrics": ["revenue_per_customer"]},
+    "no bare name": {"population": "orders", "dimensions": ["customers.region"], "metrics": ["orders.revenue"]},
+    "a stage list": [{"name": "s", "population": "orders", "dimensions": ["orders.status"],
+                      "metrics": [{"metric": "sum(orders.amount)", "alias": "total"}]},
+                     {"population": "s", "metrics": [{"metric": "max(s.total)", "alias": "top"}],
+                      "filters": ["top > 1"]}],
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(UNCAPTURED))
+async def test_the_catalog_changes_no_text_where_from_captures_no_name(shop: SlayerQueryEngine, name: str) -> None:
+    assert await printed_on(shop, UNCAPTURED[name]) == printed(UNCAPTURED[name])
+
+
+# --------------------------------------------------------------------------- #
+# A name FROM would capture
+# --------------------------------------------------------------------------- #
+@MODULE_LOOP
+async def test_a_model_scoped_metric_a_measure_hides_prints_as_its_expression(capture: SlayerQueryEngine) -> None:
+    text = await printed_on(capture, MODEL_SCOPED)
+    assert holds(text, f"SELECT {MODEL_REVENUE} FROM orders")
+    assert await round_trip_problem_on(capture, MODEL_SCOPED) is None
+
+
+@MODULE_LOOP
+async def test_a_result_name_a_measure_hides_prints_as_its_expression(capture: SlayerQueryEngine) -> None:
+    assert holds(await printed_on(capture, RESULT_NAME), "HAVING AGG(sum(orders.amount)) > 100")
+    assert await round_trip_problem_on(capture, RESULT_NAME) is None
+
+
+def test_a_result_name_prints_as_written_with_no_catalog() -> None:
+    assert holds(printed(RESULT_NAME), "amount_sum > 100")
+
+
+@MODULE_LOOP
+async def test_a_dataset_an_alias_hides_prints_as_its_alias_qualified_path(capture: SlayerQueryEngine) -> None:
+    assert holds(await printed_on(capture, HIDDEN_DATASET), "SELECT DISTINCT o.customers.name FROM orders AS o")
+    assert await round_trip_problem_on(capture, HIDDEN_DATASET) is None
+
+
+@MODULE_LOOP
+async def test_a_dataset_an_alias_hides_prints_as_written_with_no_catalog(capture: SlayerQueryEngine) -> None:
+    text = printed(HIDDEN_DATASET)
+    assert holds(text, "SELECT DISTINCT customers.name FROM orders AS o")
+    with pytest.raises(error(BASE_ERROR), match="alias"):
+        await converted(capture, text)
+
+
+# --------------------------------------------------------------------------- #
+# Every kind of written-out name converts back to its query's SQL
+# --------------------------------------------------------------------------- #
+#: ``amount`` and ``status`` are columns of ``o``; each query reads the name as the entry it declares.
+AMOUNT = {"metric": "sum(o.discount)", "alias": "amount"}
+DOUBLE = {"metric": "amount * 2", "alias": "double"}
+#: Name → (query, the read ``FROM`` would capture, ``None`` where the clause reads an alias first).
+WRITTEN_OUT: dict[str, tuple[Any, str | None]] = {
+    "an alias read in a metric": ({"population": SHOP_JOIN, "dimensions": ["o.status"], "metrics": [AMOUNT, DOUBLE]},
+                                  "amount * 2"),
+    "an alias read in a filter": ({"population": SHOP_JOIN, "dimensions": ["o.status"], "metrics": [AMOUNT],
+                                   "filters": ["amount > 1"]}, "amount > 1"),
+    "an alias read in an order entry": ({"population": SHOP_JOIN, "dimensions": ["o.status"], "metrics": [AMOUNT],
+                                         "order": [{"field": "amount", "direction": "desc"}]}, None),
+    "an alias read in a dimension": ({"population": SHOP_JOIN, "dimensions": [
+        {"field": "o.customer_id", "alias": "status"}, {"field": "status + 1", "alias": "next"}]}, "status + 1"),
+    "an alias read in a transform argument": (
+        {"population": SHOP_JOIN, "time_dimensions": [{"field": "o.created_at", "granularity": "month"}],
+         "metrics": [AMOUNT, {"metric": "cumsum(amount)", "alias": "run"}]}, "cumsum(amount)"),
+    "an entry with a declared type": ({"population": SHOP_JOIN, "dimensions": ["o.status"],
+                                       "metrics": [{**AMOUNT, "datatype": "Integer"}, DOUBLE]}, "amount * 2"),
+    "a stage": ([{"name": "s", "population": SHOP_JOIN, "dimensions": ["o.status"], "metrics": [AMOUNT, DOUBLE]},
+                 {"population": "s", "metrics": [{"metric": "max(s.double)", "alias": "m"}]}], "amount * 2"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(WRITTEN_OUT))
+async def test_a_written_out_name_converts_back_to_the_same_sql(shop: SlayerQueryEngine, name: str) -> None:
+    query, captured = WRITTEN_OUT[name]
+    text = await printed_on(shop, query)
+    assert captured is None or not holds(text, captured), text
+    assert await round_trip_problem_on(shop, query) is None
+
+
+@MODULE_LOOP
+async def test_an_entry_with_a_declared_type_prints_as_a_cast(shop: SlayerQueryEngine) -> None:
+    query, _ = WRITTEN_OUT["an entry with a declared type"]
+    assert "CAST(" in spacing(await printed_on(shop, query)).upper()
+
+
+@pytest.mark.parametrize("name", sorted(WRITTEN_OUT))
+def test_a_captured_name_prints_as_written_with_no_catalog(name: str) -> None:
+    query, captured = WRITTEN_OUT[name]
+    assert captured is None or holds(printed(query), captured)

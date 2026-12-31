@@ -1,4 +1,4 @@
-"""Spec: lang/statements › A select alias in a window partition names the expression to repeat."""
+"""Spec: lang/relations › A select alias is read anywhere in its SELECT, in a window's partition."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._slayer_sql_doors import DOORS, door_refusal
+from tests._slayer_sql_doors import DOORS, door_run
 from tests._slayer_sql_fixtures import COLUMN_ERROR, MODULE_LOOP, refused, run
 from tests._statement_shop_fixtures import door_store_fixture, shop_fixtures
 
@@ -16,16 +16,22 @@ scott_base = door_store_fixture()
 GROUPED = "SELECT {expr} AS {alias}, SUM(COUNT(*)) OVER (PARTITION BY {key}) AS t FROM customers GROUP BY 1 ORDER BY 1"
 AFTER = "SELECT SUM(COUNT(*)) OVER (PARTITION BY {key}) AS t, tier AS size FROM customers GROUP BY 2 ORDER BY 2"
 ROW_LEVEL = "SELECT name, tier AS size, COUNT(*) OVER (PARTITION BY {key}) AS t FROM customers ORDER BY 1"
-#: Statement → the alias as the error names it, and the expression its fix names.
+#: Statement reading the alias → the same statement with the alias's expression in its place.
 ALIASED = {
-    "an excluded key": (GROUPED.format(expr="tier", alias="size", key="EXCLUDING size"), "size", "tier"),
-    "a plain partition key": (GROUPED.format(expr="tier", alias="size", key="size"), "size", "tier"),
-    "an alias defined after the window": (AFTER.format(key="size"), "size", "tier"),
-    "an excluded alias defined after the window": (AFTER.format(key="EXCLUDING size"), "size", "tier"),
-    "a quoted alias": (GROUPED.format(expr="tier", alias='"Size"', key='"Size"'), "Size", "tier"),
-    "an excluded quoted alias": (GROUPED.format(expr="tier", alias='"Size"', key='EXCLUDING "Size"'), "Size", "tier"),
-    "an aliased call": (GROUPED.format(expr="UPPER(tier)", alias="size", key="size"), "size", "UPPER(tier)"),
-    "a row-level window": (ROW_LEVEL.format(key="size"), "size", "tier"),
+    "an excluded key": (GROUPED.format(expr="tier", alias="size", key="EXCLUDING size"),
+                        GROUPED.format(expr="tier", alias="size", key="EXCLUDING tier")),
+    "a plain partition key": (GROUPED.format(expr="tier", alias="size", key="size"),
+                              GROUPED.format(expr="tier", alias="size", key="tier")),
+    "an alias defined after the window": (AFTER.format(key="size"), AFTER.format(key="tier")),
+    "an excluded alias defined after the window": (AFTER.format(key="EXCLUDING size"),
+                                                   AFTER.format(key="EXCLUDING tier")),
+    "a quoted alias": (GROUPED.format(expr="tier", alias='"Size"', key='"Size"'),
+                       GROUPED.format(expr="tier", alias='"Size"', key="tier")),
+    "an excluded quoted alias": (GROUPED.format(expr="tier", alias='"Size"', key='EXCLUDING "Size"'),
+                                 GROUPED.format(expr="tier", alias='"Size"', key="EXCLUDING tier")),
+    "an aliased call": (GROUPED.format(expr="UPPER(tier)", alias="size", key="size"),
+                        GROUPED.format(expr="UPPER(tier)", alias="size", key="UPPER(tier)")),
+    "a row-level window": (ROW_LEVEL.format(key="size"), ROW_LEVEL.format(key="tier")),
 }
 #: Statement → its rows.
 REPEATED = {
@@ -51,11 +57,12 @@ SHADOWED = ("SELECT tier AS name, name AS x, SUM(COUNT(*)) OVER (PARTITION BY na
 @MODULE_LOOP
 @pytest.mark.parametrize("case", ALIASED)
 async def test_a_select_alias_in_a_window_partition(shop: SlayerQueryEngine, case: str) -> None:
-    text, alias, expression = ALIASED[case]
-    refusal = await refused(shop, text, COLUMN_ERROR)
-    assert refusal.name.strip('"') == alias
-    assert "alias" in str(refusal).lower()
-    assert expression in str(refusal.suggestion or "")
+    text, repeated = ALIASED[case]
+    want = (await run(shop, repeated)).data
+    assert want
+    if case in REPEATED:
+        assert (repeated, want) == REPEATED[case]
+    assert (await run(shop, text)).data == want
 
 
 @MODULE_LOOP
@@ -84,7 +91,8 @@ async def test_a_name_that_is_a_column_reads_the_column(shop: SlayerQueryEngine)
 @pytest.mark.parametrize("door", DOORS)
 async def test_a_select_alias_in_a_window_partition_on_every_door(scott_base: Path, monkeypatch: pytest.MonkeyPatch,
                                                                   door: str) -> None:
-    text = "SELECT job AS size, SUM(COUNT(*)) OVER (PARTITION BY EXCLUDING size) AS t FROM scott_model.emp GROUP BY 1"
-    refusal = await door_refusal(door, scott_base, text, monkeypatch=monkeypatch)
-    assert "size" in refusal.text
-    assert "alias" in refusal.text.lower()
+    text = "SELECT job AS size, SUM(COUNT(*)) OVER (PARTITION BY EXCLUDING {key}) AS t FROM scott_model.emp GROUP BY 1"
+    want = (await door_run(door, scott_base, text.format(key="job"), monkeypatch=monkeypatch)).rows
+    assert want
+    got = (await door_run(door, scott_base, text.format(key="size"), monkeypatch=monkeypatch)).rows
+    assert sorted(got, key=repr) == sorted(want, key=repr)
