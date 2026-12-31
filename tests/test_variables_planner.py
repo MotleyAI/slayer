@@ -205,12 +205,12 @@ class TestApplyVariablesToQuery:
 
     def test_dict_value_raises(self) -> None:
         q = SlayerQuery(population="orders", filters=["a = {b}"])
-        with pytest.raises(ValueError, match="must be a string, number, or list"):
+        with pytest.raises(ValueError, match="must be a string, number, boolean, or list"):
             apply_variables_to_query(query=q, variables={"b": {"k": "v"}})
 
     def test_none_value_raises(self) -> None:
         q = SlayerQuery(population="orders", filters=["a = {b}"])
-        with pytest.raises(ValueError, match="must be a string, number, or list"):
+        with pytest.raises(ValueError, match="must be a string, number, boolean, or list"):
             apply_variables_to_query(query=q, variables={"b": None})
 
     def test_filters_none_returns_copy_unchanged(self) -> None:

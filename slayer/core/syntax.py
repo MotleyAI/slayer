@@ -2663,12 +2663,12 @@ def _bound_value_text(
 def value_text(name: str, value: Any) -> str:
     """A scalar variable value's text inside a string literal."""
     if isinstance(value, bool):
-        return str(value)
+        return "true" if value else "false"
     if isinstance(value, str):
         return value
     if isinstance(value, (int, float)):
         return _number_text(name, value)
-    raise ValueError(f"Variable '{name}' must be a string, number, or list/tuple, got {type(value).__name__}")
+    raise ValueError(f"Variable '{name}' must be a string, number, boolean, or list/tuple, got {type(value).__name__}")
 
 
 def _number_text(name: str, value: int | float) -> str:
