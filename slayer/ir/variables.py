@@ -28,6 +28,7 @@ from slayer.core.query import (
     OrderItem,
     QueryDimension,
     QueryMetric,
+    ReplacedName,
     SlayerQuery,
     TimeDimension,
     _contains_block_delimiter,
@@ -67,12 +68,20 @@ def _substituted_metric(m: QueryMetric, variables: Dict[str, Any], *, statement:
     return m.substituted(bind_variables(m.metric, variables, statement=statement), variables=variables)
 
 
+def _substituted_replaced(entry: QueryDimension | TimeDimension, variables: Dict[str, Any], *,
+                          statement: bool) -> Tuple[ReplacedName, ...]:
+    """The names a step before binding replaced in ``entry``, each read as its substituted text."""
+    return tuple(r.model_copy(update={"text": bind_variables(r.text, variables, statement=statement)})
+                 for r in entry.replaced)
+
+
 def _substituted_dimension(d: QueryDimension, variables: Dict[str, Any], *, statement: bool) -> QueryDimension:
     text = bind_variables(d.field, variables, statement=statement)
     if text == d.field:
         return d
     bound = d.model_copy(update={"field": text})
     bound._template = d.template
+    bound._replaced = _substituted_replaced(d, variables, statement=statement)
     return bound
 
 
@@ -116,6 +125,7 @@ def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any], *,
     bound._template = td.template
     bound._written = td._written
     bound._fill = td.fill
+    bound._replaced = _substituted_replaced(td, variables, statement=statement)
     return bound
 
 
