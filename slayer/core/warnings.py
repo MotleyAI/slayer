@@ -835,7 +835,8 @@ class ReadPathChangedWarning(SlayerWarning):
 class RepeatedRowsWarning(SlayerWarning):
     """A duplicate-sensitive ``aggregation`` (at ``location``) over rows of alias ``alias`` that a join may have
     repeated: the join adding ``joined`` (its ``condition`` as written) may match one of its rows more than once;
-    ``fix`` counts each row once."""
+    ``fix`` counts each row once. With no ``joined``, ``alias`` is a relationship path a statement's plain aggregate
+    reads once per row of its ``FROM``."""
 
     kind: Literal["repeated_rows"] = "repeated_rows"
     aggregation: str
@@ -853,7 +854,10 @@ class RepeatedRowsWarning(SlayerWarning):
 
 
 def repeated_rows_text(*, aggregation: str, location: str, alias: str, joined: str, condition: str, fix: str) -> str:
-    """The warning's sentence, which its refusal repeats."""
+    """The warning's sentence, which its refusal repeats; with no ``joined``, ``alias`` is a relationship path."""
+    if not joined:
+        return (f"{aggregation} ({location}) reads the rows the path {alias!r} reaches once per row reaching them, so "
+                f"it counts such a row once per row that reaches it. {fix}")
     return (f"{aggregation} ({location}) reads rows of alias {alias!r} that the join adding {joined!r} ({condition}) "
             f"may repeat, so it counts a row once per match. {fix}")
 

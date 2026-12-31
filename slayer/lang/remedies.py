@@ -8,9 +8,12 @@ from typing import Any, Optional, Tuple
 
 from slayer.core.errors import (
     DistinctDimensionValuesError, QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError,
+    UnrelatedDatasetError,
     SlayerError, VariableError, remedies_text,
 )
-from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, statement_text
+from slayer.core.syntax import (
+    DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, sql_name_text, statement_text, walk_parsed,
+)
 from slayer.core.warnings import (
     DICE_SLICE_HINT, AbsentValueWarning, BroadcastGrainWarningPayload, DegenerateReaggregationWarningPayload,
     RepeatedRowsWarning, SemiJoinPushedWarningPayload, WholeListWarning, stage_label,
@@ -138,7 +141,22 @@ def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -
         fix = (f"Move it into the subquery or CTE that joins, as AGG({aggregation}), to count each row of the "
                f"relations it reads once.")
     location = f"select item {shown!r}" if shown is not None else "the statement"
-    return warning.model_copy(update={"aggregation": aggregation, "location": location, "fix": fix})
+    update = {"aggregation": aggregation, "location": location, "fix": fix}
+    if not warning.joined:  # a path: named as the statement writes it
+        update["alias"] = _path_read(aggregation) or warning.alias
+    return warning.model_copy(update=update)
+
+
+def _path_read(aggregation: str) -> Optional[str]:
+    """The first relationship path the written ``aggregation`` reads, less its field."""
+    try:
+        tree = parse_expr(aggregation)
+    except ValueError:
+        return None
+    ref = next((n for n in walk_parsed(tree) if isinstance(n, DottedRef) and len(n.parts) > 1), None)
+    if ref is None:
+        return None
+    return ".".join(sql_name_text(p, quoted=ref.quoted_at(i)) for i, p in enumerate(ref.parts[:-1]))
 
 
 def _named_part(entry: QueryPart, conversion: Conversion) -> Optional[WrittenPart]:
@@ -248,10 +266,12 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
 
 def _naked_over_path(error: QueryTypeError, *, conversion: Conversion,
                      entry: Optional[QueryPart]) -> Optional[QueryTypeError]:
-    """``error`` refusing a raw-row column the lowering added for a naked aggregate's argument, a path that may reach
-    several rows: placed at the part holding that aggregate, its fix the two spellings reading those rows
-    (lang/entry-point); ``None`` for any other refusal."""
-    if not isinstance(error, DistinctDimensionValuesError) or entry is None or entry.stage not in conversion.added_named:
+    """``error`` refusing a raw-row column the lowering added for a naked aggregate's argument — a path that may reach
+    several rows, or a dataset no relationship reaches: placed at the part holding that aggregate, its fix the
+    spellings reading those rows (lang/entry-point); ``None`` for any other refusal."""
+    unrelated = isinstance(error, UnrelatedDatasetError)
+    if not (unrelated or isinstance(error, DistinctDimensionValuesError)) or entry is None \
+            or entry.stage not in conversion.added_named:
         return None
     path = conversion.respelled.get(str(entry.name))
     split = _split_leaf(path) if path is not None else None
@@ -265,6 +285,12 @@ def _naked_over_path(error: QueryTypeError, *, conversion: Conversion,
         written = _respelled(text=part.expression or part.text, conversion=conversion) or ""
         aggregate = next((a for a in _naked_in(written) if path in _spellings(leaf=name, texts=[a])), None)
         if aggregate is not None:
+            if unrelated:
+                return error.restated(
+                    location=_respelled(text=part.text, conversion=conversion),
+                    summary=f"{aggregate} aggregates the rows of FROM, which hold no value of {path}: no "
+                            f"relationship reaches {reached} from them.",
+                    suggestion=f"Write AGG({aggregate}) to aggregate the rows of {reached}.")
             alias = conversion.element
             read = next((r.reference(index=0, default=path) for r in error.remedies), path)
             return error.restated(

@@ -428,11 +428,11 @@ def _spelled(names: Sequence[SqlName]) -> List[str]:
 
 
 async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets, walk: bool = False,
-                       element: str = "e", also: Sequence[str] = ()) -> Path:
+                       element: str = "e", also: Sequence[str] = (), lenient: bool = False) -> Path:
     """``names`` by the one order of a dotted path: a column; a path from an alias or a relation name; a member of a
     field, refused with the field's fix; a path headed by a dataset one relation of ``source`` reaches. With ``walk``
     (an ``UNNEST`` path) the segments past the relation are resolved too; ``also`` joins the guess of a path naming
-    nothing."""
+    nothing; ``lenient``, such a path is returned with no relation."""
     written = written_name(names)
     path = _started(source=source, names=names, written=written)
     if path.column is not None:
@@ -443,7 +443,9 @@ async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: 
     if member is not None:
         raise member
     if relation is None:
-        relation = await _reaching(source=source, names=names, datasets=datasets, also=also)
+        relation = await _reaching(source=source, names=names, datasets=datasets, also=also, lenient=lenient)
+        if relation is None:
+            return path
     path = path.model_copy(update={"relation": relation})
     return await _walked(path=path, datasets=datasets, written=written) if walk else path
 
@@ -469,9 +471,9 @@ def _started(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Pat
 
 
 async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets,
-                    also: Sequence[str]) -> Relation:
+                    also: Sequence[str], lenient: bool = False) -> Optional[Relation]:
     """The one relation of ``source`` with a declared relationship, on either side, to the dataset heading ``names``;
-    every other head is refused."""
+    every other head is refused, save (``lenient``) one that names nothing known here: ``None``."""
     head, written, scope = names[0], written_name(names), relations(source)
     rest = _spelled(names[1:])
     named = await datasets.named(head)
@@ -494,6 +496,8 @@ async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Dat
         raise SlayerSqlColumnError(name=written, candidates=listed,
                                    reason=f"{head.name!r} is a relationship, read from its relation",
                                    suggestion=f"Write {' or '.join(fixes)}.")
+    if lenient:
+        return None
     raise unknown_column(source, written, name=names[-1].name, also=also)
 
 

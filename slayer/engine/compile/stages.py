@@ -7300,7 +7300,7 @@ def _emit_stage_schema(
         inherited_edges=inherited_edges(fields=fields, grain=grain_names, root=root, datasets_by_name=datasets_by_name),
         restricted=restricted,
         flatten_collision=collision,
-        repeated=stage_repeated(value_by_flat, root=root) if grain is None else {},
+        repeated=stage_repeated(value_by_flat, root=root, paths=added_names) if grain is None else {},
         aggregations=_population_aggregations(root, datasets_by_name=datasets_by_name) if grain is None else (),
     )
     return schema, stage_keys

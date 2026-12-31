@@ -16,15 +16,21 @@ from slayer.core.refs import key_display
 from slayer.core.syntax import AggCall, DottedRef, TransformCall, canonical_metric_text, map_refs, parse_expr, walk_parsed
 from slayer.core.warnings import RepeatedRowsWarning, repeated_rows_text
 
-def read_repeated(key: ValueKey, *, root: SlayerDataset) -> Optional[RepeatedRows]:
+def read_repeated(key: ValueKey, *, root: SlayerDataset, paths: bool = False) -> Optional[RepeatedRows]:
     """The rows a join may have repeated that row-level ``key`` reads from ``root`` — a joined relation's aliases', or
-    a stage's columns remembering them — with how ``key`` is read over the joined relation."""
+    a stage's columns remembering them — with how ``key`` is read over the joined relation. With ``paths``, a row a
+    relationship path reaches counts too: it is read once per row of ``root`` reaching it (``joined`` is empty)."""
     if root.repetition is not None:
         rows = root.repetition.repeated(frozenset(a for k in walk_value_keys(key) if (a := _alias_read(k, root=root))))
         return None if rows is None else rows.model_copy(update={"read": key_display(key)})
     found = next((root.repeated_rows[k.leaf] for k in walk_value_keys(key)
                   if isinstance(k, FieldKey) and not k.path and k.leaf in root.repeated_rows), None)
-    if found is None or (isinstance(key, FieldKey) and not key.path):
+    if found is None:
+        reached = next((k.path for k in walk_value_keys(key) if isinstance(k, (FieldKey, FieldSqlKey)) and k.path),
+                       None) if paths else None
+        return None if reached is None else RepeatedRows(alias=".".join(str(t) for t in reached), joined="",
+                                                         condition="", read=key_display(key))
+    if isinstance(key, FieldKey) and not key.path:
         return found
     return found.model_copy(update={"read": ""})  # computed over the stage: no one reading of the relation spells it
 
@@ -40,12 +46,14 @@ def _alias_read(key: ValueKey, *, root: SlayerDataset) -> Optional[str]:
     return next((a for a, held in root.joined_columns.items() if leaf in (held.identity, *held.fields.values())), None)
 
 
-def stage_repeated(fields: Mapping[str, ValueKey], *, root: Optional[SlayerDataset]) -> Dict[str, RepeatedRows]:
+def stage_repeated(fields: Mapping[str, ValueKey], *, root: Optional[SlayerDataset],
+                   paths: bool = False) -> Dict[str, RepeatedRows]:
     """The fields of a raw-row stage over ``root`` (each one's key in ``fields``) that read rows a join may have
-    repeated."""
+    repeated; with ``paths``, or a relationship path has reached."""
     if root is None:
         return {}
-    return {name: rows for name, key in fields.items() if (rows := read_repeated(key, root=root)) is not None}
+    return {name: rows for name, key in fields.items()
+            if (rows := read_repeated(key, root=root, paths=paths)) is not None}
 
 
 def set_repeated(branches: Sequence[Tuple[Mapping[str, RepeatedRows], Sequence[str], bool]], *, fields: Sequence[str],

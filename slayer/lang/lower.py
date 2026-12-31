@@ -35,7 +35,7 @@ from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogRelationshi
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
 from slayer.lang.native import Native, WrittenPart
-from slayer.lang.options import ITEM_KEYS, read_extensions, read_options, read_settings
+from slayer.lang.options import DEPRECATED_SETTING, ITEM_KEYS, read_extensions, read_options, read_settings
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
 from slayer.lang.staged_joins import naked_aggregates, staged_join
@@ -399,6 +399,21 @@ def _valueless(tree: Any) -> Any:
     return tree.model_copy(update={f: _valueless(getattr(tree, f)) for f in type(tree).model_fields})
 
 
+def _unquoted(text: str) -> str:
+    """A string literal's ``text`` holding placeholders, as parameters: each placeholder unquoted, concatenated with
+    the text around it."""
+    pieces: List[str] = []
+    rest = text
+    for name in look_alike_names(text):
+        before, _, rest = rest.partition(f"{{{name}}}")
+        pieces += [*([_quoted(before)] if before else []), f"{{{name}}}"]
+    return " || ".join([*pieces, *([_quoted(rest)] if rest else [])])
+
+
+def _quoted(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
 def _blamed(asked: Sequence[Asked], refusal: Exception) -> Optional[Asked]:
     """The one of ``asked`` the native query's ``refusal`` names, when it names one."""
     named = getattr(refusal, "name", None) or getattr(refusal, "reference", None)
@@ -492,6 +507,8 @@ class Lowering:
         self._declared: Optional[Set[str]] = None
         #: Each raw-row subquery a ``SELECT`` over a written join was restated over.
         self._raw_rows: List[SqlQuery] = []
+        #: Each ``SELECT`` restated over raw rows for a path in a plain aggregate's argument.
+        self._path_staged: List[SqlQuery] = []
         self.written: List[WrittenPart] = []
         self.strict = conformance is Conformance.OSSIE
         self.prefer = data_source
@@ -576,8 +593,14 @@ class Lowering:
             if i in staged.shown:
                 self._staged_shown[id(item.expr)] = staged.shown[i]
         self.respelled.update(staged.columns)
+        if not isinstance(query.body.source, JoinedTable):
+            self._path_staged.append(staged.query)
         self._raw_rows.append(staged.rows)
         return staged.query
+
+    def reads_paths(self, query: SqlQuery) -> bool:
+        """Whether ``query`` was restated over raw rows for a plain aggregate reading a path."""
+        return any(query is q for q in self._path_staged)
 
     def raw_rows(self, query: SqlQuery) -> bool:
         """Whether ``query`` is a raw-row subquery the lowering wrote."""
@@ -1115,8 +1138,6 @@ class _SelectLowering:
         #: Each select alias: the name its native entry gets.
         self.entry_names: Dict[str, str] = {}
         self.settings: Dict[str, Any] = {}
-        #: Carries the deprecated ``native_names``.
-        self.deprecated_setting = False
         self.extensions: List[Dict[str, Any]] = []
         #: Each condition this query's filters bind, by its native text: as written.
         self.conditions: Dict[str, str] = {}
@@ -1211,8 +1232,6 @@ class _SelectLowering:
     async def answers(self, asked: Sequence[Asked], *, binder: Binder) -> List[bool]:
         """Whether the native query reads each of ``asked`` as an aggregate; one it does not read is refused as the
         column error naming it as written."""
-        for one in asked:
-            await binder.unrelated(one)
         try:
             return await self.ask([a.text for a in asked])
         except SlayerError as refusal:
@@ -1413,7 +1432,10 @@ class _SelectLowering:
         query = self.query
         if query.settings is not None:
             self.owner.extension_reading(_WITH_OPTIONS, "WITH")
-        self.settings, self.deprecated_setting = read_settings(query.settings, top=self.top)
+        self.settings, deprecated = read_settings(query.settings, top=self.top)
+        if deprecated and not self.owner.warned(DEPRECATED_SETTING):
+            self.owner.warnings.append(deprecated_input(
+                f"the setting {DEPRECATED_SETTING}", self.without_the_setting(), removal="3.0"))
         if self.top:
             self.owner.variables |= self.own_variables
         if query.extensions:
@@ -1431,6 +1453,27 @@ class _SelectLowering:
                                                           "hidden": self.source.hidden,
                                                           "filters": self.source.filters,
                                                           "relationships": self.source.relationships})
+
+    def without_the_setting(self) -> str:
+        """What to write in place of the deprecated setting: nothing, and for each construct of this query it used to
+        read differently, that construct's spelling."""
+        spellings = [f"{_unquoted(text)} for '{text}'" for text in dict.fromkeys(
+            n.value for n in _nodes(self.query) if isinstance(n, Literal) and isinstance(n.value, str)
+            and look_alike_names(n.value))]
+        if self.owner.reads_paths(self.query):
+            spellings += [f"AGG({a}) for {a}" for i in self.select.items if i.expr is not None
+                          for a in self.owner.aggregates_of(i.expr)]
+        aliases = [i.alias for i in self.select.items if i.alias is not None]
+        metrics = self.source.dataset.model_metrics if self.source.dataset is not None else []
+        clauses = [i.expr for i in self.select.items] + [self.select.where, self.select.having, self.select.qualify]
+        clauses += _grouping_exprs(self.group.elements if self.group is not None else ())
+        captured = dict.fromkeys(
+            n.name for e in clauses if e is not None for n in _nodes(e.tree)
+            if isinstance(n, Ref) and not n.evaluated and self.is_column(SqlName(name=n.name, quoted=n.quoted))
+            and (any(same_name(SqlName(name=n.name, quoted=n.quoted), a.name) for a in aliases)
+                 or any(same_name(SqlName(name=n.name, quoted=n.quoted), m) for m in metrics)))
+        spellings += [f"{sql_name_text(name)} is read as the column of FROM" for name in captured]
+        return "the statement without it" + (f" ({'; '.join(spellings)})" if spellings else "")
 
     # ---- the select list ---------------------------------------------------------
     async def select_list(self) -> None:

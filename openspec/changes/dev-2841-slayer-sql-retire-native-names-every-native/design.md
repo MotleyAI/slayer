@@ -36,9 +36,13 @@ change alters:
    the fix. Its refusal of the same form in a joined `FROM` is kept and now also covers one relation.
 2. DEV-2916 refuses a select alias in a window's `PARTITION BY`, naming the expression to repeat. Here it is read.
 3. DEV-2914 resolves a path headed by a reached dataset in the SQL layer, for expressions and for `UNNEST` paths.
-   For expressions that resolver is replaced by pass-through. For `UNNEST` paths it stays: that is `FROM` structure.
-   Its three tailored refusals (an ambiguous head, a relationship-name head, an unrelated head) are kept, raised from
-   the engine's refusal of the passed-through name.
+   In a `FROM` of one relation that resolver is replaced by pass-through. In a `FROM` holding joins it stays, for
+   expressions as for `UNNEST` paths: a name headed by a dataset one relation reaches is read as that relation's alias
+   path, and the resolver raises its three tailored refusals (an ambiguous head, a relationship-name head, an
+   unrelated head); a name whose head it does not know is passed through. Probed on `1965b46ea`: passed through as
+   written, `AGG(SUM(orders.amount))` over `customers c CROSS JOIN UNNEST(c.tags) AS e` is refused by the engine where
+   `c.orders.amount` runs, and a head no relation reaches binds and is refused only when planned, naming a minted
+   relation.
 4. DEV-2916's `<list>.value` read is kept as it landed, save inside a plain aggregate's argument, where it is a
    to-many path and refused as one (decision 26). Its scenario "In WHERE and in an aggregate" is altered for that.
 5. DEV-2916's requirement "A select alias in a window partition names the expression to repeat" is removed (item 2).

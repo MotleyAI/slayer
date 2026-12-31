@@ -458,7 +458,8 @@ class Binder:
                                                "conformance", None)
         column = found.column
         if column is None:
-            return self._uncaptured(node, found, written=written, use=use, enclosing=enclosing, window=window)
+            return await self._uncaptured(node, found, written=written, use=use, enclosing=enclosing,
+                                          window=window)
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
         if column.measure is not None:
@@ -468,10 +469,11 @@ class Binder:
             use.fields.append((written, column.value))
         return column.value
 
-    def _uncaptured(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
-                    enclosing: Optional[str], window: bool) -> Any:
+    async def _uncaptured(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
+                          enclosing: Optional[str], window: bool) -> Any:
         """A name no column of ``FROM`` has: an enclosing query's, a select alias, a list's elements, else the name
-        as the native query reads it, a head ``FROM`` captures rewritten to its relation."""
+        as the native query reads it, a head ``FROM`` captures rewritten to its relation; in a join, a head one
+        relation reaches is that relation's path."""
         names = reference_names(node)
         if not node.evaluated:
             hit = resolve_outer(self.outer, node)
@@ -488,6 +490,10 @@ class Binder:
         if not found.qualified:
             if len(names) > 1 and any(same_name(names[0], a) for a in self.aliases):
                 raise self.unknown(written, name=names[-1].name, names=names)  # a select alias has no member
+            reaching = await self._reaching(names)
+            if reaching is not None:
+                return self._passed(reaching.model_copy(update={"evaluated": node.evaluated}), written=written,
+                                    use=use, enclosing=enclosing, window=window, names=names, qualified=True)
             return self._passed(self._through_composite(node, rest=found.rest), written=written, use=use,
                                 enclosing=enclosing, window=window, names=names)
         if found.alias is not None and not node.evaluated:
@@ -537,17 +543,16 @@ class Binder:
             return unknown_column(self.source, written, name=names[-1].name, among=own_columns(self.source, names))
         return OssieL2RefusalError(construct=written, clause=self.clause, reason=_PATH_READING, hint=None)
 
-    async def unrelated(self, asked: Asked) -> None:
-        """Refuse ``asked``, a path of a joined ``FROM`` headed by a stored dataset, when no one relation reaches that
-        dataset: no relation, or several."""
-        names = asked.names
-        if not (asked.reference and self.source.joined and not asked.qualified and len(names) > 1
-                and names[-1].name != "*" and self.datasets is not None):
-            return
-        if await self.datasets.named(names[0]) is None and not same_name(names[0], TIME_SPINE_DATASET):
-            return
-        await resolve_path(source=self.source, names=names, datasets=self.datasets, element=self.element,
-                           also=self._also())
+    async def _reaching(self, names: Tuple[SqlName, ...]) -> Optional[DottedRef]:
+        """In a join, a path headed by a dataset one joined relation reaches: the same path from that relation's
+        alias; ``None`` for a head that names nothing the relations know."""
+        if not self.source.joined or len(names) < 2 or self.datasets is None:
+            return None
+        path = await resolve_path(source=self.source, names=names, datasets=self.datasets, element=self.element,
+                                  also=self._also(), lenient=True)
+        if path.relation is None or path.relation.alias is None:
+            return None
+        return DottedRef(parts=(path.relation.alias, *(n.name for n in path.rest)))
 
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
