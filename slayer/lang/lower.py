@@ -14,7 +14,7 @@ from slayer.core.deprecation import deprecated_input, outside_stacklevel
 from slayer.core.enums import Conformance, DataType, TimeGranularity
 from slayer.core.errors import (
     QueryPart,
-    GranularityCallError, GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerError, SlayerSqlColumnError,
+    DistinctDimensionValuesError, GranularityCallError, GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerError, SlayerSqlColumnError,
     SlayerSqlOptionError,
     SlayerSqlParameterError, SlayerSqlRelationError, SlayerSqlSyntaxError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
@@ -38,7 +38,7 @@ from slayer.lang.native import Native, WrittenPart
 from slayer.lang.options import DEPRECATED_SETTING, ITEM_KEYS, read_extensions, read_options, read_settings
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
-from slayer.lang.staged_joins import naked_aggregates, staged_join
+from slayer.lang.staged_joins import naked_aggregates, path_aggregate, staged_join
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.guesses import bare_listing, listed_datasets, relation_guess
 from slayer.lang.scope import (
@@ -511,8 +511,6 @@ class Lowering:
         self._declared: Optional[Set[str]] = None
         #: Each raw-row subquery a ``SELECT`` over a written join was restated over.
         self._raw_rows: List[SqlQuery] = []
-        #: Each ``SELECT`` restated over raw rows for a path in a plain aggregate's argument.
-        self._path_staged: List[SqlQuery] = []
         self.written: List[WrittenPart] = []
         self.strict = conformance is Conformance.OSSIE
         self.prefer = data_source
@@ -597,14 +595,8 @@ class Lowering:
             if i in staged.shown:
                 self._staged_shown[id(item.expr)] = staged.shown[i]
         self.respelled.update(staged.columns)
-        if not isinstance(query.body.source, JoinedTable):
-            self._path_staged.append(staged.query)
         self._raw_rows.append(staged.rows)
         return staged.query
-
-    def reads_paths(self, query: SqlQuery) -> bool:
-        """Whether ``query`` was restated over raw rows for a plain aggregate reading a path."""
-        return any(query is q for q in self._path_staged)
 
     def raw_rows(self, query: SqlQuery) -> bool:
         """Whether ``query`` is a raw-row subquery the lowering wrote."""
@@ -839,6 +831,11 @@ class Lowering:
                 construct=written,
                 reason=f"a statement over two datasources, {self.data_source!r} and {data_source!r}")
         self.data_source = data_source
+
+    @property
+    def cached_models(self) -> Optional[List[CatalogModel]]:
+        """The models read so far, if any."""
+        return self._models
 
     async def models(self) -> List[CatalogModel]:
         if self._models is None:
@@ -1348,6 +1345,8 @@ class _SelectLowering:
             self.owner.extension_reading(_QUALIFY, _QUALIFY)
         mark = self.owner.mark()
         await self.read_source()
+        if not self.owner.strict:  # under ossie a path is refused where it is read
+            await self.refuse_path_aggregate()
         over_rows = self.owner.staged(self.query, column_of=self.column_of) if self.outer is None else None
         if over_rows is not None:  # a naked aggregate over a written join: read over the join's raw rows
             self.owner.rollback(mark)
@@ -1474,9 +1473,6 @@ class _SelectLowering:
         spellings = [f"{_unquoted(text)} for '{text}'" for text in dict.fromkeys(
             n.value for n in _nodes(self.query) if isinstance(n, Literal) and isinstance(n.value, str)
             and look_alike_names(n.value))]
-        if self.owner.reads_paths(self.query):
-            spellings += [f"AGG({a}) for {a}" for i in self.select.items if i.expr is not None
-                          for a in self.owner.aggregates_of(i.expr)]
         aliases = [i.alias for i in self.select.items if i.alias is not None]
         metrics = self.source.dataset.model_metrics if self.source.dataset is not None else []
         clauses = [i.expr for i in self.select.items] + [self.select.where, self.select.having, self.select.qualify]
@@ -1903,6 +1899,83 @@ class _SelectLowering:
                 refuse_correlation(expr.text, f"a correlation in {_QUALIFY}")
             trees.extend(_parts(conjunct, tree))
         return trees
+
+    async def refuse_path_aggregate(self) -> None:
+        """Refuse an aggregate outside ``AGG(…)`` whose argument reads a path: the rows of ``FROM`` hold no value of
+        it (lang/measures › A plain aggregate over a path is refused)."""
+        if self.source.population is None and not self.source.joined:
+            return
+        found = path_aggregate(self.query, is_path=self.is_path)
+        if found is None:
+            return
+        call, path, expr = found
+        aggregate, names = text_of(call), reference_names(path)
+        item = next((i for i in self.select.items if i.expr is expr), None)
+        place = item.alias.name if item is not None and item.alias is not None else expr.text
+        head = ".".join(sql_name_text(n.name, quoted=n.quoted) for n in names[:-1])
+        read = written_name(names)
+        if self.source.joined and not resolve(self.source, path, outer=self.outer).qualified:
+            reached = await resolve_path(source=self.source, names=names, datasets=self.owner, lenient=True)
+            if reached.relation is not None:  # read from the one relation that reaches it
+                read = reached.relation.spelled(*(sql_name_text(n.name, quoted=n.quoted) for n in reached.rest))
+        fix = f"Write AGG({aggregate}) to aggregate the rows the path reaches, each once"
+        if await self.reaches_many(names):
+            element = self.owner.element
+            fix += (f"; or add CROSS JOIN UNNEST({head}) AS {element} to FROM and aggregate "
+                    f"{element}.{sql_name_text(names[-1].name, quoted=names[-1].quoted)}")
+        raise DistinctDimensionValuesError(
+            summary=f"{aggregate} aggregates the rows of FROM, which hold no value of {read}.",
+            location=place, suggestion=f"{fix}.")
+
+    def is_path(self, node: Any) -> bool:
+        """Whether ``node`` is a dotted name no column of ``FROM`` or of an enclosing query has, past a relation or
+        headed by another dataset; a name refused where it is read is none."""
+        if not isinstance(node, DottedRef) or node.evaluated or node.parts[-1] == "*":
+            return False
+        try:
+            found = resolve(self.source, node, outer=self.outer)
+        except SlayerSqlColumnError:
+            return False
+        if found.column is not None or found.depth or len(found.rest) < 2:
+            return False
+        head = found.rest[0]
+        if found.qualified:
+            dataset = self.source.operands.get(found.alias) if self.source.joined and found.alias else \
+                self.source.dataset
+            heads = [*dataset.paths, *dataset.fields] if dataset is not None else []
+        elif self.source.joined:
+            heads = [h for d in self.source.operands.values() for h in (*d.paths, *d.fields)] + [
+                d for m in (self.owner.cached_models or []) for d in m.datasets]
+        else:
+            heads = [*self.source.reachable, *(self.source.dataset.fields if self.source.dataset is not None else [])]
+        return any(same_name(head, h) for h in heads)
+
+    async def reaches_many(self, names: Tuple[SqlName, ...]) -> bool:
+        """Whether the path ``names`` may reach several rows from a row of ``FROM``: a hop no relationship proves
+        to-one, or a list's elements."""
+        found = resolve(self.source, DottedRef(parts=tuple(n.name for n in names)), outer=self.outer)
+        rest = list(found.rest)
+        if found.qualified and self.source.joined:
+            dataset = self.source.operands.get(found.alias) if found.alias is not None else None
+        elif found.qualified:
+            dataset = self.source.dataset
+        elif self.source.joined:  # headed by a dataset one joined relation reaches: from that relation
+            reached = await resolve_path(source=self.source, names=names, datasets=self.owner, lenient=True)
+            dataset = reached.relation.dataset if reached.relation is not None else None
+            rest = list(reached.rest)
+        else:
+            dataset = self.source.dataset
+        for name in rest[:-1]:
+            if dataset is None:
+                return True
+            edge = next((e for e in dataset.traversal if e.named and same_name(name, e.name)), None) or next(
+                (e for e in dataset.traversal if same_name(name, e.to)), None)
+            if edge is None:  # a list's elements; a dataset no relationship reaches has no rows to unnest
+                return any(same_name(name, f.name) and f.datatype == DataType.ARRAY.value for f in dataset.listed)
+            if edge.cardinality not in ("many_to_one", "one_to_one"):
+                return True
+            dataset = await self.owner.reached(edge)
+        return False
 
     def is_column(self, name: SqlName) -> bool:
         """Whether bare ``name`` is a column of this query's relation."""

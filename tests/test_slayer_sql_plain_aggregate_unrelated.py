@@ -1,11 +1,11 @@
 """A plain aggregate over a dataset no relationship reaches from ``FROM`` is refused, its fix naming ``AGG``; inside
-``AGG`` it keeps its value (lang/measures › A plain aggregate reads the rows of FROM)."""
+``AGG`` it keeps its value (lang/measures › A plain aggregate over a path is refused)."""
 
 from __future__ import annotations
 
 import pytest
 
-from slayer.core.errors import UnrelatedDatasetError
+from slayer.core.errors import DistinctDimensionValuesError
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._list_fix_fixtures import assert_no_minted_name, fix_text
 from tests._slayer_sql_fixtures import MODULE_LOOP, result_rows, run, seal_database
@@ -20,11 +20,12 @@ STOCKED = "SELECT customers.tier AS tier, {call} AS stocked FROM orders GROUP BY
 async def test_a_plain_aggregate_over_an_unrelated_dataset_is_refused(shop: SlayerQueryEngine) -> None:
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
-        with pytest.raises(UnrelatedDatasetError) as raised:
+        with pytest.raises(DistinctDimensionValuesError) as raised:
             await run(shop, STOCKED.format(call="COUNT(products.id)"))
     refusal = raised.value
     assert "at stocked" in str(refusal), refusal
     assert "AGG(COUNT(products.id))" in fix_text(refusal), refusal
+    assert "UNNEST" not in fix_text(refusal), refusal
     assert_no_minted_name(f"{refusal} {fix_text(refusal)}")
 
 

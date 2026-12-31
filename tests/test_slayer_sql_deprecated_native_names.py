@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from slayer.core.errors import DistinctDimensionValuesError
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._slayer_sql_fixtures import (
     BASE_ERROR, MODULE_LOOP, SYNTAX_ERROR, assert_rows, error, refused, result_rows, run, scott_fixtures,
@@ -136,12 +137,11 @@ async def test_the_warning_names_a_placeholder_in_a_string(shop: SlayerQueryEngi
 
 
 @MODULE_LOOP
-async def test_the_warning_names_a_plain_aggregate_over_a_path(shop: SlayerQueryEngine) -> None:
+async def test_a_plain_aggregate_over_a_path_is_refused_with_the_key_too(shop: SlayerQueryEngine) -> None:
     """Spec scenario: The warning names what the key used to change."""
-    warning = await _key_warning(shop, AGGREGATE_OVER_A_PATH)
-    assert "AGG(sum(customers.id * 1))" in warning, warning
-    assert _names(warning, "sum(customers.id * 1)", outside=("AGG(", "")), warning
-    assert _query_object_terms(warning) == [], warning
+    with pytest.raises(DistinctDimensionValuesError) as raised:
+        await run(shop, AGGREGATE_OVER_A_PATH)
+    assert "AGG(sum(customers.id * 1))" in (raised.value.suggestion or ""), raised.value
 
 
 @MODULE_LOOP

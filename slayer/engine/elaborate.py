@@ -37,7 +37,6 @@ from slayer.engine.cardinality.relationship_safety import crossing_local_root_pr
 from slayer.engine.dataset_reads import datasets_read_closure
 from slayer.engine.window_columns import database_windows
 from slayer.engine.cardinality.unrelated import ProductSides
-from slayer.core.errors import QueryPart, located
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
 from slayer.ir.planned import MaskTyping
 from slayer.ir.prebound import (
@@ -138,15 +137,15 @@ def _check_product_hops(
     if not sides.tokens:
         return
     population = sides.host
-    roots: List[Tuple[ValueKey, str, Optional[QueryPart]]] = [
-        (dm.bound.value_key, f"{'dimension' if dm.is_dimension else 'metric'} {dm.public_name!r}", dm.origin)
+    roots: List[Tuple[ValueKey, str]] = [
+        (dm.bound.value_key, f"{'dimension' if dm.is_dimension else 'metric'} {dm.public_name!r}")
         for i, dm in enumerate(prebound.declared_metrics)
         if not (product_anchor and i < prebound.n_dims + prebound.n_time_dimensions)
     ]
     if not product_anchor:
-        roots += [(k, f"dimension {key_display(k)!r}", None) for k in prebound.unshown_dimensions]
+        roots += [(k, f"dimension {key_display(k)!r}") for k in prebound.unshown_dimensions]
     dims = set(prebound.grain_keys)
-    roots += [(sp.bound.value_key, "order", None) for sp in prebound.order_specs
+    roots += [(sp.bound.value_key, "order") for sp in prebound.order_specs
               if not (product_anchor and sp.bound.value_key in dims)]
     for bf, typing in zip(prebound.bound_filters, filter_typings, strict=True):
         if typing.typing == MaskTyping.FIELD:
@@ -155,11 +154,10 @@ def _check_product_hops(
                     conjunct=cj, datasets=sides.mixed_sides(cj), population=population.spelling,
                 )
         else:
-            roots.append((bf.value_key, "filter", None))
-    for root, location, origin in roots:
+            roots.append((bf.value_key, "filter"))
+    for root, location in roots:
         reference, dataset = next(sides.row_level_reads(root), (None, ""))
-        with located(origin):
-            check_unrelated_row_read(reference=reference, dataset=dataset, population=population, location=location)
+        check_unrelated_row_read(reference=reference, dataset=dataset, population=population, location=location)
 
 
 def _check_row_expression_homes(prebound: PreboundQuery, *, host: SlayerDataset, bundle: ResolvedSourceBundle) -> None:

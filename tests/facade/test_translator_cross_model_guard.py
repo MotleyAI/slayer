@@ -1,5 +1,5 @@
-"""An aggregate over a related dataset's column, in the select list or ``HAVING``, runs over the wire; a quoted
-dotted name is no column."""
+"""An aggregate over a related dataset's column, inside ``AGG`` in the select list or ``HAVING``, runs over the wire; a
+quoted dotted name is no column."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ servers = jaffle_fixture()
 
 #: statement, rows
 CASES = [
-    pytest.param('SELECT MAX("customers"."name") AS "name_max" FROM "public"."orders"', [("Cy",)],
+    pytest.param('SELECT AGG(MAX("customers"."name")) AS "name_max" FROM "public"."orders"', [("Cy",)],
                  id="aggregate over a related column"),
-    pytest.param('SELECT COUNT(DISTINCT "customers"."email") AS n FROM "public"."orders"', [(3,)],
+    pytest.param('SELECT AGG(COUNT(DISTINCT "customers"."email")) AS n FROM "public"."orders"', [(3,)],
                  id="distinct count over a related column"),
-    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders" HAVING MAX("customers"."name") > \'B\'', [(5,)],
+    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders" HAVING AGG(MAX("customers"."name")) > \'B\'', [(5,)],
                  id="having keeps the row"),
-    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders" HAVING MAX("customers"."name") > \'X\'', [],
+    pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders" HAVING AGG(MAX("customers"."name")) > \'X\'', [],
                  id="having drops the row"),
     pytest.param('SELECT COUNT(*) AS "n" FROM "public"."orders"', [(5,)], id="count of the relation itself"),
     pytest.param('SELECT MAX("revenue") AS "max_revenue" FROM "public"."orders"', [(50.0,)],
@@ -40,7 +40,8 @@ def test_a_statement_reaching_a_related_dataset(servers: Servers, sql: str, rows
 
 
 def test_an_unaliased_aggregate_is_named_by_its_text(servers: Servers) -> None:
-    assert pg_columns(servers, 'SELECT MAX("customers"."name") FROM "public"."orders"') == ['MAX("customers"."name")']
+    sql = 'SELECT AGG(MAX("customers"."name")) FROM "public"."orders"'
+    assert pg_columns(servers, sql) == ['AGG(MAX("customers"."name"))']
 
 
 #: statement → SQLSTATE

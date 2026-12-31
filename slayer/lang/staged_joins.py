@@ -1,5 +1,6 @@
-"""A plain aggregate reads the rows of ``FROM``: over a written join, or with a path in its argument, its ``SELECT`` is
-read over those raw rows (lang/measures › A plain aggregate reads the rows of FROM)."""
+"""A naked aggregate over a written join keeps SQL's meaning: its ``SELECT`` read over the join's raw rows
+(lang/measures › An ordinary aggregate over rows a join may have repeated is warned); one over a path has none
+(› A plain aggregate over a path is refused)."""
 
 from __future__ import annotations
 
@@ -84,26 +85,34 @@ class Staged(BaseModel):
     columns: Dict[str, str] = {}
 
 
-def reads_raw_rows(query: SqlQuery, *, column_of: Callable[[Any], Optional[int]]) -> bool:
-    """Whether ``query`` is a ``SELECT`` whose plain aggregates read raw rows: one over a written join that is
-    duplicate-sensitive, or any whose argument reads a path (a dotted name ``column_of`` finds no column for)."""
+def reads_raw_rows(query: SqlQuery) -> bool:
+    """Whether ``query`` is a ``SELECT`` over a written join holding a naked duplicate-sensitive aggregate."""
     select = query.body
-    if not isinstance(select, SqlSelect) or select.source is None or not _stageable(query):
-        return False
-    trees = _trees(query)
-    if isinstance(select.source, JoinedTable) and any(naked_aggregates(t) for t in trees):
-        return True
-    return any(_path_aggregates(t, column_of=column_of) for t in trees)
+    return isinstance(select, SqlSelect) and isinstance(select.source, JoinedTable) and _stageable(query) \
+        and any(naked_aggregates(t) for t in _trees(query))
 
 
-def _path_aggregates(node: Any, *, column_of: Callable[[Any], Optional[int]]) -> bool:
-    """Whether ``node`` holds an aggregate outside ``AGG(…)`` whose argument reads a path."""
+def path_aggregate(query: SqlQuery, *, is_path: Callable[[Any], bool]) -> Optional[Tuple[AggCall, Any, Any]]:
+    """The first aggregate outside ``AGG(…)`` of ``query``'s ``SELECT`` whose argument reads a path (a name
+    ``is_path`` holds is one), with that name and the expression holding it; ``None`` when none does."""
+    select = query.body
+    if not isinstance(select, SqlSelect):
+        return None
+    for expr in [*(i.expr for i in select.items), select.having, select.qualify, *(o.expr for o in query.order_by)]:
+        found = _path_aggregate(expr.tree, is_path=is_path) if expr is not None else None
+        if found is not None:
+            return (*found, expr)
+    return None
+
+
+def _path_aggregate(node: Any, *, is_path: Callable[[Any], bool]) -> Optional[Tuple[AggCall, Any]]:
     if isinstance(node, AggOf) or isinstance(node, SUBQUERY_NODES):
-        return False
-    if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and not _per_row(node) and any(
-            _is_path(n, column_of=column_of) for n in _row_level((node.source, *node.args))):
-        return True
-    return any(_path_aggregates(child, column_of=column_of) for child in _children(node))
+        return None
+    if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and not _per_row(node):
+        path = next((n for n in _row_level((node.source, *node.args)) if is_path(n)), None)
+        if path is not None:
+            return node, path
+    return next((f for child in _children(node) if (f := _path_aggregate(child, is_path=is_path)) is not None), None)
 
 
 def _per_row(node: AggCall) -> bool:
@@ -111,22 +120,12 @@ def _per_row(node: AggCall) -> bool:
     return "partition_by" in {*(name for name, _ in node.kwargs), *(getattr(a, "name", None) for a in node.args)}
 
 
-def _is_path(node: Any, *, column_of: Callable[[Any], Optional[int]]) -> bool:
-    """A dotted name that is no column of ``FROM``; one refused where it is read is none."""
-    if not isinstance(node, DottedRef) or _star(node) or node.evaluated:
-        return False
-    try:
-        return column_of(node) is None
-    except SlayerSqlColumnError:
-        return False
-
-
 def staged_join(query: SqlQuery, *, mint: Any, column_of: Callable[[Any], Optional[int]]) -> Optional[Staged]:
-    """``query``, a ``SELECT`` whose plain aggregates read raw rows (``reads_raw_rows``), as the same ``SELECT`` over
-    those rows — ``FROM`` and ``WHERE`` in a subquery projecting every column the rest reads, each measure and
-    ``AGG(<aggregate>)`` counted once through it; ``None`` when it holds none (``mint`` names the subquery,
-    ``column_of`` gives the column of ``FROM`` a reference names)."""
-    if not reads_raw_rows(query, column_of=column_of):
+    """``query``, a ``SELECT`` over a written join holding a naked duplicate-sensitive aggregate, as the same
+    ``SELECT`` over the join's raw rows — ``FROM`` and ``WHERE`` in a subquery projecting every column the rest reads,
+    each measure and ``AGG(<aggregate>)`` counted once through it; ``None`` when it holds none (``mint`` names the
+    subquery, ``column_of`` gives the join's column a reference names)."""
+    if not reads_raw_rows(query):
         return None
     select = query.body
     name = mint(_relation_names(select.source) | {c.name.name.casefold() for c in query.ctes})
@@ -140,7 +139,7 @@ def staged_join(query: SqlQuery, *, mint: Any, column_of: Callable[[Any], Option
         staged, written = _staged_item(item, rewriter=rewriter)
         if written is not None:
             shown[len(items)] = written
-        aggregates[len(items)] = naked_aggregates(item.expr.tree, every=not isinstance(select.source, JoinedTable))
+        aggregates[len(items)] = naked_aggregates(item.expr.tree)
         items.append(staged)
     group_by = rewriter.group_by(select.group_by)
     having = rewriter.expr(select.having, outer=True) if select.having is not None else None

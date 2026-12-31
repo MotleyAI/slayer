@@ -506,7 +506,7 @@ PROJECTIONS = [
     pytest.param("SELECT COUNT(status), COUNT(DISTINCT status), AVG(revenue), MIN(revenue), MAX(revenue) FROM orders",
                  ["COUNT(status)", "COUNT(DISTINCT status)", "AVG(revenue)", "MIN(revenue)", "MAX(revenue)"],
                  [(5, 3, 30.0, 10.0, 50.0)], id="every plain aggregate"),
-    pytest.param("SELECT COUNT(customers.region) AS n FROM orders", ["n"], [(5,)], id="aggregate over a path"),
+    pytest.param("SELECT AGG(COUNT(customers.region)) AS n FROM orders", ["n"], [(3,)], id="aggregate over a path"),
     pytest.param("SELECT SUM(revenue + revenue) AS s FROM orders", ["s"], [(300.0,)], id="aggregate of an expression"),
     pytest.param("SELECT COUNT(CASE WHEN status = 'paid' THEN 1 END) AS n FROM orders", ["n"], [(3,)],
                  id="count of an expression"),
