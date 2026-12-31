@@ -13,7 +13,7 @@ dimension. The fix SHALL be:
   `partition_by=`;
 - for a metric inside a larger expression or under a transform: write its aggregate out with `partition_by=`;
 - for the alias of a metric entry: add `partition_by=` to that entry's aggregate, or write the aggregate out;
-- in a raw-row query (`distinct_dimension_values: false`): remove the reference, or group.
+- in a raw-row query (`distinct_dimension_values: false`), under a transform too: remove the reference, or group.
 
 What a reference is SHALL be what the query's name resolution found for it: an alias that shadows a metric is an
 alias. An aggregate the query wrote out SHALL keep its refusal, byte for byte. A metric whose formula declares
@@ -61,6 +61,10 @@ Scenarios use the shop catalog: `orders` with metrics `revenue` = `SUM(amount)` 
 #### Scenario: A raw-row query
 - **WHEN** a query over `orders` with `distinct_dimension_values: false` declares the dimension `orders.revenue`
 - **THEN** it fails with `DistinctDimensionValuesError` naming `orders.revenue`, with the fix to remove the reference or group, and no fix to list it under metrics
+
+#### Scenario: A metric under a transform in a raw-row query
+- **WHEN** a query over `orders` with `distinct_dimension_values: false` declares the dimension `rank(orders.revenue, direction='desc')` as `r`
+- **THEN** it fails with `ComputedDimensionError` naming `orders.revenue`, with the fix to remove the reference or group
 
 #### Scenario: A written aggregate keeps its refusal
 - **WHEN** queries over `orders` declare, in turn, the dimension `sum(orders.amount)`, `CASE WHEN sum(orders.amount) > 5 THEN 1 ELSE 0 END` and `cumsum(sum(orders.amount))`, and the first again with `distinct_dimension_values: false`

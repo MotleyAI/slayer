@@ -442,6 +442,12 @@ ROWS: Tuple[LedgerRow, ...] = (
          + AT + "…"
          + SUGGEST + "…",
          category="checker", family="regroup-roots", user=True, owner="checker", sites=2),
+    # Under a transform in raw rows: the transform arm's type, the raw-row fix.
+    _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
+         message="The computed dimension references the metric …, an aggregate, so it cannot be used with distinct_dimension_values=False (raw rows)."
+         + AT + "…"
+         + SUGGEST + "Either remove the metric reference, or set distinct_dimension_values=True (the default) to keep the auto-aggregating behaviour.",
+         category="checker", family="regroup-roots", user=True, owner="checker"),
     _row(module=_EE, function="check_computed_dimension", exc="DistinctDimensionValuesError",
          message="The computed dimension references the metric …, an aggregate, so it cannot be used with distinct_dimension_values=False (raw rows)."
          + AT + "…"

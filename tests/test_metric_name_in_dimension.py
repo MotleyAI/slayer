@@ -108,10 +108,23 @@ async def test_a_metric_as_a_time_dimension_is_refused_by_its_name(shop: SlayerQ
     assert error.part.kind is PartKind.TIME_DIMENSIONS
 
 
+@MODULE_LOOP
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+@pytest.mark.parametrize("written", ["revenue", "revenue_per_customer"])
+async def test_a_metric_as_a_time_dimension_with_variables_is_refused_by_its_name(
+        shop: SlayerQueryEngine, written: str) -> None:
+    query = over_orders(variables={"start": "2024-01-01"}, time_dimensions=[
+        {"field": written, "granularity": "month", "date_range": ["{start}", "2024-12-31"]}])
+    error = await refusal(shop, query, ComputedDimensionError)
+    assert_names(error, written=written, kind=WHOLE)
+
+
 NESTED_ENTRIES = {
     "inside an expression": ("CASE WHEN revenue > 50 THEN 1 ELSE 0 END", "revenue"),
     "under a transform": ("rank(orders.revenue, direction='desc')", "orders.revenue"),
     "the first of two": ("orders.revenue / order_count", "orders.revenue"),
+    "before its bare twin": ("orders.revenue + revenue", "orders.revenue"),
+    "under FILTER": ("orders.revenue FILTER (WHERE orders.status = 'paid')", "orders.revenue"),
     "beside a written partitioned aggregate": (
         "orders.revenue + sum(orders.amount, partition_by=orders.status)", "orders.revenue"),
 }
@@ -198,7 +211,7 @@ async def test_a_metric_under_a_transform_in_a_raw_row_query_is_refused_as_a_tra
     query = {"population": "orders", "distinct_dimension_values": False,
              "dimensions": [aliased("rank(orders.revenue, direction='desc')", "r")]}
     error = await refusal(shop, query, ComputedDimensionError)
-    assert_names(error, written="orders.revenue", kind=NESTED)
+    assert_names(error, written="orders.revenue", kind=RAW)
 
 
 _GRAIN = ("ComputedDimensionError: The aggregate inside the computed dimension must declare the grain it aggregates "

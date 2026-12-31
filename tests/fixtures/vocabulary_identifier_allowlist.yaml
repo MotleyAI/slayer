@@ -111,6 +111,7 @@ carve_outs:
   - {name: joins, file: slayer/core/query.py, reason: "deprecated twin until 3.0"}
   - {name: measures, file: slayer/core/query.py, reason: "deprecated twin until 3.0"}
   - {name: model, file: slayer/core/query.py, reason: "deprecated twin until 3.0"}
+  - {name: model_metric, file: slayer/core/query.py, reason: "Ossie's semantic model (the document)"}
   - {name: raw_formula, file: slayer/core/query.py, reason: "deprecated twin until 3.0"}
   - {name: source_model, file: slayer/core/query.py, reason: "deprecated twin until 3.0"}
   - {name: source_model_name, file: slayer/core/query.py, reason: "deprecated twin until 3.0"}
@@ -486,6 +487,7 @@ carve_outs:
   - {name: agg_columns, file: slayer/inspect/dataset_render.py, reason: "header columns of a rendered table"}
   - {name: col_columns, file: slayer/inspect/dataset_render.py, reason: "header columns of a rendered table"}
   - {name: columns, file: slayer/inspect/dataset_render.py, reason: "physical database or result-set column"}
+  - {name: MODEL_METRIC, file: slayer/ir/bound.py, reason: "Ossie's semantic model (the document)"}
   - {name: SemiJoinFilter, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: SemiJoinHop, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}
   - {name: join_pairs, file: slayer/ir/planned.py, reason: "SQL JOIN as an operation"}

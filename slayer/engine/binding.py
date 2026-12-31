@@ -507,11 +507,11 @@ def _named_or_resolved(
     entry's alias is noted (``collect_name_reads``)."""
     reads = _name_reads.get()
     if reads is None:
-        return _name_or_resolved(parsed, names=names, scope=scope, bundle=bundle, resolve=resolve)[0]
+        return _name_or_resolved(parsed=parsed, names=names, scope=scope, bundle=bundle, resolve=resolve)[0]
     saved: List[bool] = []
     token = _read_saved_metric.set(saved)
     try:
-        key, alias = _name_or_resolved(parsed, names=names, scope=scope, bundle=bundle, resolve=resolve)
+        key, alias = _name_or_resolved(parsed=parsed, names=names, scope=scope, bundle=bundle, resolve=resolve)
     finally:
         _read_saved_metric.reset(token)
     if alias or saved:
@@ -532,7 +532,7 @@ def _name_or_resolved(
 
     def named() -> Optional[Tuple[ValueKey, bool]]:
         value = _name_read(names, parts=parts, quoted=quoted, scope=scope, bundle=bundle)
-        return None if value is None else (value, names.reads_metric(parts, quoted=quoted))
+        return None if value is None else (value, names.reads_metric(parts=parts, quoted=quoted))
 
     if isinstance(parsed, Ref) and (found := named()) is not None:
         return found
@@ -2041,6 +2041,18 @@ def _metric_descent(metric: DatasetMetric, *, terminal_dataset: SlayerDataset,
     return child
 
 
+def _note_saved_metric_read(metric: DatasetMetric, *, dataset: str, written: bool) -> None:
+    """Record a read of the saved ``metric`` of ``dataset``, ``written`` when the reference itself names it."""
+    assert metric.name is not None  # a saved metric is named
+    reading = _read_saved_metric.get()
+    if reading is not None and written:
+        reading.append(True)
+    records = _bind_records.get()
+    if records is not None:
+        records.metrics[(dataset, metric.name)] = None
+    record_metric_read(metric)
+
+
 def _resolve_saved_metric(
     *,
     metric: DatasetMetric,
@@ -2057,13 +2069,7 @@ def _resolve_saved_metric(
     Axiom 2.6), any other reference through ``host_path``."""
     child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
     assert metric.name is not None  # a saved metric is named
-    reading = _read_saved_metric.get()
-    if reading is not None and not metric_ctx.chain:
-        reading.append(True)
-    records = _bind_records.get()
-    if records is not None:
-        records.metrics[(terminal_dataset.name, metric.name)] = None
-    record_metric_read(metric)
+    _note_saved_metric_read(metric=metric, dataset=terminal_dataset.name, written=not metric_ctx.chain)
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
@@ -2740,10 +2746,15 @@ def _bind_filtered_term(
     """``E FILTER (WHERE c)``: ``E`` with ``c``, bound where the clause is written, on every aggregation inside it
     that reads rows; an aggregation over cells takes none, its operand in turn."""
     condition = _row_condition(parsed.condition, scope=scope, bundle=bundle, metric_ctx=metric_ctx, names=names)
+    reads = _name_reads.get()
+    noted = len(reads or ())
     operand = _bind(parsed.operand, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
                     metric_ctx=metric_ctx)
     filtered = _FilterDistribution(condition=condition, writer=scope.population, bundle=bundle)
     key = filtered.visit(operand)
+    if reads is not None:
+        # A name read under the clause holds the key the clause leaves it.
+        reads[noted:] = [r.model_copy(update={"key": filtered.model_copy().visit(r.key)}) for r in reads[noted:]]
     if not filtered.applied:
         raise _filter_error(f"applies only to a term holding an aggregation over rows; "
                             f"`{canonical_metric_text(parsed.operand)}` holds none.")

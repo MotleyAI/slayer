@@ -26,8 +26,8 @@ from slayer.core.query import (
 from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
     AggCall, DottedRef, Literal, NamedArg, Ref, ScalarCall, StarSource, TransformCall, WindowCall, _BaseNode, drop_root_hop,
-    dotted_quoting, keyword_spelling, map_refs, parse_expr, parse_template, quote_blind_metric_text, reference_spans,
-    rebased_ref, root_relative, walk_parsed, walk_references,
+    canonical_metric_text, dotted_quoting, keyword_spelling, map_refs, parse_expr, parse_template,
+    quote_blind_metric_text, reference_spans, rebased_ref, root_relative, walk_parsed, walk_references,
 )
 from slayer.core.time_spine import TIME_SPINE_DATASET, TIME_SPINE_FIELD, is_spine_spelling
 from slayer.core.warnings import DeprecatedInputWarning
@@ -154,6 +154,7 @@ def convert_text(
     keyword_names = _keyword_names(parsed)
     local_edges = list(edges)
     edits: Dict[Tuple[int, int], str] = {}
+    seen: Dict[str, int] = {}
     for call, arg in _named_args(parsed):
         span = spans.get(id(arg))
         if span is not None and _converts_argument(call=call.agg, name=arg.name, population=population,
@@ -173,17 +174,25 @@ def convert_text(
         if edit is not None:
             conversions.note(edit[0], edit[1])
             edits[span] = edit[2]
-            _note_replaced(replaced, node=node, edit=edit)
+        _note_replaced(replaced, node=node, edit=edit, written=text[span[0]:span[1]], seen=seen)
     out = text
     for (start, end), replacement in sorted(edits.items(), reverse=True):
         out = out[:start] + replacement + out[end:]
     return out
 
 
-def _note_replaced(replaced: Optional[List[ReplacedName]], *, node: Any, edit: Tuple[str, str, str]) -> None:
-    """Add the converted reference ``node`` (its ``edit``) to ``replaced``, when one is kept."""
-    if replaced is not None and not isinstance(node, StarSource):
-        replaced.append(ReplacedName(written=edit[0], text=edit[2]))
+def _note_replaced(replaced: Optional[List[ReplacedName]], *, node: Any, edit: Optional[Tuple[str, str, str]],
+                   written: str, seen: Dict[str, int]) -> None:
+    """Count reference ``node`` (spelled ``written``) among those reading as its text, as the binder spells it, and add
+    it to ``replaced``, when one is kept, when its ``edit`` converts it."""
+    if replaced is None or isinstance(node, StarSource):
+        return
+    now = parse_expr(written if edit is None else edit[2])
+    reads_as = canonical_metric_text(now.model_copy(update={"evaluated": node.evaluated}))
+    occurrence = seen.get(reads_as, 0)
+    seen[reads_as] = occurrence + 1
+    if edit is not None:
+        replaced.append(ReplacedName(written=edit[0], text=reads_as, occurrence=occurrence))
 
 
 def _reference_edit(node: Any, *, written: str, aggregation: Optional[str], population: str, anchors: AnchorNames,
@@ -402,12 +411,12 @@ class _Converter(BaseModel):
         new = self.text(d.field, position="entry", own=own, replaced=replaced)
         if new == d.field:
             return d
-        return noting_replaced(d.model_copy(update={"field": new}), replaced)
+        return noting_replaced(entry=d.model_copy(update={"field": new}), names=replaced)
 
     def _time_dimension(self, td: TimeDimension, *, own: Optional[EntryNames]) -> TimeDimension:
         replaced: List[ReplacedName] = []
         new = self.text(td.field, position="entry", own=own, replaced=replaced)
-        return td if new == td.field else noting_replaced(td.model_copy(update={"field": new}), replaced)
+        return td if new == td.field else noting_replaced(entry=td.model_copy(update={"field": new}), names=replaced)
 
     def _metric(self, m: QueryMetric, *, own: Optional[EntryNames]) -> QueryMetric:
         new = self.text(m.metric, position="entry", own=own)

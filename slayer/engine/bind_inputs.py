@@ -1633,8 +1633,8 @@ def _bound_with_reads(
     each as the entry wrote it (``replaced``: the names a step before binding replaced), a model-scoped name first."""
     with collect_name_reads() as reads:
         bound = bind_expr(parsed=parsed, scope=scope, bundle=bundle, names=names)
-    return bound, _reads_as_written(reads, whole_key=bound.value_key, parsed=parsed, replaced=replaced, scope=scope,
-                                    bundle=bundle, names=names)
+    return bound, _reads_as_written(reads=reads, whole_key=bound.value_key, parsed=parsed, replaced=replaced,
+                                    scope=scope, bundle=bundle, names=names)
 
 
 def _reads_as_written(
@@ -1644,12 +1644,19 @@ def _reads_as_written(
     """The binder's ``reads`` of an entry bound to ``whole_key``, spelled as the entry wrote them, after the
     model-scoped names it wrote."""
     whole = isinstance(parsed, (Ref, DottedRef)) and not parsed.evaluated
-    qualified = {canonical_metric_text(parse_expr(r.text)): r.written for r in replaced if not r.model_metric}
-    model = [NameRead(spelling=r.written, kind=NameKind.MODEL_METRIC, whole=r.whole, key=whole_key if r.whole else bind_expr(
+    qualified = {(canonical_metric_text(parse_expr(r.text)), r.occurrence): r.written
+                 for r in replaced if not r.model_metric}
+    scoped = [NameRead(spelling=r.written, kind=NameKind.MODEL_METRIC, whole=r.whole, key=whole_key if r.whole else bind_expr(
         parsed=parse_expr(r.text), scope=scope, bundle=bundle, names=names).value_key)
-             for r in replaced if r.model_metric]
-    return (*model, *(r.model_copy(update={"spelling": qualified.get(r.spelling, r.spelling), "whole": whole})
-                      for r in reads))
+              for r in replaced if r.model_metric]
+    seen: Dict[str, int] = {}
+    written: List[NameRead] = []
+    for r in reads:
+        occurrence = seen.get(r.spelling, 0)
+        seen[r.spelling] = occurrence + 1
+        written.append(r.model_copy(update={"spelling": qualified.get((r.spelling, occurrence), r.spelling),
+                                            "whole": whole}))
+    return (*scoped, *written)
 
 
 def _declared_computed_dimension(
@@ -1670,7 +1677,8 @@ def _declared_computed_dimension(
     if not alias_first:
         _reject_computed_dim_name_collision(name=name, query=query)
     bound, reads = prebound or _bound_with_reads(
-        parse_bound_expr(d.field, query.bound_variables), replaced=d.replaced, scope=scope, bundle=bundle, names=names)
+        parsed=parse_bound_expr(text=d.field, variables=query.bound_variables), replaced=d.replaced, scope=scope,
+        bundle=bundle, names=names)
     # Grain rules live in the checker; invoked here to preserve the bind-time firing point / precedence.
     check_computed_dimension(
         name=name, bound=bound,
@@ -1731,16 +1739,16 @@ def _declared_dimension(
     with stale_spelling_position(f"dimensions[{i}]"):
         ref = d.ref
         if ref is None or d.is_computed:
-            return _computed_dimension(d, ref=ref, query=query, scope=scope, bundle=bundle, names=names,
+            return _computed_dimension(d=d, ref=ref, query=query, scope=scope, bundle=bundle, names=names,
                                        aliases=aliases)
-        prebound = _bound_with_reads(parse_expr(ref.spelling), replaced=d.replaced, scope=scope, bundle=bundle,
+        prebound = _bound_with_reads(parsed=parse_expr(ref.spelling), replaced=d.replaced, scope=scope, bundle=bundle,
                                      names=names)
         # A reference that resolved to a metric, or to a metric entry's alias, is the computed dimension of its
         # formula, keyed as written.
         if prebound[1]:
-            return _computed_dimension(d, ref=ref, query=query, scope=scope, bundle=bundle, names=names,
+            return _computed_dimension(d=d, ref=ref, query=query, scope=scope, bundle=bundle, names=names,
                                        aliases=aliases, prebound=prebound)
-        return _reference_dimension(d, ref=ref, bound=prebound[0], query=query, scope=scope, bundle=bundle)
+        return _reference_dimension(d=d, ref=ref, bound=prebound[0], query=query, scope=scope, bundle=bundle)
 
 
 def _computed_dimension(
@@ -1749,7 +1757,7 @@ def _computed_dimension(
     prebound: Optional[Tuple[BoundExpr, Tuple[NameRead, ...]]] = None,
 ) -> _BoundDimension:
     """``d`` bound as a computed dimension: an expression, an aliased reference, or a reference to a metric."""
-    dm, reads = _declared_computed_dimension(d, query=query, scope=scope, bundle=bundle, names=names,
+    dm, reads = _declared_computed_dimension(d=d, query=query, scope=scope, bundle=bundle, names=names,
                                              alias_texts=aliases, prebound=prebound)
     saved_metric = any(r.whole and r.kind is not NameKind.METRIC_ALIAS for r in reads)
     if ref is not None and not saved_metric:
@@ -1821,7 +1829,7 @@ def _bound_time_dimension(
         datatype = _check_time_dimension(
             td=td, btd=btd, scope=scope, bundle=bundle, granularity=granularity,
             distinct_dimension_values=query.distinct_dimension_values,
-            reads=_reads_as_written(reads, whole_key=btd.bound.value_key, parsed=parse_expr(td.field),
+            reads=_reads_as_written(reads=reads, whole_key=btd.bound.value_key, parsed=parse_expr(td.field),
                                     replaced=td.replaced, scope=scope, bundle=bundle, names=names),
         )
         field = td.field_ref

@@ -14,6 +14,7 @@ from slayer.engine.binding import QueryNames, bind_expr, bind_time_dimension, co
 from slayer.engine.legacy_references import AnchorNames, Conversions, convert_query
 from slayer.engine.model_scoped import ModelScope, expand_model_scoped
 from slayer.ir.bound import NameKind, NameRead
+from slayer.ir.variables import apply_variables_to_query
 from slayer.ir.source_bundle import ResolvedSourceBundle
 
 
@@ -99,6 +100,17 @@ def test_qualifying_a_root_relative_name_notes_the_spelling_it_replaced() -> Non
         (ReplacedName(written="created_at", text="orders.created_at"),)]
 
 
+def test_each_qualified_name_is_noted_by_its_occurrence_as_the_binder_spells_it() -> None:
+    query = SlayerQuery.model_validate({"population": "orders", "dimensions": [
+        {"field": "orders.revenue + revenue + AGG(revenue) + revenue", "alias": "a"}]})
+    anchors = AnchorNames(names=frozenset({"orders"}), fields={"orders": frozenset({"amount"})},
+                          metrics={"orders": frozenset({"revenue"})})
+    [d] = convert_query(query, anchors=anchors, conversions=Conversions(report=False)).dimensions or []
+    assert d.replaced == (ReplacedName(written="revenue", text="orders.revenue", occurrence=1),
+                          ReplacedName(written="revenue", text="AGG(orders.revenue)"),
+                          ReplacedName(written="revenue", text="orders.revenue", occurrence=2))
+
+
 def test_expanding_a_model_scoped_name_notes_the_name_and_its_expression() -> None:
     scope = ModelScope([ModelScopedMetric(name="margin", semantic_model="shop", data_source="prod",
                                           expression="AGG(orders.revenue) / 2")])
@@ -114,3 +126,18 @@ def test_expanding_a_model_scoped_name_notes_the_name_and_its_expression() -> No
     assert [td.replaced for td in expanded.time_dimensions or []] == [(whole,)]
     shadowed = query.model_copy(update={"metrics": [query.metrics[0].model_copy(update={"alias": "margin"})]})  # type: ignore[index]
     assert [d.replaced for d in expand_model_scoped(shadowed, scope=scope).dimensions or []][1:] == [(), ()]
+
+
+def test_substituting_variables_keeps_the_names_and_reads_them_substituted() -> None:
+    scope = ModelScope([ModelScopedMetric(name="scaled", semantic_model="shop", data_source="prod",
+                                          expression="AGG(orders.revenue) * {scale}")])
+    query = expand_model_scoped(SlayerQuery.model_validate({
+        "population": "orders", "dimensions": [{"field": "scaled + 1", "alias": "s1"}],
+        "time_dimensions": [{"field": "scaled", "granularity": "month", "date_range": ["{start}", "2024-12-31"]}]}),
+        scope=scope)
+    bound = apply_variables_to_query(query=query, variables={"scale": 2, "start": "2024-01-01"})
+    text = "AGG(orders.revenue) * 2"
+    assert [d.replaced for d in bound.dimensions or []] == [
+        (ReplacedName(written="scaled", text=text, model_metric=True),)]
+    assert [td.replaced for td in bound.time_dimensions or []] == [
+        (ReplacedName(written="scaled", text=text, model_metric=True, whole=True),)]

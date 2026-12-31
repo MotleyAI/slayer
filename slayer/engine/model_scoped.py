@@ -89,8 +89,8 @@ def _dimension_entry(d: QueryDimension, *, scope: ModelScope, aliases: Sequence[
     if expanded == d.field:
         return d
     keyed = {"alias": bare.name} if bare is not None and not d.alias else {}
-    return noting_replaced(d.model_copy(update={"field": expanded, **keyed}),
-                           _replaced(d.field, scope=scope, aliases=aliases, whole=bare is not None))
+    return noting_replaced(entry=d.model_copy(update={"field": expanded, **keyed}),
+                           names=_replaced(text=d.field, scope=scope, aliases=aliases, whole=bare is not None))
 
 
 def _time_dimension_entry(td: TimeDimension, *, scope: ModelScope, aliases: Sequence[str]) -> TimeDimension:
@@ -98,14 +98,14 @@ def _time_dimension_entry(td: TimeDimension, *, scope: ModelScope, aliases: Sequ
     if expanded == td.field:
         return td
     whole = scope.bare(td.field, aliases=aliases) is not None
-    return noting_replaced(td.model_copy(update={"field": expanded}),
-                           _replaced(td.field, scope=scope, aliases=aliases, whole=whole))
+    return noting_replaced(entry=td.model_copy(update={"field": expanded}),
+                           names=_replaced(text=td.field, scope=scope, aliases=aliases, whole=whole))
 
 
 def _replaced(text: str, *, scope: ModelScope, aliases: Sequence[str], whole: bool) -> List[ReplacedName]:
     """The model-scoped names ``text`` reads, each with its expression; ``whole`` when ``text`` is one such name."""
     return [ReplacedName(written=written, text=reads, model_metric=True, whole=whole)
-            for written, reads in scope.reads(text, aliases=aliases)]
+            for written, reads in scope.reads(text=text, aliases=aliases)]
 
 
 def _order_item(item: OrderItem, *, scope: ModelScope, aliases: Sequence[str]) -> OrderItem:

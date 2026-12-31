@@ -844,18 +844,20 @@ _Entry = TypeVar("_Entry", "QueryDimension", "TimeDimension")
 
 
 class ReplacedName(BaseModel):
-    """A name an entry wrote that a step before binding replaced: as ``written``, the ``text`` it reads as now, whether
-    it named a ``model_metric``, and whether it was the ``whole`` entry."""
+    """A name an entry wrote that a step before binding replaced: as ``written``, the ``text`` it reads as now (its
+    ``occurrence`` among the references reading as that text), whether it named a ``model_metric``, and whether it was
+    the ``whole`` entry."""
 
     model_config = ConfigDict(frozen=True)
 
     written: str
     text: str
+    occurrence: int = 0
     model_metric: bool = False
     whole: bool = False
 
 
-def noting_replaced(entry: _Entry, names: Iterable[ReplacedName]) -> _Entry:
+def noting_replaced(entry: _Entry, *, names: Iterable[ReplacedName]) -> _Entry:
     """``entry``, a fresh copy, also carrying ``names``."""
     entry._replaced = (*entry._replaced, *names)
     return entry

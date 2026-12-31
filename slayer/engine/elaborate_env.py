@@ -1016,12 +1016,19 @@ def check_computed_dimension(  # NOSONAR(S3776) — sequential fail-closed guard
             )
         ungrained = [a for a in inner_aggs if a.partition_keys is None and not is_ranked_over_cells(a)]
         if ungrained:
-            read = _read_behind(ungrained[:1], reads=reads)
+            read = _read_behind(aggregates=ungrained[:1], reads=reads)
+            if read is not None and not distinct_dimension_values:
+                # Raw rows refuse any aggregate, so partition_by= is no fix here.
+                raise ComputedDimensionError(
+                    summary=f"The computed dimension references the metric {read.spelling!r}, an aggregate, so it "
+                    "cannot be used with distinct_dimension_values=False (raw rows).",
+                    part=part, remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_REFERENCE, references=_reference(read))],
+                )
             if read is not None:
                 raise ComputedDimensionError(
                     summary=f"The metric {_named(read)} aggregates with no partition_by=, so in a dimension it would "
                     "aggregate over the query's own dimensions and add no grouping.",
-                    part=part, remedies=_name_fix(read, nested=True),
+                    part=part, remedies=_name_fix(read=read, nested=True),
                 )
             raise ComputedDimensionError(
                 summary=f"The aggregate '{ungrained[0].agg}"
@@ -1035,7 +1042,7 @@ def check_computed_dimension(  # NOSONAR(S3776) — sequential fail-closed guard
     if not aggs:
         return  # row-level
     if not distinct_dimension_values:
-        read = _read_behind(aggs, reads=reads)
+        read = _read_behind(aggregates=aggs, reads=reads)
         if read is not None:
             raise DistinctDimensionValuesError(
                 summary=f"The computed dimension references the metric {read.spelling!r}, an aggregate, so it cannot "
@@ -1052,12 +1059,12 @@ def check_computed_dimension(  # NOSONAR(S3776) — sequential fail-closed guard
     for agg in aggs:
         # A first / last over an aggregate is typed by its operand (semantics Axiom 5).
         if agg.partition_keys is None and not is_ranked_over_cells(agg):
-            read = _read_behind([agg], reads=reads)
+            read = _read_behind(aggregates=[agg], reads=reads)
             if read is not None:
                 raise ComputedDimensionError(
                     summary=f"The metric {_named(read)} aggregates with no partition_by=, so in a dimension it would "
                     "aggregate over the query's own dimensions and add no grouping.",
-                    part=part, remedies=_name_fix(read, nested=False),
+                    part=part, remedies=_name_fix(read=read, nested=False),
                 )
             raise ComputedDimensionError(
                 summary="The aggregate inside the computed dimension must declare "
