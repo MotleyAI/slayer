@@ -30,25 +30,26 @@ Notes for every stage:
 
 ## 2. Implementation
 
-- [ ] 2.1 `slayer/lang/staging.py`: a select item `GROUP BY` names is a grouping key; it does not make `restaged()`
+- [x] 2.1 `slayer/lang/staging.py`: a select item `GROUP BY` names is a grouping key; it does not make `restaged()`
   restage; when the statement restages for another reason it is held with the groups, and a subtree equal to a key is
   read from the groups. Verify: 1.1 passes.
-- [ ] 2.2 `slayer/lang/native.py`: `dump` writes `limit` and `offset` when not `None`. Verify: 1.2 passes.
-- [ ] 2.3 `slayer/lang/lower.py`: `native_aliases` keeps the alias save on a case-insensitive repeat; every native text
-  reading an alias spells it with core's name speller. Verify: 1.3 passes.
-- [ ] 2.4 `slayer/lang/lower.py`: one cover predicate used by both branches of `grouping_keys`. Verify: 1.4 passes.
-- [ ] 2.5 `slayer/engine/slayer_sql.py`: one method reads a dataset as the statement does (composite resolved);
+- [x] 2.2 `slayer/lang/native.py`: `dump` writes `limit` and `offset` when not `None`. Verify: 1.2 passes.
+- [x] 2.3 `slayer/lang/lower.py`: `native_aliases` keeps the alias save on a case-insensitive repeat; every native text
+  reading an alias spells it with core's name speller. A stage the converter emits gives an entry alias reading as a
+  dotted path a fresh name. Verify: 1.3 passes.
+- [x] 2.4 `slayer/lang/lower.py`: one cover predicate used by both branches of `grouping_keys`. Verify: 1.4 passes.
+- [x] 2.5 `slayer/engine/slayer_sql.py`: one method reads a dataset as the statement does (composite resolved);
   `dataset()` and `extended()` use it, `extended()` keeping `paths`, `members`, `member_fields`. Verify: 1.5 passes.
-- [ ] 2.6 `slayer/lang`: every test of a last segment `*` uses `wildcard_ref`; a reference rebuilt from parsed names
+- [x] 2.6 `slayer/lang`: every test of a last segment `*` uses `wildcard_ref`; a reference rebuilt from parsed names
   keeps its quoted flags. Verify: 1.6 passes, and no `parts[-1] == "*"` or `!= "*"` test is left under `slayer/lang`.
 
 ## 3. Verification
 
-- [ ] 3.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and
+- [x] 3.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and
   `poetry run la-arch-check`. Verify: all pass; re-bless any golden pinning a minted alias label.
 - [ ] 3.2 Run the harvest over the tests the issue names. This change merges after DEV-2841: if `origin/main` holds
   DEV-2841, merge it first, and verify the harvest reports no problem at all over those tests. If it does not yet,
   verify against 1.7 that no problem from the six causes is left and none is new, and repeat this task after the
   merge that brings DEV-2841 in, before the PR is declared ready.
-- [ ] 3.3 Check `docs/interfaces/slayer-sql.md` and `slayer/help/content/sql/` for text the six changes make wrong
+- [x] 3.3 Check `docs/interfaces/slayer-sql.md` and `slayer/help/content/sql/` for text the six changes make wrong
   (aliases, `OFFSET`, grouping). Verify: each is updated or confirmed untouched.

@@ -41,8 +41,11 @@ Where each cause sits, on `1154d0c5b`:
    Refusing it would break a statement that runs today.
 4. **`OFFSET 0` is fixed in the converter** `(default)`. Dropping `OFFSET 0` in the generator instead would change SQL
    the GraphQL door and goldens pin.
-5. **A fresh alias only on a case-insensitive repeat of an earlier alias** `(default)`. `lang/result-names` already
-   names the result column; a valid native query never holds such a repeat, so the round trip is unaffected.
+5. **A fresh alias only on a case-insensitive repeat of an earlier alias, or for a stage column reading as a dotted
+   path** `(user)`. `lang/result-names` already names the result column; a valid native query never holds such a repeat, so
+   the round trip is unaffected. A stage column cannot carry such a name until DEV-2962, so a stage the
+   converter emits gives such a column a fresh name instead of breaking statements that run today; the final query
+   keeps its alias.
 6. **`extended()` reuses the reading `dataset()` builds** `(default)`, rather than relaxing the relationship-key
    check for composites: the native engine extends the composite's reading too.
 7. **`lang` uses core's `wildcard_ref`** `(default)` instead of its own test on the last segment.

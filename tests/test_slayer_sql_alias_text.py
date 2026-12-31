@@ -85,8 +85,18 @@ async def test_two_quoted_aliases_that_repeat(scott: SlayerQueryEngine) -> None:
     text = 'SELECT job AS "x(y)", ename AS "X(Y)" FROM scott_model.emp'
     first, second = _aliases(await converted(scott, text))
     assert first == "x(y)"
-    assert second is not None and second.lower() != "x(y)"
+    assert second is not None
+    assert second.lower() != "x(y)"
     assert (await scott.execute_slayer_sql(text)).columns == ["x(y)", "X(Y)_1"]
+
+
+@MODULE_LOOP
+async def test_a_dotted_alias_on_a_stage_column(scott: SlayerQueryEngine) -> None:
+    text = ('WITH s AS (SELECT deptno, SUM(sal) AS "a.b" FROM scott_model.emp GROUP BY deptno) '
+            'SELECT s."a.b" FROM s')
+    response = await scott.execute_slayer_sql(text)
+    assert response.columns == ["a.b"]
+    assert sorted(float(r["a.b"]) for r in response.data) == [8750.0, 9400.0, 10875.0]
 
 
 PRINTED: dict[str, Any] = {

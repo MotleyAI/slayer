@@ -19,7 +19,7 @@ from tests._slayer_sql_fixtures import result_rows
 from tests._slayer_sql_harvest import strict_round_trip
 
 STARS = TableSpec(name="stars", columns=[("id", "INT"), ("amount", "INT")], rows=[(1, 5), (2, 7), (3, 2)])
-#: The orders reach stars 1 and 2 only: the least ``*`` they read is 5, the least of all stars 2.
+#: The orders reach stars 1 and 2 only: the least ``*`` over the join is 5; past the relationship, over every star, 2.
 ORDERS = TableSpec(name="orders", columns=[("id", "INT"), ("star_id", "INT")], rows=[(1, 1), (2, 2), (3, 2)])
 
 
@@ -52,12 +52,14 @@ async def test_an_aggregate_of_the_field_named_star(engine: SlayerQueryEngine) -
     assert await _one(engine, "SELECT count(stars.*) FROM stars") == 3
 
 
-@pytest.mark.parametrize("text", [
-    'SELECT min(orders.stars."*") AS m FROM orders',
-    'SELECT min(s."*") AS m FROM orders o JOIN stars s ON o.star_id = s.id',
-], ids=["past_a_relationship", "over_a_join"])
-async def test_past_a_relationship_and_over_a_join(engine: SlayerQueryEngine, text: str) -> None:
-    assert await _one(engine, text) == 5
+async def test_past_a_relationship(engine: SlayerQueryEngine) -> None:
+    native = await engine.execute({"population": "orders",
+                                   "metrics": [{"metric": 'min(orders.stars."*")', "alias": "m"}]})
+    assert await _one(engine, 'SELECT min(orders.stars."*") AS m FROM orders') == int(native.data[0]["m"]) == 2
+
+
+async def test_over_a_join(engine: SlayerQueryEngine) -> None:
+    assert await _one(engine, 'SELECT min(s."*") AS m FROM orders o JOIN stars s ON o.star_id = s.id') == 5
 
 
 async def test_a_field_named_star_round_trips(engine: SlayerQueryEngine) -> None:

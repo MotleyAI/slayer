@@ -12,7 +12,7 @@ from slayer.core.errors import AggArgumentError, SlayerSqlColumnError
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, Cte, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable, Ref,
     SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlQuery, SqlSelect, StarSource, TableName, UnnestTable,
-    WindowCall, canonical_metric_text, map_refs,
+    WindowCall, canonical_metric_text, map_refs, wildcard_ref,
 )
 from slayer.lang.bind import aggregate_expression
 
@@ -54,7 +54,7 @@ def _row_level(node: Any) -> List[Any]:
 
 
 def _star(node: Any) -> bool:
-    return isinstance(node, StarSource) or (isinstance(node, DottedRef) and node.parts[-1] == "*")
+    return isinstance(node, StarSource) or wildcard_ref(node)
 
 
 def _children(node: Any) -> List[Any]:

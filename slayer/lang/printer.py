@@ -13,7 +13,7 @@ from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
     GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings,
-    canonical_metric_text, parse_expr, render_statement, walk_parsed,
+    canonical_metric_text, parse_expr, render_statement, walk_parsed, wildcard_ref,
 )
 from slayer.lang.lower import looks_aggregate
 
@@ -325,7 +325,7 @@ def _marked(node: Any, calls: List[AggCall], *, mark: str) -> Any:
 def _metric_text(text: str) -> str:
     """A metric that is one dotted reference is ``AGG`` of it."""
     tree = _parsed(text)
-    if isinstance(tree, DottedRef) and not tree.evaluated and tree.parts[-1] != "*":
+    if isinstance(tree, DottedRef) and not tree.evaluated and not wildcard_ref(tree):
         return f"AGG({text})"
     return text
 

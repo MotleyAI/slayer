@@ -58,10 +58,11 @@ async def test_a_relationship_keyed_on_a_composites_field(engine: SlayerQueryEng
 
 
 async def test_a_key_the_composite_does_not_expose(engine: SlayerQueryEngine) -> None:
+    query, text = _native("no_such_field"), _statement("no_such_field")
     with pytest.raises(RelationshipKeyError) as native:
-        await engine.execute(_native("no_such_field"))
+        await engine.execute(query)
     with pytest.raises(RelationshipKeyError) as statement:
-        await engine.execute_slayer_sql(_statement("no_such_field"))
+        await engine.execute_slayer_sql(text)
     assert str(statement.value) == str(native.value)
 
 

@@ -65,7 +65,7 @@ class Native(BaseModel):
                            ("time_dimensions", self.time_dimensions), ("metrics", self.metrics),
                            ("filters", self.filters), ("order", self.order), ("limit", self.limit),
                            ("offset", self.offset)):
-            if value or (key == "limit" and value is not None):
+            if value or (key in ("limit", "offset") and value is not None):
                 out[key] = value
         if not self.distinct and not self.metrics:
             out["distinct_dimension_values"] = False

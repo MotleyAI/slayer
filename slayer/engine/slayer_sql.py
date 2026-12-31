@@ -6,7 +6,7 @@ import contextlib
 import warnings as _python_warnings
 from collections.abc import Generator
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -101,12 +101,8 @@ class StorageCatalog:
         if model.alias:  # the same relation as through the model holding it
             owner = await self.storage.semantic_model_owner(name, model.data_source) or model.data_source
             model = CatalogModel(name=owner, data_source=model.data_source, datasets=[name])
-        dataset = await self.storage.get_dataset(name, data_source=model.data_source)
-        assert dataset is not None, f"{model.name}.{name} lists a dataset storage does not hold"
+        dataset, resolution = await self._reading(name, data_source=model.data_source)
         peers = await self._source_datasets(model.data_source)
-        resolution = await self._composite_resolution(dataset) if is_composite(dataset) else None
-        if resolution is not None:
-            dataset = table_of(resolution)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
                          if declared and m.semantic_model == model.name]
@@ -128,6 +124,15 @@ class StorageCatalog:
             related = incident_dataset_names(dataset=dataset, datasets_by_name=dict(peers))
         return {name: await self.storage.semantic_model_owner(name, data_source) or data_source
                 for name in dict.fromkeys([*(r.to for r in dataset.relationships or []), *related])}
+
+    async def _reading(self, name: str, *, data_source: str) -> Tuple[SlayerDataset, Optional[Resolution]]:
+        """Dataset ``name`` as a statement reads it (a composite resolved), with its resolution if composite."""
+        dataset = await self.storage.get_dataset(name, data_source=data_source)
+        assert dataset is not None, f"{data_source}.{name} names a dataset storage does not hold"
+        if not is_composite(dataset):
+            return dataset, None
+        resolution = await self._composite_resolution(dataset)
+        return table_of(resolution), resolution
 
     async def _composite_resolution(self, dataset: SlayerDataset) -> Resolution:
         loaded = DocumentLoadFailures().skip(await self.storage.load_datasets(data_source=dataset.data_source))
@@ -158,17 +163,17 @@ class StorageCatalog:
                 "types": {n: CAST_TYPES[t] for n, t in types.items() if n in names and t in CAST_TYPES}}
 
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
-        stored = await self.storage.get_dataset(dataset.name, data_source=dataset.data_source)
-        assert stored is not None, f"{dataset.model}.{dataset.name} names a dataset storage does not hold"
+        read, _ = await self._reading(dataset.name, data_source=dataset.data_source)
         native = DatasetExtension.model_validate(extension)
         peers = await self._source_datasets(dataset.data_source)
-        extended = apply_extension_overlay(stored, native)
+        extended = apply_extension_overlay(read, native)
         overlaid = catalog_dataset(extended, model=dataset.model, data_source=dataset.data_source,
                                    model_metrics=dataset.model_metrics,
                                    targets=await self._targets(extended, data_source=dataset.data_source, peers=peers),
                                    datasets=peers)
         heads = [r.name or r.to for r in native.relationships or []]
-        return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads]})
+        return overlaid.model_copy(update={"paths": list(dict.fromkeys([*overlaid.paths, *dataset.paths, *heads])),
+                                           "members": dataset.members, "member_fields": dataset.member_fields})
 
     def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
         return list(stage_names(SlayerQuery.model_validate(query), among=[query_list_entry(s) for s in stages],
