@@ -5,6 +5,7 @@ Flow: SlayerQuery → plan_query() → PlannedQuery → SQLGenerator → SQL →
 
 import asyncio
 import concurrent.futures
+import functools
 import threading
 import contextlib
 import copy
@@ -142,6 +143,7 @@ from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
+    stage_label,
     AnySlayerWarning,
     AssociatedWarningPayload,
     DegenerateReaggregationWarningPayload,
@@ -883,8 +885,7 @@ def _stage_labels(*, stages, displays=None) -> List[str]:
     """Each stage's user-facing pointer; part of the dedup identity (distinguishes same-text stages)."""
     displays = displays or {}
     return [
-        displays[q.name].label if q.name in displays
-        else (f"stage {q.name!r}" if q.name else f"stages[{i}]")
+        displays[q.name].label if q.name in displays else stage_label(name=q.name, index=i)
         for i, q in enumerate(stages)
     ]
 
@@ -1214,6 +1215,20 @@ def _display_value(value: Any, fmt: Optional[NumberFormat]) -> Any:
     return value
 
 
+class _StatementDatasources:
+    """A statement's datasources, each pinned at its first lookup, so all its reads of one share one reading."""
+
+    def __init__(self, storage: StorageBackend, *, pinned: Optional[DatasourceConfig] = None) -> None:
+        self._storage = storage
+        self._found: Dict[str, Optional[DatasourceConfig]] = {} if pinned is None else {pinned.name: pinned}
+
+    async def get(self, name: str) -> Optional[DatasourceConfig]:
+        if name not in self._found:
+            found = await self._storage.get_datasource(name)
+            self._found[name] = found.pinned() if found is not None else None
+        return self._found[name]
+
+
 class _Prepared(BaseModel):
     """DB-free product of ``_prepare_pipeline``; ``sql`` is the final rewritten SQL, ds-fingerprint computed lazily."""
 
@@ -1352,8 +1367,8 @@ def _granularity_conflict_warnings(
 def _plan_label(*, planned: PlannedQuery, index: int, root: Optional[SlayerQuery]) -> str:
     """A planned stage's user-facing pointer (``root`` given for the root plan)."""
     if root is not None:
-        return f"stage {root.name!r}" if root.name else f"stages[{index}]"
-    return planned.stage_schema.label if planned.stage_schema is not None else f"stages[{index}]"
+        return stage_label(name=root.name, index=index)
+    return planned.stage_schema.label if planned.stage_schema is not None else stage_label(name=None, index=index)
 
 
 def _bare_source_name(key: ValueKey) -> Optional[str]:
@@ -1415,6 +1430,10 @@ class SlayerQueryEngine:
         self._policy = policy
         # Column-presence facts; an unconfirmable ``None`` is re-probed, never cached.
         self._column_presence_cache: dict[tuple, bool] = {}
+        # A present column's database type, by its presence-cache key.
+        self._column_db_types: dict[tuple, Optional[str]] = {}
+        # The presence-cache key a table spelling's column check resolved to.
+        self._column_keys: dict[tuple, tuple] = {}
         # Live-schema facts reused by query-time drift attribution.
         self._drift_snapshots = schema_drift.LiveSnapshotCache()
         # Live source-column types a portable definition's undeclared columns read, by table.
@@ -1428,11 +1447,16 @@ class SlayerQueryEngine:
         # Called after each dataset save; empty unless a surface registers one.
         self.save_warning_providers: List[SaveWarningProvider] = []
 
-    async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
+    async def _resolve_unknown_types(
+        self, dataset: SlayerDataset, *, datasources: _StatementDatasources,
+    ) -> SlayerDataset:
         """``dataset`` as a query reads it: only the samples its caller may see, its concept queries rewritten, its
-        unknown field types resolved."""
+        unknown field types resolved over ``datasources``."""
         dataset = await self._read_dataset(profiling.visible_samples(dataset, engine=self))
-        return await self._unknown_types.resolve(dataset, storage=self.storage, client_for=self.client_for)
+        return await self._unknown_types.resolve(
+            dataset, storage=self.storage, datasource_for=datasources.get, client_for=self.client_for,
+            identity_of=lambda ds: "|".join(self._client_identity(ds)),
+        )
 
     async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
         """A stored query-backed ``dataset`` as a query reads it: its concept queries rewritten, then pinned as a saved
@@ -1606,7 +1630,15 @@ class SlayerQueryEngine:
         has_column = await self._has_column(statement=statement, datasource=datasource, policy=self.policy)
         return apply_session_policy(
             statement, sql_dialect=get_dialect(dialect), policy=self.policy, has_column=has_column,
+            column_db_type=lambda scoped, column: self._column_db_type(datasource, scoped=scoped, column=column),
         )
+
+    def _column_db_type(self, datasource: DatasourceConfig, *, scoped: ScopedTable, column: str) -> Optional[str]:
+        """The database type ``_column_present`` found for ``column`` on ``scoped``, else ``None``."""
+        if not self._column_db_types:
+            return None
+        key = self._column_keys.get((self._client_identity(datasource), scoped, column.lower()))
+        return None if key is None else self._column_db_types.get(key)
 
     async def _has_column(
         self, *, statement: Expr, datasource: DatasourceConfig, policy: SessionPolicy,
@@ -1717,6 +1749,7 @@ class SlayerQueryEngine:
             scoped_table.name,
             column,
         )
+        self._column_keys[(key[0], scoped_table, column.lower())] = key
         if key in self._column_presence_cache:
             return self._column_presence_cache[key]
         try:
@@ -1736,9 +1769,11 @@ class SlayerQueryEngine:
             return None
         if not cols:
             return None  # no columns resolved -> cannot confirm
-        names = {c.name.lower() for c in cols}
-        present = column.lower() in names
+        found = next((c for c in cols if c.name.lower() == column.lower()), None)
+        present = found is not None
         self._column_presence_cache[key] = present
+        if found is not None:
+            self._column_db_types[key] = found.db_type
         return present
 
     @classmethod
@@ -2146,11 +2181,15 @@ class SlayerQueryEngine:
         result_order: bool = False,
         type_probe: bool = False,
         definition: bool = False,
+        datasources: Optional[_StatementDatasources] = None,
     ) -> _Rendered:
         """Plan one statement and compose its tree, splicing the stored query-backed datasets
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe; ``definition``, a query-backed
-        dataset's definition, whose root is a stage."""
+        dataset's definition, whose root is a stage; ``datasources``, the caller's lookups to share."""
+        pinned_override = override_datasource.pinned() if override_datasource is not None else None
+        if datasources is None:
+            datasources = _StatementDatasources(self.storage, pinned=pinned_override)
         # Stage names are query-local: mint identities before anything resolves a name.
         entries, stage_displays = localize_stages([*named_queries.values(), query],
                                                   taken=await self._stage_taken(named_queries.values())
@@ -2195,7 +2234,7 @@ class SlayerQueryEngine:
             stage_displays=stage_displays,
             splice_chain=splice_chain,
             now=self._clock(),
-            resolve_types=self._resolve_unknown_types,
+            resolve_types=functools.partial(self._resolve_unknown_types, datasources=datasources),
             failures=failures,
             respelled_spine=respelled_spine,
         )
@@ -2212,7 +2251,7 @@ class SlayerQueryEngine:
         # same-name repoint can't migrate the entry. Resolved here (before Mode-A
         # substitution) because escaping is dialect-aware; safe since substitution
         # never touches ``dataset.data_source``.
-        datasource = override_datasource.pinned() if override_datasource else await self._resolve_datasource(dataset=dataset)
+        datasource = pinned_override or await self._resolve_datasource(dataset=dataset, datasources=datasources)
         dialect = self._dialect_for_type(datasource.type)
         bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
 
@@ -3142,6 +3181,7 @@ class SlayerQueryEngine:
 
     async def _plan_type_probe(
         self, *, stored: SlayerDataset, dataset: SlayerDataset, datasource: DatasourceConfig,
+        datasources: _StatementDatasources,
     ) -> "tuple[PlannedStatement, str, PlannedQuery]":
         """The type probe of ``dataset`` as a statement tree, its dialect and root plan. A query-backed
         ``stored`` dataset is probed by one more stage over its own stages, as run-by-name splices them."""
@@ -3152,7 +3192,7 @@ class SlayerQueryEngine:
             rendered = await self._plan_and_render(
                 query=self._build_type_probe_query(dataset=dataset, population=root_name),
                 named_queries={**named_queries, root_name: main_query.model_copy(update={"name": root_name})},
-                runtime_kwarg={}, prefer_data_source=None, type_probe=True,
+                runtime_kwarg={}, prefer_data_source=None, type_probe=True, datasources=datasources,
             )
             return rendered.built, rendered.dialect, rendered.planned_list[-1]
         # Render a template dataset's Mode-A {var} surfaces from its own
@@ -3165,7 +3205,7 @@ class SlayerQueryEngine:
             runtime_variables={},
             named_queries={},
             now=self._clock(),
-            resolve_types=self._resolve_unknown_types,
+            resolve_types=functools.partial(self._resolve_unknown_types, datasources=datasources),
         )
         dialect = self._dialect_for_type(datasource.type)
         bundle = await self._resolved_bundle(bundle.model_copy(update={
@@ -3199,10 +3239,11 @@ class SlayerQueryEngine:
         # data_source + inner fields) drives datasource + probeable-fields, not
         # a stale stored value.
         dataset = stored
+        datasources = _StatementDatasources(self.storage)
         if stored.source_queries:
             try:
                 # No caller variables here; an undefaulted {var} degrades to {} below.
-                dataset = (await self._query_backed_expansion(dataset=stored)).virtual_dataset()
+                dataset = (await self._query_backed_expansion(dataset=stored, datasources=datasources)).virtual_dataset()
             except QueryBackedCycleError:
                 raise
             except Exception:
@@ -3220,7 +3261,7 @@ class SlayerQueryEngine:
             return {}
 
         try:
-            datasource = await self._resolve_datasource(dataset=dataset)
+            datasource = await self._resolve_datasource(dataset=dataset, datasources=datasources)
         except ValueError:
             return {}
 
@@ -3228,7 +3269,7 @@ class SlayerQueryEngine:
 
         try:
             built, dialect, root = await self._plan_type_probe(
-                stored=stored, dataset=dataset, datasource=datasource,
+                stored=stored, dataset=dataset, datasource=datasource, datasources=datasources,
             )
             # Type probing honours the forced-filter policy too; a policy failure
             # degrades to {} rather than leaking an unscoped probe.
@@ -4342,15 +4383,18 @@ class SlayerQueryEngine:
         dataset: SlayerDataset,
         runtime_kwarg: Optional[Dict[str, Any]] = None,
         prefer_data_source: Optional[str] = None,
+        datasources: Optional[_StatementDatasources] = None,
     ) -> "_QueryBackedExpansion":
         """Plan a query-backed ``dataset``'s stages as a run-by-name statement tree, read as a
-        virtual dataset over its root stage. An undefaulted variable raises, exactly as execution does."""
+        virtual dataset over its root stage; ``datasources``, the caller's lookups to share. An undefaulted variable
+        raises, exactly as execution does."""
         main_query, named_queries = await self._read_stages(dataset, runtime_kwarg=runtime_kwarg or {})
         # No hint by default, so inner resolution uses the priority list — letting
         # ``get_result_column_types`` recover from a stale persisted ``data_source``.
         rendered = await self._plan_and_render(
             query=main_query, named_queries=named_queries, runtime_kwarg=runtime_kwarg or {},
             prefer_data_source=prefer_data_source, splice_chain=(dataset.name,), definition=True,
+            datasources=datasources,
         )
         schema = rendered.planned_list[-1].stage_schema
         assert schema is not None
@@ -4936,17 +4980,21 @@ class SlayerQueryEngine:
             pinned.append(stage)
         return pinned
 
-    async def _resolve_datasource(self, dataset: SlayerDataset) -> DatasourceConfig:
+    async def _resolve_datasource(
+        self, dataset: SlayerDataset, *, datasources: Optional[_StatementDatasources] = None,
+    ) -> DatasourceConfig:
+        """``dataset``'s datasource as ``datasources`` (else a fresh lookup) pinned it for the statement."""
+        datasources = datasources or _StatementDatasources(self.storage)
         ds_name = dataset.data_source
         if not ds_name:
             raise ValueError(
                 f"Dataset '{dataset.name}' has no data_source configured. "
                 f"Set data_source on the dataset or ensure the source dataset has one."
             )
-        ds = await self.storage.get_datasource(ds_name)
+        ds = await datasources.get(ds_name)
         if ds is None:
             raise ValueError(f"Datasource '{ds_name}' not found for dataset '{dataset.name}'")
-        return ds.pinned()  # one statement reads the environment once
+        return ds
 
     @staticmethod
     def _dialect_for_type(ds_type: Optional[str]) -> str:

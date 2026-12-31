@@ -47,8 +47,8 @@ from slayer.engine.cardinality.unrelated import crosses_product_hop
 from slayer.engine.population.anchors import anchor_route, explicit_spellings
 
 __all__ = [
-    "Frame", "ReadNotice", "anchored_spelling", "collect_read_notices", "home_frame", "home_reach", "home_read",
-    "lowered_read", "outside_aggregates", "product_anchors", "reads_the_spine",
+    "Frame", "ReadNotice", "alias_behind", "anchored_spelling", "collect_read_notices", "home_frame", "home_reach",
+    "home_read", "lowered_read", "outside_aggregates", "product_anchors", "reads_the_spine",
 ]
 
 _KeyT = TypeVar("_KeyT", bound=ValueKey)
@@ -93,6 +93,23 @@ def home_frame(
         return host, home_path
     frame = datasets_by_name.get(framed)
     return None if frame is None else (frame, home_path[1:])
+
+
+def alias_behind(
+    frame: Frame, *, datasets_by_name: Dict[str, SlayerDataset],
+) -> Optional[Tuple[SlayerDataset, KeyPath]]:
+    """The rows of the last alias (semantics Axiom 16) the home's path from its frame leaves, and the path back to
+    them from the home; ``None`` for a home no alias lies before."""
+    reader, path = frame
+    chain = follow(root=reader, path=path, datasets_by_name=datasets_by_name)
+    if not chain or any(e.product is not None for e in chain):
+        return None
+    passed = [reader, *(datasets_by_name.get(e.to) for e in chain[:-1])]
+    for i in range(len(passed) - 1, -1, -1):
+        rows = passed[i]
+        if rows is not None and rows.alias_key is not None and not rows.joint_members:
+            return rows, tuple(reverse_token(e) for e in reversed(chain[i:]))
+    return None
 
 
 def _read_leaf(

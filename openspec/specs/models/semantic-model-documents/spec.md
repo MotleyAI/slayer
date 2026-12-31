@@ -515,93 +515,6 @@ A stored document whose YAML or JSON text repeats an explicit mapping key, at an
 - **WHEN** a document's text saved through SLayer repeats the key `name` in a field
 - **THEN** the save fails with a typed error naming `name` and its line, and the stored document is unchanged
 
-### Requirement: The native validity check agrees with upstream's validator
-SLayer's validity check SHALL report a document invalid exactly when the vendored upstream `validation/validate.py` reports an error for it, on every sqlglot version SLayer supports, at load and at save alike, including:
-- In a dataset-scoped `OSSIE_SQL_2026` metric, `AGG` SHALL be valid only as `AGG(source.measure)`: a single column argument qualified by `source` in any case, with no further qualifier, no `*`, a non-empty name and no `FILTER` clause, in a dataset that declares no field named `source`. Any other `AGG` call there SHALL be an error stating that `AGG` in a dataset-scoped metric takes a single `source.measure` reference; a `FILTER` clause and a field named `source` SHALL each be an error stating that cause.
-- `AGG` in a field expression SHALL be an error stating that `AGG` is allowed only in metrics, as `AGG(dataset.metric)` in a model-scoped metric and `AGG(source.measure)` in a dataset-scoped metric.
-- An alias at the root of an expression (`a AS b`, `a b`) SHALL be an error in every dialect the check parses.
-- Only the top-level `sql` is `OSSIE_SQL_2026`. A `nonportable_dialects` entry is opaque whatever its dialect, `OSSIE_SQL_2026` included: no rule for `OSSIE_SQL_2026` below SHALL check it, and an entry of a dialect the check does not parse SHALL be reported as a warning that its expressions went unchecked, never as an error.
-- In a dataset-scoped metric, a qualifier other than `source` in the top-level `sql` SHALL be an error naming the metric and the qualifier; in a non-portable entry, a qualifier that is a declared field of the dataset, or a path starting with `source`, SHALL be accepted, and any other qualifier (one naming a dataset the document declares, or a name it does not declare) SHALL be a warning naming the metric and the qualifier, never an error.
-- In `OSSIE_SQL_2026` (the top-level `sql`), each of these SHALL be an error naming the construct: `INTERVAL`, an `IN` list with no value, an alias nested in the expression, `DISTINCT` without an argument, a `::` cast, a `[...]` array or subscript, a `{...}` literal, a `?`, `:name` or `@name` parameter, `LIKE ... ESCAPE`, and a `*` or `t.*` outside a function call. Other dialects SHALL be unaffected by these.
-- An `OSSIE_SQL_2026` field or metric expression that is a query SHALL be an error with upstream's message stating what made it one: a `SELECT` the text writes, a set operation, a `VALUES` list, a projection list, a clause (`FROM`, `WHERE`, `GROUP BY`, …), or a subquery anywhere in the expression (`EXISTS (SELECT …)` and `x IN (SELECT …)` included). An aggregate's `FILTER (WHERE …)` and a window's `PARTITION BY`, `ORDER BY` and frame SHALL NOT count as clauses. Other dialects SHALL be unaffected.
-- In an `OSSIE_SQL_2026` field expression, an aggregate call without an `OVER` clause SHALL be an error naming each such function once, in order, and stating that a field expression is scalar. An aggregate in a window's `PARTITION BY` or `ORDER BY`, or in the windowed call's argument, counts as having no `OVER` clause. `AGG` stays with the `AGG` rule, and a call inside a subquery is not checked. Other dialects SHALL be unaffected.
-- In `OSSIE_SQL_2026`, comparisons SHALL NOT chain: a comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`), an `IS` test, an `IN` test, a `BETWEEN` test or a `LIKE` / `ILIKE` test whose operand is itself one of these, unparenthesised, SHALL be an error with upstream's message stating that comparisons do not chain and to parenthesize each comparison. Comparisons that are separate arguments, list elements or partition keys (`COALESCE(x > 0, y > 0)`, `PARTITION BY a > 0, b > 0`), or that are joined by `AND` / `OR`, SHALL NOT count as chained. Other dialects SHALL be unaffected.
-- Every line of the vendored `compliance/expressions/valid.txt` SHALL pass the syntax check of an `OSSIE_SQL_2026` expression, and every line of `invalid.txt` SHALL fail it.
-
-A stored document that a tightened rule makes invalid SHALL be unloadable with that error, per `models/document-isolation`; SLayer SHALL NOT rewrite the expression.
-
-#### Scenario: A source-measure call is accepted
-- **WHEN** a dataset-scoped metric's `sql` is `COALESCE(AGG(source.revenue), 0) - AGG(source.refunds)`
-- **THEN** the document is valid
-
-#### Scenario: AGG of a field in a dataset metric is refused
-- **WHEN** a dataset-scoped metric `orders.revenue_total` has `sql: AGG(total_usd)` where `total_usd` is a field
-- **THEN** the document is invalid with an error naming `orders.revenue_total` and stating that `AGG` in a dataset-scoped metric takes a single `source.measure` reference
-
-#### Scenario: A field named source blocks source measures
-- **WHEN** dataset `orders` declares a field named `source` and a metric with `sql: AGG(source.revenue)`
-- **THEN** the document is invalid with an error stating that the dataset declares a field named `source`
-
-#### Scenario: Vendor dialects are unaffected
-- **WHEN** a dataset-scoped metric has only the entry `{dialect: SNOWFLAKE, expression: "AGG(total_usd)"}` and a field has only `{dialect: POSTGRES, expression: "order_date + INTERVAL '7 days'"}`
-- **THEN** the document is valid
-
-#### Scenario: Portable INTERVAL is refused
-- **WHEN** a field has `sql: order_date + INTERVAL '7 days'`
-- **THEN** the document is invalid with an error stating that `INTERVAL` is not part of `OSSIE_SQL_2026`
-
-#### Scenario: An aggregate in a field is refused
-- **WHEN** a field `revenue` has `sql: SUM(amount)`, and separately `sql: amount / SUM(amount) OVER ()`
-- **THEN** the first document is invalid with an error stating that `revenue` calls SUM without an OVER clause in a field expression, and the second is valid
-
-#### Scenario: Both sqlglot shapes of AGG are checked
-- **WHEN** the same document with a model-scoped metric `AGG(nope)` is checked with `AGG` parsed as a generic function call and as sqlglot's dedicated `AGG` node
-- **THEN** both checks report the same error for `AGG(nope)`
-
-#### Scenario: An alias root is refused in a vendor dialect
-- **WHEN** a field has only the entry `{dialect: SNOWFLAKE, expression: "amount AS total"}`, and another only `{dialect: POSTGRES, expression: "price quantity"}`
-- **THEN** each document is invalid with an error stating that an expression was expected and an alias found, while `{dialect: SNOWFLAKE, expression: "CAST(amount AS NUMBER)"}` is valid
-
-#### Scenario: Vendor syntax in portable sql is refused
-- **WHEN** a field has `sql` `amount::int`, `tags[1]`, `ARRAY[1, 2]`, `{'a': 1}`, `:start_date`, `@start_date`, `?`, `name LIKE 'a!%' ESCAPE '!'`, `*` or `orders.*`
-- **THEN** each document is invalid with an error naming the construct, the `::` one saying to write `CAST(x AS type)`, while `COUNT(*)`, `CAST(amount AS INT)` and `ARRAY(1, 2)` are valid
-
-#### Scenario: The same vendor syntax in a dialect entry is accepted
-- **WHEN** a field has only the entry `{dialect: POSTGRES, expression: "amount::int"}`
-- **THEN** the document is valid
-
-#### Scenario: A query in portable sql is refused
-- **WHEN** a metric's `sql` is `SELECT a FROM t`, `SELECT SUM(amount)`, `SUM(amount) FROM orders`, `SUM(amount), SUM(qty)`, `SUM(amount) UNION SELECT 1`, `amount > (SELECT AVG(amount) FROM orders)`, `EXISTS (SELECT 1 FROM orders)` or `status IN (SELECT status FROM orders)`
-- **THEN** each document is invalid with the error upstream's validator reports for it, and SLayer's verdict on each agrees with upstream's
-
-#### Scenario: Expression modifiers are not clauses
-- **WHEN** a metric's `sql` is `SUM(amount) FILTER (WHERE status = 'paid')`, and a field's `sql` is `SUM(amount) OVER (PARTITION BY status ORDER BY order_id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)`
-- **THEN** both documents are valid
-
-#### Scenario: A released document with a tightened construct is unloadable
-- **WHEN** a document stored by 2.1 holds a field with `sql: amount::int`
-- **THEN** the document is unloadable with the `::` error naming the field, its text is unchanged, and the datasource's other documents and datasets load
-
-#### Scenario: An OSSIE_SQL_2026 entry is opaque to the portable rules
-- **WHEN** a field has only the entry `{dialect: OSSIE_SQL_2026, expression: "a::int"}`, and a dataset-scoped metric has only the entry `{dialect: OSSIE_SQL_2026, expression: "AGG(total_usd)"}`
-- **THEN** each document is valid, with a warning that the `OSSIE_SQL_2026` entries went unchecked
-
-#### Scenario: A vendor metric qualifier is a warning
-- **WHEN** dataset `orders` declares a metric `total` with only the entry `{dialect: DATABRICKS, expression: "SUM(custmers.id)"}`, and separately one with only `{dialect: DATABRICKS, expression: "SUM(customers.id)"}` where `customers` is a declared dataset
-- **THEN** both documents are valid, each with a warning naming `orders.total` and the qualifier, and the same expressions as the top-level `sql` are errors
-
-#### Scenario: Chained comparisons in portable sql are refused
-- **WHEN** a field has `sql` `a = b = c`, `FALSE = NULL IS NULL`, `x NOT IN (1, 2) = TRUE`, `x NOT BETWEEN 1 AND 2 = TRUE`, `x IS NOT NULL = TRUE` or `x = y NOT IN (1, 2)`
-- **THEN** each document is invalid with an error stating that comparisons do not chain, and SLayer's verdict on each agrees with upstream's
-
-#### Scenario: Parenthesised and separate comparisons are accepted
-- **WHEN** a field has `sql` `(a = b) = c`, `FALSE = (NULL IS NULL)`, `(x IS NOT NULL) = TRUE`, `COALESCE(x > 0, y > 0)` or `IF(x IS NULL, y IS NULL, FALSE)`, and a metric's `sql` is `SUM(x) OVER (PARTITION BY a > 0, b > 0)`
-- **THEN** each document is valid
-
-#### Scenario: A chained comparison in a dialect entry is accepted
-- **WHEN** a field has only the entry `{dialect: DUCKDB, expression: "a = b = c"}`
-- **THEN** the document is valid
-
 ### Requirement: Portable SQL SLayer writes is valid OSSIE_SQL_2026
 Every `OSSIE_SQL_2026` text SLayer writes — a field or metric expression saved through the dataset tools or `edit_semantic_model`, a model-scoped metric saved through SLayer, a document `slayer import-osi` upgrades from an earlier shape, and every portable `sql` the exporter emits — SHALL pass the native validity check. `INTERVAL` arithmetic SHALL be written as `DATEADD(<unit>, <n>, <expr>)`, a subtraction as a negative `<n>`, and a chain as nested calls, with the same meaning; queries SHALL keep accepting `INTERVAL`. Document text SLayer does not rewrite SHALL be kept byte for byte.
 
@@ -859,3 +772,163 @@ A stored or submitted semantic-model document already in the current form SHALL 
 #### Scenario: Every current-form document is a fixed point of the upgrade
 - **WHEN** the in-memory upgrade runs over every Ossie corpus document and every document of the format-freeze corpus
 - **THEN** it returns each document unchanged
+
+### Requirement: A mapping key always reads as a string
+Every YAML text SLayer owns SHALL read an untagged plain scalar mapping key as its own text, at any depth. That covers stored documents and datasets, query-backed datasets, the CLI's dataset and metrics files, datasource configs, the datasource priority file, memory front matter and legacy memory rows. A quoted key SHALL read as its text, and the `<<` merge key SHALL keep its merge meaning. A key carrying an explicit non-string tag SHALL make the text unreadable, with the error naming the key's line. Duplicate-key detection SHALL compare keys under this rule. Mapping values SHALL keep YAML 1.1 typing. Text that holds the same data SHALL load equal whether it is stored as YAML or as JSON. Inside a vendor payload this deliberately diverges from upstream Ossie's PyYAML loader; every Ossie-level key is a schema property, so core content reads the same under both.
+
+#### Scenario: A composite with a bare `on:` from a CLI file
+- **WHEN** `slayer datasets create` reads a file declaring a composite dataset whose member reads `{dataset: profiles, on: {id: id}}`
+- **THEN** the dataset is saved, and its member's join reads `id = id`
+
+#### Scenario: A hand-edited stored composite with a bare `on:`
+- **WHEN** a stored dataset file in a YAML store is edited by hand so that a composite member reads `on: {id: customer_id}`
+- **THEN** `get_dataset` returns the dataset with that member's join
+
+#### Scenario: A joined relation with a bare `on:` in a query-backed dataset
+- **WHEN** a stored query-backed dataset's population joins `{type: inner, dataset: customers, alias: c, on: "o.customer_id = c.id"}`
+- **THEN** the dataset loads, and its population joins `customers` on `o.customer_id = c.id`
+
+#### Scenario: A joined relation with a bare `on:` in a memory's query
+- **WHEN** a stored memory's front matter attaches a query whose population joins a relation with a bare `on:` key
+- **THEN** the memory loads with that query's join condition intact
+
+#### Scenario: A binding for a field named `no`
+- **WHEN** a document binds `{no: order_no}` and is saved and loaded again
+- **THEN** the loaded binding maps `no` to `order_no`
+
+#### Scenario: YAML and SQLite forms of one document
+- **WHEN** one document containing the keys `on`, `no`, `2024` and `null` is saved to a YAML store and to a SQLite store
+- **THEN** loading it from each store yields equal data, with all four keys as strings
+
+#### Scenario: A bare and a quoted `on` in one mapping
+- **WHEN** a document's mapping holds both `on:` and `'on':`
+- **THEN** the document is refused as repeating the key `on`, naming both lines
+
+#### Scenario: `on` and `true` in one mapping
+- **WHEN** a document's mapping holds both `on:` and `true:`
+- **THEN** it loads with two distinct keys, `on` and `true`
+
+#### Scenario: A datasource config that repeats a key
+- **WHEN** a YAML store's datasource config holds both `host:` and `'host':`
+- **THEN** the datasource is treated as an unreadable config, as invalid YAML is
+
+#### Scenario: A key with an explicit non-string tag
+- **WHEN** a document's mapping holds the key `!!int 1`
+- **THEN** the document is refused as unreadable, the error naming the key's line and saying that a mapping key must be a string
+
+#### Scenario: A merge key still merges
+- **WHEN** a document's mapping holds `<<: *base`
+- **THEN** the mapping holds `base`'s keys, as before
+
+#### Scenario: A value keeps YAML 1.1 typing
+- **WHEN** a document's mapping holds `flag: on`
+- **THEN** `flag` reads as `true`
+
+### Requirement: SLayer quotes a key a YAML 1.1 reader would retype
+Every YAML text SLayer writes SHALL quote any mapping key whose plain spelling a YAML 1.1 reader would read as something other than that string. A key the text already quotes SHALL stay quoted.
+
+#### Scenario: An edit adding the key `on`
+- **WHEN** an edit adds the key `on` to a stored document
+- **THEN** the stored text writes the key quoted, and a plain YAML 1.1 reader reads it as the string `on`
+
+#### Scenario: A new document holding the key `no`
+- **WHEN** SLayer writes a new stored document holding the key `no`
+- **THEN** the stored text writes the key quoted
+
+### Requirement: An edit sees what a load reads
+An edit of YAML text SLayer owns SHALL act on exactly the data a load of that text yields, keys and values alike, including when the same text is edited repeatedly. Keys and lines the edit does not change SHALL keep their text.
+
+#### Scenario: A value an edit reads
+- **WHEN** an edit reads the value of `flag: on` in a document
+- **THEN** it sees `true`
+
+#### Scenario: An edit leaves untouched keys as written
+- **WHEN** only the `description` of a document holding the keys `2024:` and `null:` is edited
+- **THEN** the lines holding `2024:` and `null:` are unchanged, and the reloaded document differs from the original only in `description`
+
+#### Scenario: Consecutive edits of one text
+- **WHEN** a document holding the keys `on`, `2024` and `null`, the value `flag: on` and a `<<` merge is edited twice in a row
+- **THEN** the second edit sees exactly what a load of the first edit's result yields, and no key is added twice
+
+### Requirement: SLayer's validity check agrees with upstream's validator
+SLayer's validity check SHALL report a document invalid exactly when the vendored upstream `validation/validate.py` reports an error for it, on every sqlglot version SLayer supports, at load and at save alike, including:
+- In a dataset-scoped `OSSIE_SQL_2026` metric, `AGG` SHALL be valid only as `AGG(source.measure)`: a single column argument qualified by `source` in any case, with no further qualifier, no `*`, a non-empty name and no `FILTER` clause, in a dataset that declares no field named `source`. Any other `AGG` call there SHALL be an error stating that `AGG` in a dataset-scoped metric takes a single `source.measure` reference; a `FILTER` clause and a field named `source` SHALL each be an error stating that cause.
+- `AGG` in a field expression SHALL be an error stating that `AGG` is allowed only in metrics, as `AGG(dataset.metric)` in a model-scoped metric and `AGG(source.measure)` in a dataset-scoped metric.
+- An alias at the root of an expression (`a AS b`, `a b`) SHALL be an error in every dialect the check parses.
+- Only the top-level `sql` is `OSSIE_SQL_2026`. A `nonportable_dialects` entry is opaque whatever its dialect, `OSSIE_SQL_2026` included: no rule for `OSSIE_SQL_2026` below SHALL check it, and an entry of a dialect the check does not parse SHALL be reported as a warning that its expressions went unchecked, never as an error.
+- In a dataset-scoped metric, a qualifier other than `source` in the top-level `sql` SHALL be an error naming the metric and the qualifier; in a non-portable entry, a qualifier that is a declared field of the dataset, or a path starting with `source`, SHALL be accepted, and any other qualifier (one naming a dataset the document declares, or a name it does not declare) SHALL be a warning naming the metric and the qualifier, never an error.
+- In `OSSIE_SQL_2026` (the top-level `sql`), each of these SHALL be an error naming the construct: `INTERVAL`, an `IN` list with no value, an alias nested in the expression, `DISTINCT` without an argument, a `::` cast, a `[...]` array or subscript, a `{...}` literal, a `?`, `:name` or `@name` parameter, `LIKE ... ESCAPE`, and a `*` or `t.*` outside a function call. Other dialects SHALL be unaffected by these.
+- An `OSSIE_SQL_2026` field or metric expression that is a query SHALL be an error with upstream's message stating what made it one: a `SELECT` the text writes, a set operation, a `VALUES` list, a projection list, a clause (`FROM`, `WHERE`, `GROUP BY`, …), or a subquery anywhere in the expression (`EXISTS (SELECT …)` and `x IN (SELECT …)` included). An aggregate's `FILTER (WHERE …)` and a window's `PARTITION BY`, `ORDER BY` and frame SHALL NOT count as clauses. Other dialects SHALL be unaffected.
+- In an `OSSIE_SQL_2026` field expression, an aggregate call without an `OVER` clause SHALL be an error naming each such function once, in order, and stating that a field expression is scalar. An aggregate in a window's `PARTITION BY` or `ORDER BY`, or in the windowed call's argument, counts as having no `OVER` clause. `AGG` stays with the `AGG` rule, and a call inside a subquery is not checked. Other dialects SHALL be unaffected.
+- In `OSSIE_SQL_2026`, comparisons SHALL NOT chain: a comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`), an `IS` test, an `IN` test, a `BETWEEN` test or a `LIKE` / `ILIKE` test whose operand is itself one of these, unparenthesised, SHALL be an error with upstream's message stating that comparisons do not chain and to parenthesize each comparison. Comparisons that are separate arguments, list elements or partition keys (`COALESCE(x > 0, y > 0)`, `PARTITION BY a > 0, b > 0`), or that are joined by `AND` / `OR`, SHALL NOT count as chained. Other dialects SHALL be unaffected.
+- Every line of the vendored `compliance/expressions/valid.txt` SHALL pass the syntax check of an `OSSIE_SQL_2026` expression, and every line of `invalid.txt` SHALL fail it.
+
+A stored document that a tightened rule makes invalid SHALL be unloadable with that error, per `models/document-isolation`; SLayer SHALL NOT rewrite the expression.
+
+#### Scenario: A source-measure call is accepted
+- **WHEN** a dataset-scoped metric's `sql` is `COALESCE(AGG(source.revenue), 0) - AGG(source.refunds)`
+- **THEN** the document is valid
+
+#### Scenario: AGG of a field in a dataset metric is refused
+- **WHEN** a dataset-scoped metric `orders.revenue_total` has `sql: AGG(total_usd)` where `total_usd` is a field
+- **THEN** the document is invalid with an error naming `orders.revenue_total` and stating that `AGG` in a dataset-scoped metric takes a single `source.measure` reference
+
+#### Scenario: A field named source blocks source measures
+- **WHEN** dataset `orders` declares a field named `source` and a metric with `sql: AGG(source.revenue)`
+- **THEN** the document is invalid with an error stating that the dataset declares a field named `source`
+
+#### Scenario: Vendor dialects are unaffected
+- **WHEN** a dataset-scoped metric has only the entry `{dialect: SNOWFLAKE, expression: "AGG(total_usd)"}` and a field has only `{dialect: POSTGRES, expression: "order_date + INTERVAL '7 days'"}`
+- **THEN** the document is valid
+
+#### Scenario: Portable INTERVAL is refused
+- **WHEN** a field has `sql: order_date + INTERVAL '7 days'`
+- **THEN** the document is invalid with an error stating that `INTERVAL` is not part of `OSSIE_SQL_2026`
+
+#### Scenario: An aggregate in a field is refused
+- **WHEN** a field `revenue` has `sql: SUM(amount)`, and separately `sql: amount / SUM(amount) OVER ()`
+- **THEN** the first document is invalid with an error stating that `revenue` calls SUM without an OVER clause in a field expression, and the second is valid
+
+#### Scenario: An alias root is refused in a vendor dialect
+- **WHEN** a field has only the entry `{dialect: SNOWFLAKE, expression: "amount AS total"}`, and another only `{dialect: POSTGRES, expression: "price quantity"}`
+- **THEN** each document is invalid with an error stating that an expression was expected and an alias found, while `{dialect: SNOWFLAKE, expression: "CAST(amount AS NUMBER)"}` is valid
+
+#### Scenario: Vendor syntax in portable sql is refused
+- **WHEN** a field has `sql` `amount::int`, `tags[1]`, `ARRAY[1, 2]`, `{'a': 1}`, `:start_date`, `@start_date`, `?`, `name LIKE 'a!%' ESCAPE '!'`, `*` or `orders.*`
+- **THEN** each document is invalid with an error naming the construct, the `::` one saying to write `CAST(x AS type)`, while `COUNT(*)`, `CAST(amount AS INT)` and `ARRAY(1, 2)` are valid
+
+#### Scenario: The same vendor syntax in a dialect entry is accepted
+- **WHEN** a field has only the entry `{dialect: POSTGRES, expression: "amount::int"}`
+- **THEN** the document is valid
+
+#### Scenario: A query in portable sql is refused
+- **WHEN** a metric's `sql` is `SELECT a FROM t`, `SELECT SUM(amount)`, `SUM(amount) FROM orders`, `SUM(amount), SUM(qty)`, `SUM(amount) UNION SELECT 1`, `amount > (SELECT AVG(amount) FROM orders)`, `EXISTS (SELECT 1 FROM orders)` or `status IN (SELECT status FROM orders)`
+- **THEN** each document is invalid with the error upstream's validator reports for it, and SLayer's verdict on each agrees with upstream's
+
+#### Scenario: Expression modifiers are not clauses
+- **WHEN** a metric's `sql` is `SUM(amount) FILTER (WHERE status = 'paid')`, and a field's `sql` is `SUM(amount) OVER (PARTITION BY status ORDER BY order_id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)`
+- **THEN** both documents are valid
+
+#### Scenario: A released document with a tightened construct is unloadable
+- **WHEN** a document stored by 2.1 holds a field with `sql: amount::int`
+- **THEN** the document is unloadable with the `::` error naming the field, its text is unchanged, and the datasource's other documents and datasets load
+
+#### Scenario: An OSSIE_SQL_2026 entry is opaque to the portable rules
+- **WHEN** a field has only the entry `{dialect: OSSIE_SQL_2026, expression: "a::int"}`, and a dataset-scoped metric has only the entry `{dialect: OSSIE_SQL_2026, expression: "AGG(total_usd)"}`
+- **THEN** each document is valid, with a warning that the `OSSIE_SQL_2026` entries went unchecked
+
+#### Scenario: A vendor metric qualifier is a warning
+- **WHEN** dataset `orders` declares a metric `total` with only the entry `{dialect: DATABRICKS, expression: "SUM(custmers.id)"}`, and separately one with only `{dialect: DATABRICKS, expression: "SUM(customers.id)"}` where `customers` is a declared dataset
+- **THEN** both documents are valid, each with a warning naming `orders.total` and the qualifier, and the same expressions as the top-level `sql` are errors
+
+#### Scenario: Chained comparisons in portable sql are refused
+- **WHEN** a field has `sql` `a = b = c`, `FALSE = NULL IS NULL`, `x NOT IN (1, 2) = TRUE`, `x NOT BETWEEN 1 AND 2 = TRUE`, `x IS NOT NULL = TRUE` or `x = y NOT IN (1, 2)`
+- **THEN** each document is invalid with an error stating that comparisons do not chain, and SLayer's verdict on each agrees with upstream's
+
+#### Scenario: Parenthesised and separate comparisons are accepted
+- **WHEN** a field has `sql` `(a = b) = c`, `FALSE = (NULL IS NULL)`, `(x IS NOT NULL) = TRUE`, `COALESCE(x > 0, y > 0)` or `IF(x IS NULL, y IS NULL, FALSE)`, and a metric's `sql` is `SUM(x) OVER (PARTITION BY a > 0, b > 0)`
+- **THEN** each document is valid
+
+#### Scenario: A chained comparison in a dialect entry is accepted
+- **WHEN** a field has only the entry `{dialect: DUCKDB, expression: "a = b = c"}`
+- **THEN** the document is valid

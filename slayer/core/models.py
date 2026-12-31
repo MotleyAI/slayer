@@ -1400,7 +1400,8 @@ class RowRepetition(BaseModel):
     rules: tuple[tuple[str, frozenset[str]], ...] = ()
     joins: dict[str, str] = {}
 
-    def _reached(self, read: frozenset[str]) -> set[str]:
+    def closure(self, read: frozenset[str]) -> frozenset[str]:
+        """The aliases ``read`` pin, themselves included: each matched at most once per combination of their rows."""
         reached = set(read)
         grew = True
         while grew:
@@ -1409,17 +1410,17 @@ class RowRepetition(BaseModel):
                 if alias not in reached and by <= reached:
                     reached.add(alias)
                     grew = True
-        return reached
+        return frozenset(reached)
 
     def repeated(self, read: frozenset[str]) -> RepeatedRows | None:
         """How rows of the aliases ``read`` may be repeated: ``None`` when every other alias matches at most one."""
         if not read:
             return None
-        reached = self._reached(read)
+        reached = self.closure(read)
         other = next((a for a in self.aliases if a not in reached), None)
         if other is None:
             return None
-        alias = next((a for a in self.aliases if a in read and len(self._reached(frozenset({a}))) < len(self.aliases)),
+        alias = next((a for a in self.aliases if a in read and len(self.closure(frozenset({a}))) < len(self.aliases)),
                      next(a for a in self.aliases if a in read))
         joined = other if other in self.joins else alias
         return RepeatedRows(alias=alias, joined=joined, condition=self.joins.get(joined, ""))
@@ -2662,6 +2663,18 @@ class SlayerDataset(DatasetPart):
     def carried_rows(self) -> tuple["SlayerDataset", ...]:
         """The rows of each carried alias, read beside this dataset."""
         return self._carried_rows
+
+    @property
+    def all_carried_rows(self) -> tuple["SlayerDataset", ...]:
+        """``carried_rows``, and the rows those carry in turn."""
+        out: dict[str, SlayerDataset] = {}
+        frontier = list(self._carried_rows)
+        while frontier:
+            rows = frontier.pop(0)
+            if rows.name not in out:
+                out[rows.name] = rows
+                frontier.extend(rows.carried_rows)
+        return tuple(out.values())
 
     @property
     def shadowed_metrics(self) -> frozenset[str]:

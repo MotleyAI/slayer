@@ -43,6 +43,8 @@ class CatalogRelationship(BaseModel):
     to_columns: List[str]
     cardinality: Optional[str] = None
     description: Optional[str] = None
+    #: ``name`` is the relationship's own; else its target's.
+    named: bool = True
 
 
 class CatalogDataset(BaseModel):
@@ -61,6 +63,8 @@ class CatalogDataset(BaseModel):
     #: Each field in order, as discovery lists it.
     listed: List[CatalogField] = []
     relationships: List[CatalogRelationship] = []
+    #: Every relationship a path follows from the relation, from either end, oriented from it; never listed.
+    traversal: List[CatalogRelationship] = []
     description: Optional[str] = None
     hidden: bool = False
     #: Defined by SQL text or by queries, not read from one table.
@@ -117,4 +121,8 @@ class CatalogResolver(Protocol):
     async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
         """Raise the native unknown-function error, unplaced, when no callable of ``data_source`` (of every
         datasource when ``None``) has ``name``."""
+        ...
+
+    async def granularities(self, data_source: str) -> List[str]:
+        """The names of the granularities ``data_source`` defines."""
         ...

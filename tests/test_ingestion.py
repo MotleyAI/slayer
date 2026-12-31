@@ -261,9 +261,9 @@ class TestBaseColumnsFallback:
         )
 
         (sql,) = engine.statements
-        # The payload stays inside ONE quoted identifier, its backticks doubled.
+        # The payload stays inside ONE quoted identifier, its backticks escaped.
         assert (
-            "FROM `evil`` UNION SELECT 1,2 FROM ``x`.INFORMATION_SCHEMA.COLUMNS"
+            "FROM `evil\\` UNION SELECT 1,2 FROM \\`x`.INFORMATION_SCHEMA.COLUMNS"
             in sql
         ), sql
         assert len(list(sqlglot.parse_one(sql, read="bigquery").find_all(exp.Table))) == 1
@@ -629,11 +629,11 @@ class TestSaTypeToDataTypeIntDouble:
     def test_tsql_ntext_maps_to_text(self) -> None:
         assert _sa_type_to_data_type(NTEXT()) is DataType.STRING
 
-    def test_tsql_money_maps_to_double(self) -> None:
-        assert _sa_type_to_data_type(MONEY()) is DataType.FLOAT
+    def test_tsql_money_maps_to_decimal(self) -> None:
+        assert _sa_type_to_data_type(MONEY()) is DataType.DECIMAL
 
-    def test_tsql_smallmoney_maps_to_double(self) -> None:
-        assert _sa_type_to_data_type(SMALLMONEY()) is DataType.FLOAT
+    def test_tsql_smallmoney_maps_to_decimal(self) -> None:
+        assert _sa_type_to_data_type(SMALLMONEY()) is DataType.DECIMAL
 
     def test_tsql_bit_maps_to_boolean(self) -> None:
         assert _sa_type_to_data_type(BIT()) is DataType.BOOLEAN

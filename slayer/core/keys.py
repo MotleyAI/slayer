@@ -70,7 +70,7 @@ from slayer.core.time_points import parse_temporal_value
 # prefix; a source dataset may not declare a real field with it during regroup.
 REGROUP_LEAF_PREFIX = "__regroup__"
 
-HopKind = Literal["anchor", "spine", "product", "correlation"]
+HopKind = Literal["anchor", "spine", "product", "correlation", "rows"]
 
 
 class Hop(BaseModel, frozen=True):
@@ -78,10 +78,13 @@ class Hop(BaseModel, frozen=True):
 
     ``anchor``: an aggregation's frame, reached by no join; ``spine``: the time spine while a declared name shadows
     its own; ``product``: an unrelated dataset while a relationship shares its spelling; ``correlation``: the one-row
-    relation a semi join's hops correlate through (a join alias only)."""
+    relation a semi join's hops correlate through (a join alias only); ``rows``: a stage's rows, walked back into
+    over an edge the stage inherits (a dataset may share the stage's spelling)."""
 
     kind: HopKind
     target: str
+    #: A ``rows`` hop's spelling in a reference: its stage's.
+    shown: Optional[str] = None
 
     def __repr__(self) -> str:
         return f"Hop({self.kind}:{self.target})"
@@ -137,6 +140,8 @@ def display_token(token: PathToken) -> str:
         return token
     if token.kind == "correlation":
         return _CORRELATION_DISPLAY
+    if token.kind == "rows":
+        return token.shown or token.target
     return _PRODUCT_DISPLAY + token.target if token.kind == "product" else token.target
 
 
@@ -1150,6 +1155,8 @@ class CastKey(_FrozenKey, frozen=True):
     #: Where a time of day is cast to or from, or a date or timestamp to: the source's type when a date, a
     #: timestamp or a time of day.
     temporal_source: Optional[DataType] = None
+    #: Whether the source is typed ``Decimal`` (a bare ``DECIMAL`` / ``NUMERIC`` then keeps it unchanged).
+    decimal_source: bool = False
     #: A query entry's declared ``datatype`` coercing its value, cast as the projection casts a declared type.
     declared: bool = False
 
