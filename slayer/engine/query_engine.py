@@ -4742,7 +4742,7 @@ class SlayerQueryEngine:
                 ds_type=ds.type if ds else None,
                 reason=reject_reason,
             )
-        bound = bound_source(dataset, dialect=dialect)
+        bound = bound_source(dataset=dataset, dialect=dialect)
         if bound.sql is None:
             logger.info("Skipping save-time SQL trial-execute for dataset %r: %s", dataset.name, bound.reason)
             return

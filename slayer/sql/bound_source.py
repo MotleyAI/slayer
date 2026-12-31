@@ -26,9 +26,10 @@ def bound_source(dataset: SlayerDataset, *, dialect: SqlDialect) -> BoundSource:
         return BoundSource(reason=f"Dataset {dataset.name!r} has no SQL source.")
     if dataset.source_dataset_origin is not None:
         return BoundSource(sql=source)
-    variables = coerce_declared_list_variables(dict(dataset.query_variables or {}),
+    variables = coerce_declared_list_variables(variables=dict(dataset.query_variables or {}),
                                                list_valued=list_valued_variable_names(dataset))
     try:
-        return BoundSource(sql=bind_mode_a(source, variables, dialect=dialect, field=f"Dataset {dataset.name!r} source"))
+        return BoundSource(sql=bind_mode_a(text=source, variables=variables, dialect=dialect,
+                                           field=f"Dataset {dataset.name!r} source"))
     except ValueError as exc:
         return BoundSource(reason=str(exc))

@@ -2238,7 +2238,7 @@ async def _live_columns_for_sql_dataset(
 ) -> ingestion.SqlResultTypes | None:
     """Trial-execute ``sql`` (default: ``dataset``'s bound source) with a 0-row guard; its result types, or None on
     failure."""
-    query = sql if sql is not None else bound_source(dataset, dialect=dialect_for_ds_type(client.datasource.type)).sql
+    query = sql if sql is not None else bound_source(dataset=dataset, dialect=dialect_for_ds_type(client.datasource.type)).sql
     if not query:
         return None
     try:
@@ -2661,7 +2661,7 @@ async def _collect_sql_diffs(
     if not sql_datasets:
         return out
     dialect = dialect_for_ds_type(datasource.type)
-    bound: dict[str, BoundSource] = {m.name: bound_source(m, dialect=dialect) for m in sql_datasets}
+    bound: dict[str, BoundSource] = {m.name: bound_source(dataset=m, dialect=dialect) for m in sql_datasets}
     sources = [(m, sql) for m in sql_datasets if (sql := bound[m.name].sql) is not None]
     trials = await _sql_trials(datasource=datasource, client=client, sources=sources, snapshot=snapshot)
     # A zero-row trial carries column types only where the cursor reports them.

@@ -78,7 +78,7 @@ async def _probe(
     table = dataset.source_table(dialect)
     if table is not None:
         source: exp.Expr = parse_table(name=table, dialect=dialect)
-    elif (bound := bound_source(dataset, dialect=dialect)).sql is not None:
+    elif (bound := bound_source(dataset=dataset, dialect=dialect)).sql is not None:
         source = exp.maybe_parse(bound.sql, dialect=name).subquery("_src")
     else:
         logger.info("Type probe of %s.%s did not run: %s", dataset.data_source, dataset.name, bound.reason)

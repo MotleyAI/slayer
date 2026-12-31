@@ -59,7 +59,7 @@ Relationship safety
 The field `cost` has lost its column. The two metrics are on the list because they read `cost`.
 
 A dataset whose query uses [variables](../concepts/datasets.md#variables-in-dataset-sql) is checked with their
-defaults. If one has no default, the report says `SOURCE NOT CHECKED` for it and lists no drift.
+defaults. If one outside a `{? ?}` block has no default, the report says `SOURCE NOT CHECKED` for it and lists no drift.
 
 ## 4. Fix a rename: point the field at the new column
 

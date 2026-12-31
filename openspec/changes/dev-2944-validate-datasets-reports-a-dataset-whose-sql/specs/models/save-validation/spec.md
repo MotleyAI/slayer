@@ -12,8 +12,12 @@ the system SHALL trial-execute it bound as a query passing no variables binds it
 (`models/schema-drift` › A parameterized sql source is checked as a query without
 variables binds it), with the outcomes of a source holding no placeholder: a
 reachable rejection refuses the save, an inconclusive verdict warns and saves. A
-source that cannot be bound SHALL skip the trial-execute (logging at informational
-level) and be persisted, because a placeholder's value is not known at save time. A placeholder that appears only in a column expression or
+source that cannot be bound because a `{var}` outside a block has no default, or a
+default is no literal in its position, SHALL skip the trial-execute (logging at
+informational level) and be persisted, because a placeholder's value is not known at
+save time. A source holding a placeholder outside a literal position SHALL be refused
+at save before any binding (`queries/variables` › Mode-A surfaces bind variables as
+literals). A placeholder that appears only in a column expression or
 filter, and not in the model's `sql`, SHALL NOT cause the model `sql` check to be
 skipped.
 

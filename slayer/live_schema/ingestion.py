@@ -1956,7 +1956,7 @@ async def _retype_sql_datasets(
     # A source that cannot be bound without variables is skipped: validate_datasets reports it.
     sql_datasets = [
         (m, sql) for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
-        if m.source_query(dialect) is not None and (sql := bound_source(m, dialect=dialect).sql) is not None
+        if m.source_query(dialect) is not None and (sql := bound_source(dataset=m, dialect=dialect).sql) is not None
     ]
     if not sql_datasets:
         return retyped, errors
@@ -1965,7 +1965,7 @@ async def _retype_sql_datasets(
             types = await sql_result_types(sql=sql, client=client)
             # Re-read after the slow trial so a concurrent edit is not reverted.
             current = await storage.get_dataset(dataset.name, data_source=datasource.name)
-            if current is None or bound_source(current, dialect=dialect).sql != sql:
+            if current is None or bound_source(dataset=current, dialect=dialect).sql != sql:
                 continue
             updated, fields = retyped_sql_fields(current, lists=types.lists)
             if fields:
