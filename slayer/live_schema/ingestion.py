@@ -36,7 +36,6 @@ from slayer.core.models import (
 )
 from slayer.core.relationship_edges import edge_reference
 from slayer.core.names import name_taken, quoted_name
-from slayer.core.query import extract_variable_refs
 from slayer.core.syntax import entity_segments
 from slayer.core.time_spine import default_time_field
 from slayer.core.vocabulary import name_twins
@@ -54,6 +53,7 @@ from slayer.database.client import (
     schema_objects_of,
     sql_dataset_trial_query,
 )
+from slayer.sql.bound_source import bound_source
 from slayer.sql.dialects import UNTYPED_LIST_TYPES, SqlDialect, dialect_for_ds_type
 from slayer.sql.naming import column_spelling, render_table_name
 from slayer.sql.ossie_source import ossie_source
@@ -1952,20 +1952,20 @@ async def _retype_sql_datasets(
     ``({dataset: re-typed fields}, {dataset: error})``."""
     retyped: dict[str, list[str]] = {}
     errors: dict[str, str] = {}
-    # A parameterized query only runs with its variables bound.
     dialect = dialect_for_ds_type(datasource.type)
+    # A source that cannot be bound without variables is skipped: validate_datasets reports it.
     sql_datasets = [
-        m for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
-        if (query := m.source_query(dialect)) is not None and not any(extract_variable_refs(query))
+        (m, sql) for m in failures.skip(await storage.load_datasets(data_source=datasource.name))
+        if m.source_query(dialect) is not None and (sql := bound_source(dataset=m, dialect=dialect).sql) is not None
     ]
     if not sql_datasets:
         return retyped, errors
-    for dataset in sql_datasets:
+    for dataset, sql in sql_datasets:
         try:
-            types = await sql_result_types(sql=dataset.source_query(dialect) or "", client=client)
+            types = await sql_result_types(sql=sql, client=client)
             # Re-read after the slow trial so a concurrent edit is not reverted.
             current = await storage.get_dataset(dataset.name, data_source=datasource.name)
-            if current is None or current.source_query(dialect) != dataset.source_query(dialect):
+            if current is None or bound_source(dataset=current, dialect=dialect).sql != sql:
                 continue
             updated, fields = retyped_sql_fields(current, lists=types.lists)
             if fields:

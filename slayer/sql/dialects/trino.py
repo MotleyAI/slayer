@@ -21,8 +21,8 @@ from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
     BuilderPin, GeneratorPin, integer_division, type_preserving_trunc,
-    ArrayAggOrder, LIST_POSITION, PORTABLE_LIBRARY,
-    NativeFn, ListRelation, SqlDialect, TrimFn, anon, any_null, case, element_lambda, is_not_null, lit,
+    ArrayAggOrder, BoundStep, LIST_POSITION, PORTABLE_LIBRARY,
+    NativeFn, ListRelation, SqlDialect, TrimFn, anon, any_null, case, element_lambda, fresh_name, is_not_null, lit,
     non_null_elements, text_try_cast, unnest_elements,
     as_text,
     iso_text,
@@ -52,6 +52,12 @@ def _unnest_sequence(*, size: int, name: str) -> exp.Unnest:
         ])],
         alias=exp.TableAlias(this=exp.to_identifier(name), columns=[exp.to_identifier("i")]),
     )
+
+
+def _through(value: Expression, *, each: exp.Lambda) -> Expression:
+    """``element_at(transform(repeat(value, 1), each), 1)``: ``repeat``, as sqlglot parses nested ``ARRAY[…]``
+    super-linearly."""
+    return anon("ELEMENT_AT", anon("TRANSFORM", anon("REPEAT", value, lit(1)), each), lit(1))
 
 
 def _carries_credentials(url: URL) -> bool:
@@ -111,6 +117,58 @@ class PrestoFamilyDialect(SqlDialect):
 
     def build_try_cast(self, value: Expression, to: exp.DataType) -> Expression:
         return text_try_cast(value, to)
+
+    def bind(self, value: Expression, body: Expression, *, name: exp.Column) -> Expression:
+        """``element_at(transform(repeat(value, 1), name -> body), 1)``: ``value`` computed once."""
+        return _through(value, each=exp.Lambda(this=body.copy(), expressions=[exp.to_identifier(name.name)]))
+
+    def bind_steps(self, steps: Sequence[BoundStep], body: Expression) -> Expression:
+        """A pipeline through the array argument: each lambda computes the steps reading only earlier ones, returning a
+        ROW of the values later steps or ``body`` read. Trino plans a lambda nested in a lambda's body several times
+        slower per level."""
+        if len(steps) < 2:
+            return super().bind_steps(steps, body)
+        row = exp.to_identifier(fresh_name("r", body, *(s.value for s in steps), *(s.name for s in steps)))
+
+        def reads(tree: Expression) -> set[str]:
+            return {c.name for c in tree.find_all(exp.Column) if not c.table}
+
+        level: dict[str, int] = {}
+        for step in steps:
+            level[step.name.name] = 1 + max((level[n] for n in reads(step.value) if n in level), default=-1)
+        stages = [[s for s in steps if level[s.name.name] == k] for k in range(max(level.values()) + 1)]
+        # ``wanted[k]``: the names read after stage ``k``.
+        wanted, later = [set[str]()] * len(stages), reads(body)
+        for k in range(len(stages) - 1, -1, -1):
+            wanted[k] = set(later)
+            later |= set().union(*(reads(s.value) for s in stages[k]))
+
+        def read(tree: Expression, layout: Sequence[str]) -> Expression:
+            index = {name: i for i, name in enumerate(layout, start=1)}
+
+            def named(node: Expression) -> Expression:
+                if isinstance(node, exp.Column) and not node.table and node.name in index:
+                    # ``offset``: the index is written 1-based already.
+                    return exp.Bracket(this=exp.column(row.copy()), expressions=[lit(index[node.name])], offset=1)
+                return node
+
+            return tree.transform(named)
+
+        def through(rows: Expression, *, out: Expression) -> Expression:
+            return _through(rows, each=exp.Lambda(this=out, expressions=[row.copy()]))
+
+        layout = [s.name.name for s in stages[0]]
+        rows: Expression = anon("ROW", *(s.value for s in stages[0]))
+        for k, stage in enumerate(stages[1:], start=1):
+            kept = [name for name in layout if name in wanted[k]]
+            fields = [read(exp.column(name), layout) for name in kept]
+            rows = through(rows, out=anon("ROW", *fields, *(read(s.value, layout) for s in stage)))
+            layout = [*kept, *(s.name.name for s in stage)]
+        return through(rows, out=read(body, layout))
+
+    def decimal_cast_text(self, value: Expression) -> Expression:
+        """``VARCHAR``: ``strpos`` takes no ``CHAR``."""
+        return as_text(value)
 
     def text_repeat(self, value: Expression, count: Expression) -> Expression:
         """``repeat`` builds an array here, its count an INTEGER (Presto takes no BIGINT)."""
