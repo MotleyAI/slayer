@@ -22,6 +22,7 @@ from slayer.core.errors import (
 )
 from slayer.core.names import match_name
 from slayer.core.relationship_walker import observe_traversals
+from slayer.core.statement_memo import memoised
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.enums import DataType, TypeKind
 from slayer.core.warnings import AbsentValueWarning, stage_label
@@ -993,10 +994,18 @@ def bind_dataset(
     always runs, so its ``{? ?}`` collapse; a portable field expression is bound where it is resolved."""
     if dataset.source_dataset_origin is not None:
         return dataset
+    key = ("bind_dataset", id(dataset), tuple(sorted((k, repr(v)) for k, v in layers.items())),
+           bundle.datasource_type, bundle.dialect)
+    return memoised(key, holds=(dataset,), build=lambda: _bind_dataset(
+        dataset, layers=layers, datasource_type=bundle.datasource_type, dialect_name=bundle.dialect))
+
+
+def _bind_dataset(dataset: SlayerDataset, *, layers: Mapping[str, Any], datasource_type: Optional[str],
+                  dialect_name: str) -> SlayerDataset:
     variables = {**(dataset.query_variables or {}), **layers}
     if dataset.source_queries:
         return bind_dataset_metrics(dataset, variables=variables)
-    dialect = dialect_for_ds_type(bundle.datasource_type) if bundle.datasource_type else get_dialect(bundle.dialect)
+    dialect = dialect_for_ds_type(datasource_type) if datasource_type else get_dialect(dialect_name)
     return substitute_dataset_sql_surfaces(
         dataset=dataset, variables=variables, bind_mode_a=partial(bind_mode_a, dialect=dialect),
         runs=dialect.sqlglot_name,

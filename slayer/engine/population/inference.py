@@ -35,7 +35,7 @@ from slayer.core.relationship_search import (
 )
 from slayer.core.relationship_walker import (
     OrientedRelationship, canonical_path, neighbors, provably_to_one, resolved_terminal, reverse_token, walk,
-    walk_terminal, with_list_children,
+    walk_terminal, list_universe,
 )
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.query import (
@@ -376,7 +376,7 @@ def _walk_to_one(
         return (None, _UNREACHABLE, ())
     if chain is None:
         return (None, _NO_EDGE, ())
-    universe = with_list_children(datasets_by_name)
+    universe = list_universe(datasets_by_name)
     if not all(provably_to_one(edge=e, target_dataset=universe[e.to])
                or (associate and _associates(edge=e, datasets_by_name=universe)) for e in chain):
         return (None, _UNREACHABLE, ())
@@ -524,7 +524,7 @@ def possible_determiners(
 ) -> list[str]:
     """``candidates`` that may determine every item: reaching its anchor along hops ``_walk_to_one`` admits, or reading
     its first segment as their own; every viable or ambiguity-blocked candidate is among them."""
-    universe = with_list_children(datasets_by_name)
+    universe = list_universe(datasets_by_name)
     incident: dict[str, list[OrientedRelationship]] = {}
 
     def hops(name: str) -> list[OrientedRelationship]:

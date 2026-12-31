@@ -4,6 +4,7 @@ name)."""
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable
 from typing import Any
@@ -52,6 +53,11 @@ def _span_end(s: str, i: int, *, close: str, backslash: bool) -> int:
 def outside_quotes(s: str, *, read: str | None, strings: bool = False) -> str:
     """``s`` with its quoted identifier spans (``read``'s identifier quotes) removed, and its string literals too
     when ``strings``."""
+    return _outside_quotes(s=s, read=read, strings=strings)
+
+
+@functools.lru_cache(maxsize=16)
+def _outside_quotes(*, s: str, read: str | None, strings: bool) -> str:
     tokenizer = Dialect.get_or_raise(read).tokenizer_class
     identifiers = _quote_pairs(tokenizer.IDENTIFIERS)
     literals = _quote_pairs(tokenizer.QUOTES) if strings else {}
