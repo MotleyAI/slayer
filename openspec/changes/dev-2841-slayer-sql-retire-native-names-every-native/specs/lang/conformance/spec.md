@@ -10,9 +10,8 @@ model-scoped metrics by bare name, `{var}` placeholders, window functions, an or
 (`aggregations/functional-form` › FILTER applies to every aggregate-valued term), a dataset measure and one a subquery
 defines with `METRIC` alike. An aggregate with `partition_by=` SHALL be read as a per-row value, so it MAY stand in a
 grouping key or a dimension as a native computed dimension does. One a native query refuses SHALL fail with the native
-error. The one expression read otherwise is an ordinary aggregate whose argument reads a relationship path: it SHALL
-read the rows of `FROM` (`lang/measures` › A plain aggregate reads the rows of FROM), and `AGG(<aggregate>)` SHALL
-carry the native meaning.
+error. An ordinary aggregate whose argument reads a relationship path SHALL be refused
+(`lang/measures` › A plain aggregate over a path is refused); `AGG(<aggregate>)` SHALL carry the native meaning.
 
 Whether a select item, a condition or an order key is aggregate-valued SHALL be what the native query finds for the
 same expression, never its syntax alone: a call naming an aggregation its dataset declares SHALL be that

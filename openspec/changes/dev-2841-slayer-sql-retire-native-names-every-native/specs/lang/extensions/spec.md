@@ -17,7 +17,7 @@ The key `native_names` is deprecated and SHALL be removed in 3.0. Until then it 
 value and SHALL change nothing: the statement SHALL be read, and SHALL return, exactly as without it. A query
 carrying it SHALL get one deprecation warning naming the key and 3.0, and naming, for each of these the query holds,
 the spelling to write: a placeholder inside a string literal (the placeholder unquoted, concatenated where the
-string holds more); a plain aggregate whose argument reads a path (`AGG(<aggregate>)`); a bare name that a column of
+string holds more); a bare name that a column of
 `FROM` and a select alias or model-scoped metric both have (the column is read). The warning SHALL be written in
 the statement's terms.
 
@@ -46,8 +46,8 @@ the statement's terms.
 - **THEN** the first two return `(20, 10875.00)`, `(30, 9400.00)`, the run with the key adding one deprecation warning naming `native_names` and 3.0; the third fails with the typed error naming the key
 
 #### Scenario: The warning names what the key used to change
-- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = '{s}' WITH (variables = (s = 'paid'), native_names = TRUE)` and `SELECT sum(customers.id * 1) AS s FROM orders WITH (native_names = TRUE)` run
-- **THEN** the first warning names `'{s}'` and the spelling `{s}`, and the second names `sum(customers.id * 1)` and the spelling `AGG(sum(customers.id * 1))`; neither holds a query-object term
+- **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = '{s}' WITH (variables = (s = 'paid'), native_names = TRUE)` runs
+- **THEN** its warning names `'{s}'` and the spelling `{s}`, and holds no query-object term; and `SELECT sum(customers.id * 1) AS s FROM orders WITH (native_names = TRUE)` fails with the path refusal, its fix naming `AGG(sum(customers.id * 1))`
 
 ## REMOVED Requirements
 

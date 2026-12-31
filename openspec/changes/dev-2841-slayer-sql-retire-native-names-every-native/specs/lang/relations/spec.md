@@ -131,8 +131,8 @@ elements with the meaning the dataset-qualified `<relation>.<list>.value` has: t
 repeats a row of its relation. It SHALL be read in every clause where the qualified form is read, in a CTE and in a
 subquery, and SHALL return what the qualified form returns. A statement the native path refuses SHALL be refused as the
 qualified form is, its fix naming `CROSS JOIN UNNEST(<list>) AS <element>` where the refusal is for repeating rows.
-In the argument of a plain aggregate it is a to-many path, and SHALL be refused as one (`lang/measures` › A plain
-aggregate reads the rows of FROM).
+In the argument of a plain aggregate it is a path, and SHALL be refused as one (`lang/measures` › A plain
+aggregate over a path is refused).
 Under `ossie` it SHALL be refused as every path into a field is. Every SQL door SHALL read it alike.
 
 #### Scenario: Grouped by the element

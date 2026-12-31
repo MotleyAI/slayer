@@ -31,9 +31,8 @@
 
 ## 4. Plain aggregates
 
-- [x] 4.1 Restate a `SELECT` over raw rows whenever a plain aggregate's argument reads a path, in one relation as in a join, duplicate-sensitive or not (`slayer/lang/staged_joins.py` `reads_raw_rows`, `naked_aggregates`). Verify: tests 1.3.
-- [x] 4.2 Refuse a plain aggregate over a to-many path before any database is read, with the fix naming `AGG(<aggregate>)` and `CROSS JOIN UNNEST(<path>)` as written. Verify: tests 1.3 with the database sealed.
-- [x] 4.3 `repeated_rows` for a to-one path, naming the path and a statement part (DEV-2916's rule for warnings). Verify: tests 1.3, in markdown and JSON MCP replies.
+- [ ] 4.1 Refuse a plain aggregate whose argument reads a path, in any `FROM`, before any database is read, placed and fixed as `lang/measures` states; no `SELECT` is restated over raw rows for a path. Verify: tests 1.3 with the database sealed.
+- [x] 4.3 Withdrawn by decision 2 (2026-12-31): no path warning.
 - [x] 4.4 A path a subquery selects is that subquery's column: stop merging it back into the native aggregate. Verify: the subquery scenario returns `(open 7, paid 7, void 2)`.
 
 ## 5. Parameters
@@ -65,7 +64,7 @@
 ## 9. Docs, the SQL-flavour surface, architecture
 
 - [x] 9.1 `architecture/system.arc42.md` Principle 13: apply the approved wording of design.md decision 13 verbatim. Verify: `poetry run la-arch-check`.
-- [ ] 9.2 `slayer/help/content/sql/00_sql_queries.md`: "Paths and joins" states one rule (an aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`), with one example of the to-one warning and one of the to-many fix; no query-object term; the page no longer than today. Re-run every example. Verify: the `mcp/flavours` text and example tests; no wording test added.
+- [ ] 9.2 `slayer/help/content/sql/00_sql_queries.md`: "Paths and joins" states one rule (an aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`), with one example of `AGG` over a path and one of the `UNNEST` form; no query-object term; the page no longer than today. Re-run every example. Verify: the `mcp/flavours` text and example tests; no wording test added.
 - [ ] 9.3 `slayer/help/content/json/08_sql_queries.md`, `docs/interfaces/slayer-sql.md` (names, measures, settings, the shortcuts table), `docs/interfaces/pg-facade.md`, `docs/concepts/ontologies.md`: drop the flag, state the one reading, add an entry under `docs/upgrading/` for the changed plain aggregate. Verify: `tests/test_docs_guards.py` and `tests/test_doc_examples.py`.
 - [x] 9.4 A stored statement carrying the flag that no longer converts to its stored JSON shows the existing "save the statement again" warning on `inspect` and `search`. Verify: a scenario test.
 

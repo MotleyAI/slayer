@@ -89,14 +89,17 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
 1. **Structural fix: remove the converter's list, do not extend it.** Symptom: a flag for a second reading.
    Cause: a closed list of readable names and a syntax guess, both drifting from the engine. Options: extend the
    list by the missing shapes (DEV-2573's own wording) / remove it. Taken: remove. `(default)`
-2. **A plain aggregate over a path reads the rows of `FROM`.** Options: SQL rows, warned, a to-many path refused /
-   refuse every plain aggregate over a path. Taken: SQL rows. It follows the ruling that `SUM` is SQL's operator
-   and gives one rule for one relation and a join. `(user)`
-3. **A path through a subquery is that subquery's column.** Same rule as 2. Today it is merged back into the native
+2. **A plain aggregate over a path is refused.** Options: SQL rows, warned, a to-many path refused / refuse every
+   plain aggregate over a path. Taken first: SQL rows; changed on 2026-12-31 to refuse. A path is no name of SQL
+   scope (Principle 13), so a plain aggregate over one is invalid SQL, and its SLayer reading is written
+   `AGG(<aggregate>)`. Valid SQL keeps its SQL meaning; MCP and the wire forgive the refusal (DEV-2926). Probed on
+   `33b4064af` with SQL rows: `AGG(SUM(customers.id * 1))` beside `SUM(customers.id * 1)` over
+   `orders WHERE status = 'void'` returned 10 where alone it returns 2 (Law 3). `(user)`
+3. **A path through a subquery is that subquery's column.** It is a column of the subquery, so the outer aggregate
+   is SQL's. Today it is merged back into the native
    aggregate (`paid = 6` where the subquery's rows give 7). `(default)`
-4. **The whole `SELECT` is restated over raw rows whenever a plain aggregate reads a path**, duplicate-sensitive or
-   not, so siblings read the same rows (semantics Law 3). The lowering is the two-stage JSON form a join uses today:
-   a raw-row stage, then the aggregates over its rows. `(default)`
+4. **No restating for a path:** a `SELECT` is restated over raw rows only for a written join, as before this
+   change. `(user)`
 5. **A to-many path as a grouping key or in a condition keeps its association reading**, beside a plain aggregate
    too: only an argument needs one value per row. Probed: `SELECT orders.status, COUNT(*) FROM customers GROUP BY 1`
    and its `AGG(COUNT(*))` form return the same rows. `(default)`
@@ -161,8 +164,7 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
     statement is refused, the JSON query with the same text runs. The other heads DEV-2914 accepts or refuses (one
     reached only from its own side, a relationship on each side, two relations of one dataset) are read and refused
     by the engine exactly as by DEV-2914's resolver, naming the same paths. `(user)`
-26. **A list's elements get no exception:** a plain aggregate over `<list>.value` is refused as over any to-many
-    path. Options: refuse / except lists. Taken: refuse. One rule. It alters the scenario "In WHERE and in an
+26. **A list's elements get no exception:** a plain aggregate over `<list>.value` is refused as over any path. Options: refuse / except lists. Taken: refuse. One rule. It alters the scenario "In WHERE and in an
     aggregate" that DEV-2916 merged on 2026-12-31. Probed on `fb4cff6e0`: `AGG(COUNT(tags.value))` returns what the
     plain form returns today. `(user)`
 
@@ -172,9 +174,9 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
   and sibling names; if it cannot be one function built on the existing binding, stop and ask.
 - **A wrong "aggregate or row value" answer silently regroups a statement** (probed: a field in metric position is
   moved to dimensions with a warning) → the law test and the conformance scenarios cover every kind.
-- **Existing statements change** (decision 2): `SUM(customers.x) FROM orders` returns another figure with a warning;
-  `SUM(orders.x) FROM customers` is refused → the warning and the fix name `AGG(…)`; `docs/upgrading` gets an entry;
-  the eval re-run measures the cost to SQL-flavour agents.
+- **Existing statements change** (decision 2): `SUM(customers.x) FROM orders` and `SUM(orders.x) FROM customers` are
+  refused, the fix naming `AGG(…)`; MCP and the wire forgive them (DEV-2926); `docs/upgrading` gets an entry; the
+  eval re-run measures the cost to SQL-flavour agents.
 - **The three base PRs may change in review** → task 0.1 re-reads them; a delta that no longer lines up needs the
   user's approval of the exact edit.
 - **Folding on every dialect** (float text, booleans) → the value is folded before any SQL is generated, so the

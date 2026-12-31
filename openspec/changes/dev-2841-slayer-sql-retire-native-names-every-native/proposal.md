@@ -11,9 +11,9 @@ DEV-2573, DEV-2571 and DEV-2938 are the same drift seen elsewhere.
   engine, which reads or refuses it. The converter's list of "native fallback" readings is removed.
 - **One question to the engine** replaces the syntax guess for "does this expression aggregate": a passed-through
   name, a model aggregation named like a scalar function or cast, a stored metric that is a window over an aggregate.
-- **BREAKING** A plain aggregate reads the rows of `FROM` in a single-relation `FROM` as it does in a join. Over a
-  to-one path it runs once per `FROM` row, warned when duplicate-sensitive; over a to-many path it is refused, with
-  the fix. Today a single-relation `FROM` counts each reached row once. `AGG(…)` keeps that meaning.
+- **BREAKING** A plain aggregate whose argument reads a relationship path is refused, in a `FROM` of one relation as
+  in a join, its fix naming `AGG(…)`. Today a single-relation `FROM` counts each reached row once. MCP and the wire
+  forgive it (DEV-2926).
 - A select alias is readable anywhere in its `SELECT`; a CTE is a dataset for the rest of the statement.
 - `{name}` is a parameter and nothing else: a concatenation of string literals and parameters is one literal, a
   parameter may stand where a date unit stands, and an `IN` list holding parameters stays an `IN` list.
@@ -39,7 +39,7 @@ None.
 ### Modified Capabilities
 
 - `lang/relations`: names resolve by capture; a select alias in every clause; a CTE as a dataset.
-- `lang/measures`: a plain aggregate reads the rows of `FROM`, paths included; the warning covers a path.
+- `lang/measures`: a plain aggregate over a path is refused.
 - `lang/conformance`: which native expressions `slayer` accepts, and how it tells an aggregate.
 - `lang/statements`: `{name}` as a parameter in concatenations, date units and `IN` lists; no second reading.
 - `lang/extensions`: `ontology` on its own; `native_names` deprecated; its requirement removed.
