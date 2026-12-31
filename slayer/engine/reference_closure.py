@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import List, Optional, Tuple
 
 import sqlglot
+from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
 
 from slayer.core.keys import (
@@ -48,7 +49,9 @@ from slayer.core.errors import (
     SlayerError,
     UnreachableDefinitionError,
 )
-from slayer.core.relationship_walker import canonical_path, walk
+from slayer.core.relationship_walker import canonical_path, observe_enumerated, observe_read, observe_traversals, walk
+from slayer.core.scope import StaleSpelling, collect_stale_spellings, record_stale_spelling
+from slayer.core.statement_memo import recall, remember
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.field_expansion import (
@@ -57,6 +60,7 @@ from slayer.sql.field_expansion import (
     is_trivial_base,
     root_scope_field_ids,
 )
+from slayer.sql.minted_columns import capturing_minted, record_minted
 from slayer.sql.root_scope import reference_sites
 
 Path = KeyPath
@@ -123,26 +127,86 @@ def _fragment_paths(
     if cache is not None and ck in cache:
         return cache[ck]
     result: Optional[Tuple[Tuple[Path, ...], Tuple[Path, ...]]] = None
+    universe = bundle.datasets_by_name
     for dialect in _PLANNER_PARSE_DIALECT_CHAIN:
         if dialect is None:
             continue  # expand_derived_refs_sync requires a dialect string
-        sink, reads = _OrderedSink(), _OrderedSink()
-        try:
-            expanded = expand_derived_refs_sync(
-                sql=sql, dataset=dataset, alias_path=anchor_relation,
-                owner_path=tuple(owner_path), datasets_by_name=bundle.datasets_by_name,
-                dialect=dialect, crossed_paths=sink, read_paths=reads,
-            )
-        except (DatasetFieldCycleError, CircularRelationshipPathError, UnreachableDefinitionError):
-            raise
-        except Exception:
-            continue
-        if expanded is not None:
-            result = (sink.paths, reads.paths)
+        expansion = _expansion(sql=sql, dataset=dataset, owner_path=tuple(owner_path), anchor_relation=anchor_relation,
+                               universe=universe, dialect=dialect)
+        if expansion is not None:
+            result = expansion
             break
     if cache is not None:
         cache[ck] = result
     return result
+
+
+class _Expansion(BaseModel):
+    """One ``expand_derived_refs_sync`` call's outcome and the records it made."""
+
+    model_config = ConfigDict(frozen=True)
+
+    paths: Optional[Tuple[Tuple[Path, ...], Tuple[Path, ...]]] = None
+    traversals: Tuple[Tuple[str, bool], ...]
+    minted: Tuple[str, ...]
+    stale: Tuple[StaleSpelling, ...]
+
+
+def _expansion(
+    *, sql: str, dataset: SlayerDataset, owner_path: Path, anchor_relation: str,
+    universe: "dict[str, SlayerDataset]", dialect: str,
+) -> Optional[Tuple[Tuple[Path, ...], Tuple[Path, ...]]]:
+    """``(crossed, read paths)`` of expanding ``sql`` in ``dialect`` (``None`` when it does not expand), once per
+    request in a memo scope; its records replayed on every call. A build recording a stale spelling is not kept."""
+    key = ("expand_derived_refs", id(dataset), sql, anchor_relation, owner_path, dialect, False,
+           tuple((n, id(m)) for n, m in universe.items()))
+    hit = recall(key)
+    outcome = hit[0] if hit is not None else _expand(sql=sql, dataset=dataset, owner_path=owner_path,
+                                                     anchor_relation=anchor_relation, universe=universe,
+                                                     dialect=dialect, key=key)
+    _replay(outcome)
+    return outcome.paths
+
+
+def _replay(outcome: _Expansion) -> None:
+    """Record ``outcome``'s traversals, minted names and stale spellings where the caller collects them."""
+    for name, strict in outcome.traversals:
+        if strict:
+            observe_read(name)
+        else:
+            observe_enumerated([name])
+    for name in outcome.minted:
+        record_minted(name)
+    for s in outcome.stale:
+        record_stale_spelling(original=s.original, normalized=s.normalized, location=s.location, rule_id=s.rule_id)
+
+
+def _expand(
+    *, sql: str, dataset: SlayerDataset, owner_path: Path, anchor_relation: str,
+    universe: "dict[str, SlayerDataset]", dialect: str, key: Tuple[object, ...],
+) -> _Expansion:
+    sink, reads = _OrderedSink(), _OrderedSink()
+    paths: Optional[Tuple[Tuple[Path, ...], Tuple[Path, ...]]] = None
+    failure: Optional[Exception] = None
+    with observe_traversals() as seen, capturing_minted() as minted, collect_stale_spellings() as stale:
+        try:
+            expanded = expand_derived_refs_sync(
+                sql=sql, dataset=dataset, alias_path=anchor_relation, owner_path=owner_path,
+                datasets_by_name=universe, dialect=dialect, crossed_paths=sink, read_paths=reads,
+            )
+            paths = None if expanded is None else (sink.paths, reads.paths)
+        except (DatasetFieldCycleError, CircularRelationshipPathError, UnreachableDefinitionError) as exc:
+            failure = exc
+        except Exception:  # unanalysable in this dialect: the next one is tried
+            pass
+    outcome = _Expansion(paths=paths, traversals=tuple(seen.items()), minted=tuple(sorted(minted)),
+                         stale=tuple(stale))
+    if failure is not None:
+        _replay(outcome)
+        raise failure
+    if not outcome.stale:
+        remember(key=key, value=outcome, holds=(dataset, *universe.values()))
+    return outcome
 
 
 def field_read_paths(
