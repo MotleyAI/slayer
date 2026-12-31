@@ -5,6 +5,7 @@ Flow: SlayerQuery → plan_query() → PlannedQuery → SQLGenerator → SQL →
 
 import asyncio
 import concurrent.futures
+import functools
 import threading
 import contextlib
 import copy
@@ -1218,6 +1219,20 @@ def _display_value(value: Any, fmt: Optional[NumberFormat]) -> Any:
     return value
 
 
+class _StatementDatasources:
+    """A statement's datasources, each pinned at its first lookup, so all its reads of one share one reading."""
+
+    def __init__(self, storage: StorageBackend, *, pinned: Optional[DatasourceConfig] = None) -> None:
+        self._storage = storage
+        self._found: Dict[str, Optional[DatasourceConfig]] = {} if pinned is None else {pinned.name: pinned}
+
+    async def get(self, name: str) -> Optional[DatasourceConfig]:
+        if name not in self._found:
+            found = await self._storage.get_datasource(name)
+            self._found[name] = found.pinned() if found is not None else None
+        return self._found[name]
+
+
 class _Prepared(BaseModel):
     """DB-free product of ``_prepare_pipeline``; ``sql`` is the final rewritten SQL, ds-fingerprint computed lazily."""
 
@@ -1436,11 +1451,16 @@ class SlayerQueryEngine:
         # Called after each dataset save; empty unless a surface registers one.
         self.save_warning_providers: List[SaveWarningProvider] = []
 
-    async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
+    async def _resolve_unknown_types(
+        self, dataset: SlayerDataset, *, datasources: _StatementDatasources,
+    ) -> SlayerDataset:
         """``dataset`` as a query reads it: only the samples its caller may see, its concept queries rewritten, its
-        unknown field types resolved."""
+        unknown field types resolved over ``datasources``."""
         dataset = await self._read_dataset(profiling.visible_samples(dataset, engine=self))
-        return await self._unknown_types.resolve(dataset, storage=self.storage, client_for=self.client_for)
+        return await self._unknown_types.resolve(
+            dataset, storage=self.storage, datasource_for=datasources.get, client_for=self.client_for,
+            identity_of=lambda ds: "|".join(self._client_identity(ds)),
+        )
 
     async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
         """A stored query-backed ``dataset`` as a query reads it: its concept queries rewritten, then pinned as a saved
@@ -2173,11 +2193,15 @@ class SlayerQueryEngine:
         result_order: bool = False,
         type_probe: bool = False,
         definition: bool = False,
+        datasources: Optional[_StatementDatasources] = None,
     ) -> _Rendered:
         """Plan one statement and compose its tree, splicing the stored query-backed datasets
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe; ``definition``, a query-backed
-        dataset's definition, whose root is a stage."""
+        dataset's definition, whose root is a stage; ``datasources``, the caller's lookups to share."""
+        pinned_override = override_datasource.pinned() if override_datasource is not None else None
+        if datasources is None:
+            datasources = _StatementDatasources(self.storage, pinned=pinned_override)
         # Stage names are query-local: mint identities before anything resolves a name.
         entries, stage_displays = localize_stages([*named_queries.values(), query],
                                                   taken=await self._stage_taken(named_queries.values())
@@ -2222,7 +2246,7 @@ class SlayerQueryEngine:
             stage_displays=stage_displays,
             splice_chain=splice_chain,
             now=self._clock(),
-            resolve_types=self._resolve_unknown_types,
+            resolve_types=functools.partial(self._resolve_unknown_types, datasources=datasources),
             failures=failures,
             respelled_spine=respelled_spine,
         )
@@ -2239,7 +2263,7 @@ class SlayerQueryEngine:
         # same-name repoint can't migrate the entry. Resolved here (before Mode-A
         # substitution) because escaping is dialect-aware; safe since substitution
         # never touches ``dataset.data_source``.
-        datasource = override_datasource.pinned() if override_datasource else await self._resolve_datasource(dataset=dataset)
+        datasource = pinned_override or await self._resolve_datasource(dataset=dataset, datasources=datasources)
         dialect = self._dialect_for_type(datasource.type)
         bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
 
@@ -3168,6 +3192,7 @@ class SlayerQueryEngine:
 
     async def _plan_type_probe(
         self, *, stored: SlayerDataset, dataset: SlayerDataset, datasource: DatasourceConfig,
+        datasources: _StatementDatasources,
     ) -> "tuple[PlannedStatement, str, PlannedQuery]":
         """The type probe of ``dataset`` as a statement tree, its dialect and root plan. A query-backed
         ``stored`` dataset is probed by one more stage over its own stages, as run-by-name splices them."""
@@ -3178,7 +3203,7 @@ class SlayerQueryEngine:
             rendered = await self._plan_and_render(
                 query=self._build_type_probe_query(dataset=dataset, population=root_name),
                 named_queries={**named_queries, root_name: main_query.model_copy(update={"name": root_name})},
-                runtime_kwarg={}, prefer_data_source=None, type_probe=True,
+                runtime_kwarg={}, prefer_data_source=None, type_probe=True, datasources=datasources,
             )
             return rendered.built, rendered.dialect, rendered.planned_list[-1]
         # Render a template dataset's Mode-A {var} surfaces from its own
@@ -3191,7 +3216,7 @@ class SlayerQueryEngine:
             runtime_variables={},
             named_queries={},
             now=self._clock(),
-            resolve_types=self._resolve_unknown_types,
+            resolve_types=functools.partial(self._resolve_unknown_types, datasources=datasources),
         )
         dialect = self._dialect_for_type(datasource.type)
         bundle = await self._resolved_bundle(bundle.model_copy(update={
@@ -3225,10 +3250,11 @@ class SlayerQueryEngine:
         # data_source + inner fields) drives datasource + probeable-fields, not
         # a stale stored value.
         dataset = stored
+        datasources = _StatementDatasources(self.storage)
         if stored.source_queries:
             try:
                 # No caller variables here; an undefaulted {var} degrades to {} below.
-                dataset = (await self._query_backed_expansion(dataset=stored)).virtual_dataset()
+                dataset = (await self._query_backed_expansion(dataset=stored, datasources=datasources)).virtual_dataset()
             except QueryBackedCycleError:
                 raise
             except Exception:
@@ -3246,7 +3272,7 @@ class SlayerQueryEngine:
             return {}
 
         try:
-            datasource = await self._resolve_datasource(dataset=dataset)
+            datasource = await self._resolve_datasource(dataset=dataset, datasources=datasources)
         except ValueError:
             return {}
 
@@ -3254,7 +3280,7 @@ class SlayerQueryEngine:
 
         try:
             built, dialect, root = await self._plan_type_probe(
-                stored=stored, dataset=dataset, datasource=datasource,
+                stored=stored, dataset=dataset, datasource=datasource, datasources=datasources,
             )
             # Type probing honours the forced-filter policy too; a policy failure
             # degrades to {} rather than leaking an unscoped probe.
@@ -4368,15 +4394,18 @@ class SlayerQueryEngine:
         dataset: SlayerDataset,
         runtime_kwarg: Optional[Dict[str, Any]] = None,
         prefer_data_source: Optional[str] = None,
+        datasources: Optional[_StatementDatasources] = None,
     ) -> "_QueryBackedExpansion":
         """Plan a query-backed ``dataset``'s stages as a run-by-name statement tree, read as a
-        virtual dataset over its root stage. An undefaulted variable raises, exactly as execution does."""
+        virtual dataset over its root stage; ``datasources``, the caller's lookups to share. An undefaulted variable
+        raises, exactly as execution does."""
         main_query, named_queries = await self._read_stages(dataset, runtime_kwarg=runtime_kwarg or {})
         # No hint by default, so inner resolution uses the priority list — letting
         # ``get_result_column_types`` recover from a stale persisted ``data_source``.
         rendered = await self._plan_and_render(
             query=main_query, named_queries=named_queries, runtime_kwarg=runtime_kwarg or {},
             prefer_data_source=prefer_data_source, splice_chain=(dataset.name,), definition=True,
+            datasources=datasources,
         )
         schema = rendered.planned_list[-1].stage_schema
         assert schema is not None
@@ -4983,17 +5012,21 @@ class SlayerQueryEngine:
             pinned.append(stage)
         return pinned
 
-    async def _resolve_datasource(self, dataset: SlayerDataset) -> DatasourceConfig:
+    async def _resolve_datasource(
+        self, dataset: SlayerDataset, *, datasources: Optional[_StatementDatasources] = None,
+    ) -> DatasourceConfig:
+        """``dataset``'s datasource as ``datasources`` (else a fresh lookup) pinned it for the statement."""
+        datasources = datasources or _StatementDatasources(self.storage)
         ds_name = dataset.data_source
         if not ds_name:
             raise ValueError(
                 f"Dataset '{dataset.name}' has no data_source configured. "
                 f"Set data_source on the dataset or ensure the source dataset has one."
             )
-        ds = await self.storage.get_datasource(ds_name)
+        ds = await datasources.get(ds_name)
         if ds is None:
             raise ValueError(f"Datasource '{ds_name}' not found for dataset '{dataset.name}'")
-        return ds.pinned()  # one statement reads the environment once
+        return ds
 
     @staticmethod
     def _dialect_for_type(ds_type: Optional[str]) -> str:

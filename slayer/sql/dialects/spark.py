@@ -31,6 +31,7 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects._ordered_set_split import complement_fraction, discrete_percentile, split_percentile_selects
 from slayer.sql.dialects.base import (
+    GeneratorPin, escaped_strings, string_escapes, octal_escape,
     FIXED_DECIMAL_PRECISION,
     LIST_POSITION,
     LIST_VALUE,
@@ -677,6 +678,8 @@ def _exact_percentile(node: Expr) -> Expr:
 
 
 class SparkDialect(SparkFamilyDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Literal: escaped_strings(string_escapes(letters="0btnrZ", numeric=octal_escape))}
     sqlglot_name: str = "spark"
     database_name: ClassVar[str] = "Spark"
     #: The Hive metastore stores database and table names lower-cased; Spark reserves no system database name.

@@ -18,7 +18,9 @@ import yaml
 
 from slayer.core import document_text
 from slayer.core.models import DatasourceConfig
+from slayer.storage import sqlite_conn
 from slayer.storage.sqlite_conn import open_connection
+from slayer.storage.sqlite_storage import BUSY_TIMEOUT_SECONDS
 from tests._per_file_fixtures import (
     FIELDS, counting, drop, edit_yaml, fresh_state, linked_store, loaded_state, ossie_dataset, put, stored_text,
 )
@@ -313,6 +315,24 @@ async def test_concurrent_reads_and_writes_agree_with_a_fresh_load(tmp_path: Pat
     held = {d.name: d.description for d in (await storage.load_datasets(data_source=DS))[0]}
     assert held == {f"t{i}": f"t{i} 2" for i in range(6)}
     assert await loaded_state(storage) == fresh_state("sqlite", tmp_path)
+
+
+async def test_every_store_connection_waits_out_a_busy_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = await linked_store("sqlite", tmp_path, n=2)
+    timeouts: list[Any] = []
+    real = sqlite_conn._connect
+
+    def recording(db_path: Any, *, read_only: bool, **kwargs: Any) -> Any:
+        timeouts.append(kwargs.get("timeout"))
+        return real(db_path, read_only=read_only, **kwargs)
+
+    monkeypatch.setattr(sqlite_conn, "_connect", recording)
+    found = await storage.get_dataset("t0", data_source=DS)
+    assert found is not None
+    await storage.save_dataset(found.model_copy(update={"description": "edited"}), _validate=False)
+    await storage.load_datasets(data_source=DS)
+    assert timeouts
+    assert set(timeouts) == {BUSY_TIMEOUT_SECONDS}
 
 
 @pytest.mark.parametrize("kind", STORAGES)

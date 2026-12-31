@@ -13,6 +13,7 @@ slayer datasources create demo --ingest
 ```
 
 Skip the second command if you ran the [Quickstart](index.md): the demo exists already.
+SLayer ships its type hints, so mypy and pyright check your calls to it.
 
 ## 2. Send the query
 

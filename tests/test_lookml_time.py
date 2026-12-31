@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlglot import exp
 
+from slayer.lookml.timeframes import duration
 from tests._lookml_fixtures import ORDERS, import_shop, with_columns
 
 ORDER_IDS = (10, 11, 12, 13)
@@ -154,6 +156,27 @@ def test_a_duration_group(tmp_path: Path) -> None:
     assert got == {"second": (4917600, 172800), "minute": (81960, 2880), "hour": (1366, 48), "week": (8, 0),
                    "month": (1, 0), "quarter": (0, 0), "year": (0, 0)}
     assert "age" not in imported.own("orders_view", "fields")
+
+
+@pytest.mark.parametrize(("dialect", "reached"), [
+    ("duckdb", "CASE WHEN (s + INTERVAL ("), ("postgres", "CASE WHEN (s + (INTERVAL '1 MONTH' * ("),
+])
+def test_a_month_duration_parenthesises_the_date_it_reaches(dialect: str, reached: str) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    form = duration("month", exp.column("s"), exp.column("e"))
+    assert form is not None
+    assert reached in form.sql(dialect=dialect), form.sql(dialect=dialect)
+
+
+def test_a_timestamp_diff_in_days_counts_whole_days(tmp_path: Path) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    imported = _orders(tmp_path, "dimension: days_old { type: number sql: TIMESTAMP_DIFF(TIMESTAMP '2025-03-03 08:00:00', "
+                                 "${TABLE}.created_at, DAY) ;; }")
+    response = imported.execute({"population": "orders_view", "dimensions": [
+        {"field": "orders_view.id", "alias": "id"}, {"field": "orders_view.days_old", "alias": "v"}]})
+    # BigQuery's DAY is 24 hours: order 12 is 19 days and 20 hours old, though 20 midnights lie between.
+    assert "DATE_SUB('HOUR'" in response.sql, response.sql
+    assert {row["id"]: row["v"] for row in response.data} == {10: 56, 11: 20, 12: 19, 13: 2}
 
 
 def test_a_numeric_extraction_filters_as_a_number(tmp_path: Path) -> None:
