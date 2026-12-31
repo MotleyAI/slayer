@@ -20,6 +20,7 @@ from slayer.api.server import create_app
 from slayer.core.enums import ALL_TRANSFORMS, BUILTIN_AGGREGATIONS
 from slayer.core.keys import SCALAR_SPECS
 from slayer.mcp.server import create_mcp_server
+from slayer.mcp.texts import CAPABILITY_LINE
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._cli_inprocess import CliResult, run_cli_in_process
 from tests._fake_uvicorn import fake_uvicorn
@@ -105,11 +106,11 @@ def _sql_argument(tools: dict[str, Any]) -> str:
 # The surface each switch serves
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("toolset", TOOLSETS)
-def test_both_switches_off_by_default(toolset: str) -> None:
-    unset, off = surface("sql", toolset), surface("sql", toolset, function_names=False, capability_list=False)
-    assert off.instructions == unset.instructions
-    assert off.description == unset.description
-    assert _listing(off.tools) == _listing(unset.tools)
+def test_the_default_surface(toolset: str) -> None:
+    unset, default = surface("sql", toolset), surface("sql", toolset, function_names=False, capability_list=True)
+    assert default.instructions == unset.instructions
+    assert default.description == unset.description
+    assert _listing(default.tools) == _listing(unset.tools)
 
 
 def test_function_names_on() -> None:
@@ -127,7 +128,7 @@ def test_function_names_off_lists_none() -> None:
 @pytest.mark.parametrize("toolset", TOOLSETS)
 @pytest.mark.parametrize("read_only", [False, True], ids=["writable", "read_only"])
 def test_capability_list_on(toolset: str, read_only: bool) -> None:
-    off = surface("sql", toolset, read_only).instructions
+    off = surface("sql", toolset, read_only, capability_list=False).instructions
     on = surface("sql", toolset, read_only, capability_list=True).instructions
     assert len(on) > len(off)
     assert Counter(on.split()) - Counter(off.split()), on
@@ -173,6 +174,22 @@ async def test_the_mounted_server_follows_the_app(tmp_path: Path, monkeypatch: p
     (server,) = built
     tools = {t.name: t for t in await server.list_tools()}
     assert FUNCTION_NAMES - _words(_sql_argument(tools)) == set()
+
+
+@pytest.mark.parametrize(("given", "held"), [(None, True), (False, False)], ids=["unset", "off"])
+def test_the_mounted_servers_capability_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: bool | None,
+                                             held: bool) -> None:
+    built: list[Any] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        server = create_mcp_server(*args, **kwargs)
+        built.append(server)
+        return server
+
+    monkeypatch.setattr(api_server, "create_mcp_server", spy)
+    create_app(storage=YAMLStorage(base_dir=str(tmp_path)), flavor="sql", capability_list=given)
+    (server,) = built
+    assert (CAPABILITY_LINE in (server.instructions or "")) is held
 
 
 # --------------------------------------------------------------------------- #
