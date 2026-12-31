@@ -494,9 +494,14 @@ LIST_ELEMENT_FIELD = "value"
 def list_child_name(*, parent: str, field: str, datasets_by_name: Mapping[str, SlayerDataset]) -> str:
     """The identity of ``parent``'s ``field`` child among ``datasets_by_name``: the child it holds, else one minted
     against its names (the length prefix keeps ``__`` in names unambiguous)."""
-    held = memoised(_universe_key("list_children_held", datasets_by_name), holds=tuple(datasets_by_name.values()),
-                    build=lambda: _held_children(datasets_by_name)).get((parent, field))
-    return held or mint(f"list__{len(parent)}_{parent}__{field}", taken=datasets_by_name)
+    held = memoised(_universe_key(kind="list_children_held", datasets_by_name=datasets_by_name),
+                    holds=tuple(datasets_by_name.values()), build=lambda: _held_children(datasets_by_name))
+    return _child_name(parent=parent, field=field, held=held, taken=datasets_by_name)
+
+
+def _child_name(*, parent: str, field: str, held: Mapping[tuple[str, str], str],
+                taken: Mapping[str, SlayerDataset]) -> str:
+    return held.get((parent, field)) or mint(f"list__{len(parent)}_{parent}__{field}", taken=taken)
 
 
 def _held_children(datasets_by_name: Mapping[str, SlayerDataset]) -> dict[tuple[str, str], str]:
@@ -508,7 +513,7 @@ def _held_children(datasets_by_name: Mapping[str, SlayerDataset]) -> dict[tuple[
     return out
 
 
-def _universe_key(kind: str, datasets_by_name: Mapping[str, SlayerDataset]) -> tuple[Any, ...]:
+def _universe_key(*, kind: str, datasets_by_name: Mapping[str, SlayerDataset]) -> tuple[Any, ...]:
     return (kind, tuple((n, id(m)) for n, m in datasets_by_name.items()))
 
 
@@ -518,6 +523,11 @@ def list_child(*, parent: SlayerDataset, field: DatasetField, datasets_by_name: 
     value ``value``. Cached on ``parent`` under everything the child is built from and its identity, so a copied or
     edited parent never reuses a stale one."""
     name = list_child_name(parent=parent.name, field=field.name, datasets_by_name=datasets_by_name)
+    return _list_child(parent=parent, field=field, name=name, datasets_by_name=datasets_by_name)
+
+
+def _list_child(*, parent: SlayerDataset, field: DatasetField, name: str,
+                datasets_by_name: Mapping[str, SlayerDataset]) -> SlayerDataset:
     held = datasets_by_name.get(name)
     if held is not None and held.list_of == (parent.name, field.name):
         return held
@@ -537,17 +547,21 @@ def list_child(*, parent: SlayerDataset, field: DatasetField, datasets_by_name: 
 def with_list_children(datasets_by_name: Dict[str, SlayerDataset]) -> Dict[str, SlayerDataset]:
     """``datasets_by_name`` plus the element child of every list field."""
     out = dict(datasets_by_name)
+    held = _held_children(out)  # kept current as children are added, so the growing map is scanned once
     for dataset in datasets_by_name.values():
         for field in dataset.list_fields():
-            child = list_child(parent=dataset, field=field, datasets_by_name=out)
-            out.setdefault(child.name, child)
+            name = _child_name(parent=dataset.name, field=field.name, held=held, taken=out)
+            child = _list_child(parent=dataset, field=field, name=name, datasets_by_name=out)
+            if child.name not in out:
+                out[child.name] = child
+                held.setdefault((dataset.name, field.name), child.name)
     return out
 
 
 def list_universe(datasets_by_name: Mapping[str, SlayerDataset]) -> Dict[str, SlayerDataset]:
     """``with_list_children`` of ``datasets_by_name``, built once per universe in a memo scope (a fresh dict)."""
-    return dict(memoised(_universe_key("list_universe", datasets_by_name), holds=tuple(datasets_by_name.values()),
-                         build=lambda: with_list_children(dict(datasets_by_name))))
+    return dict(memoised(_universe_key(kind="list_universe", datasets_by_name=datasets_by_name),
+                         holds=tuple(datasets_by_name.values()), build=lambda: with_list_children(dict(datasets_by_name))))
 
 
 def _lateral_edge(*, parent: SlayerDataset, field: str, forward: bool, child: str) -> OrientedRelationship:

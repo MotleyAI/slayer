@@ -631,7 +631,7 @@ async def naming_datasets(storage: StorageBackend, *, data_sources: Iterable[str
     from their anchors; unloadable ones skipped."""
     out: Dict[str, SlayerDataset] = {}
     for ds in sorted(data_sources):
-        found, _unloaded = await statement_load(storage, data_source=ds)
+        found, _unloaded = await statement_load(storage=storage, data_source=ds)
         for dataset in found:
             out.setdefault(dataset.name, dataset)
     return out

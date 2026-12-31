@@ -36,7 +36,7 @@ def recall(key: Hashable) -> Optional[tuple[Any]]:
     return None if hit is None else (hit[0],)
 
 
-def remember(key: Hashable, value: T, *, holds: tuple[Any, ...]) -> T:
+def remember(*, key: Hashable, value: T, holds: tuple[Any, ...]) -> T:
     """Remember ``value`` under ``key`` (a no-op outside a scope); ``holds``: the objects ``key`` names by identity."""
     memo = _memo.get()
     if memo is not None:
@@ -47,4 +47,4 @@ def remember(key: Hashable, value: T, *, holds: tuple[Any, ...]) -> T:
 def memoised(key: Hashable, *, holds: tuple[Any, ...], build: Callable[[], T]) -> T:
     """``build()``, remembered under ``key`` inside a scope."""
     hit = recall(key)
-    return hit[0] if hit is not None else remember(key, build(), holds=holds)
+    return hit[0] if hit is not None else remember(key=key, value=build(), holds=holds)

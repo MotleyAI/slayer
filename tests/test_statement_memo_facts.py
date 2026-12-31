@@ -32,7 +32,7 @@ def _wide() -> SlayerDataset:
             DatasetField(name="id", datatype=DataType.INTEGER),
             DatasetField(name="seen", datatype=DataType.DATE),
             DatasetField(name="tags", datatype=DataType.ARRAY, element_type=DataType.STRING),
-            DatasetField(name="c0", datatype=DataType.FLOAT, sql="raw_c0"),
+            DatasetField(name="c0", datatype=DataType.FLOAT, expression="raw_c0"),
             DatasetField(name="run0", datatype=DataType.FLOAT, expression="sum(c0) OVER (ORDER BY seen)"),
             DatasetField(name="run1", datatype=DataType.FLOAT, expression="sum(id) OVER (ORDER BY seen)"),
         ],
@@ -92,6 +92,19 @@ def test_datasets_by_name_unmemoised_outside_a_scope(monkeypatch: pytest.MonkeyP
     bundle.datasets_by_name
     bundle.datasets_by_name
     assert builds["with_list_children"] == 2
+
+
+def test_list_children_index_their_universe_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    lists = SlayerDataset(
+        name="lists", source="lists", data_source="ds", primary_key=["id"],
+        fields=[DatasetField(name="id", datatype=DataType.INTEGER), *(
+            DatasetField(name=f"l{i}", datatype=DataType.ARRAY, element_type=DataType.STRING) for i in range(3))],
+    )
+    indexes = _calls(monkeypatch, rw, "_held_children")
+    with rw.relationship_graph_memo():
+        universe = rw.list_universe({"lists": lists})
+    assert len(universe) == 4
+    assert indexes["_held_children"] == 1
 
 
 def test_a_rerooted_bundle_misses() -> None:
@@ -155,7 +168,7 @@ def test_a_field_fact_unmemoised_outside_a_scope(monkeypatch: pytest.MonkeyPatch
 def test_a_copied_dataset_misses() -> None:
     wide = _wide()
     copied = wide.model_copy(update={"fields": [*wide.fields, DatasetField(name="later", datatype=DataType.DATE),
-                                                DatasetField(name="c1", datatype=DataType.FLOAT, sql="raw_c0")]})
+                                                DatasetField(name="c1", datatype=DataType.FLOAT, expression="raw_c0")]})
     with rw.relationship_graph_memo():
         before = (models.declared_columns(wide), wide.effective_default_time_dimension)
         after = (models.declared_columns(copied), copied.effective_default_time_dimension)
@@ -172,7 +185,11 @@ def test_an_edited_declared_columns_does_not_reach_the_next_read() -> None:
 
 
 def test_a_windowed_name_hit_records_its_mint(monkeypatch: pytest.MonkeyPatch) -> None:
-    wide = _wide()
+    plain = _wide()
+    wide = plain.model_copy(update={"fields": [
+        f.with_native(f"SUM({f.name}) OVER (ORDER BY seen)", windowed=True) if f.name in {"run0", "run1"} else f
+        for f in plain.fields]})
+    assert [f.name for f in wide.fields if f.windowed] == ["run0", "run1"]
     with collecting_minted() as fresh:
         expected = naming.windowed_column("run1", dataset=wide)
     mints = _calls(monkeypatch, naming, "_windowed_name")

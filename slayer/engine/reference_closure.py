@@ -205,7 +205,7 @@ def _expand(
         _replay(outcome)
         raise failure
     if not outcome.stale:
-        remember(key, outcome, holds=(dataset, *universe.values()))
+        remember(key=key, value=outcome, holds=(dataset, *universe.values()))
     return outcome
 
 

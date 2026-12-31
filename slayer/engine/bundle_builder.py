@@ -516,7 +516,7 @@ class _DatasetReadCache:
     async def load_datasets(self, **kwargs: Any) -> Any:
         """The inner backend's ``load_datasets`` (its document datasets included), each dataset read through this
         cache."""
-        loaded, failures = await statement_load(self._inner, **kwargs)
+        loaded, failures = await statement_load(storage=self._inner, **kwargs)
         out: List[SlayerDataset] = []
         for dataset in loaded:
             key = (dataset.name, dataset.data_source)

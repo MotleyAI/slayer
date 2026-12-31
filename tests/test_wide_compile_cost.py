@@ -10,6 +10,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from slayer.core import models
 from slayer.core import relationship_walker as rw
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.query import SlayerQuery
+from slayer.core.warnings import SlayerUnloadableDocumentWarning
 from slayer.engine import plan, query_engine, reference_closure
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.sql import naming, zoned_reads
@@ -26,6 +28,7 @@ from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.storage.engine_view import EngineStorage
 from slayer.storage.yaml_storage import YAMLStorage
 from tests import _wide_query_backed as w
+from tests._composite_shop import shop_engine
 from tests._engine_helpers import owned_query_engine
 
 WIDTH = 16
@@ -94,6 +97,25 @@ async def test_one_store_load_per_statement(monkeypatch: pytest.MonkeyPatch, cas
     assert {k: n for k, n in loads.items() if n > 1} == {}
 
 
+async def test_a_read_through_a_composite_loads_the_store_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    loads: Counter[str] = Counter()
+    async with shop_engine("duckdb", tmp_path) as engine:
+        query = {"population": "customer", "dimensions": ["customer.plan"]}
+        await engine.execute(query, dry_run=True)
+        assert isinstance(engine.storage, EngineStorage)
+        storage_type = type(engine.storage.inner)
+        original = storage_type.load_datasets
+
+        async def counting(self: Any, **kwargs: Any) -> Any:
+            loads[json.dumps(kwargs, sort_keys=True)] += 1
+            return await original(self, **kwargs)
+
+        monkeypatch.setattr(storage_type, "load_datasets", counting)
+        await engine.execute(query, dry_run=True)
+    assert loads
+    assert {k: n for k, n in loads.items() if n > 1} == {}
+
+
 async def test_an_unloadable_peer_is_reported_once_per_statement() -> None:
     async with w.wide_engine(8) as engine:
         storage = _store(engine)
@@ -103,7 +125,7 @@ async def test_an_unloadable_peer_is_reported_once_per_statement() -> None:
             f.write("columns: [unclosed\n")
         async with owned_query_engine(storage=YAMLStorage(base_dir=storage.base_dir)) as fresh:
             for query in (_queries(8)["wide"], _queries(8)["nested"]):
-                with pytest.warns(Warning):
+                with pytest.warns(SlayerUnloadableDocumentWarning, match="broken"):
                     resp = await _compile(fresh, query)
                 unloadable = [x for x in resp.warnings if x.kind == "unloadable_document"]
                 assert len(unloadable) == 1
@@ -129,8 +151,9 @@ async def test_every_peer_read_gets_the_failures_with_the_datasets(monkeypatch: 
             f.write("columns: [unclosed\n")
         async with owned_query_engine(storage=YAMLStorage(base_dir=storage.base_dir)) as fresh:
             monkeypatch.setattr(DocumentLoadFailures, "skip", skip)
-            with pytest.warns(Warning):
-                await _compile(fresh, _queries(8)["nested"])
+            query = _queries(8)["nested"]
+            with pytest.warns(SlayerUnloadableDocumentWarning, match="broken"):
+                await _compile(fresh, query)
     assert len(seen) >= 2
     assert all(names == ["broken"] for names in seen), seen
 
