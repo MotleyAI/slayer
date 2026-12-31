@@ -24,6 +24,7 @@ from slayer.facade.catalog_sql import (
     _PG_CATALOG_NAMES,
     KNOWN_SYSTEM_OIDS,
     CatalogRelation,
+    _AstRewriter,
     CatalogSqlExecutor,
     build_catalog_relations,
     executor_for,
@@ -712,6 +713,20 @@ def test_current_user_role_resolve_to_slayer(expr: str) -> None:
 def test_current_schemas_true_indexed_rewrites_to_public() -> None:
     batch = _run("SELECT (current_schemas(true))[1] AS first_schema")
     assert batch.rows == [{"first_schema": "public"}]
+
+
+def test_current_schemas_true_indexed_is_the_literal_public() -> None:
+    """Spec: compatibility/sqlglot-releases › Parsed text reads the same on every sqlglot release."""
+    rewritten = _AstRewriter(datasource="jaffle").rewrite(_parse("SELECT (current_schemas(true))[1] AS first_schema"))
+    assert rewritten.sql(dialect="duckdb") == "SELECT 'public' AS first_schema"
+
+
+def test_keyword_aliases_are_quoted_on_duckdb() -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    sql = "SELECT a.attgenerated AS generated, NULL AS columns FROM pg_catalog.pg_attribute AS a"
+    rewritten = _AstRewriter(datasource="jaffle").rewrite(_parse(sql))
+    assert rewritten.sql(dialect="duckdb") == (
+        'SELECT a.attgenerated AS "generated", NULL AS "columns" FROM pg_attribute AS a')
 
 
 def test_current_schemas_bare_returns_single_element_list() -> None:

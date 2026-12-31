@@ -513,6 +513,16 @@ class TestSparkQueries:
     async def test_count_all(self, spark_env: SlayerQueryEngine) -> None:
         assert await _count(spark_env) == 6
 
+    async def test_the_space_class_matches_form_feed_and_vertical_tab(self, spark_env: SlayerQueryEngine) -> None:
+        """``\\s`` matches a form feed and a vertical tab, never the letters ``f`` and ``v``."""
+        subjects = {"ff": "paid\x0clate", "vt": "paid\x0blate", "f": "paidflate", "v": "paidvlate", "sp": "paid late"}
+        resp = await spark_env.execute(SlayerQuery.model_validate({
+            "population": "orders", "filters": ["orders.id = 1"],
+            "dimensions": [{"field": f"regexp_like('{s}', 'paid\\slate')", "alias": k} for k, s in subjects.items()]}))
+        (row,) = resp.data
+        assert {k: bool(row[k]) for k in subjects} == {"ff": True, "vt": True, "f": False, "v": False, "sp": True}, \
+            resp.sql
+
     async def test_regex_literal_extension_column(self, spark_env: SlayerQueryEngine) -> None:
         """A ``(?:...)`` regex literal and a ``%`` LIKE pattern execute verbatim."""
         orders = await spark_env.storage.get_dataset("orders")

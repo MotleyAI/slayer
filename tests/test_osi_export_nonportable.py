@@ -11,8 +11,11 @@ import yaml
 from ruamel.yaml import YAML
 
 from slayer.core.enums import DataType
-from slayer.core.models import SlayerDataset
+from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core import slayer_extension as ext
+from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.osi.exporter import export_osi
+from slayer.storage.yaml_storage import YAMLStorage
 from slayer.storage.document_keys import LEGACY_KEYS, dataset_in
 from tests._cli_inprocess import run_cli_in_process
 from tests._osi_export_fixtures import BASIC_METRICS, col, customers, orders, orders_fields, rich_orders
@@ -194,3 +197,23 @@ async def test_legacy_payloads_reexport_unchanged(env) -> None:
     assert [(e["name"], payload(e)) for e in entities(document)] == [
         (e["name"], _legacy_payload(e)) for e in entities(legacy)]
     assert {payload(e)["version"] for e in entities(document)} == {1}
+
+
+async def test_a_postgres_struct_literal_exports_as_a_row(tmp_path: Path) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    storage = YAMLStorage(base_dir=str(tmp_path / "store"))
+    await storage.save_datasource(DatasourceConfig(name="pg", type="postgres", host="localhost", database="shop",
+                                                   username="u"))
+    await storage.save_dataset(SlayerDataset(name="orders", source="orders", data_source="pg", primary_key=["id"], fields=[
+        DatasetField(name="id", datatype=DataType.INTEGER),
+        DatasetField(name="pair", datatype=DataType.INTEGER, expression="struct_extract({'a': 1}, 'a')"),
+    ]), _validate=False)
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        document = (await export_osi(engine=engine, datasource="pg")).document
+    finally:
+        engine.close()
+    exported = field(dataset(document, "orders"), "pair")
+    assert exported is not None
+    # Not valid PostgreSQL; DEV-2943 refuses it instead of exporting it.
+    assert exported["expression"] == {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": "ROW(1).a"}]}

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from slayer.core import slayer_extension as ext
+from slayer.core.enums import DataType
 from slayer.core.errors import FieldExpressionError
 from slayer.core.field_expression import ExpressionObject, stored_definition_text
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
@@ -73,6 +74,22 @@ def test_the_document_expression_reads_the_key() -> None:
 def test_the_fingerprint_digest_is_unchanged() -> None:
     expression = OSIExpression.model_validate({"sql": "a+b", NEW: [entry("duckdb", "x  +  1")]})
     assert expression_digest(expression) == ["a + b", [["DUCKDB", "x + 1"]]]
+
+
+# A fingerprint written under one sqlglot release holds under every other: each digest and hash is fixed.
+@pytest.mark.parametrize(("dialect", "text", "digested", "fingerprint"), [
+    ("bigquery", "SUM(amt) FILTER (WHERE d = '2024')", "SUM(IF(d = '2024', amt, NULL))",
+     "0c1ffa39cf8790e94246910f3cb2d9a5ea7fbaf42cd1959965eb0e030dcc1d0d"),
+    ("postgres", "status IN ('x', {s})", "status IN ('x', ROW(s))",
+     "d4db279b3fdce65ff10214f3310e36170fc7e67f652b395237ec8ebd3bbf4f60"),
+], ids=["bigquery-filter", "postgres-row"])
+def test_a_dialect_entry_s_digest_and_fingerprint_are_fixed(dialect: str, text: str, digested: str,
+                                                             fingerprint: str) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    digest = expression_digest(OSIExpression.model_validate({NEW: [entry(dialect, text)]}))
+    assert digest == [None, [[dialect.upper(), digested]]]
+    payload = ext.FieldPayload(entity="f", field=ext.FieldContent(datatype=DataType.INTEGER))
+    assert ext.fingerprint(payload, ossie=digest) == fingerprint
 
 
 # ── slayer/core/slayer_extension.py ───────────────────────────────────────
