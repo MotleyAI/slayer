@@ -64,7 +64,7 @@ rank, a hidden sort key) is outside this rule. Naming a column SHALL change no r
 - **THEN** its stage keeps `_1`, `_2` and `_3`, no generated column of that stage has one of those names, and the statement returns the rows the same statement with those columns named `a`, `b` and `c` returns
 
 #### Scenario: A field a carried measure reads
-- **WHEN** the operand is `(SELECT deptno, job, sum_sal FROM scott_model.emp) e` and, in a second statement, `(SELECT deptno, ename AS sal, sum_sal FROM scott_model.emp) e`, each joined to `scott_model.dept d` with `AGG(e.sum_sal)` grouped by `d.dname`
+- **WHEN** the operand is `(SELECT deptno, job, METRIC(SUM(sal)) AS rev FROM scott_model.emp) e` and, in a second statement, `(SELECT deptno, ename AS sal, METRIC(SUM(sal)) AS rev FROM scott_model.emp) e`, each joined to `scott_model.dept d` with `AGG(e.rev)` grouped by `d.dname`
 - **THEN** each returns `(ACCOUNTING, 8750.00)`, `(RESEARCH, 10875.00)`, `(SALES, 9400.00)`; the first's stage holds the field the measure reads as `sal`, and the second's under a generated name beside the written `sal`
 
 #### Scenario: A column the statement does not name

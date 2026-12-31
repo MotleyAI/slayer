@@ -57,7 +57,7 @@ query's refusal SHALL keep its text unchanged, byte for byte.
 - **THEN** its `PartitionKeyError` names `e.j`
 
 #### Scenario: A column with a generated name
-- **WHEN** `SELECT d.dname, sum(e.sal, partition_by=e."a.b") AS x FROM scott_model.dept d JOIN (SELECT deptno, sal, job AS "a.b" FROM scott_model.emp) e ON e.deptno = d.deptno GROUP BY 1` runs, and the same operand is read alone in `FROM`
+- **WHEN** `SELECT d.dname, sum(e.sal, partition_by=e."a.b") AS x FROM scott_model.dept d JOIN (SELECT deptno, sal, job AS "a.b" FROM scott_model.emp) e ON e.deptno = d.deptno GROUP BY 1` runs, and the same operand, as a CTE, is read alone in `FROM`
 - **THEN** each `PartitionKeyError` names the column by its written name `a.b`, as a dataset field of that name is shown, in its summary and its fix, and shows no generated name
 
 ### Requirement: A statement's warnings name a statement part
