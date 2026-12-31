@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from decimal import Decimal
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
@@ -16,7 +16,7 @@ from slayer.core.errors import (
     QueryPart,
     GranularityCallError, GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerError, SlayerSqlColumnError,
     SlayerSqlOptionError,
-    SlayerSqlParameterError, SlayerSqlRelationError, SubqueryShapeError, UnsupportedSlayerSqlError,
+    SlayerSqlParameterError, SlayerSqlRelationError, SlayerSqlSyntaxError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.names import element_alias, text_words, is_regular_name
@@ -28,7 +28,7 @@ from slayer.core.syntax import (
     Literal, OrderItem, Placeholder, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
     dataset_star_of, parse_expr, option_key, sql_name_text, statement_text, variable_names, walk_parsed, wildcard_ref,
-    written_conjuncts,
+    unit_problem, written_conjuncts,
 )
 from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, settle, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogRelationship, CatalogResolver
@@ -498,6 +498,8 @@ class Lowering:
         self.resolver = resolver
         #: The variables every query of the statement binds: those it runs with and its top query's own.
         self.variables = set(variables)
+        #: The values it runs with, where given.
+        self.values: Dict[str, Any] = dict(variables) if isinstance(variables, Mapping) else {}
         #: Each ``{name}`` look-alike of a string literal, with the query it is in.
         self.look_alikes: List[Tuple[str, Optional[_SelectLowering]]] = []
         #: The queries being lowered, innermost last.
@@ -1181,8 +1183,18 @@ class _SelectLowering:
                         declares=self.owner.declares, fills=self.fill_values, strings=self.owner.string_literal,
                         strict=self.owner.strict, calls=self.owner.check_call, element=self.owner.element)
         binder.units = self.owner.refuse_unit
+        binder.unit_values = self.refuse_unit_value
         binder.datasets = self.owner
         return binder
+
+    def refuse_unit_value(self, name: str, scalar: str) -> None:
+        """Refuse placeholder ``name``, a unit of ``scalar``, when the value it runs with is no unit: as a literal
+        of that value is refused."""
+        values = {**(self.settings.get("variables") or {}), **self.owner.values}
+        problem = unit_problem(scalar, values[name]) if name in values else None
+        if problem is not None:
+            start = self.expr.start if self.expr is not None else 0
+            raise SlayerSqlSyntaxError(detail=f"{{{name}}} is {values[name]!r}: {problem}", position=start)
 
     async def fill_values(self, node: Any) -> Any:
         """A ``WITH FILL FROM (query)``'s values: its one column, as a stage of its rows."""

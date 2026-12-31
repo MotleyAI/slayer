@@ -38,14 +38,14 @@
 
 ## 5. Parameters
 
-- [ ] 5.1 PROBE FIRST on SQLite, DuckDB and Postgres: fold a concatenation of string literals and placeholders to one literal before SQL is generated, for integer, float, boolean and text values. If a value's text differs from the JSON in-string result on any of them, STOP and ask. Verify: tests 1.5.
-- [ ] 5.2 Accept a placeholder where a function takes a date-unit literal; keep `IN` lists holding placeholders as one list (`core/syntax.py:1930`). Verify: tests 1.5.
+- [x] 5.1 PROBE FIRST on SQLite, DuckDB and Postgres: fold a concatenation of string literals and placeholders to one literal before SQL is generated, for integer, float, boolean and text values. If a value's text differs from the JSON in-string result on any of them, STOP and ask. Verify: tests 1.5.
+- [x] 5.2 Accept a placeholder where a function takes a date-unit literal; keep `IN` lists holding placeholders as one list (`core/syntax.py:1930`). Verify: tests 1.5.
 
 ## 6. The setting and concept queries
 
 - [ ] 6.1 Delete the second reading: `native_query` … `native_order_key` (`lower.py:2292-2370`) and its call sites, `Conversion.native_named` / `native_final`, the native branches of `staged_joins.py`, `options.py:77-81`. Verify: `grep -rn native_names slayer/` finds only the deprecated-key handling.
-- [ ] 6.2 `native_names` accepted, boolean, inert, with one deprecation warning naming 3.0 and each construct found (a placeholder in a string, a plain aggregate over a path, a name a column captures) with its spelling, in statement terms; the same for `slayer.native_names` (`slayer/facade/statements.py:93`). Verify: tests 1.6.
-- [ ] 6.3 `ontology` on its own: relation names and name heads are concepts, datasets not visible; with and without `FROM`. Verify: tests 1.6 and `tests/test_dev2476_concept_queries.py`.
+- [x] 6.2 `native_names` accepted, boolean, inert, with one deprecation warning naming 3.0 and each construct found (a placeholder in a string, a plain aggregate over a path, a name a column captures) with its spelling, in statement terms; the same for `slayer.native_names` (`slayer/facade/statements.py:93`). Verify: tests 1.6.
+- [x] 6.3 `ontology` on its own: relation names and name heads are concepts, datasets not visible; with and without `FROM`. Verify: tests 1.6 and `tests/test_dev2476_concept_queries.py`.
 
 ## 7. Printer
 

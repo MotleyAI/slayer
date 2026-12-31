@@ -7,14 +7,15 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType
+from slayer.core.keys import DATE_UNIT_ARGS
 from slayer.core.errors import (
     MeasureTypeError, MisplacedConstructError, OssieL2RefusalError, SlayerSqlColumnError, UnknownFunctionError, UnknownReferenceError,
     UnresolvableDimensionRelationshipError, UnsupportedSlayerSqlError,
 )
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
-    SUBQUERY_NODES, AggCall, AggOf, Cast, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain,
-    ScalarCall, SqlName, StarSource, TransformCall, WindowCall, aggregation_reading, canonical_metric_text, map_refs,
+    SUBQUERY_NODES, AggCall, AggOf, Cast, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Placeholder, Ref,
+    RelativeGrain, ScalarCall, SqlName, StarSource, TransformCall, WindowCall, aggregation_reading, canonical_metric_text, map_refs,
     unreadable_unit, walk_parsed,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
@@ -104,6 +105,8 @@ FillHook = Callable[[Any], Awaitable[Any]]
 CallHook = Callable[[str], Awaitable[None]]
 #: Refuses a ``date_trunc`` unit that names no granularity: ``(unit, call as written)``.
 UnitHook = Callable[[str, str], Awaitable[None]]
+#: Refuses a placeholder's value where a date scalar takes a unit: ``(placeholder, scalar)``.
+UnitValueHook = Callable[[str, str], None]
 
 
 def text_of(node: Any) -> str:
@@ -182,6 +185,8 @@ class Binder:
         self.declares = declares
         #: Refuses a ``date_trunc`` unit naming no granularity, when set.
         self.units: Optional[UnitHook] = None
+        #: Refuses a placeholder's value that is no unit, when set.
+        self.unit_values: Optional[UnitValueHook] = None
         #: Set by its owner: reads the datasets a path of a joined relation is headed by.
         self.datasets: Optional[Datasets] = None
         #: A list's element in a fix.
@@ -224,9 +229,38 @@ class Binder:
             named = await self._library_named(node, use=use, enclosing=enclosing, window=window)
             if named is not None:
                 return named
+        if isinstance(node, ScalarCall):
+            folded = self._folded(node)
+            if folded is not None:
+                return folded
+            unit = DATE_UNIT_ARGS.get(node.name)
+            if unit is not None and unit[0] < len(node.args) and isinstance(node.args[unit[0]], Placeholder):
+                bound = await self._children(node, use=use, enclosing=enclosing, window=window)
+                args = list(bound.args)
+                placeholder = node.args[unit[0]]
+                if self.unit_values is not None:
+                    self.unit_values(placeholder.name, node.name)
+                args[unit[0]] = _in_string(placeholder)
+                return bound.model_copy(update={"args": tuple(args)})
         if isinstance(node, DateTrunc) and self.units is not None and unreadable_unit(node.unit):
             await self.units(node.unit, text_of(node))
         return await self._children(node, use=use, enclosing=enclosing, window=window)
+
+    def _folded(self, node: ScalarCall) -> Optional[Literal]:
+        """A concatenation of string literals and placeholders, one placeholder at least: one string literal, each
+        placeholder read inside it as a native query reads one there (lang/statements)."""
+        pieces = _concatenated(node)
+        if pieces is None or not any(isinstance(p, Placeholder) for p in pieces):
+            return None
+        text = []
+        for piece in pieces:
+            if isinstance(piece, Placeholder):
+                text.append(f"{{{piece.name}}}")
+                continue
+            if self.strings is not None:
+                self.strings(piece.value)
+            text.append(piece.value.replace("{", "{{").replace("}", "}}"))
+        return Literal(value="".join(text))
 
     async def _measure_form(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         """``GROUPING(…)``, or the refusal of ``METRIC`` out of place or ``AGG`` of anything but a measure."""
@@ -716,6 +750,27 @@ class Binder:
         if member is not None:
             return member
         return unknown_column(self.source, written, name=name, also=self._also())
+
+
+def _concatenated(node: Any) -> Optional[List[Any]]:
+    """The string literals and placeholders ``node`` concatenates, in order; ``None`` when it concatenates anything
+    else."""
+    if isinstance(node, Placeholder) or (isinstance(node, Literal) and isinstance(node.value, str)):
+        return [node]
+    if not (isinstance(node, ScalarCall) and node.name == "concat" and node.args):
+        return None
+    out: List[Any] = []
+    for arg in node.args:
+        pieces = _concatenated(arg)
+        if pieces is None:
+            return None
+        out += pieces
+    return out
+
+
+def _in_string(placeholder: Placeholder) -> Literal:
+    """``placeholder`` inside a string literal of its own: the unit a native query reads it as once bound."""
+    return Literal(value=f"{{{placeholder.name}}}")
 
 
 def _names_nothing(refusal: Exception) -> bool:

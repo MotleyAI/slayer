@@ -155,9 +155,9 @@ class Positional(_BaseNode):
 
 
 class TupleLit(_BaseNode):
-    """Literal-only list RHS for ``IN`` / ``NOT IN``."""
+    """Literal-only list RHS for ``IN`` / ``NOT IN``; in a statement a placeholder may stand for one item."""
 
-    elements: Tuple[Literal | TemporalLiteral, ...]
+    elements: Tuple[Literal | TemporalLiteral | Placeholder, ...]
 
 
 class ArrayLit(_BaseNode):
@@ -1913,6 +1913,9 @@ def _in_rhs_elements(items: List[Any]) -> TupleLit | _ListItems:
             )
         return _ListItems(items)
     elements = [_in_scalar_item(item) for item in items]
+    if _STATE.statement and len(elements) > 1 and not any(isinstance(item, Positional) for item in elements):
+        # A statement's placeholder stands for one item of the list, bound as a native query's is.
+        return TupleLit(elements=tuple(cast(Literal | TemporalLiteral | Placeholder, item) for item in elements))
     if any(isinstance(item, (Placeholder, Positional)) for item in elements):
         # Each variable's value decides once bound whether its item is a list or a scalar.
         return _ListItems(elements)
@@ -3655,7 +3658,9 @@ def _date_args(*, name: str, args: Tuple[Any, ...], original: str) -> Tuple[Any,
     if unit is not None and unit[0] < len(out):
         pos, vocab = unit
         words = tuple(v.value for v in vocab)
-        out[pos] = Literal(value=_unit_word(out[pos], name=name, words=words, original=original))
+        # A statement's placeholder stands where the unit literal does, read as that unit once bound.
+        if not (_STATE.statement and isinstance(out[pos], Placeholder)):
+            out[pos] = Literal(value=_unit_word(out[pos], name=name, words=words, original=original))
     count_pos = _COUNT_ARG.get(name)
     if count_pos is not None and count_pos < len(out):
         out[count_pos] = _folded(out[count_pos])
@@ -3684,6 +3689,19 @@ def _unit_word(arg: Any, *, name: str, words: Tuple[str, ...], original: str) ->
             f"{arg.value!r}; accepted: {accepted}."
         )
     return word
+
+
+def unit_problem(name: str, value: Any) -> Optional[str]:
+    """Why ``value`` is no unit (or ``date_part`` part) of date scalar ``name``; ``None`` when it is one."""
+    unit = DATE_UNIT_ARGS.get(name)
+    if unit is None:
+        return None
+    try:
+        _unit_word(Literal(value=value) if isinstance(value, str) else value, name=name,
+                   words=tuple(v.value for v in unit[1]), original=name)
+    except ValueError as problem:
+        return str(problem).split(": ", 1)[-1]
+    return None
 
 
 def _part_word(value: str, *, original: str) -> str:

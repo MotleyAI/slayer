@@ -412,7 +412,7 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, d
     statement = unbound_positionals(statement) if unbound else bind_positionals(statement, parameters)
     with _typed_values():
         conversion = await convert_statement(statement, resolver=resolver, conformance=chosen.conformance,
-                                             data_source=data_source, variables=list(variables or {}))
+                                             data_source=data_source, variables=dict(variables or {}))
     if not deprecated:
         return conversion
     return conversion.model_copy(update={"warnings": [*conversion.warnings, *deprecated]})
