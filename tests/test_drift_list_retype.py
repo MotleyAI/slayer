@@ -228,6 +228,30 @@ class TestSqlMode:
             result = await engine.ingest_idempotent(ds, include_tables=["players"])
         assert [e for e in result.errors if e.dataset_name == DATASET] == []
 
+    @pytest.mark.parametrize(("sql", "query_variables"), [
+        pytest.param("SELECT id, scores FROM players WHERE {? id > {min_id} ?}", {}, id="block"),
+        pytest.param("SELECT id, scores FROM players WHERE id > {min_id}", {"min_id": 0}, id="defaulted"),
+    ])
+    async def test_a_parameterized_model_is_found_and_re_typed(self, sql: str, query_variables: dict[str, Any]) -> None:
+        model = stale_sql_dataset(sql=sql, field="scores", data_source="ds").model_copy(
+            update={"query_variables": query_variables})
+        async with _env(model) as (engine, ds):
+            await check_validation_finding(engine, data_source="ds", field="scores")
+            await check_reingest_retypes(engine, datasource=ds, table="players", field="scores", element=DataType.INTEGER)
+
+    async def test_a_model_that_cannot_be_bound_keeps_its_stale_type(self) -> None:
+        sql = "SELECT id, scores FROM players WHERE id > {min_id}"
+        async with _env(stale_sql_dataset(sql=sql, field="scores", data_source="ds")) as (engine, ds):
+            entries = [e.model_dump(mode="json") for e in await engine.validate_datasets(data_source="ds")]
+            await engine.ingest_idempotent(ds, include_tables=["players"])
+            loaded = await engine.storage.get_dataset(DATASET, data_source="ds")
+        mine = [e for e in entries if e.get("dataset_name") == DATASET]
+        assert [e.get("finding") for e in mine] == ["source_not_checked"], mine
+        assert loaded is not None
+        scores = loaded.get_field("scores")
+        assert scores is not None
+        assert scores.datatype is DataType.FLOAT
+
     async def test_re_ingest_keeps_an_edit_made_meanwhile(self) -> None:
         model = stale_sql_dataset(sql="SELECT id, scores FROM players", field="scores", data_source="ds")
         async with _env(model) as (engine, ds):
@@ -247,3 +271,24 @@ class TestSqlMode:
         scores = loaded.get_field("scores")
         assert scores is not None
         assert (loaded.description, scores.datatype) == ("edited meanwhile", DataType.ARRAY)
+
+    async def test_re_ingest_skips_a_model_whose_variables_changed_meanwhile(self) -> None:
+        model = stale_sql_dataset(sql="SELECT id, scores FROM players WHERE id > {min_id}", field="scores",
+                                  data_source="ds").model_copy(update={"query_variables": {"min_id": 0}})
+        async with _env(model) as (engine, ds):
+            real = ingestion.sql_result_types
+
+            async def edited_meanwhile(**kwargs: Any) -> Any:
+                result = await real(**kwargs)
+                stored = await engine.storage.get_dataset(DATASET, data_source="ds")
+                assert stored is not None
+                await engine.storage.save_dataset(stored.model_copy(update={"query_variables": {"min_id": 5}}))
+                return result
+
+            with patch.object(ingestion, "sql_result_types", side_effect=edited_meanwhile):
+                await engine.ingest_idempotent(ds, include_tables=["players"])
+            loaded = await engine.storage.get_dataset(DATASET, data_source="ds")
+        assert loaded is not None
+        scores = loaded.get_field("scores")
+        assert scores is not None
+        assert (loaded.query_variables, scores.datatype) == ({"min_id": 5}, DataType.FLOAT)

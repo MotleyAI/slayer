@@ -7,7 +7,7 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 
 ### Requirement: Every Mode-B formula surface substitutes variables
 
-`{var}` placeholders in a query's filters, measure formulas, computed-dimension expressions (string and object form), order expressions and the `on` conditions of its joined population SHALL be bound from the query's effective variables as literal values, never as text spliced into the expression. A placeholder inside a string literal, wholly or partly (`'{status}'`, `'%{q}%'`), SHALL contribute its value's text to that literal; a placeholder in a bare literal position SHALL take a number or boolean value, a numeric string reading as its number; a placeholder forming the whole parenthesised list of `IN` SHALL take a list value. `{{` and `}}` inside a string literal SHALL render literal braces, and a brace pair inside a string literal whose contents are only digits, commas and spaces (`'[0-9]{3}'`, `'{1, 2, 3}'`, `'{}'`) SHALL be literal text, not a placeholder. A query carrying placeholders on these surfaces SHALL construct successfully and SHALL execute with the bound values.
+`{var}` placeholders in a query's filters, measure formulas, computed-dimension expressions (string and object form), order expressions and the `on` conditions of its joined population SHALL be bound from the query's effective variables as literal values, never as text spliced into the expression. A placeholder inside a string literal, wholly or partly (`'{status}'`, `'%{q}%'`), SHALL contribute its value's text to that literal, a boolean's text being `true` or `false`; a placeholder in a bare literal position SHALL take a number or boolean value, a numeric string reading as its number; a placeholder forming the whole parenthesised list of `IN` SHALL take a list value. `{{` and `}}` inside a string literal SHALL render literal braces, and a brace pair inside a string literal whose contents are only digits, commas and spaces (`'[0-9]{3}'`, `'{1, 2, 3}'`, `'{}'`) SHALL be literal text, not a placeholder. A query carrying placeholders on these surfaces SHALL construct successfully and SHALL execute with the bound values.
 
 #### Scenario: Measure formula
 
@@ -43,6 +43,11 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 
 - **WHEN** a query's population joins `emp` as `e` to `emp` as `m` with `on` `e.mgr = m.empno and m.sal > {s}`, with `variables={"s": 2000}`
 - **THEN** it executes as with the literal `2000` in the condition
+
+#### Scenario: A boolean inside a string literal
+
+- **WHEN** a query on `orders` has dimension `'x{n}'` with `variables={"n": true}`, and then with `variables={"n": false}`
+- **THEN** the value is `xtrue`, and then `xfalse`, by executed values on SQLite and DuckDB; and a filter `status = '{n}'` with `n = true` keeps exactly the rows whose status is the text `true`
 
 ### Requirement: Each saved metric binds on its own wherever its dataset is read
 
@@ -266,7 +271,7 @@ double-quoted identifier are not.
 ### Requirement: Mode-A surfaces bind variables as literals
 
 A `{var}` placeholder in a model's Mode-A text — `DatasetField.sql`, `DatasetField.filter`, model `sql` and model `filters` — SHALL be bound as a literal node of the parsed SQL, never spliced as text, by the rules Mode-B surfaces follow:
-- inside a string literal, wholly or partly, it contributes its value's text to that literal;
+- inside a string literal, wholly or partly, it contributes its value's text to that literal, a boolean's text being `true` or `false`;
 - in a bare literal position it takes a number or a boolean, a numeric string reading as its number;
 - forming the whole parenthesised list of `IN` it takes a list value.
 
@@ -279,6 +284,10 @@ A placeholder in any other position — an identifier, a quoted identifier, a fu
 #### Scenario: Literal values bind
 - **WHEN** the same model is queried with `k = 2` and `floor = "10"`, and a model filter `status IN ({statuses})` with `statuses = ["ok", "new"]`, and a column `sql` `name || '{suffix}'` with `suffix = "O'Brien"`
 - **THEN** each executes with the hand-computed values, the string literal's value being exactly `O'Brien`
+
+#### Scenario: A boolean inside a Mode-A string literal
+- **WHEN** a column `sql` is `name || '{flag}'`, a column `filter` and a model filter are `status = '{flag}'`, and a model's `sql` is `SELECT id, 'x{flag}' AS t FROM orders`, each queried with `flag = true`
+- **THEN** the column's values end in `true`, each filter keeps exactly the rows whose status is the text `true`, and `t` is `xtrue`
 
 #### Scenario: A placeholder in a non-literal position is refused at save
 - **WHEN** a model is saved whose `sql` is `SELECT * FROM {table}`, or whose column `sql` is `{f}(amount)`, `"{c}"` or `amount /* {c} */`
@@ -345,3 +354,53 @@ Scenario data: `customers(customer_id, region)` with the filter `region = '{regi
 #### Scenario: A model with an undefaulted placeholder still saves
 - **WHEN** `customers` is saved with the filter `region = '{region}'` and no default, and a model is saved with the `sql` `SELECT * FROM customers WHERE region = '{region}'` and no default
 - **THEN** each save succeeds
+
+### Requirement: A field's portable expression binds variables
+
+A `{var}` placeholder in a field's portable `expression` or `filter` SHALL be bound as a literal value, by the
+rules of › Mode-A surfaces bind variables as literals, on every dataset: table-backed, query-backed and composite.
+Its value SHALL come from the query's variable layers, a stage's variables included, then from the declaring
+dataset's own defaults; another dataset's defaults SHALL NOT reach it. Each reading context SHALL bind the field
+under its own layers, so two stages of one statement MAY read it with different values. A placeholder with no value
+SHALL fail with the undefined-variable error naming the variable when, and only when, the query reads that field,
+directly or through a definition that reads it. A save SHALL accept such a field with or without a default: ›
+Saving a query-backed model requires every variable covers the placeholders a model's stages read, and a declared
+field is read only by a query. Model variable inspection SHALL report a field's placeholders as required unless the
+dataset defaults them.
+
+Scenarios use the composite shop, where `sum(orders.amount)` is 225.
+
+#### Scenario: A default and an override
+- **WHEN** `orders` declares `scaled` = `amount * {k}` with `query_variables: {k: 2}`, and `sum(orders.scaled)` is
+  queried with no variables, and with `variables: {k: 3}`
+- **THEN** they return 450 and 675
+
+#### Scenario: No value
+- **WHEN** `orders` declares `scaled` with no default and is saved, then queried with no `k` for `sum(orders.scaled)`,
+  and for `sum(orders.amount)`
+- **THEN** the save succeeds, the first query fails with the undefined-variable error naming `k`, and the second
+  returns 225
+
+#### Scenario: A stage supplies the value
+- **WHEN** `orders` defaults `k` to 2, a named stage reads `sum(orders.scaled)` with `variables: {k: 3}` and a sibling
+  stage reads it with none
+- **THEN** the stages hold 675 and 450
+
+#### Scenario: Through a relationship and a second definition
+- **WHEN** `orders` declares `scaled_plus` = `orders.scaled + 1`, and a query with population `returns` reads a field
+  of `customers` defined as `id * {m}` with `customers` defaulting `m` to 10
+- **THEN** `sum(orders.scaled_plus)` returns 454, and the `customers` field returns 10 and 30 for the two returns
+
+#### Scenario: A query-backed dataset's declared field
+- **WHEN** `qb` (`models/field-expressions`) declares `scaled` = `amount_sum * {k}` with `query_variables: {k: 2}`
+  and `sum(qb.scaled)` is queried with no variables, and with `variables: {k: 3}`
+- **THEN** they return 450 and 675
+
+#### Scenario: Another dataset's default
+- **WHEN** `orders` and `returns` each declare `scaled` = `amount * {k}`, defaulting `k` to 2 and to 10, and one query
+  selects `sum(orders.scaled)` and `sum(returns.scaled)`
+- **THEN** it returns 450 and 400
+
+#### Scenario: Inspection lists a field's variables
+- **WHEN** `orders` declares `scaled` with no default
+- **THEN** model variable inspection reports `k` as required

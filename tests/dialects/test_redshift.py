@@ -369,6 +369,18 @@ def test_a_text_try_cast_to_decimal_reaches_redshift_only_as_bounded_digits() ->
         assert len(out.sql(dialect="redshift")) < 60_000
 
 
+def test_a_text_try_cast_to_decimal_refuses_only_text_that_is_no_number() -> None:
+    """As Redshift reads the SQL back: the NULL branch negates the whole check, plain or exponent text."""
+    out = RedshiftDialect().build_decimal_cast(sqlglot_exp.Literal.string("12.345"),
+                                               sqlglot_exp.DataType.build("DECIMAL(10,2)"), precision=10, scale=2,
+                                               source=None, try_=True)
+    read = sqlglot.parse_one(f"SELECT {out.sql(dialect='redshift')}", read="redshift").find(sqlglot_exp.Case)
+    assert read is not None
+    guard = read.args["ifs"][0].this
+    assert isinstance(guard, sqlglot_exp.Not), guard.sql(dialect="redshift")
+    assert guard.sql(dialect="redshift").upper().count("REGEXP_INSTR") == 2, guard.sql(dialect="redshift")
+
+
 def test_a_number_try_cast_to_decimal_reads_the_number() -> None:
     """Through text, an overflow fails instead of yielding NULL."""
     out = RedshiftDialect().build_decimal_cast(sqlglot_exp.column("amount"), sqlglot_exp.DataType.build("DECIMAL(38,0)"),

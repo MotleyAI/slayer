@@ -168,6 +168,14 @@ class TestScoping:
         with open_connection(":memory:") as con:
             assert con.execute(_statement(shared).sql(dialect="sqlite")).fetchall() == [(1,)]
 
+    def test_a_rebound_reference_keeps_its_name_beside_a_derived_table_aliased_like_its_survivor(self) -> None:
+        # The derived table is built as the generator builds one: its alias a bare identifier.
+        final = _q("SELECT b.x FROM b AS b").join(
+            exp.Subquery(this=_q("SELECT 2 AS x"), alias=exp.to_identifier("a")), on="b.x < a.x")
+        shared = share_relations(entries=[_entry("a", "SELECT 1 AS x"), _entry("b", "SELECT 1 AS x")], final=final)
+        with open_connection(":memory:") as con:
+            assert con.execute(_statement(shared).sql(dialect="sqlite")).fetchall() == [(1,)]
+
     def test_a_physical_table_named_like_a_later_twin_is_never_redirected(self) -> None:
         # ``c`` precedes the CTE ``b``, so its ``b`` is the physical table (x = 2).
         shared = share_relations(

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import PartitionKeyError, PositionTypingError, UnrelatedDatasetError
+from slayer.core.errors import PartitionKeyError, UnrelatedDatasetError
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._slayer_sql_fixtures import MODULE_LOOP, assert_rows, scott_fixtures
 
@@ -212,13 +212,13 @@ async def test_no_dimensions_over_an_empty_population_still_returns_one_row(scot
 
 @MODULE_LOOP
 async def test_a_singleton_through_a_keyed_relationship_is_no_constant(scott: SlayerQueryEngine) -> None:
-    """Only the product hop reads a singleton once per cell; a keyed one matches some groups and not others."""
+    """A keyed read matches some groups and reads NULL in the others."""
     keyed = {"name": "s", "population": "emp", "metrics": [
         {"metric": "emp.avg_sal", "alias": "v"}, {"metric": "min(emp.deptno)", "alias": "d"}]}
-    with pytest.raises(PositionTypingError) as raised:
-        await scott.execute([keyed, {**BY_DEPT, "metrics": [RATIO], "extensions": [{"dataset": "emp", "relationships": [
-            {"to": "s", "from_columns": ["deptno"], "to_columns": ["d"], "cardinality": "many_to_one"}]}]}])
-    assert "s.v" in str(raised.value)
+    extension = {"dataset": "emp", "relationships": [
+        {"to": "s", "from_columns": ["deptno"], "to_columns": ["d"], "cardinality": "many_to_one"}]}
+    response = await scott.execute([keyed, {**BY_DEPT, "metrics": [RATIO], "extensions": [extension]}])
+    assert _rounded(response, "emp.deptno", "ratio") == [(10, 4.22), (20, None), (30, None)]
 
 
 @MODULE_LOOP

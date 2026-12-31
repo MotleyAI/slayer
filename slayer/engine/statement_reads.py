@@ -10,7 +10,7 @@ from slayer.core.errors import AmbiguousRelationshipPathError, CircularRelations
 from slayer.core.names import match_name
 from slayer.core.relationship_condition import condition_reading
 from slayer.core.relationship_walker import (
-    OrientedRelationship, aggregation_owner, follow, resolved_terminal, with_list_children,
+    OrientedRelationship, aggregation_owner, follow, resolved_terminal, list_universe,
 )
 from datetime import time
 
@@ -52,7 +52,7 @@ def statement_reads(
         root = own.population
         if root is None:
             continue
-        datasets = with_list_children({**own.datasets_by_name, root.name: root})
+        datasets = list_universe({**own.datasets_by_name, root.name: root})
         # Closed in the plan's own universe: a stored dataset and another stage's inline namesake never mix.
         local = StatementReads()
         for root_name, root_key in plan_value_keys_by_root(plan):
