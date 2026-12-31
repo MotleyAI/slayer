@@ -9,21 +9,23 @@ Notes for every stage:
 
 ## 1. Tests (each fails before its fix)
 
-- [ ] 1.1 Window grouping key: the `lang/query-results` scenarios (beside `HAVING` by ordinal, alias and written
+- [x] 1.1 Window grouping key: the `lang/query-results` scenarios (beside `HAVING` by ordinal, alias and written
   expression; with and without `HAVING` and with `WHERE`; beside a window over the groups; `ROLLUP`; `GROUP BY ALL`)
   and the `lang/printer` scenario with `rows=True`, on SQLite and DuckDB. Verify: the `HAVING` cases fail on the base.
-- [ ] 1.2 Row limits: `OFFSET 0`, `LIMIT 0`, no limit convert as written, and the `lang/printer` zero-offset scenario.
+- [x] 1.2 Row limits: `OFFSET 0`, `LIMIT 0`, no limit convert as written, and the `lang/printer` zero-offset scenario.
   Verify: the `OFFSET 0` case fails on the base.
-- [ ] 1.3 Aliases: the three `lang/result-names` scenarios and the `lang/printer` alias scenario (order entry, filter,
-  later stage). Verify: the non-identifier cases fail on the base; the repeated-alias scenario passes before and after.
-- [ ] 1.4 Cover rule: the four `lang/conformance` scenarios and the `lang/printer` scalar scenario. Verify: the scalar
+- [x] 1.3 Aliases: the three `lang/result-names` scenarios and the `lang/printer` alias scenario (order entry, filter,
+  later stage). Verify: the non-identifier cases fail on the base, save the printer's order-entry and later-stage
+  cases, which the printed `native_names = TRUE` keeps passing until DEV-2841; the repeated-alias scenario fails on the
+  base on its first alias (`x_y_1`).
+- [x] 1.4 Cover rule: the four `lang/conformance` scenarios and the `lang/printer` scalar scenario. Verify: the scalar
   and the `ossie` aggregate cases fail on the base.
-- [ ] 1.5 Composite `EXTEND`: the two `lang/extensions` scenarios over the key, shared and base composites of
+- [x] 1.5 Composite `EXTEND`: the two `lang/extensions` scenarios over the key, shared and base composites of
   `tests/test_law_stage_dataset_parity.py`, and the `lang/printer` scenario. Verify: the three fail on the base with
   `RelationshipKeyError`.
-- [ ] 1.6 Quoted star: the two `lang/relations` scenarios and the `lang/printer` scenario with `rows=True`. Verify:
+- [x] 1.6 Quoted star: the two `lang/relations` scenarios and the `lang/printer` scenario with `rows=True`. Verify:
   they fail on the base.
-- [ ] 1.7 Record the harvest's problems over the tests the issue names, on the base commit, in the PR-tests commit
+- [x] 1.7 Record the harvest's problems over the tests the issue names, on the base commit, in the PR-tests commit
   message body (counts per file), so task 3.2 can compare. Verify: the counts are in `git log -1`.
 
 ## 2. Implementation

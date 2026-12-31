@@ -8,7 +8,7 @@ aggregates are covered SHALL be one value per group under every conformance: it 
 be refused by none. A key naming a relation's rows (`<relation>.*`) SHALL cover only itself.
 
 #### Scenario: A scalar over a grouping expression
-- **WHEN** `SELECT upper(orders.status), count(orders.*) AS n, coalesce(upper(orders.status), upper(orders.status)) AS r FROM orders GROUP BY 1` runs under `slayer` and under `ossie`
+- **WHEN** `SELECT upper(orders.status), count(*) AS n, coalesce(upper(orders.status), upper(orders.status)) AS r FROM orders GROUP BY 1` runs under `slayer` and under `ossie`
 - **THEN** under both it returns one row per `upper(orders.status)`, and it converts to a query whose one dimension is `upper(orders.status)` and whose metrics are `n` and `r`
 
 #### Scenario: A covered field beside an aggregate
@@ -16,11 +16,11 @@ be refused by none. A key naming a relation's rows (`<relation>.*`) SHALL cover 
 - **THEN** it returns the rows it returns under `slayer`
 
 #### Scenario: A date_trunc key and a filled key
-- **WHEN** `SELECT date_trunc('month', orders.ordered_at) AS m, count(orders.*) AS n, coalesce(date_trunc('month', orders.ordered_at), date_trunc('month', orders.ordered_at)) AS r FROM orders GROUP BY 1` runs under `slayer` and under `ossie`, and `SELECT orders.status, count(orders.*) AS n, upper(orders.status) AS u FROM orders GROUP BY orders.status WITH FILL` under `slayer`
+- **WHEN** `SELECT date_trunc('month', orders.ordered_at) AS m, count(*) AS n, coalesce(date_trunc('month', orders.ordered_at), date_trunc('month', orders.ordered_at)) AS r FROM orders GROUP BY 1` runs under `slayer` and under `ossie`, and `SELECT orders.status, count(orders.*) AS n, upper(orders.status) AS u FROM orders GROUP BY orders.status WITH FILL` under `slayer`
 - **THEN** each returns one row per key, `r` and `u` being metrics of the converted query
 
 #### Scenario: A column outside every key
-- **WHEN** `SELECT upper(orders.status), lower(orders.status) AS l, count(orders.*) AS n FROM orders GROUP BY 1` runs under `slayer` and under `ossie`, and `SELECT count(orders.*) AS n, orders.status AS s FROM orders GROUP BY orders.*` under `slayer`
+- **WHEN** `SELECT upper(orders.status), lower(orders.status) AS l, count(*) AS n FROM orders GROUP BY 1` runs under `slayer` and under `ossie`, and `SELECT count(orders.*) AS n, orders.status AS s FROM orders GROUP BY orders.*` under `slayer`
 - **THEN** under `slayer` `l` and `s` become grouping keys, and under `ossie` the first fails naming `lower(orders.status)` with the hint to add it to `GROUP BY`
 
 ## MODIFIED Requirements
