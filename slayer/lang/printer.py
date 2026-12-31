@@ -165,7 +165,7 @@ async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: Catal
     if population is None:
         return set(), {}, {}
     if isinstance(population, str):
-        stage = next((s for s in stages if s.get("name") == population), None)
+        stage = _stage(population, stages=stages)
         if stage is not None:
             earlier = stages[:stages.index(stage)]
             return {c.casefold() for c in catalog.stage_columns(stage, stages=earlier)}, {}, {}
@@ -184,7 +184,7 @@ async def _joined_from(population: Dict[str, Any], *, stages: List[Dict[str, Any
     columns: Set[str] = set()
     read: Dict[str, CatalogDataset] = {}
     for name, alias in operands:
-        stage = next((s for s in stages if s.get("name") == name), None)
+        stage = _stage(name, stages=stages)
         if stage is not None:
             columns |= {c.casefold() for c in catalog.stage_columns(stage, stages=stages[:stages.index(stage)])}
             continue
@@ -200,7 +200,7 @@ def _hidden(operands: List[Tuple[str, str]], *, read: Dict[str, CatalogDataset],
     """Each dataset name an alias hides, folded, with the one alias whose dataset reaches it."""
     hidden: Dict[str, str] = {}
     for name, alias in operands:
-        if alias.casefold() == name.casefold() or name in {s.get("name") for s in stages}:
+        if alias.casefold() == name.casefold() or _stage(name, stages=stages) is not None:
             continue
         reaching = [a for a, d in read.items() if any(name.casefold() in (e.to.casefold(), e.name.casefold())
                                                       for e in d.traversal)]
@@ -219,14 +219,19 @@ def _operands(relation: Dict[str, Any], *, out: List[Tuple[str, str]]) -> None:
             out.append((step["dataset"], step.get("alias") or step["dataset"]))
 
 
+def _stage(name: str, *, stages: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The stage ``name`` names, its case ignored as a native query ignores it; ``None`` when none does."""
+    return next((s for s in stages if (s.get("name") or "").casefold() == name.casefold()), None)
+
+
 def _columns(dataset: CatalogDataset) -> Set[str]:
     return {*(f.casefold() for f in dataset.fields), *(m.name.casefold() for m in dataset.measures)}
 
 
 async def _dataset(name: str, *, catalog: CatalogResolver) -> Optional[CatalogDataset]:
-    """The one dataset bare ``name`` names in ``catalog``, if any."""
-    found = [m for m in await catalog.models() if not m.alias and name in m.datasets]
-    return await catalog.dataset(model=found[0], name=name) if len(found) == 1 else None
+    """The one dataset bare ``name`` names in ``catalog``, if any, its case ignored as a native query ignores it."""
+    found = [(m, d) for m in await catalog.models() if not m.alias for d in m.datasets if d.casefold() == name.casefold()]
+    return await catalog.dataset(model=found[0][0], name=found[0][1]) if len(found) == 1 else None
 
 
 def _reading_order(dumps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -235,8 +240,8 @@ def _reading_order(dumps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     left = list(stages)
     out: List[Dict[str, Any]] = []
     while left:
-        names = {s.get("name") for s in left}
-        ready = next((s for s in left if not _reads(s.get("population")) & names), left[0])
+        names = {(s.get("name") or "").casefold() for s in left}
+        ready = next((s for s in left if not {r.casefold() for r in _reads(s.get("population"))} & names), left[0])
         out.append(ready)
         left.remove(ready)
     return [*out, final]
@@ -364,7 +369,8 @@ class _Printed:
         for i, d in enumerate(self.dimensions):
             tree = _parsed(d["field"]) if not d.get("alias") else None
             if isinstance(tree, DottedRef) and not tree.evaluated and tree.parts[-1] != "*":
-                parts = tree.parts[1:] if tree.parts[0] == population else tree.parts
+                own = isinstance(population, str) and tree.parts[0].casefold() == population.casefold()
+                parts = tree.parts[1:] if own else tree.parts
                 names[i] = (tree.parts[-1].casefold(), "__".join(parts))
         shared = [column for column, _ in names.values()]
         return {i: flat for i, (column, flat) in names.items() if shared.count(column) > 1}

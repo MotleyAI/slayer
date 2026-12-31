@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
 from tests._ossie_gate_fixtures import Table, file_provider, gate_engine
@@ -113,6 +114,35 @@ async def test_a_model_scoped_metric_a_measure_hides_prints_as_its_expression(ca
     text = await printed_on(capture, MODEL_SCOPED)
     assert holds(text, f"SELECT {MODEL_REVENUE} FROM orders")
     assert await round_trip_problem_on(capture, MODEL_SCOPED) is None
+
+
+@MODULE_LOOP
+async def test_a_population_in_another_case_reads_its_catalog_entry(capture: SlayerQueryEngine) -> None:
+    """A native query reads ``ORDERS`` as ``orders``."""
+    query = {**MODEL_SCOPED, "population": "ORDERS"}
+    assert holds(await printed_on(capture, query), f"SELECT {MODEL_REVENUE} FROM ORDERS")
+    assert await round_trip_problem_on(capture, query) is None
+
+
+@MODULE_LOOP
+async def test_a_stage_read_in_another_case_prints_after_the_stage(shop: SlayerQueryEngine) -> None:
+    """``a`` reads ``T``, the stage ``t`` listed after it."""
+    query: list[SlayerQuery | dict[str, Any]] = [{"name": "a", "population": "T", "metrics": [{"metric": "max(t.n)", "alias": "top"}]},
+             {"name": "t", "population": "orders", "dimensions": ["orders.status"],
+              "metrics": [{"metric": "count(orders.*)", "alias": "n"}]},
+             {"population": "a", "metrics": [{"metric": "max(a.top)", "alias": "m"}]}]
+    text = await printed_on(shop, query)
+    assert spacing(text).index("WITH t AS") < spacing(text).index("a AS"), text
+    assert await round_trip_problem_on(shop, query) is None
+
+
+@MODULE_LOOP
+async def test_a_stage_column_qualified_in_another_case_keeps_its_name(shop: SlayerQueryEngine) -> None:
+    """``ORDERS.id`` is the population's own ``id``: the later stage reads it as ``s.id``."""
+    query: list[SlayerQuery | dict[str, Any]] = [{"name": "s", "population": "orders", "dimensions": ["ORDERS.id", "customers.id"]},
+             {"population": "s", "metrics": [{"metric": "max(s.id)", "alias": "n"}]}]
+    assert holds(await printed_on(shop, query), "ORDERS.id AS id")
+    assert await round_trip_problem_on(shop, query) is None
 
 
 @MODULE_LOOP
