@@ -112,6 +112,7 @@ from slayer.ir.planned import (
     SemiJoinFilter,
     SemiJoinHop,
     SetRelationInput,
+    SingleValueProducerKernel,
     SpineFactor,
     StageKind,
     TrailingWindowProducerKernel,
@@ -1898,7 +1899,7 @@ class SQLGenerator:
         if (
             as_cte_body
             and producer_kernel is not None
-            and producer_kernel.kind != "plain"
+            and producer_kernel.kind not in ("plain", "single_value")
         ):
             window_rows, self._gen_window_rows = self._gen_window_rows, None
             return self._render_kernel_producer_body(
@@ -6461,12 +6462,33 @@ class SQLGenerator:
             )
             for s in producer.slots
         }
+        if isinstance(attach.kernel, SingleValueProducerKernel):
+            body = self._single_valued(body, columns=[col_by_sid[sid] for sid in producer.projection],
+                                       values={col_by_sid[sid] for sid in attach.kernel.value_slot_ids})
         entries.append(Node(
             name=cte_name, phase="producer", query=body,
             depends_on=[*[h.name for h in hoisted], *([window_rows.relation] if window_rows else []),
                         *self._reuse_deps_of(cte_name)],
         ))
         return entries, col_by_sid
+
+    def _single_valued(self, body: exp.Select, *, columns: Sequence[str], values: AbstractSet[str]) -> exp.Select:
+        """``body`` as one row per tuple of its non-``values`` columns, each of ``values`` NULL where the tuple holds
+        several rows; a ``Decimal`` value stays carried as the dialect carries one."""
+        keys = [c for c in columns if c not in values]
+        carried = {s.alias_or_name for s in body.selects
+                   if isinstance(read := s.unalias(), Expression) and self._dialect.carries_decimal(read)}
+        rows = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier("_v")))
+        single = exp.EQ(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1))
+
+        def value(c: str) -> Expression:
+            read = exp.Case(ifs=[exp.If(this=single.copy(), true=exp.AnyValue(this=relation_column(c, relation="_v")))])
+            return self._dialect.carry_decimal(read) if c in carried else read
+
+        return exp.Select().select(
+            *(relation_column(c, relation="_v").as_(c, quoted=True) for c in keys),
+            *(value(c).as_(c, quoted=True) for c in columns if c in values),
+        ).from_(rows).group_by(*(relation_column(c, relation="_v") for c in keys))
 
     def _render_window_aware_split(
         self, *, attach, bundle, window_rows: Optional[_WindowRows],

@@ -77,6 +77,7 @@ from slayer.engine.cardinality.relationship_safety import (
     grain_witness,
     key_attributable_from_root,
     key_broadcast_reason,
+    grain_pin_trusted,
     key_host_path,
     reroot_from_root,
     shared_relationship_key_reroot,
@@ -152,6 +153,7 @@ from slayer.ir.planned import (
     MaskTyping,
     OrderEntry,
     PickedParam,
+    PlainProducerKernel,
     PlannedDomain,
     PlannedQuery,
     PlannedRowBranch,
@@ -168,6 +170,7 @@ from slayer.ir.planned import (
     regroup_producer_identity,
     SemiJoinFilter,
     SemiJoinHop,
+    SingleValueProducerKernel,
     SlotId,
     TrailingWindowProducerKernel,
     TransformLayer,
@@ -6143,14 +6146,16 @@ def _with_window_routing(
     return env.model_copy(update=update), routing.layer
 
 
-def _with_singleton_reads(env: ElaboratedStage, *, producer_registry: ProducerRegistry) -> ElaboratedStage:
-    """``env`` reading each singleton column a measure position reads outside an aggregation through an attached
-    value joined after aggregation: once per cell, NULL when the singleton has no row (semantics Axioms 3.1, 5)."""
+def _with_determined_reads(env: ElaboratedStage, *, producer_registry: ProducerRegistry) -> ElaboratedStage:
+    """``env`` reading each non-dimension row leaf the query grain determines (Axiom 5) that a measure position
+    reads outside an aggregation through an attached value joined after aggregation on the members pinning it: once
+    per cell, NULL where the pinned row is absent (semantics Axioms 3.1, 5)."""
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     host = scope.population
     if host is None or prebound.distinct_dimension_values is False:
         return env
     dims = frozenset(prebound.grain_keys)
+    grain = Grain.of(dims)
     witness = query_grain_witness(scope=scope, bundle=bundle)
     positions: List[ConsumerPosition] = [_filter_position(ct) for ct in env.filter_typings]
     roots = [
@@ -6160,49 +6165,111 @@ def _with_singleton_reads(env: ElaboratedStage, *, producer_registry: ProducerRe
         *(sp.bound.value_key for sp in prebound.order_specs),
     ]
     by_home: Dict[KeyPath, List[ValueKey]] = {}
-    for leaf in dict.fromkeys(k for r in roots for k in _outside_aggregates(r, dims=dims)):
-        if not is_row_leaf(leaf) or not every_grain_determines(leaf, witness=witness):
+    by_pin: Dict[Tuple[ValueKey, ...], List[ValueKey]] = {}
+    for leaf in dict.fromkeys(k for r in roots for k in _row_leaves_outside_aggregates(key=r, dims=dims)):
+        if witness(key=leaf, grain=grain) is not None:
+            continue
+        if not every_grain_determines(key=leaf, witness=witness):
+            members = _pinning_members(leaf=leaf, grain_keys=prebound.grain_keys, witness=witness)
+            by_pin.setdefault(members, []).append(leaf)
             continue
         path = key_host_path(leaf)
         at = next((path[:i] for i in range(len(path) + 1) if getattr(
             walk_key_path(dataset=host, path=path[:i], bundle=bundle), "singleton", False)), None)
         if at is not None:
             by_home.setdefault(at, []).append(leaf)
-    if not by_home:
+    if not by_home and not by_pin:
         return env
     mapping: Dict[ValueKey, ValueKey] = {}
-    for at, leaves in by_home.items():
-        attach = _singleton_producer(leaves, at=at, env=env, producer_registry=producer_registry)
+    attaches = [
+        *(_singleton_producer(leaves=leaves, at=at, env=env, producer_registry=producer_registry)
+          for at, leaves in by_home.items()),
+        *(_pinned_producer(leaf=leaf, members=members, env=env, producer_registry=producer_registry)
+          for members, leaves in by_pin.items() for leaf in leaves),
+    ]
+    for attach in attaches:
         mapping.update({sub.original_key: sub.placeholder for sub in attach.substitutions})
 
     def law(p: ConsumerPosition) -> Callable[..., ValueKey]:
         if p == "dimension" or _answer_phase(p) == "row":
             return lambda *, key, **_: key
-        return lambda *, key, **_: _substituted_outside_aggregates(key, mapping=mapping, dims=dims)
+        return lambda *, key, **_: _substituted_outside_aggregates(key=key, mapping=mapping, dims=dims)
 
     return env.model_copy(update={"prebound": _substitute_prebound(
         prebound, mapping, law=law, filter_positions=positions)})
 
 
-def _outside_aggregates(key: ValueKey, *, dims: FrozenSet[ValueKey]) -> Iterator[ValueKey]:
-    """``key``'s sub-keys outside its aggregations and its dimension values."""
+def _row_leaves_outside_aggregates(key: ValueKey, *, dims: FrozenSet[ValueKey]) -> Iterator[ValueKey]:
+    """``key``'s outermost row leaves outside its aggregations, its dimension values and a transform's cell-read keys
+    (semantics Axiom 11)."""
     if key in dims or isinstance(key, AggregateKey):
         return
-    yield key
+    if is_row_leaf(key):
+        yield key
+        return
+    machinery = cell_read_keys(key)
     for c in key.children():
-        yield from _outside_aggregates(c, dims=dims)
+        if c not in machinery:
+            yield from _row_leaves_outside_aggregates(key=c, dims=dims)
+
+
+def _pinning_members(leaf: ValueKey, *, grain_keys: Sequence[ValueKey], witness: GrainWitness) -> Tuple[ValueKey, ...]:
+    """A minimal subset of ``grain_keys`` still determining ``leaf``, in grain order."""
+    members = list(grain_keys)
+    for m in grain_keys:
+        rest = [k for k in members if k != m]
+        if witness(key=leaf, grain=Grain.of(rest)) is None:
+            members = rest
+    return tuple(members)
+
+
+def _pinned_producer(
+    leaf: ValueKey, *, members: Sequence[ValueKey], env: ElaboratedStage, producer_registry: ProducerRegistry,
+) -> RegroupAttachPlan:
+    """A producer over the population's rows, no query field filter applied, grouping ``members`` with ``leaf``,
+    attached after aggregation on ``members``; an untrusted pin reads NULL where a member tuple holds several values
+    (Axiom 4)."""
+    scope, bundle = env.scope, env.bundle
+    host = scope.population
+    assert host is not None
+    typing = _typing(scope=scope, bundle=bundle, producer_registry=producer_registry)
+    keys = [*members, leaf]
+    names = producer_column_names(0, len(keys), home=host)
+    producer_prebound = PreboundQuery(
+        declared_metrics=[
+            DeclaredMetric(bound=BoundExpr(value_key=k), declared_name=n, public_name=n, datatype=typing.value_type(k),
+                           is_dimension=True)
+            for k, n in zip(keys, names, strict=True)
+        ],
+        n_dims=len(names), mode_policy=env.prebound.mode_policy,
+    )
+    producer_plan = compile_synthesized(
+        prebound=producer_prebound, source_dataset=host.name, bundle=bundle, scope=scope,
+        stage_schemas=dict(env.stage_schemas), producer_registry=producer_registry,
+        population=NoInheritedPopulation(reason="a determined read: the value its cell's members pin"),
+    )
+    slots = list(producer_plan.projection)
+    kernel: ProducerKernel = PlainProducerKernel() if grain_pin_trusted(
+        key=leaf, grain=Grain.of(members), host_dataset=host, bundle=bundle,
+    ) else SingleValueProducerKernel(value_slot_ids=[slots[-1]])
+    return _minted(RegroupAttachPlan(
+        producer_plan=producer_plan, alias_hint=f"{host.name}_pinned", attach_phase="combined", determined_read=True,
+        join_pairs=[(m, slots[i]) for i, m in enumerate(members)],
+        partition_display=[_regroup_grain_name(m) for m in members], kernel=kernel,
+    ), answers=[(leaf, slots[-1], None)], producer_registry=producer_registry, typing=typing)
 
 
 def _substituted_outside_aggregates(
     key: ValueKey, *, mapping: Mapping[ValueKey, ValueKey], dims: FrozenSet[ValueKey],
 ) -> ValueKey:
-    """``key`` with each sub-key of ``_outside_aggregates`` in ``mapping`` replaced."""
+    """``key`` with each row leaf of ``_row_leaves_outside_aggregates`` in ``mapping`` replaced."""
     if key in dims or isinstance(key, AggregateKey):
         return key
     if key in mapping:
         return mapping[key]
+    machinery = cell_read_keys(key)
     return cast(ValueKey, key.map_children(
-        lambda c: _substituted_outside_aggregates(c, mapping=mapping, dims=dims)))
+        lambda c: c if c in machinery else _substituted_outside_aggregates(key=c, mapping=mapping, dims=dims)))
 
 
 def _singleton_producer(
@@ -6233,7 +6300,7 @@ def _singleton_producer(
     )
     slots = list(producer_plan.projection)
     return _minted(RegroupAttachPlan(
-        producer_plan=producer_plan, alias_hint=f"{home.name}_row", attach_phase="combined",
+        producer_plan=producer_plan, alias_hint=f"{home.name}_row", attach_phase="combined", determined_read=True,
     ), answers=[(k, slots[i], None) for i, k in enumerate(leaves)], producer_registry=producer_registry,
         typing=_typing(scope=scope, bundle=bundle, producer_registry=producer_registry))
 
@@ -6349,7 +6416,7 @@ def _route_top_level(
 ) -> _Routed:
     typed = env.prebound
     env, layer = _with_window_routing(env, producer_registry=producer_registry)
-    env = _with_singleton_reads(env, producer_registry=producer_registry)
+    env = _with_determined_reads(env, producer_registry=producer_registry)
     prebound, scope, bundle = env.prebound, env.scope, env.bundle
     if prebound.fills:
         # Every producer of the stage, shifted ones included, reads the fills off its bundle.
@@ -6944,7 +7011,7 @@ def _plan_domain(
     supplying = [
         a.substitutions[0].placeholder for a in attaches
         if a.attach_phase == "combined" and a.substitutions and a.unrelated_dataset is None
-        and not a.broadcast_dimensions and len(a.join_pairs) == len(grain or ())
+        and not a.broadcast_dimensions and not a.determined_read and len(a.join_pairs) == len(grain or ())
     ]
     if not grain or not supplying:
         return None
