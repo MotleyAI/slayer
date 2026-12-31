@@ -1,4 +1,5 @@
-"""Spec: models/composite-datasets › A composite that every read would fail is refused when saved."""
+"""Spec: models/composite-datasets › A composite that every read would fail is refused when saved, A field that reads
+only a composite's rows is a column of them (the refused scenario)."""
 
 from __future__ import annotations
 
@@ -214,6 +215,10 @@ CASES = [
     _case("relationship_own_field", _with(customer_def(), _relationships(_to_regions("plan"))), "regions", "plan"),
     _case("relationship_flattened_field", _with(customer_def(), _all(
         _on("profiles", flatten={"prefix": "p_"}), _relationships(_to_regions("p_plan")))), "regions", "p_plan"),
+    # Scenario: A field across a joined member
+    _case("relationship_joined_member_field", _with(order_desk_def(), _all(
+        _fields({"name": "region", "expression": "customers.region_id"}),
+        _relationships({**_to_regions("region"), "name": "home"}))), "home", "region"),
 ]
 
 

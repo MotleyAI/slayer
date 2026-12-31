@@ -398,8 +398,15 @@ def stage_branches(metrics: Sequence[ValueKey], *, keys: Sequence[ValueKey], typ
                  stage_keys=frozenset(k for k in keys if k not in typing.buckets),
                  linked=frozenset(k for k in keys if anchor.linkages and typing.linked(k)))
     grain = Grain.of(keys)
-    terms = [operand_constituents(m) for m in metrics] or [[]]
+    terms = [t for m in metrics for t in _supplying_terms(m)] or [[]]
     return _merged([b for t in terms for b in rule.read(t, grain=grain, keys=keys, on=on)])
+
+
+def _supplying_terms(metric: ValueKey) -> List[List[ValueKey]]:
+    """``metric``'s term, unless every constituent is an attached value read per cell, which supplies no rows."""
+    found = operand_constituents(metric)
+    kept: List[ValueKey] = [c for c in found if not isinstance(c, AttachedKey)]
+    return [kept] if kept or not found else []
 
 
 def operand_branches(constituents: Sequence[ValueKey], *, grain: Grain, keys: Sequence[ValueKey],
