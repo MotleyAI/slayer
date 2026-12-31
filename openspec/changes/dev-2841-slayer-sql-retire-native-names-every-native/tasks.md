@@ -1,7 +1,7 @@
 ## 0. Base
 
-- [ ] 0.1 Confirm PRs #881 (DEV-2914), #886 (DEV-2913) and #887 (DEV-2916) are merged, merge `origin/main`, and run `openspec validate dev-2841-slayer-sql-retire-native-names-every-native --strict`. If one is still open, STOP and ask. If a MODIFIED requirement here no longer lines up with the merged corpus (`lang/relations`, `lang/statements`, `lang/measures` are the likely ones), STOP and present the exact delta edit for approval; verify by a green validate.
-- [ ] 0.2 Re-read the three merged changes' scenarios against design.md "Built on" items 1 to 4; list any further scenario of theirs this change alters and STOP for approval before aligning it. Verify: the list is empty or approved.
+- [x] 0.1 Confirm PRs #881 (DEV-2914), #886 (DEV-2913) and #887 (DEV-2916) are merged, merge `origin/main`, and run `openspec validate dev-2841-slayer-sql-retire-native-names-every-native --strict`. If one is still open, STOP and ask. If a MODIFIED requirement here no longer lines up with the merged corpus (`lang/relations`, `lang/statements`, `lang/measures` are the likely ones), STOP and present the exact delta edit for approval; verify by a green validate.
+- [x] 0.2 Re-read the three merged changes' scenarios against design.md "Built on" items 1 to 4; list any further scenario of theirs this change alters and STOP for approval before aligning it. Verify: the list is empty or approved.
 
 ## 1. Tests (written first, failing)
 

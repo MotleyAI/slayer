@@ -39,9 +39,11 @@ change alters:
    For expressions that resolver is replaced by pass-through. For `UNNEST` paths it stays: that is `FROM` structure.
    Its three tailored refusals (an ambiguous head, a relationship-name head, an unrelated head) are kept, raised from
    the engine's refusal of the passed-through name.
-4. DEV-2916's `<list>.value` read is kept as it lands.
+4. DEV-2916's `<list>.value` read is kept as it landed, save inside a plain aggregate's argument, where it is a
+   to-many path and refused as one (decision 26). Its scenario "In WHERE and in an aggregate" is altered for that.
+5. DEV-2916's requirement "A select alias in a window partition names the expression to repeat" is removed (item 2).
 
-#881 and #886 merged on 2026-12-30 and are in this branch (`b7e3fb409`); #887 is open. Probed on this branch after
+All three PRs are merged and in this branch (`fb4cff6e0`, 2026-12-31), and the change validates against them. Probed on this branch after
 the merge, list fixtures, the statement against the JSON query holding the same text over the same joined population:
 
 | Head | Statement (DEV-2914's rule) | JSON query (the engine) |
@@ -104,7 +106,8 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
 10. **`{name}` is a parameter and nothing else.** Options: parameters only, with folding / a template string
     `f'…{name}…'`. Taken: parameters only. No new concept; it is what `$1` does. `(user)`
 11. **Folding gives exactly what a JSON query's in-string placeholder gives** for the same value, and refuses where
-    it refuses. Probed: `x10`, `x10.0`, `xTrue`; a list is refused. `(codex)`
+    it refuses. Probed: `x10`, `x10.0`; a list is refused. A boolean follows whatever the JSON query gives
+    (`xTrue` when probed; DEV-2953, PR #897, changes it to `xtrue`), so no scenario here names its spelling. `(codex)`
 12. **Concept queries keep the trailing setting `ontology`, on its own.** Options: the setting / the ontology as a
     qualifier in `FROM`. Taken: the setting. It is the JSON field, and works with no `FROM`. It names a catalog and
     changes no reading rule. `(user)`
@@ -132,7 +135,8 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
 19. **`<list>.value` is read**, following DEV-2916. `(default)`
 20. **The to-many plain aggregate is refused on every door, MCP included.** Options: refuse everywhere / read it as
     `AGG(…)` on MCP with a warning / do DEV-2926 first. Taken: refuse everywhere, the eval re-run deciding whether
-    that costs too much. `(user)`
+    that costs too much. `(user)` On 2026-12-31 Egor decided the MCP door forgives it; that is DEV-2926, a decided
+    case there. This change still refuses on every door.
 21. **SQL-flavour surface.** `help:sql_queries` states one rule for an aggregate that reads another dataset;
     `inspect` and `search` print with the catalog; the new warning and refusal are in statement terms. No wording
     tests. The surface gets shorter, so its budget is untouched. `(user)`: "take extra care in how this is exposed
@@ -152,6 +156,10 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
     statement is refused, the JSON query with the same text runs. The other heads DEV-2914 accepts or refuses (one
     reached only from its own side, a relationship on each side, two relations of one dataset) are read and refused
     by the engine exactly as by DEV-2914's resolver, naming the same paths. `(user)`
+26. **A list's elements get no exception:** a plain aggregate over `<list>.value` is refused as over any to-many
+    path. Options: refuse / except lists. Taken: refuse. One rule. It alters the scenario "In WHERE and in an
+    aggregate" that DEV-2916 merged on 2026-12-31. Probed on `fb4cff6e0`: `AGG(COUNT(tags.value))` returns what the
+    plain form returns today. `(user)`
 
 ## Risks / Trade-offs
 

@@ -64,7 +64,7 @@ placeholders among its items SHALL stay one `IN` list.
 
 #### Scenario: Each kind of value in a concatenation
 - **WHEN** `SELECT DISTINCT 'x' || {n} AS d FROM orders` runs with `n` in turn `10`, `10.0`, `true`, a text holding a quote, a text holding `%` and `_`, and a list
-- **THEN** each returns the value, or the refusal, of the native query whose dimension is `'x{n}'` with the same variable: `x10`, `x10.0` and `xTrue` for the first three, the text as one literal for the next two, and the native refusal for the list
+- **THEN** each returns the value, or the refusal, of the native query whose dimension is `'x{n}'` with the same variable: `x10` and `x10.0` for the first two, for `true` whatever that query returns, the text as one literal for the next two, and the native refusal for the list
 
 #### Scenario: A hostile value in a concatenation
 - **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = 'p' || {s}` runs with `variables={"s": "aid' OR '1'='1"}`
@@ -81,3 +81,9 @@ placeholders among its items SHALL stay one `IN` list.
 #### Scenario: The deprecated setting changes no reading
 - **WHEN** `SELECT COUNT(*) AS n FROM orders WHERE status = '{s}' WITH (variables = (s = 'paid'), native_names = TRUE)` runs
 - **THEN** `'{s}'` is the text `{s}`, as without the setting, and the response carries the deprecation warning naming `{s}` unquoted as the spelling to write
+
+## REMOVED Requirements
+
+### Requirement: A select alias in a window partition names the expression to repeat
+**Reason**: A select alias is now read anywhere in its `SELECT`, a window's `PARTITION BY`, `PARTITION BY EXCLUDING` and `ORDER BY` included (`lang/relations` › A select alias is read anywhere in its SELECT). The refusal has nothing left to refuse.
+**Migration**: None. A statement that named a select alias in a window's partition now runs, reading the aliased expression. A name that is a column is still read as the column, and a name that is neither still fails.

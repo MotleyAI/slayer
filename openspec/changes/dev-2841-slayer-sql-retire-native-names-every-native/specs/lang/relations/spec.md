@@ -124,6 +124,49 @@ SHALL change how a name is read.
 - **WHEN** each statement of this requirement's scenarios that reads a name `FROM` does not capture runs under `ossie`
 - **THEN** each fails with the typed error of `lang/conformance` › ossie accepts Layer 2 queries only, and every statement the Ossie Layer 2 suites accept returns what it returned before this change
 
+### Requirement: A list field's value member reads its elements
+Under the `slayer` conformance, `<list>.value` in a statement, where `<list>` resolves to a list field of a relation in
+scope as an unqualified column reference would and names no alias, relation or column first, SHALL read the list's
+elements with the meaning the dataset-qualified `<relation>.<list>.value` has: the native element path, which never
+repeats a row of its relation. It SHALL be read in every clause where the qualified form is read, in a CTE and in a
+subquery, and SHALL return what the qualified form returns. A statement the native path refuses SHALL be refused as the
+qualified form is, its fix naming `CROSS JOIN UNNEST(<list>) AS <element>` where the refusal is for repeating rows.
+In the argument of a plain aggregate it is a to-many path, and SHALL be refused as one (`lang/measures` › A plain
+aggregate reads the rows of FROM).
+Under `ossie` it SHALL be refused as every path into a field is. Every SQL door SHALL read it alike.
+
+#### Scenario: Grouped by the element
+- **WHEN** `customers` holds `tags` as `[a, b]`, `[b]`, `[c, c]`, `[]` and NULL, and `SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1 ORDER BY 1` runs
+- **THEN** it returns `(a, 1)`, `(b, 2)`, `(c, 1)`, as `SELECT customers.tags.value AS tag, …` does, each count a count of customers
+
+#### Scenario: The UNNEST form counts elements
+- **WHEN** over the same rows `SELECT e AS tag, COUNT(*) AS n FROM customers CROSS JOIN UNNEST(tags) AS e GROUP BY 1 ORDER BY 1` runs
+- **THEN** it returns `(a, 1)`, `(b, 2)`, `(c, 2)`, as before this change
+
+#### Scenario: In WHERE and in an aggregate
+- **WHEN** over the same rows `SELECT name FROM customers WHERE tags.value = 'b' ORDER BY 1`, `SELECT COUNT(tags.value) AS n FROM customers` and `SELECT AGG(COUNT(tags.value)) AS n FROM customers` run
+- **THEN** the first returns the two customers holding `b`; the second fails as its qualified form does, its fix naming `AGG(COUNT(tags.value))` and `CROSS JOIN UNNEST(tags)`; and the third returns `5`
+
+#### Scenario: A row-level read is refused with the UNNEST fix
+- **WHEN** `SELECT name, tags.value AS tag FROM customers` runs
+- **THEN** it fails as `SELECT name, customers.tags.value AS tag FROM customers` does, its fix naming `CROSS JOIN UNNEST(tags)`, and names no query object's key and no minted name
+
+#### Scenario: Beside a written UNNEST of the same list
+- **WHEN** `SELECT tags.value AS tag, COUNT(*) AS n FROM customers CROSS JOIN UNNEST(tags) AS e GROUP BY 1` runs
+- **THEN** it returns what the same statement with `customers.tags.value` returns
+
+#### Scenario: A name that resolves first
+- **WHEN** a statement reads `tags.value` where `tags` is a relation alias, a CTE or a select alias in scope
+- **THEN** it resolves as before this change
+
+#### Scenario: In a CTE and a subquery
+- **WHEN** `WITH t AS (SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1) SELECT tag FROM t` and a statement whose `FROM` subquery groups by `tags.value` run
+- **THEN** each returns what its form with `customers.tags.value` returns
+
+#### Scenario: Refused under ossie
+- **WHEN** `SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1` runs under `ossie`
+- **THEN** it fails with the typed conformance refusal the qualified form gets
+
 ## ADDED Requirements
 
 ### Requirement: A select alias is read anywhere in its SELECT
