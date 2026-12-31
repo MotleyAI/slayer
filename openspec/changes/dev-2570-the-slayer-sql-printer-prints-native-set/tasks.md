@@ -13,22 +13,22 @@
 
 ## 2. Tests
 
-- [ ] 2.1 Printer goldens (`tests/test_slayer_sql_printer.py`), one per scenario added to "The printed statement has
+- [x] 2.1 Printer goldens (`tests/test_slayer_sql_printer.py`), one per scenario added to "The printed statement has
       one canonical form" and "A set query prints". A golden pins the text after the CTE list, and each CTE's name
       and order; an input CTE's body is compared to nothing, since DEV-2841 changes how a query stage prints.
-- [ ] 2.2 `test_a_set_query_is_refused` becomes the golden for "A set query prints".
+- [x] 2.2 `test_a_set_query_is_refused` becomes the golden for "A set query prints".
 - [ ] 2.3 Converter tests (`tests/test_slayer_sql_set_operations.py`), one per scenario of "A set operation converts
       to a set query over the stages it names", asserting the converted query list and the rows.
-- [ ] 2.4 Round trips (`tests/test_slayer_sql_round_trip.py`): the "Set queries" scenario with rows compared, and
+- [x] 2.4 Round trips (`tests/test_slayer_sql_round_trip.py`): the "Set queries" scenario with rows compared, and
       `stage_lists()` generating set queries: every operation with and without `all`, two and three inputs, a set
       query as the final entry, as a population and as another set query's input, with order, limit and offset. A
       test asserts the strategy can draw each of those.
-- [ ] 2.5 `tests/test_set_query.py` under an autouse `strict_round_trip(rows=True)`.
-- [ ] 2.6 `tests/test_mcp_stored_query_printing.py`: `test_a_set_query_dataset_falls_back_to_json` becomes
+- [x] 2.5 `tests/test_set_query.py` under an autouse `strict_round_trip(rows=True)`.
+- [x] 2.6 `tests/test_mcp_stored_query_printing.py`: `test_a_set_query_dataset_falls_back_to_json` becomes
       `test_a_set_query_dataset_is_shown_as_a_statement`: one statement in markdown and in `format="json"`, no
       `stages`, and running the statement returns the dataset's rows.
       `test_a_set_query_dataset_shows_its_json_query_in_markdown` is removed with the fallback.
-- [ ] 2.8 `tests/test_stored_statement_stores.py`: the assertion `[printed] if printed is not None else []` becomes
+- [x] 2.8 `tests/test_stored_statement_stores.py`: the assertion `[printed] if printed is not None else []` becomes
       `[printed]`.
 - [ ] 2.7 A test that pins the SQL emitted for a set-operation statement of the changed shapes, or the converted
       stages of one, is re-blessed; list each such file to the user before changing it.

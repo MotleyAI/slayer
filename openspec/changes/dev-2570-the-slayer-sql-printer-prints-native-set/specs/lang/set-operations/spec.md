@@ -23,7 +23,7 @@ none of which SHALL change its rows, its result names or its errors.
 - **THEN** the query list is the stages `a` and `b` and a final set query with `inputs` `["a", "b"]` ordered by `deptno`, and it returns `10`, `20`, `30` under `deptno`
 
 #### Scenario: Operands that are not a whole CTE
-- **WHEN** the same statement is converted with its operands written `SELECT * FROM scott_model.dept`, `SELECT DISTINCT * FROM a`, `SELECT * FROM a WHERE deptno > 10`, `SELECT deptno AS d FROM a` and `SELECT * FROM a LIMIT 1` in turn
+- **WHEN** the same statement is converted with its operands written `SELECT deptno FROM scott_model.dept`, `SELECT DISTINCT * FROM a`, `SELECT * FROM a WHERE deptno > 10`, `SELECT deptno AS d FROM a` and `(SELECT * FROM a LIMIT 1)` in turn
 - **THEN** each such operand converts to a stage of its own, which the set query names as its input
 
 #### Scenario: A chain of one operator

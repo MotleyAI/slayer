@@ -133,7 +133,7 @@ async def test_a_store_written_before_texts_reads_and_saves_as_before(tmp_path: 
         assert getattr(dataset, "source_statement", None) is None
         markdown = await on_mcp(root, "sql", "inspect", reference=name, entity_type="dataset", compact=False)
         printed = printed_statement(dataset.source_queries)
-        assert statement_fences(markdown) == ([printed] if printed is not None else [])
+        assert statement_fences(markdown) == [printed]
         await storage.save_dataset(dataset, _validate=False)
     for memory_id in await memory_ids(root):
         row = await storage.get_memory_row(memory_id)

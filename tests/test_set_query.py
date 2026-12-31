@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +17,16 @@ from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._ossie_gate_fixtures import QUERY_DS
 from tests._slayer_sql_fixtures import Backend, MODULE_LOOP, assert_rows, run, scott_engine, scott_fixtures
+from tests._slayer_sql_harvest import strict_round_trip
 
 backend, scott = scott_fixtures()
+
+
+@pytest.fixture(autouse=True)
+def _through_slayer_sql() -> Generator[None]:
+    """Every query a test runs prints as a SLayer SQL statement returning its rows and SQL (lang/printer)."""
+    with strict_round_trip(rows=True):
+        yield
 
 
 def _stage(name: str, job: str, *, alias: str = "deptno") -> dict[str, Any]:

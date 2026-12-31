@@ -1,6 +1,6 @@
 """On a SQL-flavour MCP server, ``inspect`` and ``search`` print stored queries as SLayer SQL statements.
 
-Spec: mcp/flavours › Stored queries are printed in the flavour's language.
+Spec: mcp/flavours › A stored query is printed in the flavour's language.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ from pydantic import BaseModel
 
 from slayer.api.server import create_app
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.engine.slayer_sql import printed_statement
 from tests._mcp_flavours import call, fences, flavoured_server, query_object_fences, rows, statement_fences
 from tests._slayer_sql_fixtures import converted
+from tests._slayer_sql_roundtrip import to_slayer_sql
 from tests._slayer_sql_surfaces import open_store, scott_store
 
 ONE = "SELECT emp.job, SUM(emp.sal) AS total FROM emp WHERE emp.deptno = 10 GROUP BY 1"
@@ -124,19 +126,21 @@ async def test_a_two_stage_dataset_prints_as_one_statement(store: Store) -> None
     assert await _rows(store, sql=in_json) == await _rows(store, query=read)
 
 
-async def test_a_set_query_dataset_falls_back_to_json(store: Store) -> None:
+async def test_a_set_query_dataset_is_shown_as_a_statement(store: Store) -> None:
+    read = {"population": "jobs_union", "dimensions": ["jobs_union.job"]}
     markdown = await _on(store, "sql", "inspect", reference="jobs_union", entity_type="dataset", compact=False)
-    assert statement_fences(markdown) == []
+    (statement,) = statement_fences(markdown)
+    assert [body for language, body in fences(markdown) if language == "json"] == []
+    assert await _rows(store, sql=statement) == await _rows(store, query=read)
     payload = json.loads(await _on(store, "sql", "inspect", reference="jobs_union", entity_type="dataset",
                                    compact=False, format="json"))
-    assert _statements(payload["backing_query"]) == []
-    assert any(isinstance(s, dict) and s.get("operation") == "union" for s in payload["backing_query"]["stages"])
+    assert "stages" not in payload["backing_query"]
+    (in_json,) = _statements(payload["backing_query"])
+    assert await _rows(store, sql=in_json) == await _rows(store, query=read)
 
 
-async def test_a_set_query_dataset_shows_its_json_query_in_markdown(store: Store) -> None:
-    markdown = await _on(store, "sql", "inspect", reference="jobs_union", entity_type="dataset", compact=False)
-    (stages,) = [json.loads(body) for language, body in fences(markdown) if language == "json"]
-    assert [(s.get("operation"), s.get("inputs")) for s in stages][-1] == ("union", ["ten", "twenty"])
+def test_every_stored_query_prints() -> None:
+    assert printed_statement(SET_QUERY) == to_slayer_sql(SET_QUERY)
 
 
 # --------------------------------------------------------------------------- #

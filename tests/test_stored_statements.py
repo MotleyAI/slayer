@@ -1,7 +1,7 @@
 """A statement saved as a memory or dataset query keeps its text beside the JSON query, and reads back as written.
 
 Spec: lang/stored-statements; lang/statement-inputs › A statement is accepted where a query is saved or searched by;
-mcp/flavours › Stored queries are printed in the flavour's language.
+mcp/flavours › A stored query is printed in the flavour's language.
 """
 
 from __future__ import annotations

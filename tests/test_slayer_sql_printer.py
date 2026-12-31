@@ -1,16 +1,15 @@
-"""Spec: lang/printer › every native query prints as one statement, in one canonical form."""
+"""Spec: lang/printer › a native query or stage list prints as one statement, in one canonical form."""
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Optional
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from slayer.core.errors import UnsupportedSlayerSqlError
-from slayer.core.query import SlayerQuery
-from slayer.core.syntax import SqlQuery, parse_statement
+from slayer.core.query import SetQuery, SlayerQuery
+from slayer.core.syntax import SqlQuery, parse_statement, render_statement
 from slayer.storage.yaml_storage import YAMLStorage
 from tests._slayer_sql_fixtures import seal_database
 from tests._slayer_sql_roundtrip import to_slayer_sql
@@ -204,13 +203,125 @@ def test_a_line_comment_ends_its_line() -> None:
     assert item.alias.name == "v"
 
 
-def test_a_set_query_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+# --------------------------------------------------------------------------- #
+# Set queries
+# --------------------------------------------------------------------------- #
+def stage(name: str, job: str, *, alias: str = "deptno") -> dict[str, Any]:
+    """A query stage returning the departments employing ``job``, under ``alias``."""
+    return {"name": name, "population": "emp", "dimensions": [{"field": "emp.deptno", "alias": alias}],
+            "filters": [f"emp.job = '{job}'"]}
+
+
+A, B, C = stage("a", "CLERK"), stage("b", "ANALYST"), stage("c", "PRESIDENT")
+
+
+def set_query(operation: str, *inputs: str, **extra: Any) -> dict[str, Any]:
+    return {"operation": operation, "inputs": list(inputs), **extra}
+
+
+class Printed(BaseModel):
+    """A printed statement read back: its CTE names in order, each CTE's body, and the text after the CTE list."""
+
+    ctes: list[str]
+    bodies: dict[str, str]
+    rest: str
+
+
+def printed(stages: Any) -> Printed:
+    statement = parse_statement(to_slayer_sql(stages))
+    assert isinstance(statement, SqlQuery)
+    return Printed(ctes=[c.name.name for c in statement.ctes],
+                   bodies={c.name.name: _canonical_spacing(render_statement(c.query)) for c in statement.ctes},
+                   rest=_canonical_spacing(render_statement(statement.model_copy(update={"ctes": ()}))))
+
+
+class SetGolden(BaseModel):
+    """A stage list holding set queries; its CTE names in order, the bodies pinned, and the text after the CTEs."""
+
+    stages: list[dict[str, Any]]
+    ctes: list[str]
+    bodies: dict[str, str] = {}
+    rest: Optional[str] = None
+
+
+_OPERATIONS = [(op, all_rows) for op in ("union", "intersect", "except") for all_rows in (False, True)]
+
+SET_GOLDENS: dict[str, SetGolden] = {
+    "a final set query": SetGolden(
+        stages=[A, B, set_query("union", "a", "b", name="u", all=True, order=[{"field": "deptno", "direction": "desc"}],
+                                limit=5, offset=0)],
+        ctes=["a", "b"],
+        rest="SELECT * FROM a UNION ALL SELECT * FROM b ORDER BY deptno DESC NULLS DEFAULT LIMIT 5 OFFSET 0 "
+             "WITH (name = 'u')"),
+    **{f"{op}{' all' if all_rows else ''}": SetGolden(
+        stages=[A, B, set_query(op, "a", "b", all=all_rows)], ctes=["a", "b"],
+        rest=f"SELECT * FROM a {op.upper()}{' ALL' if all_rows else ''} SELECT * FROM b")
+       for op, all_rows in _OPERATIONS},
+    "three inputs": SetGolden(stages=[A, B, C, set_query("except", "a", "c", "b")], ctes=["a", "b", "c"],
+                              rest="SELECT * FROM a EXCEPT SELECT * FROM c EXCEPT SELECT * FROM b"),
+    "a set query stage read as a population": SetGolden(
+        stages=[A, B, set_query("union", "a", "b", name="u", all=True),
+                {"population": "u", "metrics": [{"metric": "count(*)", "alias": "n"}]}],
+        ctes=["a", "b", "u"], bodies={"u": "SELECT * FROM a UNION ALL SELECT * FROM b"}),
+    "a set query declared before its inputs": SetGolden(
+        stages=[set_query("except", "y", "c", name="x"), set_query("union", "a", "b", name="y"), A, B, C,
+                {"population": "x", "dimensions": ["x.deptno"]}],
+        ctes=["a", "b", "y", "c", "x"],
+        bodies={"y": "SELECT * FROM a UNION SELECT * FROM b", "x": "SELECT * FROM y EXCEPT SELECT * FROM c"}),
+    "names that are no plain identifiers": SetGolden(
+        stages=[stage("first stage", "CLERK", alias="Dept No"), stage("b", "ANALYST", alias="Dept No"),
+                set_query("union", "first stage", "b", order=[{"field": '"Dept No"'}])],
+        ctes=["first stage", "b"],
+        rest='SELECT * FROM "first stage" UNION SELECT * FROM b ORDER BY "Dept No" ASC NULLS DEFAULT'),
+    "reserved names": SetGolden(
+        stages=[stage("select", "CLERK", alias="order"), stage("b", "ANALYST", alias="order"),
+                set_query("except", "select", "b", order=[{"field": '"order"', "direction": "desc"}])],
+        ctes=["select", "b"],
+        rest='SELECT * FROM "select" EXCEPT SELECT * FROM b ORDER BY "order" DESC NULLS DEFAULT'),
+    "nulls first and last": SetGolden(
+        stages=[A, B, set_query("union", "a", "b", order=[{"field": "deptno", "nulls": "first"},
+                                                          {"field": "deptno", "direction": "desc", "nulls": "last"}])],
+        ctes=["a", "b"],
+        rest="SELECT * FROM a UNION SELECT * FROM b ORDER BY deptno ASC NULLS FIRST, deptno DESC NULLS LAST"),
+    "a limit of zero": SetGolden(stages=[A, B, set_query("intersect", "a", "b", limit=0)], ctes=["a", "b"],
+                                 rest="SELECT * FROM a INTERSECT SELECT * FROM b LIMIT 0"),
+    "an unnamed set query stage": SetGolden(
+        stages=[A, B, set_query("union", "a", "b"), {"population": "emp", "dimensions": ["emp.job"]}],
+        ctes=["a", "b", "stage_3"], bodies={"stage_3": "SELECT * FROM a UNION SELECT * FROM b"}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SET_GOLDENS))
+def test_a_set_query_golden(name: str) -> None:
+    golden = SET_GOLDENS[name]
+    got = printed(golden.stages)
+    assert got.ctes == golden.ctes
+    assert {n: got.bodies[n] for n in golden.bodies} == {n: _canonical_spacing(b) for n, b in golden.bodies.items()}
+    if golden.rest is not None:
+        assert got.rest == _canonical_spacing(golden.rest)
+
+
+def test_a_set_query_prints(monkeypatch: pytest.MonkeyPatch) -> None:
     seal_database(monkeypatch)
-    stages = [{"name": "a", "population": "emp", "dimensions": ["emp.job"]},
-              {"name": "b", "population": "emp", "dimensions": ["emp.job"]},
-              {"operation": "union", "inputs": ["a", "b"]}]
-    with pytest.raises(UnsupportedSlayerSqlError, match="UNION"):
-        to_slayer_sql(stages)
+
+    def _read(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("storage was read")
+
+    for method in ("get_dataset", "list_datasets", "list_datasources", "list_semantic_models"):
+        monkeypatch.setattr(YAMLStorage, method, _read)
+    assert printed([A, B, set_query("union", "a", "b")]).rest == "SELECT * FROM a UNION SELECT * FROM b"
+
+
+def test_a_set_query_stage_reads_its_population_from_its_cte() -> None:
+    rest = printed(SET_GOLDENS["a set query stage read as a population"].stages).rest
+    assert re.search(r"\bFROM u\b", rest), rest
+
+
+@pytest.mark.parametrize("name", sorted(SET_GOLDENS))
+def test_a_set_query_and_its_dict_form_print_the_same(name: str) -> None:
+    stages = SET_GOLDENS[name].stages
+    models = [SetQuery.model_validate(s) if "operation" in s else SlayerQuery.model_validate(s) for s in stages]
+    assert to_slayer_sql(models) == to_slayer_sql([m.model_dump() for m in models]) == to_slayer_sql(stages)
 
 
 def _validate_each(stages: Any) -> None:

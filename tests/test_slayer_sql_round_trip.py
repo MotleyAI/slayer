@@ -10,13 +10,13 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from hypothesis import HealthCheck, assume, example, given, settings
+from hypothesis import HealthCheck, assume, example, find, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from slayer.core.errors import SlayerError
 from slayer.core.field_expression import OSSIE_SQL
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SetQuery, SlayerQuery, query_list_entry
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import convert
 from slayer.storage.yaml_storage import YAMLStorage
@@ -26,6 +26,8 @@ from tests._slayer_sql_fixtures import MODULE_LOOP, result_rows, scott_fixtures
 from tests._slayer_sql_harvest import harvesting
 from tests._slayer_sql_roundtrip import round_trip_problem, to_slayer_sql
 from tests._slayer_sql_shop import shop_engine
+from tests.test_slayer_sql_printer import SET_GOLDENS, A, B, C, set_query
+from tests.test_slayer_sql_set_operations import DISTINCT_FORMS, PARENTHESISED
 
 backend, scott = scott_fixtures()
 
@@ -145,6 +147,60 @@ async def test_a_shape_round_trips(shop: SlayerQueryEngine, name: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Set queries
+# --------------------------------------------------------------------------- #
+#: The printer's set-query scenarios (an unnamed stage converts back named), and a set query read by a set query.
+SET_LISTS: dict[str, list[Any]] = {
+    **{name: golden.stages for name, golden in SET_GOLDENS.items() if name != "an unnamed set query stage"},
+    "a set query whose input is a set query stage": [
+        A, B, C, set_query("union", "a", "b", name="ab"), set_query("except", "ab", "c", order=[{"field": "deptno"}])],
+}
+
+
+def _names(entries: list[Any]) -> list[str]:
+    return sorted(query_list_entry(e).name or "" for e in entries)
+
+
+def _set_queries(entries: list[Any]) -> list[dict[str, Any]]:
+    dumps = [q.model_dump(mode="json") for q in map(query_list_entry, entries) if isinstance(q, SetQuery)]
+    return sorted(dumps, key=repr)
+
+
+def _same_rows(want: list[tuple[Any, ...]], got: list[tuple[Any, ...]], *, ordered: bool) -> bool:
+    return want == got if ordered else sorted(want, key=repr) == sorted(got, key=repr)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(SET_LISTS))
+async def test_a_set_query_list_round_trips(scott: SlayerQueryEngine, name: str) -> None:
+    stages = SET_LISTS[name]
+    assert await round_trip_problem(scott, stages) is None
+    back: list[Any] = [*(await convert(scott, to_slayer_sql(stages), conformance="slayer", data_source=None)).queries]
+    assert _names(back) == _names(stages)
+    assert _set_queries(back) == _set_queries(stages)
+    want, got = result_rows(await scott.execute(stages)), result_rows(await scott.execute(back))
+    assert _same_rows(want, got, ordered=bool(query_list_entry(stages[-1]).order)), (want, got)
+
+
+#: Statements of lang/set-operations' and lang/grouping-sets' scenarios.
+SET_STATEMENTS = [
+    *sorted(DISTINCT_FORMS), *sorted(PARENTHESISED),
+    "SELECT deptno, AGG(emp_count) AS emp_count FROM scott_model.emp GROUP BY ROLLUP (deptno) ORDER BY deptno NULLS LAST",
+    "SELECT deptno, job, AGG(emp_count) AS n FROM scott_model.emp GROUP BY CUBE (deptno, job)",
+    "SELECT deptno, AGG(emp_count) AS n FROM scott_model.emp GROUP BY GROUPING SETS ((deptno), ()) "
+    "ORDER BY n DESC LIMIT 2",
+]
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", SET_STATEMENTS)
+async def test_the_set_queries_a_statement_converts_to_round_trip(scott: SlayerQueryEngine, text: str) -> None:
+    queries: list[Any] = [*(await convert(scott, text, conformance="slayer", data_source=None)).queries]
+    assert any(isinstance(query_list_entry(q), SetQuery) for q in queries)
+    assert await round_trip_problem(scott, queries) is None
+
+
+# --------------------------------------------------------------------------- #
 # Generated queries
 # --------------------------------------------------------------------------- #
 #: The query fields the strategy below sets; every field but ``version``.
@@ -235,8 +291,43 @@ def queries(draw: st.DrawFn) -> dict[str, Any]:
     return {k: v for k, v in query.items() if v not in (None, [])}
 
 
+SET_INPUT_FILTERS = ["orders.amount > 10", "orders.amount > 50", "customers.region = 'EU'", "orders.status <> 'void'"]
+
+
+@st.composite
+def set_lists(draw: st.DrawFn) -> list[dict[str, Any]]:
+    """Two or three input stages and set queries over them: the final entry, a population, or another's input."""
+    filters = draw(st.lists(st.sampled_from(SET_INPUT_FILTERS), min_size=2, max_size=3, unique=True))
+    raw = draw(st.booleans())
+    inputs = [{"name": f"i{k}", "population": "orders", "dimensions": [{"field": "orders.status", "alias": "status"}],
+               "filters": [f], **({"distinct_dimension_values": False} if raw else {})} for k, f in enumerate(filters)]
+    names = [i["name"] for i in inputs]
+
+    def combined(over: list[str], **extra: Any) -> dict[str, Any]:
+        entry: dict[str, Any] = {"operation": draw(st.sampled_from(["union", "intersect", "except"])),
+                                 "all": draw(st.booleans()), "inputs": over, **extra}
+        if draw(st.booleans()):
+            entry["order"] = [{"field": "status", "direction": draw(st.sampled_from(["asc", "desc"])),
+                               "nulls": draw(st.sampled_from([None, "first", "last"]))}]
+        entry["limit"] = draw(st.sampled_from([None, 0, 2]))
+        entry["offset"] = draw(st.sampled_from([None, 1]))
+        return {k: v for k, v in entry.items() if v is not None}
+
+    shape = draw(st.sampled_from(["final", "population", "input"]))
+    if shape == "final":
+        entries, final = [], combined(names, name=draw(st.sampled_from([None, "u"])))
+    elif shape == "population":
+        entries = [combined(names, name="u")]
+        final = {"population": "u", "dimensions": ["u.status"], "metrics": [{"metric": "count(*)", "alias": "n"}]}
+    else:
+        entries, final = [combined(names[:2], name="u")], combined(["u", names[-1]])
+    return [*draw(st.permutations([*inputs, *entries])), final]
+
+
 @st.composite
 def stage_lists(draw: st.DrawFn) -> list[dict[str, Any]]:
+    if draw(st.booleans()):
+        return draw(set_lists())
     stage = draw(queries())
     assume(stage.get("dimensions") and stage.get("metrics") and not stage.get("name"))
     stage = {**stage, "name": "s"}
@@ -244,9 +335,38 @@ def stage_lists(draw: st.DrawFn) -> list[dict[str, Any]]:
     return [stage, final]
 
 
+def _sets(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [s for s in stages if "operation" in s]
+
+
+#: Each set-query shape ``stage_lists`` must be able to draw.
+DRAWN = {
+    **{op: (lambda op: lambda ss: any(s["operation"] == op for s in _sets(ss)))(op)
+       for op in ("union", "intersect", "except")},
+    "all": lambda ss: any(s.get("all") for s in _sets(ss)),
+    "not all": lambda ss: any(not s.get("all") for s in _sets(ss)),
+    "two inputs": lambda ss: any(len(s["inputs"]) == 2 for s in _sets(ss)),
+    "three inputs": lambda ss: any(len(s["inputs"]) == 3 for s in _sets(ss)),
+    "a final set query": lambda ss: "operation" in ss[-1],
+    "a set query population": lambda ss: ss[-1].get("population") in {s.get("name") for s in _sets(ss)},
+    "a set query input": lambda ss: any(i in {s.get("name") for s in _sets(ss)} for s in _sets(ss)
+                                        for i in s["inputs"]),
+    "a set query declared before its inputs": lambda ss: "operation" in ss[0],
+    "order": lambda ss: any(s.get("order") for s in _sets(ss)),
+    "limit": lambda ss: any(s.get("limit") is not None for s in _sets(ss)),
+    "offset": lambda ss: any(s.get("offset") is not None for s in _sets(ss)),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(DRAWN))
+def test_the_stage_list_strategy_draws_each_set_query_shape(shape: str) -> None:
+    find(stage_lists(), DRAWN[shape], settings=settings(max_examples=5000, database=None, derandomize=True,
+                                                        suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much]))
+
+
 async def _valid(engine: SlayerQueryEngine, query: Any) -> bool:
-    """Whether ``query`` runs: a dry run passes and every stage selects something (DEV-2563)."""
-    stages = query if isinstance(query, list) else [query]
+    """Whether ``query`` runs: a dry run passes and every query stage selects something (DEV-2563)."""
+    stages = [s for s in (query if isinstance(query, list) else [query]) if "operation" not in s]
     if not all(s.get("dimensions") or s.get("time_dimensions") or s.get("metrics") for s in stages):
         return False
     try:
