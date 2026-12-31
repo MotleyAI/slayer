@@ -543,6 +543,8 @@ carve_outs:
   - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _correlation_columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
+  - {name: columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: _column_name, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
@@ -815,6 +817,7 @@ carve_outs:
   - {name: _WINDOWED_COLUMN_BYTES, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: relation_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: windowed_column, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
+  - {name: _windowed_columns, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: layer_window_columns, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: nested_window_columns, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: producer_column_names, file: slayer/sql/naming.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -1061,6 +1064,7 @@ carve_outs:
   - {name: column, file: slayer/sql/zoned_read_check.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/sql/zoned_reads.py, reason: "physical database or result-set column"}
   - {name: field_for_column, file: slayer/sql/zoned_reads.py, reason: "physical database or result-set column"}
+  - {name: _column_readers, file: slayer/sql/zoned_reads.py, reason: "physical database or result-set column"}
   - {name: read_column, file: slayer/sql/zoned_reads.py, reason: "physical database or result-set column"}
   - {name: adopt_semantic_model, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
   - {name: create_semantic_model, file: slayer/storage/access_filtered.py, reason: "Ossie's semantic model (the document)"}
@@ -1145,7 +1149,11 @@ carve_outs:
   - {name: columns, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/compile/projection.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/composite_checks.py, reason: "physical database or result-set column"}
-  - {name: columns, file: slayer/engine/composite_queries.py, reason: "physical database or result-set column"}
+  - {name: output_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: _check_output_column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
+  - {name: _reading_column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
+  - {name: columns_out, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/ir/source_bundle.py, reason: "physical database or result-set column"}
   - {name: _plain_column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}

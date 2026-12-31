@@ -19,6 +19,7 @@ from slayer.engine.field_dependency import definition_heads
 from slayer.engine.cardinality.unrelated import first_hop_names
 from slayer.engine.extensions import respelled_stages
 from slayer.engine.stage_ordering import set_stand_ins
+from slayer.engine.statement_loads import statement_load
 from slayer.ir.source_bundle import (
     ResolvedSourceBundle,
     follow_sibling_chain,
@@ -123,8 +124,7 @@ async def build_resolved_source_bundle(
         stage=query.variables,
         outer=outer_variables,
         # A query-backed root's own defaults layer its spliced stages, not the root.
-        dataset_defaults={**query.definition_variables,
-                          **({} if source_dataset.source_queries else source_dataset.query_variables)},
+        dataset_defaults={} if source_dataset.source_queries else source_dataset.query_variables,
     )
 
     ds = await storage.get_datasource(source_dataset.data_source) if source_dataset.data_source else None
@@ -515,7 +515,7 @@ class _DatasetReadCache:
     async def load_datasets(self, **kwargs: Any) -> Any:
         """The inner backend's ``load_datasets`` (its document datasets included), each dataset read through this
         cache."""
-        loaded, failures = await self._inner.load_datasets(**kwargs)
+        loaded, failures = await statement_load(storage=self._inner, **kwargs)
         out: List[SlayerDataset] = []
         for dataset in loaded:
             key = (dataset.name, dataset.data_source)

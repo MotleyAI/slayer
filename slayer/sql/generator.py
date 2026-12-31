@@ -112,6 +112,7 @@ from slayer.ir.planned import (
     SemiJoinFilter,
     SemiJoinHop,
     SetRelationInput,
+    SingleValueProducerKernel,
     SpineFactor,
     StageKind,
     TrailingWindowProducerKernel,
@@ -1898,7 +1899,7 @@ class SQLGenerator:
         if (
             as_cte_body
             and producer_kernel is not None
-            and producer_kernel.kind != "plain"
+            and producer_kernel.kind not in ("plain", "single_value")
         ):
             window_rows, self._gen_window_rows = self._gen_window_rows, None
             return self._render_kernel_producer_body(
@@ -1969,8 +1970,7 @@ class SQLGenerator:
         )
         needs_group_by = has_aggregation or dim_only_dedup
         if needs_group_by and group_by_keys:
-            for gb in group_by_keys.values():
-                base_select = base_select.group_by(gb)
+            base_select = base_select.group_by(*group_by_keys.values())
 
         if having_clause is not None:
             base_select = base_select.having(having_clause)
@@ -2830,10 +2830,7 @@ class SQLGenerator:
             select_columns[idx] = composite.as_(full_alias, quoted=True)
         has_aggregation = has_aggregation or grand_total
 
-        base_select = exp.Select()
-        for col in select_columns:
-            base_select = base_select.select(col)
-        base_select = base_select.from_(from_clause)
+        base_select = exp.Select().select(*select_columns).from_(from_clause)
         base_select = _apply_joins(select=base_select, joins=base_joins)
         # Attach each regroup producer on its partition grain (null-safe LEFT, or CROSS for a grand total);
         # cardinality-preserving.
@@ -3135,12 +3132,10 @@ class SQLGenerator:
         # through the one ranked shape — the LEFT JOIN's NULL row of an empty
         # interval ranks 1 and yields NULL, matching sum (D3).
         if plan.ranking_time_key is not None:
-            rank_inner = exp.Select()
-            for ga in grain_aliases:
-                rank_inner = rank_inner.select(
-                    grain_col(ga).as_(exp.to_identifier(ga, quoted=True)))
-            rank_inner = rank_inner.select(_src_col("_w_value").as_("_w_value"))
-            rank_inner = rank_inner.select(build_rank_key(_src_col("_w_rank")))
+            rank_inner = exp.Select().select(
+                *(grain_col(ga).as_(exp.to_identifier(ga, quoted=True)) for ga in grain_aliases),
+                _src_col("_w_value").as_("_w_value"), build_rank_key(_src_col("_w_rank")),
+            )
             rank_inner = rank_inner.select(build_rank_field(
                 partition_by=[grain_col(ga) for ga in grain_aliases],
                 ranking_time=ranked_ordered(
@@ -3211,15 +3206,14 @@ class SQLGenerator:
             dialect=self._dialect, expr=agg_expr, dt=slot_cast_type(agg_slot, dialect=self._dialect),
         )
 
-        outer = exp.Select()
-        for ga in grain_aliases:
-            shown = self._grouped_display(grain_col(ga), key=grain_keys.get(ga))
-            outer = outer.select(shown.as_(exp.to_identifier(ga, quoted=True)) if isinstance(shown, exp.AnyValue)
-                                 else shown)
-        outer = outer.select(agg_expr.as_(exp.to_identifier(full_agg_alias, quoted=True)))
+        shown_grain = [self._grouped_display(grain_col(ga), key=grain_keys.get(ga)) for ga in grain_aliases]
+        outer = exp.Select().select(
+            *(shown.as_(exp.to_identifier(ga, quoted=True)) if isinstance(shown, exp.AnyValue) else shown
+              for ga, shown in zip(grain_aliases, shown_grain)),
+            agg_expr.as_(exp.to_identifier(full_agg_alias, quoted=True)),
+        )
         outer = _framed(outer)
-        for ga in grain_aliases:
-            outer = outer.group_by(self._grain_key(grain_col(ga), key=grain_keys.get(ga)))
+        outer = outer.group_by(*(self._grain_key(grain_col(ga), key=grain_keys.get(ga)) for ga in grain_aliases))
 
         # Return AST: rendering here and re-parsing later would re-introduce the dotted-alias corruption on BigQuery.
         return outer, grain_aliases
@@ -3273,16 +3267,16 @@ class SQLGenerator:
         def src(name: str) -> exp.Column:
             return exp.Column(this=exp.to_identifier(name), table=exp.to_identifier("_src"))
 
-        select = framed
-        for ga in grain_aliases:
-            shown = self._grouped_display(base(ga), key=grain_keys.get(ga))
-            select = select.select(shown.as_(exp.to_identifier(ga, quoted=True)))
-        for name, input_type in picked:
-            select = select.select(self._pick_once(src(name), input_type=input_type).as_(exp.to_identifier(name)))
-        for ga in grain_aliases:
-            select = select.group_by(self._grain_key(base(ga), key=grain_keys.get(ga)))
-        for i in range(n_entity_keys):
-            select = select.group_by(src(f"_w_ek{i}"))
+        select = framed.select(
+            *(self._grouped_display(base(ga), key=grain_keys.get(ga)).as_(exp.to_identifier(ga, quoted=True))
+              for ga in grain_aliases),
+            *(self._pick_once(src(name), input_type=input_type).as_(exp.to_identifier(name))
+              for name, input_type in picked),
+        )
+        select = select.group_by(
+            *(self._grain_key(base(ga), key=grain_keys.get(ga)) for ga in grain_aliases),
+            *(src(f"_w_ek{i}") for i in range(n_entity_keys)),
+        )
         return exp.Subquery(this=select, alias=exp.TableAlias(this=exp.to_identifier("_src")))
 
     def _ranked_scope_expr(
@@ -3588,10 +3582,8 @@ class SQLGenerator:
         if passing:
             cols.append(exp.Min(this=exp.column(RANK_PASS_FIELD)).as_(RANK_PASS_FIELD))
         deduped = exp.Select().select(*cols).from_(exp.Subquery(this=inner, alias=exp.TableAlias(this=ent)))
-        for n, k in members.items():
-            deduped = deduped.group_by(self._grain_key(exp.column(n), key=k))
-        for ref in entity_refs:
-            deduped = deduped.group_by(ref.copy())
+        deduped = deduped.group_by(*(self._grain_key(exp.column(n), key=k) for n, k in members.items()),
+                                   *(ref.copy() for ref in entity_refs))
         rank_key = exp.column(RANK_KEY_FIELD)
         ranked = exp.Select().select(
             *(exp.column(n) for n in members), exp.column(RANK_VALUE_FIELD), rank_key.copy(),
@@ -3955,8 +3947,7 @@ class SQLGenerator:
             )
         if restriction is not None:
             inner = inner.where(restriction)
-        for g in group:
-            inner = inner.group_by(g)
+        inner = inner.group_by(*group)
 
         base_subq = exp.Subquery(
             this=inner, alias=exp.TableAlias(this=exp.to_identifier("_base")),
@@ -4024,9 +4015,7 @@ class SQLGenerator:
         ]
         outer_cols.append(agg_expr.as_(exp.to_identifier(agg_alias, quoted=True)))
         outer = exp.Select().select(*outer_cols).from_(base_subq)
-        for alias in grain_aliases:
-            outer = outer.group_by(self._grain_key(_base_col(alias), key=grain_key_of[alias]))
-        return outer
+        return outer.group_by(*(self._grain_key(_base_col(alias), key=grain_key_of[alias]) for alias in grain_aliases))
 
     @staticmethod
     def _window_rows_base(rows: _WindowRows, *, plan, aliases_by_slot_id) -> exp.Select:
@@ -4075,9 +4064,7 @@ class SQLGenerator:
               for a, k in grain_key_of.items()),
             pick.as_(exp.to_identifier(agg_alias, quoted=True)),
         ).from_(exp.Subquery(this=ranked, alias=exp.TableAlias(this=exp.to_identifier(RANKED_SOURCE_ALIAS))))
-        for a, k in grain_key_of.items():
-            outer = outer.group_by(self._grain_key(col(a), key=k))
-        return outer
+        return outer.group_by(*(self._grain_key(col(a), key=k) for a, k in grain_key_of.items()))
 
     def _window_endpoints_base(self, *, kernel, plan, slots_by_id, aliases_by_slot_id) -> exp.Select:
         """The windowed producer's cells: the population's, each named as the producer's grain column."""
@@ -4135,10 +4122,7 @@ class SQLGenerator:
             _emit(tslot, self._build_date_trunc(col_expr=raw, key=tslot.key))
         driving = _driving_relation(planned_query, regroup_join_specs=regroup_join_specs)
         if driving is not None:
-            base = exp.Select().select(*cols).from_(_cte_table(driving))
-            for g in group:
-                base = base.group_by(g)
-            return base
+            return exp.Select().select(*cols).from_(_cte_table(driving)).group_by(*group)
         # ROW filters gate the visible grain; the trailing window in the _src join reaches rows before them via
         # plan.where_filter_ids (a strict subset).
         self._resolve_where_filter_relationships_via_scope(
@@ -4170,9 +4154,7 @@ class SQLGenerator:
             base, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
         )
-        for g in group:
-            base = base.group_by(g)
-        return base
+        return base.group_by(*group)
 
     def _render_with_combined_attaches(  # NOSONAR(S3776) — orchestration of host ``_base`` CTE + per-plan ``_cm_*`` CTEs + combined SELECT + transform-chain step CTEs + outer ORDER BY/LIMIT wrap. Each block is a coherent compilation stage sharing planned_query / slots_by_id / cma_slot_ids / seen_base_ids state; extracting per-stage helpers would scatter the cross-cutting state.
         self,
@@ -4376,8 +4358,7 @@ class SQLGenerator:
                 and not base_has_agg
             )
             if (base_has_agg or base_dim_only_dedup) and base_group_by:
-                for gb in base_group_by.values():
-                    base_select = base_select.group_by(gb)
+                base_select = base_select.group_by(*base_group_by.values())
             if base_having is not None:
                 base_select = base_select.having(base_having)
 
@@ -6461,12 +6442,33 @@ class SQLGenerator:
             )
             for s in producer.slots
         }
+        if isinstance(attach.kernel, SingleValueProducerKernel):
+            body = self._single_valued(body, columns=[col_by_sid[sid] for sid in producer.projection],
+                                       values={col_by_sid[sid] for sid in attach.kernel.value_slot_ids})
         entries.append(Node(
             name=cte_name, phase="producer", query=body,
             depends_on=[*[h.name for h in hoisted], *([window_rows.relation] if window_rows else []),
                         *self._reuse_deps_of(cte_name)],
         ))
         return entries, col_by_sid
+
+    def _single_valued(self, body: exp.Select, *, columns: Sequence[str], values: AbstractSet[str]) -> exp.Select:
+        """``body`` as one row per tuple of its non-``values`` columns, each of ``values`` NULL where the tuple holds
+        several rows; a ``Decimal`` value stays carried as the dialect carries one."""
+        keys = [c for c in columns if c not in values]
+        carried = {s.alias_or_name for s in body.selects
+                   if isinstance(read := s.unalias(), Expression) and self._dialect.carries_decimal(read)}
+        rows = exp.Subquery(this=body, alias=exp.TableAlias(this=exp.to_identifier("_v")))
+        single = exp.EQ(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1))
+
+        def value(c: str) -> Expression:
+            read = exp.Case(ifs=[exp.If(this=single.copy(), true=exp.AnyValue(this=relation_column(c, relation="_v")))])
+            return self._dialect.carry_decimal(read) if c in carried else read
+
+        return exp.Select().select(
+            *(relation_column(c, relation="_v").as_(c, quoted=True) for c in keys),
+            *(value(c).as_(c, quoted=True) for c in columns if c in values),
+        ).from_(rows).group_by(*(relation_column(c, relation="_v") for c in keys))
 
     def _render_window_aware_split(
         self, *, attach, bundle, window_rows: Optional[_WindowRows],
@@ -8446,8 +8448,8 @@ class SQLGenerator:
         self, *, select: exp.Select, order_terms: Sequence[exp.Ordered], planned_query,
     ) -> exp.Select:
         """``select`` with ``order_terms`` and the plan's dialect pagination applied."""
-        for term in order_terms:
-            select = select.order_by(term)
+        if order_terms:
+            select = select.order_by(*order_terms)
         return self._dialect.apply_pagination(
             select, limit=planned_query.limit, offset=planned_query.offset,
         )

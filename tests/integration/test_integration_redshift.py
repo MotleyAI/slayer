@@ -429,6 +429,11 @@ _TEXT_DECIMALS: list[tuple[str, str, Decimal | None]] = [
     ("-12.345", "DECIMAL(10,2)", Decimal("-12.35")), (" +1.2345e1 ", "DECIMAL(10,2)", Decimal("12.35")),
     ("99.96", "DECIMAL(3,1)", None), ("9.96", "DECIMAL(3,1)", Decimal("10.0")), ("0.996", "DECIMAL(2,2)", None),
     (".5", "DECIMAL", Decimal("0.5")), ("-0.004", "DECIMAL(10,2)", Decimal(0)), ("1.", "DECIMAL(10,2)", Decimal(1)),
+    # Exponent text: ties, the largest value rounding past ``p``, Redshift's widest scale (37), a bare point.
+    ("-0.5e0", "DECIMAL(1,0)", Decimal(-1)), ("-9.5e0", "DECIMAL(1,0)", None), ("9.4e0", "DECIMAL(1,0)", Decimal(9)),
+    ("5e-38", "DECIMAL(38,37)", Decimal("1e-37")), ("4e-38", "DECIMAL(38,37)", Decimal(0)),
+    ("1.e0", "DECIMAL(10,2)", Decimal(1)), (".5e1", "DECIMAL(10,2)", Decimal(5)),
+    (f"{_NINES}.6e0", "DECIMAL(38,0)", None), ("-1e-2147483649", "DECIMAL(10,2)", Decimal(0)),
 ]
 
 

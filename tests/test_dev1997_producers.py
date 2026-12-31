@@ -186,4 +186,4 @@ class TestFilterOnlyReaggregationBesideSiblingProducer:
             metrics=[*self.SIBLINGS, QueryMetric(metric="sum(customers.corders.amount, partition_by=[])", alias="grand")],
             filter=[self.REAGG_FILTER, "customers.region_id = max(customers.region_id, partition_by=[])"],
         ))))
-        assert got == [{"customers.id": 3.0, "t": 100.0, "t2": 100.0, "grand": 100.0}]
+        assert got == [{"customers.id": 3.0, "t": 100.0, "t2": 100.0, "grand": 170.0}]

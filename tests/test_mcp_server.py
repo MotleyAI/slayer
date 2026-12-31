@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import tempfile
 from typing import Any
@@ -2487,7 +2488,7 @@ class TestEditModelMultiStageRename:
 
 
 class TestEditModelColumnsRejected:
-    """edit_dataset must reject ``fields`` on a query-backed dataset (engine-managed cache)."""
+    """edit_dataset refuses a query-backed dataset's declared field that reads no output column."""
     async def test_columns_on_query_backed_edit_returns_error(
         self, mcp_server, storage: YAMLStorage
     ) -> None:
@@ -2515,13 +2516,9 @@ class TestEditModelColumnsRejected:
             "dataset_name": "qb",
             "fields": [{"name": "x", "expression": "x", "datatype": "string"}],
         })
-        # Should be a clear error, not a silent success.
-        assert (
-            "engine-managed" in result
-            or "auto-generated" in result
-            or "Cannot supply columns" in result
-            or "must not be supplied" in result
-        ), f"expected explicit rejection, got: {result}"
+        # x reads the output column x; the stage outputs none.
+        assert '"success": true' not in result, result
+        assert re.search(r"\bx\b", result), f"expected a refusal naming x, got: {result}"
         # Stored dataset is unchanged.
         after = await storage.get_dataset("qb")
         assert [c.name for c in after.fields] == [c.name for c in before_columns]
