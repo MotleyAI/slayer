@@ -11,6 +11,7 @@ import copy
 import csv
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -574,9 +575,9 @@ class TestAttributesMachineSafe:
 
 
 class TestExplainDryRun:
-    """Requirement: explain plans capped without a limit; dry_run never truncates."""
+    """Requirement: an explain plan and a dry run are never cut."""
 
-    async def test_large_explain_plan_capped(
+    async def test_large_explain_plan_returned_whole(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         server = await _make_server(tmp_path)
@@ -585,7 +586,23 @@ class TestExplainDryRun:
             "query": {"population": "nums", "dimensions": ["nums.id"]},
             "explain": True, "format": "json",
         })
-        _assert_truncated(_json_after_plan(result))
+        _assert_untruncated(_json_after_plan(result), rows=25)
+
+    @pytest.mark.parametrize("fmt", ["markdown", "csv"])
+    async def test_large_explain_plan_whole_as_text(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str,
+    ) -> None:
+        server = await _make_server(tmp_path)
+        _patch_execute(monkeypatch, make_response=lambda: _canned_response(25))
+        result = await _call(server, name="query", arguments={
+            "query": {"population": "nums", "dimensions": ["nums.id"]},
+            "explain": True, "format": fmt,
+        })
+        plan = result.split("Query Plan:\n", 1)[1]
+        assert [n for n in range(1, 26) if not re.search(rf"\b{n}\b", plan)] == []
+        assert NOTICE not in result
+        assert "Warnings:" not in result
+        assert "# warning" not in result
 
     async def test_dry_run_never_truncates(self, tmp_path: Path) -> None:
         server = await _make_server(tmp_path)

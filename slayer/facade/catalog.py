@@ -174,6 +174,9 @@ class RelationSnapshot:
     async def check_call(self, name: str, *, data_source: str | None) -> None:
         await self.base.check_call(name, data_source=data_source)
 
+    async def granularities(self, data_source: str) -> list[str]:
+        return await self.base.granularities(data_source)
+
 
 class Reading(BaseModel):
     """One reading of a store: the relation snapshot data statements resolve in, and the wire catalog it renders."""

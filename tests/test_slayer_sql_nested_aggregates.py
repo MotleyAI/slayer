@@ -21,8 +21,9 @@ def _rounded(response: SlayerResponse) -> list[tuple[Any, ...]]:
             for row in result_rows(response)]
 
 
-def _warnings(response: SlayerResponse) -> list[str]:
-    return [str(w) for w in response.warnings]
+def _warnings(response: SlayerResponse) -> list[dict[str, Any]]:
+    """Each warning without its place and fix, which a statement words in its own terms."""
+    return [w.model_dump(exclude={"location", "hint"}) for w in response.warnings]
 
 
 @MODULE_LOOP
