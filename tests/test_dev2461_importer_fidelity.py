@@ -553,10 +553,16 @@ async def stored(tmp: Path, *, text: str) -> AsyncGenerator[SlayerQueryEngine]:
         yield eng
 
 
+def probe_args(eng: SlayerQueryEngine) -> dict[str, Any]:
+    """``UnknownTypes.resolve``'s lookups as ``eng`` makes them."""
+    return {"storage": eng.storage, "datasource_for": eng.storage.get_datasource, "client_for": eng.client_for,
+            "identity_of": lambda ds: "|".join(eng._client_identity(ds))}
+
+
 async def resolved_type(eng: SlayerQueryEngine, *, dataset_name: str, field_name: str) -> DataType | None:
     loaded = await eng.storage.get_dataset(dataset_name, data_source=DS)
     assert loaded is not None
-    typed = await UnknownTypes().resolve(loaded, storage=eng.storage, client_for=eng.client_for)
+    typed = await UnknownTypes().resolve(loaded, **probe_args(eng))
     return next(f.datatype for f in typed.fields if f.name == field_name)
 
 
@@ -632,7 +638,7 @@ async def resolved_in_memory(tmp: Path, *, fields: list[DatasetField], sql_table
     """Each of ``fields``' resolved type, on an in-memory dataset over ``tmp/seed.db``."""
     async with stored(tmp, text=document_text(name="anchor", datasets=[dataset("anchor", fields=[field("id")])])) as eng:
         ds = SlayerDataset(name="probe", data_source=DS, fields=fields, source=sql or sql_table)
-        typed = await UnknownTypes().resolve(ds, storage=eng.storage, client_for=eng.client_for)
+        typed = await UnknownTypes().resolve(ds, **probe_args(eng))
         return {f.name: f.datatype for f in typed.fields}
 
 
@@ -648,9 +654,9 @@ async def test_a_failed_probe_is_not_cached(tmp_path: Path, monkeypatch: pytest.
         ds = SlayerDataset(name="probe", data_source=DS, fields=[DatasetField(name="v", datatype=None)], source="probe")
         types = UnknownTypes()
         monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", unreachable)
-        assert (await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)).fields[0].datatype is None
+        assert (await types.resolve(ds, **probe_args(eng))).fields[0].datatype is None
         monkeypatch.setattr(SlayerSQLClient, "get_result_column_types", probe_types)
-        typed = await types.resolve(ds, storage=eng.storage, client_for=eng.client_for)
+        typed = await types.resolve(ds, **probe_args(eng))
     assert typed.fields[0].datatype is DataType.FLOAT
 
 

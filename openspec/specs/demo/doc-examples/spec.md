@@ -81,6 +81,8 @@ only if the base-install check below passes on it.
 
 - The installed `slayer` SHALL report the built wheel's version, and neither its package nor any entry
   of its interpreter's import path SHALL lie inside the source checkout.
+- The built wheel SHALL contain `slayer/py.typed`, and the installed `slayer` package SHALL carry `py.typed` as a
+  regular file; a failure SHALL name the typed check and SHALL be reported alongside the other checks' failures.
 - `README.md` SHALL yield at least one checked query, read from the README itself.
 - Through the installed CLI, after `slayer datasources create demo --ingest` into empty storage, every
   checked README query SHALL return at least one row, and the demo `orders` model SHALL join to
@@ -124,6 +126,14 @@ only if the base-install check below passes on it.
 - **WHEN** the installed `slayer` reports a version other than the wheel's, or its package or import
   path lies inside the source checkout
 - **THEN** the gate fails naming the provenance check, and nothing is uploaded
+
+#### Scenario: A wheel without the typing marker stops the upload
+- **WHEN** the built wheel has no `slayer/py.typed`
+- **THEN** the gate fails naming the typed check, and nothing is uploaded
+
+#### Scenario: An install without the typing marker stops the upload
+- **WHEN** the installed `slayer` package has no `py.typed` file
+- **THEN** the gate fails naming the typed check, and nothing is uploaded
 
 #### Scenario: The TestPyPI dry run runs the same gate
 - **WHEN** the TestPyPI publish workflow runs

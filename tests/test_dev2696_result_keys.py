@@ -462,7 +462,8 @@ async def test_an_unqualified_column_of_source_sql_keeps_its_name(
 def test_a_read_qualified_by_an_unnest_alias_is_encoded() -> None:
     """BigQuery's parser splits a dotted backticked qualifier, so the statement is built as SLayer builds it."""
     q = partial(exp.to_identifier, quoted=True)
-    tree = (exp.select(exp.alias_(exp.Column(this=q("value"), table=q("u.e")), q("o.v"))).from_("t")
-            .join(exp.Unnest(expressions=[exp.column("arr", "t")], alias=exp.TableAlias(columns=[q("u.e")]))))
+    tree = exp.select(exp.alias_(exp.Column(this=q("value"), table=q("u.e")), q("o.v"))).from_("t")
+    tree.append("joins", exp.Join(this=exp.Unnest(expressions=[exp.column("arr", "t")],
+                                                  alias=exp.TableAlias(columns=[q("u.e")]))))
     encoded, _ = get_dialect("bigquery").encode_names(tree)
     assert encoded.sql(dialect="bigquery") == "SELECT `u___e`.`value` AS `o___v` FROM t, UNNEST(t.arr) AS `u___e`"
