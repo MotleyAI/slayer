@@ -7,7 +7,7 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 
 ### Requirement: Every Mode-B formula surface substitutes variables
 
-`{var}` placeholders in a query's filters, measure formulas, computed-dimension expressions (string and object form), order expressions and the `on` conditions of its joined population SHALL be bound from the query's effective variables as literal values, never as text spliced into the expression. A placeholder inside a string literal, wholly or partly (`'{status}'`, `'%{q}%'`), SHALL contribute its value's text to that literal; a placeholder in a bare literal position SHALL take a number or boolean value, a numeric string reading as its number; a placeholder forming the whole parenthesised list of `IN` SHALL take a list value. `{{` and `}}` inside a string literal SHALL render literal braces, and a brace pair inside a string literal whose contents are only digits, commas and spaces (`'[0-9]{3}'`, `'{1, 2, 3}'`, `'{}'`) SHALL be literal text, not a placeholder. A query carrying placeholders on these surfaces SHALL construct successfully and SHALL execute with the bound values.
+`{var}` placeholders in a query's filters, measure formulas, computed-dimension expressions (string and object form), order expressions and the `on` conditions of its joined population SHALL be bound from the query's effective variables as literal values, never as text spliced into the expression. A placeholder inside a string literal, wholly or partly (`'{status}'`, `'%{q}%'`), SHALL contribute its value's text to that literal, a boolean's text being `true` or `false`; a placeholder in a bare literal position SHALL take a number or boolean value, a numeric string reading as its number; a placeholder forming the whole parenthesised list of `IN` SHALL take a list value. `{{` and `}}` inside a string literal SHALL render literal braces, and a brace pair inside a string literal whose contents are only digits, commas and spaces (`'[0-9]{3}'`, `'{1, 2, 3}'`, `'{}'`) SHALL be literal text, not a placeholder. A query carrying placeholders on these surfaces SHALL construct successfully and SHALL execute with the bound values.
 
 #### Scenario: Measure formula
 
@@ -43,6 +43,11 @@ Governs `{var}` placeholder substitution across query and model surfaces: which 
 
 - **WHEN** a query's population joins `emp` as `e` to `emp` as `m` with `on` `e.mgr = m.empno and m.sal > {s}`, with `variables={"s": 2000}`
 - **THEN** it executes as with the literal `2000` in the condition
+
+#### Scenario: A boolean inside a string literal
+
+- **WHEN** a query on `orders` has dimension `'x{n}'` with `variables={"n": true}`, and then with `variables={"n": false}`
+- **THEN** the value is `xtrue`, and then `xfalse`, by executed values on SQLite and DuckDB; and a filter `status = '{n}'` with `n = true` keeps exactly the rows whose status is the text `true`
 
 ### Requirement: Each saved metric binds on its own wherever its dataset is read
 
@@ -266,7 +271,7 @@ double-quoted identifier are not.
 ### Requirement: Mode-A surfaces bind variables as literals
 
 A `{var}` placeholder in a model's Mode-A text — `DatasetField.sql`, `DatasetField.filter`, model `sql` and model `filters` — SHALL be bound as a literal node of the parsed SQL, never spliced as text, by the rules Mode-B surfaces follow:
-- inside a string literal, wholly or partly, it contributes its value's text to that literal;
+- inside a string literal, wholly or partly, it contributes its value's text to that literal, a boolean's text being `true` or `false`;
 - in a bare literal position it takes a number or a boolean, a numeric string reading as its number;
 - forming the whole parenthesised list of `IN` it takes a list value.
 
@@ -279,6 +284,10 @@ A placeholder in any other position — an identifier, a quoted identifier, a fu
 #### Scenario: Literal values bind
 - **WHEN** the same model is queried with `k = 2` and `floor = "10"`, and a model filter `status IN ({statuses})` with `statuses = ["ok", "new"]`, and a column `sql` `name || '{suffix}'` with `suffix = "O'Brien"`
 - **THEN** each executes with the hand-computed values, the string literal's value being exactly `O'Brien`
+
+#### Scenario: A boolean inside a Mode-A string literal
+- **WHEN** a column `sql` is `name || '{flag}'`, a column `filter` and a model filter are `status = '{flag}'`, and a model's `sql` is `SELECT id, 'x{flag}' AS t FROM orders`, each queried with `flag = true`
+- **THEN** the column's values end in `true`, each filter keeps exactly the rows whose status is the text `true`, and `t` is `xtrue`
 
 #### Scenario: A placeholder in a non-literal position is refused at save
 - **WHEN** a model is saved whose `sql` is `SELECT * FROM {table}`, or whose column `sql` is `{f}(amount)`, `"{c}"` or `amount /* {c} */`
