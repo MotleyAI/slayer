@@ -140,7 +140,7 @@ async def _query_labels(*, client: SqlClient, query: exp.Query, dialect: SqlDial
         for i in stars:
             one = query.copy()
             one.set("expressions", [one.selects[i]])
-            expanded = qualify_columns(one, schema, expand_stars=True, infer_schema=False,
+            expanded = qualify_columns(one, schema, expand_stars=True,
                                        allow_partial_qualification=True)
             labels += _output_labels(expanded)
     except Exception:  # noqa: BLE001 — an unexpandable * reports no duplicates

@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
+from sqlglot import exp
+from sqlglot.expressions.core import Expr
 
 from slayer.sql.dialects.schema_names import persisted_schema_part
 from slayer.sql import connection_policy
-from slayer.sql.dialects.base import PORTABLE_LIBRARY
+from slayer.sql.dialects.base import PORTABLE_LIBRARY, GeneratorPin, escaped_strings, octal_escape, string_escapes
 from slayer.sql.dialects.connection import is_set, refusal, require
 from slayer.sql.dialects.drivers import import_driver
 from slayer.sql.dialects.spark import SparkFamilyDialect
@@ -21,6 +23,8 @@ _SIGN_IN = ("password", "client_id", "client_secret")
 
 
 class DatabricksDialect(SparkFamilyDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Literal: escaped_strings(string_escapes(letters="0btnrZ", numeric=octal_escape))}
     sqlglot_name: str = "databricks"
     database_name: ClassVar[str] = "Databricks"
     system_schemas_any_case: ClassVar[frozenset[str]] = frozenset({"information_schema"})

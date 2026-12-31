@@ -59,3 +59,20 @@ async def test_custom_bucketing_renders(dialect) -> None:
         "time_dimensions": [{"field": "orders.order_date", "granularity": "fiscal_year"}],
     })
     assert "2000" in sql  # the fiscal year's origin anchors the bucket arithmetic
+
+
+async def test_an_oracle_spine_truncates_each_integer_quotient() -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    sql = await _sql("oracle", {"metrics": TWO_FACTS, "time_dimensions": [spine_td(granularity="quarter_hour")]})
+    # Oracle's CAST to INT rounds: the minutes elapsed, inside the quarter-hour count, are a TRUNC.
+    assert not re.search(r"\)\s*/\s*60 AS INT\)", sql), sql
+    assert re.search(r"CAST\(TRUNC\(\s*\(\s*CAST\(\(\s*EXTRACT\(MINUTE", sql), sql
+
+
+async def test_a_redshift_spine_divides_integers_with_a_slash() -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    sql = await _sql("redshift", {"metrics": TWO_FACTS, "time_dimensions": [spine_td(granularity="quarter_hour")]})
+    # Integer ``/`` truncates on Redshift, which documents no DIV.
+    assert "DIV(" not in sql.upper(), sql
+    assert "DOUBLE PRECISION) /" not in sql.upper(), sql
+    assert re.search(r"AS BIGINT\)\s*\)\s*/\s*60\b", sql), sql

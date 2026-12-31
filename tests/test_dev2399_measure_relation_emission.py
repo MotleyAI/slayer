@@ -65,7 +65,7 @@ async def test_a_filter_on_the_metric_reads_the_measure_with_agg() -> None:
     assert any(lit.this == "100" for lit in parsed(sql).find_all(exp.Literal)), sql
     assert_reads_measure(sql, count=None)
     for clause in parsed(sql).find_all(exp.Where, exp.Having):
-        bare = [c for c in clause.find_all(exp.Column) if c.name == MEASURE and not c.find_ancestor(*_agg_types())]
+        bare = [c for c in clause.find_all(exp.Column) if c.name == MEASURE and not c.find_ancestor(exp.Agg)]
         assert bare == [], sql
 
 
@@ -116,16 +116,11 @@ def _no_per_entity_pick(sql: str, measure: str = MEASURE) -> None:
     """The measure is never projected through an aggregation or a ``SELECT DISTINCT`` before ``AGG`` reads it."""
     for select in parsed(sql).find_all(exp.Select):
         projected = [c.name for e in select.expressions for c in e.find_all(exp.Column)
-                     if not any(a is not None for a in [c.find_ancestor(*_agg_types())])]
+                     if not any(a is not None for a in [c.find_ancestor(exp.Agg)])]
         if select.args.get("distinct") is not None:
             assert measure not in projected, sql
         if select.args.get("group") is not None:
             assert measure not in projected, sql
-
-
-def _agg_types() -> tuple[type, ...]:
-    agg = getattr(exp, "Agg", None)
-    return (exp.Anonymous,) if agg is None else (agg, exp.Anonymous)
 
 
 async def test_a_fan_out_dimension_does_not_duplicate_the_measure() -> None:
@@ -178,7 +173,7 @@ def _refused_constructs(sql: str) -> list[str]:
             found.append(kind.__name__)
     for union in tree.find_all(exp.Union):
         if any(MEASURE == c.name for side in (union.this, union.expression) for c in side.find_all(exp.Column)
-               if not c.find_ancestor(*_agg_types())):
+               if not c.find_ancestor(exp.Agg)):
             found.append("measure through a set operator")
     return found
 
