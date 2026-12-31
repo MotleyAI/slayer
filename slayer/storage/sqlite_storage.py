@@ -44,6 +44,8 @@ from slayer.storage.migrations import stamp_stored
 from slayer.storage.v4_migration import migrate_sqlite_schema, sqlite_schema_pending
 
 
+#: How long a store connection waits for another writer's lock before ``database is locked``.
+BUSY_TIMEOUT_SECONDS = 30.0
 _PRIORITY_KEY = "datasource_priority"
 _PRAGMA_FOREIGN_KEYS_ON = "PRAGMA foreign_keys = ON"
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
@@ -152,7 +154,7 @@ _STAMPS = {
 
 def _with_revisions(db_path: str) -> None:
     """Give a store its revision column, counter and triggers, once; existing rows get a revision."""
-    with transaction(db_path) as conn:
+    with transaction(db_path, timeout=BUSY_TIMEOUT_SECONDS) as conn:
         for has, add, _ in _REVISION_STAMPS:
             if conn.execute(has).fetchone() == (0,):
                 try:
@@ -237,16 +239,18 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         self._embeddings_store = SidecarEmbeddingStore(db_path=self.db_path)
 
     def _transaction(self, **kwargs: Any) -> contextlib.AbstractContextManager[sqlite3.Connection]:
-        return transaction(self.db_path, read_only=self._opened_read_only is not None, **kwargs)
+        return transaction(self.db_path, read_only=self._opened_read_only is not None, timeout=BUSY_TIMEOUT_SECONDS,
+                           **kwargs)
 
     def _connection(self, **kwargs: Any) -> contextlib.AbstractContextManager[sqlite3.Connection]:
-        return open_connection(self.db_path, read_only=self._opened_read_only is not None, **kwargs)
+        return open_connection(self.db_path, read_only=self._opened_read_only is not None,
+                               timeout=BUSY_TIMEOUT_SECONDS, **kwargs)
 
     def _check_read_only_open(self) -> None:
         """Refuse a read-only open of a store that is absent or that a writable open would migrate."""
         if not os.path.isfile(self.db_path):
             raise ReadOnlyOpenError(store=self.db_path, reason="no SQLite store exists there")
-        with transaction(self.db_path, read_only=True) as conn:
+        with transaction(self.db_path, read_only=True, timeout=BUSY_TIMEOUT_SECONDS) as conn:
             if sqlite_schema_pending(conn):
                 raise upgrade_needed(store=self.db_path, what="its models table has the pre-v4 schema")
             if self._memories_needs_text_pk(conn) or self._memory_entities_needs_text_fk(conn):
@@ -879,7 +883,7 @@ class SQLiteStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
         # which time another writer may have updated ``memories``).
         # ``open_connection`` (the door) only closes; this path drives its own
         # BEGIN IMMEDIATE / COMMIT / ROLLBACK under autocommit.
-        with self._connection(isolation_level=None, timeout=30.0) as conn:
+        with self._connection(isolation_level=None) as conn:
             conn.execute(_PRAGMA_FOREIGN_KEYS_ON)
             conn.execute(_BEGIN_IMMEDIATE)
             try:

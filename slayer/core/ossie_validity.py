@@ -239,10 +239,6 @@ def columns(tree: exp.Expr, dialect: str) -> Iterator[exp.Column]:
             yield exp.column(unit.name)
 
 
-#: sqlglot's dedicated ``AGG`` node (from 30.19; ``AGG`` is a generic ``exp.Anonymous`` call before).
-_AGG_NODE: type[exp.Expr] | None = getattr(exp, "Agg", None)
-
-
 def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str | None]:
     """``text`` parsed as :func:`parse_ossie_sql` does, each ``FILTER`` Mode B reads held where it is written
     (``exp.Filter`` over its term, the metric name ``m`` of ``m FILTER`` included)."""
@@ -276,16 +272,12 @@ def parse_slayer_reading(text: str, dialect: str) -> tuple[exp.Expr | None, str 
 
 
 def is_agg_call(node: exp.Expr) -> bool:
-    """Whether ``node`` is an ``AGG(…)`` call, in either sqlglot shape."""
-    if _AGG_NODE is not None and isinstance(node, _AGG_NODE):
-        return True
-    return isinstance(node, exp.Anonymous) and node.name.upper() == "AGG"
+    """Whether ``node`` is an ``AGG(…)`` call."""
+    return isinstance(node, exp.Agg)
 
 
 def agg_arguments(call: exp.Expr) -> list[exp.Expr]:
-    """The arguments of an ``AGG(…)`` call, in either sqlglot shape."""
-    if isinstance(call, exp.Anonymous):
-        return list(call.expressions)
+    """The arguments of an ``AGG(…)`` call."""
     return [call.this] if call.this is not None else []
 
 

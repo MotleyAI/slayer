@@ -17,6 +17,7 @@ from sqlalchemy.dialects import oracle as sa_oracle
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
+from sqlglot.generator import Generator
 from sqlglot.expressions.datatypes import DType
 
 from slayer.core.format import encode_json
@@ -34,6 +35,8 @@ from slayer.sql.naming_bijection import encode_quotes
 from slayer.sql.dialects.schema_names import listing_has, needs_quotes, persisted_schema_location
 from slayer.sql import connection_policy
 from slayer.sql.dialects.base import (
+    renamed,
+    GeneratorPin, binop, integer_division,
     CorrelatedReads,
     _INTERVAL_UNITS,
     DEFAULT_DECIMAL_PRECISION,
@@ -574,7 +577,41 @@ def _run(dbapi_connection: Any, sql: str) -> None:
         cursor.close()
 
 
+#: Oracle's ``TRUNC`` format mask per date part (``DAY`` there is the week's first day).
+_PART_MASKS = {"CENTURY": "CC", "YEAR": "YEAR", "YY": "YEAR", "YYYY": "YEAR", "ISOYEAR": "IYYY", "QUARTER": "Q",
+                "MONTH": "MONTH", "MM": "MONTH", "MON": "MONTH", "WEEK": "IW", "WEEK_OF_MONTH": "W",
+                "WEEK_OF_YEAR": "WW", "ISOWEEK": "IW", "DAY": "DD", "HOUR": "HH", "MINUTE": "MI"}
+
+
+_WEEKDAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+
+
+def _week_from(value: Expr, *, start: str) -> Expr:
+    """The week starting on ``start`` holding ``value``: ``TRUNC(value - k, 'IW') + k``, whatever the territory."""
+    shift = _WEEKDAYS.index(start.upper()) if start.upper() in _WEEKDAYS else 0
+    monday = anon("TRUNC", binop(exp.Sub, left=value, right=lit(shift)) if shift else value.copy(), lit("IW"))
+    return binop(exp.Add, left=monday, right=lit(shift)) if shift else monday
+
+
+def _masked_trunc(gen: Generator, expression: Expr, _original: Callable[[Generator, Expr], str]) -> str:
+    """``TRUNC(x, '<mask>')``: a date part as Oracle's format mask."""
+    unit = expression.args.get("unit")
+    if isinstance(unit, exp.WeekStart):
+        return gen.sql(_week_from(expression.this, start=unit.name))
+    if isinstance(unit, (exp.Literal, exp.Var)):
+        mask = _PART_MASKS.get(unit.name.upper())
+        if mask is None:
+            gen.unsupported(f"Unexpected interval unit: {unit.name.upper()}")
+        else:
+            unit = exp.Literal.string(mask)
+    return gen.func("TRUNC", expression.this, unit)
+
+
 class OracleDialect(SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Variance: renamed("VAR_SAMP"), exp.VariancePop: renamed("VAR_POP"),
+        exp.ApproxDistinct: renamed("APPROX_COUNT_DISTINCT"), exp.IntDiv: integer_division(cast_rounds=True),
+        exp.DateTrunc: _masked_trunc}
     correlated_reads: CorrelatedReads = CorrelatedReads.JOIN_ON
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '9999-12-31 23:59:59.999999999'"
 
