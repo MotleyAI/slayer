@@ -37,7 +37,7 @@ jobs:
       # Report-only until the known round-trip gaps land (DEV-2571, DEV-2572, DEV-2573).
       - name: Run unit tests with the round-trip harvest (shard ${{ matrix.shard }}/4)
         continue-on-error: true
-        timeout-minutes: 40
+        timeout-minutes: 90
         env:
           SLAYER_SQL_HARVEST: "1"
         run: >-
