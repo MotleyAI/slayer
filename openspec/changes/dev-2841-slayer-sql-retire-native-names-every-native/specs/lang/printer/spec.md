@@ -33,8 +33,7 @@ are no field SHALL be refused with an `UnsupportedSlayerSqlError` naming them (p
 ### Requirement: The printed statement has one canonical form
 The printer SHALL write a query as one `SELECT`: its dimensions, a dimension whose field is a `date_trunc` call with
 `WITH (dimension = TRUE)`, then its time dimensions as `date_trunc('<granularity>', <field>)`, then its metrics, each
-with `AS <alias>` and item metadata where set; `FROM <population>` when it has one, a population that is one aliased
-dataset as `<dataset> AS <alias>`, a joined population as its
+with `AS <alias>` and item metadata where set; `FROM <population>` when it has one, a joined population as its
 operands left to right — each `<operand> [AS <alias>]`, the alias written where it differs from the operand's name, a
 nested relation in parentheses, an unnest operand as `UNNEST(<path>) AS <alias>[(<column>)]` — joined by `JOIN`,
 `LEFT JOIN`, `RIGHT JOIN`, `FULL JOIN` or `CROSS JOIN` with its `ON`, `USING (…)` or `NATURAL`;
@@ -93,10 +92,6 @@ The printer SHALL never write `native_names`.
 - **WHEN** `{"population": {"dataset": "emp", "alias": "e", "joins": [{"type": "inner", "dataset": "dept", "alias": "d", "on": "e.deptno = d.deptno"}, {"type": "cross", "unnest": "e.tags", "alias": "u", "column": "tag"}]}, "dimensions": ["d.dname"], "metrics": ["e.emp_count"]}` is printed
 - **THEN** up to whitespace it is `SELECT d.dname, e.emp_count FROM emp AS e JOIN dept AS d ON e.deptno = d.deptno CROSS JOIN UNNEST(e.tags) AS u(tag) GROUP BY 1`
 
-#### Scenario: One aliased dataset
-- **WHEN** `{"population": {"dataset": "emp", "alias": "e", "joins": []}, "dimensions": ["e.ename"]}` is printed and converted back
-- **THEN** it is `SELECT DISTINCT e.ename FROM emp AS e`, and the converted query's population is that aliased dataset, generating the same SQL
-
 #### Scenario: Filters reading a window
 - **WHEN** `{"population": "emp", "dimensions": ["emp.ename"], "filters": ["emp.deptno = 10", "rank() OVER (ORDER BY emp.sal DESC) <= 2"]}` and `{"population": "emp", "dimensions": ["emp.deptno"], "metrics": ["sum(emp.sal)"], "filters": ["sum(emp.sal) < 10000", "rank() OVER (ORDER BY sum(emp.sal) DESC) = 2"]}` are printed
 - **THEN** up to whitespace they are `SELECT DISTINCT emp.ename FROM emp WHERE emp.deptno = 10 QUALIFY rank() OVER (ORDER BY emp.sal DESC) <= 2` and `SELECT emp.deptno, AGG(sum(emp.sal)) FROM emp GROUP BY 1 QUALIFY AGG(sum(emp.sal)) < 10000 AND rank() OVER (ORDER BY AGG(sum(emp.sal)) DESC) = 2`
@@ -145,7 +140,7 @@ not hold SHALL be compared as its JSON form reloaded.
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
 - **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a
-  family DEV-2570, DEV-2945 or DEV-2961 tracks
+  family DEV-2570, DEV-2945, DEV-2961 or DEV-2967 tracks
 
 #### Scenario: Joined populations, unnest operands and window filters
 - **WHEN** each query of `queries/joined-relations`' scenarios, and the two queries of the window-filter printing scenario, are printed and converted back

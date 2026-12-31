@@ -21,7 +21,7 @@ from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_g
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
     Column, Datasets, Measure, OuterScope, Resolved, Source, field_member, own_columns, qualifier_of, reference_names,
-    refuse_hidden, resolve, resolve_outer, resolve_path, same_name, unknown_column, written_name,
+    refuse_hidden, relation_qualifier, resolve, resolve_outer, resolve_path, same_name, unknown_column, written_name,
 )
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
@@ -613,9 +613,10 @@ class Binder:
         own = None if self.source.joined else qualifier_of(self.source, names)
         if own is not None and isinstance(self.source.population, str):
             return DottedRef(parts=(self.source.population, *node.parts[len(own):]))
-        found = resolve(self.source, DottedRef(parts=(*node.parts[:-1], "_"))) if self.source.joined else None
-        if found is not None and found.qualified and found.alias is not None:
-            return DottedRef(parts=(found.alias, *(n.name for n in found.rest[:-1]), "*"))
+        qualifier = relation_qualifier(self.source, names) if self.source.joined else None
+        alias = next((c.alias for c in own_columns(self.source, names) or [] if c.alias and not c.outer), None)
+        if qualifier is not None and alias is not None:
+            return DottedRef(parts=(alias, *node.parts[len(qualifier):]))
         refuse_hidden(self.source, names, written=written)
         if self.source.composed:
             raise self.unknown(written)

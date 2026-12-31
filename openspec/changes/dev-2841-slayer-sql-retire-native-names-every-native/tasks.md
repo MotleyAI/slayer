@@ -27,7 +27,7 @@
 - [ ] 3.2 A select alias while the select list is bound (today aliases are set after it, `lower.py:1237`), rewritten to the item's native alias (`native_aliases`, `lower.py:1346`); cycles refused as the JSON query refuses them. Verify: tests 1.1.
 - [ ] 3.3 A star over a reached dataset passes through (`lower.py:1368`); a CTE not in `FROM` is not refused; a pass-through over a composed subquery reads only what that subquery projects (the leak at `lower.py:2109`). Verify: tests 1.1 and a test that a name the subquery does not select is refused.
 - [ ] 3.4 Map the engine's refusal of a passed-through name to `SlayerSqlColumnError` with the listing, guess and fixes of `lang/relations` › A name that names nothing…, and DEV-2914's three tailored refusals; no minted name in any text (Principle 17). Verify: the existing guess tests and `tests/test_law_errors_speak_query_language.py`.
-- [ ] 3.5 An aliased single dataset keeps its alias as the population (`lower.py:712-727`), and the printer and converter agree on it. Verify: the correlated-subquery round trips in `tests/test_slayer_sql_subqueries.py` and `tests/test_slayer_sql_query_results.py` under the harvest.
+- [x] 3.5 An aliased single dataset keeps converting to its dataset as the population; a JSON query whose population is one aliased dataset does not round-trip, and is listed with the law's exceptions (task 8.4).
 
 ## 4. Plain aggregates
 

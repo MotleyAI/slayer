@@ -231,6 +231,11 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
     return Resolved(column=found[0])
 
 
+def relation_qualifier(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
+    """The longest qualifier of a relation of ``source`` that ``names`` starts with."""
+    return _relation_qualifier(source=source, names=names)
+
+
 def own_columns(source: Source, names: Sequence[SqlName]) -> Optional[List[Column]]:
     """The columns of the relation of ``source`` whose qualifier heads ``names``; ``None`` when none does."""
     qualifier = _relation_qualifier(source=source, names=names)

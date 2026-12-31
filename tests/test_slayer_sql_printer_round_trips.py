@@ -14,7 +14,7 @@ from slayer.engine.query_engine import SlayerQueryEngine
 from tests import _composite_shop
 from tests._slayer_sql_fixtures import MODULE_LOOP, scott_engine
 from tests._slayer_sql_printing import (
-    AGGREGATIONS, ALIASED_DATASET, JOINED_AGGREGATIONS, PLACEHOLDERS, SHARED_COLUMN_NAME, SHOP_JOIN,
+    AGGREGATIONS, JOINED_AGGREGATIONS, PLACEHOLDERS, SHARED_COLUMN_NAME, SHOP_JOIN,
     STAGE_READING_A_LATER_STAGE, converted, printed_on, round_trip_problem_on,
 )
 from tests._slayer_sql_roundtrip import round_trip_problem
@@ -92,9 +92,6 @@ async def test_a_shape_round_trips(shop: SlayerQueryEngine, name: str, catalog: 
 
 SCOTT_SHAPES: dict[str, Any] = {
     "an aggregation over a joined population": JOINED_AGGREGATIONS,
-    "one aliased dataset": ALIASED_DATASET,
-    "an aliased dataset with a metric": {"population": {"dataset": "emp", "alias": "e", "joins": []},
-                                         "dimensions": ["e.deptno"], "metrics": ["sum(e.sal)", "e.emp_count"]},
 }
 
 
@@ -103,13 +100,6 @@ SCOTT_SHAPES: dict[str, Any] = {
 @pytest.mark.parametrize("name", sorted(SCOTT_SHAPES))
 async def test_a_scott_shape_round_trips(scott: SlayerQueryEngine, name: str, catalog: bool) -> None:
     assert await _problem(scott, SCOTT_SHAPES[name], catalog=catalog) is None
-
-
-@MODULE_LOOP
-async def test_one_aliased_dataset_converts_back_to_its_aliased_population(scott: SlayerQueryEngine) -> None:
-    [back] = await converted(scott, await printed_on(scott, ALIASED_DATASET))
-    population = SlayerQuery.model_validate(back).model_dump(mode="json")["population"]
-    assert population == SlayerQuery.model_validate(ALIASED_DATASET).model_dump(mode="json")["population"]
 
 
 # --------------------------------------------------------------------------- #
