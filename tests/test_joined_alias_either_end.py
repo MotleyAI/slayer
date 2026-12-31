@@ -140,6 +140,5 @@ async def test_a_dataset_several_aliases_reach(shop: SlayerQueryEngine, query: d
 
 
 @MODULE_LOOP
-@pytest.mark.xfail(strict=True, reason="DEV-2834: an ungrouped measure past an alias is not restricted to the join's rows")
 async def test_an_ungrouped_measure_past_an_alias_reads_the_joined_rows_only(untagged: SlayerQueryEngine) -> None:
     await _rows(untagged, {"population": TAGGED, "metrics": ["sum(c.orders.amount)"]}, [(35.0,)])

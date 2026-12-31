@@ -222,7 +222,7 @@ def add_tool_config_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--function-names", action=argparse.BooleanOptionalAction, default=None,
                         help="sql flavour only: list the function names on the `sql` argument (default off).")
     parser.add_argument("--capability-list", action=argparse.BooleanOptionalAction, default=None,
-                        help="sql flavour only: add the capability list to the server instructions (default off).")
+                        help="sql flavour only: add the capability list to the server instructions (default on).")
 
 
 def tool_config(args: argparse.Namespace) -> ToolConfig:
@@ -2490,6 +2490,7 @@ _BOX_MIN_TEXT_WIDTH = 12
 _BOX_ELLIPSIS = "…"
 #: What a box cell writes as an escape, so each row is one line and reads left to right.
 _BOX_ESCAPED = re.compile(r"[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
+                          r"\N{LEFT-TO-RIGHT MARK}\N{RIGHT-TO-LEFT MARK}\N{ARABIC LETTER MARK}"
                           r"\N{LEFT-TO-RIGHT EMBEDDING}-\N{RIGHT-TO-LEFT OVERRIDE}"
                           r"\N{LEFT-TO-RIGHT ISOLATE}-\N{POP DIRECTIONAL ISOLATE}]")
 
@@ -3682,8 +3683,7 @@ def _datasets_show(storage: StorageBackend, args) -> None:
 
 
 def _datasets_create(storage, args) -> None:
-    with open(args.file) as f:
-        data = yaml.safe_load(f)
+    data = parse_document_text(Path(args.file).read_text(encoding="utf-8"))
     # Route through engine.save_model so query-backed datasets get cache
     # populated (and user-supplied cache fields are rejected).
     engine = SlayerQueryEngine(storage=storage)
@@ -3751,7 +3751,7 @@ def _semantic_models_create(storage: StorageBackend, args) -> None:
 def _semantic_models_edit(storage: StorageBackend, args) -> None:
     metrics = None
     if args.metrics:
-        metrics = yaml.safe_load(Path(args.metrics).read_text(encoding="utf-8"))
+        metrics = parse_document_text(Path(args.metrics).read_text(encoding="utf-8"))
         if not isinstance(metrics, list):
             _fail("--metrics must hold a list of metrics.")
     edits = {"description": args.description} if args.description is not None else {}

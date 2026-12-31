@@ -200,6 +200,9 @@ PG_SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast"})
 PG_SYSTEM_SCHEMA_PREFIXES = ("pg_temp_", "pg_toast_temp_")
 
 
+#: Meta key of a ``money`` field's ``numeric`` read.
+_MONEY_READ = "slayer_money_read"
+
 #: Postgres's special date/time inputs read from the clock, by their day offset.
 _SPECIAL_DAYS = {"now": 0, "today": 0, "tomorrow": 1, "yesterday": -1}
 
@@ -243,6 +246,16 @@ class PostgresDialect(SqlDialect):
     refused_loops: dict[str, frozenset[str]] = Field(
         default_factory=lambda: {"psycopg": frozenset({"ProactorEventLoop"})},
     )
+
+    money_db_types: ClassVar[frozenset[str]] = frozenset({"money"})
+
+    def read_field(self, value: Expression, *, money: bool) -> Expression:
+        """A ``money`` field reads as ``numeric``, once."""
+        if not money or value.meta.get(_MONEY_READ):
+            return value
+        read = exp.Cast(this=value, to=exp.DataType.build("NUMERIC"))
+        read.meta[_MONEY_READ] = True
+        return read
 
     def database_clock(self, node: Expr) -> Optional[ClockCall]:
         """A cast of a special date/time input (``'now'::timestamp``, ``'today'::date``) reads the session's clock."""

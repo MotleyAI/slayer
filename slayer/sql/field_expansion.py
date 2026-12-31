@@ -116,7 +116,8 @@ def _read(
         return node
     stub = exp.Placeholder()
     node.replace(stub)
-    site = ReadSite(dataset=dataset, field=field, column=node.name, path=path, context=sinks.context, reads_naive=False)
+    site = ReadSite(dataset=dataset, field=field, column=node.name, path=path, context=sinks.context, reads_naive=False,
+                    definition=True)
     out = sinks.read(node, site)
     stub.replace(out)
     return out

@@ -142,6 +142,7 @@ from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
+    stage_label,
     AnySlayerWarning,
     AssociatedWarningPayload,
     DegenerateReaggregationWarningPayload,
@@ -883,8 +884,7 @@ def _stage_labels(*, stages, displays=None) -> List[str]:
     """Each stage's user-facing pointer; part of the dedup identity (distinguishes same-text stages)."""
     displays = displays or {}
     return [
-        displays[q.name].label if q.name in displays
-        else (f"stage {q.name!r}" if q.name else f"stages[{i}]")
+        displays[q.name].label if q.name in displays else stage_label(name=q.name, index=i)
         for i, q in enumerate(stages)
     ]
 
@@ -1352,8 +1352,8 @@ def _granularity_conflict_warnings(
 def _plan_label(*, planned: PlannedQuery, index: int, root: Optional[SlayerQuery]) -> str:
     """A planned stage's user-facing pointer (``root`` given for the root plan)."""
     if root is not None:
-        return f"stage {root.name!r}" if root.name else f"stages[{index}]"
-    return planned.stage_schema.label if planned.stage_schema is not None else f"stages[{index}]"
+        return stage_label(name=root.name, index=index)
+    return planned.stage_schema.label if planned.stage_schema is not None else stage_label(name=None, index=index)
 
 
 def _bare_source_name(key: ValueKey) -> Optional[str]:
@@ -1415,6 +1415,10 @@ class SlayerQueryEngine:
         self._policy = policy
         # Column-presence facts; an unconfirmable ``None`` is re-probed, never cached.
         self._column_presence_cache: dict[tuple, bool] = {}
+        # A present column's database type, by its presence-cache key.
+        self._column_db_types: dict[tuple, Optional[str]] = {}
+        # The presence-cache key a table spelling's column check resolved to.
+        self._column_keys: dict[tuple, tuple] = {}
         # Live-schema facts reused by query-time drift attribution.
         self._drift_snapshots = schema_drift.LiveSnapshotCache()
         # Live source-column types a portable definition's undeclared columns read, by table.
@@ -1606,7 +1610,15 @@ class SlayerQueryEngine:
         has_column = await self._has_column(statement=statement, datasource=datasource, policy=self.policy)
         return apply_session_policy(
             statement, sql_dialect=get_dialect(dialect), policy=self.policy, has_column=has_column,
+            column_db_type=lambda scoped, column: self._column_db_type(datasource, scoped=scoped, column=column),
         )
+
+    def _column_db_type(self, datasource: DatasourceConfig, *, scoped: ScopedTable, column: str) -> Optional[str]:
+        """The database type ``_column_present`` found for ``column`` on ``scoped``, else ``None``."""
+        if not self._column_db_types:
+            return None
+        key = self._column_keys.get((self._client_identity(datasource), scoped, column.lower()))
+        return None if key is None else self._column_db_types.get(key)
 
     async def _has_column(
         self, *, statement: Expr, datasource: DatasourceConfig, policy: SessionPolicy,
@@ -1717,6 +1729,7 @@ class SlayerQueryEngine:
             scoped_table.name,
             column,
         )
+        self._column_keys[(key[0], scoped_table, column.lower())] = key
         if key in self._column_presence_cache:
             return self._column_presence_cache[key]
         try:
@@ -1736,9 +1749,11 @@ class SlayerQueryEngine:
             return None
         if not cols:
             return None  # no columns resolved -> cannot confirm
-        names = {c.name.lower() for c in cols}
-        present = column.lower() in names
+        found = next((c for c in cols if c.name.lower() == column.lower()), None)
+        present = found is not None
         self._column_presence_cache[key] = present
+        if found is not None:
+            self._column_db_types[key] = found.db_type
         return present
 
     @classmethod
