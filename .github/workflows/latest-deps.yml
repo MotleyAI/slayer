@@ -112,6 +112,10 @@ jobs:
       # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
+      # The distribution tests build with the publish workflows' `poetry build`; pipx keeps Poetry out of the venv.
+      - name: Install Poetry
+        run: pipx install poetry==2.4.1 --pip-args="--only-binary :all:"
+
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
         timeout-minutes: 40  # FIXME(DEV-2589): the fresh-resolve shards run up to the limit; cut the suite's cost
         # The same duration-balanced module groups and hang watchdog as full-tier.yml's unit tests.
@@ -229,6 +233,10 @@ jobs:
 
       # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      # As unit-test-latest-deps: the distribution tests run `poetry build`.
+      - name: Install Poetry
+        run: pipx install poetry==2.4.1 --pip-args="--only-binary :all:"
 
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
         timeout-minutes: 40  # FIXME(DEV-2589): as unit-test-latest-deps; cut the suite's cost

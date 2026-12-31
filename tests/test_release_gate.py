@@ -148,14 +148,16 @@ class Invocation(BaseModel):
     cwd: str
 
 
-def _wheel(directory: Path, wheel_version: str) -> Path:
-    """A stand-in wheel carrying only its metadata."""
+def _wheel(directory: Path, wheel_version: str, *, typed: bool = True) -> Path:
+    """A stand-in wheel carrying only its metadata and, when ``typed``, the typing marker."""
     path = directory / f"motley_slayer-{wheel_version}-py3-none-any.whl"
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr(
             f"motley_slayer-{wheel_version}.dist-info/METADATA",
             f"Metadata-Version: 2.1\nName: motley-slayer\nVersion: {wheel_version}\n",
         )
+        if typed:
+            zf.writestr("slayer/py.typed", "")
     return path
 
 
@@ -427,6 +429,30 @@ def test_malformed_provenance_probe_output_fails_provenance(
     assert "Traceback" not in result.stderr
 
 
+def test_a_wheel_without_the_typing_marker_stops_the_gate(tmp_path: Path, checkout: Path) -> None:
+    result = _gate(slayer=_fake_slayer(tmp_path, Behaviour()), wheel=_wheel(tmp_path, "9.9.9", typed=False),
+                   checkout=checkout)
+    assert result.returncode != 0
+    assert "release gate: typed: " in result.stderr, result.stdout + result.stderr
+
+
+def test_an_install_without_the_typing_marker_stops_the_gate(tmp_path: Path, checkout: Path) -> None:
+    untyped = tmp_path / "untyped"
+    (untyped / "slayer").mkdir(parents=True)
+    (untyped / "slayer" / "__init__.py").write_text("")
+    slayer = _fake_slayer(tmp_path, Behaviour(), interpreter=_pythonpath_interpreter(tmp_path, untyped))
+    result = _gate(slayer=slayer, wheel=_wheel(tmp_path, "9.9.9"), checkout=checkout)
+    assert result.returncode != 0
+    assert _failed_checks(result) == ["typed"], result.stdout + result.stderr
+
+
+def test_a_typed_failure_is_reported_alongside_the_other_legs(tmp_path: Path, checkout: Path) -> None:
+    result = _gate(slayer=_fake_slayer(tmp_path, Behaviour(cli_query="error", mcp="is_error")),
+                   wheel=_wheel(tmp_path, "9.9.9", typed=False), checkout=checkout)
+    assert result.returncode != 0
+    assert {"typed", "cli query", "mcp query"} <= set(_failed_checks(result)), result.stdout + result.stderr
+
+
 def test_readme_without_a_query_fails_the_gate(tmp_path: Path, checkout: Path) -> None:
     repo = tmp_path / "repo"
     shutil.copytree(REPO_ROOT / "scripts", repo / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
@@ -435,6 +461,16 @@ def test_readme_without_a_query_fails_the_gate(tmp_path: Path, checkout: Path) -
     result = _gate(slayer=slayer, wheel=_wheel(tmp_path, "9.9.9"), checkout=checkout, cwd=repo)
     assert result.returncode != 0
     assert "readme" in _failed_checks(result), result.stdout + result.stderr
+
+
+def test_a_typed_failure_is_reported_alongside_a_readme_failure(tmp_path: Path, checkout: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "scripts", repo / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "README.md").write_text("# SLayer\n", encoding="utf-8")
+    result = _gate(slayer=_fake_slayer(tmp_path, Behaviour()), wheel=_wheel(tmp_path, "9.9.9", typed=False),
+                   checkout=checkout, cwd=repo)
+    assert result.returncode != 0
+    assert {"typed", "readme"} <= set(_failed_checks(result)), result.stdout + result.stderr
 
 
 # ---------------------------------------------------------------------------
