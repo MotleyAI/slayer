@@ -66,6 +66,12 @@ async def test_in_a_grouping_set(engine: SlayerQueryEngine) -> None:
     assert _ints(response) == [(1, 120), (2, 70), (3, 90), (None, 280)], response.sql
 
 
+async def test_in_a_grouping_set_beside_a_window_over_the_groups(engine: SlayerQueryEngine) -> None:
+    text = (f"SELECT {RN_INLINE} AS d, sum(orders.amount) AS m, RANK() OVER (ORDER BY sum(orders.amount) DESC) AS r "
+            "FROM orders GROUP BY ROLLUP (1)")
+    assert _ints(await engine.execute_slayer_sql(text)) == [(1, 120, 2), (2, 70, 4), (3, 90, 3), (None, 280, 1)]
+
+
 async def test_group_by_all(engine: SlayerQueryEngine) -> None:
     response = await engine.execute_slayer_sql(
         "SELECT orders.region, RANK() OVER (ORDER BY sum(orders.amount) DESC) AS r, sum(orders.amount) AS m "
