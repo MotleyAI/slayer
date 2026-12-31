@@ -1175,7 +1175,7 @@ class InspectService:
         ).get(dataset.name)
         if fmt == "json":
             payload = dict(dataset_skeleton_fields(
-                dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries,
+                dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries, flavor=self._flavor,
             ))
             payload.update(dataset_concepts_payload(held))
             payload.update(model_context_payload(model_context, max_chars=descriptions_max_chars))
@@ -1187,7 +1187,7 @@ class InspectService:
                 canonical, False, json.dumps(payload, indent=2, default=str),
             )
         body = "\n".join([render_dataset_skeleton(
-            dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries,
+            dataset=dataset, max_chars=descriptions_max_chars, saved_queries=saved_queries, flavor=self._flavor,
         ), *model_context_line(model_context, max_chars=descriptions_max_chars), *dataset_concept_lines(held)])
         return _OneResult(canonical, False, self._markdown_with_warnings(
             learnings.with_markdown(f"# `{dataset.name}`\n{body}"), warnings,

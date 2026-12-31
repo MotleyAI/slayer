@@ -892,7 +892,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     """``flavor`` is the query language the texts and the ``query`` schema advertise; ``toolset`` the tools listed;
     ``read_only_storage`` lists only the read-only tools. No text names an unlisted tool. ``help_catalog`` (default:
     the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored. ``function_names`` and
-    ``capability_list`` are the SQL flavour's ablation switches, off when unset."""
+    ``capability_list`` are the SQL flavour's ablation switches: unset, function names are off and the capability list
+    is on."""
     del _seed_help
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
     check_ablation_switches(flavor=flavor, switches={"function_names": function_names,
@@ -1050,6 +1051,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
         if dry_run:
             return _format_dry_run(result=result, fmt=fmt)
+        if explain:  # a plan is never cut
+            return _reply(result=result, fmt=fmt, explain=True, show_sql=show_sql)
         return _fitted(result=result,
                        render=lambda r: _reply(result=r, fmt=fmt, explain=explain, show_sql=show_sql),
                        hint=_SIZE_HINT.format("OFFSET" if sql is not None else "offset"))
@@ -1097,7 +1100,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                                       data_source=data_source, refine=refine, conformance=conformance,
                                       result_binding=result_binding)
         usage_reporting.observe_executed(result)
-        if capped and not dry_run:
+        if capped and not (dry_run or explain):
             cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
         return result
 
@@ -2608,7 +2611,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             payload = await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine)
         return json.dumps(_without_empty_fields(payload), indent=2, ensure_ascii=False)
 
-    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=bool(capability_list))
+    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=capability_list is not False)
     return mcp
 
 
@@ -2690,11 +2693,17 @@ def _format_table(data: list[dict[str, Any]], columns: list[str], max_rows: int 
     return result
 
 
+def _json_warning(warning: SlayerWarning) -> dict[str, Any]:
+    """``warning`` for a json reply: its fields that hold a value, and its sentence as ``message``."""
+    held = {k: v for k, v in warning.model_dump(mode="json").items() if v is not None and v != "" and v != [] and v != {}}
+    return {**held, "message": warning.human_message()}
+
+
 def _json_metadata(result: SlayerResponse) -> dict[str, Any]:
     """Warnings, attributes and inferred population as json payload keys, empty ones omitted."""
     meta: dict[str, Any] = {}
     if result.warnings:
-        meta["warnings"] = [w.model_dump(mode="json") for w in result.warnings]
+        meta["warnings"] = [_json_warning(w) for w in result.warnings]
     attributes = _json_attributes(result.attributes)
     if attributes:
         meta["attributes"] = attributes

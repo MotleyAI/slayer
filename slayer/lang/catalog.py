@@ -122,3 +122,7 @@ class CatalogResolver(Protocol):
         """Raise the native unknown-function error, unplaced, when no callable of ``data_source`` (of every
         datasource when ``None``) has ``name``."""
         ...
+
+    async def granularities(self, data_source: str) -> List[str]:
+        """The names of the granularities ``data_source`` defines."""
+        ...

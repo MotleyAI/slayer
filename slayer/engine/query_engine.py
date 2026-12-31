@@ -144,6 +144,7 @@ from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
+    stage_label,
     AnySlayerWarning,
     AssociatedWarningPayload,
     DegenerateReaggregationWarningPayload,
@@ -887,8 +888,7 @@ def _stage_labels(*, stages, displays=None) -> List[str]:
     """Each stage's user-facing pointer; part of the dedup identity (distinguishes same-text stages)."""
     displays = displays or {}
     return [
-        displays[q.name].label if q.name in displays
-        else (f"stage {q.name!r}" if q.name else f"stages[{i}]")
+        displays[q.name].label if q.name in displays else stage_label(name=q.name, index=i)
         for i, q in enumerate(stages)
     ]
 
@@ -1356,8 +1356,8 @@ def _granularity_conflict_warnings(
 def _plan_label(*, planned: PlannedQuery, index: int, root: Optional[SlayerQuery]) -> str:
     """A planned stage's user-facing pointer (``root`` given for the root plan)."""
     if root is not None:
-        return f"stage {root.name!r}" if root.name else f"stages[{index}]"
-    return planned.stage_schema.label if planned.stage_schema is not None else f"stages[{index}]"
+        return stage_label(name=root.name, index=index)
+    return planned.stage_schema.label if planned.stage_schema is not None else stage_label(name=None, index=index)
 
 
 def _bare_source_name(key: ValueKey) -> Optional[str]:
