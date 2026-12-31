@@ -159,6 +159,7 @@ unknown datasource or dataset, a datasource it cannot check, or drift left after
 |----------------|-------------------|
 | A table `source` | Reads the table's columns and types. Checks each field's column, each relationship's key columns and target dataset, and each enforced key. |
 | A query `source` | Runs the query with no rows and compares the result columns. If the query fails to run, the whole dataset is listed. |
+| A query `source` with [variables](datasets.md#variables-in-dataset-sql) | Runs the query with the dataset's `query_variables` and nothing else. If a variable has no default outside a `{? ?}` block, the query is not run and it is listed as `source_not_checked`. |
 | `source_queries` | Not checked directly. It goes on the list when something it reads is removed. |
 
 SLayer compares types in broad groups: numbers, text, booleans and dates. A change inside a group is not drift.
@@ -192,6 +193,7 @@ allows NULL, the entry stays. A field's own `not_null` is never removed.
 | `finding: untyped` | A [semantic-model](semantic-models.md) field has no `datatype`. | Yes, it writes the type in. |
 | `finding: narrowed_access` | The dataset reads datasets with [access tags](../configuration/storage-in-python.md#access-filtered-storage) its own tags do not cover. | No. |
 | `finding: ontology` | A check against an [ontology](ontologies.md). | No. |
+| `finding: source_not_checked` | The dataset's query needs a variable that has no default, so it was not run. `detail` says which. | No. |
 
 When a dataset gets both kinds of delete, only the `delete_dataset` entry is listed.
 

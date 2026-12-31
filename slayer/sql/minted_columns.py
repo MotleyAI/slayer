@@ -29,6 +29,17 @@ def collecting_minted() -> Generator[set[str], None, None]:
         _minted.reset(token)
 
 
+@contextmanager
+def capturing_minted() -> Generator[set[str], None, None]:
+    """Collect the names minted in the block into a fresh set, out of reach of any open collection."""
+    found: set[str] = set()
+    token = _minted.set(found)
+    try:
+        yield found
+    finally:
+        _minted.reset(token)
+
+
 def open_minted() -> frozenset[str]:
     """The column names minted so far in the open collection; none outside one."""
     return frozenset(_minted.get() or ())

@@ -39,3 +39,10 @@ def test_token_entry_is_kept_verbatim(ds_type: str) -> None:
 ])
 def test_alias_tokens(ds_type: str, token: str) -> None:
     assert ossie_token(ds_type) == token
+
+
+def test_a_filtered_aggregate_renders_for_bigquery_as_a_conditional() -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    # BigQuery has no aggregate FILTER clause.
+    candidate = Candidate(dialect="POSTGRES", text="SUM(amt) FILTER (WHERE d = '2024')")
+    assert render(candidate, read(candidate), target="bigquery") == "SUM(IF(d = '2024', amt, NULL))"

@@ -4,13 +4,15 @@ data, › Drift reports a composite as a dependent)."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, TypeVar
 
 from slayer.core.composite import declared_names, expression_text, is_composite, resolve
+from slayer.core.enums import DataType
 from slayer.core.minting import mint
 from slayer.core.models import SlayerDataset
 from slayer.core.names import qualified_reference
+from slayer.core.syntax import variable_names
 # A module import: ``schema_drift`` reaches this module through the engine while it is still loading.
 from slayer.live_schema import schema_drift
 
@@ -35,6 +37,24 @@ def _declared(dataset: SlayerDataset, *, peers: dict[str, SlayerDataset]) -> lis
     own = [*(f.name for f in dataset.fields), *(m.name for m in dataset.metrics if m.name),
            *(r.name or r.to for r in dataset.relationships)]
     return [*own, *declared_names(resolve(dataset, peers=peers))] if is_composite(dataset) else own
+
+
+def stated_string_problems(dataset: SlayerDataset, *, types: Mapping[str, DataType],
+                           unset: Collection[str] = ()) -> list[str]:
+    """Each own field of composite ``dataset`` stating ``String`` whose definition evaluates to another known type;
+    ``types``: a read's planned type per ``<dataset>.<field>``; a definition reading a variable of ``unset``, which
+    has no value yet, has no known type."""
+    out: list[str] = []
+    for field in dataset.fields:
+        found = types.get(qualified_reference(dataset.name, field.name))
+        stated = field.datatype is DataType.STRING and "datatype" in field.model_fields_set
+        text = expression_text(field.expression)
+        if text is not None and set(variable_names(text)) & set(unset):
+            continue
+        if stated and found is not None and found is not DataType.STRING and not found.is_opaque:
+            out.append(f"field {field.name!r} states String, but its definition evaluates to {found.value}; state "
+                       f"{found.value} or no datatype")
+    return out
 
 
 def complete_member_queries(dataset: SlayerDataset, *, peers: dict[str, SlayerDataset]) -> list[dict[str, Any]] | None:

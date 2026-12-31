@@ -20,6 +20,12 @@ on:
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:
+    inputs:
+      sqlglot:
+        description: "sqlglot release(s) to test: empty for the pyproject.toml floor, a release, or 'all'"
+        type: string
+        required: false
+        default: ""
 
 jobs:
   # A version-only bump of pyproject.toml changes no dependency, so it skips the run.
@@ -106,6 +112,10 @@ jobs:
       # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
+      # The distribution tests build with the publish workflows' `poetry build`; pipx keeps Poetry out of the venv.
+      - name: Install Poetry
+        run: pipx install poetry==2.4.1 --pip-args="--only-binary :all:"
+
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
         timeout-minutes: 40  # FIXME(DEV-2589): the fresh-resolve shards run up to the limit; cut the suite's cost
         # The same duration-balanced module groups and hang watchdog as full-tier.yml's unit tests.
@@ -143,10 +153,132 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The sqlglot legs: the pyproject.toml floor, or by hand one release or every release from it ('all').
+  sqlglot-releases:
+    needs: [deps-changed, tested-tree]
+    if: >-
+      !cancelled() && needs.deps-changed.result == 'success' && needs.deps-changed.outputs.run == 'true'
+      && (github.event_name != 'pull_request'
+      || (needs.tested-tree.result == 'success' && needs.tested-tree.outputs.run == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same Pythons as unit-test-latest-deps.
+      - id: legs
+        env:
+          REQUEST: ${{ inputs.sqlglot }}
+        run: python3 -m scripts.sqlglot_releases --request "$REQUEST" --python 3.11 --python 3.14 >> "$GITHUB_OUTPUT"
+
+  # The same fresh resolve and unit suite as unit-test-latest-deps, with sqlglot[c] at the leg's release.
+  unit-test-sqlglot:
+    needs: sqlglot-releases
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.sqlglot-releases.outputs.legs) }}
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.leg.python }}
+
+      - name: Create a clean virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      # Poetry's dev-group constraints, as pip requirements (caret → upper bound).
+      - name: List the dev tools
+        run: |
+          python - <<'EOF' > "$RUNNER_TEMP/dev-requirements.txt"
+          import re, tomllib
+
+          def spec(constraint):
+              if not constraint.startswith("^"):
+                  return constraint if re.match(r"[<>=!~]", constraint) else f"=={constraint}"
+              parts = [int(p) for p in constraint[1:].split(".")]
+              bump = next((i for i, p in enumerate(parts) if p), len(parts) - 1)
+              upper = parts[:bump] + [parts[bump] + 1]
+              return f">={constraint[1:]},<{'.'.join(map(str, upper))}"
+
+          dev = tomllib.load(open("pyproject.toml", "rb"))["tool"]["poetry"]["group"]["dev"]["dependencies"]
+          for name, value in dev.items():
+              if isinstance(value, str):
+                  print(f"{name}{spec(value)}")
+              else:
+                  extras = f"[{','.join(value['extras'])}]" if value.get("extras") else ""
+                  print(f"{name}{extras}{spec(value['version'])}")
+          EOF
+          cat "$RUNNER_TEMP/dev-requirements.txt"
+
+      - name: Resolve every dependency fresh
+        run: |
+          python -m pip install --upgrade pip  # NOSONAR(S8541, S8544) — tests the unlocked, sdist-allowed resolve a fresh install performs
+          python -m pip install ".[all]" -r "$RUNNER_TEMP/dev-requirements.txt"  # NOSONAR(S8541, S8544) — same: what users resolve
+          python -m pip check
+          python -m pip freeze
+
+      - name: Install sqlglot ${{ matrix.leg.sqlglot }}
+        run: |
+          python -m pip install --only-binary :all: "sqlglot[c]==${{ matrix.leg.sqlglot }}"
+          python -m pip check
+          python -c "import sqlglot; print('sqlglot', sqlglot.__version__)"
+
+      # The Ossie corpus tests run upstream's validator and portability grader through `uv run`.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      # As unit-test-latest-deps: the distribution tests run `poetry build`.
+      - name: Install Poetry
+        run: pipx install poetry==2.4.1 --pip-args="--only-binary :all:"
+
+      - name: Run unit tests (shard ${{ matrix.shard }}/4)
+        timeout-minutes: 40  # FIXME(DEV-2589): as unit-test-latest-deps; cut the suite's cost
+        # The same duration-balanced module groups and hang watchdog as full-tier.yml's unit tests.
+        run: >-
+          python -m pytest tests/ -m "not integration and not nightly" --timeout=120 -n logical --dist worksteal --durations=25
+          --shard ${{ matrix.shard }}/4
+          --stall-report-after 120 --stack-dump-after 1320 --hang-report-dir "$RUNNER_TEMP/hang-reports"
+          --hard-timeout-grace 30
+
+      - name: Print hang reports
+        if: failure()
+        run: python -m tests._hang_watchdog print "$RUNNER_TEMP/hang-reports"
+
+      - name: Upload hang reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-reports-sqlglot-${{ matrix.leg.sqlglot }}-${{ matrix.leg.python }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/hang-reports
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # One result over every leg, for the record.
+  sqlglot-summary:
+    needs: [sqlglot-releases, unit-test-sqlglot]
+    if: ${{ !cancelled() && needs.sqlglot-releases.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every release leg passed
+        env:
+          RESULT: ${{ needs.unit-test-sqlglot.result }}
+        run: |
+          echo "unit-test-sqlglot: $RESULT"
+          [ "$RESULT" = success ]
+
   record-tested-tree:
-    needs: [tested-tree, unit-test-latest-deps]
+    needs: [tested-tree, unit-test-latest-deps, sqlglot-summary]
     if: >-
       !cancelled() && needs.tested-tree.result == 'success' && needs.unit-test-latest-deps.result == 'success'
+      && needs.sqlglot-summary.result == 'success'
       && needs.tested-tree.outputs.key != ''
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest

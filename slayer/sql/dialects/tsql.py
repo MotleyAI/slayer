@@ -32,6 +32,7 @@ from slayer.core.errors import TimeZoneError, WindowFunctionError
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, predicate_number
 from slayer.sql.dialects._windows_zones import WINDOWS_ZONES
 from slayer.sql.dialects.base import (
+    GeneratorPin, integer_division,
     CorrelatedReads,
     AngleFn,
     PORTABLE_LIBRARY,
@@ -359,6 +360,7 @@ def _nth_value(key: WindowKey) -> ValueKey:
 
 
 class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {exp.IntDiv: integer_division()}
     correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "CAST('9999-12-31' AS DATE)"
     greatest_timestamp_sql: ClassVar[str] = "CAST('9999-12-31 23:59:59.9999999' AS DATETIME2)"

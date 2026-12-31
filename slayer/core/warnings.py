@@ -31,6 +31,11 @@ def caller_announces() -> bool:
     return _caller_announces.get()
 
 
+def stage_label(*, name: Optional[str], index: int) -> str:
+    """A native query's place in a warning: its stage name, else its index among the queries run."""
+    return f"stage {name!r}" if name else f"stages[{index}]"
+
+
 class SlayerWarning(BaseModel):
     """Base of the warning family on ``SlayerResponse.warnings``; every payload declares a ``kind`` discriminator so consumers switch on it, not on a field's presence."""
 
@@ -236,11 +241,13 @@ class SemiJoinPushedWarningPayload(SlayerWarning):
     metric: Optional[str] = None
     location: str
     filter_text: str
+    #: What the filter restricts when no metric is named, as its sentence says it.
+    restricted: str = Field(default="the population", exclude=True)
 
     def human_message(self) -> str:
         if self.metric is None:
             return (
-                f"filter {self.filter_text!r} restricts the population "
+                f"filter {self.filter_text!r} restricts {self.restricted} "
                 f"(at {self.location}) by semi-join"
             )
         return (

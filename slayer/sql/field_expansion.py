@@ -32,7 +32,7 @@ from slayer.core.relationship_walker import (
     walk,
     walk_miss,
     walk_terminal,
-    with_list_children,
+    list_universe,
 )
 from slayer.core.models import DatasetField, SlayerDataset, is_source_qualifier
 from slayer.core.scope import resolve_generated_field
@@ -179,7 +179,7 @@ def definition_owner(
             dataset=source_dataset.name, reference=".".join((*qualifiers, leaf)), unreached=dataset,
             definition=f"field {field!r}" if field else None,
         )
-    datasets = with_list_children({**datasets_by_name, source_dataset.name: datasets_by_name.get(
+    datasets = list_universe({**datasets_by_name, source_dataset.name: datasets_by_name.get(
         source_dataset.name, source_dataset)})
     # Re-raise a revisit with the full pre-strip reference and the field being expanded.
     try:
@@ -493,7 +493,11 @@ def _expand_target_field(
     alias_resolver: Optional[AliasResolver],
     sinks: ExpansionSinks,
 ) -> Optional[Expression]:
-    """A derived / filtered target field's value masked by its filter, which reads stored values."""
+    """A derived / filtered target field's value masked by its filter, which reads stored values; a field whose
+    definition did not bind raises why."""
+    if target_col.binding_error is not None:
+        raise target_col.binding_error
+
     def _expand_child(sql: str, *, sibling_first: bool = False, context: Context) -> Optional[Expression]:
         return expand_derived_refs_ast(
             sql=sql, dataset=target_dataset, alias_path=canonical_alias,

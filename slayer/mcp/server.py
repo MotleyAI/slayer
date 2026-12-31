@@ -892,7 +892,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     """``flavor`` is the query language the texts and the ``query`` schema advertise; ``toolset`` the tools listed;
     ``read_only_storage`` lists only the read-only tools. No text names an unlisted tool. ``help_catalog`` (default:
     the built-in one of ``flavor``) serves the help topics; ``_seed_help`` is ignored. ``function_names`` and
-    ``capability_list`` are the SQL flavour's ablation switches, off when unset."""
+    ``capability_list`` are the SQL flavour's ablation switches: unset, function names are off and the capability list
+    is on."""
     del _seed_help
     flavor = strict_choice(McpFlavor, flavor, name="flavor")
     check_ablation_switches(flavor=flavor, switches={"function_names": function_names,
@@ -1050,6 +1051,8 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             result = result.model_copy(update={"warnings": [*kept, *notes, *cuts]})
         if dry_run:
             return _format_dry_run(result=result, fmt=fmt)
+        if explain:  # a plan is never cut
+            return _reply(result=result, fmt=fmt, explain=True, show_sql=show_sql)
         return _fitted(result=result,
                        render=lambda r: _reply(result=r, fmt=fmt, explain=explain, show_sql=show_sql),
                        hint=_SIZE_HINT.format("OFFSET" if sql is not None else "offset"))
@@ -1097,7 +1100,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                                       data_source=data_source, refine=refine, conformance=conformance,
                                       result_binding=result_binding)
         usage_reporting.observe_executed(result)
-        if capped and not dry_run:
+        if capped and not (dry_run or explain):
             cap_rows(result, rows=_MCP_ROW_CAP, hint=cap_hint)
         return result
 
@@ -1709,9 +1712,10 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             dataset_level_change = True
             changes.append("set composite")
         if source_queries is not None:
-            # Query-backed: the cached fields are cleared here and refreshed by engine.save_dataset.
+            # Query-backed: its declared fields stay, engine.save_dataset regenerates its output columns.
             dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source_statement=statement,
-                           source=None, composite=None, fields=[], primary_key=[], unique_keys=[])
+                           source=None, composite=None, fields=list(dataset.declared_fields), primary_key=[],
+                           unique_keys=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
 
@@ -1792,9 +1796,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"No changes specified for dataset '{dataset_name}'."
 
         # --- Phase 5: Validate and save ---
-        # Query-backed datasets route through engine.save_dataset so the
-        # engine-managed field cache is refreshed and user-supplied cache
-        # fields are rejected.
+        # Query-backed datasets route through engine.save_dataset, which regenerates their output columns.
         # Before the round trip below, which drops what the converted source queries carry.
         notes: list[SlayerWarning] = [*deprecated_inputs_of(dataset.source_queries or [])]
         try:
@@ -1803,17 +1805,14 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"Validation error: {exc}"
 
         if validated.source_queries:
-            # fields are engine-managed here; reject explicit user supply
-            # rather than silently dropping it.
-            if fields is not None:
+            generated = {f.name for f in validated.output_columns}
+            supplied = [s.get("name") for s in fields or [] if s.get("name") in generated]
+            if supplied:
                 return (
-                    "Validation error: cannot supply 'fields' on a "
-                    f"query-backed dataset ('{dataset_name}'). Fields are "
-                    "engine-managed (auto-derived from the backing query)."
+                    f"Validation error: dataset '{dataset_name}' is query-backed; its output columns are "
+                    f"auto-generated and must not be supplied (got {supplied}, each a field with no expression)."
                 )
-            # Strip the cached fields so save_dataset repopulates them from a
-            # fresh expansion of the backing query.
-            validated = validated.model_copy(update={"fields": []})
+            validated = validated.model_copy(update={"fields": list(validated.declared_fields)})
         # save_dataset refreshes a query-backed dataset's cache (and may recompute its
         # data_source, so cleanup below uses the returned identity); otherwise it
         # normalizes, validates Mode-A relationship paths and trial-executes a raw-sql source.
@@ -2368,7 +2367,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
     ) -> str:
         """Diff stored datasets against the live database schemas, and check them and their data against the stored ontologies.
 
-        Returns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.
+        Returns, as JSON, the deletes (fields, metrics, relationships, filters, whole datasets) needed to keep the stored datasets valid, source_not_checked findings, and report-only ontology findings: identifier (a concept's identifier vs the dataset's keys), multiplicity (vs a relationship's cardinality), constraint, required_link and rule (data violating a requires rule, with samples), and what is not checked (not_checked: each rule, position, check or mapping SLayer cannot check, with a typed reason and its detail). Read-only.
         """
         if data_source is not None:
             # Fail loudly on an unknown name — an empty result is otherwise
@@ -2612,7 +2611,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             payload = await printed_hits(response.model_dump(mode="json"), flavor=flavor, engine=engine)
         return json.dumps(_without_empty_fields(payload), indent=2, ensure_ascii=False)
 
-    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=bool(capability_list))
+    _describe_server(mcp, flavor=flavor, read_only=read_only_storage, capability_list=capability_list is not False)
     return mcp
 
 
@@ -2694,11 +2693,17 @@ def _format_table(data: list[dict[str, Any]], columns: list[str], max_rows: int 
     return result
 
 
+def _json_warning(warning: SlayerWarning) -> dict[str, Any]:
+    """``warning`` for a json reply: its fields that hold a value, and its sentence as ``message``."""
+    held = {k: v for k, v in warning.model_dump(mode="json").items() if v is not None and v != "" and v != [] and v != {}}
+    return {**held, "message": warning.human_message()}
+
+
 def _json_metadata(result: SlayerResponse) -> dict[str, Any]:
     """Warnings, attributes and inferred population as json payload keys, empty ones omitted."""
     meta: dict[str, Any] = {}
     if result.warnings:
-        meta["warnings"] = [w.model_dump(mode="json") for w in result.warnings]
+        meta["warnings"] = [_json_warning(w) for w in result.warnings]
     attributes = _json_attributes(result.attributes)
     if attributes:
         meta["attributes"] = attributes

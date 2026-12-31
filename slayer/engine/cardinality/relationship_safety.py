@@ -6,7 +6,7 @@ so one direction may be provably to-one while the other fans out."""
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, cast
+from typing import Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, cast
 
 from pydantic import BaseModel
 
@@ -57,7 +57,7 @@ from slayer.core.keys import (
     walk_value_keys,
     window_kwarg_of,
 )
-from slayer.core.models import DatasetRelationship, SlayerDataset, relationship_key_error
+from slayer.core.models import DatasetRelationship, SlayerDataset, is_key_set_unique, relationship_key_error
 from slayer.core.refs import key_display
 from slayer.core.scope import DatasetScope
 from slayer.engine.reference_closure import (
@@ -78,6 +78,7 @@ from slayer.engine.cardinality.inference import (
 __all__ = [
     "is_untrusted_hop",
     "mixes_untrusted_branch",
+    "determined_through_pin",
     "untrusted_branch",
     "refuse_untrusted_inputs",
     "provably_fans",
@@ -131,6 +132,24 @@ def mixes_untrusted_branch(
     return len(groups) > 1 and any(g is not None for g in groups)
 
 
+def determined_through_pin(*, key: ValueKey, root: SlayerDataset, bundle: ResolvedSourceBundle) -> bool:
+    """Whether ``key``, read from ``root``, reaches a field through an alias ``root``'s aliases pin: the joined relation
+    may still repeat ``root``'s rows, so no join of them to it evaluates ``key`` once per row."""
+    datasets = bundle.datasets_by_name
+    for r in walk_value_keys(key):
+        if not isinstance(r, (FieldKey, FieldSqlKey, StarKey)):
+            continue
+        closure = key_closure(key=r, anchor_dataset=root, anchor_relation=root.name, bundle=bundle)
+        for path in _effective_dependency_paths(closure or (), key_host_path(r)):
+            try:
+                chain = follow(root=root, path=path, datasets_by_name=datasets) or []
+            except AmbiguousRelationshipPathError:
+                continue
+            if pinned_hops(chain=chain, datasets_by_name=datasets):
+                return True
+    return False
+
+
 def untrusted_input_hop(
     *, agg: AggregateKey, host: SlayerDataset, bundle: ResolvedSourceBundle, homes: AggregateHomes,
 ) -> Optional[Tuple[str, str]]:
@@ -161,14 +180,12 @@ def _path_hops(
         chain = follow(root=root, path=path, datasets_by_name=datasets_by_name) or []
     except AmbiguousRelationshipPathError:
         return None
-    out: List[Tuple[str, str]] = []
-    for edge in chain:
-        target = datasets_by_name.get(edge.to)
-        if target is None or not provably_to_one(edge=edge, target_dataset=target):
-            return None
-        if not trusted_to_one(edge=edge, target_dataset=target):
-            out.append((edge.source_dataset, edge.to))
-    return out
+    if not all(to_one_hops(chain=chain, datasets_by_name=datasets_by_name)):
+        return None
+    # A pinned hop is evaluated by association, which assumes no arity.
+    pinned = pinned_hops(chain=chain, datasets_by_name=datasets_by_name)
+    return [(edge.source_dataset, edge.to) for i, edge in enumerate(chain)
+            if i not in pinned and not trusted_to_one(edge=edge, target_dataset=datasets_by_name[edge.to])]
 
 
 def refuse_untrusted_inputs(
@@ -254,25 +271,55 @@ def provably_fans(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
     )
 
 
+def _rows_of(*, relation: SlayerDataset, rows: str) -> Optional[FrozenSet[str]]:
+    """The aliases of joined ``relation`` whose rows, or joint rows, dataset ``rows`` holds."""
+    for members, name in relation.joint_rows.items():
+        if name == rows:
+            return members
+    return next((frozenset({j.name}) for j in relation.relationships
+                 if j.to == rows and j.name in relation.joined_aliases), None)
+
+
+def pinned_hops(*, chain: Sequence[OrientedRelationship], datasets_by_name: Mapping[str, SlayerDataset]) -> Set[int]:
+    """The hops of ``chain`` that step from aliases' rows into their joined relation, or out of it to rows of aliases
+    those pin (semantics Axiom 16): each such pair is to-one."""
+    out: Set[int] = set()
+    for i, (back, ahead) in enumerate(zip(chain, chain[1:])):
+        relation = datasets_by_name.get(back.to)
+        if relation is None or relation.repetition is None or ahead.source_dataset != relation.name:
+            continue
+        home = _rows_of(relation=relation, rows=back.source_dataset)
+        reached = _rows_of(relation=relation, rows=ahead.to)
+        if home is not None and reached is not None and reached <= relation.repetition.closure(home):
+            out.update((i, i + 1))
+    return out
+
+
+def to_one_hops(
+    *, chain: Sequence[OrientedRelationship], datasets_by_name: Mapping[str, SlayerDataset], pins: bool = True,
+) -> List[bool]:
+    """Each hop of ``chain`` as provably many-to-one or not: the one judgement of a hop chain. A hop to an unknown
+    dataset is not. ``pins`` off judges each hop alone."""
+    pinned = pinned_hops(chain=chain, datasets_by_name=datasets_by_name) if pins else set()
+    out: List[bool] = []
+    for i, edge in enumerate(chain):
+        target = datasets_by_name.get(edge.to)
+        out.append(target is not None and (i in pinned or provably_to_one(edge=edge, target_dataset=target)))
+    return out
+
+
 def safe_reachable(
     *,
     root: SlayerDataset,
     path: Sequence[PathToken],
     datasets_by_name: dict[str, SlayerDataset],
+    pins: bool = True,
 ) -> bool:
     """Is the (possibly composed) ``path`` a reachable chain of provably many-to-one hops
     from ``root``? Any declared edge traverses in either orientation; an unresolvable
     hop fails the walk. Empty path is safe. An ambiguous hop raises."""
     chain = follow(root=root, path=path, datasets_by_name=datasets_by_name)
-    if chain is None:
-        return False
-    for edge in chain:
-        target_dataset = datasets_by_name.get(edge.to)
-        if target_dataset is None or not provably_to_one(
-            edge=edge, target_dataset=target_dataset
-        ):
-            return False
-    return True
+    return chain is not None and all(to_one_hops(chain=chain, datasets_by_name=datasets_by_name, pins=pins))
 
 
 class RelationshipSafetyFinding(BaseModel):
@@ -529,9 +576,11 @@ def home_spine_route(
 def attributable_from_root(
     *, host_path: KeyPath, target_path: KeyPath,
     root_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
-    host_name: Optional[str] = None,
+    host_name: Optional[str] = None, pins: bool = True,
 ) -> bool:
-    """Is a host-coordinate path attributable from the aggregate's root over provably many-to-one hops only?"""
+    """Is a host-coordinate path attributable from the aggregate's root over provably many-to-one hops only? ``pins``
+    off asks it of each hop alone: a pinned alias is determined, yet a row of the relation may hold it without a row
+    of the root."""
     tp, hp = tuple(target_path), tuple(host_path)
     if _is_product_path(hp, host_name=host_name, datasets_by_name=datasets_by_name) or (
         not tp and _crosses_product(hp, host=root_dataset, datasets_by_name=datasets_by_name)
@@ -539,12 +588,12 @@ def attributable_from_root(
         return home_spine_route(root_dataset=root_dataset, datasets_by_name=datasets_by_name) is not None
     if hp[: len(tp)] == tp:
         return safe_reachable(
-            root=root_dataset, path=hp[len(tp):], datasets_by_name=datasets_by_name,
+            root=root_dataset, path=hp[len(tp):], datasets_by_name=datasets_by_name, pins=pins,
         )
     if host_name is None or (tp and host_name == tp[0]):
         return False
     if hp and not _common_prefix_len(tp, hp) and safe_reachable(
-        root=root_dataset, path=hp, datasets_by_name=datasets_by_name,
+        root=root_dataset, path=hp, datasets_by_name=datasets_by_name, pins=pins,
     ):
         return True
     route = _route_via_common_prefix(
@@ -552,7 +601,7 @@ def attributable_from_root(
         datasets_by_name=datasets_by_name,
     )
     return safe_reachable(
-        root=root_dataset, path=route, datasets_by_name=datasets_by_name,
+        root=root_dataset, path=route, datasets_by_name=datasets_by_name, pins=pins,
     )
 
 
@@ -771,11 +820,10 @@ def _hop_walk_reason(
         return None
     if chain is None:
         return None
-    for i, edge in enumerate(chain):
-        tgt = datasets_by_name.get(edge.to)
-        if tgt is None:
+    for i, (edge, to_one) in enumerate(zip(chain, to_one_hops(chain=chain, datasets_by_name=datasets_by_name))):
+        if edge.to not in datasets_by_name:
             return None
-        if not provably_to_one(edge=edge, target_dataset=tgt):
+        if not to_one:
             token = path[i] if i < len(path) else edge.to
             return f"crosses a fanning or unproven relationship hop to {token}"
     return None
@@ -995,7 +1043,7 @@ def grain_witness(
 def query_grain_witness(*, scope: DatasetScope, bundle: ResolvedSourceBundle) -> GrainWitness:
     """``grain_witness`` over the query's population: the one legality predicate every key check calls."""
 
-    def witness(key: ValueKey, grain: Grain) -> Optional[ValueKey]:
+    def witness(*, key: ValueKey, grain: Grain) -> Optional[ValueKey]:
         return grain_witness(
             key=key, grain=grain, host_dataset=scope.population,
             datasets_by_name=bundle.datasets_by_name, bundle=bundle,
@@ -1111,12 +1159,11 @@ def _dataset_at(
 
 def _hop_pins(
     *, edge: OrientedRelationship, tgt: SlayerDataset, grain: Grain,
-    path: KeyPath, i: int, pinned_before: bool,
+    path: KeyPath, i: int, pinned_before: bool, to_one: bool,
 ) -> bool:
-    """The to-one target of ``edge`` stays pinned iff it is a singleton read across its product hop (Axiom 3.1), its
-    own entity key is seeded, its host-side FK fields are grain members, or the source was pinned and the hop is
-    provably to-one."""
-    to_one = provably_to_one(edge=edge, target_dataset=tgt)
+    """The target of ``edge`` (``to_one``: its chain judges it to-one) stays pinned iff it is a singleton read across
+    its product hop (Axiom 3.1), its own entity key is seeded, its host-side FK fields are grain members, or the
+    source was pinned and the hop is to-one."""
     src_leaves = _grain_leaves(grain=grain, at=path[:i])
     fk_seed = to_one and bool(edge.column_pairs) and all(
         src in src_leaves for src, _ in edge.column_pairs)
@@ -1141,13 +1188,58 @@ def _path_grain_determined(
     if path and chain is None:
         return False
     pinned = host_dataset.singleton or _entity_seeded(grain=grain, dataset=host_dataset, at=())
-    for i, e in enumerate(chain or []):
+    for i, (e, to_one) in enumerate(zip(chain or [], to_one_hops(chain=chain or [], datasets_by_name=datasets_by_name))):
         tgt = datasets_by_name.get(e.to)
         if tgt is None:
             return False
         pinned = _hop_pins(
             edge=e, tgt=tgt, grain=grain,
-            path=path, i=i, pinned_before=pinned,
+            path=path, i=i, pinned_before=pinned, to_one=to_one,
+        )
+    return pinned
+
+
+def grain_pin_trusted(*, key: ValueKey, grain: Grain, host_dataset: SlayerDataset, bundle: ResolvedSourceBundle) -> bool:
+    """Does ``grain`` pin row leaf ``key`` only through keys and hops the planner may trust (Axiom 4)?"""
+    if grain_member(grain)(key):
+        return True
+    if not isinstance(key, (FieldKey, FieldSqlKey)):
+        return False
+    closure = key_closure(key=key, anchor_dataset=host_dataset, anchor_relation=host_dataset.name, bundle=bundle)
+    return closure is not None and all(
+        _path_pin_trusted(path=p, grain=grain, host_dataset=host_dataset, datasets_by_name=bundle.datasets_by_name)
+        for p in _effective_dependency_paths(closure, key_host_path(key))
+    )
+
+
+def _trusted_seed(*, grain: Grain, dataset: SlayerDataset, at: KeyPath) -> bool:
+    """The grain's leaves at ``at`` cover a key ``dataset`` enforces or constructs."""
+    here = _grain_leaves(grain=grain, at=at)
+    return is_key_set_unique(key_fields=list(here), unique_key_sets=[*dataset.enforced_keys, *dataset.constructed_keys])
+
+
+def _path_pin_trusted(
+    *, path: KeyPath, grain: Grain, host_dataset: SlayerDataset, datasets_by_name: Dict[str, SlayerDataset],
+) -> bool:
+    """``_path_grain_determined`` over trusted seeds and trusted hops only; a singleton reached by a keyed hop is
+    pinned only where the hop's source is."""
+    try:
+        chain = follow(root=host_dataset, path=path, datasets_by_name=datasets_by_name)
+    except AmbiguousRelationshipPathError:
+        return False
+    if path and chain is None:
+        return False
+    pinned = host_dataset.singleton or _trusted_seed(grain=grain, dataset=host_dataset, at=())
+    for i, e in enumerate(chain or []):
+        tgt = datasets_by_name.get(e.to)
+        if tgt is None:
+            return False
+        src_leaves = _grain_leaves(grain=grain, at=path[:i])
+        fk_seed = bool(e.column_pairs) and all(src in src_leaves for src, _ in e.column_pairs)
+        pinned = (
+            e.product == "singleton"
+            or _trusted_seed(grain=grain, dataset=tgt, at=path[: i + 1])
+            or ((fk_seed or pinned) and (tgt.singleton or trusted_to_one(edge=e, target_dataset=tgt)))
         )
     return pinned
 

@@ -61,6 +61,7 @@ from slayer.core.names import (
     NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
+from slayer.core.statement_memo import memoised
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
@@ -887,7 +888,9 @@ class FieldRole(BaseModel, frozen=True):
 
 def declared_columns(dataset: "SlayerDataset") -> set[str]:
     """Every name ``dataset``'s fields take: their names, and each base field's physical column."""
-    return {n for f in dataset.fields for n in (f.name, *([f.physical_name] if f.is_base else []))}
+    return set(memoised(("declared_columns", id(dataset)), holds=(dataset,), build=lambda: frozenset(
+        n for f in dataset.fields
+        for n in (f.name, *([physical_column_sql(sql=f.definition_sql, name=f.name)] if f.is_base else [])))))
 
 
 def is_source_qualifier(name: str, *, dataset: "SlayerDataset") -> bool:
@@ -1400,7 +1403,8 @@ class RowRepetition(BaseModel):
     rules: tuple[tuple[str, frozenset[str]], ...] = ()
     joins: dict[str, str] = {}
 
-    def _reached(self, read: frozenset[str]) -> set[str]:
+    def closure(self, read: frozenset[str]) -> frozenset[str]:
+        """The aliases ``read`` pin, themselves included: each matched at most once per combination of their rows."""
         reached = set(read)
         grew = True
         while grew:
@@ -1409,17 +1413,17 @@ class RowRepetition(BaseModel):
                 if alias not in reached and by <= reached:
                     reached.add(alias)
                     grew = True
-        return reached
+        return frozenset(reached)
 
     def repeated(self, read: frozenset[str]) -> RepeatedRows | None:
         """How rows of the aliases ``read`` may be repeated: ``None`` when every other alias matches at most one."""
         if not read:
             return None
-        reached = self._reached(read)
+        reached = self.closure(read)
         other = next((a for a in self.aliases if a not in reached), None)
         if other is None:
             return None
-        alias = next((a for a in self.aliases if a in read and len(self._reached(frozenset({a}))) < len(self.aliases)),
+        alias = next((a for a in self.aliases if a in read and len(self.closure(frozenset({a}))) < len(self.aliases)),
                      next(a for a in self.aliases if a in read))
         joined = other if other in self.joins else alias
         return RepeatedRows(alias=alias, joined=joined, condition=self.joins.get(joined, ""))
@@ -2778,14 +2782,27 @@ class SlayerDataset(DatasetPart):
 
     @property
     def awaits_fields(self) -> bool:
-        """Query-backed with its output fields not yet populated."""
-        return bool(self.source_queries) and not self.fields
+        """Query-backed, holding no generated output column yet."""
+        return bool(self.source_queries) and not self.output_columns
+
+    @property
+    def output_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's generated output columns: its fields with no expression."""
+        return [f for f in self.fields if f.expression is None and f.sql is None] if self.source_queries else []
+
+    @property
+    def declared_fields(self) -> list[DatasetField]:
+        """A query-backed dataset's declared derived fields: its fields carrying an expression."""
+        return [f for f in self.fields if f.expression is not None or f.sql is not None] if self.source_queries else []
 
     @property
     def effective_default_time_dimension(self) -> str | None:
         """The declared ``default_time_dimension``, else the dataset's only axis candidate."""
         if self.default_time_dimension:
             return self.default_time_dimension
+        return memoised(("only_axis_candidate", id(self)), holds=(self,), build=self._only_axis_candidate)
+
+    def _only_axis_candidate(self) -> str | None:
         candidates = [c.name for c in self.fields if c.axis_candidate]
         return candidates[0] if len(candidates) == 1 else None
 

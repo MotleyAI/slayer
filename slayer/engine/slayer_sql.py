@@ -144,13 +144,16 @@ class StorageCatalog:
     async def _final_stage(self, dataset: SlayerDataset, *, names: List[str],
                            stored: List[CatalogField]) -> Dict[str, Any]:
         """A query-backed dataset's columns typed as its final stage's are (untyped when the stage does not plan),
-        each keeping what its ``stored`` field says of it."""
+        each keeping what its ``stored`` field says of it; a declared field keeps its declared type."""
         types: Dict[str, DataType] = {}
         if self.engine is not None:
             try:
                 types = await self.engine.query_backed_column_types(dataset)
             except ValueError:  # SlayerError included: the dataset is listed, its columns untyped
                 types = {}
+        declared = {f.name: f.datatype for f in dataset.declared_fields}
+        types = {**{n: t for n, t in types.items() if n not in declared},
+                 **{n: t for n, t in declared.items() if t is not None}}
         held = {f.name: f for f in stored}
         fields = [held.get(n, CatalogField(name=n)) for n in names]
         return {"listed": [f.model_copy(update={"datatype": types[f.name].value if f.name in types else None})
@@ -209,6 +212,10 @@ class StorageCatalog:
             return
         raise unknown_function_error(name, aggregations=aggregations, granularities=granularities)
 
+    async def granularities(self, data_source: str) -> List[str]:
+        config = await self.storage.get_datasource(data_source)
+        return sorted(config.granularity_definitions) if config is not None else []
+
     async def measure_types(self, dataset: CatalogDataset) -> Dict[str, str]:
         """Each measure of ``dataset`` stored without a datatype, typed as the query evaluating it is planned."""
         untyped = [m.name for m in dataset.measures if m.datatype is None]
@@ -239,7 +246,8 @@ def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) ->
     set query's its first input's."""
     if not dataset.source_queries:
         return [f.name for f in dataset.fields]
-    return list(final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs)
+    outputs = final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs
+    return list(dict.fromkeys([*outputs, *(f.name for f in dataset.declared_fields)]))
 
 
 def _listed(field: DatasetField, *, dataset: SlayerDataset) -> CatalogField:
@@ -571,9 +579,10 @@ def _limited(conversion: Conversion, cap: Optional[int]) -> List[Dict[str, Any]]
     return queries
 
 
-def _cut(response: "SlayerResponse", cap: Optional[int], *, dry_run: bool) -> "SlayerResponse":
-    """``response`` cut to ``cap`` rows, a cut carrying the truncation warning; a dry run is never cut."""
-    if cap is None or dry_run or len(response.data) <= cap:
+def _cut(response: "SlayerResponse", cap: Optional[int], *, uncut: bool) -> "SlayerResponse":
+    """``response`` cut to ``cap`` rows, a cut carrying the truncation warning; ``uncut`` (a dry run, an explain plan)
+    is never cut."""
+    if cap is None or uncut or len(response.data) <= cap:
         return response
     warning = ResponseTruncationWarning(returned_rows=cap, hint="add a LIMIT to the statement for more rows")
     return response.model_copy(update={"data": response.data[:cap], "rows": response.rows[:cap],
@@ -597,7 +606,7 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
             c.name: c.datatype or DataType.STRING for c in conversion.columns})
         if conversion.warnings:
             answered = answered.model_copy(update={"warnings": [*answered.warnings, *conversion.warnings]})
-        return _cut(answered, cap, dry_run=dry_run)
+        return _cut(answered, cap, uncut=dry_run or explain)
     limited = _limited(conversion, cap)
     observer = observe or _observer.get()
     if observer is not None:
@@ -610,7 +619,7 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
             queries = _engine_queries(conversion, limited)
             response = await engine.execute(queries, variables=variables, dry_run=dry_run, explain=explain,
                                             data_source=source)
-    placed = _placed([warning_in_sql(w, conversion) for w in response.warnings], conversion=conversion)
+    placed = [warning_in_sql(w, conversion) for w in response.warnings]
     for w in placed:
         if isinstance(w, AbsentValueWarning):
             _python_warnings.warn(SlayerAbsentValueWarning(w), stacklevel=outside_stacklevel())
@@ -618,17 +627,8 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
             _python_warnings.warn(SlayerWholeListWarning(w), stacklevel=outside_stacklevel())
     response = response.model_copy(update={"warnings": [*placed, *conversion.warnings]})
     if explain:
-        return _cut(response, cap, dry_run=dry_run)
-    return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, dry_run=dry_run)
-
-
-def _placed(warnings: Sequence[Any], *, conversion: Conversion) -> List[Any]:
-    """``warnings`` of ``conversion``'s native queries, each absent-value one placed at the statement part behind it."""
-    out: List[Any] = []
-    for w in warnings:
-        written = conversion.written(w.part) if isinstance(w, AbsentValueWarning) and w.part is not None else None
-        out.append(w.at(written) if written is not None else w)
-    return out
+        return response
+    return _cut(await _renamed(engine, conversion, response, data_source=data_source), cap, uncut=dry_run)
 
 
 def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -> List[SlayerQuery | dict]:
