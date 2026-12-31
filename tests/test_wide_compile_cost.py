@@ -373,12 +373,12 @@ async def test_each_dataset_is_bound_once_per_layering(monkeypatch: pytest.Monke
     key: ContextVar[tuple[Any, ...] | None] = ContextVar("bind_key", default=None)
     original_bind = plan.bind_dataset
 
-    def bind(dataset: SlayerDataset, *, layers: Any, bundle: Any, strict_mode_b: bool = True) -> SlayerDataset:
+    def bind(dataset: SlayerDataset, *, layers: Any, bundle: Any) -> SlayerDataset:
         keep.append(dataset)
-        token = key.set((dataset.name, id(dataset), json.dumps(layers, sort_keys=True, default=str), strict_mode_b,
+        token = key.set((dataset.name, id(dataset), json.dumps(layers, sort_keys=True, default=str),
                          bundle.datasource_type, bundle.dialect))
         try:
-            return original_bind(dataset, layers=layers, bundle=bundle, strict_mode_b=strict_mode_b)
+            return original_bind(dataset, layers=layers, bundle=bundle)
         finally:
             key.reset(token)
 

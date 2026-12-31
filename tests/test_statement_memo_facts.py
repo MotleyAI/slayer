@@ -14,7 +14,6 @@ import pytest
 from slayer.core import models, source_names
 from slayer.core import relationship_walker as rw
 from slayer.core.enums import DataType, RelationshipCardinality
-from slayer.core.errors import VariableError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine import plan, reference_closure
 from slayer.engine.reference_closure import _definition_fragments, _fragment_paths
@@ -280,32 +279,21 @@ def binds(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
 def test_a_rebind_in_scope_hits_across_bundle_copies(binds: Counter[str]) -> None:
     dataset = _bindable()
     bundle = _bundle(dataset, ds_type="duckdb", dialect="duckdb")
-    fresh = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle, strict_mode_b=False)
+    fresh = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle)
     binds.clear()
     with rw.relationship_graph_memo():
-        first = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle, strict_mode_b=False)
-        again = plan.bind_dataset(dataset, layers=dict(LAYERS), bundle=bundle.model_copy(update={"time_zone": "UTC"}),
-                                  strict_mode_b=False)
+        first = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle)
+        again = plan.bind_dataset(dataset, layers=dict(LAYERS), bundle=bundle.model_copy(update={"time_zone": "UTC"}))
     assert binds["substitute_dataset_sql_surfaces"] == 1
     assert first.model_dump() == again.model_dump() == fresh.model_dump()
-
-
-def test_strict_and_lenient_binds_do_not_share_an_entry() -> None:
-    dataset = _bindable()
-    bundle = _bundle(dataset, ds_type="duckdb", dialect="duckdb")
-    with rw.relationship_graph_memo():
-        lenient = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle, strict_mode_b=False)
-        with pytest.raises(VariableError):
-            plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle, strict_mode_b=True)
-    assert lenient.get_field("x") is not None
 
 
 def test_other_layers_do_not_share_an_entry() -> None:
     dataset = _bindable()
     bundle = _bundle(dataset, ds_type="duckdb", dialect="duckdb")
     with rw.relationship_graph_memo():
-        june = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle, strict_mode_b=False)
-        july = plan.bind_dataset(dataset, layers={"as_of": "2025-07-31"}, bundle=bundle, strict_mode_b=False)
+        june = plan.bind_dataset(dataset, layers=LAYERS, bundle=bundle)
+        july = plan.bind_dataset(dataset, layers={"as_of": "2025-07-31"}, bundle=bundle)
     assert "2025-06-30" in (june.source or "")
     assert "2025-07-31" in (july.source or "")
 
@@ -321,9 +309,9 @@ def test_datasource_types_do_not_share_an_entry(
     first = _bundle(dataset, ds_type=one[0], dialect=one[1])
     second = _bundle(dataset, ds_type=other[0], dialect=other[1])
     with rw.relationship_graph_memo():
-        plan.bind_dataset(dataset, layers=LAYERS, bundle=first, strict_mode_b=False)
-        plan.bind_dataset(dataset, layers=LAYERS, bundle=second, strict_mode_b=False)
-        plan.bind_dataset(dataset, layers=LAYERS, bundle=first, strict_mode_b=False)
+        plan.bind_dataset(dataset, layers=LAYERS, bundle=first)
+        plan.bind_dataset(dataset, layers=LAYERS, bundle=second)
+        plan.bind_dataset(dataset, layers=LAYERS, bundle=first)
     assert binds["substitute_dataset_sql_surfaces"] == 2
 
 

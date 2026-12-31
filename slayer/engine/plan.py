@@ -989,15 +989,14 @@ def bind_dataset(
     always runs, so its ``{? ?}`` collapse; a portable field expression is bound where it is resolved."""
     if dataset.source_dataset_origin is not None:
         return dataset
-    key = ("bind_dataset", id(dataset), tuple(sorted((k, repr(v)) for k, v in layers.items())), strict_mode_b,
+    key = ("bind_dataset", id(dataset), tuple(sorted((k, repr(v)) for k, v in layers.items())),
            bundle.datasource_type, bundle.dialect)
     return memoised(key, holds=(dataset,), build=lambda: _bind_dataset(
-        dataset, layers=layers, datasource_type=bundle.datasource_type, dialect_name=bundle.dialect,
-        strict_mode_b=strict_mode_b))
+        dataset, layers=layers, datasource_type=bundle.datasource_type, dialect_name=bundle.dialect))
 
 
 def _bind_dataset(dataset: SlayerDataset, *, layers: Mapping[str, Any], datasource_type: Optional[str],
-                  dialect_name: str, strict_mode_b: bool) -> SlayerDataset:
+                  dialect_name: str) -> SlayerDataset:
     variables = {**(dataset.query_variables or {}), **layers}
     if dataset.source_queries:
         return bind_dataset_metrics(dataset, variables=variables)

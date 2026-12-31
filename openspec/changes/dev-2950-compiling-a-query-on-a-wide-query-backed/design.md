@@ -101,7 +101,7 @@ Follows DEV-2580 D2, which rejected caches on the dataset instance as going stal
 
 **D6 — Binding and expansion are memoised on every input, replaying their records.** **(codex)**
 
-- `bind_dataset`: keyed on the dataset's identity, the layers' contents, `strict_mode_b`, and the bundle's
+- `bind_dataset`: keyed on the dataset's identity, the layers' contents, and the bundle's
   `datasource_type` and `dialect` (all it reads of the bundle). **(user)**
 - `expand_derived_refs_sync` under `_fragment_paths`: keyed on every semantic input — the dataset's identity, the
   fragment (a definition or a filter), `owner_path`, `anchor_relation`, the dialect, `sibling_first` and the universe.
@@ -137,5 +137,5 @@ comparison inside the suite; the repository cannot hold the old code as a baseli
   used in both SELECT and GROUP BY; the measurement step compares base and HEAD SQL on seven wide queries.
 - [The four classes do not bring the wide marts near the time DEV-2948 needs] → D4: the numbers are reported and the
   next step is decided from them.
-- [An incomplete memo key] → D6 keys on every input; tests cover strict against non-strict binding, two dialects,
+- [An incomplete memo key] → D6 keys on every input; tests cover two dialects,
   two datasource types sharing a dialect, one field at two paths, and a filter against a definition.
