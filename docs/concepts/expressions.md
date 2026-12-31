@@ -244,6 +244,8 @@ To save an expression under a name, add it to a dataset's [metrics](datasets.md#
 | [SQL window function](#sql-window-functions-over) | `RANK() OVER (ORDER BY sum(orders.order_total) DESC)` |
 
 Outside an aggregation, a metric can read a field only if that field is a dimension of the query.
+It can also read a field the dimensions fix to one value, such as an employee's name when you group by the employee
+number.
 
 Without an `alias`, the column is named after the expression. `sum(orders.order_total)` becomes
 `orders.order_total_sum`.

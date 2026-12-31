@@ -6,7 +6,7 @@ tuples of its enclosing query's columns, each a key."""
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -54,6 +54,16 @@ class Decorrelate(Exception):
         self.host = host
         self.key = key
         self.tuples = tuples
+
+
+class NullCorrelated(Exception):
+    """``host``'s subqueries ``texts`` correlate on a key its grouping set does not hold: it lowers them over no
+    rows."""
+
+    def __init__(self, *, host: Any, texts: frozenset) -> None:
+        super().__init__(", ".join(sorted(texts)))
+        self.host = host
+        self.texts = texts
 
 
 class PendingGuard(BaseModel):
@@ -141,6 +151,15 @@ class SubqueryLowering:
         #: The subquery being lowered, and each decorrelated one's tuples.
         self.current: Optional[str] = None
         self.tuples: Dict[str, Optional["Tuples"]] = {}
+        #: Each subquery's columns of the host's rows it correlates on: as written, and their native value.
+        self.outer: Dict[str, List[Tuple[str, Any]]] = {}
+        #: The subqueries read after grouping (outside ``WHERE``): only these read NULL for an absent grouping key.
+        self.after_grouping: Set[str] = set()
+
+    @property
+    def grouped(self) -> bool:
+        """Whether the subquery being lowered reads the host's groups, not its rows before grouping."""
+        return self.host.conjunct is None
 
     async def lower(self, node: Any, binder: Binder, use: Use) -> Any:
         """``node``'s native tree in the host's terms; a value read from the host's rows counts as a field of ``use``.
@@ -179,10 +198,14 @@ class SubqueryLowering:
                                                              negated=negated), use=use)
 
     async def memoized(self, key: Tuple[Any, ...], lower: Any, *, use: Use) -> Any:
+        key = (*key, self.grouped)
         if key not in self.memo:
             self.memo[key] = await lower()
         tree = self.memo[key]
-        if self._reads_host(tree):
+        correlated = self.outer.get(self.current or "", [])
+        if correlated:
+            use.fields.extend(correlated)
+        elif self._reads_host(tree):
             use.fields.append((text_of(tree), tree))
         return tree
 
@@ -198,8 +221,15 @@ class SubqueryLowering:
             if self.current not in self.tuples:
                 self.tuples[self.current] = self.host.tuples(query)
             tuples = self.tuples[self.current]
-        return await self.host.owner.subquery_rows(query, scope=self.host.scope, outer=self.host.outer_scope,
-                                                   empty=empty, tuples=tuples)
+        nulled = self.current is not None and self.grouped and self.current in self.host.nulled
+        rows = await self.host.owner.subquery_rows(query, scope=self.host.scope, outer=self.host.outer_scope,
+                                                   empty=empty or nulled, tuples=tuples)
+        if self.current is not None and not nulled:
+            found = self.outer.setdefault(self.current, [])
+            found.extend(r for r in map(_written, (outer for _alias, outer in rows.keys)) if r not in found)
+            if self.grouped:
+                self.after_grouping.add(self.current)
+        return rows
 
     @staticmethod
     def one_column(rows: SubqueryRows, *, text: str, width: int = 1) -> None:
@@ -252,6 +282,8 @@ class SubqueryLowering:
             return self.joined(stage, keys=keys, values=[*values, *extra], null_safe=rows.null_safe)
         fields = [*self.fields(rows), *extra]
         name = self.host.owner.relationship()
+        self.host.correlated_on[name] = [_written(outer) for _alias, outer in rows.keys]
+        self.host.owner.correlations[name] = [w for w, _ in self.host.correlated_on[name]]
         self.host.relationships.append({"name": name, "to": stage, "from_columns": fields, "to_columns": keys,
                                         "join_type": "left", "cardinality": "many_to_one"})
         population = self.host.source.population
@@ -453,6 +485,11 @@ class SubqueryLowering:
             out["hit"] = Cmp(op=">", left=_coalesce(out.pop("h")), right=_ZERO) if constant else self.hit(
                 rows, values=[value], operands=[x], text=text)
         return out
+
+
+def _written(outer: Any) -> Tuple[str, Any]:
+    """An outer column a subquery correlates on: as written, and its native value."""
+    return (outer.written, outer.value) if isinstance(outer, OuterRef) else (text_of(outer), outer)
 
 
 def _aliases(relation: Dict[str, Any]) -> set:

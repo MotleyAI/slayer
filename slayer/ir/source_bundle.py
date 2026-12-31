@@ -408,6 +408,14 @@ def _dataset_field_of(c: StageField) -> DatasetField:
     return field if c.written is None else field.written_as(*c.written)
 
 
+def _read_fields(columns: List[DatasetField], *, saved: Optional[SlayerDataset]) -> List[DatasetField]:
+    """A stage's output ``columns``, then the declared fields of ``saved``, each unresolved and in place of a column
+    of its name."""
+    derived = [f.unresolved() for f in saved.declared_fields] if saved is not None else []
+    shadowed = {f.name for f in derived}
+    return [*(f for f in columns if f.name not in shadowed), *derived]
+
+
 def dataset_from_stage_schema(
     *,
     name: str,
@@ -419,7 +427,8 @@ def dataset_from_stage_schema(
     saved: Optional[SlayerDataset] = None,
 ) -> SlayerDataset:
     """The dataset a stage's output is read as: over its CTE (``sql=None``) or over ``sql``, with its inherited edges
-    and the relationships and filters of ``saved``, the stored query-backed dataset it reads as (declared edges win).
+    and the declared fields, relationships and filters of ``saved``, the stored query-backed dataset it reads as
+    (declared edges win). A declared field is unresolved, and stands in place of an output column of its name.
 
     A single-field grain is a one-field unique key; a composite grain the primary key.
     """
@@ -436,13 +445,16 @@ def dataset_from_stage_schema(
         fields=[_stage_field(_dataset_field_of(c), native=field_sql.get(c.name)) for c in schema.fields],
     )
     declared = list(saved.relationships) if saved is not None else []
+    fields = _read_fields(dataset.fields, saved=saved)
     # Relationships attach after the rename (validators skip model_copy), so check their keys here.
-    _check_relationship_keys(dataset_name=name, fields=dataset.fields, relationships=declared)
-    names = {f.name for f in dataset.fields}
-    carried = [_carried_edge(c) for c in schema.carried_aliases]
+    _check_relationship_keys(dataset_name=name, fields=fields, relationships=declared)
+    names = {f.name for f in fields}
+    # A declared edge named like a carried alias is read in its place.
+    named = {r.name for r in declared if r.name}
+    carried = [_carried_edge(c) for c in schema.carried_aliases if c.alias not in named]
     # A minted stage identity carries the reserved prefix the name validator rejects.
     out = dataset.model_copy(update={
-        "name": name, "source": name if sql is None else sql,
+        "name": name, "source": name if sql is None else sql, "fields": fields,
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
         "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
