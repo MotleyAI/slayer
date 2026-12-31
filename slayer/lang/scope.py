@@ -227,8 +227,16 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
         element = next((c for c in own if c.element is not None), None)
         if element is not None:
             raise element_member(source, names, column=element)
-        raise unknown_column(source, written, name=names[-1].name, among=own)
+        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
     return Resolved(column=found[0])
+
+
+def own_columns(source: Source, names: Sequence[SqlName]) -> Optional[List[Column]]:
+    """The columns of the relation of ``source`` whose qualifier heads ``names``; ``None`` when none does."""
+    qualifier = _relation_qualifier(source=source, names=names)
+    if qualifier is None:
+        return None
+    return [c for c in source.columns if not source.joined or qualifier in c.qualifiers]
 
 
 def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:
@@ -266,7 +274,7 @@ def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
             return Resolved(column=column)
         native = next((c for c in source.native if same_name(names[-1], c.name)), None)
         if native is None:
-            raise unknown_column(source, written, name=names[-1].name)
+            return Resolved(rest=tuple(rest), qualified=True)
         return Resolved(column=native, native=True)
     hidden = _hidden_by(source=source, names=names)
     if hidden is not None:

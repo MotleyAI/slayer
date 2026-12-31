@@ -18,7 +18,8 @@ _PARTS = (("dimensions", "field"), ("time_dimensions", "field"), ("metrics", "me
 
 
 def _positions(query: Any, *, text: str) -> set[str]:
-    """The query keys under which an entry holds ``text``."""
+    """The query keys under which an entry holds ``text``; of a stage list, its final query's."""
+    query = query[-1] if isinstance(query, list) else query
     found = {key for key, part in _PARTS for entry in query.get(key, [])
              if text in (entry if isinstance(entry, str) else entry[part])}
     filters = query.get("filters", [])

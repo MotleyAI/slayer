@@ -15,7 +15,7 @@ from slayer.core.syntax import (
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings,
     canonical_metric_text, parse_expr, render_statement, walk_parsed,
 )
-from slayer.lang.lower import looks_aggregate
+from slayer.lang.bind import partitioned
 
 QueryInput = SlayerQuery | Dict[str, Any]
 _DEFAULTS = {k: f.get_default(call_default_factory=True) for k, f in SlayerQuery.model_fields.items()}
@@ -204,11 +204,11 @@ class _Printed:
                 for i, (text, fill) in enumerate(zip(texts, self.fills), start=1)))
         if not self.metrics:
             # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
-            pinned = native_names and any(looks_aggregate(_parsed(d["field"]), model_metrics=()) for d in self.dimensions)
+            pinned = native_names and any(_looks_aggregate(_parsed(d["field"])) for d in self.dimensions)
             return _ordinals(keys) if pinned else None
         if keys:
             return _ordinals(keys)
-        unread = not all(looks_aggregate(_parsed(_metric_text(m["metric"])), model_metrics=()) for m in self.metrics)
+        unread = not all(_looks_aggregate(_parsed(_metric_text(m["metric"]))) for m in self.metrics)
         return GroupBy() if unread else None
 
     def order_by(self) -> Tuple[SqlOrderItem, ...]:
@@ -226,6 +226,25 @@ class _Printed:
                 value = None
             fields.append((key, value))
         return _options(fields)
+
+
+def _looks_aggregate(node: Any) -> bool:
+    """Whether ``node`` aggregates, read from its syntax alone."""
+    if isinstance(node, (AggOf, TransformCall)):
+        return True
+    if isinstance(node, (Ref, DottedRef)):
+        return node.evaluated
+    if isinstance(node, WindowCall) or (isinstance(node, AggCall) and partitioned(node)):
+        return False
+    if isinstance(node, AggCall):
+        return True
+    if isinstance(node, (tuple, list)):
+        children = list(node)
+    elif isinstance(node, BaseModel):
+        children = [getattr(node, f) for f in type(node).model_fields]
+    else:
+        children = []
+    return any(_looks_aggregate(c) for c in children)
 
 
 def _is_bool(tree: Any, op: str) -> bool:

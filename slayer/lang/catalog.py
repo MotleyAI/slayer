@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from pydantic import BaseModel
 
@@ -18,6 +18,8 @@ class CatalogMeasure(BaseModel):
     datatype: Optional[str] = None
     #: Left out of listings, still queryable.
     hidden: bool = False
+    #: Its formula aggregates; one that does not is a per-row value.
+    aggregates: bool = True
 
 
 class CatalogField(BaseModel):
@@ -125,4 +127,15 @@ class CatalogResolver(Protocol):
 
     async def granularities(self, data_source: str) -> List[str]:
         """The names of the granularities ``data_source`` defines."""
+        ...
+
+    async def aggregations(self, data_source: Optional[str]) -> List[str]:
+        """The names of the aggregations the datasets of ``data_source`` (of every datasource when ``None``)
+        declare."""
+        ...
+
+    async def aggregate_valued(self, expressions: Sequence[str], *, query: Dict[str, Any],
+                               stages: Sequence[Dict[str, Any]], data_source: Optional[str]) -> List[bool]:
+        """Whether each of ``expressions`` is aggregate-valued where native ``query``, written over ``stages``, reads
+        it beside its entries; raises the native error of one the query cannot read. Reads no database."""
         ...

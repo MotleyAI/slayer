@@ -177,6 +177,13 @@ class RelationSnapshot:
     async def granularities(self, data_source: str) -> list[str]:
         return await self.base.granularities(data_source)
 
+    async def aggregations(self, data_source: str | None) -> list[str]:
+        return await self.base.aggregations(data_source)
+
+    async def aggregate_valued(self, expressions: Sequence[str], *, query: dict[str, Any],
+                               stages: Sequence[dict[str, Any]], data_source: str | None) -> list[bool]:
+        return await self.base.aggregate_valued(expressions, query=query, stages=stages, data_source=data_source)
+
 
 class Reading(BaseModel):
     """One reading of a store: the relation snapshot data statements resolve in, and the wire catalog it renders."""

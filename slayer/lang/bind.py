@@ -7,17 +7,21 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType
-from slayer.core.errors import MeasureTypeError, MisplacedConstructError, SlayerSqlColumnError, UnknownFunctionError, UnsupportedSlayerSqlError
+from slayer.core.errors import (
+    MeasureTypeError, MisplacedConstructError, SlayerSqlColumnError, UnknownFunctionError, UnknownReferenceError,
+    UnsupportedSlayerSqlError,
+)
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
-    SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
-    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs, unreadable_unit, walk_parsed,
+    SUBQUERY_NODES, AggCall, AggOf, Cast, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain,
+    ScalarCall, SqlName, StarSource, TransformCall, WindowCall, aggregation_reading, canonical_metric_text, map_refs,
+    unreadable_unit, walk_parsed,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
-    Column, Datasets, Measure, OuterScope, Resolved, Source, field_member, qualifier_of, reference_names, refuse_hidden,
-    resolve, resolve_outer, resolve_path, same_name, unknown_column, written_name,
+    Column, Datasets, Measure, OuterScope, Resolved, Source, field_member, own_columns, qualifier_of, reference_names,
+    refuse_hidden, resolve, resolve_outer, resolve_path, same_name, unknown_column, written_name,
 )
 
 #: ``(construct, clause, reason, hint)`` of a form only the ``slayer`` conformance reads.
@@ -29,10 +33,30 @@ _NESTED = "an aggregate over aggregates is read only under the slayer conformanc
 _EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
 _PATH_READING = "a relationship path is read only under the slayer conformance"
 _SLAYER_READ = "is read only under the slayer conformance"
+_UNCAPTURED = "a name no relation of FROM has is read only under the slayer conformance"
 #: The member of a list field naming its elements.
 _ELEMENTS = "value"
 #: Calls that aggregate nothing of their own.
 _NOT_AGGREGATIONS = frozenset({"METRIC", "GROUPING"})
+
+
+class Asked(BaseModel):
+    """A name or call whose reading the engine decides: its ``text`` as the native query holds it and as ``written``,
+    its bound ``node``; whether it stands ``outside`` any aggregate, in a ``window``; the ``fields`` a call reads when
+    it is a row value. A ``reference`` names ``names``, its head a relation of ``FROM`` when ``qualified``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    text: str
+    written: str
+    node: Any
+    outside: bool
+    window: bool = False
+    fields: List[Tuple[str, Any]] = []
+    reference: bool = True
+    alias: bool = False
+    names: Tuple[SqlName, ...] = ()
+    qualified: bool = False
 
 
 class Use(BaseModel):
@@ -48,6 +72,8 @@ class Use(BaseModel):
     fields: List[Tuple[str, Any]] = []
     measures: List[str] = []
     outer: List[str] = []
+    #: The names and calls the engine is asked about, until ``settle``.
+    asked: List[Asked] = []
 
 
 class OuterRef(BaseModel):
@@ -70,8 +96,8 @@ class GroupingCall(BaseModel):
 
 #: Lowers a subquery node met while binding: ``(node, binder, use)`` → its native tree.
 SubqueryHook = Callable[[Any, "Binder", Use], Awaitable[Any]]
-#: Whether dotted reference parts name a dataset metric, as a native query reads them.
-MetricHook = Callable[[Tuple[str, ...]], Awaitable[bool]]
+#: Whether a dataset of the statement's datasource declares an aggregation of this name.
+DeclaresHook = Callable[[str], Awaitable[bool]]
 #: A ``WITH FILL FROM (query)``'s subquery node → the native reference to its one column's values.
 FillHook = Callable[[Any], Awaitable[Any]]
 #: Raises the unplaced unknown-function error when no callable has the name.
@@ -141,16 +167,19 @@ class Binder:
     """Binds expressions against one relation, the enclosing queries' relations ``outer`` behind it; ``reading`` notes
     a form only the ``slayer`` conformance accepts, ``subqueries`` lowers each subquery node, a row value ``IN`` is
     accepted only as ``conjunct``, a top-level condition of ``WHERE`` or ``HAVING``, ``aliases`` maps each select
-    alias a bare name may read natively to whether its item aggregates, and ``calls`` refuses an unknown call name."""
+    alias a bare name may read to its native entry's name and whether its item aggregates (``None``: the engine is
+    asked), ``own`` is the alias of the item being bound, ``declares`` says whether a dataset declares an aggregation
+    of a name, and ``calls`` refuses an unknown call name."""
 
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
-                 aliases: Optional[Dict[str, Tuple[str, bool]]] = None, metrics: Optional[MetricHook] = None,
+                 aliases: Optional[Dict[str, Tuple[str, Optional[bool]]]] = None, own: Optional[str] = None,
+                 declares: Optional[DeclaresHook] = None,
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
                  strict: bool = False, calls: Optional[CallHook] = None, element: str = "e") -> None:
         self.source = source
-        #: Each select alias of the query with its expression as written.
-        self.items: Sequence[Tuple[SqlName, str]] = ()
+        self.own = own
+        self.declares = declares
         #: Refuses a ``date_trunc`` unit naming no granularity, when set.
         self.units: Optional[UnitHook] = None
         #: Set by its owner: reads the datasets a path of a joined relation is headed by.
@@ -165,7 +194,6 @@ class Binder:
         self.subqueries = subqueries
         self.conjunct = conjunct
         self.aliases = aliases or {}
-        self.metrics = metrics
         self.fills = fills
         self.calls = calls
         #: Handed each string literal's text as written.
@@ -192,6 +220,10 @@ class Binder:
                 self.strings(node.value)
             # Native text binds ``{name}`` in strings; a statement's string is verbatim.
             return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
+        if isinstance(node, (ScalarCall, Cast)):
+            named = await self._library_named(node, use=use, enclosing=enclosing, window=window)
+            if named is not None:
+                return named
         if isinstance(node, DateTrunc) and self.units is not None and unreadable_unit(node.unit):
             await self.units(node.unit, text_of(node))
         return await self._children(node, use=use, enclosing=enclosing, window=window)
@@ -351,7 +383,7 @@ class Binder:
             function = await self._node(function, use=inner, enclosing=enclosing, window=False)
         partition, order = [], []
         for key in node.partition:
-            partition.append(await self._partition_key(key, use=inner, enclosing=enclosing))
+            partition.append(await self._node(key, use=inner, enclosing=enclosing, window=False))
         for item in node.order:
             value = await self._node(item.value, use=inner, enclosing=enclosing, window=False)
             order.append(item.model_copy(update={"value": value}))
@@ -364,20 +396,6 @@ class Binder:
             partition = [RelativeGrain(op="except", keys=tuple(partition))]
         return node.model_copy(update={"function": function, "partition": tuple(partition), "order": tuple(order),
                                        "excluding": False})
-
-    async def _partition_key(self, key: Any, *, use: Use, enclosing: Optional[str]) -> Any:
-        """A window's partition key; a select alias naming no column is refused with its expression to write."""
-        try:
-            return await self._node(key, use=use, enclosing=enclosing, window=False)
-        except SlayerSqlColumnError as unknown:
-            name = reference_names(key)[0] if isinstance(key, Ref) else None
-            written = next((text for alias, text in self.items if name is not None and same_name(name, alias.name)), None)
-            if written is None:
-                raise
-            raise SlayerSqlColumnError(
-                name=unknown.name, candidates=unknown.candidates,
-                reason=f"{unknown.name!r} is a select alias, which a window's PARTITION BY does not read",
-                suggestion=f"Write its expression in its place: {written}.") from None
 
     async def _transform(self, node: TransformCall, *, use: Use, window: bool) -> Any:
         """A transform aggregates, save over per-partition aggregates only: then it is a per-row value too."""
@@ -426,9 +444,10 @@ class Binder:
     async def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         written = text_of(node.model_copy(update={"evaluated": False}))
         if isinstance(node, DottedRef) and node.parts[-1] == "*":
-            return self._row(node)
+            return self._row(node, use=use)
         if self.source.population is None and not self.source.joined:
-            return await self._native(node, written=written, use=use, enclosing=enclosing, window=window)
+            return self._passed(node, written=written, use=use, enclosing=enclosing, window=window,
+                                names=reference_names(node))
         found = resolve(self.source, node, outer=None if node.evaluated else self.outer)
         if found.depth:
             assert found.column is not None
@@ -438,7 +457,7 @@ class Binder:
                                                "conformance", None)
         column = found.column
         if column is None:
-            return await self._unbound(node, found, written=written, use=use, enclosing=enclosing, window=window)
+            return self._uncaptured(node, found, written=written, use=use, enclosing=enclosing, window=window)
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
         if column.measure is not None:
@@ -448,50 +467,59 @@ class Binder:
             use.fields.append((written, column.value))
         return column.value
 
-    async def _unbound(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
-                       enclosing: Optional[str], window: bool) -> Any:
-        """A reference the relation does not bind: an enclosing query's, a native read, a path beyond a joined alias
-        or headed by a dataset a joined relation reaches, else what ``_unresolved`` reads it as."""
+    def _uncaptured(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
+                    enclosing: Optional[str], window: bool) -> Any:
+        """A name no column of ``FROM`` has: an enclosing query's, a select alias, a list's elements, else the name
+        as the native query reads it, a head ``FROM`` captures rewritten to its relation."""
+        names = reference_names(node)
         if not node.evaluated:
             hit = resolve_outer(self.outer, node)
             if hit is not None:
                 return self._outer(hit[0], depth=hit[1], written=written, use=use)
-        if self._reached(found):
-            return await self._native(self._through_composite(node, rest=found.rest), written=written, use=use,
-                                      enclosing=enclosing, window=window)
-        path = self._relationship_path(found.rest) if node.evaluated and found.qualified else None
-        if path is not None:
-            self.reading(written, self.clause, _PATH_READING, None)
-            return await self._native(path, written=written, use=use, enclosing=enclosing, window=window)
-        if node.evaluated:
-            return self._evaluated(None, written=written, use=use, enclosing=enclosing, window=window,
-                                   name=reference_names(node)[-1].name)
-        if found.alias is not None:
-            member = field_member(source=self.source, names=reference_names(node), element=self.element, lists=False)
+            if isinstance(node, Ref):
+                alias = self._alias(names[0], written=written, use=use, enclosing=enclosing, window=window)
+                if alias is not None:
+                    return alias
+            elements = self._list_elements(() if found.qualified else names, written=written, use=use,
+                                           enclosing=enclosing)
+            if elements is not None:
+                return elements
+        if not found.qualified:
+            return self._passed(self._through_composite(node, rest=found.rest), written=written, use=use,
+                                enclosing=enclosing, window=window, names=names)
+        if found.alias is not None and not node.evaluated:
+            member = field_member(source=self.source, names=names, element=self.element, lists=False)
             if member is not None:
                 raise member
-            return self._joined_path(alias=found.alias, rest=found.rest, written=written, use=use, enclosing=enclosing)
-        if self.source.joined and self.datasets is not None and len(found.rest) > 1:
-            return await self._headed(node, qualified=found.qualified, datasets=self.datasets, written=written,
-                                      use=use, enclosing=enclosing)
-        return self._unresolved(node, rest=found.rest, qualified=found.qualified, written=written, use=use,
-                                enclosing=enclosing)
+        head = found.alias if self.source.joined else self.source.population
+        if not isinstance(head, str):
+            raise self.unknown(written, name=names[-1].name, names=names)
+        quoted = (False, *(n.quoted for n in found.rest))
+        passed = DottedRef(parts=(head, *(n.name for n in found.rest)), evaluated=node.evaluated,
+                           quoted_parts=quoted if any(quoted) else ())
+        return self._passed(passed, written=written, use=use, enclosing=enclosing, window=window, names=names,
+                            qualified=True)
 
-    async def _headed(self, node: Ref | DottedRef, *, qualified: bool, datasets: Datasets, written: str, use: Use,
-                      enclosing: Optional[str]) -> Any:
-        """On a joined source, ``<list>.value``, else a path headed by a dataset one joined relation reaches: the same
-        path from that relation's alias."""
-        elements = None if qualified else self._list_elements(reference_names(node), written=written, use=use,
-                                                              enclosing=enclosing)
-        if elements is not None:
-            return elements
-        dataset = self.source.dataset
-        also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
-        path = await resolve_path(source=self.source, names=reference_names(node), datasets=datasets,
-                                  element=self.element, also=also)
-        assert path.relation is not None and path.relation.alias is not None
-        return self._joined_path(alias=path.relation.alias, rest=path.rest, written=written, use=use,
-                                 enclosing=enclosing)
+    def _passed(self, node: Ref | DottedRef, *, written: str, use: Use, enclosing: Optional[str], window: bool,
+                names: Tuple[SqlName, ...], qualified: bool = False) -> Any:
+        """``node``, a name ``FROM`` does not capture, as the native query reads it: the engine says whether it
+        aggregates (``Use.asked``)."""
+        if self.source.population is not None or self.source.joined:
+            self.reading(written, self.clause, _UNCAPTURED, None)
+        if self.source.composed:
+            raise self.unknown(written, name=names[-1].name, names=names)
+        outside = enclosing is None or window
+        out: Any = node
+        if node.evaluated:
+            if enclosing is not None and not window:
+                self.nested(enclosing)
+                out = _inner(node)
+            elif not window:
+                use.aggregate = True
+            outside = False
+        use.asked.append(Asked(text=text_of(node.model_copy(update={"evaluated": False})), written=written, node=out,
+                               outside=outside, window=window, names=names, qualified=qualified))
+        return out
 
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
@@ -502,11 +530,8 @@ class Binder:
         use.outer.append(written)
         return OuterRef(value=column.value, written=written)
 
-    def _evaluated(self, column: Optional[Column], *, written: str, use: Use, enclosing: Optional[str],
-                   window: bool, name: Optional[str] = None) -> Any:
-        """``AGG(<written>)``: the measure's definition; ``name`` is the last segment of a ``written`` naming none."""
-        if column is None:
-            raise self.unknown(written, name=name)
+    def _evaluated(self, column: Column, *, written: str, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """``AGG(<written>)``: the measure's definition."""
         if column.measure is None:
             raise MeasureTypeError(construct=written, clause=self.clause, reason="AGG takes a measure, not a field",
                                    hint=f"Aggregate the field instead, e.g. SUM({written})")
@@ -520,8 +545,7 @@ class Binder:
     def _bare_measure(self, definition: Any, *, written: str, use: Use, enclosing: Optional[str], window: bool,
                       measure: Optional[Measure] = None) -> Any:
         if self.clause == _GROUP_BY:
-            raise MeasureTypeError(construct=written, clause=self.clause, reason="a measure is no grouping key",
-                                   hint="Group by fields; evaluate the measure with AGG in the select list")
+            raise _measure_key(written, clause=self.clause)
         if enclosing is not None and not window:
             self.reading(self.aggregate or f"{enclosing}({written})", self.clause,
                          "an ordinary aggregate over a measure is read only under the slayer conformance",
@@ -535,25 +559,6 @@ class Binder:
         use.measures.append(written)
         return definition
 
-    def _joined_path(self, *, alias: str, rest: Tuple[SqlName, ...], written: str, use: Use,
-                     enclosing: Optional[str]) -> Any:
-        """A relationship path beyond a joined relation's alias."""
-        self.reading(written, self.clause, _PATH_READING, None)
-        path = DottedRef(parts=(alias, *(n.name for n in rest)))
-        if enclosing is None:
-            use.fields.append((written, path))
-        return path
-
-    def _relationship_path(self, rest: Tuple[SqlName, ...]) -> Optional[DottedRef]:
-        """``AGG`` of a metric reached by a relationship path of the relation's dataset, as a native query reads it."""
-        dataset = self.source.dataset
-        if dataset is None or self.source.population != dataset.name or len(rest) < 2:
-            return None
-        head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
-        if head is None:
-            return None
-        return DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])), evaluated=True)
-
     def _through_composite(self, node: Ref | DottedRef, *, rest: Tuple[SqlName, ...]) -> Ref | DottedRef:
         """``node`` spelled from the composite it is read from when its head names one of the composite's members or
         shared relationships, which a native query reaches only through it."""
@@ -565,105 +570,57 @@ class Binder:
         return node.model_copy(update={"parts": (dataset.name, *node.parts),
                                        "quoted_parts": (False, *node.quoted_parts) if node.quoted_parts else ()})
 
-    def _reached(self, found: Resolved) -> bool:
-        """An unqualified dotted name whose head a native query reaches from the relation."""
-        rest = found.rest
-        return not found.qualified and len(rest) > 1 and any(same_name(rest[0], n) for n in self.source.reachable)
-
-    async def _native(self, node: Ref | DottedRef, *, written: str, use: Use, enclosing: Optional[str],
-                      window: bool) -> Any:
-        """``node`` as written, read as a native query reads it: a dataset metric outside an aggregate evaluated."""
-        if self.source.population is not None:
-            self.reading(written, self.clause, "a dataset reached from the relation is read only under the slayer "
-                                               "conformance", None)
-        if node.evaluated:
-            if enclosing is not None and not window:
-                self.nested(enclosing)
-                return _inner(node)
-            if not window:
-                use.aggregate = True
-        elif (enclosing is None or window) and isinstance(node, DottedRef) and self.metrics is not None \
-                and await self.metrics(node.parts):
-            return self._bare_measure(node, written=written, use=use, enclosing=enclosing, window=window)
-        elif enclosing is None or window:
-            use.fields.append((written, node))
-        return node
-
-    def _row(self, node: DottedRef) -> Any:
+    def _row(self, node: DottedRef, *, use: Use) -> Any:
         """``<relation>.*``, a row of the relation or of a dataset reached from it."""
         names = reference_names(node)
         written = f"{written_name(names[:-1])}.*"
         self.reading(written, self.clause, "a row reference is read only under the slayer conformance", None)
-        if self.source.population is None:
+        if self.source.population is None and not self.source.joined:
             return node
-        qualifier = qualifier_of(self.source, names)
-        dataset = self.source.dataset
-        heads = [*self.source.reachable, *(dataset.fields if dataset is not None else [])]
-        if qualifier is not None and (len(names) == len(qualifier) + 1
-                                      or any(same_name(names[len(qualifier)], n) for n in heads)):
-            return DottedRef(parts=(self.source.population, *node.parts[len(qualifier):]))
-        if qualifier is None:
-            refuse_hidden(self.source, names, written=written)
-        if qualifier is None and any(same_name(names[0], n) for n in self.source.reachable):
-            return node
-        raise self.unknown(written)
+        own = None if self.source.joined else qualifier_of(self.source, names)
+        if own is not None and isinstance(self.source.population, str):
+            return DottedRef(parts=(self.source.population, *node.parts[len(own):]))
+        found = resolve(self.source, DottedRef(parts=(*node.parts[:-1], "_"))) if self.source.joined else None
+        if found is not None and found.qualified and found.alias is not None:
+            return DottedRef(parts=(found.alias, *(n.name for n in found.rest[:-1]), "*"))
+        refuse_hidden(self.source, names, written=written)
+        if self.source.composed:
+            raise self.unknown(written)
+        use.asked.append(Asked(text=f"count({text_of(node)})", written=written, node=node, outside=False,
+                               window=False, names=names))
+        return node
 
-    def _alias(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Optional[str]:
-        """The native name of the select alias bare ``name`` reads, as a native query reads it; else ``None``."""
-        found = next((held for alias, held in self.aliases.items() if same_name(name, alias)), None)
+    def _alias(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str],
+               window: bool) -> Optional[Ref]:
+        """The select alias bare ``name`` reads, by the name its native entry has; an item never reads its own."""
+        found = next(((alias, held) for alias, held in self.aliases.items() if same_name(name, alias)), None)
         if found is None:
             return None
-        native, aggregate = found
-        self.reading(written, self.clause, "a select alias is read here only under the slayer conformance", None)
-        if aggregate and enclosing is None:
-            use.aggregate = True
-        return native
-
-    def _field_path(self, name: SqlName, *, written: str) -> Optional[str]:
-        """The relation's field ``name`` heads a path into, as a native query reads it (a list's elements)."""
-        dataset = self.source.dataset
-        listed = next((f for f in dataset.listed if same_name(name, f.name)), None) if dataset is not None else None
-        if listed is not None and listed.datatype not in (None, DataType.ARRAY.value):
-            return None
-        field = next((f for f in dataset.fields if same_name(name, f)), None) if dataset is not None else None
-        if field is not None:
-            self.reading(written, self.clause, "a path into a field is read only under the slayer conformance", None)
-        return field
-
-    def _unresolved(self, node: Ref | DottedRef, *, rest: Tuple[SqlName, ...], qualified: bool, written: str,
-                    use: Use, enclosing: Optional[str]) -> Any:
-        native = self._alias(rest[0], written=written, use=use, enclosing=enclosing) if isinstance(node, Ref) else None
-        if native is not None:
-            return Ref(name=native)
-        names = reference_names(node)
-        elements = self._list_elements(() if qualified else names, written=written, use=use, enclosing=enclosing)
-        if elements is not None:
-            return elements
-        dataset = self.source.dataset
-        if dataset is None or self.source.population != dataset.name or not rest:
-            raise self.unknown(written, name=rest[-1].name if rest else None, names=names)
-        if len(rest) == 1:
-            return self._scoped_metric(rest[0], written=written, use=use, enclosing=enclosing)
-        head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
-        if head is None and qualified:
-            head = self._field_path(rest[0], written=written)
-        if head is None:
-            raise self.unknown(written, name=rest[-1].name, names=names)
-        self.reading(written, self.clause, _PATH_READING, None)
-        path = DottedRef(parts=(dataset.name, head, *(n.name for n in rest[1:])))
-        if enclosing is None:
-            use.fields.append((written, path))
-        return path
-
-    def _scoped_metric(self, name: SqlName, *, written: str, use: Use, enclosing: Optional[str]) -> Ref:
-        """The relation's model-scoped metric bare ``name`` reads, outside an aggregate."""
-        dataset = self.source.dataset
-        head = next((n for n in dataset.model_metrics if same_name(name, n)), None) if dataset is not None else None
-        if head is None or enclosing is not None:
+        alias, (native, aggregate) = found
+        if self.own is not None and alias == self.own:
             raise self.unknown(written, name=name.name)
-        self.reading(written, self.clause, "a model-scoped metric is read only under the slayer conformance", None)
-        use.aggregate = True
-        return Ref(name=head)
+        self.reading(written, self.clause, "a select alias is read here only under the slayer conformance", None)
+        ref = Ref(name=native)
+        if aggregate is None:
+            use.asked.append(Asked(text=native, written=written, node=ref, outside=enclosing is None or window,
+                                   window=window, alias=True))
+        elif aggregate and enclosing is None:
+            use.aggregate = True
+        return ref
+
+    async def _library_named(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Optional[Any]:
+        """``node``, a library call or cast, read as the aggregation of its written name when a dataset declares
+        one: the engine says whether its argument's dataset does (``Use.asked``). ``None`` when none declares it."""
+        reading = aggregation_reading(node)
+        if reading is None or self.declares is None or not await self.declares(reading.agg):
+            return None
+        inner = Use()
+        bound = await self._children(reading, use=inner, enclosing=None, window=window)
+        fields, inner.fields = inner.fields, []
+        _merge(use, inner)
+        use.asked.append(Asked(text=text_of(bound), written=text_of(node), node=bound,
+                               outside=enclosing is None or window, window=window, fields=fields, reference=False))
+        return bound
 
     def _list_elements(self, names: Tuple[SqlName, ...], *, written: str, use: Use,
                        enclosing: Optional[str]) -> Optional[DottedRef]:
@@ -691,6 +648,32 @@ class Binder:
             use.fields.append((written, path))
         return path
 
+    async def unread(self, asked: Asked, refusal: Exception) -> Optional[SlayerSqlColumnError]:
+        """The native query's ``refusal`` of ``asked`` as the column error naming it as written; ``None`` when the
+        refusal says more than that nothing has the name."""
+        names, written = asked.names, asked.written
+        if not names:
+            return None
+        if self.source.joined and not asked.qualified and len(names) > 1 and self.datasets is not None:
+            try:
+                await resolve_path(source=self.source, names=names, datasets=self.datasets, element=self.element,
+                                   also=self._also())
+            except SlayerSqlColumnError as described:
+                return described
+        if not isinstance(refusal, UnknownReferenceError):
+            return None
+        member = field_member(source=self.source, names=names, element=self.element)
+        if member is not None:
+            return member
+        if asked.qualified:
+            return unknown_column(self.source, written, name=names[-1].name, among=own_columns(self.source, names))
+        return unknown_column(self.source, written, name=names[-1].name, also=self._also())
+
+    def _also(self) -> List[str]:
+        """The names beside the columns a bare name reads: the select aliases and the model-scoped metrics."""
+        dataset = self.source.dataset
+        return [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
+
     def unknown(self, written: str, *, name: Optional[str] = None,
                 names: Tuple[SqlName, ...] = ()) -> SlayerSqlColumnError:
         """``written`` naming nothing here: a member of the field ``names`` leads with, else guessed among the columns,
@@ -698,9 +681,30 @@ class Binder:
         member = field_member(source=self.source, names=names, element=self.element)
         if member is not None:
             return member
-        dataset = self.source.dataset
-        also = [*self.aliases, *(dataset.model_metrics if dataset is not None else [])]
-        return unknown_column(self.source, written, name=name, also=also)
+        return unknown_column(self.source, written, name=name, also=self._also())
+
+
+def _measure_key(written: str, *, clause: str) -> MeasureTypeError:
+    return MeasureTypeError(construct=written, clause=clause, reason="a measure is no grouping key",
+                            hint="Group by fields; evaluate the measure with AGG in the select list")
+
+
+def settle(use: Use, answers: Sequence[bool], *, clause: str) -> None:
+    """``use`` with each name or call the engine was asked about read as it answered: aggregate-valued, or a row
+    value."""
+    for asked, aggregate in zip(use.asked, answers):
+        if not asked.outside:
+            continue
+        if not aggregate:
+            use.fields += asked.fields if not asked.reference else [(asked.written, asked.node)]
+            continue
+        if clause == _GROUP_BY:
+            raise _measure_key(asked.written, clause=clause)
+        if not asked.window:
+            use.aggregate = True
+        if asked.reference and not asked.alias:
+            use.measures.append(asked.written)
+    use.asked = []
 
 
 def _merge(use: Use, inner: Use) -> None:
@@ -710,6 +714,7 @@ def _merge(use: Use, inner: Use) -> None:
     use.fields += inner.fields
     use.measures += inner.measures
     use.outer += inner.outer
+    use.asked += inner.asked
 
 
 def _walk(node: Any) -> List[Any]:
