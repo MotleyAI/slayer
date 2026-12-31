@@ -528,6 +528,9 @@ class RemedyKind(StrEnum):
     LIST_IN = "list_in"
     LIST_ARGUMENT = "list_argument"
     LIST_ORDER_KEY = "list_order_key"
+    METRIC_AS_DIMENSION = "metric_as_dimension"
+    METRIC_IN_DIMENSION = "metric_in_dimension"
+    METRIC_ALIAS_IN_DIMENSION = "metric_alias_in_dimension"
 
 
 class RemedyReference(BaseModel):
@@ -569,6 +572,8 @@ def _remedy_subject(remedy: Remedy) -> str:
 
 _RAW_ROWS_FINER = ("Name the finer dataset as `population`, declare the hop's cardinality or a covering unique key, or "
                    "set distinct_dimension_values=True (the default).")
+
+_PARTITIONED = "sum(orders.amount, partition_by=orders.city)"
 
 #: Each remedy as a native query object's advice: today's text, byte for byte.
 _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
@@ -633,6 +638,11 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                    f"(...)."),
     RemedyKind.LIST_ARGUMENT: lambda r: f"Read its elements through {_remedy_subject(r)}.value, or use contains / length.",
     RemedyKind.LIST_ORDER_KEY: lambda r: "Order by a scalar field, or by length(...) of the list.",
+    RemedyKind.METRIC_AS_DIMENSION: lambda r: ("List it under metrics instead; or, to group by its value, write its "
+                                               f"aggregate out with partition_by=, e.g. {_PARTITIONED}."),
+    RemedyKind.METRIC_IN_DIMENSION: lambda r: f"Write its aggregate out with partition_by=, e.g. {_PARTITIONED}.",
+    RemedyKind.METRIC_ALIAS_IN_DIMENSION: lambda r: ("Add partition_by= to its aggregate under metrics, or write the "
+                                                     "aggregate out in the dimension with partition_by=."),
 }
 
 

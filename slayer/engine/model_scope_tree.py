@@ -55,15 +55,36 @@ class ModelScope:
     def expanded(self, tree: Any, *, aliases: Sequence[str], chain: Tuple[str, ...] = ()) -> Any:
         """``tree`` with each bare non-alias model-scoped name read as its expression."""
         def expand(ref: Ref | DottedRef) -> Any:
-            if not isinstance(ref, Ref) or (aliases and match_name(name=ref.name, declared=aliases,
-                                                                  quoted=ref.quoted) is not None):
-                return ref
-            metric = self.find(ref.name, quoted=ref.quoted)
-            if metric is not None and ref.evaluated:
-                raise AggArgumentError(expression=canonical_metric_text(ref),
-                                       reason=f"{metric.name!r} is a model-scoped metric")
-            return ref if metric is None else self.tree(metric, chain=chain)
-        return map_refs(tree, expand)
+            metric = self._read(ref=ref, aliases=aliases)
+            return ref if metric is None else self.tree(metric=metric, chain=chain)
+        return map_refs(node=tree, fn=expand)
+
+    def _read(self, ref: Ref | DottedRef, *, aliases: Sequence[str]) -> Optional[ModelScopedMetric]:
+        """The metric ``ref`` reads: a bare non-alias model-scoped name."""
+        if not isinstance(ref, Ref) or (aliases and match_name(name=ref.name, declared=aliases,
+                                                              quoted=ref.quoted) is not None):
+            return None
+        metric = self.find(name=ref.name, quoted=ref.quoted)
+        if metric is not None and ref.evaluated:
+            raise AggArgumentError(expression=canonical_metric_text(ref),
+                                   reason=f"{metric.name!r} is a model-scoped metric")
+        return metric
+
+    def reads(self, text: str, *, aliases: Sequence[str]) -> List[Tuple[str, str]]:
+        """Each bare non-alias model-scoped name ``text`` reads, as written, with the expression it reads as."""
+        try:
+            tree = parse_template(text)
+        except ValueError:
+            return []
+        found: List[Tuple[str, str]] = []
+
+        def note(ref: Ref | DottedRef) -> Any:
+            metric = self._read(ref=ref, aliases=aliases)
+            if metric is not None:
+                found.append((canonical_metric_text(ref), canonical_metric_text(self.tree(metric=metric))))
+            return ref
+        map_refs(node=tree, fn=note)
+        return found
 
     def text(self, text: str, *, aliases: Sequence[str]) -> str:
         """``text`` with each bare non-alias model-scoped name read as its expression; an unparseable text is kept."""

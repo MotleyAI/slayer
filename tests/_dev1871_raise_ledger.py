@@ -436,6 +436,23 @@ ROWS: Tuple[LedgerRow, ...] = (
          message="The aggregate inside the computed dimension must declare the grain it aggregates over with partition_by=, e.g. 'CASE WHEN sum(orders.amount, partition_by=orders.city) > 5000 THEN 1 ELSE 0 END'. Without partition_by the group key is a function of the query's own dimensions and adds no grouping."
          + AT + "…",
          category="checker", family="regroup-roots", user=True, owner="checker"),
+    # Two sites: under a transform, and in the entry's own expression.
+    _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
+         message="The metric … aggregates with no partition_by=, so in a dimension it would aggregate over the query's own dimensions and add no grouping."
+         + AT + "…"
+         + SUGGEST + "…",
+         category="checker", family="regroup-roots", user=True, owner="checker", sites=2),
+    # Under a transform in raw rows: the transform arm's type, the raw-row fix.
+    _row(module=_EE, function="check_computed_dimension", exc="ComputedDimensionError",
+         message="The computed dimension references the metric …, an aggregate, so it cannot be used with distinct_dimension_values=False (raw rows)."
+         + AT + "…"
+         + SUGGEST + "Either remove the metric reference, or set distinct_dimension_values=True (the default) to keep the auto-aggregating behaviour.",
+         category="checker", family="regroup-roots", user=True, owner="checker"),
+    _row(module=_EE, function="check_computed_dimension", exc="DistinctDimensionValuesError",
+         message="The computed dimension references the metric …, an aggregate, so it cannot be used with distinct_dimension_values=False (raw rows)."
+         + AT + "…"
+         + SUGGEST + "Either remove the metric reference, or set distinct_dimension_values=True (the default) to keep the auto-aggregating behaviour.",
+         category="checker", family="positions", user=True, owner="checker"),
     _row(module=_EE, function="check_stage_flatten_collision", exc="NameCollisionError",
          message="Stage field name collision on …: two projected fields… flatten to the same downstream name."
          + SUGGEST + "Give one an explicit alias to disambiguate.",

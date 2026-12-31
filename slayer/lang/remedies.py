@@ -81,6 +81,11 @@ _SQL_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                           f"{r.reference(index=1, default='<field>')} to GROUP BY, or compute it in an "
                                           f"earlier CTE or subquery."),
     RemedyKind.NON_CELL_KEYS: lambda r: f"Or: {_subject(r)}.",
+    RemedyKind.METRIC_AS_DIMENSION: lambda r: ("Select it outside GROUP BY; or, to group by its value, write its "
+                                               "aggregate out with partition_by=."),
+    RemedyKind.METRIC_IN_DIMENSION: lambda r: "Write its aggregate out with partition_by=.",
+    RemedyKind.METRIC_ALIAS_IN_DIMENSION: lambda r: ("Add partition_by= to its aggregate in the select list, or write "
+                                                     "the aggregate out in the grouping key with partition_by=."),
 }
 
 #: Each list remedy as a statement's fix, the list's elements read as the element alias given.
@@ -102,10 +107,20 @@ _SQL_LIST_REMEDIES: dict[RemedyKind, Callable[[Remedy, str], str]] = {
     RemedyKind.RAW_ROWS_LIST: lambda r, e: f"Read its elements as rows: {_unnest(r, e)}, then read {e}; or {_RAW_ROWS}.",
 }
 
-#: A refusal's summary in a statement's terms, by the remedy it carries.
-_SQL_SUMMARIES: dict[RemedyKind, Callable[[Remedy], str]] = {
+def _ungrained_key(remedy: Remedy) -> str:
+    return (f"The metric {_subject(remedy)} aggregates with no partition_by=, so as a grouping key it would aggregate "
+            f"over the statement's own grouping keys and add no grouping.")
+
+
+#: A refusal's summary in a statement's terms, by the remedy it carries; ``None`` keeps the refusal's own.
+_SQL_SUMMARIES: dict[RemedyKind, Callable[[Remedy], Optional[str]]] = {
     RemedyKind.RAW_ROWS_LIST: lambda r: (f"A row-level read of the elements of the list {_subject(r)} would repeat the "
                                          f"rows it is read beside."),
+    RemedyKind.RAW_ROWS_NO_REFERENCE: lambda r: (f"The statement lists rows, so it cannot read the metric "
+                                                 f"{_subject(r)}, an aggregate.") if r.references else None,
+    RemedyKind.METRIC_AS_DIMENSION: _ungrained_key,
+    RemedyKind.METRIC_IN_DIMENSION: _ungrained_key,
+    RemedyKind.METRIC_ALIAS_IN_DIMENSION: _ungrained_key,
 }
 
 
@@ -242,7 +257,7 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
         text=_written(ref, conversion=conversion, stage=stage, entry=entry), conversion=conversion))
                 for r in getattr(error, "remedies", [])]
     fix = remedies_text(remedies, lambda r: remedy_sql(r, element=conversion.element)) if remedies else error.suggestion
-    summary = next((_SQL_SUMMARIES[r.kind](r) for r in remedies if r.kind in _SQL_SUMMARIES), None)
+    summary = next((s for r in remedies if r.kind in _SQL_SUMMARIES and (s := _SQL_SUMMARIES[r.kind](r))), None)
     return error.restated(location=place, suggestion=fix,
                           summary=summary or _respelled(text=error.summary, conversion=conversion))
 
