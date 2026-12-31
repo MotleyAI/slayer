@@ -541,6 +541,19 @@ A bare name such as `amount_sum` reads a column of the query. A path reads a fie
 SLayer keeps your fields as written. It works out the query's columns again on every save. A field with no
 `expression` is refused, because the columns come from the query.
 
+SLayer also works out its keys, so other datasets can join to it:
+
+| Last stage | Key |
+|------------|-----|
+| Groups, as `dimensions` with metrics do | The grouped columns. |
+| Returns raw rows of one dataset | Each key of that dataset whose columns it returns unchanged. |
+| Returns raw rows of a join | The keys of the aliases that tell its rows apart. A to-one join keeps the first alias's key. |
+
+A key you declare must be one of these. A cast or other expression over a column drops each key that uses it, and so
+does a field of your own that takes the column's name. A join that can repeat rows drops each key that does not tell
+its rows apart. The save then says which column or join
+stops a declared key, and in which stage.
+
 ### Variables in dataset SQL
 
 A `{name}` in a dataset's SQL is filled in when a query runs. It works in:

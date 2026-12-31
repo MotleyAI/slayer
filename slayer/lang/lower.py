@@ -722,7 +722,7 @@ class Lowering:
         if isinstance(query.body, SqlSelect):
             return await _SelectLowering(self, query, scope=scope, top=top, outer=outer, outermost=outermost,
                                          stage=stage).run()
-        return await self.compound(query, scope=scope, top=top)
+        return await self.compound(query, scope=scope, top=top, stage=stage)
 
     async def ctes(self, query: SqlQuery, *, scope: Tuple[_Cte, ...]) -> Tuple[_Cte, ...]:
         """``scope`` plus ``query``'s CTEs, each lowered once, in ``WITH`` order."""
@@ -996,9 +996,9 @@ class Lowering:
         self.written += native.provenance(chosen)
         return chosen
 
-    def entry_stage(self, entry: Dict[str, Any]) -> str:
-        """``entry``, a native query object, as a stage."""
-        name = self.fresh_stage(None)
+    def entry_stage(self, entry: Dict[str, Any], *, name: Optional[str] = None) -> str:
+        """``entry``, a native query object, as a stage named ``name`` or ``sql_stage_<n>``."""
+        name = self.fresh_stage(name)
         self.stages.append({"name": name, **entry})
         return name
 
@@ -1018,8 +1018,10 @@ class Lowering:
         return self.stage(native), keys
 
     # ---- set operations ------------------------------------------------------------
-    async def compound(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> Lowered:
-        """A set operation or a parenthesised body, with ``query``'s ordering and row limits over its result."""
+    async def compound(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool,
+                       stage: Optional[str] = None) -> Lowered:
+        """A set operation or a parenthesised body, with ``query``'s ordering and row limits over its result, as the
+        stage ``stage`` names (a CTE's) when it is one."""
         if any(o.nulls == "default" for o in query.order_by):
             self.extension_reading("NULLS DEFAULT", _ORDER_BY)
         body = query.body
@@ -1027,9 +1029,9 @@ class Lowering:
             left = await self.set_input(body.left, scope=scope, outermost=top, operator=_operator(body))
             right = await self.set_input(body.right, scope=scope, outermost=top, operator=_operator(body))
             entry: Dict[str, Any] = {"operation": body.op.lower(), "all": body.all, "inputs": [left[0], right[0]]}
-            return self.combined(entry, names=left[1], keys=left[2], query=query, top=top)
-        stage, names, keys = await self.set_input(body, scope=scope, outermost=top, operator="a query body")
-        return self.combined(self.over(stage, keys), names=names, keys=keys, query=query, top=top)
+            return self.combined(entry, names=left[1], keys=left[2], query=query, top=top, stage=stage)
+        read, names, keys = await self.set_input(body, scope=scope, outermost=top, operator="a query body")
+        return self.combined(self.over(read, keys), names=names, keys=keys, query=query, top=top, stage=stage)
 
     @staticmethod
     def over(stage: str, keys: Sequence[str]) -> Dict[str, Any]:
@@ -1038,8 +1040,9 @@ class Lowering:
             {"field": text_of(DottedRef(parts=(stage, k))), "alias": k} for k in keys]).dump()
 
     def combined(self, entry: Dict[str, Any], *, names: List[str], keys: List[str], query: SqlQuery,
-                 top: bool) -> Lowered:
-        """``entry`` ordered and limited as ``query`` says: the final entry at the top, else a stage."""
+                 top: bool, stage: Optional[str] = None) -> Lowered:
+        """``entry`` ordered and limited as ``query`` says: the final entry at the top, else a stage named ``stage``
+        when given."""
         names = result_names(names) if top else names
         order = [self.set_order(item, names=names, keys=keys) for item in query.order_by]
         entry = {**entry, **({"order": order} if order else {})}
@@ -1048,7 +1051,7 @@ class Lowering:
                 entry[key] = value
         if top:
             return entry, [OutputColumn(name=n, position=i) for i, n in enumerate(names)]
-        return None, _stage_source(self.entry_stage(entry), names=names, keys=keys)
+        return None, _stage_source(self.entry_stage(entry, name=stage), names=names, keys=keys)
 
     async def set_input(self, body: Any, *, scope: Tuple[_Cte, ...], outermost: bool,
                         operator: str) -> Tuple[str, List[str], List[str]]:

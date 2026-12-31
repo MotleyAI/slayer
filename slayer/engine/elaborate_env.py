@@ -164,7 +164,9 @@ from slayer.ir.planned import MaskTyping
 from slayer.ir.elaborated import (
     AttachedConstituent, ConjunctTyping, ElaboratedQuery, ExpressionEntry, PositionVerdict, Term,
 )
-from slayer.ir.bound import BoundFilter, DeclaredMetric, OrderSpec, WholeListRead, bound_filter_from_key
+from slayer.ir.bound import (
+    BoundFilter, DeclaredMetric, NameKind, NameRead, OrderSpec, WholeListRead, bound_filter_from_key,
+)
 from slayer.ir.prebound import ModePolicy, PreboundQuery
 from slayer.ir.terms import (
     Aggregate,
@@ -970,8 +972,35 @@ def _entry(
 
 
 
-def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Optional[QueryPart] = None) -> None:  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
-    """Grain rules for one computed dimension; ``part`` defaults to the dimension ``name``."""
+def _read_behind(aggregates: Sequence[AggregateKey], *, reads: Sequence[NameRead]) -> Optional[NameRead]:
+    """The first of ``reads`` whose key holds one of ``aggregates``."""
+    wanted = set(aggregates)
+    return next((r for r in reads if any(k in wanted for k in walk_value_keys(r.key))), None)
+
+
+def _reference(read: NameRead) -> List[RemedyReference]:
+    return [RemedyReference(native=read.spelling, field=True)]
+
+
+def _named(read: NameRead) -> str:
+    return f"{'aliased ' if read.kind is NameKind.METRIC_ALIAS else ''}{read.spelling!r}"
+
+
+def _name_fix(read: NameRead, *, nested: bool) -> List[Remedy]:
+    """The fix of an ungrained aggregate that entered a dimension through the reference ``read``, ``nested`` in a
+    transform or not."""
+    if read.kind is NameKind.METRIC_ALIAS:
+        kind = RemedyKind.METRIC_ALIAS_IN_DIMENSION
+    else:
+        kind = RemedyKind.METRIC_IN_DIMENSION if nested or not read.whole else RemedyKind.METRIC_AS_DIMENSION
+    return [Remedy(kind=kind, references=_reference(read))]
+
+
+def check_computed_dimension(  # NOSONAR(S3776) — sequential fail-closed guard checks over one shared walk (all_keys / transforms / inner_aggs); each arm raises its own contract error, and extracting them scatters the shared state and the ordered narrative.
+    *, name, bound, distinct_dimension_values, part: Optional[QueryPart] = None, reads: Sequence[NameRead] = (),
+) -> None:
+    """Grain rules for one computed dimension; ``part`` defaults to the dimension ``name``. An aggregate that entered
+    through one of ``reads`` is refused by that reference."""
     part = part or QueryPart(kind=PartKind.DIMENSIONS, name=name)
     all_keys = list(walk_value_keys(bound.value_key))
     transforms = [k for k in all_keys if isinstance(k, TransformKey)]
@@ -989,6 +1018,20 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Op
             )
         ungrained = [a for a in inner_aggs if a.partition_keys is None and not is_ranked_over_cells(a)]
         if ungrained:
+            read = _read_behind(aggregates=ungrained[:1], reads=reads)
+            if read is not None and not distinct_dimension_values:
+                # Raw rows refuse any aggregate, so partition_by= is no fix here.
+                raise ComputedDimensionError(
+                    summary=f"The computed dimension references the metric {read.spelling!r}, an aggregate, so it "
+                    "cannot be used with distinct_dimension_values=False (raw rows).",
+                    part=part, remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_REFERENCE, references=_reference(read))],
+                )
+            if read is not None:
+                raise ComputedDimensionError(
+                    summary=f"The metric {_named(read)} aggregates with no partition_by=, so in a dimension it would "
+                    "aggregate over the query's own dimensions and add no grouping.",
+                    part=part, remedies=_name_fix(read=read, nested=True),
+                )
             raise ComputedDimensionError(
                 summary=f"The aggregate '{ungrained[0].agg}"
                 f"({dotted_key_display(ungrained[0].source)})' inside the transform in the "
@@ -1001,6 +1044,13 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Op
     if not aggs:
         return  # row-level
     if not distinct_dimension_values:
+        read = _read_behind(aggregates=aggs, reads=reads)
+        if read is not None:
+            raise DistinctDimensionValuesError(
+                summary=f"The computed dimension references the metric {read.spelling!r}, an aggregate, so it cannot "
+                "be used with distinct_dimension_values=False (raw rows).",
+                part=part, remedies=[Remedy(kind=RemedyKind.RAW_ROWS_NO_REFERENCE, references=_reference(read))],
+            )
         raise DistinctDimensionValuesError(
             summary="The computed dimension references an aggregate, so it cannot "
             "be used with distinct_dimension_values=False (raw rows).",
@@ -1011,6 +1061,13 @@ def check_computed_dimension(*, name, bound, distinct_dimension_values, part: Op
     for agg in aggs:
         # A first / last over an aggregate is typed by its operand (semantics Axiom 5).
         if agg.partition_keys is None and not is_ranked_over_cells(agg):
+            read = _read_behind(aggregates=[agg], reads=reads)
+            if read is not None:
+                raise ComputedDimensionError(
+                    summary=f"The metric {_named(read)} aggregates with no partition_by=, so in a dimension it would "
+                    "aggregate over the query's own dimensions and add no grouping.",
+                    part=part, remedies=_name_fix(read=read, nested=False),
+                )
             raise ComputedDimensionError(
                 summary="The aggregate inside the computed dimension must declare "
                 "the grain it aggregates over with partition_by=, e.g. "
