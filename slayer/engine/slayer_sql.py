@@ -115,11 +115,14 @@ class StorageCatalog:
         if resolution is not None:
             dataset = table_of(resolution)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
-        model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
-                         if declared and m.semantic_model == model.name]
-        found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
+        scoped = [m for m in await self.storage.list_model_scoped_metrics(model.data_source)
+                  if declared and m.semantic_model == model.name]
+        found = catalog_dataset(dataset, model=model.name, data_source=model.data_source,
+                                model_metrics=[m.name for m in scoped],
                                 targets=await self._targets(dataset, data_source=model.data_source, peers=peers),
                                 datasets=peers)
+        found = found.model_copy(update={"model_metric_expressions": {
+            m.name: text for m in scoped if (text := portable_text(m.expression)) is not None}})
         found = found.model_copy(update={"measures": await self._aggregating(dataset, found.measures, peers=peers)})
         if resolution is not None:
             heads = table_paths(resolution)
@@ -200,7 +203,7 @@ class StorageCatalog:
                                    datasets=peers)
         heads = [r.name or r.to for r in native.relationships or []]
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads], "measures": await self._aggregating(
-            extended, overlaid.measures, peers=peers)})
+            extended, overlaid.measures, peers=peers), "model_metric_expressions": dataset.model_metric_expressions})
 
     def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
         return list(stage_names(SlayerQuery.model_validate(query), among=[query_list_entry(s) for s in stages],

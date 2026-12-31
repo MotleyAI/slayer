@@ -62,6 +62,8 @@ class CatalogDataset(BaseModel):
     measures: List[CatalogMeasure] = []
     paths: List[str] = []
     model_metrics: List[str] = []
+    #: Each model-scoped metric with a portable formula: that formula.
+    model_metric_expressions: Dict[str, str] = {}
     #: Each field in order, as discovery lists it.
     listed: List[CatalogField] = []
     relationships: List[CatalogRelationship] = []

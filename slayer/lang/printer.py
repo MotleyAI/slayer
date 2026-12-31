@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+import re
+from typing import Any, Awaitable, Dict, List, Optional, Sequence, Set, Tuple, overload
 
 from pydantic import BaseModel
 
-from slayer.core.errors import UnsupportedSlayerSqlError
+from slayer.core.errors import SlayerSqlSyntaxError, UnsupportedSlayerSqlError
+from slayer.core.enums import CAST_TYPES, DataType
 from slayer.core.models import DatasetRelationship
 from slayer.core.query import SetQuery, SlayerQuery, fill_call_parts, query_list_entry
 from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
-    GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
-    SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings,
-    canonical_metric_text, parse_expr, render_statement, walk_parsed,
+    GroupingElement, JoinedTable, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
+    SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, canonical_metric_text,
+    Cast, Literal, ScalarCall, call_spans, parse_expr, parse_statement, reference_spans, render_statement,
+    statement_parameters, walk_parsed,
 )
 from slayer.lang.bind import partitioned
+from slayer.lang.catalog import CatalogDataset, CatalogResolver
 
 QueryInput = SlayerQuery | Dict[str, Any]
 _DEFAULTS = {k: f.get_default(call_default_factory=True) for k, f in SlayerQuery.model_fields.items()}
@@ -25,20 +29,187 @@ _RELATIONSHIP_KEYS = ("join_type", "cardinality", "trusted", "description", "met
 _METRIC_KEYS = (("label", "label"), ("description", "description"), ("datatype", "type"), ("meta", "meta"))
 
 
-def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput]) -> str:
+@overload
+def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput], *, catalog: None = None) -> str: ...
+
+
+@overload
+def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput], *,
+                  catalog: CatalogResolver) -> Awaitable[str]: ...
+
+
+def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput], *,
+                  catalog: Optional[CatalogResolver] = None) -> str | Awaitable[str]:
     """``query_or_stages`` (a query, its dict form, or stages with the final query last) as one SLayer SQL statement;
-    an invalid query fails with its own validation error."""
+    an invalid query fails with its own validation error. Given a ``catalog`` (awaited then), each name ``FROM`` would
+    capture is written out as what the query reads it as."""
+    dumps = _dumps(query_or_stages)
+    if catalog is None:
+        return _statement(dumps, readings=[_Reading()] * len(dumps))
+    return _printed_with(dumps, catalog=catalog)
+
+
+async def _printed_with(dumps: List[Dict[str, Any]], *, catalog: CatalogResolver) -> str:
+    readings = [await _reading(d, stages=dumps[:i], catalog=catalog) for i, d in enumerate(dumps)]
+    return _statement(dumps, readings=readings)
+
+
+def _dumps(query_or_stages: QueryInput | Sequence[QueryInput]) -> List[Dict[str, Any]]:
+    """The queries as JSON dumps in the order they print; a set query is refused."""
     stages = list(query_or_stages) if isinstance(query_or_stages, (list, tuple)) else [query_or_stages]
     queries = [query_list_entry(s) for s in stages]
     set_query = next((q for q in queries if isinstance(q, SetQuery)), None)
     if set_query is not None:  # DEV-2570 prints set queries.
         raise UnsupportedSlayerSqlError(construct=set_query.operator, reason="printing a set query")
-    dumps = _reading_order([q.model_dump(mode="json") for q in queries])
-    staged = len(dumps) > 1
-    ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_query(d, top=False, staged=True))
-            for i, d in enumerate(dumps[:-1], start=1)]
-    final = _query(dumps[-1], top=True, staged=staged)
+    return _reading_order([q.model_dump(mode="json") for q in queries])
+
+
+def _statement(dumps: List[Dict[str, Any]], *, readings: List["_Reading"]) -> str:
+    ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_query(d, top=False, reading=r))
+            for i, (d, r) in enumerate(zip(dumps[:-1], readings), start=1)]
+    final = _query(dumps[-1], top=True, reading=readings[-1])
     return render_statement(final.model_copy(update={"ctes": tuple(ctes)}))
+
+
+class _Reading(BaseModel):
+    """What the catalog says of one query's names: each bare name ``FROM`` would capture that the query reads as
+    something else, folded, with that thing written out; each dataset name an alias hides, folded, with the alias
+    whose path reaches it."""
+
+    names: Dict[str, str] = {}
+    hidden: Dict[str, str] = {}
+
+    def written_out(self, text: str, *, own: Optional[str] = None) -> str:
+        """``text`` with each such name written out; ``own`` is the entry's own name, which it never reads."""
+        if not self.names and not self.hidden:
+            return text
+        try:
+            tree, spans = reference_spans(text)
+        except ValueError:
+            return text
+        edits: List[Tuple[int, int, str]] = []
+        for node in walk_parsed(tree):
+            span = spans.get(id(node))
+            if span is None:
+                continue
+            if isinstance(node, Ref) and not node.evaluated:
+                name = node.name if node.quoted else node.name.casefold()
+                found = next((w for n, w in self.names.items() if (n == name if node.quoted else n.casefold() == name)
+                              and (own is None or n.casefold() != own.casefold())), None)
+                if found is not None:
+                    whole = span == (0, len(text.rstrip()))
+                    edits.append((*span, found if whole else _grouped(found)))
+            elif isinstance(node, DottedRef) and node.parts[0].casefold() in self.hidden:
+                alias = self.hidden[node.parts[0].casefold()]
+                edits.append((span[0], span[0], f"{alias}."))
+        for start, end, new in sorted(edits, reverse=True):
+            text = f"{text[:start]}{new}{text[end:]}"
+        return text
+
+
+async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> _Reading:
+    """What ``catalog`` says of ``dump``'s names, it written over the earlier ``stages``."""
+    columns, scoped, hidden = await _from(dump.get("population"), stages=stages, catalog=catalog)
+    if not columns and not hidden:
+        return _Reading()
+    declared = _declared(dump, stages=stages, catalog=catalog)
+    names: Dict[str, str] = {}
+    for name, text in [*declared, *scoped.items()]:
+        if name.casefold() in columns and not any(n.casefold() == name.casefold() for n in names):
+            names[name] = text
+    plain = _Reading(hidden=hidden)
+    for _ in range(len(names)):  # a declaration reading another is written out through it
+        names = {n: _Reading(names=names, hidden=hidden).written_out(t, own=n) for n, t in names.items()}
+    return plain.model_copy(update={"names": names})
+
+
+def _grouped(text: str) -> str:
+    """``text`` as an operand: parenthesised unless it is one term."""
+    tree = _parsed(text)
+    one = isinstance(tree, (Ref, DottedRef, AggCall, AggOf, TransformCall, WindowCall, ScalarCall, Cast, Literal))
+    return text if one else f"({text})"
+
+
+def _declared(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> List[Tuple[str, str]]:
+    """Each name ``dump``'s entries declare, with the expression it reads (a declared type as a cast to it)."""
+    printed = _Printed(dump, top=True)
+    entries = [*((d, d["field"]) for d in printed.dimensions),
+               *((t, f"date_trunc('{t['granularity']}', {t['field']})") for t in printed.time_dimensions),
+               *((m, m["metric"]) for m in printed.metrics)]
+    try:
+        names = catalog.stage_columns({k: v for k, v in dump.items() if k not in ("filters", "order", "limit",
+                                                                                   "offset", "name")},
+                                      stages=list(stages))
+    except Exception:  # noqa: BLE001 — a query naming nothing the catalog knows declares no name it reads
+        names = []
+    out: List[Tuple[str, str]] = []
+    for (entry, text), name in zip(entries, names if len(names) == len(entries) else [None] * len(entries)):
+        declared = entry.get("alias") or name
+        tree = _parsed(text)
+        if declared is None or (isinstance(tree, Ref) and tree.name.casefold() == declared.casefold()):
+            continue  # an entry naming a model-scoped metric declares no name of its own
+        typed = CAST_TYPES.get(DataType(entry["datatype"])) if entry.get("datatype") else None
+        out.append((declared, f"CAST({text} AS {typed})" if typed is not None else text))
+    return out
+
+
+async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: CatalogResolver
+                ) -> Tuple[Set[str], Dict[str, str], Dict[str, str]]:
+    """The folded column names of ``population``'s relations, the model-scoped metrics its dataset reads with their
+    formulas, and each dataset name an alias of it hides with the alias whose path reaches that dataset."""
+    if population is None:
+        return set(), {}, {}
+    if isinstance(population, str):
+        stage = next((s for s in stages if s.get("name") == population), None)
+        if stage is not None:
+            earlier = stages[:stages.index(stage)]
+            return {c.casefold() for c in catalog.stage_columns(stage, stages=earlier)}, {}, {}
+        dataset = await _dataset(population, catalog=catalog)
+        if dataset is None:
+            return set(), {}, {}
+        return _columns(dataset), dict(dataset.model_metric_expressions), {}
+    operands: List[Tuple[str, str]] = []
+    _operands(population, out=operands)
+    columns: Set[str] = set()
+    read: Dict[str, CatalogDataset] = {}
+    for name, alias in operands:
+        stage = next((s for s in stages if s.get("name") == name), None)
+        if stage is not None:
+            columns |= {c.casefold() for c in catalog.stage_columns(stage, stages=stages[:stages.index(stage)])}
+            continue
+        dataset = await _dataset(name, catalog=catalog)
+        if dataset is not None:
+            columns |= _columns(dataset)
+            read[alias] = dataset
+    hidden: Dict[str, str] = {}
+    for name, alias in operands:
+        if alias.casefold() == name.casefold() or name in {s.get("name") for s in stages}:
+            continue
+        reaching = [a for a, d in read.items() if any(name.casefold() in (e.to.casefold(), e.name.casefold())
+                                                      for e in d.traversal)]
+        if len(reaching) == 1:
+            hidden[name.casefold()] = reaching[0]
+    return columns, {}, hidden
+
+
+def _operands(relation: Dict[str, Any], *, out: List[Tuple[str, str]]) -> None:
+    """Each dataset or stage operand of joined ``relation`` with its alias, in order."""
+    out.append((relation["dataset"], relation.get("alias") or relation["dataset"]))
+    for step in relation.get("joins") or []:
+        if step.get("relation") is not None:
+            _operands(step["relation"], out=out)
+        elif step.get("dataset") is not None:
+            out.append((step["dataset"], step.get("alias") or step["dataset"]))
+
+
+def _columns(dataset: CatalogDataset) -> Set[str]:
+    return {*(f.casefold() for f in dataset.fields), *(m.name.casefold() for m in dataset.measures)}
+
+
+async def _dataset(name: str, *, catalog: CatalogResolver) -> Optional[CatalogDataset]:
+    """The one dataset bare ``name`` names in ``catalog``, if any."""
+    found = [m for m in await catalog.models() if not m.alias and name in m.datasets]
+    return await catalog.dataset(model=found[0], name=name) if len(found) == 1 else None
 
 
 def _reading_order(dumps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -76,10 +247,19 @@ def _ordinals(keys: int) -> GroupBy:
 
 
 def _parsed(text: str) -> Any:
+    """``text``'s tree: as a native query reads it, else (a placeholder standing where a literal is checked) as the
+    statement it prints as reads it; ``None`` when neither reads it."""
     try:
         return parse_expr(text)
-    except ValueError:  # unreadable here: printed as written, read natively
+    except ValueError:
+        pass
+    try:
+        statement = parse_statement(f"SELECT {statement_parameters(text)}")
+    except SlayerSqlSyntaxError:
         return None
+    body = statement.body if isinstance(statement, SqlQuery) else None
+    item = body.items[0] if isinstance(body, SqlSelect) and len(body.items) == 1 else None
+    return item.expr.tree if item is not None and item.expr is not None else None
 
 
 def _options(fields: List[Tuple[str, Any]]) -> Optional[SqlOptions]:
@@ -117,8 +297,10 @@ def _fill_field(values: str) -> SqlExpr:
 class _Printed:
     """One query's select items, clauses and settings, read off its JSON dump."""
 
-    def __init__(self, dump: Dict[str, Any]) -> None:
+    def __init__(self, dump: Dict[str, Any], *, top: bool, reading: Optional[_Reading] = None) -> None:
         self.dump = dump
+        self.top = top
+        self.reading = reading or _Reading()
         dims = [_unfilled(_entry(value=d, key="field")) for d in dump.get("dimensions") or []]
         tds = [_unfilled(t) for t in dump.get("time_dimensions") or []]
         self.dimensions = [d for d, _ in dims]
@@ -133,49 +315,43 @@ class _Printed:
         return [*(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
                 *(m["metric"] for m in self.metrics), *self.filters, *(o["field"] for o in self.order)]
 
-    def native_names(self) -> bool:
-        """Whether SQL scoping could read a name otherwise than the native query does."""
-        if self.dump.get("ontology"):
-            return True
-        named = {*(e.get("alias") for e in [*self.dimensions, *self.time_dimensions, *self.metrics]),
-                 *(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
-                 *(m["metric"] for m in self.metrics)}
-        if any(o["field"] not in named for o in self.order):
-            return True
-        for text in self.texts():
-            tree = _parsed(text)
-            if tree is None or binds_in_strings(text):
-                return True
-            windows = {id(n.function) for n in walk_parsed(tree) if isinstance(n, WindowCall)}
-            if any(isinstance(n, (Ref, Placeholder)) or _nested_aggregate(n, windows) for n in walk_parsed(tree)):
-                return True
-        return False
-
-    @property
-    def joined(self) -> bool:
-        """Over a joined population: each aggregation prints as ``AGG`` of it (lang/printer)."""
-        return isinstance(self.dump.get("population"), dict)
-
-    def counted(self, text: str) -> str:
-        return _counted_once(text) if self.joined else text
-
     def items(self) -> List[SelectItem]:
-        items = [self.item(d["field"], d, [("label", d.get("label")),
-                                           ("dimension", True if isinstance(_parsed(d["field"]), DateTrunc) else None)])
-                 for d in self.dimensions]
+        aliases = self.stage_aliases()
+        out = self.reading.written_out
+        items = [self.item(out(d["field"], own=d.get("alias")), d,
+                           [("label", d.get("label")),
+                            ("dimension", True if isinstance(_parsed(d["field"]), DateTrunc) else None)],
+                           alias=aliases.get(i))
+                 for i, d in enumerate(self.dimensions)]
         items += [self.item(f"date_trunc('{t['granularity']}', {t['field']})", t,
                             [("label", t.get("label")), ("date_range", t.get("date_range"))])
                   for t in self.time_dimensions]
-        items += [self.item(self.counted(_metric_text(m["metric"])), m,
+        items += [self.item(_counted_once(out(m["metric"], own=m.get("alias"))), m,
                             [(key, m.get(field)) for field, key in _METRIC_KEYS])
                   for m in self.metrics]
         return items
 
+    def stage_aliases(self) -> Dict[int, str]:
+        """In a stage that is not the final query, each unaliased dimension whose column name another shares: the
+        name a later stage reads it by."""
+        if self.top:
+            return {}
+        population = self.dump.get("population")
+        names: Dict[int, Tuple[str, str]] = {}
+        for i, d in enumerate(self.dimensions):
+            tree = _parsed(d["field"]) if not d.get("alias") else None
+            if isinstance(tree, DottedRef) and not tree.evaluated and tree.parts[-1] != "*":
+                parts = tree.parts[1:] if tree.parts[0] == population else tree.parts
+                names[i] = (tree.parts[-1].casefold(), "__".join(parts))
+        shared = [column for column, _ in names.values()]
+        return {i: flat for i, (column, flat) in names.items() if shared.count(column) > 1}
+
     @staticmethod
-    def item(text: str, entry: Dict[str, Any], options: List[Tuple[str, Any]]) -> SelectItem:
-        alias = entry.get("alias")
+    def item(text: str, entry: Dict[str, Any], options: List[Tuple[str, Any]],
+             alias: Optional[str] = None) -> SelectItem:
+        alias = entry.get("alias") or alias
         order = {k: i for i, k in enumerate(ITEM_OPTION_KEYS)}
-        return SelectItem(expr=_expr(text), alias=SqlName(name=alias) if alias else None,
+        return SelectItem(expr=_expr(statement_parameters(text)), alias=SqlName(name=alias) if alias else None,
                           options=_options(sorted(options, key=lambda kv: order[kv[0]])))
 
     def clauses(self) -> Tuple[Optional[SqlExpr], Optional[SqlExpr], Optional[SqlExpr]]:
@@ -184,15 +360,15 @@ class _Printed:
         others."""
         windowed = any(_window_over_aggregates(t) for t in map(_parsed, self.texts()) if t is not None)
         clauses: Dict[str, List[str]] = {"where": [], "having": [], "qualify": []}
-        for text in self.filters:
+        for text in map(self.reading.written_out, self.filters):
             tree = _parsed(text)
             wrapped = _is_bool(tree, "and") or (_is_bool(tree, "or") and len(self.filters) > 1)
-            printed = self.counted(text)
+            printed = statement_parameters(_counted_once(text))
             clauses[_clause(tree, windowed=windowed)].append(f"({printed})" if wrapped else printed)
         where, having, qualify = (_expr(" AND ".join(c)) if c else None for c in clauses.values())
         return where, having, qualify
 
-    def group_by(self, *, native_names: bool) -> Optional[GroupBy]:
+    def group_by(self) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
         if keys and any(self.fills):
             texts = [*(d["field"] for d in self.dimensions),
@@ -203,26 +379,30 @@ class _Printed:
                                                      fill_field=None if fill[0] is None else _fill_field(fill[0]))
                 for i, (text, fill) in enumerate(zip(texts, self.fills), start=1)))
         if not self.metrics:
-            # Under native_names an aggregate-looking dimension reads as a metric unless grouped by.
-            pinned = native_names and any(_looks_aggregate(_parsed(d["field"])) for d in self.dimensions)
-            return _ordinals(keys) if pinned else None
+            return None
         if keys:
             return _ordinals(keys)
-        unread = not all(_looks_aggregate(_parsed(_metric_text(m["metric"]))) for m in self.metrics)
+        unread = not all(_looks_aggregate(_parsed(self.reading.written_out(m["metric"], own=m.get("alias"))))
+                         for m in self.metrics)
         return GroupBy() if unread else None
 
     def order_by(self) -> Tuple[SqlOrderItem, ...]:
-        return tuple(SqlOrderItem(expr=_expr(self.counted(o["field"])), descending=o.get("direction") == "desc",
+        return tuple(SqlOrderItem(expr=_expr(statement_parameters(_counted_once(self.ordered(o["field"])))),
+                                  descending=o.get("direction") == "desc",
                                   nulls=o.get("nulls") or "default") for o in self.order)
 
-    def settings(self, *, top: bool, native_names: bool) -> Optional[SqlOptions]:
+    def ordered(self, field: str) -> str:
+        """An order key with its names written out, save one that is a bare name: ``ORDER BY`` reads an alias
+        first."""
+        return field if isinstance(_parsed(field), Ref) else self.reading.written_out(field)
+
+    def settings(self) -> Optional[SqlOptions]:
         """Every setting not at its default, ``name`` on the outermost query only."""
         fields: List[Tuple[str, Any]] = []
         for key in SETTING_KEYS:
             value = self.dump.get(key)
-            if key == "native_names":
-                value = True if native_names else None
-            elif key == "distinct_dimension_values" or (key == "name" and not top) or value == _DEFAULTS.get(key):
+            if key not in _DEFAULTS or key == "distinct_dimension_values" or (key == "name" and not self.top) \
+                    or value == _DEFAULTS.get(key):
                 value = None
             fields.append((key, value))
         return _options(fields)
@@ -295,29 +475,85 @@ def _operand(name: str, alias: Optional[str]) -> TableName:
     return TableName(parts=(SqlName(name=name),), alias=SqlName(name=alias) if alias and alias != name else None)
 
 
-def _nested_aggregate(node: Any, windows: Set[int]) -> bool:
-    """An aggregate whose argument holds an aggregate; a window's function, which SQL reads alike, is none."""
-    return isinstance(node, AggCall) and id(node) not in windows and any(
-        _aggregating(n) for n in list(walk_parsed(node))[1:])
-
-
 #: Stands for the ``i``-th aggregation call while the rest of an expression prints.
 _MARK = "zzslayeragg{}"
 
 
 def _counted_once(text: str) -> str:
-    """``text`` with each outermost aggregation call as ``AGG(<call>)``, a window over one staying outside it: its
-    count-once spelling over a joined population."""
+    """``text`` with each outermost aggregation call as ``AGG(<call>)``, a window over one and a transform of one
+    staying outside it; a per-partition aggregate is a row value, left as written. The rest is copied as written."""
     tree = _parsed(text)
     if tree is None or isinstance(tree, (Ref, DottedRef)):
         return text
+    calls: List[AggCall] = []
+    _marked(tree, calls, mark=_MARK)
+    if not calls:
+        return text
+    spans = _call_spans(text, calls)
+    if spans is None:
+        return _rendered(text, tree)
+    for start, end in sorted(spans, reverse=True):
+        text = f"{text[:start]}AGG({text[start:end]}){text[end:]}"
+    return text
+
+
+_FILTER = re.compile(r"\s*FILTER\s*\(", re.IGNORECASE)
+
+
+def _call_spans(text: str, calls: List[AggCall]) -> Optional[List[Tuple[int, int]]]:
+    """Where each of ``calls`` is written in ``text``, its ``FILTER`` clause included; ``None`` when one is not
+    found."""
+    spans = sorted(call_spans(text), key=lambda c: c.start)
+    out: List[Tuple[int, int]] = []
+    for call in calls:
+        wanted = canonical_metric_text(call.model_copy(update={"filter": None}))
+        found = next((c for c in spans if not any(s <= c.start < e for s, e in out)
+                      and _same_call(text[c.start:c.end], wanted)), None)
+        if found is None:
+            return None
+        end = found.end
+        clause = _FILTER.match(text, end) if call.filter is not None else None
+        if clause is not None:
+            end = _closing(text, clause.end() - 1)
+            if end is None:
+                return None
+        out.append((found.start, end))
+    return out
+
+
+def _same_call(written: str, wanted: str) -> bool:
+    try:
+        return canonical_metric_text(parse_expr(written)) == wanted
+    except ValueError:
+        return False
+
+
+def _closing(text: str, paren: int) -> Optional[int]:
+    """The offset just past the parenthesis closing the one at ``paren``, quotes skipped."""
+    depth, i, quote = 0, paren, None
+    while i < len(text):
+        c = text[i]
+        if quote is not None:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _rendered(text: str, tree: Any) -> str:
+    """``tree`` rendered with each outermost aggregation call inside ``AGG``."""
     mark = _MARK
     while mark.format("") in text:  # a name the query's own text does not hold
         mark = f"z{mark}"
     calls: List[AggCall] = []
     marked = _marked(tree, calls, mark=mark)
-    if not calls:
-        return text
     out = canonical_metric_text(marked)
     for i, call in reversed(list(enumerate(calls))):  # the longer index first: mark 1 is a prefix of mark 10
         out = out.replace(mark.format(i), f"AGG({canonical_metric_text(call)})")
@@ -325,7 +561,7 @@ def _counted_once(text: str) -> str:
 
 
 def _marked(node: Any, calls: List[AggCall], *, mark: str) -> Any:
-    if isinstance(node, AggCall) and node.agg.upper() not in ("METRIC", "GROUPING"):
+    if isinstance(node, AggCall) and node.agg.upper() not in ("METRIC", "GROUPING") and not partitioned(node):
         calls.append(node)
         return Ref(name=mark.format(len(calls) - 1))
     if isinstance(node, WindowCall) and isinstance(node.function, AggCall):
@@ -341,30 +577,21 @@ def _marked(node: Any, calls: List[AggCall], *, mark: str) -> Any:
     return node
 
 
-def _metric_text(text: str) -> str:
-    """A metric that is one dotted reference is ``AGG`` of it."""
-    tree = _parsed(text)
-    if isinstance(tree, DottedRef) and not tree.evaluated and tree.parts[-1] != "*":
-        return f"AGG({text})"
-    return text
-
-
-def _query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
-    printed = _Printed(dump)
-    native_names = staged or printed.native_names()
+def _query(dump: Dict[str, Any], *, top: bool, reading: _Reading) -> SqlQuery:
+    printed = _Printed(dump, top=top, reading=reading)
     where, having, qualify = printed.clauses()
     population = dump.get("population")
     select = SqlSelect(
         distinct=not printed.metrics and dump.get("distinct_dimension_values", True),
         items=tuple(printed.items()),
         source=_relation(population) if population is not None else None,
-        where=where, group_by=printed.group_by(native_names=native_names), having=having, qualify=qualify,
+        where=where, group_by=printed.group_by(), having=having, qualify=qualify,
     )
     # An extension adding nothing has no spelling and no effect.
     extensions = [e for e in dump.get("extensions") or [] if e.get("metrics") or e.get("relationships")]
     return SqlQuery(extensions=tuple(_extension(e) for e in extensions), body=select,
                     order_by=printed.order_by(), limit=dump.get("limit"), offset=dump.get("offset"),
-                    settings=printed.settings(top=top, native_names=native_names))
+                    settings=printed.settings())
 
 
 def _extension(extension: Dict[str, Any]) -> Extend:

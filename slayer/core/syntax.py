@@ -2420,6 +2420,47 @@ def binds_in_strings(text: str) -> bool:
     return escaped or _bound_strings(text) != text
 
 
+_IN_STRING = re.compile(r"\{\{|\}\}|\{(" + _VAR_NAME + r")\}")
+_INTERVAL_COUNT = re.compile(r"INTERVAL\s*'\{(" + _VAR_NAME + r")\}'\s*([A-Za-z]+)", re.IGNORECASE)
+
+
+def statement_parameters(text: str) -> str:
+    """Native ``text`` as a statement spells it: each ``{name}`` inside a string literal a parameter — the literal
+    holding only it as ``{name}``, a longer one a concatenation — and each doubled brace one brace; an interval count
+    ``INTERVAL '{n}' unit`` as ``{n} * INTERVAL '1 unit'``."""
+    text = _INTERVAL_COUNT.sub(lambda m: f"{{{m.group(1)}}} * INTERVAL '1 {m.group(2)}'", text)
+    out, at = [], 0
+    for region in (r for r in _regions(text) if r.kind == "string"):
+        out.append(text[at:region.start])
+        out.append(_string_parameters(text[region.start + 1:region.end - 1].replace("''", "'")))
+        at = region.end
+    return "".join([*out, text[at:]])
+
+
+def _string_parameters(value: str) -> str:
+    """String literal ``value`` (unquoted) as a statement spells it."""
+    pieces: List[str] = []
+    chunk, at = [], 0
+    for m in _IN_STRING.finditer(value):
+        chunk.append(value[at:m.start()])
+        at = m.end()
+        if m.group(1) is None:
+            chunk.append(m.group(0)[0])
+            continue
+        if "".join(chunk):
+            pieces.append(_quoted_text("".join(chunk)))
+        chunk = []
+        pieces.append(f"{{{m.group(1)}}}")
+    rest = "".join([*chunk, value[at:]])
+    if rest or not pieces:
+        pieces.append(_quoted_text(rest))
+    return " || ".join(pieces)
+
+
+def _quoted_text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
 def parse_template(text: str) -> ParsedExpr:
     """``parse_expr`` of ``text`` before its string-literal variables are bound: the shape binding parses."""
     return parse_expr(_bound_strings(text))
@@ -6951,7 +6992,7 @@ __all__ = [
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
     "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
-    "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
+    "aggregation_reading", "bind_variables", "statement_parameters", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dataset_star_of", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling", "leaf_quoted",
     "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
