@@ -1960,6 +1960,16 @@ class TestMySQLPortableLibrary:
             resp = await engine.execute(lib_query(filters=[filt]))
             assert {int(r["lib.id"]) for r in resp.data} == expected, (filt, resp.sql)
 
+    async def test_the_space_class_matches_form_feed_and_vertical_tab(self, _mysql_dev2120_storage) -> None:
+        """``\\s`` matches a form feed and a vertical tab, never the letters ``f`` and ``v``."""
+        subjects = {"ff": "paid\x0clate", "vt": "paid\x0blate", "f": "paidflate", "v": "paidvlate", "sp": "paid late"}
+        resp = await SlayerQueryEngine(storage=_mysql_dev2120_storage).execute(SlayerQuery.model_validate({
+            "population": "lib", "filters": ["lib.id = 1"],
+            "dimensions": [{"field": f"regexp_like('{s}', 'paid\\slate')", "alias": k} for k, s in subjects.items()]}))
+        (row,) = resp.data
+        assert {k: bool(row[k]) for k in subjects} == {"ff": True, "vt": True, "f": False, "v": False, "sp": True}, \
+            resp.sql
+
 
 # ---------------------------------------------------------------------------
 # Window functions (spec: queries/window-functions › Every database runs the required windows or refuses

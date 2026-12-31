@@ -67,14 +67,22 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     "duckdb": frozenset({
         "anti", "asof", "at", "by", "describe", "pivot", "pivot_wider", "positional", "semi", "show",
         "summarize", "unpivot",
+        # sqlglot's own, on some releases only from 30.20 on: every release quotes them.
+        "asc_p", "check_p", "columns", "create_p", "desc_p", "end_p", "false_p", "generated", "group_p", "in_p",
+        "lambda", "lateral_p", "map", "null_p", "pivot_longer", "struct", "true_p", "try_cast", "tuple", "unpack",
     }),
     "postgres": frozenset({"current_schema", "system_user"}),
     "redshift": frozenset({"databases", "unload", "within"}),
     "clickhouse": frozenset({"top"}),
     "bigquery": frozenset({"current_datetime", "match_recognize"}),
-    "trino": frozenset({"cube", "current_schema", "grouping", "json_table", "recursive", "rollup", "unnest"}),
+    "trino": frozenset({
+        "cube", "current_schema", "grouping", "json_table", "recursive", "rollup", "unnest",
+        # sqlglot's own, on some releases only from 30.20 on: every release quotes them.
+        "auto", "current_path", "execute", "json_array", "json_exists", "json_object", "json_query",
+        "json_serialize", "json_value", "listagg", "normalize", "skip", "trim", "uescape",
+    }),
     "spark": frozenset({"anti", "current_path", "minus", "semi", "varbyte"}),
-    "databricks": frozenset({"anti", "mask", "minus", "semi"}),
+    "databricks": frozenset({"anti", "current_path", "mask", "minus", "semi"}),
     "presto": frozenset({"cube", "grouping", "recursive", "rollup", "unnest"}),
     "mysql": frozenset({
         "_armscii8", "_ascii", "_big5", "_binary", "_cp1250", "_cp1251", "_cp1256", "_cp1257", "_cp850",
@@ -98,7 +106,7 @@ DIALECT_RESERVED_KEYWORDS: dict[str, frozenset[str]] = {
     }),
     "snowflake": frozenset({
         "by", "connect", "current", "delete", "exists", "following", "minus", "nulls", "of", "row", "rows",
-        "sample", "set", "start", "top", "trigger", "update", "values",
+        "sample", "set", "start", "top", "trigger", "try_cast", "update", "values",
     }),
     "oracle": frozenset({
         "access", "add", "audit", "av_cache", "binary_double_infinity", "binary_double_nan", "binary_float_infinity",

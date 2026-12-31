@@ -24,7 +24,7 @@ from tests._exact_decimal_fixtures import emit as emit_big
 from tests._exact_decimal_fixtures import m as big_metric
 from tests._exact_decimal_fixtures import q as big_query
 from tests._name_encoding import encoded_sql
-from tests._oracle_emission import at_release, calls, oracle_tree, projection
+from tests._oracle_emission import at_release, calls, oracle_tree, projection, trunc_masks
 
 
 @pytest.fixture(autouse=True)
@@ -225,9 +225,7 @@ async def test_a_declared_decimal_casts_to_number_38_9() -> None:
 async def test_the_iso_weekday_is_independent_of_the_territory(expression: str) -> None:
     tree = await _tree(expression)
     sql = tree.sql(dialect="oracle")
-    masks = [lit.name.upper() for f in calls(tree, "TRUNC") + list(tree.find_all(exp.DateTrunc, exp.TimestampTrunc))
-             for lit in f.find_all(exp.Literal) if lit.is_string]
-    assert "IW" in masks, sql
+    assert "IW" in trunc_masks(tree), sql
     assert not [f for f in calls(tree, "TO_CHAR") if any(lit.name.upper() == "D" for lit in f.find_all(exp.Literal))], sql
     assert "ISODOW" not in sql.upper(), sql
 
@@ -329,5 +327,5 @@ def test_percentile_approx_is_oracles_own() -> None:
 
 async def test_a_fractional_json_number_reads_into_an_integer() -> None:
     tree = await _tree("TRY_CAST(json_value(lib.payload, '$.a') AS INT)")
-    types = [lit.name for f in calls(tree, "JSON_VALUE") for lit in f.find_all(exp.Literal) if lit.is_string]
-    assert "$.a.type()" in types, tree.sql(dialect="oracle")
+    sql = tree.sql(dialect="oracle")
+    assert re.search(r"JSON_VALUE\([^']*'\$\.a\.type\(\)'\)", sql), sql

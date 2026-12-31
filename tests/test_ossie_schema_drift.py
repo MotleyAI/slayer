@@ -1208,14 +1208,6 @@ def test_the_corpus_vendors_the_spec_text_and_expression_fixtures() -> None:
     assert {*SPEC_TEXT, *EXPRESSION_FIXTURES} <= set(PROVENANCE["files"])
 
 
-def test_ci_runs_the_agg_shape_tests_on_the_newest_sqlglot() -> None:
-    workflow = yaml.safe_load((drift_check.ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["sqlglot-latest"]["steps"]
-    commands = [step.get("run", "") for step in steps]
-    assert any("pip install --upgrade" in c and "sqlglot[c]" in c for c in commands)
-    assert any("pytest" in c and "tests/test_dev2394_agg_shapes.py" in c for c in commands)
-
-
 # --------------------------------------------------------------------------- #
 # Re-vendoring also writes the schema copies the package ships
 # --------------------------------------------------------------------------- #

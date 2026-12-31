@@ -513,6 +513,7 @@ class RemedyKind(StrEnum):
     RAW_ROWS_NO_REFERENCE = "raw_rows_no_reference"
     RAW_ROWS_FINER = "raw_rows_finer"
     RAW_ROWS_DATASET = "raw_rows_dataset"
+    RAW_ROWS_LIST = "raw_rows_list"
     SPINE_USE = "spine_use"
     SPINE_BUCKET = "spine_bucket"
     SPINE_FILTER = "spine_filter"
@@ -566,6 +567,9 @@ def _remedy_subject(remedy: Remedy) -> str:
     return remedy.reference(0, "the field")
 
 
+_RAW_ROWS_FINER = ("Name the finer dataset as `population`, declare the hop's cardinality or a covering unique key, or "
+                   "set distinct_dimension_values=True (the default).")
+
 #: Each remedy as a native query object's advice: today's text, byte for byte.
 _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
     RemedyKind.TIME_AXIS: lambda r: ("Add a single time_dimensions entry, or set main_time_dimension to select among "
@@ -596,8 +600,8 @@ _NATIVE_REMEDIES: dict[RemedyKind, Callable[[Remedy], str]] = {
                                                  "auto-aggregating behaviour."),
     RemedyKind.RAW_ROWS_DATASET: lambda r: ("Name the fields to list, or set distinct_dimension_values=True (the "
                                             "default) to group."),
-    RemedyKind.RAW_ROWS_FINER: lambda r: ("Name the finer dataset as `population`, declare the hop's cardinality or a "
-                                          "covering unique key, or set distinct_dimension_values=True (the default)."),
+    RemedyKind.RAW_ROWS_FINER: lambda r: _RAW_ROWS_FINER,
+    RemedyKind.RAW_ROWS_LIST: lambda r: _RAW_ROWS_FINER,
     RemedyKind.SPINE_USE: lambda r: ("Use time_spine.timestamp only as a time dimension with a granularity "
                                      "(time_dimensions=[{dimension: time_spine.timestamp, granularity: month, "
                                      "date_range: [...]}]) or inside a date_range / bound filter; for other date logic "
@@ -1722,7 +1726,11 @@ class MetricCycleError(SlayerError, ValueError):
 
 
 class VariableError(SlayerError):
-    """A ``{name}`` placeholder whose name is invalid or whose variable is undefined."""
+    """A ``{name}`` placeholder whose name is invalid or whose variable is undefined (``variable``)."""
+
+    def __init__(self, message: str, *, variable: str | None = None) -> None:
+        super().__init__(message)
+        self.variable = variable
 
 
 class UnresolvedPlaceholderError(SlayerError):

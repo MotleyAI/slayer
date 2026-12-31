@@ -1,6 +1,6 @@
 """Comparisons do not chain.
 
-Spec: models/semantic-model-documents › The native validity check agrees with upstream's validator (chained
+Spec: models/semantic-model-documents › SLayer's validity check agrees with upstream's validator (chained
 comparisons in ``OSSIE_SQL_2026``); queries/expression-grammar › Comparisons do not chain (Mode B).
 """
 

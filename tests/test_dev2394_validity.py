@@ -1,4 +1,4 @@
-"""Spec: models/semantic-model-documents › The native validity check agrees with upstream's validator.
+"""Spec: models/semantic-model-documents › SLayer's validity check agrees with upstream's validator.
 
 Cases and message texts follow upstream ``validation/tests/test_validate.py`` (commits ``1b1ebb6``, ``3719487``,
 ``d4dca4e``).

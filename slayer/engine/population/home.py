@@ -266,7 +266,7 @@ def _determines_all(
     return dataset_at_p is not None and all(
         attributable_from_root(
             host_path=q, target_path=path, root_dataset=dataset_at_p,
-            datasets_by_name=datasets_by_name, host_name=host_dataset.name,
+            datasets_by_name=datasets_by_name, host_name=host_dataset.name, pins=False,
         )
         for q in input_paths
     )
@@ -472,10 +472,10 @@ def _crosses_unrelated(*, root: SlayerDataset, path: Path, datasets_by_name: Dic
 
 def population_crossing(
     *, source: ValueKey, population: SlayerDataset, bundle: ResolvedSourceBundle,
-) -> Optional[Tuple[str, Optional[str]]]:
-    """``(leaf, hop)`` of the first row leaf whose dependency closure crosses an unproven or fanning hop from
+) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
+    """``(leaf, hop, list)`` of the first row leaf whose dependency closure crosses an unproven or fanning hop from
     ``population`` (Axiom 12.5; an unrelated dataset is left to its own check); ``hop`` is ``None`` when the leaf's
-    definition cannot be analysed."""
+    definition cannot be analysed, and ``list`` names the list field whose elements the leaf is."""
     universe = bundle.datasets_by_name
     for leaf in source_row_leaves(source):
         if _crosses_unrelated(root=population, path=key_host_path(leaf), datasets_by_name=universe):
@@ -485,10 +485,13 @@ def population_crossing(
             anchor_relation=population.name, bundle=bundle,
         )
         if closure is None:
-            return key_display(leaf), None
-        hop = next((display_token(p[-1]) for p in closure
-                    if p and not safe_reachable(root=population, path=p, datasets_by_name=universe)
-                    and not _crosses_unrelated(root=population, path=p, datasets_by_name=universe)), None)
-        if hop is not None:
-            return key_display(leaf), hop
+            return key_display(leaf), None, None
+        crossed = next((p for p in closure
+                        if p and not safe_reachable(root=population, path=p, datasets_by_name=universe)
+                        and not _crosses_unrelated(root=population, path=p, datasets_by_name=universe)), None)
+        if crossed is not None:
+            chain = follow(root=population, path=crossed, datasets_by_name=universe)
+            elements = chain is not None and chain[-1].lateral is not None and tuple(key_host_path(leaf)) == tuple(crossed)
+            listed = ".".join(display_token(t) for t in crossed) if elements else None
+            return key_display(leaf), display_token(crossed[-1]), listed
     return None

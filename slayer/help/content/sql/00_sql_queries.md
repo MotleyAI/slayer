@@ -126,7 +126,8 @@ SELECT customers.name, AGG(orders.paid) AS paid FROM orders GROUP BY 1
 ## List fields
 
 A list field groups and compares as the set of its distinct elements and is counted, never summed. `UNNEST`
-reads its elements, one row each.
+reads its elements, one row each; `<list>.value` reads them without repeating rows, so `COUNT(*)` beside it counts
+rows, not elements.
 
 ```sql
 SELECT t AS tag, COUNT(*) AS items FROM order_items i CROSS JOIN UNNEST(i.tags) AS t GROUP BY 1
@@ -201,3 +202,6 @@ FROM customers
 
 Without its own `LIMIT`, a statement returns at most 20 rows, with a notice; add a `LIMIT` for more. Result columns
 come back in select-list order.
+
+A `{name}` variable, a saved query's included, takes its value from the statement's trailing setting:
+`SELECT * FROM tier_revenue WITH (variables = (tier = 'gold'))`.

@@ -1,5 +1,5 @@
-"""Release gate: a freshly installed ``slayer`` runs the README's queries through its CLI and MCP server; the same
-wheel installed without extras compiles Ossie queries offline on every Tier-1 dialect.
+"""Release gate: a freshly installed ``slayer`` carries the typing marker and runs the README's queries through its
+CLI and MCP server; the same wheel installed without extras compiles Ossie queries offline on every Tier-1 dialect.
 
 Run from the repo root: ``python -m scripts.release_gate --slayer <bin> --wheel <path> [--base-slayer <bin>]``.
 """
@@ -36,6 +36,8 @@ COMMAND_TIMEOUT = 900.0
 MCP_HANDSHAKE_LIMIT = 10.0
 TRAMPOLINE = "'''exec' "
 BASE_COMPILE = "base compile"
+TYPED = "typed"
+TYPED_MARKER = "slayer/py.typed"
 CORPUS = REPO_ROOT / "tests" / "fixtures" / "ossie_corpus" / "compliance"
 #: (kind, vendored model, query flags): one Ossie Layer 2 and one Layer 3 case.
 COMPILE_CASES = (
@@ -134,7 +136,7 @@ def _run(
             timeout=COMMAND_TIMEOUT, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GateFailure(check, f"{shlex.join(argv)}: {type(exc).__name__}: {exc}") from exc
+        raise GateFailure(check, reason=f"{shlex.join(argv)}: {type(exc).__name__}: {exc}") from exc
 
 
 def _error(result: subprocess.CompletedProcess[str]) -> str:
@@ -147,12 +149,12 @@ def _wheel_version(wheel: Path) -> str:
         with zipfile.ZipFile(wheel) as zf:
             metadata = [n for n in zf.namelist() if n.count("/") == 1 and n.endswith(".dist-info/METADATA")]
             if len(metadata) != 1:
-                raise GateFailure("provenance", f"{wheel.name} has {len(metadata)} dist-info METADATA files")
+                raise GateFailure("provenance", reason=f"{wheel.name} has {len(metadata)} dist-info METADATA files")
             version = HeaderParser().parsestr(zf.read(metadata[0]).decode("utf-8"))["Version"]
     except (OSError, zipfile.BadZipFile) as exc:
-        raise GateFailure("provenance", f"cannot read {wheel}: {exc}") from exc
+        raise GateFailure("provenance", reason=f"cannot read {wheel}: {exc}") from exc
     if not version:
-        raise GateFailure("provenance", f"{wheel.name} metadata has no Version")
+        raise GateFailure("provenance", reason=f"{wheel.name} metadata has no Version")
     return version
 
 
@@ -161,15 +163,17 @@ def _interpreter(slayer: Path) -> list[str]:
     try:
         lines = slayer.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
-        raise GateFailure("provenance", f"cannot read {slayer}: {exc}") from exc
+        raise GateFailure("provenance", reason=f"cannot read {slayer}: {exc}") from exc
     if not lines or not lines[0].startswith("#!"):
-        raise GateFailure("provenance", f"{slayer} has no shebang")
+        raise GateFailure("provenance", reason=f"{slayer} has no shebang")
     if lines[0] == "#!/bin/sh" and len(lines) > 1 and lines[1].startswith(TRAMPOLINE):
         return shlex.split(lines[1])[1:2]
     return shlex.split(lines[0][2:])
 
 
-def check_provenance(opts: Options, *, leg: Path, slayer: Path | None = None, check: str = "provenance") -> None:
+def check_provenance(
+    opts: Options, *, leg: Path, slayer: Path | None = None, check: str = "provenance",
+) -> ProbeResult:
     """The install (``slayer``, else ``opts.slayer``) reports the wheel's version and imports nothing from the
     checkout; a failure names ``check``."""
     slayer = slayer or opts.slayer
@@ -177,27 +181,45 @@ def check_provenance(opts: Options, *, leg: Path, slayer: Path | None = None, ch
     result = _run([str(slayer), "--version"], check=check, leg=leg)
     reported = result.stdout.strip()
     if result.returncode != 0 or reported != expected:
-        raise GateFailure(check, f"slayer --version printed {reported!r}, expected {expected!r}")
+        raise GateFailure(check, reason=f"slayer --version printed {reported!r}, expected {expected!r}")
     probe = _run([*_interpreter(slayer), "-c", PROBE], check=check, leg=leg)
     if probe.returncode != 0:
-        raise GateFailure(check, f"the install's interpreter cannot import slayer: {_error(probe)}")
+        raise GateFailure(check, reason=f"the install's interpreter cannot import slayer: {_error(probe)}")
     try:
         found = ProbeResult.model_validate_json(probe.stdout)
     except ValidationError as exc:
-        raise GateFailure(check, f"unreadable probe output {probe.stdout[:200]!r}: {exc}") from exc
+        raise GateFailure(check, reason=f"unreadable probe output {probe.stdout[:200]!r}: {exc}") from exc
     for label, entry in [("package", found.package), *(("import path entry", p) for p in found.path)]:
         try:
             inside = Path(entry).resolve().is_relative_to(opts.checkout)
         except (OSError, ValueError) as exc:
-            raise GateFailure(check, f"{label} {entry!r} is not a usable path: {exc}") from exc
+            raise GateFailure(check, reason=f"{label} {entry!r} is not a usable path: {exc}") from exc
         if inside:
-            raise GateFailure(check, f"{label} {entry} lies inside the checkout {opts.checkout}")
+            raise GateFailure(check, reason=f"{label} {entry} lies inside the checkout {opts.checkout}")
+    return found
+
+
+def typed_failures(opts: Options, *, package: str) -> list[GateFailure]:
+    """The wheel and the install at ``package`` (the probed ``slayer.__file__``) both carry the typing marker."""
+    failures: list[GateFailure] = []
+    try:
+        with zipfile.ZipFile(opts.wheel) as zf:
+            in_wheel = TYPED_MARKER in zf.namelist()
+    except (OSError, zipfile.BadZipFile) as exc:
+        failures.append(GateFailure(TYPED, reason=f"cannot read {opts.wheel}: {exc}"))
+    else:
+        if not in_wheel:
+            failures.append(GateFailure(TYPED, reason=f"{opts.wheel.name} has no {TYPED_MARKER}"))
+    marker = Path(package).parent / "py.typed"
+    if not marker.is_file():
+        failures.append(GateFailure(TYPED, reason=f"the installed package has no {marker}"))
+    return failures
 
 
 def readme_queries() -> list[DocQuery]:
     queries = load_page("README.md").checked_queries()
     if not queries:
-        raise GateFailure("readme", "README.md yields no checked query")
+        raise GateFailure("readme", reason="README.md yields no checked query")
     return queries
 
 
@@ -231,7 +253,7 @@ def cli_leg(opts: Options, queries: list[DocQuery], *, leg: Path) -> list[GateFa
     try:
         demo = _run([slayer, "datasources", "create", "demo", "--ingest"], check="cli demo", leg=leg)
         if demo.returncode != 0:
-            return [GateFailure("cli demo", _error(demo))]
+            return [GateFailure("cli demo", reason=_error(demo))]
     except GateFailure as failure:
         return [failure]
     failures: list[GateFailure] = []
@@ -243,14 +265,14 @@ def cli_leg(opts: Options, queries: list[DocQuery], *, leg: Path) -> list[GateFa
             continue
         reason = _error(result) if result.returncode != 0 else rows_failure(result.stdout)
         if reason is not None:
-            failures.append(GateFailure("cli query", f"README.md:{q.line}: {reason}"))
+            failures.append(GateFailure("cli query", reason=f"README.md:{q.line}: {reason}"))
     try:
         result = _run([slayer, "inspect", "orders", "--type", "dataset", "--format", "json"], check="cli joins", leg=leg)
     except GateFailure as failure:
         return [*failures, failure]
     reason = _error(result) if result.returncode != 0 else joins_failure(result.stdout)
     if reason is not None:
-        failures.append(GateFailure("cli joins", reason))
+        failures.append(GateFailure("cli joins", reason=reason))
     return failures
 
 
@@ -290,10 +312,11 @@ async def mcp_leg(opts: Options, queries: list[DocQuery], *, leg: Path) -> list[
                 await _mcp_checks(session, opts, queries, failures=failures)
     except Exception as exc:  # noqa: BLE001 — any server lifecycle failure stops the leg
         if not handshake_timed_out:  # tearing down a hung server is no failure of its own
-            failures.append(GateFailure("mcp transport" if started else "mcp start", f"{type(exc).__name__}: {exc}"))
+            failures.append(GateFailure("mcp transport" if started else "mcp start",
+                                        reason=f"{type(exc).__name__}: {exc}"))
     if handshake_timed_out:
         failures.append(GateFailure(
-            "mcp handshake", f"initialize + tools/list took over {opts.mcp_handshake_limit:g}s",
+            "mcp handshake", reason=f"initialize + tools/list took over {opts.mcp_handshake_limit:g}s",
         ))
     return failures
 
@@ -308,7 +331,7 @@ async def _mcp_checks(
         except Exception as exc:  # noqa: BLE001 — any call failure is the check's failure
             reason = f"{type(exc).__name__}: {exc}"
         if reason is not None:
-            failures.append(GateFailure("mcp query", f"README.md:{q.line}: {reason}"))
+            failures.append(GateFailure("mcp query", reason=f"README.md:{q.line}: {reason}"))
     try:
         text = await _call(session, opts, tool="inspect",
                            arguments={"entity_type": "dataset", "reference": "orders", "format": "json"})
@@ -316,7 +339,7 @@ async def _mcp_checks(
     except Exception as exc:  # noqa: BLE001
         reason = f"{type(exc).__name__}: {exc}"
     if reason is not None:
-        failures.append(GateFailure("mcp joins", reason))
+        failures.append(GateFailure("mcp joins", reason=reason))
 
 
 def base_compile_leg(opts: Options, *, leg: Path) -> list[GateFailure]:
@@ -332,12 +355,12 @@ def base_compile_leg(opts: Options, *, leg: Path) -> list[GateFailure]:
             try:
                 result = _run(argv, check=BASE_COMPILE, leg=leg, env={"PYTHONPATH": str(guard)})
             except GateFailure as failure:
-                failures.append(GateFailure(BASE_COMPILE, f"{dialect}: {kind}: {failure.reason}"))
+                failures.append(GateFailure(BASE_COMPILE, reason=f"{dialect}: {kind}: {failure.reason}"))
                 continue
             if result.returncode != 0:
-                failures.append(GateFailure(BASE_COMPILE, f"{dialect}: {kind}: {_error(result)}"))
+                failures.append(GateFailure(BASE_COMPILE, reason=f"{dialect}: {kind}: {_error(result)}"))
             elif not result.stdout.strip():
-                failures.append(GateFailure(BASE_COMPILE, f"{dialect}: {kind}: printed no SQL"))
+                failures.append(GateFailure(BASE_COMPILE, reason=f"{dialect}: {kind}: printed no SQL"))
     return failures
 
 
@@ -354,11 +377,16 @@ def _base_legs(opts: Options, *, workdir: Path) -> list[GateFailure]:
 
 def run_gate(opts: Options, *, workdir: Path) -> list[GateFailure]:
     try:
-        check_provenance(opts, leg=_leg_dir(workdir, "provenance"))
-        queries = readme_queries()
+        probe = check_provenance(opts, leg=_leg_dir(workdir, "provenance"))
     except GateFailure as failure:
         return [failure]
+    typed = typed_failures(opts, package=probe.package)
+    try:
+        queries = readme_queries()
+    except GateFailure as failure:
+        return [*typed, failure]
     return [
+        *typed,
         *cli_leg(opts, queries, leg=_leg_dir(workdir, "cli")),
         *asyncio.run(mcp_leg(opts, queries, leg=_leg_dir(workdir, "mcp"))),
         *_base_legs(opts, workdir=workdir),
