@@ -15,6 +15,7 @@ from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelet
 from slayer.mcp.server import create_mcp_server
 
 from tests._dev2073_fixtures import (
+    CHAIN,
     DS,
     SHIPPING_PAIRS,
     Live,
@@ -101,6 +102,25 @@ class TestQueryBackedCascadeFollowsTheEdge:
                  if isinstance(e, WholeDatasetDelete)]
         assert [e.dataset_name for e in whole] == ["by_billing"]
         assert "'billing_address' via 'orders'" in whole[0].reasons[0].reason
+
+
+class TestQueryBackedDeclaredField:
+    async def test_drift_reads_the_stage_never_the_declared_field(self) -> None:
+        async with live(CHAIN) as lv:
+            await lv.storage.save_dataset(SlayerDataset(name="orders", data_source=DS, source="orders", fields=[
+                DatasetField(name="id", datatype=DataType.INTEGER),
+                DatasetField(name="customer_id", datatype=DataType.INTEGER),
+                DatasetField(name="amount", datatype=DataType.FLOAT)], primary_key=["id"]))
+            await lv.engine().save_dataset(SlayerDataset.model_validate({
+                "name": "spend", "data_source": DS,
+                "source_queries": [{"population": "orders", "dimensions": ["orders.customer_id"],
+                                    "metrics": ["sum(orders.amount)"]}],
+                "fields": [{"name": "double", "expression": "amount_sum * 2", "datatype": "Float"}]}))
+            models = list((await lv.datasets()).values())
+            assert await validate_datasource(datasource=lv.ds, datasets=models, client=lv.client()) == []
+            lv.run("ALTER TABLE orders DROP COLUMN amount")
+            entries = await validate_datasource(datasource=lv.ds, datasets=models, client=lv.client())
+        assert {e.dataset_name: type(e) for e in entries} == {"orders": EditDatasetDelete, "spend": WholeDatasetDelete}
 
 
 _ROUTE_TABLES = {
