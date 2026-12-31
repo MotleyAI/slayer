@@ -204,7 +204,7 @@ relationship a stage does not inherit SHALL be refused as the JSON query refuses
 - **THEN** each returns the rows of the JSON stage list with stage `s` (population `orders`, dimension `orders.customer_id`, metric `sum(orders.amount)` aliased `revenue`) and a final query over `s` with dimension `customers.region` and metric `sum(s.revenue)`
 
 #### Scenario: A CTE reached from FROM
-- **WHEN** the same CTE is named `per_customer` and `SELECT region, MAX(per_customer.revenue) AS top FROM customers GROUP BY 1 ORDER BY 1` runs under `slayer`
+- **WHEN** the same CTE is named `per_customer` and `SELECT region, AGG(MAX(per_customer.revenue)) AS top FROM customers GROUP BY 1 ORDER BY 1` runs under `slayer`
 - **THEN** it returns the rows of the JSON stage list whose final query has population `customers`, dimension `customers.region` and metric `max(per_customer.revenue)`
 
 #### Scenario: ossie keeps a CTE a relation of columns

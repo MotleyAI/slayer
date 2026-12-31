@@ -31,7 +31,7 @@ async def test_a_path_from_a_cte(shop: SlayerQueryEngine, region: str) -> None:
 
 @MODULE_LOOP
 async def test_a_cte_reached_from_from(shop: SlayerQueryEngine) -> None:
-    text = PER_CUSTOMER.format(name="per_customer") + ("SELECT region, MAX(per_customer.revenue) AS top "
+    text = PER_CUSTOMER.format(name="per_customer") + ("SELECT region, AGG(MAX(per_customer.revenue)) AS top "
                                                        "FROM customers GROUP BY 1 ORDER BY 1")
     await assert_reads_as(shop, text, [_stage("per_customer"), {
         "population": "customers", "dimensions": ["customers.region"],
