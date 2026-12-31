@@ -165,13 +165,11 @@ def build_flat_rename_wrapper(
     with_ = inner.args.get("with_")
     if with_ is not None:
         inner.set("with_", None)
-    select = exp.Select()
-    for out_name, flat in zip(raw_names, produced):
-        src = exp.Column(
-            this=exp.to_identifier(out_name, quoted=True),
-            table=exp.to_identifier(STAGE_INNER_ALIAS),
-        )
-        select = select.select(exp.alias_(src, exp.to_identifier(flat, quoted=True)))
+    select = exp.Select().select(*(
+        exp.alias_(exp.Column(this=exp.to_identifier(out_name, quoted=True), table=exp.to_identifier(STAGE_INNER_ALIAS)),
+                   exp.to_identifier(flat, quoted=True))
+        for out_name, flat in zip(raw_names, produced)
+    ))
     select = select.from_(
         exp.Subquery(
             this=inner,

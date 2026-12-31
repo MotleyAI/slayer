@@ -106,6 +106,10 @@ def test_session_and_probe_hooks_are_ast_hooks() -> None:
     assert {"statement_timeout", "type_probe"} <= _ast_hooks(SqlDialect)
 
 
+def test_bind_is_an_ast_hook_on_every_dialect() -> None:
+    assert all("bind" in _ast_hooks(cls) for cls in _DIALECT_CLASSES)
+
+
 class _BadOptional(SqlDialect):
     def build_maybe(self, col: str) -> Expression | None:
         return exp.column(col)
