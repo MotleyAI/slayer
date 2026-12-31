@@ -873,9 +873,23 @@ def test_latest_deps_has_one_pyparsing_floor_step_after_the_unit_tests() -> None
     assert index > unit
 
 
-def test_latest_deps_installs_the_ci_poetry_outside_the_venv_before_the_unit_tests() -> None:
-    steps = load("latest-deps.yml")["jobs"]["unit-test-latest-deps"]["steps"]
-    [unit] = [i for i, s in enumerate(steps) if "--shard" in s.get("run", "")]
+def unpoetried_unit_jobs() -> list[tuple[str, str]]:
+    """(workflow, job) pairs running the unit suite with a bare ``python -m pytest``, outside Poetry."""
+    return [
+        (name, job_id) for name, workflow in all_workflows().items() for job_id, job in workflow["jobs"].items()
+        if any(s.get("run", "").lstrip().startswith("python -m pytest tests/") for s in job.get("steps", []))
+    ]
+
+
+def test_the_unpoetried_unit_jobs_are_the_fresh_resolve_jobs() -> None:
+    assert sorted(unpoetried_unit_jobs()) == [("latest-deps.yml", "unit-test-latest-deps"),
+                                              ("latest-deps.yml", "unit-test-sqlglot")]
+
+
+@pytest.mark.parametrize(("workflow", "job_id"), unpoetried_unit_jobs())
+def test_an_unpoetried_unit_job_installs_the_ci_poetry_through_pipx_first(workflow: str, job_id: str) -> None:
+    steps = load(workflow)["jobs"][job_id]["steps"]
+    [unit] = [i for i, s in enumerate(steps) if s.get("run", "").lstrip().startswith("python -m pytest tests/")]
     [(index, run)] = [(i, s["run"]) for i, s in enumerate(steps) if s.get("run", "").startswith("pipx install poetry")]
     assert index < unit
     pin = re.compile(r"\bpoetry==[\w.]+")
