@@ -47,8 +47,8 @@ Scenarios use the shop catalog: `orders` with metrics `revenue` = `SUM(amount)` 
 - **THEN** each fails with `ComputedDimensionError` naming `total`, with the fix to add `partition_by=` to that metric's aggregate or write the aggregate out
 
 #### Scenario: An alias that shadows a metric is an alias
-- **WHEN** a query over `orders` with the metric `sum(orders.discount)` as `revenue` declares the dimension `revenue` as `d`
-- **THEN** it fails with the refusal of an alias, never that of the dataset metric `revenue`
+- **WHEN** a query over `orders` with the metric `sum(orders.amount)` as `revenue_per_customer` declares the dimension `revenue_per_customer` as `d`
+- **THEN** it fails with the refusal of an alias, never that of the model-scoped metric `revenue_per_customer`
 
 #### Scenario: Two references in one entry
 - **WHEN** a query over `orders` declares the dimension `orders.revenue / order_count` as `a`

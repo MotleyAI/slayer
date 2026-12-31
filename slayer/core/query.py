@@ -843,6 +843,24 @@ def fill_call_parts(text: str) -> tuple[str, str | None] | None:
 _Entry = TypeVar("_Entry", "QueryDimension", "TimeDimension")
 
 
+class ReplacedName(BaseModel):
+    """A name an entry wrote that a step before binding replaced: as ``written``, the ``text`` it reads as now, whether
+    it named a ``model_metric``, and whether it was the ``whole`` entry."""
+
+    model_config = ConfigDict(frozen=True)
+
+    written: str
+    text: str
+    model_metric: bool = False
+    whole: bool = False
+
+
+def noting_replaced(entry: _Entry, names: Iterable[ReplacedName]) -> _Entry:
+    """``entry``, a fresh copy, also carrying ``names``."""
+    entry._replaced = (*entry._replaced, *names)
+    return entry
+
+
 def _unfilled_entry(entry: _Entry) -> _Entry:
     """``entry`` written ``fill(k[, V])`` as its ``k``, carrying the fill; else ``entry``."""
     parts = fill_call_parts(entry.field)
@@ -897,6 +915,13 @@ class QueryDimension(QueryInput):
     _written: Written | None = PrivateAttr(default=None)
     # Written ``fill(k[, V])`` and read as ``k`` (``unfilled_query``).
     _fill: DimensionFill | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    # The names a step before binding replaced in ``field``.
+    _replaced: tuple[ReplacedName, ...] = PrivateAttr(default=())
+
+    @property
+    def replaced(self) -> tuple[ReplacedName, ...]:
+        """The names a step before binding replaced in the field, as written."""
+        return self._replaced
 
     @property
     def fill(self) -> DimensionFill | None:
@@ -1075,6 +1100,12 @@ class TimeDimension(QueryInput):
     _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _written: Written | None = PrivateAttr(default=None)
     _fill: DimensionFill | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    _replaced: tuple[ReplacedName, ...] = PrivateAttr(default=())
+
+    @property
+    def replaced(self) -> tuple[ReplacedName, ...]:
+        """The names a step before binding replaced in the field, as written."""
+        return self._replaced
 
     @property
     def fill(self) -> DimensionFill | None:

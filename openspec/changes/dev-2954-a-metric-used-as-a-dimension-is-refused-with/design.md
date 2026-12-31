@@ -6,6 +6,9 @@ at `1154d0c5b`.
 - `check_computed_dimension` (`slayer/engine/elaborate_env.py`) reads only the bound key. Binding has already replaced
   a metric's name by its aggregate, so a name and a written aggregate are the same key there. It has three arms that
   can refuse an aggregate: under a transform, in a raw-row query, and the grain arm, in that order.
+- Two steps rewrite an entry's text before binding: `convert_query` qualifies a root-relative name (`revenue` becomes
+  `orders.revenue`), and `expand_model_scoped` replaces a model-scoped metric's name by its expression. The binder
+  sees neither spelling.
 - It is called from `_declared_computed_dimension` and `_check_time_dimension` (`slayer/engine/bind_inputs.py`), each
   right after the entry is bound.
 - `_declared_dimension` routes a reference to the computed-dimension path only when `_names_saved_metric` finds a
@@ -61,14 +64,17 @@ engine 3 (the binder is the one resolver), engine 9 (every algebra type error ra
    the reference, or group". `(default)`
 8. **The statement wording is tested by restating the engine's refusal for a conversion, never by a statement that
    must be refused.** Follows from 2. `(default)`
-9. **One binder record feeds the checker and the router.** Structural fix for both symptoms. `(default)`
+9. **One record feeds the checker and the router, written by each step that resolves a name**: the binder for a
+   dataset metric and a metric entry's alias, the model-scoped expansion for a model-scoped metric. The qualification
+   of a root-relative name notes the spelling it replaced. `(user)`
 10. **The spec delta adds requirements to `queries/computed-dimensions` rather than modifying "Grain self-containment
     error surface"**, whose text stays true. `(default)`
 11. **The record is per occurrence and outside equality.** Each entry holds the reference's spelling as written, what
     it resolved to (dataset metric, model-scoped metric, metric-entry alias) and the key it bound to. It takes no part
     in the equality, hashing or interning of a bound expression, and has to live only from binding to the two checks
     that follow it. Its carrier (a field excluded from comparison, or a value returned beside the bound expression) is
-    chosen by the probe in tasks 2.1. `(codex)`
+    chosen by the probe in tasks 2.1. The two steps before binding carry theirs on the entry, outside its equality
+    and serialization; a model-scoped record's key is its expansion bound in the entry's scope. `(codex)`
 12. **The record is written at the point of resolution, never by resolving again**, so the order alias, then field,
     then saved metric holds: an alias that shadows a metric is recorded as an alias. `(codex)`
 13. **The router's condition is narrow**: the reference resolved to a saved or model-scoped metric, as today, or to

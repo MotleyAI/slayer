@@ -104,7 +104,8 @@ async def test_a_metric_as_a_time_dimension_is_refused_by_its_name(shop: SlayerQ
     query = over_orders(time_dimensions=[{"field": "orders.revenue", "granularity": "month"}])
     error = await refusal(shop, query, ComputedDimensionError)
     assert_names(error, written="orders.revenue", kind=WHOLE)
-    assert error.part is not None and error.part.kind is PartKind.TIME_DIMENSIONS
+    assert error.part is not None
+    assert error.part.kind is PartKind.TIME_DIMENSIONS
 
 
 NESTED_ENTRIES = {
@@ -132,7 +133,8 @@ async def test_a_metric_inside_a_dimension_is_refused_by_its_name(shop: SlayerQu
 ALIAS_ENTRIES = {
     "the whole entry": (TOTAL, "total", "total"),
     "inside an expression": (TOTAL, "CASE WHEN total > 5 THEN 1 ELSE 0 END", "total"),
-    "shadowing a dataset metric": ({"metric": "sum(orders.discount)", "alias": "revenue"}, "revenue", "revenue"),
+    "shadowing a model-scoped metric": ({"metric": "sum(orders.amount)", "alias": "revenue_per_customer"},
+                                        "revenue_per_customer", "revenue_per_customer"),
 }
 
 
@@ -242,7 +244,8 @@ async def test_a_partitioned_or_row_level_metric_stays_a_dimension(saved: Slayer
              (monthly("orders.placed"), monthly("orders.created_at"))]
     for name, longhand in pairs:
         got = await outcome(saved, name)
-        assert got.error is None and got.rows, got
+        assert got.error is None, got
+        assert got.rows, got
         assert_same_outcome(got, await outcome(saved, longhand))
 
 
@@ -302,10 +305,12 @@ STATEMENTS = {
 @pytest.mark.parametrize("case", STATEMENTS)
 async def test_a_statements_refusal_is_in_statement_terms(shop: SlayerQueryEngine, case: str) -> None:
     statement = STATEMENTS[case]
+    query: Any = statement.queries if len(statement.queries) > 1 else statement.queries[0]
     with pytest.raises(QueryTypeError) as raised:
-        await shop.execute(statement.queries if len(statement.queries) > 1 else statement.queries[0])
+        await shop.execute(query)
     restated = in_sql(raised.value, statement.conversion())
-    assert type(restated) is type(raised.value) and type(restated).__name__ == statement.kind
+    assert type(restated) is type(raised.value)
+    assert type(restated).__name__ == statement.kind
     assert restated.location == (statement.alias or statement.item)
     written = rf"(?<![\w.]){re.escape(statement.reference)}(?![\w.])"
     assert re.search(written, restated.summary), restated.summary

@@ -20,8 +20,8 @@ from slayer.core.enums import BUILTIN_AGGREGATION_PARAM_ORDER, BUILTIN_AGGREGATI
 from slayer.core.errors import AmbiguousReferenceError, NameCollisionError
 from slayer.core.names import match_name, qualified_reference, quoted_name, spelled_name
 from slayer.core.query import (
-    BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, SlayerQuery, TimeDimension,
-    broadcast_already_warned, declared_aliases, field_ref_of, pre_qualified_reading,
+    BarePosition, BareReading, QueryDimension, QueryMetric, QueryRefinement, ReplacedName, SlayerQuery, TimeDimension,
+    broadcast_already_warned, declared_aliases, field_ref_of, noting_replaced, pre_qualified_reading,
 )
 from slayer.core.models import SlayerDataset
 from slayer.core.syntax import (
@@ -142,10 +142,11 @@ class Conversions:
 def convert_text(
     text: str, *, population: str, aliases: Iterable[str], anchors: AnchorNames, conversions: Conversions,
     edges: Iterable[str] = (), position: BarePosition = "filter", short_forms: Optional[Mapping[str, str]] = None,
-    short_entries: Optional[Mapping[str, str]] = None,
+    short_entries: Optional[Mapping[str, str]] = None, replaced: Optional[List[ReplacedName]] = None,
 ) -> str:
     """``text`` with each root-relative reference read from ``population`` at ``position``, a result key's
-    ``short_forms`` read as that key (``short_entries``: each key's entry text); each conversion is noted."""
+    ``short_forms`` read as that key (``short_entries``: each key's entry text); each conversion is noted, a
+    reference's also in ``replaced``."""
     parsed, spans = reference_spans(text)
     declared = list(aliases)
     shorts = dict(short_forms or {})
@@ -172,10 +173,17 @@ def convert_text(
         if edit is not None:
             conversions.note(edit[0], edit[1])
             edits[span] = edit[2]
+            _note_replaced(replaced, node=node, edit=edit)
     out = text
     for (start, end), replacement in sorted(edits.items(), reverse=True):
         out = out[:start] + replacement + out[end:]
     return out
+
+
+def _note_replaced(replaced: Optional[List[ReplacedName]], *, node: Any, edit: Tuple[str, str, str]) -> None:
+    """Add the converted reference ``node`` (its ``edit``) to ``replaced``, when one is kept."""
+    if replaced is not None and not isinstance(node, StarSource):
+        replaced.append(ReplacedName(written=edit[0], text=edit[2]))
 
 
 def _reference_edit(node: Any, *, written: str, aggregation: Optional[str], population: str, anchors: AnchorNames,
@@ -345,8 +353,10 @@ class _Converter(BaseModel):
     names: List[EntryNames] = []
     own: Dict[Tuple[str, int], EntryNames] = {}
 
-    def text(self, value: str, *, position: BarePosition = "filter", own: Optional[EntryNames] = None) -> str:
-        """``value`` converted at ``position``; the ``own`` entry's names shadow nothing in its own field."""
+    def text(self, value: str, *, position: BarePosition = "filter", own: Optional[EntryNames] = None,
+             replaced: Optional[List[ReplacedName]] = None) -> str:
+        """``value`` converted at ``position``; the ``own`` entry's names shadow nothing in its own field. Each
+        reference converted is added to ``replaced``."""
         aliases = [a for a in self.aliases if a != own.explicit] if own is not None and own.explicit else self.aliases
         others = [e for e in self.names if e is not own]
         shorts = {s: key for e in others for s, key in e.short_forms}
@@ -354,7 +364,7 @@ class _Converter(BaseModel):
         try:
             return convert_text(value, population=self.population, aliases=aliases, anchors=self.anchors,
                                 conversions=self.conversions, edges=self.edges, position=position, short_forms=shorts,
-                                short_entries=entries)
+                                short_entries=entries, replaced=replaced)
         except NameCollisionError:
             raise
         except ValueError:
@@ -388,14 +398,16 @@ class _Converter(BaseModel):
             data["main_time_dimension"] = self.text(main, position="entry")
 
     def _dimension(self, d: QueryDimension, *, own: Optional[EntryNames]) -> QueryDimension:
-        new = self.text(d.field, position="entry", own=own)
+        replaced: List[ReplacedName] = []
+        new = self.text(d.field, position="entry", own=own, replaced=replaced)
         if new == d.field:
             return d
-        return d.model_copy(update={"field": new})
+        return noting_replaced(d.model_copy(update={"field": new}), replaced)
 
     def _time_dimension(self, td: TimeDimension, *, own: Optional[EntryNames]) -> TimeDimension:
-        new = self.text(td.field, position="entry", own=own)
-        return td if new == td.field else td.model_copy(update={"field": new})
+        replaced: List[ReplacedName] = []
+        new = self.text(td.field, position="entry", own=own, replaced=replaced)
+        return td if new == td.field else noting_replaced(td.model_copy(update={"field": new}), replaced)
 
     def _metric(self, m: QueryMetric, *, own: Optional[EntryNames]) -> QueryMetric:
         new = self.text(m.metric, position="entry", own=own)
