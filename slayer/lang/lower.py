@@ -381,6 +381,19 @@ def _source_problem(source: Any, *, strict: bool) -> None:
         _structural_problem(source.query, strict=strict)
 
 
+def _probe_item(native: Any, item: Any, *, text: str, named: Dict[str, Any]) -> None:
+    """Add select item ``item`` to the probe ``native``: a value known to read rows as a dimension, one the engine is
+    asked about as a metric."""
+    use = item.use
+    if not ((item.kind == "value" and not item.partitioned) if use is None else not (
+            use.aggregate or use.asked or use.partitioned)):
+        native.metrics.append({"metric": text, **named})
+    elif isinstance(item.tree, DateTrunc):
+        native.time_dimensions.append({"field": text_of(item.tree.value), "granularity": item.tree.unit, **named})
+    else:
+        native.dimensions.append({"field": text, **named})
+
+
 def _nodes(tree: Any) -> List[Any]:
     """Every node of ``tree``."""
     if isinstance(tree, (tuple, list)):
@@ -1179,8 +1192,9 @@ class _SelectLowering:
     def binder(self, clause: str, *, conjunct: Any = None, own: Optional[str] = None) -> Binder:
         binder = Binder(self.source, clause=clause, reading=self.owner.reading, outer=self.outer,
                         subqueries=self.subqueries.lower, conjunct=conjunct, aliases=self.aliases, own=own,
-                        declares=self.owner.declares, fills=self.fill_values, strings=self.owner.string_literal,
+                        fills=self.fill_values, strings=self.owner.string_literal,
                         strict=self.owner.strict, calls=self.owner.check_call, element=self.owner.element)
+        binder.declares = self.owner.declares
         binder.units = self.owner.refuse_unit
         binder.unit_values = self.refuse_unit_value
         binder.datasets = self.owner
@@ -1280,17 +1294,7 @@ class _SelectLowering:
             if text is None:
                 continue
             name = self.entry_names.get(item.alias) if item.alias is not None else None
-            named = {"alias": name} if name is not None else {}
-            use = item.use
-            # A value known to read rows is a dimension; one the engine is asked about stands as a metric.
-            if not ((item.kind == "value" and not item.partitioned) if use is None else not (
-                    use.aggregate or use.asked or use.partitioned)):
-                native.metrics.append({"metric": text, **named})
-            elif isinstance(item.tree, DateTrunc):
-                native.time_dimensions.append({"field": text_of(item.tree.value), "granularity": item.tree.unit,
-                                               **named})
-            else:
-                native.dimensions.append({"field": text, **named})
+            _probe_item(native, item, text=text, named={"alias": name} if name is not None else {})
         out = native.dump()
         if "ontology" in self.settings:
             out["ontology"] = self.settings["ontology"]
@@ -1938,17 +1942,18 @@ class _SelectLowering:
             return False
         if found.column is not None or found.depth or len(found.rest) < 2:
             return False
-        head = found.rest[0]
+        return any(same_name(found.rest[0], h) for h in self._path_heads(found))
+
+    def _path_heads(self, found: Any) -> List[Any]:
+        """What may head the rest of ``found`` as a path: a relationship, a field, or a dataset of a model read."""
         if found.qualified:
             dataset = self.source.operands.get(found.alias) if self.source.joined and found.alias else \
                 self.source.dataset
-            heads = [*dataset.paths, *dataset.fields] if dataset is not None else []
-        elif self.source.joined:
-            heads = [h for d in self.source.operands.values() for h in (*d.paths, *d.fields)] + [
+            return [*dataset.paths, *dataset.fields] if dataset is not None else []
+        if self.source.joined:
+            return [h for d in self.source.operands.values() for h in (*d.paths, *d.fields)] + [
                 d for m in (self.owner.cached_models or []) for d in m.datasets]
-        else:
-            heads = [*self.source.reachable, *(self.source.dataset.fields if self.source.dataset is not None else [])]
-        return any(same_name(head, h) for h in heads)
+        return [*self.source.reachable, *(self.source.dataset.fields if self.source.dataset is not None else [])]
 
     async def reaches_many(self, names: Tuple[SqlName, ...]) -> bool:
         """Whether the path ``names`` may reach several rows from a row of ``FROM``: a hop no relationship proves
@@ -1965,7 +1970,11 @@ class _SelectLowering:
             rest = list(reached.rest)
         else:
             dataset = self.source.dataset
-        for name in rest[:-1]:
+        return await self._hops_reach_many(dataset, rest[:-1])
+
+    async def _hops_reach_many(self, dataset: Any, hops: List[Any]) -> bool:
+        """Whether walking ``hops`` from ``dataset`` may reach several rows: a hop not proved to-one, or a list."""
+        for name in hops:
             if dataset is None:
                 return True
             edge = next((e for e in dataset.traversal if e.named and same_name(name, e.name)), None) or next(
@@ -2343,6 +2352,12 @@ class _SelectLowering:
         """A select item reading no column of the relation: the same in every row of an aggregated statement."""
         return item.kind == "value" and not item.fields
 
+    def _refuse_loose_field(self, item: _Item, keys: List[Any]) -> None:
+        """Under ``ossie``, refuse an aggregate item's field read outside its aggregates that no key names."""
+        loose = next((w for w, tree in item.fields if not any(k == tree for k in keys)), None)
+        if loose is not None:
+            self.owner.reading(loose, _SELECT, "a field outside an aggregate must be a grouping key", _GROUP_HINT)
+
     def grouping_keys(self, keys: List[Any], *, explicit: bool) -> List[Any]:
         """``keys`` plus each ungrouped value item (``slayer`` only); a field read outside an aggregate must be a key.
         A per-partition aggregate no ``GROUP BY`` key names is one value per group."""
@@ -2351,10 +2366,7 @@ class _SelectLowering:
             if item.kind == "value" and item.partitioned and id(item) not in self.named_keys:
                 item.kind = "aggregate"
             if item.kind == "aggregate":
-                loose = next((w for w, tree in item.fields if not any(k == tree for k in keys)), None)
-                if loose is not None:
-                    self.owner.reading(loose, _SELECT, "a field outside an aggregate must be a grouping key",
-                                       _GROUP_HINT)
+                self._refuse_loose_field(item, keys)
                 continue
             if item.kind != "value" or self.constant(item) or any(k == item.tree for k in keys):
                 continue
@@ -2407,7 +2419,7 @@ class _SelectLowering:
         if self.keyed or self.joined or self.source.joined:
             return False
         population = self.source.population
-        return any(isinstance(n, DottedRef) and not n.evaluated and (len(n.parts) > 2 or n.parts[0] != population)
+        return any(isinstance(n, DottedRef) and not n.evaluated and (len(n.parts) > 2 or n.parts[:1] != (population,))
                    for i in self.items if i.measure is None for n in _nodes(i.tree))
 
     def composed(self, *, filters: List[Any]) -> Source:

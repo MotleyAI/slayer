@@ -18,10 +18,11 @@ STOCKED = "SELECT customers.tier AS tier, {call} AS stocked FROM orders GROUP BY
 
 @MODULE_LOOP
 async def test_a_plain_aggregate_over_an_unrelated_dataset_is_refused(shop: SlayerQueryEngine) -> None:
+    text = STOCKED.format(call="COUNT(products.id)")
     with pytest.MonkeyPatch.context() as patch:
         seal_database(patch)
         with pytest.raises(DistinctDimensionValuesError) as raised:
-            await run(shop, STOCKED.format(call="COUNT(products.id)"))
+            await run(shop, text)
     refusal = raised.value
     assert "at stocked" in str(refusal), refusal
     assert "AGG(COUNT(products.id))" in fix_text(refusal), refusal

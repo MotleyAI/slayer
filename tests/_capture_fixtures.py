@@ -124,7 +124,7 @@ def _multiset(rows: Sequence[Sequence[Any]]) -> list[str]:
 
 
 async def json_rows(engine: SlayerQueryEngine, query: Query | list[Query]) -> list[tuple[Any, ...]]:
-    return result_rows(await engine.execute(query))
+    return result_rows(await engine.execute(query if isinstance(query, dict) else [*query]))
 
 
 async def assert_reads_as(engine: SlayerQueryEngine, text: str, query: Query | list[Query]) -> None:

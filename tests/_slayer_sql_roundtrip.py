@@ -123,7 +123,7 @@ async def sql_difference(engine: SlayerQueryEngine, original: QueryInput, conver
     return f"generated SQL differs\n--- original\n{want}\n--- converted\n{got}"
 
 
-def reloaded(query: QueryInput) -> list[dict[str, Any]]:
+def reloaded(query: QueryInput) -> list[SlayerQuery | dict[str, Any]]:
     """``query`` as its JSON form reloaded: what a query carrying state that form does not hold is compared as."""
     entries = list(query) if isinstance(query, (list, tuple)) else [query]
     return [_reloaded(e) for e in entries]

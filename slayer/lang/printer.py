@@ -89,24 +89,25 @@ class _Reading(BaseModel):
             tree, spans = reference_spans(text)
         except ValueError:
             return text
-        edits: List[Tuple[int, int, str]] = []
-        for node in walk_parsed(tree):
-            span = spans.get(id(node))
-            if span is None:
-                continue
-            if isinstance(node, Ref) and not node.evaluated:
-                name = node.name if node.quoted else node.name.casefold()
-                found = next((w for n, w in self.names.items() if (n == name if node.quoted else n.casefold() == name)
-                              and (own is None or n.casefold() != own.casefold())), None)
-                if found is not None:
-                    whole = span == (0, len(text.rstrip()))
-                    edits.append((*span, found if whole else _grouped(found)))
-            elif isinstance(node, DottedRef) and node.parts[0].casefold() in self.hidden:
-                alias = self.hidden[node.parts[0].casefold()]
-                edits.append((span[0], span[0], f"{alias}."))
+        edits = [e for node in walk_parsed(tree) if id(node) in spans
+                 for e in [self._edit(node, span=spans[id(node)], whole=len(text.rstrip()), own=own)] if e is not None]
         for start, end, new in sorted(edits, reverse=True):
             text = f"{text[:start]}{new}{text[end:]}"
         return text
+
+    def _edit(self, node: Any, *, span: Tuple[int, int], whole: int, own: Optional[str]
+              ) -> Optional[Tuple[int, int, str]]:
+        """The edit writing out ``node`` at ``span`` (``whole``: the text's length); ``None`` when it stays."""
+        if isinstance(node, Ref) and not node.evaluated:
+            name = node.name if node.quoted else node.name.casefold()
+            found = next((w for n, w in self.names.items() if (n == name if node.quoted else n.casefold() == name)
+                          and (own is None or n.casefold() != own.casefold())), None)
+            if found is None:
+                return None
+            return (*span, found if span == (0, whole) else _grouped(found))
+        if isinstance(node, DottedRef) and node.parts[0].casefold() in self.hidden:
+            return span[0], span[0], f"{self.hidden[node.parts[0].casefold()]}."
+        return None
 
 
 async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> _Reading:
@@ -172,6 +173,12 @@ async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: Catal
         if dataset is None:
             return set(), {}, {}
         return _columns(dataset), dict(dataset.model_metric_expressions), {}
+    return await _joined_from(population, stages=stages, catalog=catalog)
+
+
+async def _joined_from(population: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver
+                       ) -> Tuple[Set[str], Dict[str, str], Dict[str, str]]:
+    """``_from`` of a joined ``population``."""
     operands: List[Tuple[str, str]] = []
     _operands(population, out=operands)
     columns: Set[str] = set()
@@ -185,6 +192,12 @@ async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: Catal
         if dataset is not None:
             columns |= _columns(dataset)
             read[alias] = dataset
+    return columns, {}, _hidden(operands, read=read, stages=stages)
+
+
+def _hidden(operands: List[Tuple[str, str]], *, read: Dict[str, CatalogDataset], stages: List[Dict[str, Any]]
+            ) -> Dict[str, str]:
+    """Each dataset name an alias hides, folded, with the one alias whose dataset reaches it."""
     hidden: Dict[str, str] = {}
     for name, alias in operands:
         if alias.casefold() == name.casefold() or name in {s.get("name") for s in stages}:
@@ -193,7 +206,7 @@ async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: Catal
                                                       for e in d.traversal)]
         if len(reaching) == 1:
             hidden[name.casefold()] = reaching[0]
-    return columns, {}, hidden
+    return hidden
 
 
 def _operands(relation: Dict[str, Any], *, out: List[Tuple[str, str]]) -> None:

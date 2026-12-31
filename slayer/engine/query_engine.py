@@ -2291,8 +2291,9 @@ class SlayerQueryEngine:
 
     async def bound_query(
         self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str] = None,
-    ) -> PreboundQuery:
-        """The final query of ``query`` bound over its stages, unchecked and unplanned; reads no database."""
+    ) -> Optional[PreboundQuery]:
+        """The final query of ``query`` bound over its stages, unchecked and unplanned; ``None`` for a set query.
+        Reads no database."""
         with collect_legacy_spellings(), announced_by_caller(), one_upgrade_pass():
             run_input = _validated_run_input(resolve_run_input(query, None))
             main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(

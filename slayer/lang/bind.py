@@ -177,12 +177,12 @@ class Binder:
     def __init__(self, source: Source, *, clause: str, reading: Reading, outer: Optional[OuterScope] = None,
                  subqueries: Optional[SubqueryHook] = None, conjunct: Any = None,
                  aliases: Optional[Dict[str, Tuple[str, Optional[bool]]]] = None, own: Optional[str] = None,
-                 declares: Optional[DeclaresHook] = None,
                  fills: Optional[FillHook] = None, strings: Optional[Callable[[str], None]] = None,
                  strict: bool = False, calls: Optional[CallHook] = None, element: str = "e") -> None:
         self.source = source
         self.own = own
-        self.declares = declares
+        #: Whether a dataset declares an aggregation of a name; set by the lowering.
+        self.declares: Optional[DeclaresHook] = None
         #: Refuses a ``date_trunc`` unit naming no granularity, when set.
         self.units: Optional[UnitHook] = None
         #: Refuses a placeholder's value that is no unit, when set.
@@ -226,25 +226,35 @@ class Binder:
             # Native text binds ``{name}`` in strings; a statement's string is verbatim.
             return node.model_copy(update={"value": node.value.replace("{", "{{").replace("}", "}}")})
         if isinstance(node, (ScalarCall, Cast)):
-            named = await self._library_named(node, use=use, enclosing=enclosing, window=window)
-            if named is not None:
-                return named
-        if isinstance(node, ScalarCall):
-            folded = self._folded(node)
-            if folded is not None:
-                return folded
-            unit = DATE_UNIT_ARGS.get(node.name)
-            if unit is not None and unit[0] < len(node.args) and isinstance(node.args[unit[0]], Placeholder):
-                bound = await self._children(node, use=use, enclosing=enclosing, window=window)
-                args = list(bound.args)
-                placeholder = node.args[unit[0]]
-                if self.unit_values is not None:
-                    self.unit_values(placeholder.name, node.name)
-                args[unit[0]] = _in_string(placeholder)
-                return bound.model_copy(update={"args": tuple(args)})
+            read = await self._scalar(node, use=use, enclosing=enclosing, window=window)
+            if read is not None:
+                return read
         if isinstance(node, DateTrunc) and self.units is not None and unreadable_unit(node.unit):
             await self.units(node.unit, text_of(node))
         return await self._children(node, use=use, enclosing=enclosing, window=window)
+
+    async def _scalar(self, node: ScalarCall | Cast, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """A library call or cast read as a declared aggregation, a folded concatenation, or a call with a
+        placeholder date unit; ``None`` when it is none of these."""
+        named = await self._library_named(node, use=use, enclosing=enclosing, window=window)
+        if named is not None or not isinstance(node, ScalarCall):
+            return named
+        return self._folded(node) or await self._placeholder_unit(node, use=use, enclosing=enclosing, window=window)
+
+    async def _placeholder_unit(self, node: ScalarCall, *, use: Use, enclosing: Optional[str],
+                                window: bool) -> Optional[ScalarCall]:
+        """``node`` with a ``{name}`` where its date unit stands, that placeholder read inside a string; ``None`` when
+        no placeholder stands there."""
+        unit = DATE_UNIT_ARGS.get(node.name)
+        if unit is None or unit[0] >= len(node.args) or not isinstance(node.args[unit[0]], Placeholder):
+            return None
+        bound = await self._children(node, use=use, enclosing=enclosing, window=window)
+        args = list(bound.args)
+        placeholder = node.args[unit[0]]
+        if self.unit_values is not None:
+            self.unit_values(placeholder.name, node.name)
+        args[unit[0]] = _in_string(placeholder)
+        return bound.model_copy(update={"args": tuple(args)})
 
     def _folded(self, node: ScalarCall) -> Optional[Literal]:
         """A concatenation of string literals and placeholders, one placeholder at least: one string literal, each
@@ -510,26 +520,13 @@ class Binder:
         relation reaches is that relation's path."""
         names = reference_names(node)
         if not node.evaluated:
-            hit = resolve_outer(self.outer, node)
-            if hit is not None:
-                return self._outer(hit[0], depth=hit[1], written=written, use=use)
-            if isinstance(node, Ref):
-                alias = self._alias(names[0], written=written, use=use, enclosing=enclosing, window=window)
-                if alias is not None:
-                    return alias
-            elements = self._list_elements(() if found.qualified else names, written=written, use=use,
-                                           enclosing=enclosing)
-            if elements is not None:
-                return elements
+            local = self._local(node, found, names=names, written=written, use=use, enclosing=enclosing,
+                                window=window)
+            if local is not None:
+                return local
         if not found.qualified:
-            if len(names) > 1 and any(same_name(names[0], a) for a in self.aliases):
-                raise self.unknown(written, name=names[-1].name, names=names)  # a select alias has no member
-            reaching = await self._reaching(names)
-            if reaching is not None:
-                return self._passed(reaching.model_copy(update={"evaluated": node.evaluated}), written=written,
-                                    use=use, enclosing=enclosing, window=window, names=names, qualified=True)
-            return self._passed(self._through_composite(node, rest=found.rest), written=written, use=use,
-                                enclosing=enclosing, window=window, names=names)
+            return await self._unqualified(node, found, names=names, written=written, use=use, enclosing=enclosing,
+                                           window=window)
         if found.alias is not None and not node.evaluated:
             member = field_member(source=self.source, names=names, element=self.element, lists=False)
             if member is not None:
@@ -544,6 +541,30 @@ class Binder:
                            quoted_parts=quoted if any(quoted) else ())
         return self._passed(passed, written=written, use=use, enclosing=enclosing, window=window, names=names,
                             qualified=True)
+
+    def _local(self, node: Ref | DottedRef, found: Resolved, *, names: Tuple[SqlName, ...], written: str, use: Use,
+               enclosing: Optional[str], window: bool) -> Any:
+        """An enclosing query's column, a select alias or a list's elements ``node`` names; ``None`` if none."""
+        hit = resolve_outer(self.outer, node)
+        if hit is not None:
+            return self._outer(hit[0], depth=hit[1], written=written, use=use)
+        if isinstance(node, Ref):
+            alias = self._alias(names[0], written=written, use=use, enclosing=enclosing, window=window)
+            if alias is not None:
+                return alias
+        return self._list_elements(() if found.qualified else names, written=written, use=use, enclosing=enclosing)
+
+    async def _unqualified(self, node: Ref | DottedRef, found: Resolved, *, names: Tuple[SqlName, ...], written: str,
+                           use: Use, enclosing: Optional[str], window: bool) -> Any:
+        """An unqualified name ``FROM`` does not capture, as the native query reads it."""
+        if len(names) > 1 and any(same_name(names[0], a) for a in self.aliases):
+            raise self.unknown(written, name=names[-1].name, names=names)  # a select alias has no member
+        reaching = await self._reaching(names)
+        if reaching is not None:
+            return self._passed(reaching.model_copy(update={"evaluated": node.evaluated}), written=written,
+                                use=use, enclosing=enclosing, window=window, names=names, qualified=True)
+        return self._passed(self._through_composite(node, rest=found.rest), written=written, use=use,
+                            enclosing=enclosing, window=window, names=names)
 
     def _passed(self, node: Ref | DottedRef, *, written: str, use: Use, enclosing: Optional[str], window: bool,
                 names: Tuple[SqlName, ...], qualified: bool = False) -> Any:
@@ -567,7 +588,7 @@ class Binder:
         return out
 
     def _unread_strictly(self, node: Ref | DottedRef, *, written: str, names: Tuple[SqlName, ...],
-                         qualified: bool) -> Exception:
+                         qualified: bool) -> OssieL2RefusalError | SlayerSqlColumnError:
         """Under ``ossie``, a name ``FROM`` does not capture: the refusal of what only ``slayer`` reads (a path, a
         dataset reached from the relation, a model-scoped metric), else the column error of a name nothing has."""
         dataset = self.source.dataset
@@ -724,6 +745,7 @@ class Binder:
         names, written = asked.names, asked.written
         if not names:
             return None
+        last = names[-1].name
         if self.source.joined and not asked.qualified and len(names) > 1 and self.datasets is not None:
             try:
                 await resolve_path(source=self.source, names=names, datasets=self.datasets, element=self.element,
@@ -736,8 +758,8 @@ class Binder:
         if member is not None:
             return member
         if asked.qualified:
-            return unknown_column(self.source, written, name=names[-1].name, among=own_columns(self.source, names))
-        return unknown_column(self.source, written, name=names[-1].name, also=self._also())
+            return unknown_column(self.source, written, name=last, among=own_columns(self.source, names))
+        return unknown_column(self.source, written, name=last, also=self._also())
 
     def _also(self) -> List[str]:
         """The names beside the columns a bare name reads: the select aliases and the model-scoped metrics."""

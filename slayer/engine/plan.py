@@ -1103,20 +1103,26 @@ def _planned_stages(
         reads=lambda name: planner.sibling_reads(named_stages[name], siblings=set(named_stages)),
     )
     for q in itertools.chain((named_stages[name] for name in order), [root]):
-        if isinstance(q, SetQuery):
-            planner.plan_set(q, chain=bundle.splice_chain)
-            continue
-        named = q.name is not None and q is not ordered[-1]
-        planner.plan_stage(
-            q, chain=bundle.splice_chain, single=len(ordered) == 1,
-            stage_dataset=bundle.stage_source_datasets.get(q.name) if named and q.name else None,
-            row_supply=bundle.row_supplies.get(q.name or ROOT_STAGE),
-            anchor=bundle.stage_anchors.get(q.name or ROOT_STAGE),
-            variables=bundle.stage_variable_layers.get(q.name) if named and q.name else None,
-            bind_only=bind_root and q is root,
-        )
+        _plan_entry(planner, q, bundle=bundle, single=len(ordered) == 1, root=q is root, bind_only=bind_root)
     table = planner.attaches.resolved()
     return [p.model_copy(update={"attached_types": table}) for p in planner.state.planned]
+
+
+def _plan_entry(planner: _StagePlanner, q: "SlayerQuery | SetQuery", *, bundle: ResolvedSourceBundle, single: bool,
+                root: bool, bind_only: bool) -> None:
+    """Plan one stage ``q`` of ``planner``'s query; the root is only bound under ``bind_only``."""
+    if isinstance(q, SetQuery):
+        planner.plan_set(q, chain=bundle.splice_chain)
+        return
+    named = q.name if not root else None
+    planner.plan_stage(
+        q, chain=bundle.splice_chain, single=single,
+        stage_dataset=bundle.stage_source_datasets.get(named) if named else None,
+        row_supply=bundle.row_supplies.get(q.name or ROOT_STAGE),
+        anchor=bundle.stage_anchors.get(q.name or ROOT_STAGE),
+        variables=bundle.stage_variable_layers.get(named) if named else None,
+        bind_only=bind_only and root,
+    )
 
 
 _NUMERIC_ORDER = (DataType.INTEGER, DataType.DECIMAL, DataType.FLOAT)

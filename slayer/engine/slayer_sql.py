@@ -121,8 +121,9 @@ class StorageCatalog:
                                 model_metrics=[m.name for m in scoped],
                                 targets=await self._targets(dataset, data_source=model.data_source, peers=peers),
                                 datasets=peers)
+        texts = {m.name: portable_text(m.expression) for m in scoped}
         found = found.model_copy(update={"model_metric_expressions": {
-            m.name: text for m in scoped if (text := portable_text(m.expression)) is not None}})
+            name: text for name, text in texts.items() if text is not None}})
         found = found.model_copy(update={"measures": await self._aggregating(dataset, found.measures, peers=peers)})
         if resolution is not None:
             heads = table_paths(resolution)
