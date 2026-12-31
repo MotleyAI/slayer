@@ -860,6 +860,13 @@ class TestSubstituteVariablesHardened:
         assert isinstance(node, exp.Boolean), bound
         assert node.this is True, bound
 
+    @pytest.mark.parametrize(("value", "text"), [(True, "true"), (False, "false")])
+    def test_bool_inside_a_string_literal(self, value: bool, text: str) -> None:
+        node = _parse(_bind(template="x = '{v}'", variables={"v": value})).expression
+        assert isinstance(node, exp.Literal), node
+        assert node.is_string, node
+        assert node.this == text
+
     def test_nan_value_raises(self) -> None:
         nan = float("nan")
         with pytest.raises(ValueError, match="finite"):
@@ -876,14 +883,14 @@ class TestSubstituteVariablesHardened:
     def test_dict_value_raises(self) -> None:
         # A dict is neither scalar nor list/tuple.
         with pytest.raises(
-            ValueError, match="must be a string, number, or list/tuple"
+            ValueError, match="must be a string, number, boolean, or list/tuple"
         ):
             _bind(template="x = '{v}'", variables={"v": {"a": 1}})
 
     def test_set_value_raises(self) -> None:
         # A set is unordered: only list/tuple are lists.
         with pytest.raises(
-            ValueError, match="must be a string, number, or list/tuple"
+            ValueError, match="must be a string, number, boolean, or list/tuple"
         ):
             _bind(template="x IN ({v})", variables={"v": {1, 2}})
 
@@ -907,8 +914,7 @@ class TestSubstituteHelperScope:
                     filter="r = '{region}'",
                     datatype=DataType.FLOAT,
                 ),
-                # Hidden field is still a Mode-A surface — it IS substituted
-                # (the helper iterates all fields, visible or not).
+                # A hidden field's portable expression keeps its placeholder too.
                 DatasetField(
                     name="hid", expression="amount * {mult}", datatype=DataType.FLOAT, hidden=True
                 ),
@@ -923,13 +929,13 @@ class TestSubstituteHelperScope:
             dataset=model, variables={"region": "US", "floor": 5, "mult": 2},
             dialect=SqliteDialect(),
         )
-        # The four Mode-A surfaces are substituted (hidden field included):
+        # The Mode-A surfaces are substituted; a portable expression keeps its placeholder until it is resolved:
         assert _literals(out.source_query()) == ["US"]
         assert len(out.filters) == 1
         assert _literals(out.filters[0]) == [5]
-        assert _literals(_col(out, "scaled").definition_sql) == [2]
+        assert _col(out, "scaled").definition_sql == "amount * {mult}"
         assert _literals(_col(out, "flt").filter) == ["US"]
-        assert _literals(_col(out, "hid").definition_sql) == [2]
+        assert _col(out, "hid").definition_sql == "amount * {mult}"
         # Saved metric expressions substitute (Mode-B regime); Aggregation.expression never does:
         assert _literals(out.metrics[0].text) == [2]
         assert out.aggregations[0].expression == "SUM({expr}) * {mult}"

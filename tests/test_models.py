@@ -1647,7 +1647,7 @@ class TestSubstituteVariables:
         # A dict is neither scalar nor list/tuple → rejected. (Lists ARE now a
         # valid IN-list body, covered in
         # tests/test_mode_a_variable_substitution.py.)
-        with pytest.raises(ValueError, match="must be a string, number, or list/tuple"):
+        with pytest.raises(ValueError, match="must be a string, number, boolean, or list/tuple"):
             bind_mode_a("status = '{val}'", {"val": {"a": 1}}, dialect=_SQLITE, field="f")
 
     def test_no_variables_no_change(self) -> None:

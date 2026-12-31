@@ -541,6 +541,8 @@ carve_outs:
   - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _correlation_columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
+  - {name: columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: _column_name, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
@@ -1143,7 +1145,11 @@ carve_outs:
   - {name: columns, file: slayer/engine/bind_inputs.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/compile/projection.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/composite_checks.py, reason: "physical database or result-set column"}
-  - {name: columns, file: slayer/engine/composite_queries.py, reason: "physical database or result-set column"}
+  - {name: output_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: _check_output_column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
+  - {name: _reading_column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
+  - {name: columns_out, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
+  - {name: columns, file: slayer/ir/source_bundle.py, reason: "physical database or result-set column"}
   - {name: _plain_column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}

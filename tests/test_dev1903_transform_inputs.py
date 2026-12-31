@@ -11,6 +11,7 @@ from slayer.core.enums import TimeGranularity
 from slayer.core.keys import FieldKey, Grain, TimeTruncKey, TransformKey
 from slayer.core.scope import DatasetScope
 from slayer.engine.binding import bind_expr
+from slayer.engine.cardinality.relationship_safety import query_grain_witness
 from slayer.engine.elaborate_env import check_transform_inputs
 from slayer.engine.plan import plan_query
 from slayer.core.syntax import parse_expr
@@ -35,8 +36,13 @@ def _key(expression: str):
     ).value_key
 
 
+def _witness():
+    bundle = _bundle()
+    return query_grain_witness(scope=DatasetScope(population=bundle.population), bundle=bundle)
+
+
 def _check(expression: str, *, projected=frozenset()) -> None:
-    check_transform_inputs(roots=[_key(expression)], projected_grain_keys=projected)
+    check_transform_inputs(roots=[_key(expression)], projected_grain_keys=projected, witness=_witness())
 
 
 def _plan(**kw) -> None:
@@ -147,7 +153,7 @@ class TestTraversal:
             "time_key": TimeTruncKey(
                 source=FieldKey(path=(), leaf="ordered_at"), granularity=TimeGranularity.MONTH),
         })
-        check_transform_inputs(roots=[keyed], projected_grain_keys=frozenset())
+        check_transform_inputs(roots=[keyed], projected_grain_keys=frozenset(), witness=_witness())
 
     @pytest.mark.parametrize("formula", [
         "first(sum(revenue))", "last(sum(revenue) + 1)", "avg(cumsum(sum(revenue)))",

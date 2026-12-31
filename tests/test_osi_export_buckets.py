@@ -11,11 +11,12 @@ import sqlglot
 from pytest_postgresql import factories
 from sqlglot import exp
 
+from slayer.core.enums import DataType
 from slayer.core.models import DatasourceConfig, DatasetMetric, SlayerDataset
 from slayer.storage.yaml_storage import YAMLStorage
-from tests._osi_export_fixtures import EXPORT_DDL, PG_DDL, customers, orders, slayer_metric
+from tests._osi_export_fixtures import EXPORT_DDL, PG_DDL, col, customers, orders, orders_fields, slayer_metric
 from tests._osi_export_helpers import (
-    Env, carries, dataset, export_datasets, make_env, mentions, metric, metric_sql, reimport,
+    Env, carries, dataset, export_datasets, expression_sql, field, make_env, mentions, metric, metric_sql, reimport,
     rows, run_sql, same_sql,
 )
 from tests._pg_helpers import pg_database
@@ -187,6 +188,13 @@ async def test_exported_buckets_keep_their_type_on_duckdb(tmp_path: Path) -> Non
         _assert_typed(unit, kind, value)
 
 
+async def test_an_exported_duckdb_hour_bucket_is_cast_to_a_timestamp(tmp_path: Path) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    env = await make_env(tmp_path)
+    sql_by_unit = await _typed_metric_sql(env, target="duckdb")
+    assert sql_by_unit["hour"] == "MAX(CAST(DATE_TRUNC('HOUR', CAST(ordered_on AS TIMESTAMP)) AS TIMESTAMP))"
+
+
 async def test_exported_buckets_keep_their_type_on_postgres_in_a_non_utc_session(
     tmp_path: Path, postgresql_proc: Any,
 ) -> None:
@@ -232,6 +240,18 @@ async def test_date_addition(tmp_path: Path, dialect: str, extensions: bool) -> 
     assert "DATEADD(DAY, 1," in text.upper()
     _no_interval(text)
     await _assert_round_trip(env, document, "next_day")
+
+
+async def test_an_exported_sqlite_hour_addition_keeps_the_time(tmp_path: Path) -> None:
+    """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+    env = await make_env(tmp_path, dialect="sqlite")
+    later = col("later", DataType.DATETIME, "date_add(ordered_at, 1, 'hour')")
+    document = (await export_datasets(env, customers(), orders(fields=[*orders_fields(), later]))).document
+    text = expression_sql(field(dataset(document, "orders"), "later") or {}, target="sqlite")
+    # SQLite's DATE() would drop the time of day.
+    assert text == "DATETIME(ordered_at, '1 HOUR')"
+    assert run_sql(env, f"SELECT {text} FROM orders WHERE ordered_at = '2026-01-05 10:00:00'") == [
+        ("2026-01-05 11:00:00",)]
 
 
 @_EXTENSIONS

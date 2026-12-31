@@ -332,11 +332,11 @@ async def test_an_unread_saved_metric_with_no_value_runs(backend: str, variables
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-async def test_an_unread_portable_field_with_no_value_keeps_its_refusal(backend: str) -> None:
+async def test_an_unread_portable_field_with_no_value_does_not_refuse_the_query(backend: str) -> None:
     base = orders_dataset()
     scaled = DatasetField(name="pscaled", datatype=DataType.FLOAT, expression="orders.amount * {k}")
     orders = base.model_copy(update={"fields": [*base.fields, scaled]})
     async with seed_engine(backend, datasets=seed_datasets(orders=orders)) as eng:
         query = _query(population="orders", metrics=["sum(orders.amount)"], variables={"other": 1})
-        with pytest.raises(VariableError, match="Undefined variable 'k'"):
-            await eng.execute(query)
+        resp = await eng.execute(query)
+    assert table(resp, "orders.amount_sum") == rows((650,))

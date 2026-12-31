@@ -142,6 +142,8 @@ def _non_read_refusal(
         return f"it cannot classify this text as reads: {str(exc).splitlines()[0].rstrip('.')}", []
     if not statements:
         return "it holds no statement to classify as a read", []
+    if any(lead[0] == "TABLE" for lead in leads):  # sqlglot reads `TABLE t` as a query on some releases only
+        return "it refuses this TABLE statement and sends only statements that read", statements
     if refused is None:
         return None, statements
     if len(statements) != len(leads):

@@ -1,5 +1,5 @@
 """Spec: queries/composite-datasets › Composites run on every Tier-1 database (the server engines): every scenario of
-the key, shared, base and filter requirements.
+the key, shared, base, filter and own-field requirements.
 
 Every server engine of ``tests._ossie_gate.SERVER``; ``$SLAYER_GATE_ENGINES`` selects some and
 requires them. SQLite and DuckDB run the same scenarios in ``tests/test_composite_datasets.py``, whose rows these
@@ -20,11 +20,13 @@ from pytest_postgresql import factories
 from sqlglot import exp
 
 from slayer.core.models import SlayerDataset
+from slayer.core.warnings import DeprecatedInputWarning
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._composite_shop import (
     ACQUISITION, SHOP_DS, TABLES, Backend, asc, customer_def, edited, member, month, order_desk_def,
     plain_definitions, sales_def, shop_engine,
 )
+from tests._dev2501_fixtures import join, joined
 from tests._ossie_gate import logical_problem, multiset_problem
 from tests._ossie_gate_fixtures import Placement, Table, seed_statements
 from tests._slayer_sql_fixtures import assert_rows, result_rows
@@ -77,8 +79,44 @@ def placed_datasets(placement: Placement) -> list[SlayerDataset]:
             for d in _definitions().values()]
 
 
+def _own_field_datasets(placement: Placement) -> list[SlayerDataset]:
+    """The shop's plain datasets placed, plus ``orders`` related to a composite: ``orders_customer`` (``customer``)
+    and ``orders_keyed`` (``field_desk``, on its own key)."""
+    out = plain_definitions()
+    for name, target, column in (("orders_customer", "customer", "customer_id"), ("orders_keyed", "field_desk", "id")):
+        related = copy.deepcopy(out["orders"])
+        related["name"] = name
+        related["relationships"] = [*related["relationships"], {
+            "to": target, "from_columns": [column], "to_columns": ["id"], "cardinality": "many_to_one"}]
+        out[name] = related
+    tables = {t.name: _placed(t) for t in TABLES}
+    return [SlayerDataset.model_validate({**d, "source": placement.ref(tables[d["source"]])}) for d in out.values()]
+
+
 def _customer_variant(name: str) -> dict[str, Any]:
     return edited(customer_def(), name=name)
+
+
+_DOUBLED = {"name": "doubled", "expression": "orders.amount * 2"}
+_TIER = {"name": "tier", "expression": "customers.tier"}
+
+
+def _own_field_composites() -> list[dict[str, Any]]:
+    """``customer`` and the variants the own-field scenarios read; ``field_desk`` is unfiltered and keyed on its own
+    ``id``."""
+    tagged = _customer_variant("tagged_customer")
+    tagged["fields"].append({"name": "plan_tag", "expression": "plan || '!'"})
+    return [
+        customer_def(),
+        edited(order_desk_def(), name="field_desk", primary_key=["id"],
+               fields=[{"name": "id", "expression": "orders.id"}, _DOUBLED, _TIER],
+               metrics=[{"name": "doubled_total", "expression": "sum(doubled)"}]),
+        edited(order_desk_def(), name="doubled_desk", fields=[_DOUBLED], filters=["doubled > 160"]),
+        edited(order_desk_def(), name="silver_desk", fields=[_TIER], filters=["tier = 'silver'"]),
+        tagged,
+        {"name": "account", "data_source": SHOP_DS, "fields": [{"name": "p", "expression": "customer.plan"}],
+         "composite": {"key": ["id"], "members": [{"dataset": "customer", "on": {"id": "id"}}]}},
+    ]
 
 
 def composites() -> list[dict[str, Any]]:
@@ -122,6 +160,16 @@ async def shop(provider: ServerProvider,
                tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
     async with shop_engine(UNUSED_BACKEND, tmp_path_factory.mktemp("composite_shop"), provider=provider,
                            datasets=placed_datasets(provider.placement), composites=composites()) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def own_shop(provider: ServerProvider,
+                   tmp_path_factory: pytest.TempPathFactory) -> AsyncGenerator[SlayerQueryEngine]:
+    """An engine of its own over the own-field composites: a read costs with the composites its engine stores."""
+    async with shop_engine(UNUSED_BACKEND, tmp_path_factory.mktemp("own_field_shop"), provider=provider,
+                           datasets=_own_field_datasets(provider.placement),
+                           composites=_own_field_composites()) as engine:
         yield engine
 
 
@@ -297,3 +345,100 @@ async def test_a_filtered_composite_as_a_relationship_target_finds_no_row_it_fil
     response = await shop.execute({"population": "orders_pro", "dimensions": ["pro_customer.plan"],
                                    "metrics": ["sum(orders_pro.amount)"]})
     _rows(response, [("pro", 150), (None, 75)], provider=provider, ordered=False)
+
+
+# --------------------------------------------------------------------------- #
+# A composite's own fields are fields of the dataset it is read as
+# --------------------------------------------------------------------------- #
+def _counts(desk: str) -> dict[str, Any]:
+    return {"metrics": [f"count({desk}.*)", f"sum({desk}.orders.amount)", f"count({desk}.customers.*)"]}
+
+
+def _deprecated_inputs(response: SlayerResponse) -> list[tuple[str, str, str]]:
+    """``(old, new, removal)`` of each deprecated-input warning of the response."""
+    return [(w.old, w.new, w.removal) for w in response.warnings or [] if isinstance(w, DeprecatedInputWarning)]
+
+
+@MODULE_LOOP
+async def test_a_relationship_onto_a_base_composites_own_key(own_shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+    response = await own_shop.execute({"population": "orders_keyed", "dimensions": ["field_desk.customers.tier"],
+                                   "metrics": ["sum(orders_keyed.amount)"]})
+    _rows(response, [("gold", 150), ("silver", 70), (None, 5)], provider=provider, ordered=False)
+
+
+@MODULE_LOOP
+async def test_an_own_field_in_the_composites_filter(own_shop: SlayerQueryEngine, shop: SlayerQueryEngine,
+                                                     provider: ServerProvider) -> None:
+    _rows(await own_shop.execute(_counts("doubled_desk")), [(1, 100, 1)], provider=provider)
+    _rows(await shop.execute(_counts("big_desk")), [(1, 100, 1)], provider=provider)
+
+
+@MODULE_LOOP
+async def test_an_own_field_over_a_joined_member_in_the_filter(own_shop: SlayerQueryEngine,
+                                                               provider: ServerProvider) -> None:
+    _rows(await own_shop.execute(_counts("silver_desk")), [(1, 70, 1)], provider=provider)
+
+
+@MODULE_LOOP
+async def test_an_own_field_in_an_own_metric(own_shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+    response = await own_shop.execute({"population": "field_desk", "metrics": ["field_desk.doubled_total"]})
+    _rows(response, [(440,)], provider=provider)
+
+
+@MODULE_LOOP
+async def test_an_own_field_over_another_own_field(own_shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+    response = await own_shop.execute({"population": "tagged_customer",
+                                   "dimensions": ["tagged_customer.id", "tagged_customer.plan_tag"],
+                                   "order": asc("tagged_customer.id")})
+    _rows(response, [(1, "pro!"), (2, "free!"), (3, "pro!"), (4, None), (5, None)], provider=provider)
+
+
+@MODULE_LOOP
+async def test_an_inner_composites_own_field(own_shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+    outer = await own_shop.execute({"population": "account", "dimensions": ["account.id", "account.p"],
+                                "order": asc("account.id")})
+    inner = await own_shop.execute({"population": "customer", "dimensions": ["customer.id", "customer.plan"],
+                                "order": asc("customer.id")})
+    want = [(1, "pro"), (2, "free"), (3, "pro"), (4, None), (5, None)]
+    _rows(inner, want, provider=provider)
+    _rows(outer, want, provider=provider)
+
+
+@MODULE_LOOP
+async def test_an_own_field_and_its_member_read_together(own_shop: SlayerQueryEngine, provider: ServerProvider) -> None:
+    response = await own_shop.execute({"population": "field_desk", "dimensions": ["field_desk.tier"],
+                                   "metrics": ["count(field_desk.customers.*)"]})
+    _rows(response, [("gold", 1), ("silver", 1)], provider=provider, ordered=False)
+
+
+#: ``spelling → (query, result keys)``.
+_SPELLINGS: dict[str, tuple[dict[str, Any], list[str]]] = {
+    "qualified": ({"population": "customer", "dimensions": ["customer.plan"]}, ["customer.plan"]),
+    "aliased": ({"population": "customer", "dimensions": [{"field": "customer.plan", "alias": "p"}]}, ["p"]),
+    "order-only": ({"population": "customer", "dimensions": ["customer.id"], "order": asc("customer.plan")},
+                   ["customer.id"]),
+    "joined-relation": ({"population": joined("orders", "o", join("left", "customer", "c", on="o.customer_id = c.id")),
+                         "dimensions": ["c.plan"]}, ["c.plan"]),
+    "relationship": ({"population": "orders_customer", "dimensions": ["customer.plan"]}, ["customer.plan"]),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("spelling", sorted(_SPELLINGS))
+async def test_each_spelling_keeps_its_result_key(own_shop: SlayerQueryEngine, spelling: str) -> None:
+    query, keys = _SPELLINGS[spelling]
+    response = await own_shop.execute(query)
+    assert response.columns == keys
+    assert _deprecated_inputs(response) == []
+
+
+@MODULE_LOOP
+async def test_a_bare_own_field_is_keyed_and_warned_as_a_bare_key_part(own_shop: SlayerQueryEngine,
+                                                                       provider: ServerProvider) -> None:
+    key_part = await own_shop.execute({"population": "customer", "dimensions": ["id"]})
+    assert key_part.columns == ["customer.id"]
+    assert _deprecated_inputs(key_part) == [("id", "customer.id", "3.0")]
+    own = await own_shop.execute({"population": "customer", "dimensions": ["plan"]})
+    assert own.columns == ["customer.plan"]
+    assert _deprecated_inputs(own) == [("plan", "customer.plan", "3.0")]
+    _rows(own, [("free",), ("pro",), (None,)], provider=provider, ordered=False)

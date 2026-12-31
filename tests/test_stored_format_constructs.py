@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core import slayer_extension as ext
 from slayer.core.enums import DataType
 from slayer.core.format import NumberFormat, NumberFormatType
-from slayer.core.models import DatasetMetric, DatasourceConfig
+from slayer.core.models import DatasetMetric, DatasourceConfig, SlayerDataset
 from slayer.core.ossie_content import AIContextObject
 from slayer.core.ossie_expression import OSIExpression
 from slayer.core.query import SetQuery, SlayerQuery
@@ -440,6 +440,33 @@ async def test_a_query_backed_datasets_core_source_is_its_name(tmp_path: Path, k
     assert stored["source"] == "open_orders"
     payload = _check_dataset_payload(slayer_entry(stored), entity="open_orders")
     assert payload["source"]["source_queries"]
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_a_query_backed_datasets_declared_field_is_stored_with_its_expression(tmp_path: Path, kind: str) -> None:
+    db = tmp_path / "seed.duckdb"
+    seed(db)
+    storage = make_storage(kind, tmp_path)
+    async with owned_query_engine(storage=storage, datasources=[
+            DatasourceConfig(name=DS, type="duckdb", database=str(db))]) as engine:
+        await storage.save_dataset(SlayerDataset.model_validate({
+            "name": "orders", "data_source": DS, "source": "orders",
+            "fields": [{"name": "region", "datatype": "String"}, {"name": "amount", "datatype": "Decimal"}]}),
+            _validate=False)
+        await engine.save_dataset(SlayerDataset.model_validate({
+            "name": "by_region", "data_source": DS,
+            "source_queries": [{"population": "orders", "dimensions": ["orders.region"],
+                                "metrics": ["sum(orders.amount)"]}],
+            "fields": [{"name": "double", "expression": "amount_sum * 2", "datatype": "Float"}]}))
+    stored = {f["name"]: f["expression"] for f in stored_dataset(kind, tmp_path, "by_region")["fields"]}
+    assert stored == {"region": {"sql": "region"}, "amount_sum": {"sql": "amount_sum"},
+                      "double": {"sql": "amount_sum * 2"}}
+    loaded = await reopen(kind, tmp_path).get_dataset("by_region", data_source=DS)
+    assert loaded is not None
+    assert {f.name: f.expression for f in loaded.fields} == {"region": None, "amount_sum": None,
+                                                             "double": "amount_sum * 2"}
+    assert {f.name: f.datatype for f in loaded.fields} == {"region": DataType.STRING, "amount_sum": DataType.DECIMAL,
+                                                           "double": DataType.FLOAT}
 
 
 @pytest.mark.parametrize("kind", STORAGES)

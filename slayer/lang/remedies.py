@@ -230,6 +230,7 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
     if isinstance(error, RepeatedRowsError) and isinstance(error.repeated, RepeatedRowsWarning):
         restated = repeated_rows_in_sql(error.repeated, conversion)
         return RepeatedRowsError(summary=restated.human_message(), part=error.part, suggestion=restated.fix)
+    error = _correlations_written(error=error, conversion=conversion)
     entry = getattr(error, "entry", None)
     naked = _naked_over_path(error, conversion=conversion, entry=entry)
     if naked is not None:
@@ -296,6 +297,35 @@ def _split_leaf(path: str) -> Optional[Tuple[str, str]]:
     name = tree.parts[-1]
     leaf = statement_text(Ref(name=name, quoted=tree.quoted_at(len(tree.parts) - 1)))
     return (path[:-(len(leaf) + 1)], name) if path.endswith(f".{leaf}") else None
+
+
+def _correlations_written(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
+    """``error`` naming each read over a correlated subquery's relationship by that subquery's correlation columns, as
+    written (lang/subqueries)."""
+    remedies = list(getattr(error, "remedies", []))
+    summary = error.summary
+    changed = False
+    for i, remedy in enumerate(remedies):
+        natives = [r.native for r in remedy.references]
+        columns = [_correlation_columns(n, conversion=conversion) for n in natives]
+        if not any(columns):
+            continue
+        written = list(dict.fromkeys(c for n, found in zip(natives, columns) for c in (found or [n])))
+        summary = summary.replace(", ".join(natives), ", ".join(written))
+        for n, found in zip(natives, columns):
+            summary = summary.replace(n, ", ".join(found)) if found else summary
+        remedies[i] = remedy.model_copy(update={"references": [RemedyReference(native=w) for w in written]})
+        changed = True
+    if not changed:
+        return error
+    restated = error.restated(location=error.location, suggestion=error.suggestion, summary=summary)
+    restated.remedies = remedies
+    return restated
+
+
+def _correlation_columns(native: str, *, conversion: Conversion) -> list[str]:
+    """The correlation columns behind ``native``, a read over a correlated subquery's relationship; else none."""
+    return next((conversion.correlations[p] for p in native.split(".")[:-1] if p in conversion.correlations), [])
 
 
 def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
