@@ -126,12 +126,29 @@ async def test_a_key_lost_in_an_earlier_stage_names_that_stage(backend: str) -> 
     assert "'held'" in str(error)
 
 
+@pytest.mark.parametrize(("first", "members", "cause"), [
+    ("SELECT CAST(c.month AS DATE) AS month, c.region AS region FROM cells c", ["month", "region"],
+     {"member": "month"}),
+    ("SELECT o.id AS month, l.qty AS region FROM orders o JOIN lines l ON l.order_id = o.id", ["month"],
+     {"alias": "o", "joined": "l"}),
+], ids=["a member", "a join"])
+async def test_a_key_lost_two_stages_back_names_the_stage_that_loses_it(
+        backend: str, first: str, members: list[str], cause: dict[str, str]) -> None:
+    statement = (f"WITH s1 AS ({first}), s2 AS (SELECT s.month AS month, s.region AS region FROM s1 s) "
+                 "SELECT t.month AS month, t.region AS region FROM s2 t")
+    async with keys_engine(backend) as engine:
+        error = await key_refusal(engine, "chain", statement, primary_key=members)
+    assert {k: getattr(error, k, None) for k in cause} == cause
+    assert (getattr(error, "stage", None), getattr(error, "keyless", None)) == ("s1", None)
+    assert "'s1'" in str(error)
+
+
 def test_a_refusals_cause_survives_a_pickle() -> None:
     error = DatasetKeyError(dataset="d", key="primary_key", members=["id"], reason="r", alias="o", joined="l",
-                            condition="ON l.order_id = o.id")
+                            condition="ON l.order_id = o.id", stage="s1")
     copied = pickle.loads(pickle.dumps(error))
-    assert (copied.alias, copied.joined, copied.condition, copied.member, copied.keyless) == (
-        "o", "l", "ON l.order_id = o.id", None, None)
+    assert (copied.alias, copied.joined, copied.condition, copied.member, copied.keyless, copied.stage) == (
+        "o", "l", "ON l.order_id = o.id", None, None, "s1")
     assert str(copied) == str(error)
 
 

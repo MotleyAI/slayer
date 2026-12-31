@@ -9,20 +9,24 @@ from typing import AbstractSet, Dict, FrozenSet, List, Optional, Set, Tuple
 from pydantic import BaseModel, ConfigDict, Field, InstanceOf
 
 from slayer.core.enums import DataType
+from slayer.core.errors import AmbiguousRelationshipPathError
 from slayer.core.errors import AmbiguousReferenceError, DatasetNotFoundError
 from slayer.core.keys import FieldKey
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.names import match_name
+from slayer.core.relationship_walker import follow
 from slayer.core.query import FieldRef, SetQuery, SlayerQuery
 from slayer.core.scope import StageDisplay, StageField, StageSchema
 from slayer.engine.extensions import extension_fields, respelled, stage_entry_names, stage_view
 from slayer.engine.stage_edges import inherited_edges, pass_through
 from slayer.engine.stage_keys import key_basis
 from slayer.engine.stage_ordering import set_stand_ins, stages_by_name
+from slayer.engine.zone_state import output_time_zone, zoned_datatype
 from slayer.ir.source_bundle import dataset_from_stage_schema
+from slayer.sql.dialects import SqlDialect, dialect_for_ds_type
 
-__all__ = ["SiblingStage", "StageNames", "final_stage_names", "read_stage", "sibling_stand_in", "stage_names",
-           "with_query_backed"]
+__all__ = ["SiblingStage", "StageNames", "StageZones", "final_stage_names", "read_stage", "sibling_stand_in",
+           "stage_names", "with_query_backed"]
 
 #: A pass-through output: ``(output, route, field)``.
 _Pass = Tuple[str, Tuple[str, ...], str]
@@ -39,6 +43,18 @@ class StageNames(BaseModel):
     entries: Tuple[str, ...] = ()
     outputs: Tuple[str, ...] = ()
     grain: Tuple[str, ...] = ()
+
+
+class StageZones(BaseModel):
+    """What the stages a statement reads convert timestamps by: the statement's zone (a stage's own wins), its
+    datasource's default source zone and dialect, and the names its stage-backed datasets are read by."""
+
+    model_config = ConfigDict(frozen=True)
+
+    zone: Optional[str] = None
+    datasource_zone: Optional[str] = None
+    dialect: InstanceOf[SqlDialect] = Field(default_factory=lambda: dialect_for_ds_type(None))
+    stages: FrozenSet[str] = frozenset()
 
 
 class SiblingStage(BaseModel):
@@ -69,6 +85,7 @@ class _Reading(BaseModel):
     root: Optional[InstanceOf[SlayerDataset]] = None
     datasets: Dict[str, InstanceOf[SlayerDataset]] = Field(default_factory=dict)
     passes: Tuple[_Pass, ...] = ()
+    zone: Optional[str] = None
     failure: Optional[InstanceOf[ValueError]] = None
 
 
@@ -81,28 +98,29 @@ def read_stage(
                         naming=dict(naming or {}))
 
 
-def _read(stage: SiblingStage, *, datasets: Dict[str, SlayerDataset], data_source: str) -> _Reading:
+def _read(stage: SiblingStage, *, datasets: Dict[str, SlayerDataset], data_source: str, zones: StageZones,
+          ) -> _Reading:
     return _reading(stage.identity, query=stage.stage, sibling=stage, datasets=datasets, data_source=data_source,
-                    seen=frozenset())
+                    seen=frozenset(), zones=zones)
 
 
 def _reading(
     identity: str, *, query: Optional[SlayerQuery], sibling: SiblingStage, datasets: Dict[str, SlayerDataset],
-    data_source: str, seen: FrozenSet[str],
+    data_source: str, seen: FrozenSet[str], zones: StageZones,
 ) -> _Reading:
-    """``query`` read over the sibling stage it is written over, if any; its grain follows the compiled rule whatever
-    its population."""
+    """``query`` read over the sibling stage it is written over, if any, in its zone; its grain follows the compiled
+    rule whatever its population."""
     if query is None:
         return _Reading(datasets=datasets)
     population = query.population if isinstance(query.population, str) else None
     producer = _producer(population, sibling=sibling, datasets=datasets, data_source=data_source,
-                         seen=seen | {identity})
+                         seen=seen | {identity}, zones=zones)
     keyed = identity not in sibling.sets and query.distinct_dimension_values
     if population is not None and not (query.dimensions or query.time_dimensions or query.metrics):
         return _stand_in(population, producer=producer, is_set=identity in sibling.sets, keyed=keyed,
                          datasets=datasets)
     datasets, root = _source(query, population=population, producer=producer, sibling=sibling, datasets=datasets,
-                             data_source=data_source)
+                             data_source=data_source, zones=zones)
     respell = _Respeller(head=sibling.displays.get(population, population), root=root, datasets=datasets) \
         if population is not None and root is not None else None
     try:
@@ -111,7 +129,8 @@ def _reading(
         return _Reading(datasets=datasets, failure=failure)
     width = len(query.dimensions or []) + len(query.time_dimensions or [])
     outputs, keys = tuple(dict.fromkeys(entries)), tuple(dict.fromkeys(_grain_entries(query, entries=entries[:width])))
-    named = _Reading(entries=entries, outputs=outputs, keys=keys, grain=keys if keyed else None, datasets=datasets)
+    named = _Reading(entries=entries, outputs=outputs, keys=keys, grain=keys if keyed else None, datasets=datasets,
+                     zone=query.time_zone or zones.zone)
     if respell is None or not query.dimensions:
         return named
     return named.model_copy(update={"root": root, "passes": _passes(query, entries=entries, respell=respell)})
@@ -144,13 +163,13 @@ def _stand_in(
 
 def _producer(
     population: Optional[str], *, sibling: SiblingStage, datasets: Dict[str, SlayerDataset], data_source: str,
-    seen: FrozenSet[str],
+    seen: FrozenSet[str], zones: StageZones,
 ) -> Optional[_Reading]:
     """The sibling stage ``population`` names, read; ``None`` for none, or on a cycle."""
     if population is None or population not in sibling.named or population in seen:
         return None
     return _reading(population, query=sibling.named[population], sibling=sibling, datasets=datasets,
-                    data_source=data_source, seen=seen)
+                    data_source=data_source, seen=seen, zones=zones)
 
 
 def _entries(
@@ -163,7 +182,7 @@ def _entries(
 
 def _source(
     query: SlayerQuery, *, population: Optional[str], producer: Optional[_Reading], sibling: SiblingStage,
-    datasets: Dict[str, SlayerDataset], data_source: str,
+    datasets: Dict[str, SlayerDataset], data_source: str, zones: StageZones,
 ) -> Tuple[Dict[str, SlayerDataset], Optional[SlayerDataset]]:
     """The datasets ``query`` reads over, its producer stage built among them and its own extensions applied, and the
     one it reads."""
@@ -172,7 +191,7 @@ def _source(
     if producer is not None:
         datasets = {**datasets, population: _built(
             producer, identity=population, names=producer.outputs, display=sibling.displays.get(population),
-            data_source=data_source)}
+            data_source=data_source, zones=zones)}
     if query.extensions:
         datasets, _ = stage_view(query, stored=datasets, hosts={})
     return datasets, datasets.get(population) if producer is not None else _dataset(population, datasets=datasets)
@@ -248,21 +267,21 @@ def _passes(stage: SlayerQuery, *, entries: Sequence[str], respell: _Respeller) 
 
 
 def _schema(
-    reading: _Reading, *, identity: str, fields: Sequence[Tuple[str, DataType]], display: Optional[str] = None,
+    reading: _Reading, *, identity: str, fields: Sequence[Tuple[str, DataType]], zones: StageZones,
+    display: Optional[str] = None,
 ) -> Optional[StageSchema]:
     """A stage's schema over ``fields``; ``None`` when its grain names a field it lacks."""
     root, datasets = reading.root if reading.passes else None, reading.datasets
-    through = {output: (route, leaf) for output, route, leaf in reading.passes} if root is not None else {}
-    outputs = [
-        StageField(name=name, sql_alias=name, datatype=datatype, pass_through=pass_through(
-            key=FieldKey(path=through[name][0], leaf=through[name][1]), root=root, datasets_by_name=datasets)
-            if name in through else None)
-        for name, datatype in fields
-    ]
+    through = {output: FieldKey(path=route, leaf=leaf) for output, route, leaf in reading.passes} \
+        if root is not None else {}
+    outputs = [StageField(name=name, sql_alias=name, datatype=datatype) if name not in through or root is None
+               else _passing(name, datatype=datatype, key=through[name], root=root, datasets=datasets,
+                             zone=reading.zone, zones=zones)
+               for name, datatype in fields]
     if reading.grain is not None and not set(reading.grain) <= {name for name, _ in fields}:
         return None
     grain = list(reading.grain) if reading.grain is not None else None
-    basis = key_basis(fields=outputs, root=root) if grain is None else None
+    basis = key_basis(fields=outputs, root=root, datasets_by_name=datasets) if grain is None else None
     return StageSchema(
         relation_name=identity, display=StageDisplay(name=display) if display is not None else None,
         fields=outputs, grain=grain, key_basis=basis,
@@ -270,22 +289,54 @@ def _schema(
                                         keys=[k.fields for k in basis.keys] if basis is not None else ()))
 
 
+def _passing(name: str, *, datatype: DataType, key: FieldKey, root: SlayerDataset,
+             datasets: Mapping[str, SlayerDataset], zone: Optional[str], zones: StageZones) -> StageField:
+    """Output ``name`` of ``datatype`` passing ``root``'s ``key`` through; read from a timestamp, typed and in its zone
+    state in ``zone``, as the compiled stage holds it."""
+    passes = pass_through(key=key, root=root, datasets_by_name=dict(datasets))
+    source = _passed_field(key, root=root, datasets=datasets)
+    kind = source.datatype if source is not None else None
+    if kind is None or kind not in (DataType.DATETIME, DataType.DATETIME_TZ):
+        return StageField(name=name, sql_alias=name, datatype=datatype, pass_through=passes)
+    state = output_time_zone(key, root=root, datasets_by_name=datasets, zone=zone,
+                             datasource_zone=zones.datasource_zone, stages=zones.stages, dialect=zones.dialect)
+    return StageField(name=name, sql_alias=name, datatype=zoned_datatype(kind, state=state), time_zone=state,
+                      pass_through=passes)
+
+
+def _passed_field(key: FieldKey, *, root: SlayerDataset, datasets: Mapping[str, SlayerDataset],
+                  ) -> Optional[DatasetField]:
+    """The field ``key`` reads from ``root``; ``None`` when it reads none."""
+    try:
+        chain = follow(root=root, path=key.path, datasets_by_name=dict(datasets))
+    except AmbiguousRelationshipPathError:
+        return None
+    if chain is None:
+        return None
+    owner = datasets.get(chain[-1].to) if chain else root
+    return owner.get_field(key.leaf) if owner is not None else None
+
+
 def sibling_stand_in(
     stage: SiblingStage, *, name: str, query: SlayerQuery, datasets: Dict[str, SlayerDataset], data_source: str,
+    zones: StageZones,
 ) -> SlayerDataset:
     """Sibling ``stage`` (spelled ``name``) as ``query`` reads it: its outputs and those its extension relationships
-    name, each ``OPAQUE``, with its grain as a key and the edges it inherits."""
-    reading = _read(stage, datasets=datasets, data_source=data_source)
-    return _built(reading, identity=stage.identity, display=name, data_source=data_source,
+    name, each ``OPAQUE`` but a timestamp it passes through, with its grain as a key and the edges it inherits."""
+    reading = _read(stage, datasets=datasets, data_source=data_source, zones=zones)
+    return _built(reading, identity=stage.identity, display=name, data_source=data_source, zones=zones,
                   names=[*reading.outputs, *extension_fields(stage.identity, query=query)])
 
 
 def _built(
     reading: _Reading, *, identity: str, names: Sequence[str], display: Optional[str], data_source: str,
+    zones: StageZones,
 ) -> SlayerDataset:
-    """A stage read as the builder builds it over ``names``, each ``OPAQUE``; its bare fields when it cannot be."""
+    """A stage read as the builder builds it over ``names``, each ``OPAQUE`` but a timestamp it passes through; its
+    bare fields when it cannot be."""
     names = list(dict.fromkeys(names))
-    schema = _schema(reading, identity=identity, fields=[(n, DataType.OPAQUE) for n in names], display=display)
+    schema = _schema(reading, identity=identity, fields=[(n, DataType.OPAQUE) for n in names], display=display,
+                     zones=zones)
     try:
         if schema is not None:
             return dataset_from_stage_schema(name=identity, schema=schema, data_source=data_source)
@@ -295,7 +346,7 @@ def _built(
     return bare.with_spelling(display) if display is not None else bare
 
 
-def with_query_backed(datasets: Mapping[str, SlayerDataset]) -> Dict[str, SlayerDataset]:
+def with_query_backed(datasets: Mapping[str, SlayerDataset], *, zones: StageZones) -> Dict[str, SlayerDataset]:
     """``datasets`` with each stored query-backed one read as its final stage defines it, over the query-backed
     datasets it reads read alike: its stored fields, its grain as a key, its saved and inherited edges."""
     out = dict(datasets)
@@ -309,7 +360,7 @@ def with_query_backed(datasets: Mapping[str, SlayerDataset]) -> Dict[str, Slayer
         found = _dataset(root, datasets=datasets) if root is not None else None
         if found is not None and found.source_queries and found.name not in building:
             build(found.name)
-        out[name] = _query_backed(dataset, stage=stage, datasets=out)
+        out[name] = _query_backed(dataset, stage=stage, datasets=out, zones=zones)
 
     for name, dataset in datasets.items():
         if dataset.source_queries and name not in building:
@@ -367,7 +418,8 @@ def final_stage_names(
     """``stage_names`` of the final entry of ``queries``, among the entries before it."""
     stages_by_name(list(queries))
     final = _written("", queries=queries, datasets=list(datasets))
-    reading = _read(final, datasets=dict(datasets), data_source=data_source or _read_source(final, datasets=datasets))
+    reading = _read(final, datasets=dict(datasets), data_source=data_source or _read_source(final, datasets=datasets),
+                    zones=StageZones())
     if reading.failure is not None:
         raise reading.failure
     return StageNames(entries=reading.entries, outputs=reading.outputs, grain=reading.keys)
@@ -380,11 +432,12 @@ def _read_source(stage: SiblingStage, *, datasets: Mapping[str, SlayerDataset]) 
     return found.data_source if found is not None else ""
 
 
-def _query_backed(dataset: SlayerDataset, *, stage: SiblingStage, datasets: Dict[str, SlayerDataset]) -> SlayerDataset:
+def _query_backed(dataset: SlayerDataset, *, stage: SiblingStage, datasets: Dict[str, SlayerDataset],
+                  zones: StageZones) -> SlayerDataset:
     """``dataset`` as its final ``stage`` defines it; as stored when that cannot be read."""
     fields = [(f.name, f.datatype or DataType.OPAQUE) for f in dataset.fields]
-    schema = _schema(_read(stage, datasets=datasets, data_source=dataset.data_source), identity=dataset.name,
-                     fields=fields)
+    schema = _schema(_read(stage, datasets=datasets, data_source=dataset.data_source, zones=zones),
+                     identity=dataset.name, fields=fields, zones=zones)
     if schema is None:
         return dataset
     try:

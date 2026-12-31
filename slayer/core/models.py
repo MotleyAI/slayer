@@ -91,6 +91,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migr
 
 if TYPE_CHECKING:
     from slayer.core.query import SetQuery, SlayerQuery
+    from slayer.core.stage_keys import KeyBasis
 
     _SourceQueries = Sequence[SlayerQuery | SetQuery] | None
 else:
@@ -2235,6 +2236,8 @@ class SlayerDataset(DatasetPart):
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
     # Runtime-only: a raw-row stage's derived keys, each a cell key, with whether it is trusted.
     _derived_keys: tuple[tuple[tuple[str, ...], bool], ...] = PrivateAttr(default=())
+    # Runtime-only: what a raw-row stage's keys rest on, to name what stops a key a later stage reads through it.
+    _key_basis: "KeyBasis | None" = PrivateAttr(default=None)
     _singleton: bool = PrivateAttr(default=False)
     # Runtime-only: why the dataset's ``source`` query or ``filters`` could not bind; reading its rows raises it.
     _binding_error: VariableError | None = PrivateAttr(default=None)
@@ -2293,11 +2296,18 @@ class SlayerDataset(DatasetPart):
         """A raw-row stage's derived keys: cell keys NULL counts as one value in."""
         return [list(k) for k, _ in self._derived_keys]
 
-    def with_derived_keys(self, keys: Sequence[tuple[Sequence[str], bool]]) -> "SlayerDataset":
-        """A copy whose derived ``keys`` are ``(fields, trusted)``."""
+    def with_derived_keys(self, keys: Sequence[tuple[Sequence[str], bool]], *,
+                          basis: "KeyBasis | None" = None) -> "SlayerDataset":
+        """A copy whose derived ``keys`` are ``(fields, trusted)``, resting on ``basis``."""
         out = self.model_copy()
         out._derived_keys = tuple((tuple(k), trusted) for k, trusted in keys if k)
+        out._key_basis = basis
         return out
+
+    @property
+    def key_basis(self) -> "KeyBasis | None":
+        """What a raw-row stage's keys rest on; ``None`` for any other dataset."""
+        return self._key_basis
 
     @property
     def trusted_keys(self) -> list[list[str]]:

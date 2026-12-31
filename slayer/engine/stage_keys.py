@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 from slayer.core.enums import DataType
 from slayer.core.models import DatasetField, SlayerDataset, is_key_set_unique
@@ -13,14 +13,19 @@ from slayer.core.time_zones import CIVIL
 __all__ = ["cell_keys", "key_basis"]
 
 
-def key_basis(*, fields: Sequence[StageField], root: Optional[SlayerDataset]) -> Optional[KeyBasis]:
+def key_basis(*, fields: Sequence[StageField], root: Optional[SlayerDataset],
+              datasets_by_name: Mapping[str, SlayerDataset]) -> Optional[KeyBasis]:
     """The basis of the keys a raw-row stage over ``root`` derives; ``None`` without a dataset to read."""
     if root is None:
         return None
     shown = {f.name: found for f in fields if (found := _shown(f, root=root)) is not None}
     if root.repetition is not None and root.joined_aliases:
-        return KeyBasis(shown=shown, aliases=dict(root.repetition.keys), repetition=root.repetition)
-    return KeyBasis(shown=shown, aliases={root.spelling: cell_keys(root)})
+        operands = {j.name: datasets_by_name.get(j.to) for j in root.relationships if j.name in root.joined_aliases}
+        return KeyBasis(shown=shown, aliases=dict(root.repetition.keys), repetition=root.repetition,
+                        upstream={a: d.key_basis for a, d in operands.items()
+                                  if d is not None and d.key_basis is not None})
+    upstream = {root.spelling: root.key_basis} if root.key_basis is not None else {}
+    return KeyBasis(shown=shown, aliases={root.spelling: cell_keys(root)}, upstream=upstream)
 
 
 def _shown(field: StageField, *, root: SlayerDataset) -> Optional[Tuple[str, str]]:
@@ -58,4 +63,5 @@ def cell_keys(dataset: SlayerDataset) -> Tuple[Tuple[Tuple[str, ...], bool], ...
 
 def _converted(field: StageField, *, source: DatasetField) -> bool:
     """Whether ``field`` reads timestamp ``source`` converted into another zone."""
-    return field.datatype is DataType.DATETIME and field.time_zone not in (None, CIVIL, source.time_zone)
+    return source.datatype in (DataType.DATETIME, DataType.DATETIME_TZ) and \
+        field.time_zone not in (None, CIVIL, source.time_zone)

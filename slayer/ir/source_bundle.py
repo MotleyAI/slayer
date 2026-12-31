@@ -25,6 +25,7 @@ from slayer.core.models import (
 from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
 from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
 from slayer.core.source_measures import MeasureRelationColumn
+from slayer.core.stage_keys import StageKey
 
 __all__ = [
     "InnerRestriction",
@@ -417,10 +418,7 @@ def dataset_from_stage_schema(
 
     A single-field grain is a one-field unique key; a composite grain the primary key; each derived key a unique key.
     """
-    grain = list(schema.grain or [])
-    if not all(any(c.name == g for c in schema.fields) for g in grain):
-        grain = []  # a key over fields the stage does not show proves nothing
-    derived = [k for k in schema.keys if len(grain) != 1 or list(k.fields) != grain]
+    grain, derived = _stage_key_sets(schema)
     field_sql = field_sql or {}
     dataset = SlayerDataset(
         name="_stage",
@@ -450,13 +448,21 @@ def dataset_from_stage_schema(
                              s.name.casefold() != a.name.casefold() for s in saved.aggregations))],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
         schema.restricted).with_constructed_keys([grain]).with_derived_keys(
-        [(k.fields, k.trusted) for k in derived]).with_carried(
+        [(k.fields, k.trusted) for k in derived], basis=schema.key_basis).with_carried(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
         fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
         columns=frozenset(c.name for c in schema.fields if c.hidden)).with_repeated_rows(schema.repeated)
     return _finished_stage(out, schema=schema, cte=name if sql is None else None)
+
+
+def _stage_key_sets(schema: "StageSchema") -> Tuple[List[str], List[StageKey]]:
+    """``schema``'s grain, empty when it names a field the stage does not show, and its derived keys but that grain."""
+    grain = list(schema.grain or [])
+    if not all(any(c.name == g for c in schema.fields) for g in grain):
+        grain = []  # a key over fields the stage does not show proves nothing
+    return grain, [k for k in schema.keys if len(grain) != 1 or list(k.fields) != grain]
 
 
 def _finished_stage(dataset: SlayerDataset, *, schema: "StageSchema", cte: str | None) -> SlayerDataset:

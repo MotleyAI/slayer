@@ -27,7 +27,8 @@ class StageKey(BaseModel):
 
 class KeyLoss(BaseModel):
     """What stops a stage deriving a key: a ``member`` it does not show unchanged; the join adding ``joined`` (its
-    ``condition`` as written) that may repeat rows of ``alias``; or the dataset, stage or alias with no key."""
+    ``condition`` as written) that may repeat rows of ``alias``; or the dataset, stage or alias with no key; in
+    ``stage``, an earlier stage, when that one loses it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -36,25 +37,30 @@ class KeyLoss(BaseModel):
     joined: Optional[str] = None
     condition: Optional[str] = None
     keyless: Optional[str] = None
+    stage: Optional[str] = None
 
     @property
     def text(self) -> str:
+        where = "its last stage" if self.stage is None else f"stage {self.stage!r}"
         if self.member is not None:
-            return f"its last stage does not show member {self.member!r} unchanged"
+            return f"{where} does not show member {self.member!r} unchanged"
         if self.joined is not None:
-            return f"the join adding {self.joined!r} ({self.condition}) may repeat rows of alias {self.alias!r}"
-        return f"{self.keyless!r}, which it reads, has no key"
+            return (f"in {where}, the join adding {self.joined!r} ({self.condition}) may repeat rows of alias "
+                    f"{self.alias!r}")
+        return f"{self.keyless!r}, which {where} reads, has no key"
 
 
 class KeyBasis(BaseModel):
     """What a raw-row stage's keys rest on: the source each public field shows unchanged, as ``(alias, field)``, each
-    alias's cell keys with their trust, and, over a joined relation, its joins (``None`` over one dataset or stage)."""
+    alias's cell keys with their trust, over a joined relation its joins (``None`` over one dataset or stage), and the
+    basis of each alias that is a raw-row stage."""
 
     model_config = ConfigDict(frozen=True)
 
     shown: Dict[str, Tuple[str, str]]
     aliases: Dict[str, Tuple[Tuple[Tuple[str, ...], bool], ...]]
     repetition: Optional[RowRepetition] = None
+    upstream: Dict[str, KeyBasis] = {}
     _keys: Tuple[StageKey, ...] = PrivateAttr(default=())
 
     def model_post_init(self, context: object, /) -> None:
@@ -101,16 +107,23 @@ class KeyBasis(BaseModel):
         unshown = next((m for m in members if m not in self.shown), None)
         if unshown is not None:
             return KeyLoss(member=unshown)
-        read: Dict[str, set[str]] = {}
+        read: Dict[str, List[str]] = {}
         for m in members:
             alias, field = self.shown[m]
-            read.setdefault(alias, set()).add(field)
+            read.setdefault(alias, []).append(field)
         for alias, fields in read.items():
-            if not self.aliases[alias]:
+            if not any(set(k) <= set(fields) for k, _ in self.aliases[alias]):
+                upstream = self._upstream_loss(alias, fields=fields)
+                if upstream is not None or self.aliases[alias]:
+                    return upstream
                 return KeyLoss(keyless=alias)
-            if not any(set(k) <= fields for k, _ in self.aliases[alias]):
-                return None
         if self.repetition is None or self._identifies(frozenset(read)):
             return None
         rows = self.repetition.repeated(frozenset(read)) or self.repetition.kept_past(frozenset(read))
         return None if rows is None else KeyLoss(alias=rows.alias, joined=rows.joined, condition=rows.condition)
+
+    def _upstream_loss(self, alias: str, *, fields: Sequence[str]) -> Optional[KeyLoss]:
+        """What stops ``fields`` being a key of stage ``alias``, named at the stage that loses it."""
+        basis = self.upstream.get(alias)
+        loss = basis.loss(fields) if basis is not None else None
+        return loss if loss is None or loss.stage is not None else loss.model_copy(update={"stage": alias})

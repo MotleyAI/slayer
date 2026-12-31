@@ -2351,12 +2351,13 @@ _KEY_SUGGESTION = "list each member once, by the name of a field the dataset dec
 class DatasetKeyError(SlayerError, ValueError):
     """A dataset key (``key``: ``primary_key`` or ``unique_keys[i]``) that does not name its fields once each, or that a
     backing query does not determine; then what stops it: a ``member`` not shown unchanged, the join adding ``joined``
-    (its ``condition`` as written) that may repeat rows of ``alias``, or the dataset, stage or alias ``keyless``."""
+    (its ``condition`` as written) that may repeat rows of ``alias``, or the dataset, stage or alias ``keyless``; the
+    earlier ``stage`` that loses it, if not the last."""
 
     def __init__(self, *, dataset: str, key: str, members: list[str], reason: str,
                  suggestion: str = _KEY_SUGGESTION,
                  member: str | None = None, alias: str | None = None, joined: str | None = None,
-                 condition: str | None = None, keyless: str | None = None) -> None:
+                 condition: str | None = None, keyless: str | None = None, stage: str | None = None) -> None:
         self.dataset = dataset
         self.key = key
         self.members = members
@@ -2367,6 +2368,7 @@ class DatasetKeyError(SlayerError, ValueError):
         self.joined = joined
         self.condition = condition
         self.keyless = keyless
+        self.stage = stage
         super().__init__(_format_error_message(
             cls_name=type(self).__name__,
             summary=f"dataset {dataset!r}: key {key} {members!r} is refused: {reason}",
@@ -2376,7 +2378,8 @@ class DatasetKeyError(SlayerError, ValueError):
     def __reduce__(self) -> tuple[Any, ...]:
         return _rebuild_dataset_key_error, (self.dataset, self.key, self.members, self.reason, self.suggestion,
                                             {"member": self.member, "alias": self.alias, "joined": self.joined,
-                                             "condition": self.condition, "keyless": self.keyless})
+                                             "condition": self.condition, "keyless": self.keyless,
+                                             "stage": self.stage})
 
 
 class _SummaryError(SlayerError):
@@ -2418,7 +2421,7 @@ def _rebuild_dataset_key_error(dataset: str, key: str, members: list[str], reaso
     return DatasetKeyError(dataset=dataset, key=key, members=members, reason=reason,
                            suggestion=_KEY_SUGGESTION if suggestion is None else suggestion,
                            member=cause.get("member"), alias=cause.get("alias"), joined=cause.get("joined"),
-                           condition=cause.get("condition"), keyless=cause.get("keyless"))
+                           condition=cause.get("condition"), keyless=cause.get("keyless"), stage=cause.get("stage"))
 
 
 class GivenEntryError(SlayerError, ValueError):

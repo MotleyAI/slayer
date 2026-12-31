@@ -91,6 +91,11 @@ def _value_leaves(key: ValueKey) -> Iterator[FieldKey | FieldSqlKey]:
         yield from _value_leaves(child)
 
 
+def zoned_datatype(datatype: DataType, *, state: Optional[str]) -> DataType:
+    """A timestamp output's type in zone state ``state``: a converted instant is that zone's wall clock."""
+    return DataType.DATETIME if state is not None and datatype is DataType.DATETIME_TZ else datatype
+
+
 def output_time_zone(
     key: ValueKey, *, root: Optional[SlayerDataset], datasets_by_name: Mapping[str, SlayerDataset],
     zone: Optional[str], datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect,

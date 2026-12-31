@@ -450,7 +450,12 @@ class _StagePlanner:
             name=relation, operation=query.operation, all=query.all, columns=[f.name for f in fields], types=types,
             inputs=[SetRelationInput(relation=s.relation_name, columns=[f.name for f in c]) for s, c in zip(schemas, public)],
         )
-        self.state.planned[-1] = self.state.planned[-1].model_copy(update={"set_relation": set_relation})
+        planned = self.state.planned[-1]
+        # The wrapper is the set query, which derives no keys.
+        unkeyed = planned.stage_schema.model_copy(update={"key_basis": None}) if planned.stage_schema else None
+        self.state.planned[-1] = planned.model_copy(update={"set_relation": set_relation, "stage_schema": unkeyed})
+        if query.name and unkeyed is not None:
+            self.state.schemas[query.name] = unkeyed
 
     def _null_fields(self, schema: StageSchema) -> Set[str]:
         """The public fields of stage ``schema`` that are NULL in every row: a NULL literal it projects."""
