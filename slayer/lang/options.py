@@ -80,11 +80,16 @@ def read_settings(options: Optional[SqlOptions], *, top: bool) -> Tuple[Dict[str
     return settings, settings.pop(DEPRECATED_SETTING, None) is not None
 
 
+def deprecated_setting(warning: Any) -> bool:
+    """Whether ``warning`` is the deprecation of the setting ``native_names``."""
+    return getattr(warning, "kind", None) == "deprecated_input" and DEPRECATED_SETTING in str(getattr(warning, "old", ""))
+
+
 def session_option(key: str, text: str) -> SqlOption:
     """Setting ``key``'s default given as ``text``, as a statement's ``WITH (…)`` would carry it: a flag read as
     Postgres reads a boolean, ``variables`` as the body of ``variables = (…)``; refused naming the settings taken."""
     owner = "the connection's settings"
-    taken = f"a connection takes {', '.join(f'slayer.{k}' for k in SESSION_SETTINGS)}"
+    taken = f"a connection takes {', '.join(f'slayer.{k}' for k in SESSION_SETTINGS if k != DEPRECATED_SETTING)}"
     if key not in SESSION_SETTINGS:
         raise SlayerSqlOptionError(key=f"slayer.{key}", owner=owner, reason=f"is not a setting here; {taken}")
     types = SETTINGS[key][0]
