@@ -19,6 +19,7 @@ from slayer.engine.field_dependency import definition_heads
 from slayer.engine.cardinality.unrelated import first_hop_names
 from slayer.engine.extensions import respelled_stages
 from slayer.engine.stage_ordering import set_stand_ins
+from slayer.engine.statement_loads import statement_load
 from slayer.ir.source_bundle import (
     ResolvedSourceBundle,
     follow_sibling_chain,
@@ -515,7 +516,7 @@ class _DatasetReadCache:
     async def load_datasets(self, **kwargs: Any) -> Any:
         """The inner backend's ``load_datasets`` (its document datasets included), each dataset read through this
         cache."""
-        loaded, failures = await self._inner.load_datasets(**kwargs)
+        loaded, failures = await statement_load(self._inner, **kwargs)
         out: List[SlayerDataset] = []
         for dataset in loaded:
             key = (dataset.name, dataset.data_source)

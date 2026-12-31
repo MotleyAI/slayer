@@ -272,6 +272,7 @@ def scans(monkeypatch: pytest.MonkeyPatch) -> _Scans:
 @pytest.mark.parametrize("fact", ["declared_columns", "field_for_column", "windowed_column"])
 async def test_a_field_index_is_built_once_per_dataset(scans: _Scans, fact: str) -> None:
     async with w.wide_engine(WIDTH) as engine:
+        scans.reads.clear()
         await _compile(engine, w.all_fields(w.QB, width=WIDTH))
     assert any(k[0] == fact for k in scans.reads)
     assert scans.overruns(fact) == {}
@@ -279,6 +280,7 @@ async def test_a_field_index_is_built_once_per_dataset(scans: _Scans, fact: str)
 
 async def test_the_default_time_dimension_is_found_once_per_dataset(scans: _Scans) -> None:
     async with w.wide_engine(WIDTH) as engine:
+        scans.reads.clear()
         await _compile(engine, w.all_fields(w.QB2, width=WIDTH))
     assert any(k[0] == "default_time_dimension" for k in scans.reads)
     assert scans.overruns("default_time_dimension") == {}

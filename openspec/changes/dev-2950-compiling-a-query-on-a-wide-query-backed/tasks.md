@@ -10,25 +10,25 @@
 
 ## 2. Store load (D2)
 
-- [ ] 2.1 Remember the store's `(loaded, failures)` pair per `(data_source, exclude)` in the statement scope, read by every bundle build's `_DatasetReadCache` and by `naming_datasets`; verify 1.2 passes.
+- [x] 2.1 Remember the store's `(loaded, failures)` pair per `(data_source, exclude)` in the statement scope, read by every bundle build's `_DatasetReadCache` and by `naming_datasets`; verify 1.2 passes.
 
 ## 3. Builders (D3)
 
-- [ ] 3.1 Turn each `x = x.<builder>(item)` loop in `slayer/sql/generator.py` into one variadic call with default copying — the `group_by` loops near lines 1971, 3220, 3281–3283, 3590–3592, 3957, 4026, 4077, 4138, 4172, 4378, the `select` loops near 2833, 3138–3142, 3215–3217, 3277–3279, 3517–3522, and `order_by` in `_order_and_paginate` near 8447 — plus any `where` / `join` / `with_` loop found in `slayer/sql`; verify 1.3 and the existing SQL goldens pass.
-- [ ] 3.2 Re-profile (recipe in design Context); give `copy=False` only to a builder site still above 5% of compile time whose arguments are built fresh at that site and whose instance is owned there, and list each such site in the report; verify the affected tests pass.
+- [x] 3.1 Turn each `x = x.<builder>(item)` loop in `slayer/sql/generator.py` into one variadic call with default copying — the `group_by` loops near lines 1971, 3220, 3281–3283, 3590–3592, 3957, 4026, 4077, 4138, 4172, 4378, the `select` loops near 2833, 3138–3142, 3215–3217, 3277–3279, 3517–3522, and `order_by` in `_order_and_paginate` near 8447 — plus any `where` / `join` / `with_` loop found in `slayer/sql`; verify 1.3 and the existing SQL goldens pass.
+- [x] 3.2 Re-profile (recipe in design Context); give `copy=False` only to a builder site still above 5% of compile time whose arguments are built fresh at that site and whose instance is owned there, and list each such site in the report; verify the affected tests pass.
 
 ## 4. Derived facts (D5)
 
-- [ ] 4.1 Serve `ResolvedSourceBundle.datasets_by_name` from the statement memo, keyed on the identity of the population and the referenced datasets, returning a fresh dict; verify its tests in 1.4 pass.
-- [ ] 4.2 Build `with_list_children` once per universe for `_terminal` and give `list_child_name` an index instead of a scan; verify its tests in 1.4 pass.
-- [ ] 4.3 Build `declared_columns`, the column-to-field map of `field_for_column`, the windowed-name table of `windowed_column` (the mint still recorded per call) and `effective_default_time_dimension` once per dataset object per statement; verify their tests in 1.4 pass.
-- [ ] 4.4 Give `outside_quotes` / `looks_like_query` a 16-entry LRU keyed on text, dialect and `strings`; verify its test in 1.4 passes.
+- [x] 4.1 Serve `ResolvedSourceBundle.datasets_by_name` from the statement memo, keyed on the identity of the population and the referenced datasets, returning a fresh dict; verify its tests in 1.4 pass.
+- [x] 4.2 Build `with_list_children` once per universe for `_terminal` and give `list_child_name` an index instead of a scan; verify its tests in 1.4 pass.
+- [x] 4.3 Build `declared_columns`, the column-to-field map of `field_for_column`, the windowed-name table of `windowed_column` (the mint still recorded per call) and `effective_default_time_dimension` once per dataset object per statement; verify their tests in 1.4 pass.
+- [x] 4.4 Give `outside_quotes` / `looks_like_query` a 16-entry LRU keyed on text, dialect and `strings`; verify its test in 1.4 passes.
 
 ## 5. Binding and expansion (D6)
 
-- [ ] 5.1 Memoise `bind_dataset` in the statement scope on dataset identity, the layers' contents, `strict_mode_b`, and the bundle's `datasource_type` and `dialect`, after checking it for side effects a hit would skip (bind records, read notices); verify its tests in 1.5 pass.
-- [ ] 5.2 Memoise `expand_derived_refs_sync` under `_fragment_paths` on every semantic input, replaying crossed and read paths on a hit; verify its tests in 1.5 pass.
-- [ ] 5.3 Leave unmemoised, and list for the report, any site whose result cannot be keyed or whose side effects cannot be replayed; verify 1.6 passes.
+- [x] 5.1 Memoise `bind_dataset` in the statement scope on dataset identity, the layers' contents, `strict_mode_b`, and the bundle's `datasource_type` and `dialect`, after checking it for side effects a hit would skip (bind records, read notices); verify its tests in 1.5 pass.
+- [x] 5.2 Memoise `expand_derived_refs_sync` under `_fragment_paths` on every semantic input, replaying crossed and read paths on a hit; verify its tests in 1.5 pass.
+- [x] 5.3 Leave unmemoised, and list for the report, any site whose result cannot be keyed or whose side effects cannot be replayed; verify 1.6 passes.
 
 ## 6. Gates and measurement
 

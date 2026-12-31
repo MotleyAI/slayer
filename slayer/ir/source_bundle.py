@@ -25,6 +25,7 @@ from slayer.core.models import (
 from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
 from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
 from slayer.core.source_measures import MeasureRelationColumn
+from slayer.core.statement_memo import memoised
 
 __all__ = [
     "InnerRestriction",
@@ -260,6 +261,11 @@ class ResolvedSourceBundle(BaseModel):
         not incidentally), then the referenced datasets, de-duplicated by name with
         the source winning. Production bundles already list the source among
         ``referenced_datasets``; a hand-built bundle that omits it still exposes it."""
+        datasets = (self.population, *self.referenced_datasets)
+        return dict(memoised(("datasets_by_name", *map(id, datasets)), holds=datasets,
+                             build=lambda: self._datasets_by_name()))
+
+    def _datasets_by_name(self) -> Dict[str, SlayerDataset]:
         out: Dict[str, SlayerDataset] = {}
         if self.population is not None:
             out[self.population.name] = self.population

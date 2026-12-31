@@ -347,7 +347,8 @@ def test_an_expansion_hit_replays_its_paths_and_traversals(expansions: Counter[s
     orders, bundle = _closure_bundle()
     with rw.observe_traversals() as fresh_sink:
         fresh = _paths(orders, bundle)
-    assert fresh is not None and fresh[0]
+    assert fresh is not None
+    assert fresh[0]
     expansions.clear()
     with rw.relationship_graph_memo():
         _paths(orders, bundle)

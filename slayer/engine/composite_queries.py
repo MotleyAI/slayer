@@ -15,6 +15,7 @@ from slayer.core.syntax import DottedRef, Ref, parse_expr, respell_references, v
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.written import Written, WrittenSpellings
 from slayer.engine.composite_reading import own_field_expressions, reduced, under, written_casts, written_list_casts
+from slayer.engine.statement_loads import statement_load
 from slayer.sql.dialects import dialect_for_ds_type
 from slayer.storage.base import StorageBackend
 from slayer.storage.document_loading import DocumentLoadFailures
@@ -319,7 +320,7 @@ class CompositeReadView:
         return self._inner
 
     async def _readings(self, data_source: str) -> dict[str, SlayerDataset]:
-        loaded, _ = await self._inner.load_datasets(data_source=data_source)
+        loaded, _ = await statement_load(self._inner, data_source=data_source)
         peers = {d.name: d for d in loaded}
         datasource = await self._inner.get_datasource(data_source)
         dialect = dialect_for_ds_type(datasource.type if datasource is not None else None)
@@ -350,7 +351,7 @@ class CompositeReadView:
         return None
 
     async def load_datasets(self, *, data_source: str | None = None, exclude: str | None = None) -> Any:
-        loaded, failures = await self._inner.load_datasets(data_source=data_source, exclude=exclude)
+        loaded, failures = await statement_load(self._inner, data_source=data_source, exclude=exclude)
         if not any(is_composite(d) for d in loaded):
             return loaded, failures
         sources = sorted({d.data_source for d in loaded if is_composite(d)})

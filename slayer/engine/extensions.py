@@ -32,6 +32,7 @@ from slayer.core.syntax import DateTrunc, drop_root_hop, name_segments, parse_te
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
 from slayer.engine.population.anchors import anchor_route, derived_template_parts, find_anchor
+from slayer.engine.statement_loads import statement_load
 from slayer.sql.naming import derived_key, name_of_text, with_partition_aliases
 from slayer.ir.source_bundle import (
     InnerRestriction,
@@ -630,7 +631,7 @@ async def naming_datasets(storage: StorageBackend, *, data_sources: Iterable[str
     from their anchors; unloadable ones skipped."""
     out: Dict[str, SlayerDataset] = {}
     for ds in sorted(data_sources):
-        found, _unloaded = await storage.load_datasets(data_source=ds)
+        found, _unloaded = await statement_load(storage, data_source=ds)
         for dataset in found:
             out.setdefault(dataset.name, dataset)
     return out

@@ -1865,7 +1865,7 @@ class SlayerQueryEngine:
         """``execute`` under ``conformance="slayer"``, its advisory Python warnings left to the caller."""
         runtime_kwarg = variables or {}
         deprecations: List[DeprecatedInputWarning] = []
-        with collect_legacy_spellings() as legacy, announced_by_caller(), one_upgrade_pass():
+        with collect_legacy_spellings() as legacy, announced_by_caller(), one_upgrade_pass(), relationship_graph_memo():
             run_input = _validated_run_input(resolve_run_input(query, refine))
             _check_fresh_result_names(run_input)
             main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(

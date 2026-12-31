@@ -32,7 +32,7 @@ from slayer.core.relationship_walker import (
     walk,
     walk_miss,
     walk_terminal,
-    with_list_children,
+    list_universe,
 )
 from slayer.core.models import DatasetField, SlayerDataset, is_source_qualifier
 from slayer.core.scope import resolve_generated_field
@@ -179,7 +179,7 @@ def definition_owner(
             dataset=source_dataset.name, reference=".".join((*qualifiers, leaf)), unreached=dataset,
             definition=f"field {field!r}" if field else None,
         )
-    datasets = with_list_children({**datasets_by_name, source_dataset.name: datasets_by_name.get(
+    datasets = list_universe({**datasets_by_name, source_dataset.name: datasets_by_name.get(
         source_dataset.name, source_dataset)})
     # Re-raise a revisit with the full pre-strip reference and the field being expanded.
     try:
