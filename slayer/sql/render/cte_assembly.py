@@ -238,7 +238,8 @@ def _entry_key(entry: CteEntry) -> str:
 def _source_key(source: exp.Expr) -> Optional[str]:
     """The key a FROM/JOIN source is referenced by: its alias, else a table's name."""
     alias = source.args.get("alias")
-    ident = alias.this if isinstance(alias, exp.TableAlias) else None
+    # A derived table may carry its alias as a bare identifier.
+    ident = alias.this if isinstance(alias, exp.TableAlias) else alias
     if ident is None and isinstance(source, exp.Table):
         ident = source.this
     return _ident_key(ident) if isinstance(ident, exp.Identifier) else None

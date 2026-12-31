@@ -1234,21 +1234,16 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
         finally:
             tmp.cleanup()
 
-    async def test_intercepted_cmm_order_only_bare_grouped_max_wraps(
+    async def test_intercepted_cmm_order_only_bare_grouped_reads_determined(
         self,
     ) -> None:
-        """D-D variant 2, as the typed pipeline resolves it: an
-        AGGREGATED outer stage ordering by a BARE inner-stage field
-        (``customers__revenue_sum``, not re-aggregated) is not in the outer
-        GROUP BY. Stage 8 rejected it; the sort key now materialises as a
-        hidden ``:max`` over the stage field and orders on that alias.
+        """D-D variant 2: an AGGREGATED outer stage ordering by a BARE
+        inner-stage field (``customers__revenue_sum``) that the stage key
+        determines reads it once per cell (Axiom 5), never as a MIN/MAX wrap.
 
-        The stage boundary is the point of this test: the wrap must resolve
-        against the ``s1`` rowset (``MIN(s1."customers__revenue_sum")`` — the
-        order defaults to ASC and the wrap is direction-aware),
-        never
-        reach back into s1's own source tables, and must not widen the outer
-        grain or leak into the public projection."""
+        The read must resolve against the ``s1`` rowset, never reach back into
+        s1's own source tables, and must not widen the outer grain or leak
+        into the public projection."""
         engine, tmp = await _engine_with_relationship_chain()
         try:
             inner = SlayerQuery.model_validate({
@@ -1265,15 +1260,17 @@ class TestCrossModelInterceptDuplicateQfieldGuard:
             })
             resp = await engine.execute(query=[inner, outer], dry_run=True)
             sql = " ".join(resp.sql.split())
-            # Wrapped against the STAGE rowset, not s1's underlying tables.
-            assert 'MIN(s1."customers__revenue_sum")' in sql, sql
-            # Outer grain unchanged, wrap trimmed from the public projection.
-            assert 'GROUP BY s1."customers__regions__name"' in sql, sql
-            assert 'ORDER BY "s1.customers__revenue_sum_min"' in sql, sql
-            outer_select = sql.rsplit(") AS _outer", 1)[0].rsplit("SELECT", 1)[0]
-            assert "customers__revenue_sum_min" not in outer_select.split(
-                "FROM ("
-            )[0], sql
+            # Read from the STAGE rowset, pinned by the outer key, not wrapped.
+            assert ('s1."customers__revenue_sum" AS "__slayer_w_1" FROM __slayer_stage_s1 AS s1 '
+                    'GROUP BY s1."customers__regions__name", s1."customers__revenue_sum"') in sql, sql
+            assert "MIN(" not in sql, sql
+            assert "MAX(" not in sql, sql
+            # Outer grain unchanged, the read absent from the public projection.
+            assert ('COUNT(*) AS "s1._count" FROM __slayer_stage_s1 AS s1 '
+                    'GROUP BY s1."customers__regions__name" )') in sql, sql
+            assert sql.endswith('ORDER BY _cm___slayer_stage_s1_pinned."__slayer_w_1" ASC NULLS LAST'), sql
+            final_select = sql.rsplit(" FROM _base ", 1)[0].rsplit("SELECT", 1)[1]
+            assert "revenue_sum" not in final_select, sql
         finally:
             tmp.cleanup()
 

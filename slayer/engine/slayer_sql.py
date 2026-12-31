@@ -144,13 +144,16 @@ class StorageCatalog:
     async def _final_stage(self, dataset: SlayerDataset, *, names: List[str],
                            stored: List[CatalogField]) -> Dict[str, Any]:
         """A query-backed dataset's columns typed as its final stage's are (untyped when the stage does not plan),
-        each keeping what its ``stored`` field says of it."""
+        each keeping what its ``stored`` field says of it; a declared field keeps its declared type."""
         types: Dict[str, DataType] = {}
         if self.engine is not None:
             try:
                 types = await self.engine.query_backed_column_types(dataset)
             except ValueError:  # SlayerError included: the dataset is listed, its columns untyped
                 types = {}
+        declared = {f.name: f.datatype for f in dataset.declared_fields}
+        types = {**{n: t for n, t in types.items() if n not in declared},
+                 **{n: t for n, t in declared.items() if t is not None}}
         held = {f.name: f for f in stored}
         fields = [held.get(n, CatalogField(name=n)) for n in names]
         return {"listed": [f.model_copy(update={"datatype": types[f.name].value if f.name in types else None})
@@ -243,7 +246,8 @@ def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) ->
     set query's its first input's."""
     if not dataset.source_queries:
         return [f.name for f in dataset.fields]
-    return list(final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs)
+    outputs = final_stage_names(dataset.source_queries, datasets=datasets, data_source=dataset.data_source).outputs
+    return list(dict.fromkeys([*outputs, *(f.name for f in dataset.declared_fields)]))
 
 
 def _listed(field: DatasetField, *, dataset: SlayerDataset) -> CatalogField:

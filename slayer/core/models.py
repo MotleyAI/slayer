@@ -2779,8 +2779,18 @@ class SlayerDataset(DatasetPart):
 
     @property
     def awaits_fields(self) -> bool:
-        """Query-backed with its output fields not yet populated."""
-        return bool(self.source_queries) and not self.fields
+        """Query-backed, holding no generated output column yet."""
+        return bool(self.source_queries) and not self.output_columns
+
+    @property
+    def output_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's generated output columns: its fields with no expression."""
+        return [f for f in self.fields if f.expression is None and f.sql is None] if self.source_queries else []
+
+    @property
+    def declared_fields(self) -> list[DatasetField]:
+        """A query-backed dataset's declared derived fields: its fields carrying an expression."""
+        return [f for f in self.fields if f.expression is not None or f.sql is not None] if self.source_queries else []
 
     @property
     def effective_default_time_dimension(self) -> str | None:

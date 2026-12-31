@@ -500,9 +500,16 @@ class AssociationProducerKernel(BaseModel):
     ranking_key: Optional[ValueKey] = None
 
 
+class SingleValueProducerKernel(BaseModel):
+    """A grouped producer read one row per join tuple: each value slot reads NULL where its tuple holds several rows."""
+
+    kind: Literal["single_value"] = "single_value"
+    value_slot_ids: List[SlotId] = Field(default_factory=list)
+
+
 ProducerKernel = Union[
     PlainProducerKernel, RankedProducerKernel, TrailingWindowProducerKernel,
-    AssociationProducerKernel,
+    AssociationProducerKernel, SingleValueProducerKernel,
 ]
 
 
@@ -527,6 +534,8 @@ class RegroupAttachPlan(BaseModel):
     substitutions: List[RegroupSubstitution] = Field(default_factory=list)
     #: A re-aggregation's operand: its consumer reads its rows as its own (every key a substitution), never joins it.
     drives: bool = False
+    #: A value its cell's members pin, read once per cell: it supplies no cells (semantics Axioms 5, 12.3).
+    determined_read: bool = False
     partition_display: List[str] = Field(default_factory=list)
     broadcast_metric: Optional[str] = None
     broadcast_dimensions: List[Tuple[str, str]] = Field(default_factory=list)

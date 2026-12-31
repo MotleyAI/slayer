@@ -197,3 +197,29 @@ class TestSearch:
     async def test_search_finds_saved_query_by_description(self, storage: YAMLStorage) -> None:
         response = await SearchService(storage=storage).search(question="paid revenue per calendar month")
         assert "test.monthly_revenue" in {hit.id for hit in response.results}
+
+
+async def _declare_double(storage: YAMLStorage) -> None:
+    """Save ``region_spend``, a query-backed dataset declaring ``double`` over its output column."""
+    engine = SlayerQueryEngine(storage=storage)
+    try:
+        await engine.save_dataset(SlayerDataset.model_validate({
+            "name": "region_spend", "data_source": "test",
+            "source_queries": [{"population": "orders", "dimensions": ["orders.region"],
+                                "metrics": ["sum(orders.amount)"]}],
+            "fields": [{"name": "double", "expression": "amount_sum * 2", "datatype": "Float"}]}))
+    finally:
+        await engine.aclose()
+
+
+class TestDeclaredField:
+    async def test_inspect_shows_it_with_its_expression(self, storage: YAMLStorage) -> None:
+        await _declare_double(storage)
+        payload = json.loads(await _inspect(storage, "region_spend", compact=False, format="json", show_sql=True))
+        assert {f["name"]: f["sql"] for f in payload["fields"]} == {
+            "region": None, "amount_sum": None, "double": "amount_sum * 2"}
+
+    async def test_search_finds_it_among_the_datasets_fields(self, storage: YAMLStorage) -> None:
+        await _declare_double(storage)
+        response = await SearchService(storage=storage).search(question="double")
+        assert "test.region_spend.double" in {hit.id for hit in response.results}
