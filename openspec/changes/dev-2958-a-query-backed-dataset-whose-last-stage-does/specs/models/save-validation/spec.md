@@ -4,12 +4,13 @@
 Saving a dataset backed by a backing query SHALL refuse a `primary_key` or `unique_keys` entry that is not one of
 the keys its backing query determines, naming the entry. The keys a backing query determines SHALL be those of its
 last stage: its grain, or the keys it derives when it does not group (`models/join-cardinality` › Stage outputs carry
-their provable uniqueness). The stored dataset SHALL carry the keys its backing query determines, a derived key among
-its unique keys whichever entry declared it. A key the backing query does not determine SHALL be refused whatever the
-data holds.
+their provable uniqueness). A key with a member whose name a declared field takes (`models/field-expressions`) SHALL
+NOT be one of them, in the stored dataset and wherever the dataset is read. The stored dataset SHALL carry the keys its
+backing query determines, a derived key among its unique keys whichever entry declared it. A key the backing query
+does not determine SHALL be refused whatever the data holds.
 
 The refusal SHALL name what stops the key, at the first stage that loses it: a member that stage does not show
-unchanged; else the join that may repeat rows, by the alias whose rows it repeats, the alias it adds and its condition
+unchanged, or whose name a declared field takes; else the join that may repeat rows, by the alias whose rows it repeats, the alias it adds and its condition
 as written, as the `repeated_rows` warning names them (`queries/joined-relations` › An aggregation over rows a join may
 have repeated is warned); else the dataset, stage or alias that has no key.
 
@@ -41,6 +42,10 @@ have repeated is warned); else the dataset, stage or alias that has no key.
 #### Scenario: A key lost to an expression names the member
 - **WHEN** a dataset backed by `SELECT CAST(c.month AS DATE) AS month, c.region AS region FROM cells c` is saved with `primary_key: [month, region]`
 - **THEN** the save fails naming `[month, region]` and the member `month`, which the stage does not show unchanged
+
+#### Scenario: A declared field over a key column drops the key
+- **WHEN** a dataset backed by `SELECT c.month AS month, c.region AS region, c.target AS target FROM cells c` declares `region` = `substr(region, 1, 1)`, and again with `primary_key: [month, region]`
+- **THEN** the first is stored with no key, and the second save fails naming `[month, region]` and the member `region`
 
 #### Scenario: A key lost in an earlier stage names that stage
 - **WHEN** a dataset's last stage selects `month` and `region` from stage `held`, a `UNION ALL` of two stages, and is saved with `primary_key: [month, region]`

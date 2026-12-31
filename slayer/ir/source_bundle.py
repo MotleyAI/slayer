@@ -5,7 +5,7 @@ The orchestrator builds this once at execute start; the binder reads it purely.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, InstanceOf, ConfigDict, Field
 
@@ -420,14 +420,17 @@ def dataset_from_stage_schema(
     field_sql: Optional[Dict[str, str]] = None,
     default_time_dimension: Optional[str] = None,
     saved: Optional[SlayerDataset] = None,
+    declared_names: AbstractSet[str] = frozenset(),
 ) -> SlayerDataset:
     """The dataset a stage's output is read as: over its CTE (``sql=None``) or over ``sql``, with its inherited edges
     and the declared fields, relationships and filters of ``saved``, the stored query-backed dataset it reads as
     (declared edges win). A declared field is unresolved, and stands in place of an output column of its name.
 
-    A single-field grain is a one-field unique key; a composite grain the primary key; each derived key a unique key.
+    A single-field grain is a one-field unique key; a composite grain the primary key; each derived key a unique key;
+    none with a member a declared field of ``saved`` or in ``declared_names`` takes the name of.
     """
-    grain, derived = _stage_key_sets(schema)
+    taken = {*declared_names, *(f.name for f in saved.declared_fields)} if saved is not None else set(declared_names)
+    grain, derived = _stage_key_sets(schema, taken=taken)
     field_sql = field_sql or {}
     dataset = SlayerDataset(
         name="_stage",
@@ -469,12 +472,13 @@ def dataset_from_stage_schema(
     return _finished_stage(out, schema=schema, cte=name if sql is None else None)
 
 
-def _stage_key_sets(schema: "StageSchema") -> Tuple[List[str], List[StageKey]]:
-    """``schema``'s grain, empty when it names a field the stage does not show, and its derived keys but that grain."""
+def _stage_key_sets(schema: "StageSchema", *, taken: AbstractSet[str]) -> Tuple[List[str], List[StageKey]]:
+    """``schema``'s grain and its derived keys but that grain, none over a field the stage does not show or whose name
+    a declared field takes (``taken``)."""
     grain = list(schema.grain or [])
-    if not all(any(c.name == g for c in schema.fields) for g in grain):
-        grain = []  # a key over fields the stage does not show proves nothing
-    return grain, [k for k in schema.keys if len(grain) != 1 or list(k.fields) != grain]
+    if not all(any(c.name == g for c in schema.fields) for g in grain) or taken & set(grain):
+        grain = []  # a key over fields the stage does not show, or a declared field rewrites, proves nothing
+    return grain, [k for k in schema.keys if (len(grain) != 1 or list(k.fields) != grain) and not taken & set(k.fields)]
 
 
 def _finished_stage(dataset: SlayerDataset, *, schema: "StageSchema", cte: str | None) -> SlayerDataset:

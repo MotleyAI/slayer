@@ -126,6 +126,23 @@ async def test_a_key_lost_in_an_earlier_stage_names_that_stage(backend: str) -> 
     assert "'held'" in str(error)
 
 
+_SHADOW = [{"name": "region", "expression": "substr(region, 1, 1)", "datatype": "String"}]
+
+
+@pytest.mark.parametrize("statement", [PLAIN, GROUPED], ids=["raw rows", "grouped"])
+async def test_a_declared_field_over_a_key_column_drops_the_key(backend: str, statement: str) -> None:
+    async with keys_engine(backend) as engine:
+        stored = await save_statement(engine, "q", statement, fields=_SHADOW)
+        expanded = await engine.expand_query_backed_dataset(stored)
+        report = composite("q_report", _base("q"))
+        with pytest.raises(Exception) as caught:  # noqa: PT011 — the composite has no key to stand on
+            await engine.save_dataset(report)
+        error = await key_refusal(engine, "q2", statement, fields=_SHADOW, primary_key=["month", "region"])
+    assert keys_of(stored) == keys_of(expanded) == ([], set())
+    assert "base 'q'" in str(caught.value)
+    assert (error.members, getattr(error, "member", None)) == (["month", "region"], "region")
+
+
 @pytest.mark.parametrize(("first", "members", "cause"), [
     ("SELECT CAST(c.month AS DATE) AS month, c.region AS region FROM cells c", ["month", "region"],
      {"member": "month"}),

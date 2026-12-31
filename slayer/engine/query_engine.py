@@ -142,7 +142,7 @@ from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, reads_spine, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
-from slayer.core.stage_keys import KeyBasis
+from slayer.core.stage_keys import KeyBasis, KeyLoss
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
@@ -607,18 +607,30 @@ def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
 def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]],
                               basis: Optional[KeyBasis] = None) -> None:
     """A ``DatasetKeyError`` for a key of query-backed ``dataset`` that its backing query does not determine, naming
-    what stops it when its last stage's key ``basis`` tells."""
+    what stops it: a member a declared field takes the name of, else what its last stage's key ``basis`` tells."""
+    taken = {f.name for f in dataset.declared_fields}
     keys = {frozenset(k) for k in determined}
     given = [("primary_key", list(dataset.primary_key))] if dataset.primary_key else []
     given += [(f"unique_keys[{i}]", list(k)) for i, k in enumerate(dataset.unique_keys)]
     for label, members in given:
         if frozenset(members) not in keys:
-            loss = basis.loss(members) if basis is not None else None
+            loss, text = _key_cause(members, taken=taken, basis=basis)
             reason = "its backing query does not determine it"
             raise DatasetKeyError(dataset=dataset.name, key=label, members=members,
-                                  reason=reason if loss is None else f"{reason}: {loss.text}",
+                                  reason=reason if text is None else f"{reason}: {text}",
                                   suggestion="declare only a key the backing query determines, or none",
                                   **(loss.model_dump(exclude_none=True) if loss is not None else {}))
+
+
+def _key_cause(members: List[str], *, taken: Set[str], basis: Optional[KeyBasis],
+               ) -> Tuple[Optional[KeyLoss], Optional[str]]:
+    """What stops ``members`` being a key, and its text: a member a declared field takes (``taken``) the name of, else
+    what ``basis`` tells."""
+    rewritten = next((m for m in members if m in taken), None)
+    if rewritten is not None:
+        return KeyLoss(member=rewritten), f"a declared field takes member {rewritten!r}'s name"
+    loss = basis.loss(members) if basis is not None else None
+    return loss, loss.text if loss is not None else None
 
 
 def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
@@ -1346,6 +1358,8 @@ class _QueryBackedExpansion(BaseModel):
     stage_schema: StageSchema
     #: Canonical field name → its length-fitted alias.
     fit_map: Dict[str, str]
+    #: The names its declared fields take, which no key it reads as may use.
+    declared: FrozenSet[str] = frozenset()
 
     def virtual_dataset(self, *, sql: Optional[str] = None) -> SlayerDataset:
         """The virtual dataset over the root stage, reading ``sql`` (else the stage relation)."""
@@ -1358,6 +1372,7 @@ class _QueryBackedExpansion(BaseModel):
             sql=sql,
             field_sql={c.name: self.fit_map.get(c.name, c.name) for c in self.stage_schema.fields},
             default_time_dimension=source.effective_default_time_dimension,
+            declared_names=self.declared,
         )
 
 
@@ -4420,7 +4435,8 @@ class SlayerQueryEngine:
             check_stage_flatten_collision(flat_name=flat, collides=True, entries=(first, second))
         # ``DatasetField.sql`` carries the length-fitted alias; ``DatasetField.name`` stays canonical.
         fit_map = get_dialect(rendered.dialect).alias_rewrite_map([c.name for c in schema.fields])
-        return _QueryBackedExpansion(name=dataset.name, rendered=rendered, stage_schema=schema, fit_map=fit_map)
+        return _QueryBackedExpansion(name=dataset.name, rendered=rendered, stage_schema=schema, fit_map=fit_map,
+                                     declared=frozenset(f.name for f in dataset.declared_fields))
 
     async def _expand_query_backed_dataset(
         self,

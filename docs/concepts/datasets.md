@@ -549,8 +549,9 @@ SLayer also works out its keys, so other datasets can join to it:
 | Returns raw rows of one dataset | Each key of that dataset whose columns it returns unchanged. |
 | Returns raw rows of a join | The keys of the aliases that tell its rows apart. A to-one join keeps the first alias's key. |
 
-A key you declare must be one of these. A cast or other expression over a column drops each key that uses it, and a
-join that can repeat rows drops each key that does not tell its rows apart. The save then says which column or join
+A key you declare must be one of these. A cast or other expression over a column drops each key that uses it, and so
+does a field of your own that takes the column's name. A join that can repeat rows drops each key that does not tell
+its rows apart. The save then says which column or join
 stops a declared key, and in which stage.
 
 ### Variables in dataset SQL
