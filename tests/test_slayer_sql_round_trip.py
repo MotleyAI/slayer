@@ -24,7 +24,7 @@ from tests._doc_examples import DocQuery, in_scope_pages, load_page
 from tests._engine_helpers import owned_query_engine
 from tests._slayer_sql_fixtures import MODULE_LOOP, result_rows, scott_fixtures
 from tests._slayer_sql_harvest import harvesting
-from tests._slayer_sql_roundtrip import round_trip_problem, to_slayer_sql
+from tests._slayer_sql_roundtrip import printed_with_catalog, round_trip_problem
 from tests._slayer_sql_shop import shop_engine
 
 backend, scott = scott_fixtures()
@@ -57,7 +57,8 @@ async def test_an_alias_equal_to_a_field_name(scott: SlayerQueryEngine) -> None:
              "order": [{"field": "sal", "direction": "desc"}]}
     assert await round_trip_problem(scott, query) is None
     back: list[SlayerQuery | dict[str, Any]] = [
-        *(await convert(scott, to_slayer_sql(query), conformance="slayer", data_source=None)).queries]
+        *(await convert(scott, await printed_with_catalog(scott, query), conformance="slayer",
+                        data_source=None)).queries]
     assert result_rows(await scott.execute(back)) == result_rows(await scott.execute(query))
 
 

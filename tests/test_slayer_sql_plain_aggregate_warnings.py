@@ -83,7 +83,7 @@ async def test_the_mcp_query_tool_carries_the_path_warning(store: Any, fmt: str)
     if fmt == "json":
         payload = json.loads(text)
         assert isinstance(payload, dict), text
-        assert_one(payload.get("warnings"), alias="s", texts=SHOP_TEXTS)
+        assert_one(payload.get("warnings"), texts=(*SHOP_TEXTS, "select item 's'"))
     else:
         assert_names({"reply": text}, texts=SHOP_TEXTS)
 
@@ -93,4 +93,4 @@ async def test_rest_carries_the_path_warning(store: Any) -> None:
     with TestClient(create_app(storage=store)) as client:
         response = client.post("/sql", json={"sql": SHOP_STATEMENT})
     assert response.status_code == 200, response.text
-    assert_one(response.json().get("warnings"), alias="s", texts=SHOP_TEXTS)
+    assert_one(response.json().get("warnings"), texts=(*SHOP_TEXTS, "select item 's'"))

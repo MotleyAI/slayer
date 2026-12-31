@@ -23,18 +23,18 @@
 
 ## 3. Capture
 
-- [ ] 3.1 Rewrite `Binder._reference` and remove `_unbound` / `_unresolved` / `_native` / `names_metric` (`slayer/lang/bind.py:414-602`): captured head rewritten, the rest and every uncaptured name passed through; a relation name its alias hides refused before pass-through (design.md decision 25); own `FROM`, enclosing `FROM`s, then pass-through; under `ossie` a passed-through name is the existing extension refusal. Verify: tests 1.1, 1.2, 1.8.
-- [ ] 3.2 A select alias while the select list is bound (today aliases are set after it, `lower.py:1237`), rewritten to the item's native alias (`native_aliases`, `lower.py:1346`); cycles refused as the JSON query refuses them. Verify: tests 1.1.
-- [ ] 3.3 A star over a reached dataset passes through (`lower.py:1368`); a CTE not in `FROM` is not refused; a pass-through over a composed subquery reads only what that subquery projects (the leak at `lower.py:2109`). Verify: tests 1.1 and a test that a name the subquery does not select is refused.
-- [ ] 3.4 Map the engine's refusal of a passed-through name to `SlayerSqlColumnError` with the listing, guess and fixes of `lang/relations` › A name that names nothing…, and DEV-2914's three tailored refusals; no minted name in any text (Principle 17). Verify: the existing guess tests and `tests/test_law_errors_speak_query_language.py`.
+- [x] 3.1 Rewrite `Binder._reference` and remove `_unbound` / `_unresolved` / `_native` / `names_metric` (`slayer/lang/bind.py:414-602`): captured head rewritten, the rest and every uncaptured name passed through; a relation name its alias hides refused before pass-through (design.md decision 25); own `FROM`, enclosing `FROM`s, then pass-through; under `ossie` a passed-through name is the existing extension refusal. Verify: tests 1.1, 1.2, 1.8.
+- [x] 3.2 A select alias while the select list is bound (today aliases are set after it, `lower.py:1237`), rewritten to the item's native alias (`native_aliases`, `lower.py:1346`); cycles refused as the JSON query refuses them. Verify: tests 1.1.
+- [x] 3.3 A star over a reached dataset passes through (`lower.py:1368`); a CTE not in `FROM` is not refused; a pass-through over a composed subquery reads only what that subquery projects (the leak at `lower.py:2109`). Verify: tests 1.1 and a test that a name the subquery does not select is refused.
+- [x] 3.4 Map the engine's refusal of a passed-through name to `SlayerSqlColumnError` with the listing, guess and fixes of `lang/relations` › A name that names nothing…, and DEV-2914's three tailored refusals; no minted name in any text (Principle 17). Verify: the existing guess tests and `tests/test_law_errors_speak_query_language.py`.
 - [x] 3.5 An aliased single dataset keeps converting to its dataset as the population; a JSON query whose population is one aliased dataset does not round-trip, and is listed with the law's exceptions (task 8.4).
 
 ## 4. Plain aggregates
 
-- [ ] 4.1 Restate a `SELECT` over raw rows whenever a plain aggregate's argument reads a path, in one relation as in a join, duplicate-sensitive or not (`slayer/lang/staged_joins.py` `reads_raw_rows`, `naked_aggregates`). Verify: tests 1.3.
-- [ ] 4.2 Refuse a plain aggregate over a to-many path before any database is read, with the fix naming `AGG(<aggregate>)` and `CROSS JOIN UNNEST(<path>)` as written. Verify: tests 1.3 with the database sealed.
-- [ ] 4.3 `repeated_rows` for a to-one path, naming the path and a statement part (DEV-2916's rule for warnings). Verify: tests 1.3, in markdown and JSON MCP replies.
-- [ ] 4.4 A path a subquery selects is that subquery's column: stop merging it back into the native aggregate. Verify: the subquery scenario returns `(open 7, paid 7, void 2)`.
+- [x] 4.1 Restate a `SELECT` over raw rows whenever a plain aggregate's argument reads a path, in one relation as in a join, duplicate-sensitive or not (`slayer/lang/staged_joins.py` `reads_raw_rows`, `naked_aggregates`). Verify: tests 1.3.
+- [x] 4.2 Refuse a plain aggregate over a to-many path before any database is read, with the fix naming `AGG(<aggregate>)` and `CROSS JOIN UNNEST(<path>)` as written. Verify: tests 1.3 with the database sealed.
+- [x] 4.3 `repeated_rows` for a to-one path, naming the path and a statement part (DEV-2916's rule for warnings). Verify: tests 1.3, in markdown and JSON MCP replies.
+- [x] 4.4 A path a subquery selects is that subquery's column: stop merging it back into the native aggregate. Verify: the subquery scenario returns `(open 7, paid 7, void 2)`.
 
 ## 5. Parameters
 
@@ -49,16 +49,16 @@
 
 ## 7. Printer
 
-- [ ] 7.1 Never write `native_names`; `AGG(<call>)` in every query; a one-reference metric bare; `GROUP BY` as specified; an aliased single dataset. Verify: tests 1.7.
-- [ ] 7.2 In-string placeholders as parameters, a doubled brace as one. Verify: tests 1.7.
+- [x] 7.1 Never write `native_names`; `AGG(<call>)` in every query; a one-reference metric bare; `GROUP BY` as specified; an aliased single dataset. Verify: tests 1.7.
+- [x] 7.2 In-string placeholders as parameters, a doubled brace as one. Verify: tests 1.7.
 - [ ] 7.3 The optional catalog and the written-out name (an entry with a declared type as its cast); `slayer/inspect/learnings.py` `printed_statement` and the SQL-flavour `inspect` / `search` pass it. Verify: tests 1.7 and the `mcp/flavours` scenarios "A memory's example query…" and "A query-backed dataset…".
-- [ ] 7.4 PROBE FIRST: a non-final stage's unaliased item printed `AS` its JSON column name generates identical SQL; if not, STOP and ask. Then alias only items sharing a column name. Verify: the stage scenario of 1.7.
+- [x] 7.4 PROBE FIRST: a non-final stage's unaliased item printed `AS` its JSON column name generates identical SQL; if not, STOP and ask. Then alias only items sharing a column name. Verify: the stage scenario of 1.7.
 
 ## 8. Harness and CI
 
-- [ ] 8.1 `tests/_slayer_sql_roundtrip.py`: compare against the JSON-reloaded query; run the converted side through `_engine_queries`. Verify: `test_slayer_sql_repeated_rows` under the harvest loses its `_r1` / `_r2` label differences.
-- [ ] 8.2 The harvest skips a query carrying runtime-only row filters, and its dry runs emit no telemetry spans. Verify: `tests/test_query_row_filters.py` and `tests/gql/test_otel.py::test_two_root_fields_are_two_queries_under_one_request` pass under the harvest.
-- [ ] 8.3 Guard the spies in `tests/_inferred_host_fixtures.py` (`observing`) and `tests/test_law_stage_dataset_parity.py` (`readings`) with `harvesting_now()`, as `tests/_dev2000_fixtures.py:106` does. Verify: both files pass under the harvest, save the three composite `EXTEND` cases and the two set-query cases, which then show as DEV-2945 and DEV-2570.
+- [x] 8.1 `tests/_slayer_sql_roundtrip.py`: compare against the JSON-reloaded query; run the converted side through `_engine_queries`. Verify: `test_slayer_sql_repeated_rows` under the harvest loses its `_r1` / `_r2` label differences.
+- [x] 8.2 The harvest skips a query carrying runtime-only row filters, and its dry runs emit no telemetry spans. Verify: `tests/test_query_row_filters.py` and `tests/gql/test_otel.py::test_two_root_fields_are_two_queries_under_one_request` pass under the harvest.
+- [x] 8.3 Guard the spies in `tests/_inferred_host_fixtures.py` (`observing`) and `tests/test_law_stage_dataset_parity.py` (`readings`) with `harvesting_now()`, as `tests/_dev2000_fixtures.py:106` does. Verify: both files pass under the harvest, save the three composite `EXTEND` cases and the two set-query cases, which then show as DEV-2945 and DEV-2570.
 - [ ] 8.4 Update the workflow comment and the law's exception list to DEV-2570, DEV-2945 and DEV-2961. Verify: no mention of DEV-2571, DEV-2572, DEV-2573 in `tests/` or `.github/`.
 - [ ] 8.5 PROBE FIRST: find why harvest shard 4 crashes its workers locally (two runs on `6d2f81183`, with 6 and with 3 workers). Then give `.github/workflows/slayer-sql-harvest.yml` enough shards or time that every shard uploads its report. Verify: a `workflow_dispatch` run with four (or more) JUnit artifacts.
 

@@ -12,10 +12,11 @@ import pytest_asyncio
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._dev2243_fixtures import dataset, document_text, field, metric, relationship
 from tests._ossie_gate_fixtures import Table, file_provider, gate_engine
-from tests._slayer_sql_fixtures import BASE_ERROR, MODULE_LOOP, error, scott_engine
+from tests._slayer_sql_fixtures import BASE_ERROR, MODULE_LOOP, error, result_rows, scott_engine
 from tests._slayer_sql_printing import (
     SCOTT_GOLDENS, SHOP_JOIN, SPEC_GOLDENS, converted, holds, printed, printed_on, round_trip_problem_on, spacing,
 )
+from tests._slayer_sql_roundtrip import converted_back
 from tests._slayer_sql_shop import shop_engine
 
 # ``orders`` holds a measure named as the model-scoped metric ``revenue`` and one named as a metric's result name.
@@ -164,12 +165,20 @@ WRITTEN_OUT: dict[str, tuple[Any, str | None]] = {
 }
 
 
+#: The written-out names `lang/printer` lists as round-trip exceptions that return the same rows.
+SAME_ROWS = {"an entry with a declared type"}
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize("name", sorted(WRITTEN_OUT))
 async def test_a_written_out_name_converts_back_to_the_same_sql(shop: SlayerQueryEngine, name: str) -> None:
     query, captured = WRITTEN_OUT[name]
     text = await printed_on(shop, query)
     assert captured is None or not holds(text, captured), text
+    if name in SAME_ROWS:  # a declared type written out as a cast: a round-trip exception returning the same rows
+        assert sorted(result_rows(await shop.execute(await converted_back(shop, text)))) == sorted(
+            result_rows(await shop.execute(query)))
+        return
     assert await round_trip_problem_on(shop, query) is None
 
 
