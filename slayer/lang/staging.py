@@ -186,7 +186,7 @@ class _Restaging:
                 grain.append(key)
         for key in keys:
             self.leaf(AggCall(source=key, agg="count"), like=like)
-        kept = [g for g in grain if not any(_same_key(g, k) for k in keys)]
+        kept = [g for g in grain if not any(_same_key(g, k) or _same_key(self.aliased(g), k) for k in keys)]
         flags = [AggCall(source=g, agg="GROUPING") for g in grain] if len(sets) > 1 else []
         return (*flags, *kept)
 

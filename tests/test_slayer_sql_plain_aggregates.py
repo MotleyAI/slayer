@@ -83,6 +83,11 @@ async def test_its_agg_form(shop: SlayerQueryEngine, backend: str) -> None:
 
 
 @MODULE_LOOP
+async def test_a_metric_defined_over_the_path_is_no_plain_aggregate(shop: SlayerQueryEngine, backend: str) -> None:
+    assert_rows(await run(shop, f"SELECT METRIC({PATH_SUM}) AS m FROM orders"), [(10,)], backend=backend)
+
+
+@MODULE_LOOP
 async def test_grouped_and_a_row_that_reaches_nothing(shop: SlayerQueryEngine, backend: str) -> None:
     response = await run(shop, f"SELECT status, AGG({PATH_SUM}) AS s FROM orders GROUP BY 1 ORDER BY 1")
     assert_rows(response, [("open", 7), ("paid", 6), ("void", 2)], backend=backend)

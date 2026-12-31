@@ -544,8 +544,9 @@ class Binder:
 
     def _local(self, node: Ref | DottedRef, found: Resolved, *, names: Tuple[SqlName, ...], written: str, use: Use,
                enclosing: Optional[str], window: bool) -> Any:
-        """An enclosing query's column, a select alias or a list's elements ``node`` names; ``None`` if none."""
-        hit = resolve_outer(self.outer, node)
+        """An enclosing query's column, a select alias or a list's elements ``node`` names; ``None`` if none. A name
+        a relation of ``FROM`` qualifies is never an enclosing query's."""
+        hit = None if found.qualified else resolve_outer(self.outer, node)
         if hit is not None:
             return self._outer(hit[0], depth=hit[1], written=written, use=use)
         if isinstance(node, Ref):
@@ -800,7 +801,7 @@ def _in_string(placeholder: Placeholder) -> Literal:
 def _names_nothing(refusal: Exception) -> bool:
     """Whether the native query's ``refusal`` says only that nothing has the name: no route it could take instead."""
     if isinstance(refusal, UnresolvableDimensionRelationshipError):
-        return refusal.suggested_path is None
+        return refusal.suggested_path is None and not refusal.blocked
     return isinstance(refusal, UnknownReferenceError)
 
 

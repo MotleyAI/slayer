@@ -93,12 +93,13 @@ def reads_raw_rows(query: SqlQuery) -> bool:
 
 
 def path_aggregate(query: SqlQuery, *, is_path: Callable[[Any], bool]) -> Optional[Tuple[AggCall, Any, Any]]:
-    """The first aggregate outside ``AGG(…)`` of ``query``'s ``SELECT`` whose argument reads a path (a name
-    ``is_path`` holds is one), with that name and the expression holding it; ``None`` when none does."""
+    """The first aggregate outside ``AGG(…)`` and ``METRIC(…)`` of ``query``'s ``SELECT`` whose argument reads a path
+    (a name ``is_path`` holds is one), with that name and the expression holding it; ``None`` when none does."""
     select = query.body
     if not isinstance(select, SqlSelect):
         return None
-    for expr in [*(i.expr for i in select.items), select.having, select.qualify, *(o.expr for o in query.order_by)]:
+    items = [i.expr for i in select.items if not (i.metric or i.to_measure)]
+    for expr in [*items, select.having, select.qualify, *(o.expr for o in query.order_by)]:
         found = _path_aggregate(expr.tree, is_path=is_path) if expr is not None else None
         if found is not None:
             return (*found, expr)

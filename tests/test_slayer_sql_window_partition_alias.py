@@ -61,7 +61,9 @@ async def test_a_select_alias_in_a_window_partition(shop: SlayerQueryEngine, cas
     want = (await run(shop, repeated)).data
     assert want
     if case in REPEATED:
-        assert (repeated, want) == REPEATED[case]
+        written, rows = REPEATED[case]
+        assert repeated == written
+        assert want == rows
     assert (await run(shop, text)).data == want
 
 
@@ -70,6 +72,19 @@ async def test_a_select_alias_in_a_window_partition(shop: SlayerQueryEngine, cas
 async def test_the_expression_repeated(shop: SlayerQueryEngine, case: str) -> None:
     text, rows = REPEATED[case]
     assert (await run(shop, text)).data == rows
+
+
+#: A windowed ``HAVING`` restages the statement: the excluded key is matched to the grouping key either way.
+HAVING = ("SELECT length(name) AS size, SUM(COUNT(*)) OVER (PARTITION BY EXCLUDING {key}) AS t FROM customers "
+          "GROUP BY {group} HAVING SUM(COUNT(*)) OVER (PARTITION BY EXCLUDING {key}) > 0 ORDER BY 1")
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("key", "group"), [("size", "size"), ("size", "1"), ("length(name)", "size"),
+                                            ("length(name)", "1")])
+async def test_an_excluded_alias_beside_a_windowed_having(shop: SlayerQueryEngine, key: str, group: str) -> None:
+    response = await run(shop, HAVING.format(key=key, group=group))
+    assert response.data == [{"size": 2, "t": 3}, {"size": 3, "t": 3}]
 
 
 @MODULE_LOOP

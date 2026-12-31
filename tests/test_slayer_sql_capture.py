@@ -102,6 +102,14 @@ async def test_a_correlated_name_is_tried_before_it_is_passed_through(scott: Sla
     assert_rows(response, [(10, 3), (20, 5), (30, 6), (40, 0)], backend=backend)
 
 
+@MODULE_LOOP
+async def test_a_qualifier_the_subquery_captures_is_never_the_enclosing_querys(scott: SlayerQueryEngine) -> None:
+    """``emp d`` hides the enclosing ``dept d``: ``emp`` has no ``loc``."""
+    refusal = await refused(scott, "SELECT d.deptno FROM scott_model.dept d WHERE EXISTS "
+                                   "(SELECT 1 FROM scott_model.emp d WHERE d.loc = 'DALLAS')", COLUMN_ERROR)
+    assert refusal.name == "d.loc"
+
+
 # --------------------------------------------------------------------------- #
 # ossie reads captured names only
 # --------------------------------------------------------------------------- #

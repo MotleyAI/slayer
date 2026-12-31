@@ -123,4 +123,5 @@ async def test_the_readings_spy_ignores_the_harvest(readings: Any) -> None:
         readings.binding.clear()
         with harvesting(_ignore):
             await engine.execute(query)
-    assert (len(readings.inference), len(readings.binding)) == plain
+        harvested = len(readings.inference), len(readings.binding)
+    assert harvested == plain

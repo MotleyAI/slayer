@@ -155,6 +155,12 @@ WRITTEN_OUT: dict[str, tuple[Any, str | None]] = {
                                          "order": [{"field": "amount", "direction": "desc"}]}, None),
     "an alias read in a dimension": ({"population": SHOP_JOIN, "dimensions": [
         {"field": "o.customer_id", "alias": "status"}, {"field": "status + 1", "alias": "next"}]}, "status + 1"),
+    "an alias read in a time dimension": ({"population": SHOP_JOIN, "dimensions": [
+        {"field": "o.created_at", "alias": "status"}], "time_dimensions": [{"field": "status", "granularity": "month"}],
+        "metrics": [AMOUNT]}, "date_trunc('month', status)"),
+    "an alias read in a filled time dimension": ({"population": SHOP_JOIN, "dimensions": [
+        {"field": "o.created_at", "alias": "status"}], "time_dimensions": [
+        {"field": "fill(status)", "granularity": "month"}], "metrics": [AMOUNT]}, "date_trunc('month', status)"),
     "an alias read in a transform argument": (
         {"population": SHOP_JOIN, "time_dimensions": [{"field": "o.created_at", "granularity": "month"}],
          "metrics": [AMOUNT, {"metric": "cumsum(amount)", "alias": "run"}]}, "cumsum(amount)"),
@@ -167,6 +173,8 @@ WRITTEN_OUT: dict[str, tuple[Any, str | None]] = {
 
 #: The written-out names `lang/printer` lists as round-trip exceptions that return the same rows.
 SAME_ROWS = {"an entry with a declared type"}
+#: Checked by their printed text only: DEV-2970 makes the native query run, then they round-trip.
+PRINTED_ONLY = {"an alias read in a filled time dimension"}
 
 
 @MODULE_LOOP
@@ -175,6 +183,8 @@ async def test_a_written_out_name_converts_back_to_the_same_sql(shop: SlayerQuer
     query, captured = WRITTEN_OUT[name]
     text = await printed_on(shop, query)
     assert captured is None or not holds(text, captured), text
+    if name in PRINTED_ONLY:
+        return
     if name in SAME_ROWS:  # a declared type written out as a cast: a round-trip exception returning the same rows
         assert sorted(result_rows(await shop.execute(await converted_back(shop, text)))) == sorted(
             result_rows(await shop.execute(query)))

@@ -272,6 +272,16 @@ def _parsed(text: str) -> Any:
         return statement_expression(statement_parameters(text))
 
 
+def _column_name(text: str) -> str:
+    """The result column a select item written ``text`` gets with no alias."""
+    tree = _parsed(text)
+    if isinstance(tree, DottedRef):
+        return tree.parts[-1]
+    if isinstance(tree, Ref):
+        return tree.name
+    return text
+
+
 def _options(fields: List[Tuple[str, Any]]) -> Optional[SqlOptions]:
     entries = tuple(SqlOption(key=SqlName(name=k), value=v) for k, v in fields if v is not None)
     return SqlOptions(entries=entries) if entries else None
@@ -333,13 +343,16 @@ class _Printed:
                             ("dimension", True if isinstance(_parsed(d["field"]), DateTrunc) else None)],
                            alias=aliases.get(i))
                  for i, d in enumerate(self.dimensions)]
-        items += [self.item(f"date_trunc('{t['granularity']}', {t['field']})", t,
-                            [("label", t.get("label")), ("date_range", t.get("date_range"))])
+        items += [self.item(self.truncated(t), t, [("label", t.get("label")), ("date_range", t.get("date_range"))])
                   for t in self.time_dimensions]
         items += [self.item(_counted_once(out(m["metric"], own=m.get("alias"))), m,
                             [(key, m.get(field)) for field, key in _METRIC_KEYS])
                   for m in self.metrics]
         return items
+
+    def truncated(self, entry: Dict[str, Any]) -> str:
+        """Time dimension ``entry`` as its ``date_trunc`` call, its names written out."""
+        return f"date_trunc('{entry['granularity']}', {self.reading.written_out(entry['field'], own=entry.get('alias'))})"
 
     def stage_aliases(self) -> Dict[int, str]:
         """In a stage that is not the final query, each unaliased dimension whose column name another shares: the
@@ -381,8 +394,8 @@ class _Printed:
     def group_by(self) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
         if keys and any(self.fills):
-            texts = [*(d["field"] for d in self.dimensions),
-                     *(f"date_trunc('{t['granularity']}', {t['field']})" for t in self.time_dimensions)]
+            texts = [*(self.reading.written_out(d["field"], own=d.get("alias")) for d in self.dimensions),
+                     *(self.truncated(t) for t in self.time_dimensions)]
             return GroupBy(elements=tuple(
                 GroupingElement(kind="key", expr=_expr(str(i)))
                 if fill is None else GroupingElement(kind="key", expr=_expr(text), fill=True,
@@ -421,9 +434,7 @@ class _Printed:
                    *((m, m["metric"]) for m in self.metrics)]
         out: List[Tuple[Optional[str], str]] = []
         for entry, text in entries:
-            tree = _parsed(text)
-            column = tree.parts[-1] if isinstance(tree, DottedRef) else tree.name if isinstance(tree, Ref) else text
-            out.append((entry.get("alias"), entry.get("alias") or column))
+            out.append((entry.get("alias"), entry.get("alias") or _column_name(text)))
         return out
 
     def settings(self) -> Optional[SqlOptions]:

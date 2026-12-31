@@ -2232,12 +2232,15 @@ class UnresolvableDimensionRelationshipError(SlayerError, ValueError):
         reason: str | None = None,
         available_relationships: "list[str] | None" = None,
         suggested_path: str | None = None,
+        blocked: bool = False,
     ) -> None:
         self.reference = reference
         self.root_dataset = root_dataset
         self.reason = reason
         self.available_relationships = available_relationships
         self.suggested_path = suggested_path
+        #: A route exists but runs through edges no path token addresses (``reason`` names them).
+        self.blocked = blocked
         super().__init__()
 
     def __str__(self) -> str:
