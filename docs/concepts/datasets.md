@@ -526,6 +526,21 @@ Fields are named after the query's columns, with `__` for dots:
 
 You can also run it by name: `slayer query monthly_revenue`.
 
+You can add your own fields to a query-backed dataset. Each has an `expression` over the query's columns:
+
+```yaml
+name: monthly_revenue
+source_queries:
+  - {population: orders, dimensions: [orders.customer_id], metrics: ["sum(orders.amount)"]}
+fields:
+  - {name: double, expression: "amount_sum * 2", datatype: Decimal}
+```
+
+A bare name such as `amount_sum` reads a column of the query. A path reads a field across a relationship.
+
+SLayer keeps your fields as written. It works out the query's columns again on every save. A field with no
+`expression` is refused, because the columns come from the query.
+
 SLayer also works out its keys, so other datasets can join to it:
 
 | Last stage | Key |
@@ -540,8 +555,13 @@ stops a declared key, and in which stage.
 
 ### Variables in dataset SQL
 
-A `{name}` in a dataset's SQL is filled in when a query runs. It works in a `source` query, `filters`, a field's
-`filter` and a metric's `expression`.
+A `{name}` in a dataset's SQL is filled in when a query runs. It works in:
+
+- a `source` query and `filters`
+- a field's `expression` and `filter`
+- a metric's `expression`
+
+A field whose variable has no value fails only the queries that read it.
 
 | Form | What it does |
 |------|--------------|

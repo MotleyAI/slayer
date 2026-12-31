@@ -195,6 +195,47 @@ def composite(definition: dict[str, Any]) -> SlayerDataset:
 
 
 # --------------------------------------------------------------------------- #
+# The query-backed dataset ``qb`` of specs ``models/field-expressions``
+# --------------------------------------------------------------------------- #
+QB_STAGE: dict[str, Any] = {"population": "orders", "dimensions": ["orders.customer_id"],
+                            "metrics": ["sum(orders.amount)"]}
+#: ``qb``'s rows: ``customer_id``, ``amount_sum``.
+QB_ROWS: list[tuple[Any, ...]] = [(1, 150), (2, 70), (None, 5)]
+
+
+def declared(name: str, expression: str, **more: Any) -> dict[str, Any]:
+    """A declared derived field."""
+    return {"name": name, "expression": expression, **more}
+
+
+def qb_def(*fields: dict[str, Any], data_source: str = SHOP_DS, **attributes: Any) -> dict[str, Any]:
+    """``qb``: orders' amount per customer, declaring ``fields``; ``attributes`` set its other parts."""
+    out: dict[str, Any] = {"name": "qb", "data_source": data_source, "source_queries": [copy.deepcopy(QB_STAGE)],
+                           **attributes}
+    if fields:
+        out["fields"] = [copy.deepcopy(f) for f in fields]
+    return out
+
+
+def to_customers(from_column: str = "customer_id") -> dict[str, Any]:
+    """A relationship to ``customers`` from ``from_column``."""
+    return _to("customers", from_column)
+
+
+def customers_to_qb(*fields: dict[str, Any], to_column: str = "customer_id") -> dict[str, Any]:
+    """``customers`` related to ``qb`` on ``id`` → ``to_column``, declaring ``fields``."""
+    out = plain_definitions()["customers"]
+    out["fields"] = [*out["fields"], *(copy.deepcopy(f) for f in fields)]
+    out["relationships"] = [*out["relationships"], _to("qb", "id", to_column)]
+    return out
+
+
+async def save_all(engine: SlayerQueryEngine, *definitions: dict[str, Any]) -> list[SlayerDataset]:
+    """Each definition saved through the engine, validated, in order."""
+    return [await engine.save_dataset(SlayerDataset.model_validate(copy.deepcopy(d))) for d in definitions]
+
+
+# --------------------------------------------------------------------------- #
 # Engines
 # --------------------------------------------------------------------------- #
 def shop_provider(backend: Backend, base: Path, *, tables: Sequence[Table] = ()) -> Provider:

@@ -39,7 +39,7 @@ from slayer.core.scope import (
 )
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.compile import stages as compile_stages
-from slayer.engine.definitions import resolved_dataset
+from slayer.engine.definitions import Reading, resolved_dataset
 from slayer.engine.elaborate import bind_inferred_stage, check_inferred_stage, elaborate_query
 from slayer.engine.extensions import apply_query_extensions, query_reference_parts, with_own_extension
 from slayer.engine.field_dependency import row_read_closure
@@ -74,6 +74,7 @@ from slayer.ir.variables import (
     metric_placeholder_names,
     bind_dataset_metrics,
     bind_extension_metrics,
+    portable_placeholder_names,
     substitute_dataset_sql_surfaces,
 )
 from slayer.sql.dialects import dialect_for_ds_type, get_dialect
@@ -171,9 +172,41 @@ def _stage_bundle_unframed(
     else:
         assert stage_dataset is not None
         source = stage_dataset
-    return stage_bundle_with_siblings(
+    built = stage_bundle_with_siblings(
         bundle=bundle, source_dataset=source, sibling_schemas=named, data_source=data_source,
     )
+    return _declarations_resolved(built, stage_schemas=stage_schemas)
+
+
+def read_query_backed(dataset: SlayerDataset, *, schema: StageSchema, bundle: ResolvedSourceBundle) -> SlayerDataset:
+    """Spliced query-backed ``dataset`` with its declared fields resolved over ``schema``'s output columns, as a
+    table dataset's are over its source columns, under its own defaults and ``bundle``'s variable layers."""
+    if all(f.resolved or f.expression is None for f in dataset.fields):
+        return dataset
+    saved = bundle.query_backed.get(dataset.name)
+    defaults = (saved.query_variables if saved is not None else None) or {}
+    return resolved_dataset(dataset, ds_type=bundle.datasource_type, datasets=_definition_peers(bundle),
+                            live={c.name: c.datatype for c in schema.fields},
+                            reading=Reading(closed=True, variables={**defaults, **bundle.variable_layers},
+                                            now=bundle.now, units=bundle.granularities))
+
+
+def _declarations_resolved(
+    bundle: ResolvedSourceBundle, *, stage_schemas: Mapping[str, StageSchema],
+) -> ResolvedSourceBundle:
+    """``bundle`` with each spliced query-backed dataset read through ``read_query_backed``."""
+    done: Dict[str, SlayerDataset] = {}
+    for dataset in bundle.referenced_datasets:
+        if dataset.name in bundle.query_backed and dataset.name in stage_schemas:
+            read = read_query_backed(dataset, schema=stage_schemas[dataset.name], bundle=bundle)
+            if read is not dataset:
+                done[dataset.name] = read
+    if not done:
+        return bundle
+    population = bundle.population
+    return bundle.model_copy(update={
+        "population": None if population is None else done.get(population.name, population),
+        "referenced_datasets": [done.get(d.name, d) for d in bundle.referenced_datasets]})
 
 
 def _has_hops(query: SlayerQuery) -> bool:
@@ -282,8 +315,10 @@ class _StagePlanner:
         for name, schema in self.state.schemas.items():
             cached = self._stage_datasets.get(id(schema))
             if cached is None or cached[1].name != name:
-                cached = self._stage_datasets[id(schema)] = (schema, dataset_from_stage_schema(
-                    name=name, schema=schema, data_source=self.data_source, saved=self.bundle.query_backed.get(name)))
+                built = dataset_from_stage_schema(
+                    name=name, schema=schema, data_source=self.data_source, saved=self.bundle.query_backed.get(name))
+                cached = self._stage_datasets[id(schema)] = (
+                    schema, read_query_backed(built, schema=schema, bundle=self.bundle))
             (datasets if name in self.bundle.query_backed else stages)[name] = cached[1]
         return datasets, stages
 
@@ -391,9 +426,10 @@ class _StagePlanner:
 
         def lookup(operand: str) -> Optional[SlayerDataset]:
             if operand in self.state.schemas:
-                return dataset_from_stage_schema(name=operand, schema=self.state.schemas[operand],
-                                                 data_source=self.data_source,
-                                                 saved=self.bundle.query_backed.get(operand))
+                schema = self.state.schemas[operand]
+                built = dataset_from_stage_schema(name=operand, schema=schema, data_source=self.data_source,
+                                                  saved=self.bundle.query_backed.get(operand))
+                return read_query_backed(built, schema=schema, bundle=self.bundle)
             return extended.datasets_by_name.get(operand)
 
         def alias_name(alias: str) -> str:
@@ -869,7 +905,6 @@ class _StagePlanner:
         norm = normalize_query(stage, dataset=with_own_extension(source, stage))
         stage = norm.query if norm.query is not None else stage
         variables = {
-            **stage.definition_variables,
             **((source.query_variables if source is not None else None) or {}),
             **self._chain_variables(chain),
             **self.outer_variables,
@@ -885,7 +920,7 @@ class _StagePlanner:
         bound = bind_dataset(source, layers=layers, bundle=self.bundle)
         if source.name in self.bundle.unbound_datasets:
             # Rebuilt from its stored definition: resolved as the statement's datasets were, among this stage's peers.
-            bound = resolve_rebound(bound, bundle=bind_read_datasets(self.bundle, layers=layers))
+            bound = resolve_rebound(bound, bundle=bind_read_datasets(self.bundle, layers=layers), layers=layers)
         return stage, bound, dataset_placeholder_names(source, metrics=False), variables
 
     def _stage_layers(self, stage: SlayerQuery, *, chain: Tuple[str, ...]) -> Dict[str, Any]:
@@ -951,12 +986,11 @@ def zoned_bundle(bundle: ResolvedSourceBundle, *, zone: Optional[str]) -> Resolv
 
 
 def bind_dataset(
-    dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle, strict_mode_b: bool = True,
+    dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle,
 ) -> SlayerDataset:
     """``dataset``'s ``{var}`` bound under its own defaults and the query's ``layers`` (never another dataset's
     defaults): a query-backed dataset's saved metrics only, a rendered dataset unchanged. A block-bearing dataset
-    always runs, so its ``{? ?}`` collapse; without ``strict_mode_b`` portable field expressions lacking a value stay
-    unbound."""
+    always runs, so its ``{? ?}`` collapse; a portable field expression is bound where it is resolved."""
     if dataset.source_dataset_origin is not None:
         return dataset
     variables = {**(dataset.query_variables or {}), **layers}
@@ -965,34 +999,44 @@ def bind_dataset(
     dialect = dialect_for_ds_type(bundle.datasource_type) if bundle.datasource_type else get_dialect(bundle.dialect)
     return substitute_dataset_sql_surfaces(
         dataset=dataset, variables=variables, bind_mode_a=partial(bind_mode_a, dialect=dialect),
-        strict_mode_b=strict_mode_b, runs=dialect.sqlglot_name,
+        runs=dialect.sqlglot_name,
     )
 
 
-def resolve_rebound(dataset: SlayerDataset, *, bundle: ResolvedSourceBundle) -> SlayerDataset:
+def resolve_rebound(
+    dataset: SlayerDataset, *, bundle: ResolvedSourceBundle, layers: Mapping[str, Any],
+) -> SlayerDataset:
     """``dataset``, freshly bound from its stored definition, resolved for the datasource like the statement's
-    datasets, among its peers' bound forms before resolution; unchanged before the bundle is resolved."""
+    datasets, among its peers' bound forms before resolution, its portable expressions bound under ``layers``;
+    unchanged before the bundle is resolved."""
     if bundle.live_source_types is None or dataset.source_queries:
         return dataset
+    return resolved_dataset(dataset, ds_type=bundle.datasource_type, datasets=_definition_peers(bundle),
+                            live=bundle.live_source_types.get(dataset.name, {}),
+                            reading=Reading(variables={**(dataset.query_variables or {}), **layers}, now=bundle.now,
+                                            units=bundle.granularities))
+
+
+def _definition_peers(bundle: ResolvedSourceBundle) -> List[SlayerDataset]:
+    """The datasets a row definition binds against: each as bound before resolution, a query-backed one not yet
+    spliced as stored."""
+    held = {d.name for d in bundle.referenced_datasets}
     peers = [bundle.unresolved_datasets.get(d.name, d) for d in bundle.referenced_datasets]
-    return resolved_dataset(dataset, ds_type=bundle.datasource_type, datasets=peers,
-                            live=bundle.live_source_types.get(dataset.name, {}))
+    return [*peers, *(d for n, d in bundle.query_backed.items() if n not in held)]
 
 
 def bind_read_datasets(bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any]) -> ResolvedSourceBundle:
     """``bundle`` with its population and every dataset it reads, query-backed ones included, bound under ``layers``
     from their unbound definitions, which it keeps for a stage that rebinds under its own. A Mode-A surface or saved
-    metric lacking a value carries its ``binding_error`` to where it is read; the population's own ``sql``,
-    ``filters`` and portable field expressions raise here, another dataset's portable field expressions stay
-    unbound."""
+    metric lacking a value carries its ``binding_error`` to where it is read; the population's own ``sql`` and
+    ``filters`` raise here. A portable field expression is bound where it is resolved."""
     unbound = dict(bundle.unbound_datasets)
     rebuilt: Dict[str, SlayerDataset] = {}
 
-    def bound(dataset: SlayerDataset, *, population: bool = False) -> SlayerDataset:
-        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt,
-                           population=population)
+    def bound(dataset: SlayerDataset) -> SlayerDataset:
+        return _bound_read(dataset, layers=layers, bundle=bundle, unbound=unbound, rebuilt=rebuilt)
 
-    population = None if bundle.population is None else bound(bundle.population, population=True)
+    population = None if bundle.population is None else bound(bundle.population)
     if population is not None and population.binding_error is not None:
         raise population.binding_error
 
@@ -1003,31 +1047,33 @@ def bind_read_datasets(bundle: ResolvedSourceBundle, *, layers: Mapping[str, Any
     query_backed = {n: read(d) for n, d in bundle.query_backed.items()}
     out = bundle.model_copy(update={
         "population": population, "referenced_datasets": referenced, "unbound_datasets": unbound,
-        "query_backed": query_backed,
+        "query_backed": query_backed, "variable_layers": dict(layers),
         "unresolved_datasets": {**bundle.unresolved_datasets, **rebuilt},
     })
-    return _resolve_rebuilt(out, rebuilt=rebuilt) if rebuilt else out
+    return _resolve_rebuilt(out, rebuilt=rebuilt, layers=layers) if rebuilt else out
 
 
 def _bound_read(
     dataset: SlayerDataset, *, layers: Mapping[str, Any], bundle: ResolvedSourceBundle,
-    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset], population: bool,
+    unbound: Dict[str, SlayerDataset], rebuilt: Dict[str, SlayerDataset],
 ) -> SlayerDataset:
     """``dataset`` bound under ``layers`` from its unbound definition, recorded in ``unbound`` and ``rebuilt``."""
     stored = unbound.get(dataset.name)
     base = dataset if stored is None else stored
-    out = bind_dataset(base, layers=layers, bundle=bundle, strict_mode_b=population)
-    if out is not base:
+    out = bind_dataset(base, layers=layers, bundle=bundle)
+    if out is not base or portable_placeholder_names(base):
         unbound.setdefault(dataset.name, base)
     if stored is not None:
         rebuilt[dataset.name] = out
     return out
 
 
-def _resolve_rebuilt(bundle: ResolvedSourceBundle, *, rebuilt: Mapping[str, SlayerDataset]) -> ResolvedSourceBundle:
+def _resolve_rebuilt(
+    bundle: ResolvedSourceBundle, *, rebuilt: Mapping[str, SlayerDataset], layers: Mapping[str, Any],
+) -> ResolvedSourceBundle:
     """``bundle`` with the ``rebuilt`` datasets (bound from their stored definitions) resolved as the statement's
-    datasets were, among its bound peers."""
-    resolved = {name: resolve_rebound(d, bundle=bundle) for name, d in rebuilt.items()}
+    datasets were, among its bound peers, under ``layers``."""
+    resolved = {name: resolve_rebound(d, bundle=bundle, layers=layers) for name, d in rebuilt.items()}
     population = bundle.population
     return bundle.model_copy(update={
         "population": None if population is None else resolved.get(population.name, population),

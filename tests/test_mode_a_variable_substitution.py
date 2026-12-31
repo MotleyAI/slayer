@@ -914,8 +914,7 @@ class TestSubstituteHelperScope:
                     filter="r = '{region}'",
                     datatype=DataType.FLOAT,
                 ),
-                # Hidden field is still a Mode-A surface — it IS substituted
-                # (the helper iterates all fields, visible or not).
+                # A hidden field's portable expression keeps its placeholder too.
                 DatasetField(
                     name="hid", expression="amount * {mult}", datatype=DataType.FLOAT, hidden=True
                 ),
@@ -930,13 +929,13 @@ class TestSubstituteHelperScope:
             dataset=model, variables={"region": "US", "floor": 5, "mult": 2},
             dialect=SqliteDialect(),
         )
-        # The four Mode-A surfaces are substituted (hidden field included):
+        # The Mode-A surfaces are substituted; a portable expression keeps its placeholder until it is resolved:
         assert _literals(out.source_query()) == ["US"]
         assert len(out.filters) == 1
         assert _literals(out.filters[0]) == [5]
-        assert _literals(_col(out, "scaled").definition_sql) == [2]
+        assert _col(out, "scaled").definition_sql == "amount * {mult}"
         assert _literals(_col(out, "flt").filter) == ["US"]
-        assert _literals(_col(out, "hid").definition_sql) == [2]
+        assert _col(out, "hid").definition_sql == "amount * {mult}"
         # Saved metric expressions substitute (Mode-B regime); Aggregation.expression never does:
         assert _literals(out.metrics[0].text) == [2]
         assert out.aggregations[0].expression == "SUM({expr}) * {mult}"

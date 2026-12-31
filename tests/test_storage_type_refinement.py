@@ -251,6 +251,27 @@ class TestRefineDictWithLiveSchema:
         assert changed is False
         assert d["fields"][0]["datatype"] == "Float"
 
+    async def test_query_backed_declared_field_keeps_its_type(self, sqlite_with_int_double_text) -> None:
+        """Neither an output column nor a declared field is typed from a live table."""
+        d = {
+            "name": "rollup",
+            "data_source": "live",
+            "source_queries": [{"population": "items", "dimensions": ["items.qty"],
+                                "metrics": [{"metric": "sum(items.amount)"}]}],
+            "fields": [
+                # Output columns; live items.qty is INTEGER.
+                {"name": "qty", "expression": "qty", "datatype": "Float"},
+                {"name": "amount_sum", "expression": "amount_sum", "datatype": "Float"},
+                # Declared.
+                {"name": "double", "expression": "qty * 2", "datatype": "Float"},
+            ],
+        }
+        assert not has_refineable_fields(d)
+        assert not has_sqlite_widenable_fields(d)
+        changed = await _refine(d, self._ds_for(sqlite_with_int_double_text["db_path"]))
+        assert changed is False
+        assert [c["datatype"] for c in d["fields"]] == ["Float", "Float", "Float"]
+
     async def test_skips_sql_mode_models(self) -> None:
         """Datasets in ``sql`` source-mode (explicit subquery) must short-circuit."""
         d = {

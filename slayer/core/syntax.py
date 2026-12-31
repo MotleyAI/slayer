@@ -2431,6 +2431,15 @@ def variable_names(text: str) -> List[str]:
     return list(names)
 
 
+def string_variable_names(text: str) -> List[str]:
+    """The variables binding ``text`` looks up inside a string literal, in text order."""
+    names: Dict[str, None] = {}
+    for m, in_string in _lookups(text, [r for r in _regions(text) if r.kind == "string"]):
+        if in_string and re.fullmatch(_VAR_NAME, m.group(1)):
+            names[m.group(1)] = None
+    return list(names)
+
+
 def look_alike_names(value: str) -> List[str]:
     """The variables a string literal of value ``value`` spells as ``{name}``, in text order."""
     return variable_names("'" + value.replace("'", "''") + "'")
@@ -4059,15 +4068,15 @@ def respell_path_heads(
 
 def respell_references(text: str, *, respell: Callable[[Any], Optional[Any]]) -> str:
     """``text`` with each reference node (``Ref``, ``DottedRef``, ``*``) that ``respell`` maps to a tree replaced by that
-    tree written canonically, parenthesised unless it is a reference; every other byte kept. Raises ``ValueError`` when
-    ``text`` does not parse."""
+    tree written canonically (to a string: by that text), parenthesised unless it is a reference; every other byte
+    kept. Raises ``ValueError`` when ``text`` does not parse."""
     parsed, spans = reference_spans(_bound_strings(text))
     replaced: Dict[Tuple[int, int], str] = {}
     for node in walk_parsed(parsed):
         span = spans.get(id(node))
         if span is None or (new := respell(node)) is None:
             continue
-        written = canonical_metric_text(new)
+        written = new if isinstance(new, str) else canonical_metric_text(new)
         if not isinstance(new, (Ref, DottedRef, StarSource)):
             written = f"({written})"
         replaced[span] = written

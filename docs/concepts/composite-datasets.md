@@ -226,7 +226,21 @@ metrics:
 ```
 
 `filters` always apply. They decide which rows the composite has, so every member read through it holds only the
-rows those rows reach. A `{name}` takes the query's `variables` first, then the composite's `query_variables`.
+rows those rows reach.
+
+A field, a metric or a filter can read another field of the composite by its name:
+
+```yaml
+fields:
+  - {name: doubled, expression: "orders.amount * 2"}
+metrics:
+  - {name: doubled_total, expression: "sum(doubled)"}
+filters:
+  - "doubled > 160"
+```
+
+A `{name}` in a field, a metric or a filter takes the query's `variables` first, then the composite's own
+`query_variables`:
 
 ```yaml
 filters:
@@ -277,8 +291,9 @@ A save is refused, with every problem listed, when a composite could never be re
 - an exposure entry names no field or metric of its member;
 - two names of the composite collide, for example after flattening two members without a prefix;
 - a composite field reads a member that is to-many from the composite;
-- a relationship on the composite keys on something other than a key part, a shared relationship or a field of a
-  `base` composite's base;
+- a composite field has `datatype: String` but its expression gives another type, such as a number;
+- a relationship on the composite keys on something that is no column of its rows, such as a field that reads a
+  joined member;
 - composites contain each other, directly or through others.
 
 A stored composite stays valid. Deleting a member, or removing a field the composite binds or exposes, is refused
@@ -303,10 +318,18 @@ A composite dataset has `name`, `data_source` and `composite`, and no `source` o
 | `relation` | object | Row definition: a joined relation, as a query's `population` takes it. |
 
 These dataset keys work on a composite as on any dataset: `fields`, `metrics`, `filters`, `query_variables`,
-`relationships`, `description`, `ai_context`, `hidden` and `access_tags`. A relationship to or from a composite keys
-on its key parts, its shared relationships, or a `base` composite's fields of its base. A composite that is not `key` may set
-`primary_key` and `unique_keys`, which a save checks against its rows. Its expressions must work on every database,
-so a [database's own SQL](datasets.md#field-expressions) is refused.
+`relationships`, `description`, `ai_context`, `hidden` and `access_tags`.
+
+A relationship to or from a composite keys on a column of its rows:
+
+- a key part or a shared relationship
+- a `base` composite's field of its base
+- a field of the composite that reads only those, such as `payer_key: orders.payer_id + 0`
+
+A field that reads another member is not a column of its rows.
+
+A composite that is not `key` may set `primary_key` and `unique_keys`, which a save checks against its rows. Its
+expressions must work on every database, so a [database's own SQL](datasets.md#field-expressions) is refused.
 
 ### Members
 
