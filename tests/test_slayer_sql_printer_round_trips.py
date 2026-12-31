@@ -163,3 +163,15 @@ async def test_a_placeholder_in_a_string_keeps_its_variables(shop: SlayerQueryEn
     query, _ = PLACEHOLDERS[name]
     [back] = await converted(shop, await printed_on(shop, query))
     assert SlayerQuery.model_validate(back).variables == SlayerQuery.model_validate(query).variables
+
+
+ALIAS_SHARING_A_COLUMN = {"dimensions": ["orders.status"],
+                          "metrics": [{"metric": "sum(orders.amount)", "alias": "status"}],
+                          "order": [{"field": "status", "direction": "asc"}]}
+
+
+@MODULE_LOOP
+async def test_an_order_key_naming_an_alias_another_column_shares(shop: SlayerQueryEngine) -> None:
+    """The order key reads the metric's alias, which the dimension's column shares: it is written as a position."""
+    assert "ORDER BY 2" in await printed_on(shop, ALIAS_SHARING_A_COLUMN)
+    assert await round_trip_problem(shop, ALIAS_SHARING_A_COLUMN) is None

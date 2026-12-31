@@ -403,11 +403,28 @@ class _Printed:
 
     def ordered(self, field: str) -> str:
         """An order key with its names written out; one that is a bare name only when a column of ``FROM`` has it,
-        qualified as the query reads it: ``ORDER BY`` reads an alias first."""
+        qualified as the query reads it: ``ORDER BY`` reads an alias first. An alias another item's column shares is
+        written as that item's position."""
         tree = _parsed(field)
         if isinstance(tree, Ref) and not tree.evaluated:
+            outputs = self.outputs()
+            if sum((o == tree.name) if tree.quoted else o.casefold() == tree.name.casefold() for _, o in outputs) > 1:
+                position = next((i for i, (alias, _) in enumerate(outputs, start=1) if alias == tree.name), None)
+                if position is not None:
+                    return str(position)
             return self.reading.columns.get(tree.name.casefold(), field) if not tree.quoted else field
         return self.reading.written_out(field)
+
+    def outputs(self) -> List[Tuple[Optional[str], str]]:
+        """Each select item's alias, if any, and its column name, in select order."""
+        entries = [*((d, d["field"]) for d in self.dimensions), *((t, t["field"]) for t in self.time_dimensions),
+                   *((m, m["metric"]) for m in self.metrics)]
+        out: List[Tuple[Optional[str], str]] = []
+        for entry, text in entries:
+            tree = _parsed(text)
+            column = tree.parts[-1] if isinstance(tree, DottedRef) else tree.name if isinstance(tree, Ref) else text
+            out.append((entry.get("alias"), entry.get("alias") or column))
+        return out
 
     def settings(self) -> Optional[SqlOptions]:
         """Every setting not at its default, ``name`` on the outermost query only."""
