@@ -245,6 +245,8 @@ def _extract_setting_value(rhs: Expression | None) -> str | None:
     if isinstance(rhs, exp.Neg):
         inner = _extract_setting_value(rhs.this)
         return f"-{inner}" if inner is not None else None
+    if rhs.key == "pos":  # `+5` as `exp.Pos`, a class only newer sqlglot releases have
+        return _extract_setting_value(rhs.this)
     # A bare hyphenated word (``SET slayer.conformance = ossie-l2``) parses as a subtraction.
     if isinstance(rhs, exp.Sub):
         left, right = _extract_setting_value(rhs.this), _extract_setting_value(rhs.expression)

@@ -19,6 +19,7 @@ from slayer.core.models import DatasetField, DatasourceConfig, SlayerDataset
 from slayer.core.policy import ColumnFilterRuleset, SessionPolicy
 from slayer.database import engine_factory
 from slayer.database.client import SlayerSQLClient
+from slayer.engine import unknown_types
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.inspect.service import InspectService
 from slayer.live_schema import schema_drift
@@ -29,12 +30,17 @@ from slayer.storage.base import StorageBackend
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.sqlite_storage import SQLiteStorage
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._dev2243_fixtures import dataset, document_text, field
 from tests._engine_helpers import owned_query_engine
 from tests._gateway_harness import RecordingClient, no_direct_access, orders_dataset, seed_shop
 from tests.search_helpers import call_mcp_tool
 
 COUNT_ORDERS = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "n"}]}
 COUNT_SQL = "SELECT COUNT(*) AS n FROM orders"
+SUM_AMOUNT = {"population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "s"}]}
+#: ``orders`` as a document declaring no field types, so a query probes them.
+_UNTYPED_ORDERS = document_text(name="untyped", datasets=[dataset(
+    "orders", primary_key=["id"], fields=[field("id", datatype=None), field("amount", datatype=None)])])
 
 
 class TwoShops(BaseModel):
@@ -203,6 +209,72 @@ class TestReferencesAreResolvedWhereAConnectionIsMade:
             response = await engine.execute(COUNT_ORDERS)
         assert response.data[0]["n"] == 3
         assert [ds.database for ds in factory.received] == [shops.first]
+
+    async def test_the_type_probe_shares_the_statements_reading(
+        self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A change after the unknown-type probe reaches neither the statement's run nor a second client."""
+        monkeypatch.setenv("DB_PATH", shops.first)
+        store = YAMLStorage(base_dir=str(tmp_path / "store"))
+        factory = RecordingFactory()
+        async with owned_query_engine(storage=store, datasources=[_shop_ref()], client_factory=factory) as engine:
+            await store.save_semantic_model_text(data_source="shop", name="untyped", text=_UNTYPED_ORDERS)
+            resolve = engine._unknown_types.resolve
+
+            async def switching(*args: Any, **kwargs: Any) -> Any:
+                typed = await resolve(*args, **kwargs)
+                monkeypatch.setenv("DB_PATH", shops.second)
+                return typed
+
+            monkeypatch.setattr(engine._unknown_types, "resolve", switching)
+            response = await engine.execute(SUM_AMOUNT)
+        assert response.data[0]["s"] == pytest.approx(100.5)
+        assert [ds.database for ds in factory.received] == [shops.first]
+
+    async def test_a_new_value_probes_unknown_types_again(
+        self, tmp_path: Path, shops: TwoShops, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        probed: list[str | None] = []
+        probe = unknown_types._probe
+
+        async def counted(*args: Any, **kwargs: Any) -> Any:
+            probed.append(kwargs["datasource"].resolve_env_vars().database if "datasource" in kwargs else None)
+            return await probe(*args, **kwargs)
+
+        monkeypatch.setattr(unknown_types, "_probe", counted)
+        monkeypatch.setenv("DB_PATH", shops.first)
+        store = YAMLStorage(base_dir=str(tmp_path / "store"))
+        async with owned_query_engine(storage=store, datasources=[_shop_ref()]) as engine:
+            await store.save_semantic_model_text(data_source="shop", name="untyped", text=_UNTYPED_ORDERS)
+            await engine.execute(SUM_AMOUNT)
+            monkeypatch.setenv("DB_PATH", shops.second)
+            await engine.execute(SUM_AMOUNT)
+        assert probed == [shops.first, shops.second]
+
+    async def test_datasources_sharing_a_connection_keep_their_own_fields(
+        self, tmp_path: Path, shops: TwoShops,
+    ) -> None:
+        sources = {name: DatasourceConfig(name=name, type="sqlite", database=shops.first) for name in ("a", "b")}
+        store = YAMLStorage(base_dir=str(tmp_path / "store"))
+
+        async def datasource_for(name: str) -> DatasourceConfig | None:
+            return sources.get(name)
+
+        def untyped(*, data_source: str, expression: str) -> SlayerDataset:
+            return SlayerDataset(name="orders", source="orders", data_source=data_source,
+                                 fields=[DatasetField(name="x", expression=expression, datatype=None)])
+
+        async with owned_query_engine(storage=store, datasources=list(sources.values())) as engine:
+            resolver = unknown_types.UnknownTypes()
+            typed = [
+                await resolver.resolve(
+                    untyped(data_source=name, expression=expression), storage=store, datasource_for=datasource_for,
+                    client_for=engine.client_for, identity_of=engine._ds_fingerprint,
+                )
+                for name, expression in (("a", "amount"), ("b", "status"))
+            ]
+        assert [(d.fields[0].expression, d.fields[0].datatype) for d in typed] == [
+            ("amount", DataType.FLOAT), ("status", DataType.STRING)]
 
     def test_a_pinned_datasource_keeps_its_first_reading(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DB_PATH", "first.db")

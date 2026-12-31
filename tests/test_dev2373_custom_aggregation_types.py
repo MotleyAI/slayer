@@ -263,6 +263,12 @@ class TestTemplateTyper:
     def test_literal_only_bindings_are_typed(self) -> None:
         assert template_result_type(template="SUM({value})", bindings={"value": Decimal(1)}, dialect="postgres") is INT
 
+    # ClickHouse types a small integer literal by its size (UInt8, …): each still reads as an integer.
+    @pytest.mark.parametrize("template", ["MAX(1)", "MAX(300)", "MAX(-1)", "MAX({value}) + 1"])
+    def test_a_clickhouse_integer_literal_reads_as_an_integer(self, template: str) -> None:
+        """Spec: compatibility/sqlglot-releases › Parsed text reads the same on every sqlglot release."""
+        assert template_result_type(template=template, bindings={"value": INT}, dialect="clickhouse") is INT
+
     def test_equal_bindings_of_different_kinds_do_not_share_a_cached_type(self) -> None:
         template = "{value}"
         assert template_result_type(template=template, bindings={"value": True}, dialect="postgres") is BOOL
