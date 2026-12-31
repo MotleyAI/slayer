@@ -291,6 +291,7 @@ A save is refused, with every problem listed, when a composite could never be re
 - an exposure entry names no field or metric of its member;
 - two names of the composite collide, for example after flattening two members without a prefix;
 - a composite field reads a member that is to-many from the composite;
+- a composite field has `datatype: String` but its expression gives another type, such as a number;
 - a relationship on the composite keys on something that is no column of its rows, such as a field that reads a
   joined member;
 - composites contain each other, directly or through others.

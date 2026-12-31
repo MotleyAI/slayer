@@ -103,6 +103,8 @@ Standing conditions for every stage:
   (design A6).
 - [x] 4.6 The composite save's dry run no longer refuses an own field whose `{var}` has no default (decision 11).
 - [x] 4.7 Tests of 1.6, 1.7, 1.9 and every existing composite test file pass.
+- [x] 4.8 The engine's composite save refuses an own field stating `String` whose definition evaluates to another known
+  type (`models/composite-datasets` › A composite's own field takes its definition's type unless it states another).
 
 ## 5. Docs
 

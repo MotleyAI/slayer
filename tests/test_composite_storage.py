@@ -15,6 +15,8 @@ import pytest
 import yaml
 
 from slayer.core.composite import resolve
+from slayer.core.enums import DataType
+from slayer.core.errors import CompositeDatasetInvalidError
 from slayer.core.models import SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import OsiExportResult, export_osi
@@ -108,17 +110,40 @@ async def test_a_composite_round_trips_as_a_file(tmp_path: Path, kind: str) -> N
 
 
 @pytest.mark.parametrize("kind", STORAGES)
-async def test_an_own_field_has_one_type_before_and_after_a_reload(tmp_path: Path, kind: str) -> None:
-    # storage keeps no default: a stated ``String`` reads as no stated type either way
-    stated = {"name": "amt", "expression": "orders.amount", "datatype": "String"}
+@pytest.mark.parametrize("stated, want", [
+    ({"name": "tier", "expression": "customers.tier", "datatype": "String"}, DataType.STRING),
+    ({"name": "amt", "expression": "orders.amount", "datatype": "Float"}, DataType.FLOAT),
+], ids=["string_over_a_string", "another_type"])
+async def test_an_own_field_has_one_type_before_and_after_a_reload(tmp_path: Path, kind: str, stated: dict[str, Any],
+                                                                  want: DataType) -> None:
+    """Spec scenarios: String stated over a string; Another type stated."""
     given = composite(edited(order_desk_def(), fields=[stated]))
     async with shop_store(kind=kind, base=tmp_path) as engine:
         await engine.save_dataset(given)
     loaded = await reopen(kind=kind, base=tmp_path).get_dataset("order_desk", data_source=SHOP_DS)
     assert loaded is not None
     peers = {d.name: d for d in plain_datasets()}
-    types = [[(f.name, f.datatype) for f in resolve(d, peers=peers).fields if f.name == "amt"] for d in (given, loaded)]
-    assert types[0] == types[1]
+    types = [[f.datatype for f in resolve(d, peers=peers).fields if f.name == stated["name"]] for d in (given, loaded)]
+    assert types == [[want], [want]]
+
+
+async def test_string_stated_over_a_variable_with_no_value_saves(tmp_path: Path) -> None:
+    # the save's read stands a number in for ``k``; its type is not the definition's
+    stated = {"name": "scaled", "expression": "orders.amount * {k}", "datatype": "String"}
+    async with shop_store(kind="yaml", base=tmp_path) as engine:
+        await engine.save_dataset(composite(edited(order_desk_def(), fields=[stated])))
+        assert await engine.storage.get_dataset("order_desk", data_source=SHOP_DS) is not None
+
+
+@pytest.mark.parametrize("kind", STORAGES)
+async def test_string_stated_over_a_number_is_refused(tmp_path: Path, kind: str) -> None:
+    """Spec scenario: String stated over a number."""
+    stated = {"name": "amt", "expression": "orders.amount", "datatype": "String"}
+    given = composite(edited(order_desk_def(), fields=[stated]))
+    async with shop_store(kind=kind, base=tmp_path) as engine:
+        with pytest.raises(CompositeDatasetInvalidError, match="'amt' states String.*Decimal"):
+            await engine.save_dataset(given)
+        assert await engine.storage.get_dataset("order_desk", data_source=SHOP_DS) is None
 
 
 @pytest.mark.parametrize("kind", STORAGES)

@@ -48,6 +48,30 @@ default SHALL save, as one holding such a metric or filter does.
 - **THEN** the save succeeds, the first query fails with the undefined-variable error naming `k`, and the second
   returns 3
 
+### Requirement: A composite's own field takes its definition's type unless it states another
+
+An own field of a composite that states no `datatype` SHALL take the type its definition evaluates to. A field with no
+`datatype` is stored as `String`, so a stated `String` is not kept apart from none. A composite whose own field states
+`String` while its definition evaluates to a known type other than `String` SHALL be refused when it is saved through
+the engine, with an error naming the field, `String` and the type its definition evaluates to. A stated type other
+than `String` SHALL be kept.
+
+#### Scenario: No stated type
+- **WHEN** `order_desk` declares `doubled` = `orders.amount * 2` with no `datatype`
+- **THEN** it saves, and `sum(order_desk.doubled)` returns 440
+
+#### Scenario: String stated over a number
+- **WHEN** `order_desk` declares `amt` = `orders.amount` with `datatype: String`
+- **THEN** the save is refused naming `amt`, `String` and `Decimal`, and no composite is stored
+
+#### Scenario: String stated over a string
+- **WHEN** `order_desk` declares `tier` = `customers.tier` with `datatype: String`
+- **THEN** it saves, and `tier` has the same type before and after a reload
+
+#### Scenario: Another type stated
+- **WHEN** `order_desk` declares `amt` = `orders.amount` with `datatype: Float`
+- **THEN** it saves, and `amt` is `Float` before and after a reload
+
 ## MODIFIED Requirements
 
 ### Requirement: A composite that every read would fail is refused when saved

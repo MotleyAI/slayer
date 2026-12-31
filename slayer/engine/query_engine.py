@@ -44,6 +44,7 @@ from slayer.core.composite import (
 )
 from slayer.core.errors import (
     CompositeBoundaryError,
+    CompositeDatasetInvalidError,
     DatasetKeyError,
     RelationshipConditionError,
     NonCellKey,
@@ -261,7 +262,9 @@ from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import (
     check_result_has_a_column, check_result_names_case, check_stage_flatten_collision, saved_date_only_notices,
 )
-from slayer.engine.composite_checks import complete_member_findings, with_composite_dependents
+from slayer.engine.composite_checks import (
+    complete_member_findings, stated_string_problems, with_composite_dependents,
+)
 from slayer.engine.composite_queries import CompositeReadView, checked
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
@@ -4651,9 +4654,12 @@ class SlayerQueryEngine:
             # A variable with no default has no value until a query gives one: the plan takes a stand-in.
             texts = [t for f in dataset.fields if (t := portable_text(f.expression))] + list(dataset.filters)
             unset = {n: 0 for t in texts for n in variable_names(t) if n not in dataset.query_variables}
-            await self.execute({"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
-                                "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True,
-                               data_source=dataset.data_source, variables=unset or None)
+            read = await self.execute(
+                {"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
+                 "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True,
+                data_source=dataset.data_source, variables=unset or None)
+            if problems := stated_string_problems(dataset, types=read.column_types, unset=unset):
+                raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=problems)
         except Exception:
             if await self.storage.get_dataset(dataset.name, data_source=dataset.data_source) == trial:
                 if prior is None:
