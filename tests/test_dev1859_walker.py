@@ -26,7 +26,7 @@ AGG = AggregateKey(source=WEIGHT, agg="sum", partition_keys=Grain.of([STORE]))
 
 
 def _walk(key, exempt=frozenset()):
-    return _first_row_leaf(key, exempt=exempt)
+    return _first_row_leaf(key, exempt=exempt, determined=lambda _leaf: False)
 
 
 class TestSharedRowLeafWalker:
