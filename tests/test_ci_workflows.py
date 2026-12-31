@@ -906,6 +906,102 @@ def test_the_floor_step_reruns_the_grammar_test_files() -> None:
     assert all((ROOT / path).is_file() for path in GRAMMAR_TEST_FILES)
 
 
+# --- latest deps: a sqlglot release per leg (the floor, or by hand one or every release) ---------------------------
+
+LEG_RESULT = "${{ needs.unit-test-sqlglot.result }}"
+
+
+def latest_deps_job(job_id: str) -> dict[str, Any]:
+    return load("latest-deps.yml")["jobs"][job_id]
+
+
+def test_latest_deps_takes_a_sqlglot_release_by_hand() -> None:
+    sqlglot = triggers(load("latest-deps.yml"))["workflow_dispatch"]["inputs"]["sqlglot"]
+    assert sqlglot["type"] == "string"
+    assert sqlglot.get("required", False) is False
+    assert sqlglot.get("default", "") == ""
+
+
+def test_the_release_discovery_is_gated_like_the_newest_leg() -> None:
+    discovery, newest = latest_deps_job("sqlglot-releases"), latest_deps_job("unit-test-latest-deps")
+    assert needs(discovery) == needs(newest)
+    assert condition(discovery) == condition(newest)
+
+
+@pytest.mark.parametrize("request_", ["", "all", "30.25.0"], ids=["floor", "all", "one"])
+def test_the_release_discovery_passes_the_input_and_the_newest_legs_pythons(request_: str, tmp_path: Path) -> None:
+    job = latest_deps_job("sqlglot-releases")
+    step = step_running(job, "scripts.sqlglot_releases")
+    output = tmp_path / "output"
+    contexts = {"inputs": {"sqlglot": request_}}
+    env = {k: render(str(v), contexts) for k, v in step.get("env", {}).items()}
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", SHELL_STUBS + render(step["run"], contexts)],
+        env={**os.environ, **env, "GITHUB_OUTPUT": str(output)}, check=True, capture_output=True, text=True,
+    )
+    args = [*done.stdout.splitlines(), *(output.read_text().splitlines() if output.exists() else [])]
+    args = args[args.index("scripts.sqlglot_releases") + 1:]
+    assert flag_values(args, "--request") == [request_]
+    pythons = matrix_axes(latest_deps_job("unit-test-latest-deps"))["python-version"]
+    assert flag_values(args, "--python") == [str(p) for p in pythons]
+    assert job["outputs"]["legs"] == f"${{{{ steps.{step['id']}.outputs.legs }}}}"
+
+
+def test_each_release_leg_runs_the_newest_legs_unit_suite() -> None:
+    job, newest = latest_deps_job("unit-test-sqlglot"), latest_deps_job("unit-test-latest-deps")
+    assert "sqlglot-releases" in needs(job)
+    assert job["strategy"]["fail-fast"] is False
+    assert job["strategy"]["matrix"]["leg"] == "${{ fromJSON(needs.sqlglot-releases.outputs.legs) }}"
+    assert job["strategy"]["matrix"]["shard"] == matrix_axes(newest)["shard"]
+    [setup] = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/setup-python")]
+    assert setup["with"]["python-version"] == "${{ matrix.leg.python }}"
+    assert unit_pytest_commands(job) == unit_pytest_commands(newest)
+
+
+def test_each_release_leg_gives_its_unit_suite_the_newest_legs_time() -> None:
+    def limits(job: dict) -> list:
+        return [s.get("timeout-minutes") for s in job["steps"] if "--shard" in s.get("run", "")]
+    assert limits(latest_deps_job("unit-test-sqlglot")) == limits(latest_deps_job("unit-test-latest-deps"))
+
+
+def test_each_release_leg_installs_its_release_after_the_fresh_resolve() -> None:
+    runs = [s.get("run", "") for s in latest_deps_job("unit-test-sqlglot")["steps"]]
+    [resolve] = [i for i, r in enumerate(runs) if 'pip install ".[all]"' in r]
+    [pin] = [i for i, r in enumerate(runs) if '"sqlglot[c]==${{ matrix.leg.sqlglot }}"' in r]
+    [unit] = [i for i, r in enumerate(runs) if "--shard" in r]
+    assert resolve <= pin < unit
+    assert "--only-binary :all:" in runs[pin]
+
+
+def test_the_release_summary_runs_whenever_legs_were_discovered() -> None:
+    job = latest_deps_job("sqlglot-summary")
+    assert {"sqlglot-releases", "unit-test-sqlglot"} <= set(needs(job))
+    values = Values({"needs.sqlglot-releases.result": "success", "needs.unit-test-sqlglot.result": "failure"})
+    assert evaluate(condition(job), values) is True
+    assert evaluate(condition(job), Values({**values, "needs.sqlglot-releases.result": "skipped"})) is False
+
+
+@pytest.mark.parametrize(("result", "passes"), [("success", True), ("failure", False), ("cancelled", False),
+                                                ("skipped", False)])
+def test_the_release_summary_fails_unless_every_leg_passed(result: str, passes: bool) -> None:
+    ran = []
+    for step in latest_deps_job("sqlglot-summary")["steps"]:
+        if "run" not in step:
+            continue
+        script = step["run"].replace(LEG_RESULT, result)
+        env = {k: str(v).replace(LEG_RESULT, result) for k, v in step.get("env", {}).items()}
+        assert "${{" not in script + "".join(env.values()), step
+        done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                              env={**os.environ, **env}, capture_output=True, text=True)
+        ran.append(done.returncode == 0)
+    assert ran
+    assert all(ran) is passes
+
+
+def test_latest_deps_records_only_after_every_release_leg_passed() -> None:
+    assert "sqlglot-summary" in needs(latest_deps_job("record-tested-tree"))
+
+
 # --- Snowflake triggers --------------------------------------------------------------------------------------------
 
 
@@ -1150,7 +1246,8 @@ def test_the_hang_watchdog_group_watches_the_full_tier() -> None:
     assert ".github/workflows/full-tier.yml" in gate_paths("hang-watchdog")
 
 
-@pytest.mark.parametrize(("workflow", "job_id"), [("full-tier.yml", "unit-tests"), ("latest-deps.yml", "unit-test-latest-deps")])
+@pytest.mark.parametrize(("workflow", "job_id"), [("full-tier.yml", "unit-tests"), ("latest-deps.yml", "unit-test-latest-deps"),
+                                             ("latest-deps.yml", "unit-test-sqlglot")])
 def test_hang_reports_print_through_the_watchdogs_helper(
     workflow: str, job_id: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1160,51 +1257,10 @@ def test_hang_reports_print_through_the_watchdogs_helper(
     assert "cat " not in step["run"]
 
 
-#: Every reader of sqlglot's AGG(...) parse shape, its tests, and the dependency files.
-SQLGLOT_LATEST_PATHS = (
-    "slayer/core/ossie_validity.py", "slayer/storage/declared_aggregations.py", "slayer/storage/semantic_models.py",
-    "slayer/storage/model_metric_rules.py", "tests/test_dev2394_agg_shapes.py", "tests/test_dev2394_validity.py",
-    "tests/_dev2394_fixtures.py", "pyproject.toml", "poetry.lock",
-)
-
-
-def sqlglot_latest() -> dict[str, Any]:
-    return load(NIGHTLY)["jobs"]["sqlglot-latest"]
-
-
-def test_sqlglot_latest_left_ci() -> None:
-    assert "sqlglot-latest" not in load("ci.yml")["jobs"]
-
-
-def test_sqlglot_latest_runs_on_schedule_dispatch_or_its_paths() -> None:
-    workflow = load(NIGHTLY)
-    job = sqlglot_latest()
-    assert "changes" in needs(job)
-    cond = condition(job)
-    for term in (
-        "github.event_name == 'schedule'", "github.event_name == 'workflow_dispatch'",
-        "needs.changes.outputs.sqlglot-latest == 'true'",
-    ):
-        assert term in cond, cond
-    assert workflow["jobs"]["changes"]["outputs"]["sqlglot-latest"] == "${{ steps.paths.outputs.sqlglot-latest }}"
-
-
-def test_sqlglot_latest_upgrades_sqlglot_without_a_bound() -> None:
-    upgrades = [s["run"] for s in sqlglot_latest()["steps"] if "pip install --upgrade" in s.get("run", "")]
-    assert len(upgrades) == 1
-    assert re.search(r'"sqlglot\[c\]"(\s|$)', upgrades[0]), upgrades[0]
-
-
-def test_sqlglot_latest_runs_the_agg_shape_and_validity_tests_outside_the_nightly_marker() -> None:
-    [command] = pytest_commands(sqlglot_latest())
-    assert {"tests/test_dev2394_agg_shapes.py", "tests/test_dev2394_validity.py"} <= set(command.split())
-    assert "nightly" not in command
-    assert "sqlglot-latest" not in NIGHTLY_GROUPS
-
-
-def test_sqlglot_latest_watches_every_reader_of_the_agg_shape() -> None:
-    assert sorted(gate_paths("sqlglot-latest")) == sorted(SQLGLOT_LATEST_PATHS)
-    assert all((ROOT / path).is_file() for path in SQLGLOT_LATEST_PATHS)
+@pytest.mark.parametrize("path", [".github/workflows/nightly.yml", ".github/workflows/ci.yml",
+                                  ".github/workflows/README.md"])
+def test_no_workflow_names_the_retired_sqlglot_latest_job(path: str) -> None:
+    assert "sqlglot-latest" not in (ROOT / path).read_text()
 
 
 # --- Spark ---------------------------------------------------------------------------------------------------------
@@ -1400,9 +1456,6 @@ def test_a_billed_record_needs_the_suite_to_have_run(name: str, job_id: str, bil
     assert workflow["jobs"][job_id]["outputs"]["ran"] == "${{ steps.gate.outputs.skip == 'false' }}"
 
 
-NIGHTLY_KEYED = (*NIGHTLY_GROUPS, "sqlglot-latest")
-
-
 def nightly_values(group: str, gate_id: str, *, event_name: str, hit: str = "true", run: str = "true",
                    gate: str = "success") -> Values:
     return Values({"github.event_name": event_name, "needs.changes.result": "success",
@@ -1417,7 +1470,7 @@ def nightly_gate(group: str) -> str:
     return gate_id
 
 
-@pytest.mark.parametrize("group", NIGHTLY_KEYED)
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
 def test_each_nightly_gate_runs_only_when_its_group_would(group: str) -> None:
     gate_id = nightly_gate(group)
     cond = condition(load(NIGHTLY)["jobs"][gate_id])
@@ -1431,7 +1484,7 @@ def test_each_nightly_gate_runs_only_when_its_group_would(group: str) -> None:
     ("true", "true", "success", True), ("true", "false", "success", False), ("false", "true", "success", False),
     ("true", "", "skipped", False), ("true", "", "failure", False),
 ], ids=["hit-unrecorded", "hit-recorded", "missed", "gate-skipped", "gate-failed"])
-@pytest.mark.parametrize("group", NIGHTLY_KEYED)
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
 def test_a_pull_request_runs_a_nightly_group_on_its_paths_unless_recorded(
     group: str, hit: str, run: str, gate: str, runs: bool,
 ) -> None:
@@ -1451,15 +1504,7 @@ def test_a_scheduled_or_by_hand_run_skips_a_deterministic_group_it_passed(
     assert evaluate(condition(load(NIGHTLY)["jobs"][group]), values) is runs
 
 
-@pytest.mark.parametrize("run", ["true", "false"])
-@pytest.mark.parametrize("event_name", ["schedule", "workflow_dispatch"])
-def test_sqlglot_latest_always_runs_on_schedule_and_by_hand(event_name: str, run: str) -> None:
-    gate_id = nightly_gate("sqlglot-latest")
-    values = nightly_values("sqlglot-latest", gate_id, event_name=event_name, hit="false", run=run)
-    assert evaluate(condition(sqlglot_latest()), values) is True
-
-
-@pytest.mark.parametrize("group", NIGHTLY_KEYED)
+@pytest.mark.parametrize("group", NIGHTLY_GROUPS)
 def test_each_nightly_group_records_its_pass(group: str) -> None:
     gate_id = nightly_gate(group)
     key = f"needs.{gate_id}.outputs.key"
@@ -1614,7 +1659,7 @@ def test_the_law_finds_the_jobs_a_passed_tree_still_runs() -> None:
 OUTSIDE_INPUT_JOBS = [
     ("examples.yml", "verify-example"), ("graphql-core.yml", "graphql-core"), ("latest-deps.yml", "unit-test-latest-deps"),
     ("ci.yml", "bigquery-example"), ("integration-snowflake.yml", "snowflake-integration"),
-    ("integration-redshift.yml", "redshift-integration"), ("nightly.yml", "sqlglot-latest"),
+    ("integration-redshift.yml", "redshift-integration"), ("latest-deps.yml", "sqlglot-releases"),
 ]
 
 

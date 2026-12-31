@@ -4,6 +4,7 @@ database holds a time of day; queries/date-functions › Date functions agree ac
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from typing import Optional
 
 import pytest
@@ -14,7 +15,7 @@ from slayer.core.query import SlayerQuery
 from tests._dev2000_fixtures import NY, dst_dataset, hourly_dataset
 from tests._dev2120_fixtures import emit_lib, lib_query
 from tests._engine_helpers import _engine_generate
-from tests._oracle_emission import RELEASES, at_release, calls, oracle_tree, projection, release_id
+from tests._oracle_emission import RELEASES, at_release, calls, oracle_tree, projection, release_id, trunc_masks
 from tests._time_of_day_fixtures import d, q
 from tests._time_of_day_fixtures import emit as emit_shifts
 
@@ -103,8 +104,7 @@ async def _lib(expression: str) -> Expression:
 
 
 def _masks(tree: Expression) -> list[str]:
-    truncs = calls(tree, "TRUNC") + list(tree.find_all(exp.DateTrunc, exp.TimestampTrunc))
-    return [lit.name.upper() for t in truncs for lit in t.find_all(exp.Literal) if lit.is_string]
+    return trunc_masks(tree)
 
 
 class TestDates:
@@ -197,3 +197,22 @@ class TestZones:
 
     async def test_an_instant_filter_emits(self) -> None:
         await _zoned("dst", zone=NY, dimensions=["dst.id"], filters=["dst.instant_at >= '2024-11-03 05:00:00'"])
+
+
+@pytest.mark.parametrize(("start", "sql"), [
+    ("MONDAY", "TRUNC(x, 'IW')"), ("SUNDAY", "TRUNC(x - 6, 'IW') + 6"), ("WEDNESDAY", "TRUNC(x - 2, 'IW') + 2"),
+])
+def test_a_transpiled_week_truncation_names_its_start_day_whatever_the_territory(start: str, sql: str) -> None:
+    """Spec: compatibility/sqlglot-releases › Emitted SQL does not depend on the sqlglot release."""
+    trunc = exp.DateTrunc(this=exp.column("x"), unit=exp.WeekStart(this=exp.var(start)))
+    assert trunc.sql(dialect="oracle") == sql
+
+
+@pytest.mark.parametrize("day", range(14))
+def test_the_shifted_iso_week_starts_on_sunday(day: int) -> None:
+    """``TRUNC(d - 6, 'IW') + 6`` (``IW``: the ISO week's Monday) is the Sunday on or before ``d``."""
+    d = date(2024, 1, 1) + timedelta(days=day)
+    shifted = d - timedelta(days=6)
+    start = shifted - timedelta(days=shifted.weekday()) + timedelta(days=6)
+    assert start.weekday() == 6
+    assert timedelta(0) <= d - start < timedelta(days=7)

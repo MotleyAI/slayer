@@ -318,7 +318,6 @@ jobs:
           echo "::error::This tree has no full-tier pass. Add the full-ci label to the pull request to run it."
           exit 1
 
-  # The newest sqlglot's AGG(...) shape is tested in nightly.yml (sqlglot-latest).
   # The Docker examples' verify.py checks run in examples.yml.
 
   # On a push, only for an unrecorded tree (the push guard); skipping it skips bigquery-example.

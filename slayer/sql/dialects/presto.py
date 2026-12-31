@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
 from sqlglot import exp
 from sqlglot.dialects.presto import Presto
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType
 from slayer.core.errors import TimeLiteralError
@@ -21,6 +21,7 @@ from slayer.sql import connection_policy
 from slayer.sql.dialects import ca_files
 from slayer.sql.dialects._presto_cells import cell_readers
 from slayer.sql.dialects.base import (
+    BuilderPin, GeneratorPin, integer_division, type_preserving_trunc,
     INT64_BOUNDS, PORTABLE_LIBRARY, NativeFn, TextFn, anon, as_text, case, is_null, lit, literal_int, trimmed_fraction,
     zone_name,
 )
@@ -146,6 +147,8 @@ def _absent_properties(exc: BaseException, *, table: str) -> bool:
 
 
 class PrestoDialect(PrestoFamilyDialect):
+    builder_pins: ClassVar[dict[str, BuilderPin]] = {"DATE_TRUNC": type_preserving_trunc()}
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {exp.IntDiv: integer_division(cast_rounds=True)}
     greatest_date_sql: ClassVar[str] = "DATE '5881580-07-11'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP '292278994-08-17 07:12:55.807'"
     enforces_unique_keys: ClassVar[bool] = False
