@@ -254,7 +254,7 @@ name or SQL.
 
 | Placeholder | Example | Takes |
 |-------------|---------|-------|
-| In quotes | `orders.status = '{status}'` | A string. Quotes inside it are escaped. |
+| In quotes | `orders.status = '{status}'` | A string. Quotes inside it are escaped. A boolean reads `true` or `false`. |
 | Without quotes | `orders.order_total > {min_total}` | A number or a boolean. |
 | The list of `in` | `orders.status in ({statuses})` | A list. SLayer quotes each string. |
 | An argument of a list function | `contains_all(orders.item_skus, {wanted})` | A list. |

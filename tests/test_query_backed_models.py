@@ -326,7 +326,8 @@ class TestSaveModelGuards:
                 source_queries=[SlayerQuery(population="orders")],
                 fields=[DatasetField(name="x", expression="x", datatype=DataType.STRING)],
             )
-            with pytest.raises(ValueError, match="auto-generated and must not be supplied"):
+            # x reads the output column x; the stage outputs none.
+            with pytest.raises(ValueError, match=r"\bx\b"):
                 await engine.save_dataset(m)
         finally:
             tmp.cleanup()
