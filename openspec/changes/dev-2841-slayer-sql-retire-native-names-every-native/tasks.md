@@ -65,7 +65,7 @@
 
 - [x] 9.1 `architecture/system.arc42.md` Principle 13: apply the approved wording of design.md decision 13 verbatim. Verify: `poetry run la-arch-check`.
 - [x] 9.2 `slayer/help/content/sql/00_sql_queries.md`: "Paths and joins" states one rule (an aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`), with one example of `AGG` over a path and one of the `UNNEST` form; no query-object term; the page no longer than today. Re-run every example. Verify: the `mcp/flavours` text and example tests; no wording test added.
-- [ ] 9.3 `slayer/help/content/json/08_sql_queries.md`, `docs/interfaces/slayer-sql.md` (names, measures, settings, the shortcuts table), `docs/interfaces/pg-facade.md`, `docs/concepts/ontologies.md`: drop the flag, state the one reading, add an entry under `docs/upgrading/` for the changed plain aggregate. Verify: `tests/test_docs_guards.py` and `tests/test_doc_examples.py`.
+- [x] 9.3 `slayer/help/content/json/08_sql_queries.md`, `docs/interfaces/slayer-sql.md` (names, measures, settings, the shortcuts table), `docs/interfaces/pg-facade.md`, `docs/concepts/ontologies.md`: drop the flag, state the one reading, add an entry under `docs/upgrading/` for the changed plain aggregate. Verify: `tests/test_docs_guards.py` and `tests/test_doc_examples.py`.
 - [x] 9.4 A stored statement carrying the flag that no longer converts to its stored JSON shows the existing "save the statement again" warning on `inspect` and `search`. Verify: a scenario test.
 
 ## 10. Gates
