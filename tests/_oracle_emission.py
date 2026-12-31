@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Optional
 
 import pytest
@@ -73,6 +75,13 @@ def projection(tree: Expression, alias: str = "v") -> Expression:
             assert isinstance(value, Expression)
             return value
     raise AssertionError(f"no projection {alias!r} in {tree.sql(dialect='oracle')}")
+
+
+def trunc_masks(tree: Expression) -> list[str]:
+    """Each truncation's format mask, as its Oracle rendering spells it (``TRUNC(…, '<mask>')``)."""
+    truncs = calls(tree, "TRUNC") + list(tree.find_all(exp.DateTrunc, exp.TimestampTrunc))
+    found = (re.search(r"'(\w+)'\)$", t.sql(dialect="oracle")) for t in truncs)
+    return [m.group(1).upper() for m in found if m]
 
 
 def calls(tree: Expression, name: str) -> list[exp.Func]:
