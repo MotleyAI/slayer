@@ -405,8 +405,8 @@ def provably_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> boo
 
 def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
     """Is ``edge`` a provably to-one hop that may be lowered assuming its arity: its relationship trusted, its target
-    keys covering an enforced key, or a target key unique by construction (spine instant, stage grain, row number, a
-    list child's own parent row)?"""
+    keys covering an enforced key, or a target key unique by construction (spine instant, stage grain, a trusted derived
+    key, row number, a list child's own parent row)?"""
     if not provably_to_one(edge=edge, target_dataset=target_dataset):
         return False
     if edge.trusted or is_spine(target_dataset):
@@ -417,8 +417,7 @@ def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool
     if isinstance(edge, OrientedRelationship) and edge.lateral is not None:
         return True
     keys = [p[1] for p in edge.column_pairs]
-    return is_key_set_unique(key_fields=keys, unique_key_sets=[*target_dataset.enforced_keys,
-                                                               *target_dataset.constructed_keys])
+    return is_key_set_unique(key_fields=keys, unique_key_sets=target_dataset.trusted_keys)
 
 
 def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, SlayerDataset]) -> bool:

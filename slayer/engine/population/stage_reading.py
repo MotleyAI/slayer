@@ -17,6 +17,7 @@ from slayer.core.query import FieldRef, SetQuery, SlayerQuery
 from slayer.core.scope import StageDisplay, StageField, StageSchema
 from slayer.engine.extensions import extension_fields, respelled, stage_entry_names, stage_view
 from slayer.engine.stage_edges import inherited_edges, pass_through
+from slayer.engine.stage_keys import key_basis
 from slayer.engine.stage_ordering import set_stand_ins, stages_by_name
 from slayer.ir.source_bundle import dataset_from_stage_schema
 
@@ -109,11 +110,25 @@ def _reading(
     except ValueError as failure:  # an unparseable entry is refused where it binds
         return _Reading(datasets=datasets, failure=failure)
     width = len(query.dimensions or []) + len(query.time_dimensions or [])
-    outputs, keys = tuple(dict.fromkeys(entries)), tuple(dict.fromkeys(entries[:width]))
+    outputs, keys = tuple(dict.fromkeys(entries)), tuple(dict.fromkeys(_grain_entries(query, entries=entries[:width])))
     named = _Reading(entries=entries, outputs=outputs, keys=keys, grain=keys if keyed else None, datasets=datasets)
     if respell is None or not query.dimensions:
         return named
     return named.model_copy(update={"root": root, "passes": _passes(query, entries=entries, respell=respell)})
+
+
+def _grain_entries(query: SlayerQuery, *, entries: Sequence[str]) -> List[str]:
+    """The entries naming ``query``'s grain: one per distinct dimension or time dimension, as its compiled schema
+    names each slot once."""
+    seen: Set[str] = set()
+    out: List[str] = []
+    items = [*(d.field for d in query.dimensions or []),
+             *(f"{t.field}|{t.granularity}" for t in query.time_dimensions or [])]
+    for entry, item in zip(entries, items):
+        if item not in seen:
+            seen.add(item)
+            out.append(entry)
+    return out
 
 
 def _stand_in(
@@ -247,10 +262,12 @@ def _schema(
     if reading.grain is not None and not set(reading.grain) <= {name for name, _ in fields}:
         return None
     grain = list(reading.grain) if reading.grain is not None else None
+    basis = key_basis(fields=outputs, root=root) if grain is None else None
     return StageSchema(
         relation_name=identity, display=StageDisplay(name=display) if display is not None else None,
-        fields=outputs, grain=grain,
-        inherited_edges=inherited_edges(fields=outputs, grain=grain, root=root, datasets_by_name=datasets))
+        fields=outputs, grain=grain, key_basis=basis,
+        inherited_edges=inherited_edges(fields=outputs, grain=grain, root=root, datasets_by_name=datasets,
+                                        keys=[k.fields for k in basis.keys] if basis is not None else ()))
 
 
 def sibling_stand_in(

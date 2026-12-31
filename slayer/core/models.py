@@ -1399,6 +1399,35 @@ class RowRepetition(BaseModel):
     aliases: tuple[str, ...]
     rules: tuple[tuple[str, frozenset[str]], ...] = ()
     joins: dict[str, str] = {}
+    #: The rules resting only on keys enforced by the database or unique by construction.
+    trusted_rules: tuple[tuple[str, frozenset[str]], ...] = ()
+    #: Each outer join's ``(kept, padded)`` aliases: a row of a kept alias may survive with the padded ones NULL.
+    padding: tuple[tuple[frozenset[str], frozenset[str]], ...] = ()
+    #: Each alias's cell keys, each with whether it is trusted.
+    keys: dict[str, tuple[tuple[tuple[str, ...], bool], ...]] = {}
+
+    def identifies(self, read: frozenset[str], *, trusted: bool = False) -> bool:
+        """Whether ``read`` holds at most one row of the relation per combination of their rows, NULL one value: they
+        pin every alias by rules no join defeats by keeping the pinned alias's row with a pinning one padded."""
+        reached = set(read)
+        grew = True
+        while grew:
+            grew = False
+            for alias, by in self.trusted_rules if trusted else self.rules:
+                if alias not in reached and by <= reached and not any(
+                        alias in kept and by & padded for kept, padded in self.padding):
+                    reached.add(alias)
+                    grew = True
+        return reached >= set(self.aliases)
+
+    def kept_past(self, read: frozenset[str]) -> RepeatedRows | None:
+        """The outer join that keeps rows of an alias outside ``read`` while padding one of ``read``."""
+        for kept, padded in self.padding:
+            outside = next((a for a in self.aliases if a in kept and a not in read), None)
+            inside = next((a for a in self.aliases if a in padded and a in read), None)
+            if outside is not None and inside is not None:
+                return RepeatedRows(alias=inside, joined=outside, condition=self.joins.get(outside, ""))
+        return None
 
     def closure(self, read: frozenset[str]) -> frozenset[str]:
         """The aliases ``read`` pin, themselves included: each matched at most once per combination of their rows."""
@@ -2204,6 +2233,8 @@ class SlayerDataset(DatasetPart):
     _alias_key: str | None = PrivateAttr(default=None)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
+    # Runtime-only: a raw-row stage's derived keys, each a cell key, with whether it is trusted.
+    _derived_keys: tuple[tuple[tuple[str, ...], bool], ...] = PrivateAttr(default=())
     _singleton: bool = PrivateAttr(default=False)
     # Runtime-only: why the dataset's ``source`` query or ``filters`` could not bind; reading its rows raises it.
     _binding_error: VariableError | None = PrivateAttr(default=None)
@@ -2256,6 +2287,23 @@ class SlayerDataset(DatasetPart):
         out = self.model_copy()
         out._constructed_keys = tuple(tuple(k) for k in keys if k)
         return out
+
+    @property
+    def derived_keys(self) -> list[list[str]]:
+        """A raw-row stage's derived keys: cell keys NULL counts as one value in."""
+        return [list(k) for k, _ in self._derived_keys]
+
+    def with_derived_keys(self, keys: Sequence[tuple[Sequence[str], bool]]) -> "SlayerDataset":
+        """A copy whose derived ``keys`` are ``(fields, trusted)``."""
+        out = self.model_copy()
+        out._derived_keys = tuple((tuple(k), trusted) for k, trusted in keys if k)
+        return out
+
+    @property
+    def trusted_keys(self) -> list[list[str]]:
+        """The key sets a hop may be lowered on: enforced, unique by construction, or derived and trusted."""
+        return [*(list(k) for k in self.enforced_keys), *self.constructed_keys,
+                *(list(k) for k, trusted in self._derived_keys if trusted)]
 
     @field_validator("filters")
     @classmethod
@@ -2462,12 +2510,14 @@ class SlayerDataset(DatasetPart):
 
     @property
     def cell_keys(self) -> list[list[str]]:
-        """The keys no cell holds two rows of: the primary key, each constructed key, and each unique key whose
-        members all have non-null evidence or which holds the whole primary key."""
+        """The keys no cell holds two rows of: the primary key, each constructed key, each derived key, and each unique
+        key whose members all have non-null evidence or which holds the whole primary key."""
         primary = set(self.primary_key)
         unique = [list(k) for k in self.unique_keys
                   if (primary and primary <= set(k)) or all(self.has_non_null_evidence(n) for n in k)]
-        return [*([list(self.primary_key)] if self.primary_key else []), *self.constructed_keys, *unique]
+        found = [*([list(self.primary_key)] if self.primary_key else []), *self.constructed_keys, *self.derived_keys,
+                 *unique]
+        return [list(k) for k in dict.fromkeys(tuple(k) for k in found)]
 
     def has_non_null_evidence(self, name: str) -> bool:
         """Field ``name`` declares ``not_null`` or is listed in ``enforced_not_null``."""

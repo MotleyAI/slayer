@@ -89,11 +89,11 @@ async def test_a_to_one_join_keeps_the_populations_key(backend: str, join: str, 
 
 
 @pytest.mark.parametrize(("selected", "expected"), [
-    ("o.id AS order_id, l.id AS line_id, l.qty AS qty", _key("order_id", "line_id")),
+    ("o.id AS order_id, l.id AS line_id, l.qty AS qty", _key("line_id")),
     ("o.id AS order_id, l.qty AS qty", NO_KEY),
-], ids=["both keys", "one key"])
-async def test_a_to_many_join_is_keyed_by_both_aliases(backend: str, selected: str,
-                                                        expected: tuple[list[str], set[frozenset[str]]]) -> None:
+], ids=["the pinning alias's key", "the pinned alias's key"])
+async def test_an_inner_join_is_keyed_by_the_alias_that_pins_the_other(
+        backend: str, selected: str, expected: tuple[list[str], set[frozenset[str]]]) -> None:
     async with keys_engine(backend) as engine:
         model = await save_statement(engine, "ol", f"SELECT {selected} FROM orders o JOIN lines l "
                                                    "ON l.order_id = o.id")
@@ -119,9 +119,9 @@ async def test_a_join_that_keeps_unmatched_rows_of_the_other_side(backend: str, 
 
 
 async def test_a_nested_join_tree_is_keyed_by_the_aliases_that_identify_it(backend: str) -> None:
-    """``c`` is pinned by ``o``, which ``l`` does not pin: ``o`` and ``l`` identify the relation."""
+    """``c`` is pinned by ``o``; ``l``, null-padded, pins nothing: ``o`` and ``l`` identify the relation."""
     statement = ("SELECT o.id AS order_id, l.id AS line_id, c.tier AS tier FROM orders o "
-                 "JOIN lines l ON l.order_id = o.id LEFT JOIN customers c ON c.id = o.customer_id")
+                 "LEFT JOIN lines l ON l.order_id = o.id LEFT JOIN customers c ON c.id = o.customer_id")
     async with keys_engine(backend) as engine:
         model = await save_statement(engine, "olc", statement)
     assert keys_of(model) == _key("order_id", "line_id")

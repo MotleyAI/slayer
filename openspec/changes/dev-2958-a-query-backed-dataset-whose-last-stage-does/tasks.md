@@ -29,19 +29,19 @@ Every test that executes SQL runs on SQLite and DuckDB (the in-process engines; 
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `StageSchema` records the stage's keys, each with whether it is unique by construction; `grain` keeps its
+- [x] 2.1 `StageSchema` records the stage's keys, each with whether it is unique by construction; `grain` keeps its
   meaning and stays `None` for a raw-row stage.
-- [ ] 2.2 One derivation of a raw-row stage's keys: over a single population from its cell keys and the stage's
+- [x] 2.2 One derivation of a raw-row stage's keys: over a single population from its cell keys and the stage's
   pass-through fields; over a joined relation from an `identifies` proof over the whole join tree (pin closure plus
   the padding condition) and each alias's cell keys. "Shown unchanged" excludes expressions, a `full` join's merged
   key and a timestamp whose read converts between zones.
-- [ ] 2.3 `dataset_from_stage_schema` and the population-inference stand-in read keys from the schema: derived keys
+- [x] 2.3 `dataset_from_stage_schema` and the population-inference stand-in read keys from the schema: derived keys
   as unique keys that are cell keys, constructed only when trusted. The parity law test covers both.
-- [ ] 2.4 `inherited_edges` judges the stage side against every key of the stage.
-- [ ] 2.5 Save path: store the derived keys; `_refuse_undetermined_keys` names the cause (member, join, or keyless
+- [x] 2.4 `inherited_edges` judges the stage side against every key of the stage.
+- [x] 2.5 Save path: store the derived keys; `_refuse_undetermined_keys` names the cause (member, join, or keyless
   relation, at the first stage that loses the key) as structured fields of `DatasetKeyError`.
-- [ ] 2.6 Composite: a base whose last stage does not group is told apart by its first derived key, NULL counting as
+- [x] 2.6 Composite: a base whose last stage does not group is told apart by its first derived key, NULL counting as
   one value.
-- [ ] 2.7 Docs: `docs/concepts/` pages on query-backed datasets, composites and SLayer SQL state which keys an
+- [x] 2.7 Docs: `docs/concepts/` pages on query-backed datasets, composites and SLayer SQL state which keys an
   ungrouped last stage has and what the refusal reports.
-- [ ] 2.8 Gates: the local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`.
+- [x] 2.8 Gates: the local test scope, `ruff`, `basedpyright` (no new errors), `la-arch-check`.

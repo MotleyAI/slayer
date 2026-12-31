@@ -139,6 +139,7 @@ from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, reads_spine, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
+from slayer.core.stage_keys import KeyBasis
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
@@ -598,16 +599,21 @@ def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
                                          fields=fields)
 
 
-def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]]) -> None:
-    """A ``DatasetKeyError`` for a key of query-backed ``dataset`` that its backing query does not determine."""
+def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]],
+                              basis: Optional[KeyBasis] = None) -> None:
+    """A ``DatasetKeyError`` for a key of query-backed ``dataset`` that its backing query does not determine, naming
+    what stops it when its last stage's key ``basis`` tells."""
     keys = {frozenset(k) for k in determined}
     given = [("primary_key", list(dataset.primary_key))] if dataset.primary_key else []
     given += [(f"unique_keys[{i}]", list(k)) for i, k in enumerate(dataset.unique_keys)]
     for label, members in given:
         if frozenset(members) not in keys:
+            loss = basis.loss(members) if basis is not None else None
+            reason = "its backing query does not determine it"
             raise DatasetKeyError(dataset=dataset.name, key=label, members=members,
-                                  reason="its backing query does not determine it",
-                                  suggestion="declare only a key the backing query determines, or none")
+                                  reason=reason if loss is None else f"{reason}: {loss.text}",
+                                  suggestion="declare only a key the backing query determines, or none",
+                                  **(loss.model_dump(exclude_none=True) if loss is not None else {}))
 
 
 def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
@@ -4383,12 +4389,16 @@ class SlayerQueryEngine:
         runtime_kwarg: Optional[Dict[str, Any]] = None,
         prefer_data_source: Optional[str] = None,
         notices_out: Optional[List[DateOnlyMidnightWarning]] = None,
+        schema_out: Optional[List[StageSchema]] = None,
     ) -> SlayerDataset:
         """Render a query-backed ``dataset`` as a virtual ``sql``-mode dataset (save-time cache): its
-        stages, wrapped in a flat-rename SELECT, rendered once through the statement validators."""
+        stages, wrapped in a flat-rename SELECT, rendered once through the statement validators; its final stage's
+        schema to ``schema_out``."""
         expansion = await self._query_backed_expansion(
             dataset=dataset, runtime_kwarg=runtime_kwarg, prefer_data_source=prefer_data_source,
         )
+        if schema_out is not None:
+            schema_out.append(expansion.stage_schema)
         rendered = expansion.rendered
         if notices_out is not None:
             notices_out.extend(w for w in rendered.warnings if isinstance(w, DateOnlyMidnightWarning))
@@ -4866,9 +4876,12 @@ class SlayerQueryEngine:
             return dataset
         _refuse_view_source_measures(dataset)
         await self._refuse_stage_filter_cycle(dataset)
-        virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
+        schemas: List[StageSchema] = []
+        virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out,
+                                                          schema_out=schemas)
         _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
-        _refuse_undetermined_keys(dataset, determined=virtual.key_sets)
+        _refuse_undetermined_keys(dataset, determined=virtual.key_sets,
+                                  basis=schemas[0].key_basis if schemas else None)
         return dataset.model_copy(update={
             "fields": list(virtual.fields),
             "primary_key": list(virtual.primary_key),

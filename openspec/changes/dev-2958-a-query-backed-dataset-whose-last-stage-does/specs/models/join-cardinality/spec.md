@@ -64,9 +64,9 @@ Every scenario below that names a raw-row stage SHALL be executed on DuckDB and 
 - WHEN `cells c` is `left`-joined, and separately `inner`-joined, to a stage `t` grouping `sales` by `month` and `region`, on `t.month = c.month AND t.region = c.region`, selecting `c.month`, `c.region` and `t.amount`, and one cell has no sales
 - THEN each model has the unique key `[month, region]`, the `left` one holding every cell and the `inner` one every cell with sales
 
-#### Scenario: A to-many join is keyed by both aliases
+#### Scenario: An inner join is keyed by the alias that pins the other
 - WHEN `orders o` (primary key `[id]`) is `inner`-joined to `lines l` (primary key `[id]`) on `l.order_id = o.id`, selecting `o.id AS order_id`, `l.id AS line_id` and `l.qty`
-- THEN the model has the unique key `[order_id, line_id]`; selecting `o.id` and `l.qty` alone, it has none
+- THEN the model has the unique key `[line_id]`, since `l` pins `o`; selecting `o.id` and `l.qty` alone, it has none
 
 #### Scenario: A null-padded part counts as one value
 - WHEN `orders o` is `left`-joined to `lines l` on `l.order_id = o.id`, selecting `o.id AS order_id` and `l.id AS line_id`, and one order has no line

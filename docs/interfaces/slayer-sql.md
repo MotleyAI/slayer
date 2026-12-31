@@ -177,6 +177,9 @@ statement becomes, and the statement as you wrote it beside it.
 
 - A saved statement cannot hold `$1` or `?`: write the value in, or use a `{name}` variable.
 - A memory holds one query: a `SELECT` without CTEs or `UNION`. A dataset takes CTEs as its stages.
+- A dataset keeps the keys its statement keeps. `SELECT c.month, c.region, c.target FROM cells c` keeps the key
+  `[month, region]` of `cells`. A `LEFT JOIN` to a CTE grouped by those columns keeps it too. See
+  [query-backed datasets](../concepts/datasets.md#query-backed-datasets).
 - An MCP server started with `--flavor sql` shows a saved statement in `inspect` and `search` exactly as written.
   A query saved as JSON is shown as the statement it reads as, or as JSON when it has no statement form.
 - The JSON query is what runs. When the statement no longer converts to it, for example after a dataset it reads

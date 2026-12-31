@@ -924,11 +924,14 @@ def row_key(dataset: SlayerDataset) -> list[str]:
 
 
 def grain_key(dataset: SlayerDataset) -> list[str]:
-    """A query-backed dataset's key derived from its last stage's grouping, NULL one value; none when that stage does
-    not group or the dataset has no single key."""
+    """A query-backed dataset's key derived from its last stage, NULL one value: its grouping, when it is the single
+    key; else, when that stage does not group, the first key it derives; none otherwise."""
     last = dataset.source_queries[-1] if dataset.source_queries else None
-    if not isinstance(last, SlayerQuery) or not last.distinct_dimension_values or not (
-            last.dimensions or last.time_dimensions):
+    if not isinstance(last, SlayerQuery):
+        return []
+    if last.distinct_dimension_values is False:
+        return list(dataset.unique_keys[0]) if dataset.unique_keys and not dataset.primary_key else []
+    if not (last.dimensions or last.time_dimensions):
         return []
     keys = dataset.key_sets
     return list(keys[0]) if len(keys) == 1 else []

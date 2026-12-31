@@ -415,18 +415,19 @@ def dataset_from_stage_schema(
     """The dataset a stage's output is read as: over its CTE (``sql=None``) or over ``sql``, with its inherited edges
     and the relationships and filters of ``saved``, the stored query-backed dataset it reads as (declared edges win).
 
-    A single-field grain is a one-field unique key; a composite grain the primary key.
+    A single-field grain is a one-field unique key; a composite grain the primary key; each derived key a unique key.
     """
     grain = list(schema.grain or [])
     if not all(any(c.name == g for c in schema.fields) for g in grain):
         grain = []  # a key over fields the stage does not show proves nothing
+    derived = [k for k in schema.keys if len(grain) != 1 or list(k.fields) != grain]
     field_sql = field_sql or {}
     dataset = SlayerDataset(
         name="_stage",
         data_source=data_source,
         source="_stage" if sql is None else sql,
         primary_key=grain if len(grain) > 1 else [],
-        unique_keys=[grain] if len(grain) == 1 else [],
+        unique_keys=[*([grain] if len(grain) == 1 else []), *(list(k.fields) for k in derived)],
         fields=[_stage_field(_dataset_field_of(c), native=field_sql.get(c.name)) for c in schema.fields],
     )
     declared = list(saved.relationships) if saved is not None else []
@@ -448,7 +449,8 @@ def dataset_from_stage_schema(
                          *(a for a in schema.aggregations if saved is None or all(
                              s.name.casefold() != a.name.casefold() for s in saved.aggregations))],
     }).with_spelling(schema.display_name if schema.display_name != name else None).with_restricted_rows(
-        schema.restricted).with_constructed_keys([grain]).with_carried(
+        schema.restricted).with_constructed_keys([grain]).with_derived_keys(
+        [(k.fields, k.trusted) for k in derived]).with_carried(
         aliases=tuple(c.alias for c in schema.carried_aliases), rows=tuple(c.rows for c in schema.carried_aliases),
         fields={c.alias: (c.identity, c.fields) for c in schema.carried_aliases},
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),

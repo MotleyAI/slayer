@@ -526,6 +526,17 @@ Fields are named after the query's columns, with `__` for dots:
 
 You can also run it by name: `slayer query monthly_revenue`.
 
+SLayer also works out its keys, so other datasets can join to it:
+
+| Last stage | Key |
+|------------|-----|
+| Groups, as `dimensions` with metrics do | The grouped columns. |
+| Returns raw rows of one dataset | Each key of that dataset whose columns it returns unchanged. |
+| Returns raw rows of a join | The keys of the aliases that tell its rows apart. A to-one join keeps the first alias's key. |
+
+A key you declare must be one of these. A cast or other expression over a key column, or a join that can repeat
+rows, gives no key. The save then says which column or join stops it.
+
 ### Variables in dataset SQL
 
 A `{name}` in a dataset's SQL is filled in when a query runs. It works in a `source` query, `filters`, a field's

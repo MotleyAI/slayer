@@ -6,11 +6,13 @@ Seeds: ``tests/_raw_row_keys_fixtures.py``.
 
 from __future__ import annotations
 
+import pickle
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from slayer.core.errors import DatasetKeyError
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
@@ -85,11 +87,13 @@ async def test_a_stored_dataset_gains_its_key_when_saved_again(backend: str) -> 
         saved = await save_statement(engine, "cell_totals", CELL_TOTALS)
         await engine.storage.save_dataset(saved.model_copy(update={"primary_key": [], "unique_keys": []}))
         older = await engine.storage.get_dataset("cell_totals", data_source=DS)
-        assert older is not None and keys_of(older) == ([], set())
+        assert older is not None
+        assert keys_of(older) == ([], set())
         await engine.save_dataset(older.model_copy(update={"fields": []}))  # as an edit re-saves it
         resaved = await engine.storage.get_dataset("cell_totals", data_source=DS)
         await engine.save_dataset(composite("cell_report", _base("cell_totals")))
-    assert resaved is not None and keys_of(resaved) == MONTH_REGION
+    assert resaved is not None
+    assert keys_of(resaved) == MONTH_REGION
 
 
 async def test_a_key_lost_to_a_join_names_the_join(backend: str) -> None:
@@ -122,22 +126,32 @@ async def test_a_key_lost_in_an_earlier_stage_names_that_stage(backend: str) -> 
     assert "'held'" in str(error)
 
 
+def test_a_refusals_cause_survives_a_pickle() -> None:
+    error = DatasetKeyError(dataset="d", key="primary_key", members=["id"], reason="r", alias="o", joined="l",
+                            condition="ON l.order_id = o.id")
+    copied = pickle.loads(pickle.dumps(error))
+    assert (copied.alias, copied.joined, copied.condition, copied.member, copied.keyless) == (
+        "o", "l", "ON l.order_id = o.id", None, None)
+    assert str(copied) == str(error)
+
+
 async def test_an_export_and_an_import_keep_the_derived_key(backend: str, tmp_path: Path) -> None:
     async with keys_engine(backend) as engine:
         saved = await save_statement(engine, "cell_totals", CELL_TOTALS)
         exported = await export_osi(engine=engine, datasource=DS)
         config = await engine.storage.get_datasource(DS)
-    assert config is not None
-    path = tmp_path / "keys.osi.yaml"
-    path.write_text(exported.text, encoding="utf-8")
-    target = YAMLStorage(base_dir=str(tmp_path / "imported"))
-    async with owned_query_engine(storage=target, datasources=[config]) as imported_engine:
-        await import_osi(storage=target, path=path, data_source=DS, engine=imported_engine)
-        imported = await target.get_dataset("cell_totals", data_source=DS)
-        cells = await target.get_dataset("cells", data_source=DS)
-        await imported_engine.save_dataset(composite("cell_report", _base("cell_totals")))
-        response = await _read(imported_engine, "cell_report", "month", "region", "target", "amount")
-    assert imported is not None and cells is not None
+        assert config is not None
+        path = tmp_path / "keys.osi.yaml"
+        path.write_text(exported.text, encoding="utf-8")
+        target = YAMLStorage(base_dir=str(tmp_path / "imported"))
+        async with owned_query_engine(storage=target, datasources=[config]) as imported_engine:  # the same database
+            await import_osi(storage=target, path=path, data_source=DS, engine=imported_engine)
+            imported = await target.get_dataset("cell_totals", data_source=DS)
+            cells = await target.get_dataset("cells", data_source=DS)
+            await imported_engine.save_dataset(composite("cell_report", _base("cell_totals")))
+            response = await _read(imported_engine, "cell_report", "month", "region", "target", "amount")
+    assert imported is not None
+    assert cells is not None
     assert keys_of(imported) == keys_of(saved) == MONTH_REGION
     assert (imported.enforced_keys, cells.enforced_keys) == ([], [])
     assert_rows(response, CELL_TOTAL_ROWS, backend=backend, ordered=False)
