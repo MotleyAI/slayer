@@ -6,6 +6,7 @@ stripped of the parentheses that only group it, its operands sorted by their ren
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
@@ -13,9 +14,9 @@ import sqlglot
 from sqlglot import exp
 
 import slayer.lang
-from slayer.core.query import SlayerQuery
+from slayer.core.query import SlayerQuery, query_list_entry
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.slayer_sql import convert
+from slayer.engine.slayer_sql import StorageCatalog, _engine_queries, convert
 from slayer.sql.dialects import dialect_for_ds_type
 
 QueryInput = SlayerQuery | dict[str, Any] | list[SlayerQuery | dict[str, Any]]
@@ -86,13 +87,32 @@ async def sql_difference(engine: SlayerQueryEngine, original: QueryInput, conver
     return f"generated SQL differs\n--- original\n{want}\n--- converted\n{got}"
 
 
+def reloaded(query: QueryInput) -> list[dict[str, Any]]:
+    """``query`` as its JSON form reloaded: what a query carrying state that form does not hold is compared as."""
+    entries = list(query) if isinstance(query, (list, tuple)) else [query]
+    return [query_list_entry(e).model_dump(mode="json", exclude_none=True) for e in entries]
+
+
+async def printed_with_catalog(engine: SlayerQueryEngine, query: QueryInput) -> str:
+    """``query`` printed with the catalog it runs on."""
+    text = getattr(slayer.lang, "to_slayer_sql")(query, catalog=StorageCatalog(engine.storage, engine=engine))
+    return await text if inspect.isawaitable(text) else text
+
+
+async def converted_back(engine: SlayerQueryEngine, text: str, *,
+                         data_source: Optional[str] = None) -> list[SlayerQuery | dict[str, Any]]:
+    """The native queries statement ``text`` converts to, as the engine runs them."""
+    conversion = await convert(engine, text, conformance="slayer", data_source=data_source)
+    return _engine_queries(conversion, conversion.queries)
+
+
 async def round_trip_problem(engine: SlayerQueryEngine, query: QueryInput, *,
                              variables: Optional[dict[str, Any]] = None,
                              data_source: Optional[str] = None, execute: Optional[Execute] = None) -> Optional[str]:
-    """Why ``query`` does not round-trip through the printer on ``engine``; ``None`` when it does."""
-    text = to_slayer_sql(query)
-    conversion = await convert(engine, text, conformance="slayer", data_source=data_source)
-    converted: list[SlayerQuery | dict[str, Any]] = [*conversion.queries]
-    problem = await sql_difference(engine, query, converted, variables=variables, data_source=data_source,
+    """Why ``query``, printed with the catalog it runs on, does not convert back to its SQL on ``engine``; ``None``
+    when it does."""
+    text = await printed_with_catalog(engine, query)
+    converted = await converted_back(engine, text, data_source=data_source)
+    problem = await sql_difference(engine, reloaded(query), converted, variables=variables, data_source=data_source,
                                    execute=execute)
     return None if problem is None else f"{problem}\n--- statement\n{text}"

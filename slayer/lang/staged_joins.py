@@ -100,10 +100,15 @@ def _path_aggregates(node: Any, *, column_of: Callable[[Any], Optional[int]]) ->
     """Whether ``node`` holds an aggregate outside ``AGG(…)`` whose argument reads a path."""
     if isinstance(node, AggOf) or isinstance(node, SUBQUERY_NODES):
         return False
-    if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and any(
+    if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and not _per_row(node) and any(
             _is_path(n, column_of=column_of) for n in _row_level((node.source, *node.args))):
         return True
     return any(_path_aggregates(child, column_of=column_of) for child in _children(node))
+
+
+def _per_row(node: AggCall) -> bool:
+    """An aggregate per partition (``partition_by=``): a per-row value, no plain aggregate."""
+    return "partition_by" in {*(name for name, _ in node.kwargs), *(getattr(a, "name", None) for a in node.args)}
 
 
 def _is_path(node: Any, *, column_of: Callable[[Any], Optional[int]]) -> bool:

@@ -15,7 +15,7 @@ from tests._dev2243_fixtures import dataset, document_text, field, metric, relat
 from tests._ossie_gate_fixtures import Table
 from tests._slayer_sql_fixtures import Backend
 from tests._slayer_sql_fixtures import (
-    COLUMN_ERROR, CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
+    CONFORMANCES, MEASURE_ERROR, MODULE_LOOP, OSSIE, OSSIE_L2_ERROR, SLAYER, UNSUPPORTED_ERROR,
     assert_rows, converted, error, refused, result_rows, run, scott_engine, scott_fixtures, seal_database,
 )
 
@@ -416,7 +416,7 @@ async def test_a_model_scoped_metric_by_bare_name(backend: Backend, tmp_path: Pa
     async with scott_engine(backend, tmp_path, tables=[ORDERS], documents=[ORDERS_MODEL]) as engine:
         assert_rows(await run(engine, "SELECT total_twice AS t FROM a1_model.orders"), [(20,)], backend=backend)
         assert_rows(await run(engine, "SELECT TOTAL_TWICE AS t FROM a1_model.orders"), [(20,)], backend=backend)
-        await refused(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders', COLUMN_ERROR)
+        assert_rows(await run(engine, 'SELECT "TOTAL_TWICE" AS t FROM a1_model.orders'), [(20,)], backend=backend)
         refusal = await refused(engine, "SELECT total_twice AS t FROM a1_model.orders", OSSIE_L2_ERROR,
                                 conformance=OSSIE)
         assert "total_twice" in refusal.construct

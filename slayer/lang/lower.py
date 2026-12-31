@@ -163,6 +163,8 @@ class _Item(BaseModel):
     use: Optional[Use] = None
     #: A reached dataset's rows (``<dataset>.*``): a dimension that shows no column.
     columnless: bool = False
+    #: It reads only names ``FROM`` does not capture.
+    passed_only: bool = False
     key: str = ""
     native: Optional[str] = None  # its native entry's alias, once placed: never the SQL alias but as written
     entry: str = ""
@@ -1447,7 +1449,7 @@ class _SelectLowering:
         self.settings, deprecated = read_settings(query.settings, top=self.top)
         if deprecated and not self.owner.warned(DEPRECATED_SETTING):
             self.owner.warnings.append(deprecated_input(
-                f"the setting {DEPRECATED_SETTING}", self.without_the_setting(), removal="3.0"))
+                "the setting native_names", self.without_the_setting(), removal="3.0"))
         if self.top:
             self.owner.variables |= self.own_variables
         if query.extensions:
@@ -1529,6 +1531,7 @@ class _SelectLowering:
             if use is None:
                 continue
             count = len(use.asked)
+            item.passed_only = not use.fields and any(a.outside and a.reference for a in use.asked)
             settle(use, answers[:count], clause=_SELECT)
             answers = answers[count:]
             item.kind = "aggregate" if use.aggregate else "value"
@@ -2281,6 +2284,9 @@ class _SelectLowering:
                                        _GROUP_HINT)
                 continue
             if item.kind != "value" or self.constant(item) or any(k == item.tree for k in keys):
+                continue
+            if explicit and item.passed_only:  # a name no relation has, outside GROUP BY: the engine reads it per group
+                item.kind = "aggregate"
                 continue
             if explicit and all(any(k == tree for k in keys) for _, tree in item.fields):
                 continue

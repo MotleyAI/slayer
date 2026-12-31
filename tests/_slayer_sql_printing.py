@@ -12,7 +12,7 @@ from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import StorageCatalog, convert
 from tests._dev2501_fixtures import join, joined, self_join
-from tests._slayer_sql_roundtrip import sql_difference
+from tests._slayer_sql_roundtrip import converted_back, reloaded, sql_difference
 
 Query = SlayerQuery | dict[str, Any] | list[SlayerQuery | dict[str, Any]]
 SETTING = "native_names"
@@ -50,7 +50,7 @@ async def round_trip_problem_on(engine: SlayerQueryEngine, query: Query) -> Opti
     text = await printed_on(engine, query)
     if SETTING in text:
         return f"the statement holds {SETTING}\n--- statement\n{text}"
-    problem = await sql_difference(engine, query, await converted(engine, text))
+    problem = await sql_difference(engine, reloaded(query), await converted_back(engine, text))
     return None if problem is None else f"{problem}\n--- statement\n{text}"
 
 

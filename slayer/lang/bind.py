@@ -534,6 +534,8 @@ class Binder:
             member = field_member(source=self.source, names=names, element=self.element, lists=False)
             if member is not None:
                 raise member
+            if len(found.rest) == 1:  # a join's alias: its relation's columns, as its resolver reads them
+                raise unknown_column(self.source, written, name=names[-1].name, among=own_columns(self.source, names))
         head = found.alias if self.source.joined else self.source.population
         if not isinstance(head, str):
             raise self.unknown(written, name=names[-1].name, names=names)

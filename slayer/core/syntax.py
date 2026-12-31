@@ -2461,6 +2461,17 @@ def _quoted_text(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def statement_expression(text: str) -> Optional[ParsedExpr]:
+    """``text`` read as one expression of a statement; ``None`` when it is not one."""
+    try:
+        statement = parse_statement("SELECT " + text)
+    except SlayerSqlSyntaxError:
+        return None
+    body = statement.body if isinstance(statement, SqlQuery) else None
+    item = body.items[0] if isinstance(body, SqlSelect) and len(body.items) == 1 else None
+    return item.expr.tree if item is not None and item.expr is not None else None
+
+
 def parse_template(text: str) -> ParsedExpr:
     """``parse_expr`` of ``text`` before its string-literal variables are bound: the shape binding parses."""
     return parse_expr(_bound_strings(text))
@@ -6992,7 +7003,7 @@ __all__ = [
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
     "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
-    "aggregation_reading", "bind_variables", "statement_parameters", "call_keywords", "call_source", "canonical_metric_text",
+    "aggregation_reading", "bind_variables", "statement_expression", "statement_parameters", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dataset_star_of", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling", "leaf_quoted",
     "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",

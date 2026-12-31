@@ -7,7 +7,7 @@ from typing import Any, Awaitable, Dict, List, Optional, Sequence, Set, Tuple, o
 
 from pydantic import BaseModel
 
-from slayer.core.errors import SlayerSqlSyntaxError, UnsupportedSlayerSqlError
+from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.enums import CAST_TYPES, DataType
 from slayer.core.models import DatasetRelationship
 from slayer.core.query import SetQuery, SlayerQuery, fill_call_parts, query_list_entry
@@ -15,7 +15,7 @@ from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
     GroupingElement, JoinedTable, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, canonical_metric_text,
-    Cast, Literal, ScalarCall, call_spans, parse_expr, parse_statement, reference_spans, render_statement,
+    Cast, Literal, ScalarCall, call_spans, parse_expr, reference_spans, render_statement, statement_expression,
     statement_parameters, walk_parsed,
 )
 from slayer.lang.bind import partitioned
@@ -78,6 +78,8 @@ class _Reading(BaseModel):
 
     names: Dict[str, str] = {}
     hidden: Dict[str, str] = {}
+    #: Each folded column name of a ``FROM`` of one dataset, qualified by it: how an order key naming it is read.
+    columns: Dict[str, str] = {}
 
     def written_out(self, text: str, *, own: Optional[str] = None) -> str:
         """``text`` with each such name written out; ``own`` is the entry's own name, which it never reads."""
@@ -109,9 +111,11 @@ class _Reading(BaseModel):
 
 async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> _Reading:
     """What ``catalog`` says of ``dump``'s names, it written over the earlier ``stages``."""
-    columns, scoped, hidden = await _from(dump.get("population"), stages=stages, catalog=catalog)
+    population = dump.get("population")
+    columns, scoped, hidden = await _from(population, stages=stages, catalog=catalog)
     if not columns and not hidden:
         return _Reading()
+    qualified = {c: f"{population}.{c}" for c in columns} if isinstance(population, str) else {}
     declared = _declared(dump, stages=stages, catalog=catalog)
     names: Dict[str, str] = {}
     for name, text in [*declared, *scoped.items()]:
@@ -120,7 +124,7 @@ async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalo
     plain = _Reading(hidden=hidden)
     for _ in range(len(names)):  # a declaration reading another is written out through it
         names = {n: _Reading(names=names, hidden=hidden).written_out(t, own=n) for n, t in names.items()}
-    return plain.model_copy(update={"names": names})
+    return plain.model_copy(update={"names": names, "columns": qualified})
 
 
 def _grouped(text: str) -> str:
@@ -252,14 +256,7 @@ def _parsed(text: str) -> Any:
     try:
         return parse_expr(text)
     except ValueError:
-        pass
-    try:
-        statement = parse_statement(f"SELECT {statement_parameters(text)}")
-    except SlayerSqlSyntaxError:
-        return None
-    body = statement.body if isinstance(statement, SqlQuery) else None
-    item = body.items[0] if isinstance(body, SqlSelect) and len(body.items) == 1 else None
-    return item.expr.tree if item is not None and item.expr is not None else None
+        return statement_expression(statement_parameters(text))
 
 
 def _options(fields: List[Tuple[str, Any]]) -> Optional[SqlOptions]:
@@ -392,9 +389,12 @@ class _Printed:
                                   nulls=o.get("nulls") or "default") for o in self.order)
 
     def ordered(self, field: str) -> str:
-        """An order key with its names written out, save one that is a bare name: ``ORDER BY`` reads an alias
-        first."""
-        return field if isinstance(_parsed(field), Ref) else self.reading.written_out(field)
+        """An order key with its names written out; one that is a bare name only when a column of ``FROM`` has it,
+        qualified as the query reads it: ``ORDER BY`` reads an alias first."""
+        tree = _parsed(field)
+        if isinstance(tree, Ref) and not tree.evaluated:
+            return self.reading.columns.get(tree.name.casefold(), field) if not tree.quoted else field
+        return self.reading.written_out(field)
 
     def settings(self) -> Optional[SqlOptions]:
         """Every setting not at its default, ``name`` on the outermost query only."""
