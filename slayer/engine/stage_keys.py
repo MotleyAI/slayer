@@ -40,12 +40,12 @@ def _shown(field: StageField, *, root: SlayerDataset) -> Optional[Tuple[str, str
 
 
 def _alias_source(through: PassThrough, *, root: SlayerDataset) -> Optional[Tuple[str, str, DatasetField]]:
-    """The alias, its field and the joined relation's column a pass-through over joined ``root`` reads."""
+    """The alias, its field and the joined relation's field holding it, that a pass-through over joined ``root`` reads."""
     if len(through.path) != 1 or through.path[0].name not in root.joined_aliases:
         return None
     alias = through.path[0].name
-    column = root.joined_columns[alias].fields.get(through.field)
-    source = root.get_field(column, exact=True) if column is not None else None
+    held = root.joined_columns[alias].fields.get(through.field)
+    source = root.get_field(held, exact=True) if held is not None else None
     return None if source is None else (alias, through.field, source)
 
 
