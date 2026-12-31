@@ -8,10 +8,11 @@ from pydantic import BaseModel
 
 from slayer.core.errors import UnsupportedSlayerSqlError
 from slayer.core.models import DatasetRelationship
-from slayer.core.query import SetQuery, SlayerQuery, fill_call_parts, query_list_entry
+from slayer.core.query import SlayerQuery, fill_call_parts, query_list_entry
 from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
-    GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
+    GroupingElement, JoinedTable, Placeholder, Ref, SelectItem, SetOperation, SqlExpr, SqlName, SqlOption, SqlOptions,
+    SqlOrderItem,
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, binds_in_strings,
     canonical_metric_text, parse_expr, render_statement, walk_parsed,
 )
@@ -29,29 +30,48 @@ def to_slayer_sql(query_or_stages: QueryInput | Sequence[QueryInput]) -> str:
     """``query_or_stages`` (a query, its dict form, or stages with the final query last) as one SLayer SQL statement;
     an invalid query fails with its own validation error."""
     stages = list(query_or_stages) if isinstance(query_or_stages, (list, tuple)) else [query_or_stages]
-    queries = [query_list_entry(s) for s in stages]
-    set_query = next((q for q in queries if isinstance(q, SetQuery)), None)
-    if set_query is not None:  # DEV-2570 prints set queries.
-        raise UnsupportedSlayerSqlError(construct=set_query.operator, reason="printing a set query")
-    dumps = _reading_order([q.model_dump(mode="json") for q in queries])
+    dumps = _reading_order([query_list_entry(s).model_dump(mode="json") for s in stages])
     staged = len(dumps) > 1
-    ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_query(d, top=False, staged=True))
+    ctes = [Cte(name=SqlName(name=d.get("name") or f"stage_{i}"), query=_entry_query(d, top=False, staged=True))
             for i, d in enumerate(dumps[:-1], start=1)]
-    final = _query(dumps[-1], top=True, staged=staged)
+    final = _entry_query(dumps[-1], top=True, staged=staged)
     return render_statement(final.model_copy(update={"ctes": tuple(ctes)}))
 
 
 def _reading_order(dumps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The stages in list order, each after the stages it reads as its population; the final query last."""
+    """The stages in list order, each after the stages it reads as its population or as a set query's input; the
+    final query last."""
     *stages, final = dumps
     left = list(stages)
     out: List[Dict[str, Any]] = []
     while left:
         names = {s.get("name") for s in left}
-        ready = next((s for s in left if not _reads(s.get("population")) & names), left[0])
+        ready = next((s for s in left if not _entry_reads(s) & names), left[0])
         out.append(ready)
         left.remove(ready)
     return [*out, final]
+
+
+def _entry_reads(dump: Dict[str, Any]) -> Set[str]:
+    return set(dump["inputs"]) if "operation" in dump else _reads(dump.get("population"))
+
+
+def _entry_query(dump: Dict[str, Any], *, top: bool, staged: bool) -> SqlQuery:
+    return _set_query(dump, top=top) if "operation" in dump else _query(dump, top=top, staged=staged)
+
+
+def _set_query(dump: Dict[str, Any], *, top: bool) -> SqlQuery:
+    """A set query: ``SELECT * FROM <input>`` per input, joined by its operator; ``name`` the outermost's setting."""
+    operands = [SqlSelect(items=(SelectItem(star=()),), source=TableName(parts=(SqlName(name=i),)))
+                for i in dump["inputs"]]
+    body: Any = operands[0]
+    for operand in operands[1:]:
+        body = SetOperation(op=dump["operation"].upper(), all=dump["all"], left=body, right=operand)
+    order = tuple(SqlOrderItem(expr=_expr(o["field"]), descending=o.get("direction") == "desc",
+                               nulls=o.get("nulls") or "default") for o in dump.get("order") or [])
+    name = dump.get("name") if top else None
+    return SqlQuery(body=body, order_by=order, limit=dump.get("limit"), offset=dump.get("offset"),
+                    settings=_options([("name", name)]))
 
 
 def _reads(population: Any) -> Set[str]:

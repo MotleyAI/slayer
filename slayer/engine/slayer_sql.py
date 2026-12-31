@@ -460,12 +460,9 @@ async def checked_statement(engine: "SlayerQueryEngine", dataset: SlayerDataset)
             "JSON query, or give the statement alone to store the query it converts to"))
 
 
-def printed_statement(query_or_stages: Any) -> Optional[str]:
-    """A stored query or stage list as the one SLayer SQL statement it prints as; ``None`` when it does not print."""
-    try:
-        return to_slayer_sql(query_or_stages)
-    except ValueError:  # a SlayerSqlError included
-        return None
+def printed_statement(query_or_stages: Any) -> str:
+    """A stored query or stage list as the one SLayer SQL statement it prints as."""
+    return to_slayer_sql(query_or_stages)
 
 
 @contextlib.contextmanager

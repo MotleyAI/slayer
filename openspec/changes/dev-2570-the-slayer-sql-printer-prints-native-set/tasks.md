@@ -17,7 +17,7 @@
       one canonical form" and "A set query prints". A golden pins the text after the CTE list, and each CTE's name
       and order; an input CTE's body is compared to nothing, since DEV-2841 changes how a query stage prints.
 - [x] 2.2 `test_a_set_query_is_refused` becomes the golden for "A set query prints".
-- [ ] 2.3 Converter tests (`tests/test_slayer_sql_set_operations.py`), one per scenario of "A set operation converts
+- [x] 2.3 Converter tests (`tests/test_slayer_sql_set_operations.py`), one per scenario of "A set operation converts
       to a set query over the stages it names", asserting the converted query list and the rows.
 - [x] 2.4 Round trips (`tests/test_slayer_sql_round_trip.py`): the "Set queries" scenario with rows compared, and
       `stage_lists()` generating set queries: every operation with and without `all`, two and three inputs, a set
@@ -35,26 +35,26 @@
 
 ## 3. Converter (`slayer/lang/lower.py`)
 
-- [ ] 3.1 A set operand that is the whole of one declared CTE is that CTE's stage, named by the CTE (`set_input`,
+- [x] 3.1 A set operand that is the whole of one declared CTE is that CTE's stage, named by the CTE (`set_input`,
       `materialized`); a CTE the lowering would compose into its reader is staged under its name here.
-- [ ] 3.2 A chain of one operator with the same `ALL` gives one set query (`compound`, `set_input`).
-- [ ] 3.3 A CTE whose body is a set operation is a set query stage named by the CTE.
-- [ ] 3.4 `_structural_problem` accepts the setting `name` on a set operation that is the statement; the final set
+- [x] 3.2 A chain of one operator with the same `ALL` gives one set query (`compound`, `set_input`).
+- [x] 3.3 A CTE whose body is a set operation is a set query stage named by the CTE.
+- [x] 3.4 `_structural_problem` accepts the setting `name` on a set operation that is the statement; the final set
       query takes it.
-- [ ] 3.5 Correlated subqueries and per-outer-row limits take none of 3.1 to 3.3.
+- [x] 3.5 Correlated subqueries and per-outer-row limits take none of 3.1 to 3.3.
 
 ## 4. Printer (`slayer/lang/printer.py`)
 
-- [ ] 4.1 `to_slayer_sql` prints set queries as `SetOperation` trees over `SELECT * FROM <input>`; the refusal goes.
-- [ ] 4.2 `_reading_order` orders a stage after its set inputs.
+- [x] 4.1 `to_slayer_sql` prints set queries as `SetOperation` trees over `SELECT * FROM <input>`; the refusal goes.
+- [x] 4.2 `_reading_order` orders a stage after its set inputs.
 
 ## 5. MCP fallback
 
-- [ ] 5.1 `printed_statement` (`slayer/engine/slayer_sql.py`) returns the statement and catches nothing;
+- [x] 5.1 `printed_statement` (`slayer/engine/slayer_sql.py`) returns the statement and catches nothing;
       `query_payload` and `query_markdown` (`slayer/inspect/learnings.py`) lose their JSON branch for the `sql`
       flavour; `backing_query` (`slayer/inspect/dataset_render.py`) shows `stages` beside `sql` only for a stale
       stored statement; every other caller loses its `None` branch.
-- [ ] 5.2 Docs and help topics: grep `docs/` and `slayer/help/` for the fallback and for set queries not printing;
+- [x] 5.2 Docs and help topics: grep `docs/` and `slayer/help/` for the fallback and for set queries not printing;
       update what is found.
 
 ## 6. Gates
@@ -65,4 +65,4 @@
       `test_set_query.py`, `test_set_operation_emulation.py`, `test_slayer_sql_set_operations.py` and
       `test_slayer_sql_grouping_sets.py`, 274 of 342 tests failed on the refusal at `1154d0c5b`.
       A failure of another family is shown to the user with the issues searched; none is excepted here.
-- [ ] 6.2 `ruff`, `basedpyright`, `la-arch-check`, `openspec validate --strict`.
+- [x] 6.2 `ruff`, `basedpyright`, `la-arch-check`, `openspec validate --strict`.

@@ -18,7 +18,7 @@ from slayer.core.errors import (
     SlayerSqlParameterError, SlayerSqlRelationError, SubqueryShapeError, UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
-from slayer.core.names import element_alias, text_words, is_regular_name
+from slayer.core.names import element_alias, is_regular_name, quoted_name, spelled_name, text_words
 from slayer.core.query import merged_key
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.warnings import SlayerVariableInStringWarning, VariableInStringWarning
@@ -321,15 +321,49 @@ def _placeholder_parts(node: Any, found: Dict[str, List[str]]) -> Dict[str, List
     return found
 
 
-def _structural_problem(query: SqlQuery, *, strict: bool) -> None:
-    """Refuse a form a later change lowers, anywhere in ``query``, before anything is resolved."""
+def _structural_problem(query: SqlQuery, *, strict: bool, top: bool = False) -> None:
+    """Refuse a form a later change lowers, anywhere in ``query`` (the statement when ``top``), before anything is
+    resolved."""
     for cte in query.ctes:
         _structural_problem(cte.query, strict=strict)
-    if not isinstance(query.body, SqlSelect) and (query.settings is not None or query.extensions):
+    if not isinstance(query.body, SqlSelect) and (query.extensions or not _named_only(query, top=top)):
         raise UnsupportedSlayerSqlError(construct="WITH", reason="settings or EXTEND on a set operation")
     _body_problem(query.body, strict=strict)
     for item in query.order_by:
         _expression_problem(item.expr, strict=strict)
+
+
+def _named_only(query: SqlQuery, *, top: bool) -> bool:
+    """Whether a set operation's settings are none, or, on the statement's, ``name`` alone."""
+    settings = query.settings
+    if settings is None:
+        return True
+    return (top and isinstance(query.body, SetOperation) and bool(settings.entries)
+            and all(option_key(e) == "name" for e in settings.entries))
+
+
+def _chain(body: SetOperation) -> List[Any]:
+    """The operands of ``body``'s chain of one operator with the same ``ALL``, in order."""
+    left = body.left
+    if isinstance(left, SetOperation) and left.op == body.op and left.all == body.all:
+        return [*_chain(left), body.right]
+    return [left, body.right]
+
+
+def _whole_items(items: Sequence[SelectItem], *, names: Sequence[str], relation: SqlName) -> bool:
+    """Whether ``items`` return exactly the columns ``names`` of ``relation``, in order and under their names."""
+    if len(items) == 1 and items[0].star is not None:
+        star = items[0].star
+        return not star or (len(star) == 1 and same_name(star[0], relation.name))
+    if len(items) != len(names):
+        return False
+    for item, name in zip(items, names):
+        tree = item.expr.tree if item.expr is not None else None
+        if (item.metric or item.to_measure or item.options is not None or not isinstance(tree, Ref) or tree.evaluated
+                or not same_name(SqlName(name=tree.name, quoted=tree.quoted), name)
+                or (item.alias is not None and not same_name(item.alias, name))):
+            return False
+    return True
 
 
 def _body_problem(body: Any, *, strict: bool) -> None:
@@ -659,7 +693,7 @@ class Lowering:
                           rows=[dict(zip(DESCRIBE_COLUMNS, row)) for row in rows])
 
     async def statement(self, query: SqlQuery) -> Conversion:
-        _structural_problem(query, strict=self.strict)
+        _structural_problem(query, strict=self.strict, top=True)
         self.unit = mint("unit", taken=text_words(query.model_dump_json()))
         self.element = element_alias(statement_text(query))
         try:
@@ -705,7 +739,7 @@ class Lowering:
         if isinstance(query.body, SqlSelect):
             return await _SelectLowering(self, query, scope=scope, top=top, outer=outer, outermost=outermost,
                                          stage=stage).run()
-        return await self.compound(query, scope=scope, top=top)
+        return await self.compound(query, scope=scope, top=top, stage=stage)
 
     async def ctes(self, query: SqlQuery, *, scope: Tuple[_Cte, ...]) -> Tuple[_Cte, ...]:
         """``scope`` plus ``query``'s CTEs, each lowered once, in ``WITH`` order."""
@@ -979,11 +1013,11 @@ class Lowering:
             self.native_named.add(chosen)
         return chosen
 
-    def entry_stage(self, entry: Dict[str, Any]) -> str:
-        """``entry``, a native query object, as a stage."""
-        name = self.fresh_stage(None)
-        self.stages.append({"name": name, **entry})
-        return name
+    def entry_stage(self, entry: Dict[str, Any], *, name: Optional[str] = None) -> str:
+        """``entry``, a native query object, as a stage named ``name`` or ``sql_stage_<n>``."""
+        chosen = self.fresh_stage(name)
+        self.stages.append({"name": chosen, **entry})
+        return chosen
 
     def materialized(self, source: Source, *, operator: str) -> Tuple[str, List[str]]:
         """``source`` as a stage of its columns in order, and their keys; an unevaluated measure is refused (§7.8)."""
@@ -1001,18 +1035,34 @@ class Lowering:
         return self.stage(native), keys
 
     # ---- set operations ------------------------------------------------------------
-    async def compound(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> Lowered:
-        """A set operation or a parenthesised body, with ``query``'s ordering and row limits over its result."""
+    async def compound(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool,
+                       stage: Optional[str] = None) -> Lowered:
+        """A set operation or a parenthesised body, with ``query``'s ordering and row limits over its result: a stage
+        named ``stage``, or at the top named by its ``name`` setting."""
         if any(o.nulls == "default" for o in query.order_by):
             self.extension_reading("NULLS DEFAULT", _ORDER_BY)
+        name = read_settings(query.settings, top=True)[0].get("name") if top else stage
         body = query.body
         if isinstance(body, SetOperation):
-            left = await self.set_input(body.left, scope=scope, outermost=top, operator=_operator(body))
-            right = await self.set_input(body.right, scope=scope, outermost=top, operator=_operator(body))
-            entry: Dict[str, Any] = {"operation": body.op.lower(), "all": body.all, "inputs": [left[0], right[0]]}
-            return self.combined(entry, names=left[1], keys=left[2], query=query, top=top)
-        stage, names, keys = await self.set_input(body, scope=scope, outermost=top, operator="a query body")
-        return self.combined(self.over(stage, keys), names=names, keys=keys, query=query, top=top)
+            entry, names, keys = await self.set_entry(body, scope=scope, outermost=top)
+            return self.combined(entry, names=names, keys=keys, query=query, top=top, name=name)
+        input_stage, names, keys = await self.set_input(body, scope=scope, outermost=top, operator="a query body")
+        return self.combined(self.over(input_stage, keys), names=names, keys=keys, query=query, top=top, name=name)
+
+    async def set_entry(self, body: SetOperation, *, scope: Tuple[_Cte, ...],
+                        outermost: bool) -> Tuple[Dict[str, Any], List[str], List[str]]:
+        """``body`` as a set query over its chain's operands (pairwise inside a subquery), and its first input's
+        column names and keys."""
+        operands = [body.left, body.right] if self.in_subquery() else _chain(body)
+        inputs = [await self.set_input(o, scope=scope, outermost=outermost, operator=_operator(body))
+                  for o in operands]
+        entry = {"operation": body.op.lower(), "all": body.all, "inputs": [i[0] for i in inputs]}
+        return entry, inputs[0][1], inputs[0][2]
+
+    def in_subquery(self) -> bool:
+        """Whether a subquery of an expression is being lowered: its set operands are keyed and ranked as stages of
+        their own."""
+        return any(q.outer is not None for q in self.open_queries)
 
     @staticmethod
     def over(stage: str, keys: Sequence[str]) -> Dict[str, Any]:
@@ -1021,8 +1071,9 @@ class Lowering:
             {"field": text_of(DottedRef(parts=(stage, k))), "alias": k} for k in keys]).dump()
 
     def combined(self, entry: Dict[str, Any], *, names: List[str], keys: List[str], query: SqlQuery,
-                 top: bool) -> Lowered:
-        """``entry`` ordered and limited as ``query`` says: the final entry at the top, else a stage."""
+                 top: bool, name: Optional[str] = None) -> Lowered:
+        """``entry`` ordered and limited as ``query`` says, named ``name``: the final entry at the top, else a
+        stage."""
         names = result_names(names) if top else names
         order = [self.set_order(item, names=names, keys=keys) for item in query.order_by]
         entry = {**entry, **({"order": order} if order else {})}
@@ -1030,37 +1081,77 @@ class Lowering:
             if value is not None:
                 entry[key] = value
         if top:
+            entry = {**entry, **({"name": name} if name is not None else {})}
             return entry, [OutputColumn(name=n, position=i) for i, n in enumerate(names)]
-        return None, _stage_source(self.entry_stage(entry), names=names, keys=keys)
+        return None, _stage_source(self.entry_stage(entry, name=name), names=names, keys=keys)
 
     async def set_input(self, body: Any, *, scope: Tuple[_Cte, ...], outermost: bool,
                         operator: str) -> Tuple[str, List[str], List[str]]:
-        """``body`` as a stage: its name, its columns' names and keys."""
+        """``body`` as a stage: its name, its columns' names and keys; the whole of one CTE is that CTE's stage."""
         if isinstance(body, SetOperation):
-            left = await self.set_input(body.left, scope=scope, outermost=outermost, operator=_operator(body))
-            right = await self.set_input(body.right, scope=scope, outermost=outermost, operator=_operator(body))
-            entry = {"operation": body.op.lower(), "all": body.all, "inputs": [left[0], right[0]]}
-            return self.entry_stage(entry), left[1], left[2]
+            entry, names, keys = await self.set_entry(body, scope=scope, outermost=outermost)
+            return self.entry_stage(entry), names, keys
+        nested = self.in_subquery()
+        whole = None if nested else self.whole_cte(body, scope=scope, operator=operator)
+        if whole is not None:
+            return whole
         query = SqlQuery(body=body) if isinstance(body, SqlSelect) else body
         source = (await self.query(query, scope=scope, top=False, outermost=outermost))[1]
+        keys = self.stage_keys(source) if not nested and isinstance(query.body, SetOperation) else None
+        if keys is not None:  # a parenthesised set operation: its set query
+            return source.population, [c.name for c in source.columns], keys
         stage, keys = self.materialized(source, operator=operator)
         return stage, [c.name for c in source.columns], keys
 
+    def whole_cte(self, body: Any, *, scope: Tuple[_Cte, ...],
+                  operator: str) -> Optional[Tuple[str, List[str], List[str]]]:
+        """The stage of the CTE ``body`` reads whole (every column it returns, in order, and nothing else), its
+        columns' names and keys; else ``None``. One carrying a measure is refused."""
+        if (not isinstance(body, SqlSelect) or body.distinct or not isinstance(body.source, TableName)
+                or len(body.source.parts) != 1
+                or any(c is not None for c in (body.where, body.group_by, body.having, body.qualify))):
+            return None
+        table = body.source
+        cte = next((c for c in reversed(scope) if same_name(table.parts[0], c.name.name)), None)
+        if cte is None:
+            return None
+        names = [c.name for c in cte.source.columns]
+        if not _whole_items(body.items, names=names, relation=table.alias or table.parts[0]):
+            return None
+        if any(c.measure is not None for c in cte.source.columns):
+            self.materialized(cte.source, operator=operator)  # refuses the measure
+        keys = self.stage_keys(cte.source)
+        return (cte.source.population, names, keys) if keys is not None else None
+
+    def stage_keys(self, source: Source) -> Optional[List[str]]:
+        """The keys of ``source``'s columns when it is exactly one stage's rows and columns, in order; else ``None``."""
+        stage = source.population
+        values = [c.value for c in source.columns]
+        if (source.composed or source.filters or source.relationships or not self.is_stage(stage)
+                or values != [c.value for c in source.native or source.columns]
+                or not all(isinstance(v, DottedRef) and len(v.parts) == 2 and v.parts[0] == stage for v in values)):
+            return None
+        return [v.parts[1] for v in values]
+
     @staticmethod
     def set_order(item: SqlOrderItem, *, names: List[str], keys: List[str]) -> Dict[str, Any]:
-        """An ``ORDER BY`` item over a set operation's result, naming one of its columns by name or ordinal."""
+        """An ``ORDER BY`` item over a set operation's result, naming one of its columns by name or ordinal, spelled
+        quoted where the item quotes it."""
         tree = item.expr.tree
         number = _ordinal(tree)
         chosen: Optional[str] = None
+        quoted = False
         if number is not None and 1 <= number <= len(keys):
             chosen = keys[number - 1]
         elif isinstance(tree, Ref) and not tree.evaluated:
             name = SqlName(name=tree.name, quoted=tree.quoted)
             chosen = next((k for n, k in zip(names, keys) if same_name(name, n)), None)
+            quoted = tree.quoted and chosen == tree.name
         if chosen is None:
             raise SlayerSqlColumnError(name=item.expr.text, candidates=names,
                                        reason="the ORDER BY of a set operation names its result columns")
-        entry: Dict[str, Any] = {"field": chosen, "direction": "desc" if item.descending else "asc"}
+        field = quoted_name(chosen) if quoted else spelled_name(chosen)
+        entry: Dict[str, Any] = {"field": field, "direction": "desc" if item.descending else "asc"}
         if item.nulls != "default":
             entry["nulls"] = _nulls(item)
         return entry

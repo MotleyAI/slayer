@@ -178,7 +178,7 @@ statement becomes, and the statement as you wrote it beside it.
 - A saved statement cannot hold `$1` or `?`: write the value in, or use a `{name}` variable.
 - A memory holds one query: a `SELECT` without CTEs or `UNION`. A dataset takes CTEs as its stages.
 - An MCP server started with `--flavor sql` shows a saved statement in `inspect` and `search` exactly as written.
-  A query saved as JSON is shown as the statement it reads as, or as JSON when it has no statement form.
+  A query saved as JSON is shown as the statement it reads as.
 - The JSON query is what runs. When the statement no longer converts to it, for example after a dataset it reads
   changed, `inspect` and `search` add a warning. Save the statement again to fix it.
 - Saving JSON stages alone drops the stored statement. Giving both is refused unless the statement converts to them.
@@ -245,7 +245,7 @@ a subquery or CTE. The subquery's `WHERE` and `LIMIT` limit the rows it computes
 | `ORDER BY` | Aliases, columns and positions, with `ASC`, `DESC`, `NULLS FIRST`, `NULLS LAST` or `NULLS DEFAULT`. |
 | `LIMIT`, `OFFSET` | Also `OFFSET m LIMIT n` and `FETCH FIRST n ROWS ONLY`. |
 | `DISTINCT` | On the select list. |
-| Set operators | `UNION`, `INTERSECT` and `EXCEPT`, each with `ALL` or `DISTINCT`. |
+| Set operators | `UNION`, `INTERSECT` and `EXCEPT`, each with `ALL` or `DISTINCT`. Their only setting is `name`. |
 | Subqueries | As a value, and in `IN`, `NOT IN`, `EXISTS`, `ANY`, `SOME` and `ALL`. They can read the outer query. |
 | `DESCRIBE <table>` | Lists the fields, then the measures, then the relationships. Reads no database. |
 | `$1`, `?` | Placeholders for values the client sends. One spelling per statement. |

@@ -60,14 +60,10 @@ def _json(query: SlayerQuery | dict[str, Any] | list[Any]) -> Any:
 def query_payload(query: SlayerQuery | dict[str, Any] | list[Any], *, flavor: McpFlavor = McpFlavor.JSON,
                   shown: ShownStatement | None = None) -> Any:
     """A stored query (or stage list) as a reply carries it: its ``shown`` statement; in the ``sql`` flavour the
-    statement it prints as; else, or when it does not print, its JSON."""
+    statement it prints as; else its JSON."""
     if shown is not None:
         return shown.text
-    if flavor is McpFlavor.SQL:
-        statement = printed_statement(query)
-        if statement is not None:
-            return statement
-    return _json(query)
+    return printed_statement(query) if flavor is McpFlavor.SQL else _json(query)
 
 
 def stored_json(query: SlayerQuery | list[Any], *, shown: ShownStatement | None) -> dict[str, Any]:

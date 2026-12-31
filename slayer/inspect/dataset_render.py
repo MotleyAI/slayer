@@ -396,22 +396,21 @@ async def _get_row_count(
 def _build_backing_query_info(dataset: SlayerDataset, *, flavor: McpFlavor = McpFlavor.JSON,
                               shown: ShownStatement | None = None) -> dict | None:
     """``{variables, required_variables, stages}`` for a query-backed dataset, else ``None``; in the ``sql`` flavour
-    ``sql`` (its ``shown`` statement, else the one it prints as) replaces ``stages`` when it prints; a statement shown
-    with a warning keeps them."""
+    ``sql`` (its ``shown`` statement, else the one it prints as) replaces ``stages``; a statement shown with a warning
+    keeps them."""
     if not dataset.source_queries:
         return None
     stage_dicts = [q.model_dump(mode="json", exclude_none=True) for q in dataset.source_queries]
     required = _backing_variables(dataset).required
-    printed = query_payload(list(dataset.source_queries), flavor=flavor, shown=shown)
+    sql = flavor is McpFlavor.SQL
     stale = shown is not None and shown.warning is not None
     passed = required or sorted(dataset.query_variables)
     return {
         "variables": dict(dataset.query_variables),
         "required_variables": required,
-        **({"sql": printed} if isinstance(printed, str) else {}),
-        **({"stages": stage_dicts} if stale or not isinstance(printed, str) else {}),
-        **({"variables_statement": _variables_statement(dataset=dataset, variables=passed)}
-           if flavor is McpFlavor.SQL and passed else {}),
+        **({"sql": query_payload(list(dataset.source_queries), flavor=flavor, shown=shown)} if sql else {}),
+        **({"stages": stage_dicts} if stale or not sql else {}),
+        **({"variables_statement": _variables_statement(dataset=dataset, variables=passed)} if sql and passed else {}),
     }
 
 
