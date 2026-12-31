@@ -1,14 +1,14 @@
 name: SLayer SQL round trip
 
 # Runs the unit suite with tests/_slayer_sql_harvest.py on: every query a test runs must print as SLayer SQL and
-# convert back to a query generating the same SQL. Nightly on main, and by hand.
+# convert back to a query generating the same SQL. Weekly on main, and by hand.
 
 permissions:
   contents: read
 
 on:
   schedule:
-    - cron: '15 5 * * *'
+    - cron: '15 5 * * 1'
   workflow_dispatch:
 
 jobs:
