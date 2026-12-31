@@ -27,7 +27,7 @@ from slayer.core.syntax import (
     Literal, OrderItem, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
     dataset_star_of, name_segments, parse_expr, option_key, sql_name_text, statement_text, variable_names, walk_parsed, wildcard_ref,
-    written_conjuncts, written_date_trunc,
+    column_ref, written_conjuncts, written_date_trunc,
 )
 from slayer.lang.bind import Binder, GroupingCall, OuterRef, Use, partitioned, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogRelationship, CatalogResolver
@@ -258,12 +258,6 @@ def _reads_column(tree: Any) -> bool:
     return any(isinstance(n, (Ref, DottedRef)) for n in walk_parsed(tree))
 
 
-def _column(head: str, name: str) -> DottedRef:
-    """Column ``name`` of relation ``head``: a name, never the row wildcard."""
-    star = name == "*"
-    return DottedRef(parts=(head, name), quoted=star, quoted_parts=(False, star) if star else ())
-
-
 def _nodes(tree: Any, *, keys: Sequence[Any] = ()) -> List[Any]:
     """The subtrees of ``tree`` outside every subtree equal to one of ``keys``, none read inside an aggregate."""
     if any(tree == k for k in keys):
@@ -277,24 +271,24 @@ def _nodes(tree: Any, *, keys: Sequence[Any] = ()) -> List[Any]:
     return [tree, *(n for f in type(tree).model_fields for n in _nodes(getattr(tree, f), keys=keys))]
 
 
-def _loose_fields(item: _Item, keys: Sequence[Any]) -> List[str]:
+def _loose_fields(*, item: _Item, keys: Sequence[Any]) -> List[str]:
     """``item``'s fields, as written, read outside every subtree equal to a grouping key."""
     outside, every = _nodes(item.tree, keys=keys), _nodes(item.tree)
     return [w for w, t in item.fields if not any(t == k for k in keys)
             and (any(t == n for n in outside) or not any(t == n for n in every))]
 
 
-def _replaced(tree: Any, pairs: Sequence[Tuple[Any, Any]]) -> Any:
+def _replaced(tree: Any, *, pairs: Sequence[Tuple[Any, Any]]) -> Any:
     """``tree`` with each subtree equal to an ``old`` of ``pairs`` replaced by its ``new``, outermost first; an
     aggregate's input is left as is."""
     hit = next((new for old, new in pairs if tree == old), None) if pairs else None
     if hit is not None:
         return hit
     if isinstance(tree, (tuple, list)):
-        return type(tree)(_replaced(t, pairs) for t in tree)
+        return type(tree)(_replaced(t, pairs=pairs) for t in tree)
     if not isinstance(tree, BaseModel) or isinstance(tree, (GroupingCall, *_AGGREGATES)):
         return tree
-    return tree.model_copy(update={f: _replaced(getattr(tree, f), pairs) for f in type(tree).model_fields})
+    return tree.model_copy(update={f: _replaced(getattr(tree, f), pairs=pairs) for f in type(tree).model_fields})
 
 
 def _absent_nulls(tree: Any, absent: Sequence[Any], *, dataset: Optional[CatalogDataset]) -> Any:
@@ -308,7 +302,7 @@ def _absent_nulls(tree: Any, absent: Sequence[Any], *, dataset: Optional[Catalog
         null = Cast(source=Literal(value=None), type_text=typed) if typed is not None else AggCall(
             source=ScalarCall(name="iif", args=(Literal(value=False), key, Literal(value=None))), agg="max")
         pairs.append((key, null))
-    return _replaced(tree, pairs)
+    return _replaced(tree, pairs=pairs)
 
 
 def _settled(tree: Any, *, present: Sequence[Any], keys: Sequence[Any]) -> Any:
@@ -413,7 +407,7 @@ def _source_problem(source: Any, *, strict: bool) -> None:
 
 
 def _stage_source(stage: str, *, names: Sequence[str], keys: Sequence[str]) -> Source:
-    return Source(population=stage, columns=[Column(name=n, value=DottedRef(parts=(stage, k)))
+    return Source(population=stage, columns=[Column(name=n, value=column_ref(stage, name=k))
                                              for n, k in zip(names, keys)])
 
 
@@ -474,7 +468,7 @@ def _metric_columns(dataset: CatalogDataset, *, alias: str) -> List[Column]:
     out = []
     known: Dict[str, bool] = {}
     for m in dataset.measures:
-        ref = DottedRef(parts=(alias, m.name))
+        ref = column_ref(alias, name=m.name)
         if _aggregating_metric(dataset, m.name, known=known):
             out.append(Column(name=m.name, measure=Measure(name=m.name, definition=ref.model_copy(
                 update={"evaluated": True}), dataset=dataset), unlisted=m.hidden))
@@ -814,7 +808,7 @@ class Lowering:
     async def dataset_source(self, dataset: CatalogDataset) -> Source:
         """``dataset`` as a relation: its fields and measures, and the names a native query reaches from it."""
         unlisted, types = _unlisted_fields(dataset), _field_types(dataset)
-        columns = [Column(name=f, value=_column(dataset.name, f), unlisted=f in unlisted,
+        columns = [Column(name=f, value=column_ref(dataset.name, name=f), unlisted=f in unlisted,
                           datatype=types.get(f)) for f in dataset.fields]
         columns += _metric_columns(dataset, alias=dataset.name)
         siblings = next((m.datasets for m in await self.models()
@@ -848,7 +842,7 @@ class Lowering:
     async def spine_source(self) -> Source:
         """The built-in time spine as a relation: its one field, and every dataset reached from it."""
         spine = CatalogDataset(model="", name=TIME_SPINE_DATASET, data_source="", fields=[TIME_SPINE_FIELD])
-        column = Column(name=TIME_SPINE_FIELD, value=DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)))
+        column = Column(name=TIME_SPINE_FIELD, value=column_ref(TIME_SPINE_DATASET, name=TIME_SPINE_FIELD))
         return Source(population=TIME_SPINE_DATASET, dataset=spine, columns=[column],
                       reachable=[d for m in await self.models() for d in m.datasets])
 
@@ -1049,7 +1043,7 @@ class Lowering:
     def over(stage: str, keys: Sequence[str]) -> Dict[str, Any]:
         """A native entry reading every column of ``stage``."""
         return Native(population=stage, distinct=False, dimensions=[
-            {"field": text_of(DottedRef(parts=(stage, k))), "alias": k} for k in keys]).dump()
+            {"field": text_of(column_ref(stage, name=k)), "alias": k} for k in keys]).dump()
 
     def combined(self, entry: Dict[str, Any], *, names: List[str], keys: List[str], query: SqlQuery,
                  top: bool) -> Lowered:
@@ -1212,9 +1206,9 @@ class _SelectLowering:
         stage = self.owner.stage(native)
         alias = self.owner.tuple_alias()
         operand = _Operand(name=stage, alias=alias, columns=[
-            c.model_copy(update={"value": DottedRef(parts=(alias, k)), "alias": alias, "outer": True})
+            c.model_copy(update={"value": column_ref(alias, name=k), "alias": alias, "outer": True})
             for c, k in zip(columns, keys)])
-        return Tuples(operand=operand, keys=[(DottedRef(parts=(alias, k)), OuterRef(value=c.value, written=c.name))
+        return Tuples(operand=operand, keys=[(column_ref(alias, name=k), OuterRef(value=c.value, written=c.name))
                                              for c, k in zip(columns, keys)])
 
     @property
@@ -1252,7 +1246,7 @@ class _SelectLowering:
             raise SubqueryShapeError(construct=construct,
                                      reason=f"a fill query returns one column, this returns {len(source.columns)}")
         stage, keys = self.owner.materialized(source, operator=WITH_FILL)
-        return DottedRef(parts=(stage, keys[0]))
+        return column_ref(stage, name=keys[0])
 
     async def names_metric(self, parts: Tuple[str, ...]) -> bool:
         """Whether dotted ``parts`` end in an aggregating metric of the dataset named before it: one this query's
@@ -2193,7 +2187,7 @@ class _SelectLowering:
                 taken.add(fresh.casefold())
                 pairs.append((Ref(name=item.native), Ref(name=fresh)))
                 finals[id(item)], item.native = item.native, fresh
-        return [_replaced(f, pairs) for f in filters] if pairs else filters, finals
+        return [_replaced(f, pairs=pairs) for f in filters] if pairs else filters, finals
 
     def projected(self, native: Native, *, finals: Dict[int, str]) -> Native:
         """``native`` as a stage, read back as the select items in order (each under its alias of ``finals``, if any),
@@ -2202,13 +2196,13 @@ class _SelectLowering:
         stage, names = self.staged(native)
         out = Native(population=stage, distinct=self.select.distinct)
         for item in self.items:
-            field = DottedRef(parts=(stage, names[_position(native, item)]))
+            field = column_ref(stage, name=names[_position(native, item)])
             carried = _Item(name=item.name, text=item.text, alias=item.alias, tree=field, kind="value", key=item.key,
                             native=finals.get(id(item), item.native))
             self.add_entry(out, carried, metric=False)
             item.tree, item.entry, item.index, item.native = field, carried.entry, carried.index, carried.native
         for alias, _outer in self.correlated:
-            out.dimensions.append({"field": text_of(DottedRef(parts=(stage, alias))), "alias": alias})
+            out.dimensions.append({"field": text_of(column_ref(stage, name=alias)), "alias": alias})
         return out
 
     def key_alias(self, inner: Any, *, hidden: List[Tuple[Any, _Item]]) -> str:
@@ -2228,7 +2222,7 @@ class _SelectLowering:
         for item in self.items:
             if item.kind == "value" and item.partitioned and id(item) not in self.named_keys:
                 item.kind = "aggregate"
-            loose = _loose_fields(item, keys)
+            loose = _loose_fields(item=item, keys=keys)
             if item.kind == "aggregate":
                 if loose:
                     self.owner.reading(loose[0], _SELECT, "a field outside an aggregate must be a grouping key",
@@ -2322,22 +2316,22 @@ class _SelectLowering:
         ``OFFSET``, read as ``columns`` (name, key)."""
         ranked = Native(population=stage, distinct=False)
         for _name, key in columns:
-            ranked.dimensions.append({"field": text_of(DottedRef(parts=(stage, key))), "alias": key})
+            ranked.dimensions.append({"field": text_of(column_ref(stage, name=key)), "alias": key})
         number = self.owner.key()
         window = WindowCall(function=ScalarCall(name="row_number", args=()),
-                            partition=tuple(DottedRef(parts=(stage, k)) for k in partition),
-                            order=tuple(OrderItem(value=DottedRef(parts=(stage, key)), descending=descending,
+                            partition=tuple(column_ref(stage, name=k) for k in partition),
+                            order=tuple(OrderItem(value=column_ref(stage, name=key), descending=descending,
                                                   nulls=nulls or ("first" if descending else "last"))
                                         for key, descending, nulls in order))
         ranked.dimensions.append({"field": text_of(window), "alias": number})
         ranked_stage = self.owner.stage(ranked)
-        rank = DottedRef(parts=(ranked_stage, number))
+        rank = column_ref(ranked_stage, name=number)
         first, limit = _count(self.query.offset) or 0, _count(self.query.limit)
         kept: List[Any] = [Cmp(op=">", left=rank, right=Literal(value=Decimal(first)))]
         if limit is not None:
             kept.append(Cmp(op="<=", left=rank, right=Literal(value=Decimal(first + limit))))
         self.unique = self.unique or (limit is not None and limit <= 1)
-        return Source(population=ranked_stage, columns=[Column(name=n, value=DottedRef(parts=(ranked_stage, k)))
+        return Source(population=ranked_stage, columns=[Column(name=n, value=column_ref(ranked_stage, name=k))
                                                         for n, k in columns], filters=kept)
 
     async def window_order_key(self, native: Native, expr: SqlExpr) -> str:
@@ -2375,12 +2369,12 @@ class _SelectLowering:
                                                 metric=i.kind == "aggregate", measure=i.of_measure)
                                    for i in self.items]
         stage, names = self.staged(native, name=self.stage_name)
-        own = [Column(name=n, value=_column(stage, n)) for n in names]
+        own = [Column(name=n, value=column_ref(stage, name=n)) for n in names]
         if self.native_names:
             return None, Source(population=stage, columns=own)
-        columns = [Column(name=i.name, value=_column(stage, names[_position(native, i)]),
+        columns = [Column(name=i.name, value=column_ref(stage, name=names[_position(native, i)]),
                           datatype=typed(self.source, i.tree)) for i in self.items]
-        columns += [Column(name=alias, value=DottedRef(parts=(stage, alias))) for alias, _ in self.correlated]
+        columns += [Column(name=alias, value=column_ref(stage, name=alias)) for alias, _ in self.correlated]
         return None, Source(population=stage, columns=columns, native=own)
 
     async def raw_stage(self, *, filters: List[Any]) -> Source:
@@ -2401,7 +2395,7 @@ class _SelectLowering:
         columns = []
         for item in self.items:
             if item.measure is None:
-                columns.append(Column(name=item.name, value=_column(stage, names[_position(native, item)]),
+                columns.append(Column(name=item.name, value=column_ref(stage, name=names[_position(native, item)]),
                                       datatype=typed(self.source, item.tree)))
             else:
                 columns.append(Column(name=item.name, measure=carried(item.measure, population=population, onto=stage,
@@ -2456,7 +2450,7 @@ class _SelectLowering:
 
         def qualify(ref: Ref | DottedRef) -> Any:
             if isinstance(ref, Ref) and not ref.evaluated and ref.name in fields:
-                return DottedRef(parts=(dataset.name, ref.name))
+                return column_ref(dataset.name, name=ref.name)
             raise MeasureTypeError(construct=measure, clause=_SELECT,
                                    reason=f"its metric {name!r} reads more than its dataset's fields, so its rows "
                                           "cannot be limited before it is evaluated",
@@ -2807,7 +2801,7 @@ class _Joining:
         hops = (path.relation.alias, *(e.name for e in path.hops))
         listed = _path_list(path, table=table, tree=tree, construct=construct)
         if listed is not None:
-            return self.elements(table, kind=kind, unnest=text_of(DottedRef(parts=(*hops, listed))))
+            return self.elements(table, kind=kind, unnest=text_of(column_ref(*hops, name=listed)))
         alias = self.alias(table.alias.name)
         target = await self.extended(path.target)
         self.owner.claim(target, written=written)
@@ -2829,7 +2823,7 @@ class _Joining:
         """The element column of ``table``, a list's ``UNNEST``."""
         assert table.alias is not None
         written = (table.alias, *table.columns[:1])
-        return Column(name=name, value=_column(alias, name), qualifiers=((table.alias,),), alias=alias,
+        return Column(name=name, value=column_ref(alias, name=name), qualifiers=((table.alias,),), alias=alias,
                       element=".".join(sql_name_text(n.name, quoted=n.quoted) for n in written))
 
     @staticmethod
@@ -2837,7 +2831,7 @@ class _Joining:
                         hidden: Tuple[Tuple[SqlName, ...], ...]) -> List[Column]:
         """``dataset``'s fields and measures as the columns of ``alias``."""
         unlisted, types = _unlisted_fields(dataset), _field_types(dataset)
-        columns = [Column(name=f, value=_column(alias, f), qualifiers=tuple(qualifiers), hidden=hidden,
+        columns = [Column(name=f, value=column_ref(alias, name=f), qualifiers=tuple(qualifiers), hidden=hidden,
                           alias=alias, unlisted=f in unlisted, datatype=types.get(f)) for f in dataset.fields]
         held = {"qualifiers": tuple(qualifiers), "hidden": hidden, "alias": alias}
         return [*columns, *(c.model_copy(update=held) for c in _metric_columns(dataset, alias=alias))]
@@ -2901,7 +2895,7 @@ class _Joining:
             keys = {id(c): c.value.parts[-1] for c in inner.columns if c.measure is None}
         qualifiers = ((alias,),)
         columns = [
-            Column(name=c.name, value=DottedRef(parts=(native_alias, keys[id(c)])), qualifiers=qualifiers,
+            Column(name=c.name, value=column_ref(native_alias, name=keys[id(c)]), qualifiers=qualifiers,
                    hidden=tuple(names), alias=native_alias, datatype=c.datatype) if c.measure is None
             else Column(name=c.name, measure=carried(carried(c.measure, population=inner.population, onto=stage,
                                                              held=held),
@@ -2928,7 +2922,7 @@ class _Joining:
         for field in _measure_reads(inner):
             if field not in held:
                 held[field] = self.owner.key()
-                native.dimensions.append({"field": text_of(DottedRef(parts=(inner.population, field))),
+                native.dimensions.append({"field": text_of(column_ref(inner.population, name=field)),
                                           "alias": held[field]})
         return self.owner.stage(native), keys
 

@@ -101,7 +101,7 @@ class StorageCatalog:
         if model.alias:  # the same relation as through the model holding it
             owner = await self.storage.semantic_model_owner(name, model.data_source) or model.data_source
             model = CatalogModel(name=owner, data_source=model.data_source, datasets=[name])
-        dataset, resolution = await self._reading(name, data_source=model.data_source)
+        dataset, resolution = await self._reading(name=name, data_source=model.data_source)
         peers = await self._source_datasets(model.data_source)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
         model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
@@ -125,7 +125,7 @@ class StorageCatalog:
         return {name: await self.storage.semantic_model_owner(name, data_source) or data_source
                 for name in dict.fromkeys([*(r.to for r in dataset.relationships or []), *related])}
 
-    async def _reading(self, name: str, *, data_source: str) -> Tuple[SlayerDataset, Optional[Resolution]]:
+    async def _reading(self, *, name: str, data_source: str) -> Tuple[SlayerDataset, Optional[Resolution]]:
         """Dataset ``name`` as a statement reads it (a composite resolved), with its resolution if composite."""
         dataset = await self.storage.get_dataset(name, data_source=data_source)
         assert dataset is not None, f"{data_source}.{name} names a dataset storage does not hold"
@@ -166,7 +166,7 @@ class StorageCatalog:
                 "types": {n: CAST_TYPES[t] for n, t in types.items() if n in names and t in CAST_TYPES}}
 
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
-        read, _ = await self._reading(dataset.name, data_source=dataset.data_source)
+        read, _ = await self._reading(name=dataset.name, data_source=dataset.data_source)
         native = DatasetExtension.model_validate(extension)
         peers = await self._source_datasets(dataset.data_source)
         extended = apply_extension_overlay(read, native)

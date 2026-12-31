@@ -62,6 +62,20 @@ async def test_over_a_join(engine: SlayerQueryEngine) -> None:
     assert await _one(engine, 'SELECT min(s."*") AS m FROM orders o JOIN stars s ON o.star_id = s.id') == 5
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ('SELECT DISTINCT stars."*" FROM stars GROUP BY stars."*", stars.id ORDER BY 1', [(2,), (5,), (7,)]),
+    ('SELECT DISTINCT s."*" FROM orders o JOIN stars s ON o.star_id = s.id GROUP BY s."*", o.id ORDER BY 1',
+     [(5,), (7,)]),
+    ('SELECT DISTINCT orders.star_id AS "*" FROM orders GROUP BY orders.star_id, orders.id ORDER BY 1', [(1,), (2,)]),
+    ('WITH t AS (SELECT stars."*", stars.id FROM stars) SELECT a."*", b."*" FROM t a JOIN t b ON a.id = b.id '
+     'ORDER BY 1', [(2, 2), (5, 5), (7, 7)]),
+], ids=["projected_stage", "projected_join", "projected_alias", "joined_stages"])
+async def test_a_stage_column_named_star_stays_a_name(engine: SlayerQueryEngine, text: str,
+                                                      expected: list[tuple[int, ...]]) -> None:
+    rows = [tuple(int(v) for v in row) for row in result_rows(await engine.execute_slayer_sql(text))]
+    assert rows == expected
+
+
 async def test_a_field_named_star_round_trips(engine: SlayerQueryEngine) -> None:
     with strict_round_trip(rows=True):
         await engine.execute({"population": "stars", "metrics": [{"metric": 'min(stars."*")', "alias": "m"}]})

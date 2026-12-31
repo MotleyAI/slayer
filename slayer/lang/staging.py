@@ -64,7 +64,7 @@ def _named_item(select: SqlSelect, *, key: Any, is_column: IsColumn) -> Optional
     items = [i for i in select.items if i.expr is not None]
     if isinstance(key, Ref) and not key.evaluated and not is_column(SqlName(name=key.name, quoted=key.quoted)):
         name = SqlName(name=key.name, quoted=key.quoted)
-        return next((i for i in items if i.alias is not None and _same(name, i.alias)), None)
+        return next((i for i in items if i.alias is not None and _same(name=name, other=i.alias)), None)
     return next((i for i in items if i.expr is not None and i.expr.tree == key), None)
 
 
@@ -165,7 +165,7 @@ class _Restaging:
             name = SqlName(name=tree.name, quoted=tree.quoted)
             if not self.is_column(name):
                 item = next((i for i in self.select.items if i.expr is not None and i.alias is not None
-                             and _same(name, i.alias)), None)
+                             and _same(name=name, other=i.alias)), None)
                 if item is not None:
                     assert item.expr is not None
                     if item.expr.subqueries:
@@ -349,8 +349,8 @@ class _Restaging:
             return False
         name = SqlName(name=tree.name, quoted=tree.quoted)
         named = [n for n in (self.item_name(i) for i in self.select.items) if n is not None]
-        return any(_same(name, n) for n in named) and (not self.is_column(name) or any(
-            i.alias is not None and _same(name, i.alias) for i in self.select.items))
+        return any(_same(name=name, other=n) for n in named) and (not self.is_column(name) or any(
+            i.alias is not None and _same(name=name, other=i.alias) for i in self.select.items))
 
 
 def _same_key(key: Any, other: Any) -> bool:
@@ -359,8 +359,8 @@ def _same_key(key: Any, other: Any) -> bool:
     if a is None or b is None:
         return key == other
     (qualifier, name), (other_qualifier, other_name) = a, b
-    return _same(name, other_name) and (qualifier is None or other_qualifier is None
-                                        or _same(qualifier, other_qualifier))
+    return _same(name=name, other=other_name) and (qualifier is None or other_qualifier is None
+                                                   or _same(name=qualifier, other=other_qualifier))
 
 
 def _column_name(tree: Any) -> Optional[Tuple[Optional[SqlName], SqlName]]:
@@ -372,7 +372,7 @@ def _column_name(tree: Any) -> Optional[Tuple[Optional[SqlName], SqlName]]:
     return None
 
 
-def _same(name: SqlName, other: SqlName) -> bool:
+def _same(*, name: SqlName, other: SqlName) -> bool:
     if name.quoted or other.quoted:
         return name.name == other.name
     return name.name.casefold() == other.name.casefold()

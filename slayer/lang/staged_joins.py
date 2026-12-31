@@ -12,7 +12,7 @@ from slayer.core.errors import AggArgumentError, SlayerSqlColumnError
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, Cte, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable, Ref,
     SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlQuery, SqlSelect, StarSource, TableName, UnnestTable,
-    WindowCall, canonical_metric_text, map_refs, wildcard_ref,
+    WindowCall, canonical_metric_text, column_ref, map_refs, wildcard_ref,
 )
 from slayer.lang.bind import aggregate_expression
 
@@ -305,7 +305,7 @@ class _Rewriter:
                                       "quoted_parts": (False, *ref.quoted_parts) if ref.quoted_parts else ()})
 
     def read(self, name: str, *, evaluated: bool = False) -> DottedRef:
-        return DottedRef(parts=(self.relation, name), quoted_parts=(False, False), evaluated=evaluated)
+        return column_ref(self.relation, name=name, evaluated=evaluated)
 
     def expr(self, expr: SqlExpr, *, outer: bool, grouping: bool = False) -> SqlExpr:
         """``expr`` reading the subquery; ``outer`` (``GROUP BY``, ``HAVING``, ``QUALIFY``, ``ORDER BY``) reads select

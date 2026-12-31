@@ -3836,6 +3836,13 @@ def wildcard_ref(node: Any) -> TypeGuard[DottedRef]:
     return isinstance(node, DottedRef) and node.parts[-1:] == ("*",) and not node.quoted_at(len(node.parts) - 1)
 
 
+def column_ref(*heads: str, name: str, evaluated: bool = False) -> DottedRef:
+    """Column ``name`` of the relation path ``heads``: a name, never the row wildcard."""
+    star = name == "*"
+    return DottedRef(parts=(*heads, name), quoted=star, quoted_parts=(*(False for _ in heads), True) if star else (),
+                     evaluated=evaluated)
+
+
 def leaf_quoted(node: "Ref | DottedRef") -> bool:
     """Whether a ref's last segment was double-quoted."""
     return node.quoted if isinstance(node, Ref) else node.quoted_at(len(node.parts) - 1)

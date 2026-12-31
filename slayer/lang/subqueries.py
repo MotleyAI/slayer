@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from slayer.core.errors import SubqueryShapeError
 from slayer.core.syntax import (
     AggCall, Arith, BoolOp, Cmp, DottedRef, Exists, InSubquery, Literal, Ref, ScalarCall, ScalarSubquery, SelectItem,
-    SqlExpr, SqlQuery, SqlSelect, StarSource, UnaryOp, statement_text, walk_parsed,
+    SqlExpr, SqlQuery, SqlSelect, StarSource, UnaryOp, column_ref, statement_text, walk_parsed,
 )
 from slayer.lang.bind import Binder, OuterRef, Use, text_of
 from slayer.lang.native import Native
@@ -276,7 +276,7 @@ class SubqueryLowering:
         population, ``stage`` left-joined on its keys equal to the host's values (and ``extra``), its tuples' null-safely;
         else over a relationship from the host's correlation fields (and ``extra``) onto them."""
         if not keys:
-            return lambda alias: DottedRef(parts=(stage, alias))
+            return lambda alias: column_ref(stage, name=alias)
         if self.host.source.joined:
             values = [outer.value if isinstance(outer, OuterRef) else outer for _alias, outer in rows.keys]
             return self.joined(stage, keys=keys, values=[*values, *extra], null_safe=rows.null_safe)
@@ -288,17 +288,17 @@ class SubqueryLowering:
                                         "join_type": "left", "cardinality": "many_to_one"})
         population = self.host.source.population
         assert population is not None  # a correlated host reads a relation
-        return lambda alias: DottedRef(parts=(population, name, alias))
+        return lambda alias: column_ref(population, name, name=alias)
 
     def joined(self, stage: str, *, keys: List[str], values: List[Any], null_safe: int) -> Any:
         """``stage`` left-joined onto the host's joined population on each key equal to its value."""
         alias = self.host.owner.tuple_alias()
-        pairs = [f"{text_of(DottedRef(parts=(alias, k)))} {'IS NOT DISTINCT FROM' if i < null_safe else '='} "
+        pairs = [f"{text_of(column_ref(alias, name=k))} {'IS NOT DISTINCT FROM' if i < null_safe else '='} "
                  f"{text_of(v)}" for i, (k, v) in enumerate(zip(keys, values))]
         population = self.host.source.population
         steps = [*population["joins"], {"type": "left", "dataset": stage, "alias": alias, "on": " AND ".join(pairs)}]
         self.host.source = self.host.source.model_copy(update={"population": {**population, "joins": steps}})
-        return lambda name: DottedRef(parts=(alias, name))
+        return lambda name: column_ref(alias, name=name)
 
     def count(self, rows: SubqueryRows) -> Any:
         population = rows.source.population
@@ -397,7 +397,7 @@ class SubqueryLowering:
         f, t = owner.tuple_alias(), owner.tuple_alias()
         pairs = []
         for i, (fk, tk) in enumerate(zip(found_keys, tuple_keys)):
-            a, b = DottedRef(parts=(f, fk)), DottedRef(parts=(t, tk))
+            a, b = column_ref(f, name=fk), column_ref(t, name=tk)
             if i < len(inner):
                 pairs.append(f"{text_of(a)} {'IS NOT DISTINCT FROM' if i < rows.null_safe else '='} {text_of(b)}")
             else:
@@ -406,7 +406,7 @@ class SubqueryLowering:
         counted = Native(population={"dataset": owner.stage(tuples), "alias": t, "joins": [
             {"type": "inner", "dataset": owner.stage(found), "alias": f, "on": " AND ".join(pairs)}]})
         keys = [owner.key() for _ in tuple_keys]
-        counted.dimensions = [{"field": text_of(DottedRef(parts=(t, tk))), "alias": k} for tk, k in zip(tuple_keys, keys)]
+        counted.dimensions = [{"field": text_of(column_ref(t, name=tk)), "alias": k} for tk, k in zip(tuple_keys, keys)]
         n = owner.key()
         counted.metrics = [{"metric": "count(*)", "alias": n}]
         # The operands null-safely, after the null-safe correlation keys and before the others.

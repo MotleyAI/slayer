@@ -11,7 +11,8 @@ from slayer.core.errors import MeasureTypeError, MisplacedConstructError, Slayer
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Ref, RelativeGrain, SqlName,
-    StarSource, TransformCall, WindowCall, canonical_metric_text, map_refs, unreadable_unit, walk_parsed, wildcard_ref,
+    StarSource, TransformCall, WindowCall, canonical_metric_text, column_ref, map_refs, unreadable_unit, walk_parsed,
+    wildcard_ref,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
@@ -94,7 +95,7 @@ def measure_hint(argument: Any) -> str:
     return text_of(map_refs(argument, lambda ref: ref.model_copy(update={"evaluated": True})))
 
 
-def _rebuilt(heads: Tuple[str, ...], names: Sequence[SqlName], *, evaluated: bool = False) -> DottedRef:
+def _rebuilt(*, heads: Tuple[str, ...], names: Sequence[SqlName], evaluated: bool = False) -> DottedRef:
     """``heads`` (unquoted) then ``names``, each name's quoted flag kept."""
     flags = (*(False,) * len(heads), *(n.quoted for n in names))
     return DottedRef(parts=(*heads, *(n.name for n in names)), quoted=any(flags), quoted_parts=flags,
@@ -299,7 +300,7 @@ class Binder:
                 raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")
             return FillKey(key=bound, values=await self.fills(key.values))
         field = bound.value if isinstance(bound, DateTrunc) else bound
-        if field == DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)):
+        if field == column_ref(TIME_SPINE_DATASET, name=TIME_SPINE_FIELD):
             return bound  # a spine bucket: natively filled within the spine's bounds
         if any(isinstance(n, DottedRef) and not n.evaluated for n in walk_parsed(bound)):
             return FillKey(key=bound)
@@ -546,7 +547,7 @@ class Binder:
                      enclosing: Optional[str]) -> Any:
         """A relationship path beyond a joined relation's alias."""
         self.reading(written, self.clause, _PATH_READING, None)
-        path = _rebuilt((alias,), rest)
+        path = _rebuilt(heads=(alias,), names=rest)
         if enclosing is None:
             use.fields.append((written, path))
         return path
@@ -559,7 +560,7 @@ class Binder:
         head = next((n for n in dataset.paths if same_name(rest[0], n)), None)
         if head is None:
             return None
-        return _rebuilt((dataset.name, head), rest[1:], evaluated=True)
+        return _rebuilt(heads=(dataset.name, head), names=rest[1:], evaluated=True)
 
     def _through_composite(self, node: Ref | DottedRef, *, rest: Tuple[SqlName, ...]) -> Ref | DottedRef:
         """``node`` spelled from the composite it is read from when its head names one of the composite's members or
@@ -608,7 +609,7 @@ class Binder:
         heads = [*self.source.reachable, *(dataset.fields if dataset is not None else [])]
         if qualifier is not None and (len(names) == len(qualifier) + 1
                                       or any(same_name(names[len(qualifier)], n) for n in heads)):
-            return _rebuilt((self.source.population,), names[len(qualifier):])
+            return _rebuilt(heads=(self.source.population,), names=names[len(qualifier):])
         if qualifier is None:
             refuse_hidden(self.source, names, written=written)
         if qualifier is None and any(same_name(names[0], n) for n in self.source.reachable):
@@ -657,7 +658,7 @@ class Binder:
         if head is None:
             raise self.unknown(written, name=rest[-1].name, names=names)
         self.reading(written, self.clause, _PATH_READING, None)
-        path = _rebuilt((dataset.name, head), rest[1:])
+        path = _rebuilt(heads=(dataset.name, head), names=rest[1:])
         if enclosing is None:
             use.fields.append((written, path))
         return path
