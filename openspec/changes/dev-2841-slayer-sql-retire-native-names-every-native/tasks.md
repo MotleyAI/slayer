@@ -31,7 +31,7 @@
 
 ## 4. Plain aggregates
 
-- [ ] 4.1 Refuse a plain aggregate whose argument reads a path, in any `FROM`, before any database is read, placed and fixed as `lang/measures` states; no `SELECT` is restated over raw rows for a path. Verify: tests 1.3 with the database sealed.
+- [x] 4.1 Refuse a plain aggregate whose argument reads a path, in any `FROM`, before any database is read, placed and fixed as `lang/measures` states; no `SELECT` is restated over raw rows for a path. Verify: tests 1.3 with the database sealed.
 - [x] 4.3 Withdrawn by decision 2 (2026-12-31): no path warning.
 - [x] 4.4 A path a subquery selects is that subquery's column: stop merging it back into the native aggregate. Verify: the subquery scenario returns `(open 7, paid 7, void 2)`.
 
@@ -58,13 +58,13 @@
 - [x] 8.1 `tests/_slayer_sql_roundtrip.py`: compare against the JSON-reloaded query; run the converted side through `_engine_queries`. Verify: `test_slayer_sql_repeated_rows` under the harvest loses its `_r1` / `_r2` label differences.
 - [x] 8.2 The harvest skips a query carrying runtime-only row filters, and its dry runs emit no telemetry spans. Verify: `tests/test_query_row_filters.py` and `tests/gql/test_otel.py::test_two_root_fields_are_two_queries_under_one_request` pass under the harvest.
 - [x] 8.3 Guard the spies in `tests/_inferred_host_fixtures.py` (`observing`) and `tests/test_law_stage_dataset_parity.py` (`readings`) with `harvesting_now()`, as `tests/_dev2000_fixtures.py:106` does. Verify: both files pass under the harvest, save the three composite `EXTEND` cases and the two set-query cases, which then show as DEV-2945 and DEV-2570.
-- [ ] 8.4 Update the workflow comment and the law's exception list to DEV-2570, DEV-2945 and DEV-2961. Verify: no mention of DEV-2571, DEV-2572, DEV-2573 in `tests/` or `.github/`.
+- [x] 8.4 Update the workflow comment and the law's exception list to DEV-2570, DEV-2945 and DEV-2961. Verify: no mention of DEV-2571, DEV-2572, DEV-2573 in `tests/` or `.github/`.
 - [ ] 8.5 PROBE FIRST: find why harvest shard 4 crashes its workers locally (two runs on `6d2f81183`, with 6 and with 3 workers). Then give `.github/workflows/slayer-sql-harvest.yml` enough shards or time that every shard uploads its report. Verify: a `workflow_dispatch` run with four (or more) JUnit artifacts.
 
 ## 9. Docs, the SQL-flavour surface, architecture
 
 - [x] 9.1 `architecture/system.arc42.md` Principle 13: apply the approved wording of design.md decision 13 verbatim. Verify: `poetry run la-arch-check`.
-- [ ] 9.2 `slayer/help/content/sql/00_sql_queries.md`: "Paths and joins" states one rule (an aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`), with one example of `AGG` over a path and one of the `UNNEST` form; no query-object term; the page no longer than today. Re-run every example. Verify: the `mcp/flavours` text and example tests; no wording test added.
+- [x] 9.2 `slayer/help/content/sql/00_sql_queries.md`: "Paths and joins" states one rule (an aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`), with one example of `AGG` over a path and one of the `UNNEST` form; no query-object term; the page no longer than today. Re-run every example. Verify: the `mcp/flavours` text and example tests; no wording test added.
 - [ ] 9.3 `slayer/help/content/json/08_sql_queries.md`, `docs/interfaces/slayer-sql.md` (names, measures, settings, the shortcuts table), `docs/interfaces/pg-facade.md`, `docs/concepts/ontologies.md`: drop the flag, state the one reading, add an entry under `docs/upgrading/` for the changed plain aggregate. Verify: `tests/test_docs_guards.py` and `tests/test_doc_examples.py`.
 - [x] 9.4 A stored statement carrying the flag that no longer converts to its stored JSON shows the existing "save the statement again" warning on `inspect` and `search`. Verify: a scenario test.
 
@@ -73,4 +73,4 @@
 - [ ] 10.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `poetry run la-arch-check`, the local test scope. Verify: all green.
 - [ ] 10.2 Run the harvest over the files this change names and compare with the 2026-12-30 baseline (shard 1: 242 failures, shard 2: 530, shard 3: 349). Verify: what remains is set-query printing, DEV-2945's six and the fill refusal of DEV-2961; anything else is reported before the PR.
 - [ ] 10.3 Hand the build to the evals session for the `slayer-sql` profile, tune and hold-out, and compare passes and tokens per task with DEV-2916's last run. If either is worse, STOP and report both numbers. Verify: the numbers quoted in the PR.
-- [ ] 10.4 After the PR: comment on DEV-2926 adding the to-many plain aggregate as a case, if not done at plan time. Verify: the comment exists.
+- [x] 10.4 After the PR: comment on DEV-2926 adding the to-many plain aggregate as a case, if not done at plan time. Verify: the comment exists.
