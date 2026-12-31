@@ -26,7 +26,7 @@ When the MCP `query` tool is called without a `limit`, the response SHALL contai
 
 ### Requirement: Explicit limit is trusted verbatim
 
-When the caller passes an explicit `limit`, the MCP layer SHALL return the rows as executed, with no response-side truncation to a row count and no row-cap truncation notice — regardless of how many rows come back, including `explain` plan rows — subject only to Requirement: A response is capped at 20,000 characters.
+When the caller passes an explicit `limit`, the MCP layer SHALL return the rows as executed, with no response-side truncation to a row count and no row-cap truncation notice — regardless of how many rows come back — subject only to Requirement: A response is capped at 20,000 characters. An `explain` plan is returned whole (Requirement: An explain plan and a dry run are never cut).
 
 #### Scenario: Explicit limit honored
 
@@ -45,7 +45,7 @@ When the caller passes an explicit `limit`, the MCP layer SHALL return the rows 
 
 #### Scenario: Explain with explicit limit untouched
 
-- WHEN `query` runs with `explain=True` and an explicit `limit`, and the plan has more rows than the limit, within 20,000 characters
+- WHEN `query` runs with `explain=True` and an explicit `limit`, and the plan has more rows than the limit
 - THEN all plan rows are returned and no truncation notice appears
 
 ### Requirement: Cap push-down into the generated query
@@ -107,22 +107,8 @@ The truncation notice SHALL state the returned row count, say that more rows exi
 
 #### Scenario: A size cut states the total
 
-- WHEN a statement with `LIMIT 1000` returns 1000 rows and the reply is cut to fit 20,000 characters, in each format and with `explain=True`
+- WHEN a statement with `LIMIT 1000` returns 1000 rows and the reply is cut to fit 20,000 characters, in each format
 - THEN the one truncation notice comes last and states the rows shown and the total of 1000
-
-### Requirement: Explain plan rows capped without a limit
-
-When `query` runs with `explain=True` and no `limit`, the returned plan rows SHALL be subject to the same 20-row cap and notice. `dry_run` output SHALL never carry a truncation notice.
-
-#### Scenario: Large explain plan capped
-
-- WHEN `explain=True` without `limit` yields a plan of more than 20 rows
-- THEN 20 plan rows are returned with a truncation notice
-
-#### Scenario: Dry run unaffected
-
-- WHEN `dry_run=True`
-- THEN the response contains the SQL and never a truncation notice
 
 ### Requirement: Multi-stage list form capped by the root stage's limit only
 
@@ -154,8 +140,8 @@ whose outermost query sets no `LIMIT` or `FETCH` SHALL reply with at most 20 row
 to 21, and a reply cut short SHALL carry the truncation notice (Requirement: Truncation notice content and rendering)
 whose hint says to add a `LIMIT` to the statement. A statement's own row limit SHALL be trusted verbatim, with no
 response-side cut to a row count and no row-cap notice, subject only to Requirement: A response is capped at 20,000
-characters. A `DESCRIBE` and an explain plan SHALL be capped the same way; a dry run SHALL never carry the notice. The
-tool SHALL NOT read or rewrite the statement's text to apply the cap.
+characters. A `DESCRIBE` SHALL be capped the same way; an explain plan and a dry run SHALL never be cut nor carry the
+notice. The tool SHALL NOT read or rewrite the statement's text to apply the cap.
 
 #### Scenario: A statement without a limit
 - **WHEN** `query` is called with `sql="SELECT id FROM t ORDER BY id"`, `t` a dataset of 30 rows, and again with `dry_run=true`
@@ -166,13 +152,13 @@ tool SHALL NOT read or rewrite the statement's text to apply the cap.
 - **THEN** the reply holds 25 rows and no truncation notice
 
 ### Requirement: A response is capped at 20,000 characters
-Every reply of the MCP `query` tool SHALL be at most 20,000 characters, after the row cap of this capability, apart from
-the SQL or plan that `explain` or `show_sql` prints, which is never cut: for a native query or a statement, with or
+Every reply of the MCP `query` tool that returns data rows SHALL be at most 20,000 characters, after the row cap of this
+capability, apart from the SQL that `show_sql` prints, which is never cut: for a native query or a statement, with or
 without an explicit limit, in every output format. When the reply holding every row would be longer, the tool SHALL drop whole rows from the
 end, keeping the rows' order, until the reply with its truncation notice fits; when even the reply with no rows does
 not fit, it SHALL return no rows and the notice. The notice SHALL say the reply is capped at 20,000 characters and
 give the fix: aggregate, bucket the time, select fewer columns, or page with `OFFSET` for a statement and `offset` for a
-native query. A dry run SHALL never be cut. REST and the other surfaces SHALL be unchanged.
+native query. An explain reply and a dry run SHALL never be cut. REST and the other surfaces SHALL be unchanged.
 
 #### Scenario: An explicit limit over the ceiling
 - **WHEN** `query` runs a statement ending `LIMIT 1000` whose 1000 rows render to more than 20,000 characters, in each of `markdown`, `csv` and `json`
@@ -191,9 +177,26 @@ native query. A dry run SHALL never be cut. REST and the other surfaces SHALL be
 - **THEN** the reply holds fewer than 20 rows and one truncation notice saying more rows exist
 
 #### Scenario: Fixed content over the ceiling
-- **WHEN** `explain=True` or `show_sql=True` prints more than 20,000 characters before any row
+- **WHEN** `show_sql=True` prints more than 20,000 characters before any row
 - **THEN** the reply holds no rows and the truncation notice
 
 #### Scenario: Dry run unaffected by the ceiling
 - **WHEN** `dry_run=True` prints SQL longer than 20,000 characters
 - **THEN** the reply is the whole SQL and carries no truncation notice
+
+### Requirement: An explain plan and a dry run are never cut
+A reply of the `query` tool with `explain=True` or `dry_run=True` SHALL hold the whole plan or SQL, for a native query
+or a statement, with or without a limit, in every output format, and SHALL never carry a truncation notice. The SQL
+they show SHALL carry the pushed limit as Requirement: Cap push-down into the generated query requires.
+
+#### Scenario: A large explain plan
+- **WHEN** `explain=True` without `limit` yields a plan of more than 20 rows
+- **THEN** every plan row is returned and no truncation notice appears
+
+#### Scenario: An explain plan over the ceiling
+- **WHEN** `explain=True` prints a plan longer than 20,000 characters
+- **THEN** the reply holds the whole plan and no truncation notice
+
+#### Scenario: Dry run unaffected
+- **WHEN** `dry_run=True`
+- **THEN** the response contains the SQL and never a truncation notice

@@ -44,6 +44,9 @@ class _Catalog:
     async def check_call(self, name: str, *, data_source: Optional[str]) -> None:
         return None
 
+    async def granularities(self, data_source: str) -> List[str]:
+        return []
+
 
 async def _convert(text: str):
     return await convert_statement(parse_statement(text), resolver=_Catalog(), conformance=Conformance.SLAYER)
