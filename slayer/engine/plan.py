@@ -25,7 +25,7 @@ from slayer.core.relationship_walker import observe_traversals
 from slayer.core.statement_memo import memoised
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.enums import DataType, TypeKind
-from slayer.core.warnings import AbsentValueWarning
+from slayer.core.warnings import AbsentValueWarning, stage_label
 from slayer.core.keys import FieldKey, KeyPath, LiteralKey
 from slayer.core.errors import SetOperationError, UnknownReferenceError
 from slayer.core.query import (
@@ -660,12 +660,7 @@ class _StagePlanner:
     def _spelled(self, query: SlayerQuery, *, single: bool) -> Generator[List[Any], None, None]:
         """The stale spellings met while planning ``query``, each labelled by its stage."""
         display = self.state.displays.get(query.name) if query.name else None
-        if display:
-            label = display.label
-        elif query.name:
-            label = f"stage {query.name!r}"
-        else:
-            label = f"stages[{len(self.state.planned)}]"
+        label = display.label if display else stage_label(name=query.name, index=len(self.state.planned))
         with collect_stale_spellings() as spellings, staged_refusals(self._refusal_stage(query)):
             if single:
                 yield spellings

@@ -25,8 +25,14 @@ async def _column_refusal(engine: SlayerQueryEngine, text: str, *, name: str) ->
 
 @MODULE_LOOP
 async def test_a_list_fields_element_spelling(lists: SlayerQueryEngine) -> None:
-    shown = await _column_refusal(lists, "SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1",
-                                  name="tags.value")
+    response = await run(lists, "SELECT tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1")
+    assert sorted((r["tag"], r["n"]) for r in response.data) == [("a", 1), ("b", 2), ("c", 1)]
+
+
+@MODULE_LOOP
+async def test_a_list_fields_other_member(lists: SlayerQueryEngine) -> None:
+    shown = await _column_refusal(lists, "SELECT tags.item AS tag, COUNT(*) AS n FROM customers GROUP BY 1",
+                                  name="tags.item")
     assert "list" in shown, shown
     assert "CROSS JOIN UNNEST(tags)" in shown, shown
 
