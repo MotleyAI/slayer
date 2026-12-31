@@ -144,6 +144,8 @@ WHERE order_total > {floor} GROUP BY status ORDER BY status
 WITH (variables = (floor = 50));
 ```
 
+A saved query takes its variables the same way: end the statement that reads it with `WITH (variables = (...))`.
+
 | status | orders |
 |--------|--------|
 | cancelled | 178 |
@@ -211,6 +213,7 @@ The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed v
 | `o.status` | A column of the `FROM` item with alias `o`. An alias hides the table's own name. |
 | `stores.name` | A field of a related dataset. It works when either dataset has the relationship. In a join, it reads from the one table related to `stores`. Not under `ossie`. |
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
+| `AS limit` | After `AS`, any keyword but `with` is an alias. Read it back in quotes: `ORDER BY "limit"`. |
 
 A dataset outside any named semantic model is in a model named after its datasource.
 
@@ -369,6 +372,9 @@ query in a subquery's `FROM`. The path can start at a dataset that such a table 
 
 It joins with `CROSS JOIN`, `JOIN … ON` or `LEFT JOIN … ON`. Several arguments, `WITH ORDINALITY` and a literal list are
 not supported yet.
+
+`tags.value` also reads a list's elements, without repeating rows: beside it `COUNT(*)` counts rows, where after
+`UNNEST` it counts elements. It is not read under `ossie`.
 
 **Values** in `WITH (…)` are `'text'`, numbers, `TRUE`, `FALSE`, `NULL`, lists `[…]` and maps `(k = v, …)`.
 

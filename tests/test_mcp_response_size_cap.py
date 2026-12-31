@@ -20,6 +20,7 @@ from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from slayer.mcp.server import create_mcp_server
 from slayer.storage.sqlite_conn import transaction
 from slayer.storage.yaml_storage import YAMLStorage
+from tests._list_fix_fixtures import list_engine
 
 CEILING = 20_000
 WIDE_ROWS = 1000
@@ -27,6 +28,16 @@ FORMATS = ("markdown", "csv", "json")
 STATEMENT = f"SELECT id, txt FROM wide ORDER BY id LIMIT {WIDE_ROWS}"
 NATIVE = {"population": "wide", "dimensions": ["wide.id", "wide.txt"], "limit": WIDE_ROWS}
 LONG_SQL = "SELECT '" + "x" * 25_000 + "' AS pad"
+#: The engine method each flavour's ``query`` tool runs.
+ENGINE_METHOD = {"json": "execute", "sql": "execute_slayer_sql"}
+#: Each flavour's query, with its own limit and with none.
+LIMITED = {"json": {"query": NATIVE}, "sql": {"sql": STATEMENT}}
+UNLIMITED = {"json": {"query": {"population": "wide", "dimensions": ["wide.id", "wide.txt"]}},
+             "sql": {"sql": "SELECT id, txt FROM wide ORDER BY id"}}
+#: On the list fixture (DuckDB): a query whose plan prints more than 20,000 characters.
+BIG_PLAN = {"json": {"query": {"population": "customers", "dimensions": ["customers.tags.value"],
+                               "metrics": [{"metric": "count(customers.*)", "alias": "n"}]}},
+            "sql": {"sql": "SELECT customers.tags.value AS tag, COUNT(*) AS n FROM customers GROUP BY 1"}}
 
 
 def _text(i: int, width: int) -> str:
@@ -69,11 +80,11 @@ def _canned(rows: int, *, sql: str = "SELECT 1", width: int = 40) -> SlayerRespo
                           columns=["wide.id", "wide.txt"], sql=sql)
 
 
-def _patch_execute(monkeypatch: pytest.MonkeyPatch, response: SlayerResponse) -> None:
+def _patch_execute(monkeypatch: pytest.MonkeyPatch, response: SlayerResponse, *, method: str = "execute") -> None:
     async def fake_execute(self: Any, *args: Any, **kwargs: Any) -> SlayerResponse:
         return response.model_copy(deep=True)
 
-    monkeypatch.setattr(SlayerQueryEngine, "execute", fake_execute)
+    monkeypatch.setattr(SlayerQueryEngine, method, fake_execute)
 
 
 class Reply:
@@ -167,13 +178,11 @@ async def test_both_caps_in_every_format(servers: dict[str, Any], fmt: str) -> N
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
-@pytest.mark.parametrize("argument", ["show_sql", "explain"])
 async def test_fixed_content_over_the_ceiling(servers: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
-                                              argument: str, fmt: str) -> None:
+                                              fmt: str) -> None:
     _patch_execute(monkeypatch, _canned(5, sql=LONG_SQL))
-    text = await _call(servers["json"], query={**NATIVE, "limit": 5}, format=fmt, **{argument: True})
-    after = "Query Plan:\n" if argument == "explain" else f"{LONG_SQL}\n\n"
-    reply = Reply(text, fmt, after=after)
+    text = await _call(servers["json"], query={**NATIVE, "limit": 5}, format=fmt, show_sql=True)
+    reply = Reply(text, fmt, after=f"{LONG_SQL}\n\n")
     assert reply.ids == []
     assert "20,000" in reply.notice or "20000" in reply.notice, reply.notice
     if fmt == "json":
@@ -189,11 +198,43 @@ async def test_a_dry_run_is_never_cut(servers: dict[str, Any], monkeypatch: pyte
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
-async def test_a_size_cut_with_explain_states_the_total(servers: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
-                                                        fmt: str) -> None:
-    _patch_execute(monkeypatch, _canned(WIDE_ROWS))
-    text = await _call(servers["json"], query=NATIVE, explain=True, format=fmt)
-    _assert_size_cut(Reply(text, fmt, after="Query Plan:\n"), page="offset")
+@pytest.mark.parametrize("flavour", ["json", "sql"])
+async def test_a_dry_run_is_never_cut_in_any_format(servers: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+                                                    flavour: str, fmt: str) -> None:
+    _patch_execute(monkeypatch, SlayerResponse(data=[], columns=[], sql=LONG_SQL), method=ENGINE_METHOD[flavour])
+    text = await _call(servers[flavour], dry_run=True, format=fmt, **UNLIMITED[flavour])
+    assert LONG_SQL.replace('"', '\\"') in text or LONG_SQL in text
+    assert "truncated" not in text
+    assert "20,000" not in text
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("canned", [_canned(WIDE_ROWS), _canned(5, sql=LONG_SQL)], ids=["long plan", "long sql"])
+@pytest.mark.parametrize("asked", [LIMITED, UNLIMITED], ids=["limit", "no limit"])
+@pytest.mark.parametrize("flavour", ["json", "sql"])
+async def test_an_explain_reply_is_never_cut(servers: dict[str, Any], monkeypatch: pytest.MonkeyPatch, flavour: str,
+                                             asked: dict[str, dict[str, Any]], canned: SlayerResponse,
+                                             fmt: str) -> None:
+    _patch_execute(monkeypatch, canned, method=ENGINE_METHOD[flavour])
+    text = await _call(servers[flavour], explain=True, format=fmt, **asked[flavour])
+    reply = Reply(text, fmt, after="Query Plan:\n")
+    assert len(text) > CEILING
+    assert reply.ids == list(range(1, len(canned.data) + 1))
+    assert reply.warnings == []
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("flavour", ["json", "sql"])
+async def test_a_real_plan_over_the_ceiling_is_whole(tmp_path: Path, flavour: str, fmt: str) -> None:
+    async with list_engine(tmp_path) as engine:
+        server = create_mcp_server(storage=engine.storage, flavor=flavour)
+        try:
+            text = await _call(server, explain=True, format=fmt, **BIG_PLAN[flavour])
+        finally:
+            await getattr(server, "_slayer_engine").aclose()
+    assert len(text) > CEILING
+    assert "truncated" not in text
+    assert [ln for ln in text.splitlines() if "20,000" in ln or "20000" in ln] == []
 
 
 def test_total_rows_round_trips_through_the_union() -> None:

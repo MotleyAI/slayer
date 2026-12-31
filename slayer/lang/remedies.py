@@ -8,10 +8,13 @@ from typing import Any, Optional, Tuple
 
 from slayer.core.errors import (
     DistinctDimensionValuesError, QueryPart, QueryTypeError, Remedy, RemedyKind, RemedyReference, RepeatedRowsError,
-    SlayerError, remedies_text,
+    SlayerError, VariableError, remedies_text,
 )
 from slayer.core.syntax import DottedRef, Ref, canonical_metric_text, map_refs, parse_expr, statement_text
-from slayer.core.warnings import RepeatedRowsWarning, SemiJoinPushedWarningPayload, WholeListWarning
+from slayer.core.warnings import (
+    DICE_SLICE_HINT, AbsentValueWarning, BroadcastGrainWarningPayload, DegenerateReaggregationWarningPayload,
+    RepeatedRowsWarning, SemiJoinPushedWarningPayload, WholeListWarning, stage_label,
+)
 from slayer.lang.lower import Conversion
 from slayer.lang.native import WrittenPart
 from slayer.lang.staged_joins import naked_aggregates
@@ -96,6 +99,13 @@ _SQL_LIST_REMEDIES: dict[RemedyKind, Callable[[Remedy, str], str]] = {
     RemedyKind.LIST_ARGUMENT: lambda r, e: f"Pass its elements: {_unnest(r, e)}, then pass {e}; or use contains / length.",
     RemedyKind.LIST_ORDER_KEY: lambda r, e: (f"Order by a scalar field, by length({_subject(r)}), or by its elements: "
                                              f"{_unnest(r, e)}, then order by {e}."),
+    RemedyKind.RAW_ROWS_LIST: lambda r, e: f"Read its elements as rows: {_unnest(r, e)}, then read {e}; or {_RAW_ROWS}.",
+}
+
+#: A refusal's summary in a statement's terms, by the remedy it carries.
+_SQL_SUMMARIES: dict[RemedyKind, Callable[[Remedy], str]] = {
+    RemedyKind.RAW_ROWS_LIST: lambda r: (f"A row-level read of the elements of the list {_subject(r)} would repeat the "
+                                         f"rows it is read beside."),
 }
 
 
@@ -138,21 +148,66 @@ def _named_part(entry: QueryPart, conversion: Conversion) -> Optional[WrittenPar
     return found[0] if len(found) == 1 else None
 
 
+_STATEMENT = "the statement"
+#: The entry lists a select item lowers to.
+_ITEM_KINDS = ("dimensions", "time_dimensions", "metrics")
+_PER_HINT = "add a finer PER (<key>) to the inner aggregate so the outer aggregation combines across distinct cells"
+
+
 def warning_in_sql(warning: Any, conversion: Conversion) -> Any:
-    """``warning``, on a native query of ``conversion``, in the statement's terms: a repeated-rows warning restated,
-    a whole-list one reading the elements with ``UNNEST``, a pushed filter named as written."""
+    """``warning``, on a native query of ``conversion``, in the statement's terms: its place a statement part, its
+    metric as the statement names it, its fix as a statement writes it."""
     if isinstance(warning, RepeatedRowsWarning):
-        return repeated_rows_in_sql(warning, conversion)
+        restated = repeated_rows_in_sql(warning, conversion)
+        return restated if restated is not warning else warning.model_copy(update={"location": _STATEMENT})
     if isinstance(warning, WholeListWarning):
         shown = _field_written(warning.list, conversion=conversion, stage=None, entry=None)
         element = conversion.element
         return warning.model_copy(update={"list": shown, "elements": element,
                                           "elements_from": f"CROSS JOIN UNNEST({shown}) AS {element}"})
+    if isinstance(warning, AbsentValueWarning):
+        written = conversion.written(warning.part) if warning.part is not None else None
+        return warning.at(written if written is not None else _STATEMENT)
+    if "location" not in type(warning).model_fields:
+        return warning
+    return warning.model_copy(update=_placed(warning=warning, conversion=conversion))
+
+
+def _placed(*, warning: Any, conversion: Conversion) -> dict[str, Any]:
+    """The fields of located ``warning`` a statement of ``conversion`` words otherwise."""
+    index = next((i for i, q in enumerate(conversion.queries)
+                  if stage_label(name=q.get("name"), index=i) == warning.location), None)
+    stage = conversion.queries[index].get("name") if index is not None else None
+    final = index is not None and index == len(conversion.queries) - 1
+    items = [p for p in conversion.parts if p.kind in _ITEM_KINDS and p.stage == (None if final else stage)]
+    named = {p.native: p.text for p in items if p.native is not None} if index is not None else {}
+    metrics = [m for m in (getattr(warning, "metric", None), *getattr(warning, "metrics", [])) if m is not None]
+    update: dict[str, Any] = {"location": _item_place(items=items, metrics=metrics) if final else conversion.places.get(
+        stage or "", _STATEMENT)}
+    if getattr(warning, "metric", None) in named:
+        update["metric"] = named[warning.metric]
+    if hasattr(warning, "metrics"):
+        update["metrics"] = [named.get(m, m) for m in warning.metrics]
     if isinstance(warning, SemiJoinPushedWarningPayload):
         written = {p.text for p in conversion.parts if p.kind == "filters" and p.native == warning.filter_text}
+        update["restricted"] = "the statement's rows"
         if len(written) == 1:
-            return warning.model_copy(update={"filter_text": written.pop()})
-    return warning
+            update["filter_text"] = written.pop()
+    elif isinstance(warning, BroadcastGrainWarningPayload):
+        update["hint"] = DICE_SLICE_HINT
+    elif isinstance(warning, DegenerateReaggregationWarningPayload):
+        update["hint"] = _PER_HINT
+    return update
+
+
+def _item_place(*, items: list[WrittenPart], metrics: list[str]) -> str:
+    """The select item among ``items`` that alone carries the one warned metric of ``metrics``, else the statement."""
+    warned = [p for p in items if p.native in metrics]
+    if len(metrics) != 1 or len(warned) != 1:
+        return _STATEMENT
+    written = warned[0].expression or warned[0].text
+    alone = sum(1 for p in items if (p.expression or p.text) == written) == 1
+    return f"select item {warned[0].text!r}" if alone else _STATEMENT
 
 
 def _written_aggregate(native: str, *, part: WrittenPart, entry: Optional[dict]) -> str:
@@ -186,7 +241,9 @@ def in_sql(error: QueryTypeError, conversion: Conversion) -> QueryTypeError:
         text=_written(ref, conversion=conversion, stage=stage, entry=entry), conversion=conversion))
                 for r in getattr(error, "remedies", [])]
     fix = remedies_text(remedies, lambda r: remedy_sql(r, element=conversion.element)) if remedies else error.suggestion
-    return error.restated(location=place, suggestion=fix, summary=_respelled(text=error.summary, conversion=conversion))
+    summary = next((_SQL_SUMMARIES[r.kind](r) for r in remedies if r.kind in _SQL_SUMMARIES), None)
+    return error.restated(location=place, suggestion=fix,
+                          summary=summary or _respelled(text=error.summary, conversion=conversion))
 
 
 def _naked_over_path(error: QueryTypeError, *, conversion: Conversion,
@@ -242,7 +299,10 @@ def _split_leaf(path: str) -> Optional[Tuple[str, str]]:
 
 
 def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
-    """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written."""
+    """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written; an
+    undefined variable placed and fixed in the statement's terms."""
+    if isinstance(error, VariableError) and error.variable is not None:
+        return _undefined_variable(name=error.variable, conversion=conversion)
     if not conversion.respelled:
         return error
     error.args = tuple(_respelled(text=a, conversion=conversion) if isinstance(a, str) else a for a in error.args)
@@ -250,6 +310,16 @@ def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
         if isinstance(value, str):
             setattr(error, key, _respelled(text=value, conversion=conversion))
     return error
+
+
+def _undefined_variable(*, name: str, conversion: Conversion) -> VariableError:
+    """The refusal of variable ``name`` with no value: the statement part reading it, or the dataset it reads that
+    requires it, and the setting that passes it."""
+    written = list(dict.fromkeys(conversion.placeholders.get(name, [])))
+    where = f"in {' and '.join(written)}" if written else "that a dataset the statement reads requires"
+    return VariableError(
+        message=f"Undefined variable {name!r} {where}. Set it in the statement's trailing setting: "
+                f"WITH (variables = ({name} = <value>)).", variable=name)
 
 
 def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:
