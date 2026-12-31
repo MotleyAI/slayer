@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -209,6 +210,28 @@ class TestLowerings:
     async def test_trino_anchors_the_whole_string(self) -> None:
         sql = await emit_lib(lib_query(filters=["regexp_like(lib.code, '^ab$')"]), dialect="trino")
         _assert_marker(sql, "\\z")
+
+    # Group g of the wrapped pattern is array element g + 1 (the wrap is group 1; Postgres arrays count from 1).
+    @pytest.mark.parametrize(("expr", "element"), [
+        ("regexp_extract(lib.code, '[a-z]+')", 1),
+        ("regexp_extract(lib.tag, '@(.+)$', 1)", 2),
+        ("regexp_extract(lib.code, '([a-z])([a-z]+)', 2)", 3),
+    ])
+    async def test_postgres_extract_reads_the_group_s_element(self, expr: str, element: int) -> None:
+        """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+        sql = await emit_lib(lib_query(expr), dialect="postgres")
+        assert re.findall(r"REGEXP_MATCH\(.*?'\)\s*\)\[(\d+)\]", sql, flags=re.S) == [str(element)], sql
+
+    # ``\s`` as each engine's string literal spells form feed and vertical tab, so the regex sees the characters.
+    @pytest.mark.parametrize(("dialect", "space_class"), [
+        ("mysql", "[ \\t\\n\\r\x0c\x0b]"), ("mariadb", "[ \\t\\n\\r\x0c\x0b]"),
+        ("spark", "[ \\t\\n\\r\\014\\013]"), ("redshift", "[ \\t\\n\\r\\f\\013]"),
+        ("snowflake", "[ \\t\\n\\r\\f\\x0b]"), ("bigquery", "[ \\t\\n\\r\\f\\v]"), ("clickhouse", "[ \\t\\n\\r\\f\\v]"),
+    ])
+    async def test_the_space_class_spells_each_control_character(self, dialect: str, space_class: str) -> None:
+        """Spec: compatibility/sqlglot-releases › The unit suite renders the same statements."""
+        sql = await emit_lib(lib_query(filters=["regexp_like(lib.notes, 'paid\\slate')"]), dialect=dialect)
+        assert f"paid{space_class}late" in sql, sql
 
 
 class TestSqlServerVersion:

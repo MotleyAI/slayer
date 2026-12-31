@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Callable, Iterable
+from typing import Any
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
@@ -12,7 +13,7 @@ from sqlglot.generator import _DISPATCH_CACHE, Generator
 
 from slayer.core.minting import mint
 from slayer.sql.dialects.athena import AthenaDialect
-from slayer.sql.dialects.base import SqlDialect
+from slayer.sql.dialects.base import BuilderPin, GeneratorPin, ParsePin, SqlDialect, install_explicit_nulls
 from slayer.sql.dialects.bigquery import BigqueryDialect
 from slayer.sql.dialects.clickhouse import ClickhouseDialect
 from slayer.sql.dialects.databricks import DatabricksDialect
@@ -66,6 +67,9 @@ __all__ = [
     "dialect_for_sa_backend",
     "install_unquoted_name_rules",
     "install_select_needs_from",
+    "install_generator_pins",
+    "install_parser_pins",
+    "install_tokenizer_pins",
 ]
 
 
@@ -220,7 +224,117 @@ def install_select_needs_from(dialects: Iterable[SqlDialect]) -> None:
             _DISPATCH_CACHE.pop(gen, None)
 
 
+_PIN_ATTR = "_slayer_pin"
+_Render = Callable[[Generator, exp.Expr], str]
+
+
+def _pinned(original: _Render, *, pin: GeneratorPin) -> _Render:
+    @functools.wraps(original)
+    def wrapper(self: Generator, expression: exp.Expr) -> str:
+        return pin(self, expression, original)
+
+    setattr(wrapper, _PIN_ATTR, pin)
+    return wrapper
+
+
+def _holds_pin(render: object, *, pin: object) -> bool:
+    while render is not None:
+        if getattr(render, _PIN_ATTR, None) is pin:
+            return True
+        render = getattr(render, "__wrapped__", None)
+    return False
+
+
+def _sqlglot_render(gen: type[Generator], *, node: type[exp.Expr]) -> _Render:
+    """How ``gen`` renders ``node``, in sqlglot's own dispatch order."""
+    render = gen.TRANSFORMS.get(node) or getattr(gen, f"{node.key}_sql", None)
+    if render is None and issubclass(node, exp.Func):
+        render = gen.function_fallback_sql
+    if render is None and issubclass(node, exp.Property):
+        render = gen.property_sql
+    if render is None:
+        raise RuntimeError(f"sqlglot's {gen.__name__} renders no {node.__name__} to pin")
+    return render
+
+
+#: A node of each kind whose pins call sqlglot's private generator helpers, rendered once at install.
+_PIN_PROBES: dict[type[exp.Expr], exp.Expr] = {
+    exp.Literal: exp.Literal.string("a'b\nc"), exp.Identifier: exp.to_identifier("a b", quoted=True)}
+
+
+def install_generator_pins(dialects: Iterable[SqlDialect]) -> None:
+    """Render each node a dialect pins through its pin on that dialect's sqlglot generator; idempotent."""
+    for dialect in dialects:
+        glot = Dialect.get_or_raise(dialect.sqlglot_name)
+        gen = glot.generator_class
+        for node, pin in dialect.generator_pins.items():
+            original = _sqlglot_render(gen, node=node)
+            if not _holds_pin(original, pin=pin):
+                gen.TRANSFORMS = {**gen.TRANSFORMS, node: _pinned(original, pin=pin)}
+                _DISPATCH_CACHE.pop(gen, None)
+        try:
+            for node in _PIN_PROBES.keys() & dialect.generator_pins.keys():
+                glot.generator().sql(_PIN_PROBES[node])
+        except AttributeError as exc:
+            raise RuntimeError(f"a {dialect.sqlglot_name} generator pin relies on a missing sqlglot internal: {exc}") \
+                from exc
+
+
+def _built(builder: Callable[..., exp.Expr], *, pin: BuilderPin) -> Callable[..., exp.Expr]:
+    # sqlglot calls a builder with ``(args)``, then on ``TypeError`` with ``(args, dialect=…)``: kwargs pass through.
+    @functools.wraps(builder)
+    def wrapper(args: list[Any], **kwargs: Any) -> exp.Expr:
+        return pin(builder(args, **kwargs))
+
+    setattr(wrapper, _PIN_ATTR, pin)
+    return wrapper
+
+
+def _parsed(parse: Callable[..., list[exp.Expr | None]], *, pin: ParsePin) -> Callable[..., list[exp.Expr | None]]:
+    @functools.wraps(parse)
+    def wrapper(self: Dialect, sql: str, **opts: Any) -> list[exp.Expr | None]:
+        return pin(sql, lambda text: parse(self, text, **opts))
+
+    setattr(wrapper, _PIN_ATTR, pin)
+    return wrapper
+
+
+def install_parser_pins(dialects: Iterable[SqlDialect]) -> None:
+    """Build each call a dialect pins, and mark each parse it pins, through its pins on that dialect's sqlglot
+    parser; idempotent."""
+    for dialect in dialects:
+        glot = type(Dialect.get_or_raise(dialect.sqlglot_name))
+        parser = glot.parser_class
+        for name, pin in dialect.builder_pins.items():
+            builder = parser.FUNCTIONS.get(name)
+            if builder is None:
+                raise RuntimeError(f"sqlglot's {parser.__name__} builds no {name} to pin")
+            if not _holds_pin(builder, pin=pin):
+                parser.FUNCTIONS = {**parser.FUNCTIONS, name: _built(builder, pin=pin)}
+        pin = type(dialect).parse_pin  # read off the class: through an instance it binds as a method
+        if pin is not None and not _holds_pin(glot.parse, pin=pin):
+            glot.parse = _parsed(glot.parse, pin=pin)
+
+
+def install_tokenizer_pins(dialects: Iterable[SqlDialect]) -> None:
+    """Make each dialect's sqlglot tokenizer read the escapes it declares inside a quoted name; idempotent."""
+    for dialect in dialects:
+        if not dialect.identifier_escapes:
+            continue
+        tokenizer = Dialect.get_or_raise(dialect.sqlglot_name).tokenizer_class
+        if not hasattr(tokenizer, "IDENTIFIER_ESCAPES") or not hasattr(tokenizer, "_IDENTIFIER_ESCAPES"):
+            raise RuntimeError(f"sqlglot's {tokenizer.__name__} has no identifier escapes to pin")
+        missing = [e for e in dialect.identifier_escapes if e not in tokenizer.IDENTIFIER_ESCAPES]
+        if missing:
+            tokenizer.IDENTIFIER_ESCAPES = [*tokenizer.IDENTIFIER_ESCAPES, *missing]
+            tokenizer._IDENTIFIER_ESCAPES = {*tokenizer._IDENTIFIER_ESCAPES, *missing}  # noqa: SLF001 — the set it reads
+
+
 # Quote reserved-word identifiers in every dialect's emission; runs at import, idempotent.
 install_reserved_keywords(SQLGLOT_NAMES)
 install_unquoted_name_rules(_ALL_DIALECTS)
 install_select_needs_from(_ALL_DIALECTS)
+install_explicit_nulls([Generator, *(Dialect.get_or_raise(name).generator_class for name in SQLGLOT_NAMES)])
+install_generator_pins(_ALL_DIALECTS)
+install_parser_pins(_ALL_DIALECTS)
+install_tokenizer_pins(_ALL_DIALECTS)

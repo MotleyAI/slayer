@@ -929,6 +929,14 @@ class TestClickHouseDistinctAndPercentiles:
     async def test_matrix(self, _clickhouse_dev2458_storage, check) -> None:
         await dev2458.run_check(check, storage=_clickhouse_dev2458_storage)
 
+    async def test_percentile_approx_over_an_odd_group(self, _clickhouse_dev2458_storage) -> None:
+        """Group ``a`` (10, 20, 30, 40, 60, NULL) and all-NULL ``c``: the median every quantile agrees on."""
+        # Rows cannot tell quantile from quantileExact; test_dev2458_emission pins the function.
+        resp = await SlayerQueryEngine(storage=_clickhouse_dev2458_storage).execute(SlayerQuery.model_validate({
+            "population": "pq", "dimensions": ["pq.grp"], "filters": ["pq.grp IN ('a', 'c')"],
+            "metrics": [{"metric": "percentile_approx(pq.amount, 0.5)", "alias": "p"}]}))
+        assert {r["pq.grp"]: r["p"] for r in resp.data} == {"a": 30.0, "c": None}, resp.sql
+
 
 # ---------------------------------------------------------------------------
 # Native stat aggregations (cross-dialect parity)

@@ -53,7 +53,7 @@ BAD_DEFAULTS = {
     "wbad_sub": "(SELECT MAX(amount) FROM orders)",
     "wbad_alias": "amount AS x",
     "wbad_bind": "?",
-    "wbad_var": "@x",
+    "wbad_var": "$1",
     "wbad_multi": "1; 2",
     "wbad_drop": "DROP TABLE x",
     "wbad_values": "VALUES (1)",
