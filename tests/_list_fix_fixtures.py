@@ -1,5 +1,5 @@
-"""DuckDB datasets for the list and dotted-name fixes: ``products.ratings`` (numbers), ``customers.tags`` (text),
-``orders`` with a timestamp, a date and a field ``c`` named like the alias of ``customers``."""
+"""DuckDB datasets for the list and dotted-name fixes: ``products.ratings`` (numbers), ``customers.tags`` (text: ``[a, b]``,
+``[b]``, ``[c, c]``, ``[]`` and NULL), ``orders`` with a timestamp, a date and a field ``c`` named like the alias of ``customers``."""
 
 from __future__ import annotations
 
@@ -39,6 +39,9 @@ LISTS = ("ALTER TABLE products ADD COLUMN ratings DOUBLE[]",
          "ALTER TABLE customers ADD COLUMN tags VARCHAR[]",
          "UPDATE customers SET tags = ['a', 'b'] WHERE id = 1",
          "UPDATE customers SET tags = ['b'] WHERE id = 2")
+#: The plain list engine's other tags: a repeated element (Cy), an empty list (Dee) and none (Eve).
+MORE_TAGS = ("UPDATE customers SET tags = ['c', 'c'] WHERE id = 3",
+             "INSERT INTO customers VALUES (4, 'Dee', 'silver', []::VARCHAR[]), (5, 'Eve', 'gold', NULL)")
 #: The list model's third order: its customer has no tags.
 THIRD_ORDER = "INSERT INTO orders VALUES (3, 3, 5.0, TIMESTAMP '2024-03-07 11:00:00', DATE '2024-03-08', 9)"
 #: The either-end model's third order: customer 1 holds two.
@@ -134,7 +137,7 @@ def inbound_edge_datasets(*names: str, forward: Sequence[str] = ()) -> list[Slay
 
 @contextlib.asynccontextmanager
 async def list_engine(base: Path, *, datasets: Optional[list[SlayerDataset]] = None,
-                      statements: Sequence[str] = ()) -> AsyncGenerator[SlayerQueryEngine]:
+                      statements: Sequence[str] = MORE_TAGS) -> AsyncGenerator[SlayerQueryEngine]:
     """The list engine on DuckDB; ``statements`` run after seeding."""
     provider = file_provider("duckdb", base / "db", [PRODUCTS, CUSTOMERS, ORDERS])
     provider.run((*LISTS, *statements))

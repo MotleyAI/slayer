@@ -258,6 +258,11 @@ double-quoted identifier are not.
 - **WHEN** a stored query's filter is `code = '{{s}}' OR regexp_like(code, '[0-9]{3}')`
 - **THEN** inspection reports no required variable, and the query runs without variables
 
+#### Scenario: The compact view reports them
+- **WHEN** a query-backed dataset whose stored query filters on `tier = '{tier}'` is inspected in the compact view, in
+  either flavour
+- **THEN** the reply lists `tier` as a required variable
+
 ### Requirement: Mode-A surfaces bind variables as literals
 
 A `{var}` placeholder in a model's Mode-A text — `DatasetField.sql`, `DatasetField.filter`, model `sql` and model `filters` — SHALL be bound as a literal node of the parsed SQL, never spliced as text, by the rules Mode-B surfaces follow:

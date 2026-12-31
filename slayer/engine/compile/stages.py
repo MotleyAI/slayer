@@ -83,6 +83,7 @@ from slayer.engine.cardinality.relationship_safety import (
     undetermined_witness,
     is_untrusted_hop,
     mixes_untrusted_branch,
+    determined_through_pin,
     untrusted_branch,
     query_grain_witness,
     refuse_untrusted_inputs,
@@ -2608,6 +2609,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     unreached: List[_UnattributableDim] = []
     # Attributable members mixing an untrusted to-one branch with other reads: associated, never warned.
     untrusted_mixed: List[_UnattributableDim] = []
+    # Attributable members reaching an alias the home's aliases pin: associated, never warned (Axiom 16).
+    pinned: List[_UnattributableDim] = []
     # A source measure's engine counts each home row once in every group, so it is attributable wherever it is read.
     measured = isinstance(agg, SourceMeasureKey)
     for g in requested:
@@ -2626,6 +2629,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
             if mixes_untrusted_branch(g_home, root_dataset=home, host_dataset=home, bundle=home_bundle):
                 untrusted_mixed.append(_UnattributableDim(
                     key=g, name=context.dim_display(g), reason="", routed=g_home))
+            elif determined_through_pin(key=g_home, root=home, bundle=home_bundle):
+                pinned.append(_UnattributableDim(key=g, name=context.dim_display(g), reason="", routed=g_home))
             else:
                 safe_pairs.append((g, g_home))
         else:
@@ -2687,15 +2692,16 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
                 routed=td_home,
             ))
     reached = [u for u in unattributable if u not in unreached]
-    # Association only when a DIMENSION the home reaches is unattributable or mixes an untrusted branch; attached
-    # inputs never need it.
-    associate = (policy.associates and bool(reached)) or (bool(untrusted_mixed) and not unattributable)
+    # Association only when a DIMENSION the home reaches is unattributable, mixes an untrusted branch or is
+    # determined through a pin; attached inputs never need it.
+    unwarned = [*untrusted_mixed, *pinned]
+    associate = (policy.associates and bool(reached)) or (bool(unwarned) and not unattributable)
     if not associate:
-        safe_pairs = [*safe_pairs, *((u.key, u.routed) for u in untrusted_mixed)]
+        safe_pairs = [*safe_pairs, *((u.key, u.routed) for u in unwarned)]
     entity: Optional[_AssociationEntity] = None
     if associate:
         entity = _association_entity(
-            root_dataset=root_dataset, target_path=(), unattributable=[*reached, *untrusted_mixed],
+            root_dataset=root_dataset, target_path=(), unattributable=[*reached, *unwarned],
             host_dataset=home, datasets_by_name=home_datasets, bundle=bundle,
         )
     window_td_key: Optional[TimeTruncKey] = None
