@@ -20,6 +20,7 @@ from slayer.core.ossie_steps import ossie_step_directions
 from slayer.core.query import SetQuery, SlayerQuery
 from slayer.engine.stage_ordering import USER_STAGE_PREFIX
 from tests._dev2219_fixtures import DS, ext, m, orders, q, rel, relationship_to, shop, with_datasets
+from tests._raw_row_keys_fixtures import keys_engine
 
 RAW: dict[str, Any] = {"distinct_dimension_values": False}
 REVENUE = m("sum(orders.amount)", "revenue")
@@ -74,6 +75,10 @@ CASES: dict[str, _Case] = {
         dimensions=[{"field": "orders.customer_id", "alias": "cid"}])]),
     "raw_row_stage": _Case(target="s", stages=[_stage(
         dimensions=["orders.customer_id", "orders.amount"], metrics=[], **RAW)]),
+    "raw_row_stage_showing_a_key": _Case(target="s", stages=[_stage(
+        dimensions=["orders.id", "orders.customer_id"], metrics=[], **RAW)]),
+    "stored_query_backed_raw_row_stage": _Case(target="pc", stored=[_stored("pc", _stage(
+        None, dimensions=["orders.id", "orders.customer_id"], metrics=[], **RAW))]),
     "stage_over_a_stage": _Case(target="b", stages=[
         _stage("a", dimensions=["orders.customer_id"]),
         q(name="b", population="a", dimensions=["a.customer_id"], metrics=[m("sum(a.revenue)", "rev_b")])]),
@@ -221,3 +226,36 @@ async def test_a_grain_with_a_time_dimension_is_a_key_set(readings: _Readings) -
         assert [sorted(k) for k in keys] == [["customer_id", "ordered_at"]]
         assert not is_key_set_unique(key_fields=["customer_id"], unique_key_sets=keys)
         assert not is_key_set_unique(key_fields=["ordered_at"], unique_key_sets=keys)
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["stage", "stored_final_stage"])
+async def test_a_raw_row_stages_derived_key_is_read_by_every_reader(readings: _Readings, stored: bool) -> None:
+    """Spec scenario: A raw-row stage's derived key is read by every reader."""
+    stage = q(name=None if stored else "s", population="customers", dimensions=["customers.id", "customers.tier"],
+              **RAW)
+    target = "pc" if stored else "s"
+    async with shop("sqlite") as engine:
+        if stored:
+            await engine.save_dataset(_stored("pc", stage))
+        found = await readings.read(engine, [] if stored else [stage], target=target, dimensions=[f"{target}.id"],
+                                    extensions=[])
+    for dataset, _ in found:
+        assert (dataset.primary_key, dataset.unique_keys) == ([], [["id"]])
+
+
+_EVENTS = {"population": "events", "dimensions": ["events.ts", "events.kind"], **RAW}
+
+
+@pytest.mark.parametrize(("stages", "keyed"), [
+    ([q(name="s", **_EVENTS, time_zone="Europe/Oslo")], False),
+    ([q(name="s", **_EVENTS, time_zone="UTC")], True),
+    ([q(name="s", **_EVENTS)], True),
+    ([q(name="e", **_EVENTS, time_zone="UTC"),
+      q(name="s", population="e", dimensions=["e.ts", "e.kind"], time_zone="Europe/Oslo", **RAW)], False),
+], ids=["converted", "in_its_own_zone", "no_zone", "converted_by_a_later_stage"])
+async def test_a_timestamp_keys_zone_is_read_alike_by_every_reader(
+        readings: _Readings, stages: list[SlayerQuery], keyed: bool) -> None:
+    """Spec scenario: A raw-row stage's derived key is read by every reader — under the zone a stage reads in."""
+    async with keys_engine("sqlite") as engine:
+        found = await readings.read(engine, stages, target="s", dimensions=["s.kind"], extensions=[])
+    assert [d.key_sets for d, _ in found] == [[["ts"]] if keyed else []] * 2

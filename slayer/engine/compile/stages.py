@@ -101,6 +101,7 @@ from slayer.sql.dialects.base import LIST_POSITION, SqlDialect
 from slayer.core.time_bounds import is_frame_bound, strip_frame_bounds
 from slayer.core.window_duration import parse_window_duration
 from slayer.core.scope import DatasetScope, PassThrough, StageField, StageSchema, host_dataset_name
+from slayer.core.stage_keys import KeyBasis
 from slayer.engine.elaborate_env import (
     misplaced_fill_key_error,
     check_keyless_window_anchor,
@@ -133,7 +134,7 @@ from slayer.engine.elaborate_env import (
 )
 from slayer.engine.elaborate import elaborate_synthesized
 from slayer.ir.bound import BoundExpr, BoundFilter, DeclaredMetric, OrderSpec, bound_filter_from_key, row_restriction_from_key
-from slayer.engine.zone_state import output_time_zone
+from slayer.engine.zone_state import output_time_zone, zoned_datatype
 from slayer.engine.compile.discovery import RootDisposition, TransformRouting, discover_roots
 from slayer.ir.elaborated import ConjunctTyping, ElaboratedProducer, ElaboratedQuery, ElaboratedStage
 from slayer.ir.terms import Aggregate, AggregateHome, AggregateHomes
@@ -197,6 +198,7 @@ from slayer.engine.compile.spine import (
 from slayer.engine.compile.shift import MovedFrame, carried_placeholders, moved_frame, windowed_frame
 from slayer.engine.compile.staging import stage_slots
 from slayer.engine.stage_edges import inherited_edges, pass_through
+from slayer.engine.stage_keys import key_basis
 from slayer.engine.repeated_rows import stage_repeated
 from slayer.engine.key_metadata import (
     AttachedTyping,
@@ -7278,7 +7280,7 @@ def _hidden_key_field(
                             stages=frozenset(bundle.stage_displays), dialect=bundle_dialect(bundle))
     return StageField(
         name=name, sql_alias=name, element_type=slot.element_type, hidden=True, time_zone=state,
-        datatype=DataType.DATETIME if state is not None and slot.type is DataType.DATETIME_TZ else slot.type,
+        datatype=zoned_datatype(slot.type, state=state),
         pass_through=pass_through(key=slot.key, root=root, datasets_by_name=datasets_by_name),
     )
 
@@ -7360,17 +7362,29 @@ def _emit_stage_schema(
         flat_by_sid[sid] = name
         stage_keys.append((sid, name))
     grain_names = None if grain is None else [flat_by_sid[sid] for sid in grain if sid in flat_by_sid]
+    raw = _raw_row_entries(fields=fields, values=value_by_flat, root=root,
+                           datasets_by_name=datasets_by_name) if grain is None else {}
+    basis: Optional[KeyBasis] = raw.get("key_basis")
     schema = StageSchema(
         relation_name=stage_name or "(unnamed_stage)", fields=fields,
         grain=grain_names,
         default_time_dimension=_surviving_default(projection=projection, fields=fields, root=root),
-        inherited_edges=inherited_edges(fields=fields, grain=grain_names, root=root, datasets_by_name=datasets_by_name),
+        inherited_edges=inherited_edges(fields=fields, grain=grain_names, root=root, datasets_by_name=datasets_by_name,
+                                        keys=[k.fields for k in basis.keys] if basis is not None else ()),
         restricted=restricted,
         flatten_collision=collision,
-        repeated=stage_repeated(value_by_flat, root=root) if grain is None else {},
-        aggregations=_population_aggregations(root, datasets_by_name=datasets_by_name) if grain is None else (),
+        **raw,
     )
     return schema, stage_keys
+
+
+def _raw_row_entries(*, fields: List[StageField], values: Mapping[str, ValueKey], root: Optional[SlayerDataset],
+                     datasets_by_name: Mapping[str, SlayerDataset]) -> Dict[str, Any]:
+    """The schema entries only a raw-row stage carries: its key basis, its repeated rows, its population's
+    aggregations."""
+    return {"key_basis": key_basis(fields=fields, root=root, datasets_by_name=datasets_by_name),
+            "repeated": stage_repeated(values, root=root),
+            "aggregations": _population_aggregations(root, datasets_by_name=datasets_by_name)}
 
 
 def _population_aggregations(root: Optional[SlayerDataset], *,
@@ -7447,8 +7461,7 @@ def _stage_field(
         name=flat,
         sql_alias=flat,
         public_alias=alias,
-        # Under a zone a converted instant is that zone's wall clock.
-        datatype=DataType.DATETIME if time_zone is not None and slot.type is DataType.DATETIME_TZ else slot.type,
+        datatype=zoned_datatype(slot.type, state=time_zone),
         time_zone=time_zone,
         element_type=slot.element_type or (row.element_type if row is not None and slot.type is DataType.ARRAY else None),
         granularity=upstream_gran,
