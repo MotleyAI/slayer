@@ -261,7 +261,9 @@ class StorageCatalog:
         for entry in probe:
             if isinstance(entry, SlayerQuery):
                 setattr(entry, STATEMENT_VALUES_KEY, True)
-        bound = await self.engine.bound_query(probe, data_source=data_source)
+        with _python_warnings.catch_warnings():  # the statement's own run warns of what it reads
+            _python_warnings.simplefilter("ignore")
+            bound = await self.engine.bound_query(probe, data_source=data_source)
         assert bound is not None
         # An asked name that is a field of the population is read as a dimension, under no alias.
         keys = {dm.declared_name: dm.bound.value_key for dm in bound.declared_metrics if not dm.is_dimension}

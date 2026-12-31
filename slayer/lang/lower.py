@@ -399,6 +399,15 @@ def _valueless(tree: Any) -> Any:
     return tree.model_copy(update={f: _valueless(getattr(tree, f)) for f in type(tree).model_fields})
 
 
+def _blamed(asked: Sequence[Asked], refusal: Exception) -> Optional[Asked]:
+    """The one of ``asked`` the native query's ``refusal`` names, when it names one."""
+    named = getattr(refusal, "name", None) or getattr(refusal, "reference", None)
+    if not isinstance(named, str):
+        return None
+    folded = named.casefold()
+    return next((a for a in asked if folded == a.text.casefold() or folded.endswith(f".{a.text.casefold()}")), None)
+
+
 def _probe_text(tree: Any) -> Optional[str]:
     """Bound ``tree`` as a native entry the engine reads a name beside; ``None`` when it has no native text."""
     if any(isinstance(n, (OuterRef, GroupingCall)) for n in _nodes(tree)):
@@ -1202,29 +1211,41 @@ class _SelectLowering:
     async def answers(self, asked: Sequence[Asked], *, binder: Binder) -> List[bool]:
         """Whether the native query reads each of ``asked`` as an aggregate; one it does not read is refused as the
         column error naming it as written."""
+        for one in asked:
+            await binder.unrelated(one)
         try:
             return await self.ask([a.text for a in asked])
         except SlayerError as refusal:
-            for one in asked:
-                try:
-                    await self.ask([one.text])
-                except SlayerError as unread:
-                    described = await binder.unread(one, unread)
-                    if described is not None:
-                        raise described from None
-                    raise
-            raise refusal
+            blamed = _blamed(asked, refusal)
+            if blamed is None:
+                try:  # a select item's own refusal is raised where the statement runs, placed at it
+                    return await self.ask([a.text for a in asked], alone=True)
+                except SlayerError:
+                    blamed = await self.unread_alone(asked)
+            described = await binder.unread(blamed, refusal) if blamed is not None else None
+            if described is None:
+                raise
+            raise described from None
 
-    async def ask(self, texts: Sequence[str]) -> List[bool]:
+    async def unread_alone(self, asked: Sequence[Asked]) -> Optional[Asked]:
+        """The first of ``asked`` the native query does not read beside no select item."""
+        for one in asked:
+            try:
+                await self.ask([one.text], alone=True)
+            except SlayerError:
+                return one
+        return None
+
+    async def ask(self, texts: Sequence[str], *, alone: bool = False) -> List[bool]:
         return await self.owner.resolver.aggregate_valued(
-            texts, query=self.probe(), stages=self.owner.probe_stages(),
+            texts, query=self.probe(alone=alone), stages=self.owner.probe_stages(),
             data_source=self.owner.data_source or self.owner.prefer)
 
-    def probe(self) -> Dict[str, Any]:
+    def probe(self, *, alone: bool = False) -> Dict[str, Any]:
         """The native query the engine reads a name in: this query's population, ``EXTEND`` entries, relationships
-        and select items."""
+        and (unless ``alone``) select items."""
         native = self.native(filters=[])
-        for item in self.items:
+        for item in () if alone else self.items:
             text = _probe_text(item.tree) if item.tree is not None and not item.columnless else None
             if text is None:
                 continue
@@ -2685,6 +2706,9 @@ class _Joining:
                         element=self.owner.element)
         binder.datasets = self.owner
         tree = await binder.bind(expr.tree, use)
+        unread = next((a for a in use.asked if not a.qualified or len(getattr(a.node, "parts", ())) < 3), None)
+        if unread is not None:  # a join condition reads the columns of its own operands
+            raise await binder.unread(unread, None) or unknown_column(source, unread.written)
         self.owner.layer1(expr, _ON)
         return text_of(tree)
 

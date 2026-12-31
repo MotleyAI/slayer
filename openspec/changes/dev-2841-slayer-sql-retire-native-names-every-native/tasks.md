@@ -17,9 +17,9 @@
 
 ## 2. One question to the engine
 
-- [ ] 2.1 PROBE FIRST: answer "is this expression aggregate-valued, and is it known" for a model-scoped metric, a stage column, an `EXTEND` metric, a sibling alias and a composite's metric, from `bind_dataset_expression`, `bind_expr(..., names=QueryNames)` and the prebind normalisation, reading no database. If it cannot be one function on the existing binding (system Principle 10), STOP and ask. Verify: a scratch probe returning the right answer for all five, quoted in the PR.
-- [ ] 2.2 Add the question to the catalog protocol (`slayer/lang/catalog.py`) and implement it in `slayer/engine/slayer_sql.py`; no import from `slayer.lang` into `slayer.engine` beyond today's, none the other way. Verify: `poetry run la-arch-check` green.
-- [ ] 2.3 Replace `looks_aggregate` / `_aggregating_metric` (`slayer/lang/lower.py:364`, `:403`) as the source of "aggregate or row value" for a select item, a condition and an order key; a call naming an aggregation its dataset declares is that aggregation under its written name (`core/syntax.py:3261`, `:4367`; casts included); `asc`/`desc` are known in `check_call` (`engine/slayer_sql.py:193`). Verify: tests 1.4.
+- [x] 2.1 PROBE FIRST: answer "is this expression aggregate-valued, and is it known" for a model-scoped metric, a stage column, an `EXTEND` metric, a sibling alias and a composite's metric, from `bind_dataset_expression`, `bind_expr(..., names=QueryNames)` and the prebind normalisation, reading no database. If it cannot be one function on the existing binding (system Principle 10), STOP and ask. Verify: a scratch probe returning the right answer for all five, quoted in the PR.
+- [x] 2.2 Add the question to the catalog protocol (`slayer/lang/catalog.py`) and implement it in `slayer/engine/slayer_sql.py`; no import from `slayer.lang` into `slayer.engine` beyond today's, none the other way. Verify: `poetry run la-arch-check` green.
+- [x] 2.3 Replace `looks_aggregate` / `_aggregating_metric` (`slayer/lang/lower.py:364`, `:403`) as the source of "aggregate or row value" for a select item, a condition and an order key; a call naming an aggregation its dataset declares is that aggregation under its written name (`core/syntax.py:3261`, `:4367`; casts included); `asc`/`desc` are known in `check_call` (`engine/slayer_sql.py:193`). Verify: tests 1.4.
 
 ## 3. Capture
 

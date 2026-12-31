@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict
 
 from slayer.core.enums import DataType
 from slayer.core.errors import (
-    MeasureTypeError, MisplacedConstructError, SlayerSqlColumnError, UnknownFunctionError, UnknownReferenceError,
-    UnsupportedSlayerSqlError,
+    MeasureTypeError, MisplacedConstructError, OssieL2RefusalError, SlayerSqlColumnError, UnknownFunctionError, UnknownReferenceError,
+    UnresolvableDimensionRelationshipError, UnsupportedSlayerSqlError,
 )
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
@@ -33,7 +33,7 @@ _NESTED = "an aggregate over aggregates is read only under the slayer conformanc
 _EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
 _PATH_READING = "a relationship path is read only under the slayer conformance"
 _SLAYER_READ = "is read only under the slayer conformance"
-_UNCAPTURED = "a name no relation of FROM has is read only under the slayer conformance"
+_SCOPED_READING = "a model-scoped metric is read only under the slayer conformance"
 #: The member of a list field naming its elements.
 _ELEMENTS = "value"
 #: Calls that aggregate nothing of their own.
@@ -284,7 +284,7 @@ class Binder:
         self.reading(WITH_FILL if filled else PER, self.clause, _EXTENSION, None)
         bound_keys = []
         for key in node.per:
-            bound_keys.append(await self._per_key(key))
+            bound_keys.append(await self._per_key(key, use=use))
         keys = tuple(bound_keys)
         self.per += 1
         try:
@@ -298,10 +298,11 @@ class Binder:
                                    hint=f"Aggregate inside it, e.g. AVG(SUM(x) {PER} (k))")
         return bound.model_copy(update={"source": source})
 
-    async def _per_key(self, key: PerKey) -> Any:
+    async def _per_key(self, key: PerKey, *, use: Use) -> Any:
         """A ``PER`` key bound as a grouping key; a filled one as its native ``fill(k, V)``."""
         inner = Use()
         bound = await self._node(key.key, use=inner, enclosing=None, window=False)
+        use.asked += [a.model_copy(update={"outside": False}) for a in inner.asked]
         written = text_of(key.key)
         if inner.aggregate:
             raise MeasureTypeError(construct=f"{PER} ({written})", clause=self.clause,
@@ -485,6 +486,8 @@ class Binder:
             if elements is not None:
                 return elements
         if not found.qualified:
+            if len(names) > 1 and any(same_name(names[0], a) for a in self.aliases):
+                raise self.unknown(written, name=names[-1].name, names=names)  # a select alias has no member
             return self._passed(self._through_composite(node, rest=found.rest), written=written, use=use,
                                 enclosing=enclosing, window=window, names=names)
         if found.alias is not None and not node.evaluated:
@@ -504,8 +507,8 @@ class Binder:
                 names: Tuple[SqlName, ...], qualified: bool = False) -> Any:
         """``node``, a name ``FROM`` does not capture, as the native query reads it: the engine says whether it
         aggregates (``Use.asked``)."""
-        if self.source.population is not None or self.source.joined:
-            self.reading(written, self.clause, _UNCAPTURED, None)
+        if self.strict and (self.source.population is not None or self.source.joined):
+            raise self._unread_strictly(node, written=written, names=names, qualified=qualified)
         if self.source.composed:
             raise self.unknown(written, name=names[-1].name, names=names)
         outside = enclosing is None or window
@@ -520,6 +523,31 @@ class Binder:
         use.asked.append(Asked(text=text_of(node.model_copy(update={"evaluated": False})), written=written, node=out,
                                outside=outside, window=window, names=names, qualified=qualified))
         return out
+
+    def _unread_strictly(self, node: Ref | DottedRef, *, written: str, names: Tuple[SqlName, ...],
+                         qualified: bool) -> Exception:
+        """Under ``ossie``, a name ``FROM`` does not capture: the refusal of what only ``slayer`` reads (a path, a
+        dataset reached from the relation, a model-scoped metric), else the column error of a name nothing has."""
+        dataset = self.source.dataset
+        if isinstance(node, Ref):
+            if dataset is not None and any(same_name(names[0], n) for n in dataset.model_metrics):
+                return OssieL2RefusalError(construct=written, clause=self.clause, reason=_SCOPED_READING, hint=None)
+            return self.unknown(written, name=names[-1].name)
+        if qualified and len(node.parts) == 2:
+            return unknown_column(self.source, written, name=names[-1].name, among=own_columns(self.source, names))
+        return OssieL2RefusalError(construct=written, clause=self.clause, reason=_PATH_READING, hint=None)
+
+    async def unrelated(self, asked: Asked) -> None:
+        """Refuse ``asked``, a path of a joined ``FROM`` headed by a stored dataset, when no one relation reaches that
+        dataset: no relation, or several."""
+        names = asked.names
+        if not (asked.reference and self.source.joined and not asked.qualified and len(names) > 1
+                and names[-1].name != "*" and self.datasets is not None):
+            return
+        if await self.datasets.named(names[0]) is None and not same_name(names[0], TIME_SPINE_DATASET):
+            return
+        await resolve_path(source=self.source, names=names, datasets=self.datasets, element=self.element,
+                           also=self._also())
 
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
@@ -648,9 +676,9 @@ class Binder:
             use.fields.append((written, path))
         return path
 
-    async def unread(self, asked: Asked, refusal: Exception) -> Optional[SlayerSqlColumnError]:
-        """The native query's ``refusal`` of ``asked`` as the column error naming it as written; ``None`` when the
-        refusal says more than that nothing has the name."""
+    async def unread(self, asked: Asked, refusal: Optional[Exception]) -> Optional[SlayerSqlColumnError]:
+        """The native query's ``refusal`` of ``asked`` (``None``: it is not asked) as the column error naming it as
+        written; ``None`` when the refusal says more than that nothing has the name."""
         names, written = asked.names, asked.written
         if not names:
             return None
@@ -660,7 +688,7 @@ class Binder:
                                    also=self._also())
             except SlayerSqlColumnError as described:
                 return described
-        if not isinstance(refusal, UnknownReferenceError):
+        if refusal is not None and not _names_nothing(refusal):
             return None
         member = field_member(source=self.source, names=names, element=self.element)
         if member is not None:
@@ -682,6 +710,13 @@ class Binder:
         if member is not None:
             return member
         return unknown_column(self.source, written, name=name, also=self._also())
+
+
+def _names_nothing(refusal: Exception) -> bool:
+    """Whether the native query's ``refusal`` says only that nothing has the name: no route it could take instead."""
+    if isinstance(refusal, UnresolvableDimensionRelationshipError):
+        return refusal.suggested_path is None
+    return isinstance(refusal, UnknownReferenceError)
 
 
 def _measure_key(written: str, *, clause: str) -> MeasureTypeError:
