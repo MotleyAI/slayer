@@ -59,7 +59,7 @@
 
 ## 6. Gates
 
-- [ ] 6.1 The harvest (`SLAYER_SQL_HARVEST=1`) over every unit-test file that writes a set query or a set operator
+- [x] 6.1 The harvest (`SLAYER_SQL_HARVEST=1`) over every unit-test file that writes a set query or a set operator
       (`grep -rlE 'SetQuery|"operation": |UNION|INTERSECT|EXCEPT' tests --include='test_*.py'`, less
       `tests/integration`; 65 files at `1154d0c5b`) reports no failure caused by a set query. Over
       `test_set_query.py`, `test_set_operation_emulation.py`, `test_slayer_sql_set_operations.py` and
