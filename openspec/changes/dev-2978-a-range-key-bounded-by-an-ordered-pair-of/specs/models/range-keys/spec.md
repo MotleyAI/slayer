@@ -108,7 +108,8 @@ A test of a point of one value SHALL be a single comparison. A test of a point o
 expanded lexicographic comparison, `a > x or (a = x and b >= y)` for a lower test on two fields, nested once more for
 each further field, with `<` in place of `>` and `>=` for an upper test, the operands of each comparison and the
 branches of each `or` and `and` in either order. A guarded upper test MAY hold its guard as one more branch of the
-same `or`. No other spelling of the comparison SHALL make an interval hop.
+same `or`. No other spelling of the comparison SHALL make an interval hop. A source row one of whose instant's values
+is NULL SHALL join no row.
 
 An instant MAY have fewer values than the range key's bounds have fields. It SHALL then be tested against the leading
 fields of `start` and of `end`, as many as it has values, and its upper test SHALL be exclusive whatever
@@ -165,6 +166,12 @@ declared SHALL be the hop's.
   `(2026-03-05, 1, gold)`, and a query with `distinct_dimension_values: false` reads `levels.tier` as a dimension
 - **THEN** the query returns one row per step: bronze for the step `(2026-03-01, 1)`, silver for `(2026-03-01, 2)`
   and `(2026-03-03, 1)`, gold for `(2026-03-05, 4)`, and NULL for `(2026-02-01, 9)`
+
+#### Scenario: A step with a NULL value
+
+- **WHEN** the stage `k` of "The level in effect at a step" also holds the steps `(2026-03-03, NULL)`,
+  `(2026-03-01, NULL)` and `(NULL, 1)`
+- **THEN** each of them reads a NULL `levels.tier`
 
 #### Scenario: Operands and branches in another order
 

@@ -9,7 +9,8 @@ type holds (its infinity where the type has one; on Snowflake, whose timestamps 
 instant of its greatest date), with no `OR`. An instant equal to that greatest value SHALL
 therefore match no open-ended row with an exclusive end. A hop testing one value against the first fields of a range
 key of several fields SHALL be emitted the same way. A range key of any other type SHALL keep the test as
-written, a test reading several fields of each bound SHALL be emitted as written, and a dialect entry SHALL be emitted
+written, a test reading several fields of each bound SHALL be emitted as written, joined by `AND` with an
+`IS NOT NULL` test of each of the instant's values after the first, and a dialect entry SHALL be emitted
 as written. A condition whose upper test omits the `end is null or` guard SHALL be emitted as written, so its
 open-ended rows match nothing.
 
@@ -39,7 +40,7 @@ open-ended rows match nothing.
 
 - **WHEN** the step query of `models/range-keys` (the hop `cur` on the instant `(day, seq)`) is generated for a
   database with no native as-of join
-- **THEN** the `ON` holds the lower and the upper test as written, and no `COALESCE`
+- **THEN** the `ON` holds the lower and the upper test as written and `seq IS NOT NULL`, and no `COALESCE`
 
 #### Scenario: A date against a date-and-sequence range key
 

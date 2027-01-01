@@ -5,6 +5,9 @@ Seeds: ``tests/_conditioned_fixtures.py``.
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -12,7 +15,7 @@ from sqlglot import exp
 from slayer.core.enums import DataType
 from slayer.core.field_expression import DialectEntry, ExpressionObject
 from slayer.core.models import DatasetField, SlayerDataset
-from slayer.core.relationship_walker import provably_to_one, trusted_to_one
+from slayer.core.relationship_walker import edge_interval, provably_to_one, trusted_to_one
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._conditioned_fixtures import (
@@ -44,6 +47,21 @@ from tests._conditioned_fixtures import (
     tier_changes_dataset,
     tier_history_dataset,
     tier_now,
+)
+from tests._point_fixtures import (
+    CUR,
+    CUR_REORDERED,
+    POINT_KEY,
+    cur_rel,
+    lead_end,
+    levels_dataset,
+    lower_test,
+    other_log_dataset,
+    periods_dataset,
+    point_test,
+    spans_dataset,
+    steps_dataset,
+    upper_test,
 )
 
 
@@ -337,3 +355,216 @@ class TestOverlap:
         assert resp.sql is not None
         joined = [j.this for j in sqlglot.parse_one(resp.sql, read=backend).find_all(exp.Join)]
         assert any(isinstance(t, exp.Table) and t.name == "tier_history" for t in joined), resp.sql
+
+
+# --------------------------------------------------------------------------- #
+# Bounds are points
+# --------------------------------------------------------------------------- #
+def _refused_levels(**changes: Any) -> SlayerDataset:
+    extra = [_f("next_label"), _f("flag", DataType.BOOLEAN), _f("next_flag", DataType.BOOLEAN)]
+    return levels_dataset(relationships=[], extra_fields=extra, range_keys=[{**POINT_KEY, **changes}])
+
+
+class TestPointDeclaration:
+    async def test_a_change_log_ordered_by_date_and_sequence_saves(self, tmp_path) -> None:
+        levels = levels_dataset(relationships=[])
+        await _save(tmp_path, levels)
+        (entry,) = levels.range_keys
+        assert (entry.key, entry.start, entry.end) == (["account", "line"], ["date", "seq"], ["next_date", "next_seq"])
+
+    def test_each_bound_is_dumped_as_written(self) -> None:
+        (pair,) = levels_dataset(relationships=[]).model_dump(mode="json")["range_keys"]
+        (single,) = tier_history_dataset().model_dump(mode="json")["range_keys"]
+        assert (pair["start"], pair["end"]) == (["date", "seq"], ["next_date", "next_seq"])
+        assert (single["start"], single["end"]) == ("valid_from", "valid_to")
+
+    async def test_bounds_of_different_lengths_are_refused_naming_both_lengths(self, tmp_path) -> None:
+        with pytest.raises(ValueError) as raised:
+            await _save(tmp_path, _refused_levels(end="next_date"))
+        text = refusal(raised.value)
+        assert "next_date" in text, text
+        assert re.search(r"\b2\b", text), text
+        assert re.search(r"\b1\b", text), text
+
+    async def test_mismatched_types_at_one_position_are_refused_naming_both(self, tmp_path) -> None:
+        with pytest.raises(ValueError) as raised:
+            await _save(tmp_path, _refused_levels(end=["next_date", "next_label"]))
+        text = refusal(raised.value)
+        assert all(word in text for word in ("seq", "next_label", "Integer", "String")), text
+
+    @pytest.mark.parametrize(("changes", "named"), [
+        ({"end": ["next_date", "seq"]}, "seq"),
+        ({"start": ["date", "date"]}, "date"),
+        ({"start": ["date", "flag"], "end": ["next_date", "next_flag"]}, "flag"),
+        ({"end": ["next_date", "next_sequence"]}, "next_sequence"),
+        ({"start": [], "end": []}, "start"),
+    ], ids=["one field in both bounds", "one field twice in a bound", "an unorderable later field",
+            "an undeclared later field", "an empty bound"])
+    async def test_a_malformed_point_bound_is_refused(self, tmp_path, changes: dict, named: str) -> None:
+        with pytest.raises(ValueError) as raised:
+            await _save(tmp_path, _refused_levels(**changes))
+        assert named in refusal(raised.value), refusal(raised.value)
+
+
+class TestPointAsOfKeys:
+    @pytest.mark.parametrize("date_column", ["date", "changed_on"], ids=["a column", "a renamed column"])
+    def test_a_change_log_ordered_by_date_and_sequence_is_an_as_of_key(self, date_column: str) -> None:
+        levels = levels_dataset(date_column=date_column, relationships=[])
+        assert trusted_to_one(edge=cur_rel(), target_dataset=levels)
+
+    @pytest.mark.parametrize("ends", [
+        {"next_seq": lead_end("seq", order="changed_on")},
+        {"next_date": lead_end("changed_on", order="seq, changed_on")},
+        {"next_seq": lead_end("seq", offset=", 2")},
+        {"next_seq": lead_end("changed_on")},
+    ], ids=["one end ordered by the date alone", "ordered by the start fields out of order", "another offset",
+            "an end reading another start field"])
+    def test_an_end_field_with_another_window_makes_an_ordinary_range_key(self, ends: dict[str, str]) -> None:
+        levels = levels_dataset(relationships=[], next_date=ends.get("next_date"), next_seq=ends.get("next_seq"))
+        assert provably_to_one(edge=cur_rel(), target_dataset=levels)
+        assert not trusted_to_one(edge=cur_rel(), target_dataset=levels)
+
+    async def test_an_inclusive_point_as_of_key_is_refused(self, tmp_path) -> None:
+        inclusive = levels_dataset(relationships=[], range_keys=[{**POINT_KEY, "end_inclusive": True}])
+        with pytest.raises(ValueError) as raised:
+            await _save(tmp_path, inclusive)
+        text = refusal(raised.value)
+        assert "next_date" in text, text
+        assert "next_seq" in text, text
+
+
+def _instant(edge: Any, target: SlayerDataset) -> list[Any]:
+    """The names of the values of the instant ``edge`` tests against ``target``."""
+    hop = edge_interval(edge=edge, target_dataset=target)
+    assert hop is not None
+    return [getattr(value, "name", None) for value in hop.instant]
+
+
+LOWER3 = "a > t.x or (a = t.x and (b > t.y or (b = t.y and c >= t.z)))"
+UPPER3 = "t.ex is null or a < t.ex or (a = t.ex and (b < t.ey or (b = t.ey and c < t.ez)))"
+SPAN_LOWER = "(day > x.d or (day = x.d and seq >= x.s))"
+
+
+def _three_fields() -> SlayerDataset:
+    names = ("k", "x", "y", "z", "ex", "ey", "ez")
+    return dataset("t", [_f(n, DataType.INTEGER) for n in names],
+                   range_keys=[{"key": ["k"], "start": ["x", "y", "z"], "end": ["ex", "ey", "ez"]}])
+
+
+def _span_rel(condition: str) -> Any:
+    return rel("spans", pairs=[("k", "k")], condition=condition, name="x")
+
+
+class TestPointHopProof:
+    @pytest.mark.parametrize("condition", [
+        CUR,
+        CUR_REORDERED,
+        point_test("cur", guarded=False),
+        f"{lower_test('cur')} and (cur.next_date is null or ({upper_test('cur', guarded=False)}))",
+        f"{upper_test('cur')} and {lower_test('cur')}",
+        f"{CUR} and cur.tier <> 'gold'",
+        point_test("cur", day="steps.day"),
+        f"{lower_test('cur', day='steps.day')} and {upper_test('cur', seq='steps.seq')}",
+        point_test("cur", day="current_date()"),
+        point_test("cur", seq="seq + 1"),
+    ], ids=["as the spec writes it", "operands and branches reversed", "no NULL guard", "the guard around the test",
+            "conjuncts reversed", "an extra conjunct", "a qualified value", "bare and qualified values",
+            "a value reading the clock", "an expression over the row"])
+    def test_an_expanded_point_test_is_an_interval_hop(self, condition: str) -> None:
+        levels = levels_dataset(relationships=[])
+        hop = edge_interval(edge=cur_rel(condition), target_dataset=levels)
+        assert hop is not None
+        assert len(hop.instant) == 2
+        assert provably_to_one(edge=cur_rel(condition), target_dataset=levels)
+        assert trusted_to_one(edge=cur_rel(condition), target_dataset=levels)
+
+    def test_operands_and_branches_in_another_order_test_the_same_instant(self) -> None:
+        levels = levels_dataset(relationships=[])
+        assert _instant(cur_rel(CUR_REORDERED), levels) == _instant(cur_rel(CUR), levels) == ["day", "seq"]
+
+    def test_a_test_on_three_fields(self) -> None:
+        hop = rel("t", pairs=[("k", "k")], condition=f"({LOWER3}) and ({UPPER3})", name="t")
+        assert provably_to_one(edge=hop, target_dataset=_three_fields())
+        assert _instant(hop, _three_fields()) == ["a", "b", "c"]
+
+    def test_a_point_test_on_an_ordinary_range_key_is_proven_but_not_trusted(self) -> None:
+        hop = _span_rel(f"{SPAN_LOWER} and (x.e is null or day < x.e or (day = x.e and seq < x.es))")
+        assert provably_to_one(edge=hop, target_dataset=spans_dataset())
+        assert not trusted_to_one(edge=hop, target_dataset=spans_dataset())
+
+    def test_an_inclusive_end_takes_an_inclusive_last_comparison(self) -> None:
+        hop = _span_rel(f"{SPAN_LOWER} and (x.e is null or day < x.e or (day = x.e and seq <= x.es))")
+        assert provably_to_one(edge=hop, target_dataset=spans_dataset(end_inclusive=True))
+        assert not provably_to_one(edge=hop, target_dataset=spans_dataset())
+
+    @pytest.mark.parametrize("condition", [
+        f"{lower_test('cur')} and {upper_test('cur', seq='other_seq')}",
+        f"(day > cur.date or (day = cur.date and seq > cur.seq)) and {upper_test('cur')}",
+        f"(day >= cur.date or (day = cur.date and seq >= cur.seq)) and {upper_test('cur')}",
+        f"(seq > cur.seq or (seq = cur.seq and day >= cur.date)) and {upper_test('cur')}",
+        f"(day > cur.date or (day = cur.next_date and seq >= cur.seq)) and {upper_test('cur')}",
+        f"(day > cur.date or (other_day = cur.date and seq >= cur.seq)) and {upper_test('cur')}",
+        f"(day > cur.date and (day = cur.date or seq >= cur.seq)) and {upper_test('cur')}",
+        f"{lower_test('cur')} and (cur.next_date is null or day < cur.next_date or "
+        f"(day = cur.next_date and seq <= cur.next_seq))",
+        f"{lower_test('cur')} and (cur.next_seq is null or {upper_test('cur', guarded=False)})",
+        lower_test("cur"),
+        upper_test("cur"),
+        f"({CUR}) or cur.tier = 'gold'",
+    ], ids=["different points in the two tests", "a strict last comparison", "a non-strict first comparison",
+            "the fields out of order", "an equality on another bound", "an equality of another value",
+            "and and or exchanged", "an inclusive test on an exclusive end", "a guard on a later end field",
+            "lower test only", "upper test only", "under an or"])
+    def test_another_spelling_is_not_an_interval_hop(self, condition: str) -> None:
+        assert edge_interval(edge=cur_rel(condition), target_dataset=levels_dataset(relationships=[])) is None
+
+    def test_two_independent_ranges_test_one_value(self) -> None:
+        condition = "day >= cur.date and seq >= cur.seq and (cur.next_date is null or day < cur.next_date)"
+        levels = levels_dataset(relationships=[])
+        assert provably_to_one(edge=cur_rel(condition), target_dataset=levels)
+        assert _instant(cur_rel(condition), levels) == ["day"]
+
+    def test_a_date_against_a_date_and_sequence_range_key(self) -> None:
+        levels = levels_dataset(relationships=[])
+        (level_at,) = periods_dataset().relationships
+        assert _instant(level_at, levels) == ["last_day"]
+        assert trusted_to_one(edge=level_at, target_dataset=levels)
+
+    @pytest.mark.parametrize(("upper", "proved"), [("day <= x.e", False), ("day < x.e", True)],
+                             ids=["inclusive", "exclusive"])
+    def test_a_shorter_instant_takes_an_exclusive_upper_test_on_an_inclusive_end(self, upper: str,
+                                                                                 proved: bool) -> None:
+        hop = _span_rel(f"day >= x.d and (x.e is null or {upper})")
+        assert provably_to_one(edge=hop, target_dataset=spans_dataset(end_inclusive=True)) is proved
+
+    def test_an_instant_longer_than_the_bounds_is_not_an_interval_hop(self) -> None:
+        condition = ("(order_date > tier_at_sale.valid_from or (order_date = tier_at_sale.valid_from and "
+                     "id >= tier_at_sale.customer_id)) and order_date < tier_at_sale.valid_to")
+        assert not provably_to_one(edge=tier_at_sale(condition=condition), target_dataset=tier_history_dataset())
+
+    def test_pairs_not_covering_the_key_are_not_an_interval_hop(self) -> None:
+        hop = cur_rel(pairs=[("account", "account")])
+        assert not provably_to_one(edge=hop, target_dataset=levels_dataset(relationships=[]))
+
+    def test_a_hop_whose_instant_reads_as_of_values_is_an_interval_hop(self) -> None:
+        (other, *_) = [r for r in levels_dataset().relationships if r.name == "other"]
+        hop = edge_interval(edge=other, target_dataset=other_log_dataset())
+        assert hop is not None
+        assert len(hop.instant) == 2
+
+    async def test_an_incomparable_value_of_a_point_is_refused(self, tmp_path) -> None:
+        steps = steps_dataset()
+        coded = dataset("steps", [*steps.fields, _f("label")],
+                        relationships=[cur_rel(point_test("cur", seq="label"))])
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_dataset(levels_dataset(relationships=[]))
+        with pytest.raises(ValueError) as raised:
+            await storage.save_dataset(coded)
+        text = refusal(raised.value)
+        assert all(word in text for word in ("cur", "label", "seq")), text
+
+    async def test_a_comparable_point_saves(self, tmp_path) -> None:
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        await storage.save_dataset(levels_dataset(relationships=[]))
+        await storage.save_dataset(dataset("steps", steps_dataset().fields, relationships=[cur_rel()]))
+        assert await storage.get_dataset("steps", data_source="test") is not None

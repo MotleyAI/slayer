@@ -14,6 +14,7 @@ later `as_of()` hop on the path is refused (DEV-2978).
   form, is an interval hop: to-one, and it binds its instant.
 - A point shorter than the bounds is tested against their prefixes and makes an interval hop too: the last row in
   effect at that prefix value.
+- A source row whose instant holds a NULL value joins no row.
 - `as_of(n)` reads the n-th value of the carried instant, counting from 1; `as_of()` is `as_of(1)`.
 - `validate_datasets` checks overlap, duplicate starts, inversion and gaps in lexicographic order, and reports a new
   kind, `partial_end`.

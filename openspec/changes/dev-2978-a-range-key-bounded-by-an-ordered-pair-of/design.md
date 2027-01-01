@@ -72,7 +72,8 @@ Spec attachment: no new capability; the deltas extend `models/range-keys`, `mode
    (no rows for the key, before the first row, at a start, between rows of one date, NULL `day`, NULL `seq`, NULL
    start `date`, NULL start `seq`). A NULL-test added as a further conjunct did not change the result. The hop
    therefore needs an equality pair. ClickHouse and Snowflake accept one scalar match comparison. (default)
-9. **A test of several fields is emitted as written, with no `COALESCE` bound.** The rewrite exists to drop the `OR`;
+9. **A test of several fields is emitted as written, with no `COALESCE` bound and with an `IS NOT NULL` conjunct per
+   instant value after the first (decision 17).** The rewrite exists to drop the `OR`;
    an expanded test keeps its `OR`. A one-value test, a prefix included, keeps the rewrite. (default)
 10. **Bounds are stored as written; a payload holding a list bound is version 7.** Version 5 introduced range keys
     and 6 statement text; a release that reads 5 or 6 cannot read a list bound. (default)
@@ -95,6 +96,12 @@ Spec attachment: no new capability; the deltas extend `models/range-keys`, `mode
     (`core/syntax.py:345,3247,4464`, `core/keys.py:673`); `rows_query` and the flags
     (`live_schema/range_key_check.py:55,77,105`); `_Payload.version`, `KNOWN_VERSIONS` and `least_version`
     (`core/slayer_extension.py:33,50,255`). (codex)
+17. **An instant holding a NULL value joins no row.** Probed on DuckDB: over the rows `(03-01, 1)`, `(03-01, 5)`,
+    `(03-05, 1)` the step `(03-03, NULL)` joins the second row under the condition as written (`day > date` decides
+    before `seq` is read) and no row under the NULL-keyed native form of decision 8; no keyed or `COALESCE` form
+    returns the as-written result on `(03-03, NULL)`, `(03-01, NULL)` and `(03-05, NULL)` together. The generic `ON`
+    therefore tests each later value for NULL, so both forms agree on every database. Options rejected: no native
+    join for a point instant; a parity exception for this case. (user)
 
 ## Risks / Trade-offs
 

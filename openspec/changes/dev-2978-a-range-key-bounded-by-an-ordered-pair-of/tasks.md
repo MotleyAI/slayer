@@ -1,15 +1,15 @@
 ## 1. Tests first
 
-- [ ] 1.1 Write failing tests for every scenario the four spec deltas add, in the existing files of each area
+- [x] 1.1 Write failing tests for every scenario the four spec deltas add, in the existing files of each area
   (`tests/test_conditioned_relationships.py` and its neighbours for range keys, hops and `as_of(n)`; the
   conditioned-join emission tests; the `validate_datasets` range-key tests; the stored-format tests); verify each new
   test fails for the reason its scenario names
-- [ ] 1.2 Add the issue's repro as an end-to-end test on DuckDB and SQLite: `levels`, `price`, the stage `k`, the
+- [x] 1.2 Add the issue's repro as an end-to-end test on DuckDB and SQLite: `levels`, `price`, the stage `k`, the
   query-scoped `cur`, reading `levels.tier` and `price.fee`; verify it fails with `DistinctDimensionValuesError`
   before the change
-- [ ] 1.3 Add the native/generic parity test on DuckDB over the eight data cases of the scenario "Parity on date and
+- [x] 1.3 Add the native/generic parity test on DuckDB over the eight data cases of the scenario "Parity on date and
   sequence"; verify it fails before the change
-- [ ] 1.4 Add live Tier 1 parity cases for the step query and the chain onto `price` beside the existing
+- [x] 1.4 Add live Tier 1 parity cases for the step query and the chain onto `price` beside the existing
   tier-at-sale live cases; verify they are collected under the `integration` marker
 
 ## 2. Axiom
@@ -52,7 +52,8 @@
 
 ## 6. SQL
 
-- [ ] 6.1 Emit a several-field test as written; keep the `COALESCE` bound for a one-value test, a shorter instant
+- [ ] 6.1 Emit a several-field test as written, with an `IS NOT NULL` conjunct per instant value after the first; keep
+  the `COALESCE` bound for a one-value test, a shorter instant
   included; verify the three new open-end scenarios pass
 - [ ] 6.2 Native as-of join on DuckDB and MotherDuck for a point instant: a dialect hook emitting the row-value
   inequality and the NULL-keyed equality, `native_match` and the native branch of `sql/generator.py` reading points;
