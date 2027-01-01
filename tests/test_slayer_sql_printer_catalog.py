@@ -201,6 +201,55 @@ WRITTEN_OUT: dict[str, tuple[Any, str | None]] = {
 }
 
 
+#: Name → (query over a named population, a bare name that reads the population's own column, as printed). The
+#: pre-2.0 reading (`queries/references`) reads it before the entry declaring it: in an entry a field or a measure,
+#: in a filter a field.
+OWN_COLUMN: dict[str, tuple[Any, str]] = {
+    "a field in an entry": ({"population": "orders", "dimensions": [{"field": "orders.status", "alias": "amount"}],
+                             "metrics": [{"metric": "max(amount)", "alias": "m"}]}, "max(amount)"),
+    "a field in a filter": ({"population": "orders", "dimensions": [{"field": "orders.status", "alias": "amount"}],
+                             "filters": ["amount > 20"]}, "amount > 20"),
+    "a stage column in an entry": ([
+        {"name": "s", "population": SHOP_JOIN, "dimensions": ["o.status"], "metrics": [AMOUNT, DOUBLE]},
+        {"population": "s", "dimensions": [{"field": "s.status", "alias": "amount"}],
+         "metrics": [{"metric": "max(amount)", "alias": "m"}]}], "max(amount)"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(OWN_COLUMN))
+async def test_a_named_populations_own_column_prints_as_written(shop: SlayerQueryEngine, name: str) -> None:
+    query, kept = OWN_COLUMN[name]
+    assert holds(await printed_on(shop, query), kept)
+    assert await round_trip_problem_on(shop, query) is None
+
+
+@MODULE_LOOP
+async def test_a_quoted_name_reads_the_field_of_its_spelling_only(shop: SlayerQueryEngine) -> None:
+    """``"Amount"`` is no spelling of the field ``amount``: it reads the entry."""
+    query = {"population": "orders", "dimensions": [{"field": "orders.status", "alias": "Amount"}],
+             "metrics": [{"metric": 'max("Amount")', "alias": "m"}]}
+    assert holds(await printed_on(shop, query), "max(orders.status)")
+    assert await round_trip_problem_on(shop, query) is None
+
+
+@MODULE_LOOP
+async def test_a_measure_named_like_an_entry_reads_the_measure_in_an_entry(capture: SlayerQueryEngine) -> None:
+    query = {"population": "orders", "metrics": [{"metric": "count(orders.*)", "alias": "amount_sum"},
+                                                 {"metric": "amount_sum * 2", "alias": "d"}]}
+    assert holds(await printed_on(capture, query), "amount_sum * 2")
+    assert await round_trip_problem_on(capture, query) is None
+
+
+@MODULE_LOOP
+async def test_an_order_key_named_like_a_measure_reads_the_entry(capture: SlayerQueryEngine) -> None:
+    query = {"population": "orders", "dimensions": ["orders.status"],
+             "metrics": [{"metric": "sum(orders.amount)", "alias": "amount_sum"}],
+             "order": [{"field": "amount_sum", "direction": "desc"}]}
+    assert holds(await printed_on(capture, query), "ORDER BY AGG(sum(orders.amount)) DESC")
+    assert await round_trip_problem_on(capture, query) is None
+
+
 #: The written-out names `lang/printer` lists as round-trip exceptions that return the same rows.
 SAME_ROWS = {"an entry with a declared type"}
 #: Checked by their printed text only: DEV-2970 makes the native query run, then they round-trip.

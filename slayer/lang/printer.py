@@ -71,6 +71,19 @@ def _statement(dumps: List[Dict[str, Any]], *, readings: List["_Reading"]) -> st
     return render_statement(final.model_copy(update={"ctes": tuple(ctes)}))
 
 
+class _Relation(BaseModel):
+    """A population's relations as the catalog has them: their folded column names; a named population's fields (a
+    stage's every column), measures and model-scoped metrics, as spelled, and the portable formulas of those
+    metrics; and each dataset name an alias of it hides with the alias whose path reaches that dataset."""
+
+    columns: Set[str] = set()
+    fields: List[str] = []
+    measures: List[str] = []
+    model_metrics: List[str] = []
+    scoped: Dict[str, str] = {}
+    hidden: Dict[str, str] = {}
+
+
 class _Reading(BaseModel):
     """What the catalog says of one query's names: each bare name ``FROM`` would capture that the query reads as
     something else, folded, with that thing written out; each dataset name an alias hides, folded, with the alias
@@ -80,9 +93,12 @@ class _Reading(BaseModel):
     hidden: Dict[str, str] = {}
     #: Each folded column name of a ``FROM`` of one dataset, qualified by it: how an order key naming it is read.
     columns: Dict[str, str] = {}
+    #: A named population's fields, measures and model-scoped metrics, as spelled.
+    own: Optional[_Relation] = None
 
-    def written_out(self, text: str, *, own: Optional[str] = None) -> str:
-        """``text`` with each such name written out; ``own`` is the entry's own name, which it never reads."""
+    def written_out(self, text: str, *, own: Optional[str] = None, entry: bool = False) -> str:
+        """``text``, of an entry when ``entry``, with each such name written out; ``own`` is the entry's own name,
+        which it never reads."""
         if not self.names and not self.hidden:
             return text
         try:
@@ -90,15 +106,26 @@ class _Reading(BaseModel):
         except ValueError:
             return text
         edits = [e for node in walk_parsed(tree) if id(node) in spans
-                 for e in [self._edit(node, span=spans[id(node)], whole=len(text.rstrip()), own=own)] if e is not None]
+                 for e in [self._edit(node, span=spans[id(node)], whole=len(text.rstrip()), own=own, entry=entry)]
+                 if e is not None]
         for start, end, new in sorted(edits, reverse=True):
             text = f"{text[:start]}{new}{text[end:]}"
         return text
 
-    def _edit(self, node: Any, *, span: Tuple[int, int], whole: int, own: Optional[str]
+    def reads_own(self, node: Ref, *, entry: bool) -> bool:
+        """Whether bare ``node`` reads the named population's own column before a name the query declares: in an
+        entry its field or measure, elsewhere its field (the pre-2.0 reading, `queries/references`); a model-scoped
+        metric's name never."""
+        if self.own is None or _spelled(node, among=self.own.model_metrics):
+            return False
+        return _spelled(node, among=self.own.fields) or (entry and _spelled(node, among=self.own.measures))
+
+    def _edit(self, node: Any, *, span: Tuple[int, int], whole: int, own: Optional[str], entry: bool
               ) -> Optional[Tuple[int, int, str]]:
         """The edit writing out ``node`` at ``span`` (``whole``: the text's length); ``None`` when it stays."""
         if isinstance(node, Ref) and not node.evaluated:
+            if self.reads_own(node, entry=entry):
+                return None
             name = node.name if node.quoted else node.name.casefold()
             found = next((w for n, w in self.names.items() if (n == name if node.quoted else n.casefold() == name)
                           and (own is None or n.casefold() != own.casefold())), None)
@@ -113,19 +140,26 @@ class _Reading(BaseModel):
 async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> _Reading:
     """What ``catalog`` says of ``dump``'s names, it written over the earlier ``stages``."""
     population = dump.get("population")
-    columns, scoped, hidden = await _from(population, stages=stages, catalog=catalog)
+    relation = await _from(population, stages=stages, catalog=catalog)
+    columns, hidden = relation.columns, relation.hidden
     if not columns and not hidden:
         return _Reading()
     qualified = {c: f"{population}.{c}" for c in columns} if isinstance(population, str) else {}
     declared = _declared(dump, stages=stages, catalog=catalog)
     names: Dict[str, str] = {}
-    for name, text in [*declared, *scoped.items()]:
+    for name, text in [*declared, *relation.scoped.items()]:
         if name.casefold() in columns and not any(n.casefold() == name.casefold() for n in names):
             names[name] = text
-    plain = _Reading(hidden=hidden)
+    own = relation if isinstance(population, str) else None
     for _ in range(len(names)):  # a declaration reading another is written out through it
-        names = {n: _Reading(names=names, hidden=hidden).written_out(t, own=n) for n, t in names.items()}
-    return plain.model_copy(update={"names": names, "columns": qualified})
+        names = {n: _Reading(names=names, hidden=hidden, own=own).written_out(t, own=n, entry=True)
+                 for n, t in names.items()}
+    return _Reading(names=names, hidden=hidden, columns=qualified, own=own)
+
+
+def _spelled(node: Ref, *, among: Sequence[str]) -> bool:
+    """Whether ``node`` names one of ``among``: a double-quoted name by its exact spelling only."""
+    return node.name in among if node.quoted else any(n.casefold() == node.name.casefold() for n in among)
 
 
 def _grouped(text: str) -> str:
@@ -158,26 +192,27 @@ def _declared(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: Ca
     return out
 
 
-async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: CatalogResolver
-                ) -> Tuple[Set[str], Dict[str, str], Dict[str, str]]:
-    """The folded column names of ``population``'s relations, the model-scoped metrics its dataset reads with their
-    formulas, and each dataset name an alias of it hides with the alias whose path reaches that dataset."""
+async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> _Relation:
+    """What ``catalog`` has of ``population``'s relations."""
     if population is None:
-        return set(), {}, {}
+        return _Relation()
     if isinstance(population, str):
         stage = _stage(population, stages=stages)
         if stage is not None:
             earlier = stages[:stages.index(stage)]
-            return {c.casefold() for c in catalog.stage_columns(stage, stages=earlier)}, {}, {}
+            names = list(catalog.stage_columns(stage, stages=earlier))
+            return _Relation(columns={c.casefold() for c in names}, fields=names)
         dataset = await _dataset(population, catalog=catalog)
         if dataset is None:
-            return set(), {}, {}
-        return _columns(dataset), dict(dataset.model_metric_expressions), {}
+            return _Relation()
+        return _Relation(columns=_columns(dataset), fields=list(dataset.fields),
+                         measures=[m.name for m in dataset.measures], model_metrics=list(dataset.model_metrics),
+                         scoped=dict(dataset.model_metric_expressions))
     return await _joined_from(population, stages=stages, catalog=catalog)
 
 
 async def _joined_from(population: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver
-                       ) -> Tuple[Set[str], Dict[str, str], Dict[str, str]]:
+                       ) -> _Relation:
     """``_from`` of a joined ``population``."""
     operands: List[Tuple[str, str]] = []
     _operands(population, out=operands)
@@ -192,7 +227,7 @@ async def _joined_from(population: Dict[str, Any], *, stages: List[Dict[str, Any
         if dataset is not None:
             columns |= _columns(dataset)
             read[alias] = dataset
-    return columns, {}, _hidden(operands, read=read, stages=stages)
+    return _Relation(columns=columns, hidden=_hidden(operands, read=read, stages=stages))
 
 
 def _hidden(operands: List[Tuple[str, str]], *, read: Dict[str, CatalogDataset], stages: List[Dict[str, Any]]
@@ -343,21 +378,22 @@ class _Printed:
     def items(self) -> List[SelectItem]:
         aliases = self.stage_aliases()
         out = self.reading.written_out
-        items = [self.item(out(d["field"], own=d.get("alias")), d,
+        items = [self.item(out(d["field"], own=d.get("alias"), entry=True), d,
                            [("label", d.get("label")),
                             ("dimension", True if isinstance(_parsed(d["field"]), DateTrunc) else None)],
                            alias=aliases.get(i))
                  for i, d in enumerate(self.dimensions)]
         items += [self.item(self.truncated(t), t, [("label", t.get("label")), ("date_range", t.get("date_range"))])
                   for t in self.time_dimensions]
-        items += [self.item(_counted_once(out(m["metric"], own=m.get("alias"))), m,
+        items += [self.item(_counted_once(out(m["metric"], own=m.get("alias"), entry=True)), m,
                             [(key, m.get(field)) for field, key in _METRIC_KEYS])
                   for m in self.metrics]
         return items
 
     def truncated(self, entry: Dict[str, Any]) -> str:
         """Time dimension ``entry`` as its ``date_trunc`` call, its names written out."""
-        return f"date_trunc('{entry['granularity']}', {self.reading.written_out(entry['field'], own=entry.get('alias'))})"
+        field = self.reading.written_out(entry["field"], own=entry.get("alias"), entry=True)
+        return f"date_trunc('{entry['granularity']}', {field})"
 
     def stage_aliases(self) -> Dict[int, str]:
         """In a stage that is not the final query, each unaliased dimension whose column name another shares: the
@@ -400,7 +436,7 @@ class _Printed:
     def group_by(self) -> Optional[GroupBy]:
         keys = len(self.dimensions) + len(self.time_dimensions)
         if keys and any(self.fills):
-            texts = [*(self.reading.written_out(d["field"], own=d.get("alias")) for d in self.dimensions),
+            texts = [*(self.reading.written_out(d["field"], own=d.get("alias"), entry=True) for d in self.dimensions),
                      *(self.truncated(t) for t in self.time_dimensions)]
             return GroupBy(elements=tuple(
                 GroupingElement(kind="key", expr=_expr(str(i)))
@@ -411,7 +447,7 @@ class _Printed:
             return None
         if keys:
             return _ordinals(keys)
-        unread = not all(_looks_aggregate(_parsed(self.reading.written_out(m["metric"], own=m.get("alias"))))
+        unread = not all(_looks_aggregate(_parsed(self.reading.written_out(m["metric"], own=m.get("alias"), entry=True)))
                          for m in self.metrics)
         return GroupBy() if unread else None
 
@@ -431,7 +467,13 @@ class _Printed:
                 position = next((i for i, (alias, _) in enumerate(outputs, start=1) if alias == tree.name), None)
                 if position is not None:
                     return str(position)
-            return self.reading.columns.get(tree.name.casefold(), field) if not tree.quoted else field
+            if tree.quoted:
+                return field
+            folded = tree.name.casefold()
+            if folded in self.reading.columns and not self.reading.reads_own(tree, entry=False) \
+                    and any(n.casefold() == folded for n in self.reading.names):
+                return self.reading.written_out(field)  # a declared name, read before the population's measure
+            return self.reading.columns.get(folded, field)
         return self.reading.written_out(field)
 
     def outputs(self) -> List[Tuple[Optional[str], str]]:
