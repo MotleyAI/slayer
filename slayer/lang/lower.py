@@ -28,7 +28,8 @@ from slayer.core.syntax import (
     AggCall, AggOf, BoolOp, Cast, Cmp, DateTrunc, DerivedTable, DottedRef, GroupBy, GroupingElement, JoinedTable,
     Literal, OrderItem, Placeholder, Positional, Ref, ScalarCall, SelectItem, SetOperation, SqlDescribe, SqlExpr, SqlName, SqlOptions,
     SqlOrderItem, SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, look_alike_names, map_refs,
-    dataset_star_of, parse_expr, option_key, sql_name_text, statement_text, variable_names, walk_parsed, wildcard_ref,
+    dataset_star_of, parse_expr, option_key, sql_name_text, statement_parameters, statement_text, variable_names, walk_parsed,
+    wildcard_ref,
     unit_problem, written_conjuncts,
 )
 from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, partitioned, settle, text_of
@@ -472,16 +473,7 @@ def _valueless(tree: Any) -> Any:
 def _unquoted(text: str) -> str:
     """A string literal's ``text`` holding placeholders, as parameters: each placeholder unquoted, concatenated with
     the text around it."""
-    pieces: List[str] = []
-    rest = text
-    for name in look_alike_names(text):
-        before, _, rest = rest.partition(f"{{{name}}}")
-        pieces += [*([_quoted(before)] if before else []), f"{{{name}}}"]
-    return " || ".join([*pieces, *([_quoted(rest)] if rest else [])])
-
-
-def _quoted(text: str) -> str:
-    return "'" + text.replace("'", "''") + "'"
+    return statement_parameters("'" + text.replace("'", "''") + "'")
 
 
 def _blamed(asked: Sequence[Asked], refusal: Exception) -> Optional[Asked]:

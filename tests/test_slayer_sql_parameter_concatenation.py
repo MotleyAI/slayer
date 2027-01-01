@@ -205,6 +205,13 @@ async def test_the_deprecated_setting_changes_no_reading(shop: SlayerQueryEngine
 
 
 @MODULE_LOOP
+async def test_the_settings_fix_unquotes_a_repeated_placeholder(shop: SlayerQueryEngine) -> None:
+    flagged = await run(shop, "SELECT COUNT(*) AS n FROM orders WHERE status = '{s}{s}'" + FLAGGED)
+    [text] = _native_names_warnings(flagged)
+    assert "{s} || {s} for '{s}{s}'" in text
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize("reading", READINGS)
 async def test_no_setting_changes_a_reading(shop: SlayerQueryEngine, backend: str, reading: str) -> None:
     plain = await run(shop, READINGS[reading] + OWN)
