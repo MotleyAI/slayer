@@ -302,7 +302,7 @@ def _point(branches: Sequence[Any], *, strict: str, last: Mapping[str, bool], de
         return None
     for head, tail in (branches, reversed(branches)):
         first = _comparison(head, ops={strict: False}, **sides)
-        tied = None if first is None else _tied_rest(tail, first, **sides)
+        tied = None if first is None else _tied_rest(node=tail, first=first, **sides)
         found = None if tied is None else _point(_branches(tied[0], op="or"), strict=strict, last=last, **sides)
         if first is not None and tied is not None and found is not None:
             return _Point(parts=(first[:3], *found.parts), inclusive=found.inclusive,
@@ -318,7 +318,7 @@ def _tied_rest(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Opti
     if len(ties) != 2:
         return None
     return next(((rest, field) for tie, rest in (ties, reversed(ties))
-                 if (field := _tie(tie, first, declaring=declaring, qualifier=qualifier)) is not None), None)
+                 if (field := _tie(node=tie, first=first, declaring=declaring, qualifier=qualifier)) is not None), None)
 
 
 def _tie(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Optional[str], qualifier: str) -> Optional[str]:
