@@ -4703,12 +4703,12 @@ class SlayerQueryEngine:
         return dataset
 
     async def _with_own_columns_unset(self, dataset: SlayerDataset) -> SlayerDataset:
-        """Query-backed ``dataset`` with each unfiltered field whose expression is its own output column unset."""
+        """Query-backed ``dataset`` with each expression that is its field's own output column unset, as a load reads
+        it; a field with a ``filter`` stays derived."""
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
         dialect = dialect_for_ds_type(ds.type) if ds is not None else None
         fields = [f.model_copy(update={"expression": None})
-                  if f.filter is None and is_own_column(f.expression, name=f.name, dialect=dialect) else f
-                  for f in dataset.fields]
+                  if is_own_column(f.expression, name=f.name, dialect=dialect) else f for f in dataset.fields]
         return dataset if fields == dataset.fields else dataset.model_copy(update={"fields": fields})
 
     async def _report_save(

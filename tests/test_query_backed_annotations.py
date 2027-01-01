@@ -19,7 +19,7 @@ from slayer.api.server import create_app
 from slayer.core.enums import DataType, JoinType, RelationshipCardinality
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.slayer_sql import StorageCatalog
+from slayer.engine.slayer_sql import StorageCatalog, dataset_input
 from slayer.inspect.service import InspectService
 from slayer.mcp.server import create_mcp_server
 from slayer.search.service import SearchService
@@ -386,6 +386,17 @@ async def test_a_composite_over_an_annotated_dataset(backend: str) -> None:
         stored = await _stored(engine)
     assert_rows(response, [(JAN, 10.0), (JAN, 20.0), (FEB, 30.0)], backend=backend, ordered=False)
     assert (_field(stored, "month").meta, _field(stored, "region").meta) == (META, META)
+
+
+async def test_a_filtered_own_name_field_is_saved_as_a_load_reads_it(backend: str) -> None:
+    above = {"name": "target", "expression": "target", "datatype": "Float", "filter": "target > 10"}
+    async with _engine(backend) as engine:
+        data = await dataset_input(engine, {"name": "q", "data_source": DS, "source_statement": PLAIN,
+                                            "fields": [above]})
+        saved = await engine.save_dataset(SlayerDataset.model_validate(data))
+        stored = await _stored(engine)
+    assert [(f.name, f.expression, f.filter) for f in saved.declared_fields] == [("target", None, "target > 10")]
+    assert [(f.name, f.expression, f.filter) for f in stored.declared_fields] == [("target", None, "target > 10")]
 
 
 async def test_a_composite_over_a_dataset_with_a_filtered_own_name_field(backend: str) -> None:
