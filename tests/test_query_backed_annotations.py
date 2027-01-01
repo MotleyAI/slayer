@@ -137,8 +137,9 @@ def _base(dataset: str) -> dict[str, Any]:
 async def _refused(engine: SlayerQueryEngine, statement: str, *fields: dict[str, Any], name: str = "q",
                    **attributes: Any) -> BaseException:
     """What saving ``statement`` as ``name`` with ``fields`` raises; nothing is stored."""
+    given = list(fields)
     with pytest.raises(Exception) as caught:  # noqa: PT011 — asserted by what it names
-        await save_statement(engine, name, statement, fields=list(fields), **attributes)
+        await save_statement(engine, name, statement, fields=given, **attributes)
     assert await engine.storage.get_dataset(name, data_source=DS) is None
     return caught.value
 
@@ -424,13 +425,15 @@ _TYPE = "query($name: String!) { __type(name: $name) { fields { name type { name
 
 
 def _graphql_types(engine: SlayerQueryEngine, *names: str) -> dict[str, dict[str, str]]:
-    """``{dataset: {field: GraphQL type}}`` of each of ``names``, as the served schema lists them."""
+    """``{dataset: {field: GraphQL type}}`` of each of ``names``, as the served schema lists them, without the
+    dataset's prefix."""
     out: dict[str, dict[str, str]] = {}
     with TestClient(create_app(storage=engine.storage)) as client:
         for name in names:
             body = client.post("/graphql", json={"query": _TYPE, "variables": {"name": f"{DS}_{name}"}}).json()
             fields = body["data"]["__type"]["fields"]
-            out[name] = {f["name"]: f["type"]["name"] or f["type"]["ofType"]["name"] for f in fields}
+            out[name] = {f["name"]: (f["type"]["name"] or f["type"]["ofType"]["name"]).removeprefix(f"{DS}_{name}_")
+                         for f in fields}
     return out
 
 

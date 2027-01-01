@@ -97,6 +97,8 @@ from slayer.core.models import (
     _check_relationship_keys,
     relationship_key_error,
     builtin_case_warnings,
+    authored,
+    set_generated,
 )
 from slayer.core.query import (
     JoinedRelation,
@@ -303,7 +305,7 @@ from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, 
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.render.clock import reads_clock
 from slayer.sql.render.library import check_library_support
-from slayer.sql.naming import as_sql_dialect
+from slayer.sql.naming import as_sql_dialect, is_own_column
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
@@ -602,6 +604,24 @@ def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
         if problem is not None:
             raise QueryBackedMetricError(dataset=dataset.name, metric=metric.name or metric.text, reason=problem,
                                          fields=fields)
+
+
+def _refuse_generated_annotations(dataset: SlayerDataset) -> None:
+    """Refuse an annotation of query-backed ``dataset`` setting what its save generates, naming field and attributes."""
+    for field in dataset.annotated_columns:
+        if generated := set_generated(field):
+            raise ValueError(
+                f"Dataset '{dataset.name}': field '{field.name}' annotates an output column, whose "
+                f"{', '.join(generated)} the backing query generates; remove {', '.join(generated)}, or declare a "
+                f"field under another name.")
+
+
+def _refuse_unmatched_annotations(dataset: SlayerDataset, *, columns: Iterable[str]) -> None:
+    """Refuse an annotation of query-backed ``dataset`` naming no output column among ``columns``."""
+    missing = [f.name for f in dataset.annotated_columns if f.name not in set(columns)]
+    if missing:
+        raise ValueError(f"Dataset '{dataset.name}': {', '.join(repr(n) for n in missing)} annotate(s) no output "
+                         f"column of its backing query.")
 
 
 def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]],
@@ -4641,11 +4661,14 @@ class SlayerQueryEngine:
         columns: Dict[str, DataType] = {}
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
+        if dataset.source_queries:
+            dataset = await self._with_own_columns_unset(dataset)
         prior_data_source = await self._prior_data_source(dataset)
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
-            supplied = [f.name for f in dataset.output_columns]
+            _refuse_generated_annotations(dataset)
+            supplied = [f.name for f in dataset.generated_columns]
             if supplied:
                 raise ValueError(
                     f"Dataset '{dataset.name}' is query-backed; its output columns are "
@@ -4678,6 +4701,15 @@ class SlayerQueryEngine:
             await self.storage.delete_dataset(dataset.name, data_source=moved_from)
         await self._report_save(dataset, prior=prior, notices=notices, warnings_out=warnings_out)
         return dataset
+
+    async def _with_own_columns_unset(self, dataset: SlayerDataset) -> SlayerDataset:
+        """Query-backed ``dataset`` with each unfiltered field whose expression is its own output column unset."""
+        ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
+        dialect = dialect_for_ds_type(ds.type) if ds is not None else None
+        fields = [f.model_copy(update={"expression": None})
+                  if f.filter is None and is_own_column(f.expression, name=f.name, dialect=dialect) else f
+                  for f in dataset.fields]
+        return dataset if fields == dataset.fields else dataset.model_copy(update={"fields": fields})
 
     async def _report_save(
         self, dataset: SlayerDataset, *, prior: Optional[SlayerDataset], notices: List[DateOnlyMidnightWarning],
@@ -4949,10 +4981,15 @@ class SlayerQueryEngine:
         declared = {f.name for f in dataset.declared_fields}
         if columns_out is not None:
             columns_out.update({c.name: c.datatype or DataType.OPAQUE for c in virtual.fields})
-        fields = [*(c for c in virtual.fields if c.name not in declared), *dataset.declared_fields]
+        columns = [c for c in virtual.fields if c.name not in declared]
+        _refuse_unmatched_annotations(dataset, columns=[c.name for c in columns])
+        annotations = {f.name: authored(f) for f in dataset.annotated_columns}
+        fields = [*(c.model_copy(update=annotations.get(c.name, {})) for c in columns), *dataset.declared_fields]
         _check_view_metrics(dataset, fields=[c.name for c in fields])
         _refuse_undetermined_keys(dataset, determined=virtual.key_sets,
                                   basis=schemas[0].key_basis if schemas else None)
+        merged = dataset.model_copy(update={"fields": fields})
+        merged.check_allowed_aggregations()  # an annotation's, against its column's type
         return dataset.model_copy(update={
             "fields": fields,
             "primary_key": list(virtual.primary_key),

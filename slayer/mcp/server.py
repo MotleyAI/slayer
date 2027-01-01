@@ -42,6 +42,7 @@ from slayer.core.errors import (
     UnresolvedEnvironmentVariableError,
 )
 from slayer.core.models import (
+    GENERATED_ATTRIBUTES,
     Aggregation,
     DatasetField,
     DatasourceConfig,
@@ -1712,9 +1713,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             dataset_level_change = True
             changes.append("set composite")
         if source_queries is not None:
-            # Query-backed: its declared fields stay, engine.save_dataset regenerates its output columns.
+            # Query-backed: its own fields stay, engine.save_dataset regenerates its output columns.
             dataset.assign(source_queries=[query_list_entry(q) for q in source_queries], source_statement=statement,
-                           source=None, composite=None, fields=list(dataset.declared_fields), primary_key=[],
+                           source=None, composite=None, fields=list(dataset.own_fields), primary_key=[],
                            unique_keys=[])
             dataset_level_change = True
             changes.append(f"set source_queries ({len(source_queries)} stage(s))")
@@ -1805,14 +1806,22 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
             return f"Validation error: {exc}"
 
         if validated.source_queries:
-            generated = {f.name for f in validated.output_columns}
+            generated = {f.name for f in validated.generated_columns}
             supplied = [s.get("name") for s in fields or [] if s.get("name") in generated]
             if supplied:
                 return (
                     f"Validation error: dataset '{dataset_name}' is query-backed; its output columns are "
                     f"auto-generated and must not be supplied (got {supplied}, each a field with no expression)."
                 )
-            validated = validated.model_copy(update={"fields": list(validated.declared_fields)})
+            columns = {f.name for f in validated.annotated_columns}
+            overridden = [(s["name"], a) for s in fields or [] if s.get("name") in columns
+                          for a in GENERATED_ATTRIBUTES if a in s]
+            if overridden:
+                return (
+                    f"Validation error: dataset '{dataset_name}' is query-backed; an annotation of an output column "
+                    f"sets none of what its backing query generates (got {overridden})."
+                )
+            validated = validated.model_copy(update={"fields": list(validated.own_fields)})
         # save_dataset refreshes a query-backed dataset's cache (and may recompute its
         # data_source, so cleanup below uses the returned identity); otherwise it
         # normalizes, validates Mode-A relationship paths and trial-executes a raw-sql source.

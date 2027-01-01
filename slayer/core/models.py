@@ -384,6 +384,30 @@ def listed(member: Any) -> bool:
     return not member.hidden
 
 
+#: What an annotation of a query-backed dataset's output column may set: what SLayer never generates for one.
+AUTHORED_ATTRIBUTES = ("meta", "ai_context", "group_labels", "default_aggregation", "default_time_granularity",
+                       "allowed_aggregations", "not_null", "nonportable_extensions")
+#: What SLayer generates for a query-backed dataset's output column.
+GENERATED_ATTRIBUTES = ("datatype", "element_type", "dimension", "granularity", "time_zone", "label", "description",
+                        "format", "hidden")
+
+
+def authored(field: "DatasetField") -> dict[str, Any]:
+    """The authored attributes ``field`` sets to other than their default."""
+    return {a: getattr(field, a) for a in AUTHORED_ATTRIBUTES
+            if getattr(field, a) != DatasetField.model_fields[a].default}
+
+
+def _derived(field: "DatasetField") -> bool:
+    """Whether a query-backed dataset's ``field`` is a derived field: it carries an expression or a ``filter``."""
+    return field.expression is not None or field.sql is not None or field.filter is not None
+
+
+def set_generated(field: "DatasetField") -> list[str]:
+    """The generated attributes ``field`` sets to other than their default."""
+    return [a for a in GENERATED_ATTRIBUTES if getattr(field, a) != DatasetField.model_fields[a].default]
+
+
 _VOCABULARIES: dict[str, tuple[str, ...]] = {
     "default_aggregation": get_args(DefaultAggregation), "default_time_granularity": get_args(DefaultTimeGranularity),
     "desired_direction": get_args(DesiredDirection),
@@ -2382,13 +2406,22 @@ class SlayerDataset(DatasetPart):
             self.fields[i] = c.model_copy(update={"element_type": DataType.OPAQUE})
         return self
 
+    def _awaits_type(self, field: DatasetField) -> bool:
+        """Whether ``field`` annotates an output column whose type this query-backed dataset's save generates."""
+        return (bool(self.source_queries) and "datatype" not in field.model_fields_set and field.filter is None
+                and field.sql is None and field.expression in (None, field.name))
+
     @model_validator(mode="after")
     def _validate_allowed_aggregations(self) -> "SlayerDataset":
+        self.check_allowed_aggregations()
+        return self
+
+    def check_allowed_aggregations(self) -> None:
         """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set."""
         custom_agg_names = {a.name for a in self.aggregations}
         valid_names = BUILTIN_AGGREGATIONS | custom_agg_names
         for c in self.fields:
-            if c.allowed_aggregations is None:
+            if c.allowed_aggregations is None or self._awaits_type(c):
                 continue
             if c.datatype is not None and c.datatype.is_opaque:
                 db_type_note = f" (db_type={c.db_type!r})" if c.db_type else ""
@@ -2410,7 +2443,6 @@ class SlayerDataset(DatasetPart):
                     field=c, agg_name=agg_name, identifier=identifier,
                     custom_agg_names=custom_agg_names, valid_names=valid_names,
                 )
-        return self
 
     @model_validator(mode="after")
     def _validate_source_mode_exclusivity(self) -> "SlayerDataset":
@@ -2843,17 +2875,34 @@ class SlayerDataset(DatasetPart):
     @property
     def awaits_fields(self) -> bool:
         """Query-backed, holding no generated output column yet."""
-        return bool(self.source_queries) and not self.output_columns
+        return bool(self.source_queries) and not self.generated_columns
 
     @property
     def output_columns(self) -> list[DatasetField]:
-        """A query-backed dataset's generated output columns: its fields with no expression."""
-        return [f for f in self.fields if f.expression is None and f.sql is None] if self.source_queries else []
+        """A query-backed dataset's output columns: its fields with no expression and no ``filter``."""
+        return [f for f in self.fields if not _derived(f)] if self.source_queries else []
+
+    @property
+    def generated_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns carrying no authored attribute."""
+        return [f for f in self.output_columns if not authored(f)]
+
+    @property
+    def annotated_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns carrying an authored attribute."""
+        return [f for f in self.output_columns if authored(f)]
 
     @property
     def declared_fields(self) -> list[DatasetField]:
-        """A query-backed dataset's declared derived fields: its fields carrying an expression."""
-        return [f for f in self.fields if f.expression is not None or f.sql is not None] if self.source_queries else []
+        """A query-backed dataset's derived fields: its fields carrying an expression or a ``filter``."""
+        return [f for f in self.fields if _derived(f)] if self.source_queries else []
+
+    @property
+    def own_fields(self) -> list[DatasetField]:
+        """What a save of a query-backed dataset is given back: its derived fields, and each annotation as what its
+        author set."""
+        return [f if _derived(f) else DatasetField.model_validate({"name": f.name, **authored(f)})
+                for f in self.fields if _derived(f) or authored(f)] if self.source_queries else []
 
     @property
     def effective_default_time_dimension(self) -> str | None:
