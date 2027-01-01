@@ -209,6 +209,13 @@ async def test_an_overlap_decided_by_the_second_field_is_reported(backend: str) 
     assert kinds(found, dataset="spans") == {"overlap"}
 
 
+async def test_a_point_range_key_with_no_key_fields_samples_its_start_points(backend: str) -> None:
+    async with spans(backend, POINT_OVERLAP[:2], key=[]) as eng:
+        hit = only(await findings(eng), dataset="spans", kind="overlap")
+    assert hit["violations"] == 2
+    assert [[str(day), seq] for day, seq in hit["samples"]] == [["2026-03-01", 1], ["2026-03-01", 3]]
+
+
 async def test_a_duplicate_start_on_a_point_is_reported(backend: str) -> None:
     async with spans(backend, POINT_DUPLICATE_START) as eng:
         hit = only(await findings(eng), dataset="spans", kind="duplicate_start")
