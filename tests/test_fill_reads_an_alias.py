@@ -1,6 +1,6 @@
 """Spec: queries/population › A filled dimension lists every value of its fill set as a row: a filled time dimension
 reading a dimension's alias, and a dimension alias spelled like a filled time dimension's field, on every row-supply
-path."""
+path. Also queries/time-spine › A spine month beside its axis column at the same grain."""
 
 from __future__ import annotations
 

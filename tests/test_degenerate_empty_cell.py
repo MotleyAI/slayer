@@ -1,5 +1,5 @@
-"""A degenerate re-aggregation in a cell its home producer lacks (a spine month beside its axis column, off the
-diagonal) reads its aggregation over its one operand cell, each inner aggregate at its empty value."""
+"""Spec: queries/time-spine › A spine month beside its axis column at the same grain: a degenerate re-aggregation off
+the diagonal reads its aggregation over its one operand cell, each inner aggregate at its empty value."""
 
 from __future__ import annotations
 

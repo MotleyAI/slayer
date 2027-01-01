@@ -21,5 +21,5 @@
 
 ## 4. Finish
 
-- [ ] 4.1 PR #902's printer case: if #902 is on main, merge `origin/main` and drop "an alias read in a filled time dimension" from `PRINTED_ONLY` in `tests/test_slayer_sql_printer_catalog.py`, then verify that test asserts the full round trip and passes. If #902 is not yet on main when this PR merges, message the #902 session to drop it there.
-- [ ] 4.2 Run the local test scope (`la-affected-tests --base main` plus the new files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check`. Verify all are green.
+- [x] 4.1 PR #902's printer case: if #902 is on main, merge `origin/main` and drop "an alias read in a filled time dimension" from `PRINTED_ONLY` in `tests/test_slayer_sql_printer_catalog.py`, then verify that test asserts the full round trip and passes. If #902 is not yet on main when this PR merges, message the #902 session to drop it there.
+- [x] 4.2 Run the local test scope (`la-affected-tests --base main` plus the new files), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors vs the baseline) and `poetry run la-arch-check`. Verify all are green.
