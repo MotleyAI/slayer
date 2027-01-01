@@ -50,6 +50,8 @@ CASES = {
     "max with no coalesce": ("max(sum(orders.amount))", lambda t: t, None),
     "count over coalesce": ("count(coalesce(sum(orders.amount), 0))", lambda _t: 1, 1),
     "sum over arithmetic": ("sum(coalesce(sum(orders.amount), 0) * 2 + 1)", lambda t: t * 2 + 1, 1.0),
+    "sum over a difference": ("sum(500 - coalesce(sum(orders.amount), 0))", lambda t: 500 - t, 500.0),
+    "NULL through arithmetic": ("max(sum(orders.amount) + 1)", lambda t: t + 1, None),
 }
 
 
