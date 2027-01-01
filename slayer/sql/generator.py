@@ -304,13 +304,13 @@ class AggRenderSpec(BaseModel):
     argument: Optional[str] = None
 
 
-def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot]) -> bool:
+def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill]) -> bool:
     """``fill``'s member is a coarser bucket of another filled member's column: derived from it, never crossed."""
-    member = slot_of(fill.column).key
+    member = fill.member
     return isinstance(member, TimeTruncKey) and any(
         isinstance(other, TimeTruncKey) and other != member and other.source == member.source
         and nests_into(other.granularity, member.granularity)
-        for other in (slot_of(f.column).key for f in fills if f is not fill))
+        for other in (f.member for f in fills if f is not fill))
 
 
 def _crossed(union: Expression, *, columns: Sequence[str], filled: Mapping[str, Expression],
@@ -4823,27 +4823,30 @@ class SQLGenerator:
         dims = [sid for sid in planned_query.grain or [] if aliases_by_slot_id.get(sid)]
         key_names = {sid: aliases_by_slot_id[sid][0] for sid in dims}
         _check_stage_rows_named(stage_rows, key_names=key_names, slots_by_id=slots_by_id)
-        # A cell plan spells a dimension by its alias, or by its field when it is a coarser grain's restriction.
-        names = {
-            name: sid for sid in dims
-            for name in (slots_by_id[sid].declared_name, *slots_by_id[sid].public_aliases, slots_by_id[sid].public_name)
-            if name
-        }
+        sid_of = {slots_by_id[sid].key: sid for sid in dims}
         hoisted: List[CteEntry] = []
 
-        def cells(plan, extra: Sequence[str] = ()) -> Tuple[Expression, Dict[str, str]]:
-            """``plan`` as a derived table, and its column per main dimension slot (an agreement column per its own
-            name)."""
+        def cells(branch: PlannedRowBranch, extra: Sequence[str] = ()) -> Tuple[Expression, Dict[str, str]]:
+            """``branch``'s cells as a derived table, and its column per main dimension slot (an agreement column per
+            its own name)."""
+            plan = branch.cells
             ctes, body = self._render_producer_split(producer=plan, bundle=plan.stage_bundle or bundle)
             hoisted.extend(ctes)
             cell_slots = {s.id: s for s in plan.slots}
             outputs = [e.alias_or_name for e in body.expressions]
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
-            public = {sid: cell_slots[sid].public_name or cell_slots[sid].declared_name for sid in plan.projection}
-            if any(public[sid] not in names and public[sid] not in extra for sid in plan.projection):
-                raise ValueError("a row-source plan projects a column that is no dimension of its stage")
-            return body, {names.get(public[sid], public[sid]): col for sid, col in zip(plan.projection, outputs)}
+            out: Dict[str, str] = {}
+            for sid, col in zip(plan.projection, outputs):
+                name = cell_slots[sid].public_name or cell_slots[sid].declared_name or ""
+                member = branch.members.get(name)
+                if member is not None and member in sid_of:
+                    out[sid_of[member]] = col
+                elif member is None and name in extra:
+                    out[name] = col
+                else:
+                    raise ValueError("a row-source plan projects a column that is no dimension of its stage")
+            return body, out
 
         # A spine stage's rows are every bucket × its tuples' union (semantics Axiom 15).
         spine_sids = [sid for sid in dims if planned_query.spine is not None
@@ -4868,8 +4871,7 @@ class SQLGenerator:
         if planned_query.row_supply.fills:
             union = self._fill_crossed(
                 union=union, columns=[key_names[sid] for sid in (*tuple_sids, *spine_sids)],
-                fills=planned_query.row_supply.fills,
-                slot_of=lambda column: slots_by_id[names[column]], key_names=key_names, names=names,
+                fills=planned_query.row_supply.fills, sid_of=sid_of, key_names=key_names, slots_by_id=slots_by_id,
                 bundle=bundle, hoisted=hoisted)
         series_ctes = [e.name for e in self._gen_spine_ctes[series_mark:]]
         host = allocator.allocate("_base_host")
@@ -4992,7 +4994,7 @@ class SQLGenerator:
         type and named as its stage names it, an agreement column (its own, or one of ``extra`` it agrees on) by its
         own name. Also each projected column's name by its identity (a slot id, else its own name)."""
         extra = [*extra, *branch.extra]
-        body, by_col = cells(branch.cells, extra)
+        body, by_col = cells(branch, extra)
         alias = f"_cells{index}"
         order = list(by_col) if keep is None else [c for c in keep if c in by_col]
         columns = {col_id: key_names.get(col_id, col_id) for col_id in order}
@@ -5014,7 +5016,7 @@ class SQLGenerator:
                 r_body, r_by = self._row_branch_rows(index=f"{index}_{j}", branch=restrict, cells=cells, keep=None,
                                                      key_names=key_names, slots_by_id=slots_by_id, extra=extra)
             else:
-                r_body, r_by = cells(restrict.cells, extra)
+                r_body, r_by = cells(restrict, extra)
             on = build_grain_joinback_condition(pairs=self._keyed_pairs([
                 (relation_column(col, relation=r_alias), relation_column(by_col[col_id], relation=alias),
                  slots_by_id[col_id].key if col_id in slots_by_id else None)
@@ -5026,21 +5028,24 @@ class SQLGenerator:
         return select, columns
 
     def _fill_crossed(
-        self, *, union: Expression, columns: List[str], fills: Sequence[PlannedFill], slot_of: Callable[[str], ValueSlot],
-        key_names: Dict[str, str], names: Dict[str, str], bundle: ResolvedSourceBundle, hoisted: List[CteEntry],
+        self, *, union: Expression, columns: List[str], fills: Sequence[PlannedFill], sid_of: Mapping[Any, str],
+        key_names: Dict[str, str], slots_by_id: Dict[str, ValueSlot], bundle: ResolvedSourceBundle,
+        hoisted: List[CteEntry],
     ) -> Expression:
         """``union`` with each filled member's column crossed with its fill set's values, the other columns' distinct
         tuples kept, each value cast to its member's type (semantics Axiom 15); ``union``'s own cells kept too."""
         filled: Dict[str, Expression] = {}
         sources: List[Expression] = []
-        slots = {key_names[sid]: slot_of(name) for name, sid in names.items() if sid in key_names}
-        for i, fill in enumerate(f for f in fills if not _derived_fill(f, fills=fills, slot_of=slot_of)):
+        slots = {key_names[sid]: slots_by_id[sid] for sid in key_names}
+        for i, fill in enumerate(f for f in fills if not _derived_fill(f, fills=fills)):
+            if fill.member not in sid_of:
+                raise ValueError("a fill names no dimension of its stage")
             ctes, body = self._render_producer_split(producer=fill.cells, bundle=fill.cells.stage_bundle or bundle)
             hoisted.extend(ctes)
             alias = f"_fill{i}"
-            column = key_names[names[fill.column]]
+            column = key_names[sid_of[fill.member]]
             value = relation_column(body.expressions[0].alias_or_name, relation=alias)
-            slot = slot_of(fill.column)
+            slot = slots_by_id[sid_of[fill.member]]
             # A bucket member reads its values as its own bucket: one spelling of each instant (typed equality); a
             # coarser bucket of its column is derived from it, never crossed.
             if isinstance(slot.key, TimeTruncKey):

@@ -40,7 +40,8 @@ from slayer.core.relationship_search import routes
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.core.minting import mint
 from slayer.core.models import (
-    Aggregation, DatasetField, EmptyValue, SlayerDataset, aggregation_definition, declared_columns, empty_value,
+    Aggregation, DatasetField, EmptyValue, SlayerDataset, aggregation_definition, builtin_semantics, declared_columns,
+    empty_value,
 )
 from slayer.core.refs import EXPRESSION_SOURCE_KINDS, first_bucket_remedy, key_display, legacy_class_name, shown_field
 from slayer.engine.reference_closure import (
@@ -1210,6 +1211,69 @@ def _empty_value(key: ValueKey, *, bundle: ResolvedSourceBundle) -> EmptyValue:
     )
 
 
+#: The built-in aggregations whose value over one value is that value.
+_SINGLETON_IDENTITY = frozenset({"sum", "min", "max", "avg", "first", "last"})
+
+
+def _degenerate_empty_value(key: AggregateKey, *, bundle: ResolvedSourceBundle) -> EmptyValue:
+    """A degenerate re-aggregation's value in a cell its producer lacks: its aggregation over its one operand cell,
+    each inner aggregate at its empty value, where that folds to a constant; else its own empty value."""
+    own = _empty_value(key, bundle=bundle)
+    owner = aggregation_owner(root=bundle.population, source=key.source, datasets_by_name=bundle.datasets_by_name)
+    if not builtin_semantics(aggregation_definition(owner=owner, agg=key.agg)):
+        return own
+    value, folded = _operand_at_empty(key, bundle=bundle)
+    if not folded:
+        return own
+    if key.agg == "count":
+        return 0 if value is None else 1
+    if key.agg not in _SINGLETON_IDENTITY:
+        return own
+    if value is None:
+        return None
+    root = bundle.population
+    typed = None if root is None else value_type(
+        key, field_type=dataset_field_type(dataset=root, datasets_by_name=bundle.datasets_by_name))
+    # Emitted as the type its key derives.
+    return float(value) if typed in (DataType.FLOAT, DataType.DECIMAL) else value
+
+
+def _operand_at_empty(key: AggregateKey, *, bundle: ResolvedSourceBundle) -> Tuple[Optional[int], bool]:
+    """``key``'s operand with each inner aggregate at its empty value, folded; and whether it folded."""
+    empties: Dict[ValueKey, ValueKey] = {}
+    for c in operand_constituents(key.source):
+        # A transform's, a list's or a non-integer empty value does not fold.
+        if not isinstance(c, AggregateKey):
+            return None, False
+        v = _empty_value(c, bundle=bundle)
+        if v is not None and not (isinstance(v, int) and not isinstance(v, bool)):
+            return None, False
+        empties[c] = LiteralKey(value=None if v is None else Decimal(v))
+    return _folded_constant(substitute_value_keys(key.source, empties))
+
+
+def _folded_constant(key: ValueKey) -> Tuple[Optional[int], bool]:
+    """``key``'s value when it is an integer or NULL literal or a ``coalesce`` of such, and whether it folded."""
+    if isinstance(key, LiteralKey):
+        v = key.value
+        if v is None:
+            return None, True
+        if isinstance(v, Decimal) and v == v.to_integral_value():
+            return int(v), True
+        return (v, True) if isinstance(v, int) and not isinstance(v, bool) else (None, False)
+    if isinstance(key, ScalarCallKey) and key.name == "coalesce":
+        for arg in key.args:
+            if not isinstance(arg, VALUE_KEY_TYPES):
+                return None, False
+            v, folded = _folded_constant(cast(ValueKey, arg))
+            if not folded:
+                return None, False
+            if v is not None:
+                return v, True
+        return None, True
+    return None, False
+
+
 def _synthesize_wrap_attach(
     *,
     wrap_key: AggregateKey,
@@ -2143,7 +2207,7 @@ def _assert_attached_reads_planned(
     answer_slots: Mapping[str, str], resolves: Callable[[ValueKey], bool],
 ) -> None:
     """Every attached value a plan reads has one edge at each reading phase, joined on exactly its producer's grain
-    through members the plan resolves, answered by a slot its producer has."""
+    (a slot by one member or several) through members the plan resolves, answered by a slot its producer has."""
     for key, phase in reads:
         a = key.attach
         n = sum(1 for e in edges if e == (key, phase))
@@ -2152,7 +2216,7 @@ def _assert_attached_reads_planned(
         if a not in producer_grains:
             raise RuntimeError(f"attached value {a!r} names no producer")
         slots = [s for s, _ in key.on]
-        if len(set(slots)) != len(slots) or set(slots) != set(producer_grains[a]):
+        if len(set(key.on)) != len(key.on) or set(slots) != set(producer_grains[a]):
             raise RuntimeError(f"attached value {a!r} joins {sorted(slots)}, not its producer grain")
         unresolved = [m for m in key.members if not resolves(m)]
         if unresolved:
@@ -2826,11 +2890,16 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         # Its rows are its home's own, never the stage anchor's product.
         root_bundle = root_bundle.model_copy(update={"stage_anchor": None})
     root_scope = DatasetScope(population=root_dataset)
-    host_by_rerooted = {rr: hk for hk, rr in safe_pairs}
+    # Every host member reading each home key: two members at one home key (a spine bucket beside its axis column)
+    # both join back on it.
+    hosts_of: Dict[ValueKey, List[ValueKey]] = {}
+    for hk, rr in safe_pairs:
+        if hk not in hosts_of.setdefault(rr, []):
+            hosts_of[rr].append(hk)
     if window_td_key is not None:
         # The bucket joins back on the consumer's own active TD.
         assert prebound.main_time_key is not None
-        host_by_rerooted.setdefault(window_td_key, prebound.main_time_key)
+        hosts_of.setdefault(window_td_key, [prebound.main_time_key])
     grain_keys = Grain.of(rr for _, rr in safe_pairs)
     # The producer metric keeps the CANONICAL alias (root fields could shadow the public name).
     producer_prebound, ordered_pks, canonical_of = _regroup_producer_prebound(
@@ -2855,8 +2924,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         # Each home key by the host key it reads: the grain's, and every field the aggregation reads beside it.
         read_fields = {k: read(k) for k in walk_value_keys(agg) if isinstance(k, (FieldKey, FieldSqlKey))}
         evaluation = _evaluation_at_home(
-            context, attach_phase=attach_phase, producer_registry=producer_registry,
-            host_by_rerooted={**{rr: k for k, rr in read_fields.items() if rr is not None}, **host_by_rerooted},
+            context, attach_phase=attach_phase, producer_registry=producer_registry, members=hosts_of,
+            reads={rr: k for k, rr in read_fields.items() if rr is not None},
         )
     producer_plan = compile_synthesized(
         prebound=producer_prebound,
@@ -2903,7 +2972,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         )
         if slot_id is None:
             slot_id = producer_grain_ids[i]
-        join_pairs.append((substitute_value_keys(host_by_rerooted[rr], mapping), slot_id))
+        join_pairs.extend((substitute_value_keys(hk, mapping), slot_id) for hk in hosts_of[rr])
     _assert_attach_covers_producer_grain(
         joined_slot_ids={slot_id for _, slot_id in join_pairs},
         producer_grain_slot_ids=_producer_grain_slot_ids(producer_plan),
@@ -2929,7 +2998,7 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
     if isinstance(kernel, TrailingWindowProducerKernel):
         endpoints, endpoint_keys = _windowed_attach_endpoints(
             context=context, agg=agg, home=home.name, home_path=target_path, ordered_pks=ordered_pks,
-            host_by_rerooted=host_by_rerooted, producer_registry=producer_registry,
+            hosts_of=hosts_of, producer_registry=producer_registry,
         )
         cm_attach_kwargs["kernel"] = kernel.model_copy(update={
             "endpoints": endpoints, "endpoint_keys": endpoint_keys,
@@ -2950,7 +3019,8 @@ def _synthesize_cross_dataset_producer(  # NOSONAR(S3776) — one cohesive targe
         **(_unrelated_attach_fields(agg=agg, alias=alias, dataset=home.spelling, context=context)
            if product else {}),
         **cm_attach_kwargs,
-    ), answers=[(agg, answer_slot, _empty_value(agg, bundle=bundle))], producer_registry=producer_registry,
+    ), answers=[(agg, answer_slot, _degenerate_empty_value(agg, bundle=bundle) if at_reader
+                 else _empty_value(agg, bundle=bundle))], producer_registry=producer_registry,
         typing=_typing(scope=context.scope, bundle=bundle, producer_registry=producer_registry))
 
 
@@ -3013,11 +3083,12 @@ def _window_endpoints(
 
 def _windowed_attach_endpoints(
     *, context: _ProducerSynthesisContext, agg: AggregateKey, home: str, home_path: KeyPath, ordered_pks: List[ValueKey],
-    host_by_rerooted: Dict[ValueKey, ValueKey], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+    hosts_of: Mapping[ValueKey, Sequence[ValueKey]], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
 ) -> Tuple[Optional[PlannedQuery], List[ValueKey]]:
     """A windowed cross-dataset producer's cells and their keys in column order: the population's; in a transform's
-    domain its own (``None``), over the spine its home's as the row supply judges them."""
-    host_keys = [host_by_rerooted[rr] for rr in ordered_pks]
+    domain its own (``None``), over the spine its home's as the row supply judges them. A home key is read on its
+    first host member: it joins back on all of them."""
+    host_keys = [hosts_of[rr][0] for rr in ordered_pks]
     if not context.own_window_cells:
         return _window_endpoints(
             host_keys=host_keys, source=context.endpoints_source(), producer_registry=producer_registry,
@@ -4500,7 +4571,7 @@ def _operand_rows(
         supply = row_supply_rule.planned_supply(branches, name=name, plan_cells=functools.partial(
             _plan_operand_cells, name=name, context=context, inherited=inherited,
             producer_registry=producer_registry))
-        planned_fills = [PlannedFill(column=name(f.member), cells=_fill_cells(
+        planned_fills = [PlannedFill(column=name(f.member), member=f.member, cells=_fill_cells(
             f, context=context, inherited=inherited, name=name, producer_registry=producer_registry))
             for f in fills if f.member in on]
         return supply.model_copy(update={"fills": planned_fills}) if planned_fills else supply
@@ -4656,7 +4727,7 @@ def _filled(
     """``supply`` with each filled dimension crossed with its fill set over the stage's field masks (semantics 12.6)."""
     if not fills:
         return supply
-    planned = [PlannedFill(column=name(f.member), cells=_fill_cells(
+    planned = [PlannedFill(column=name(f.member), member=f.member, cells=_fill_cells(
         f, context=context, inherited=context.masks.filters, name=name, producer_registry=producer_registry))
         for f in fills]
     return supply.model_copy(update={"fills": [*supply.fills, *planned]})
@@ -4712,17 +4783,36 @@ def _spine_rows(
             row_supply=reader(on, lambda k: assigned.get(k) or name(k)),
         )
         return PlannedRowSupply(branches=[PlannedRowBranch(cells=plan.model_copy(update={
-            "stage_bundle": context.bundle}))])
+            "stage_bundle": context.bundle}), members={name(k): k for k in on})])
 
     return rows_on
 
 
+def _substituted_grain(typed: PreboundQuery, *, rewritten: PreboundQuery) -> Dict[ValueKey, ValueKey]:
+    """Each grain key of ``typed`` as its stage's slot keys it, attached values substituted (``rewritten``)."""
+    pairs = [*zip((dm.bound.value_key for dm in typed.grain_declared_metrics),
+                  (dm.bound.value_key for dm in rewritten.grain_declared_metrics), strict=True),
+             *zip(typed.unshown_dimensions, rewritten.unshown_dimensions, strict=True)]
+    return {k: r for k, r in pairs if k != r}
+
+
+def _rekeyed(supply: PlannedRowSupply, *, member: Mapping[ValueKey, ValueKey]) -> PlannedRowSupply:
+    """``supply`` with each grain member read as ``member`` maps it (itself where absent)."""
+    def branch(b: PlannedRowBranch) -> PlannedRowBranch:
+        return b.model_copy(update={"members": {c: member.get(k, k) for c, k in b.members.items()},
+                                    "restrict": [branch(r) for r in b.restrict]})
+
+    return supply.model_copy(update={
+        "branches": [branch(b) for b in supply.branches],
+        "fills": [f.model_copy(update={"member": member.get(f.member, f.member)}) for f in supply.fills]})
+
+
 def _evaluation_at_home(
-    context: _ProducerSynthesisContext, *, attach_phase: str, host_by_rerooted: Mapping[ValueKey, ValueKey],
-    producer_registry: Optional[Dict[Hashable, PlannedQuery]],
+    context: _ProducerSynthesisContext, *, attach_phase: str, members: Mapping[ValueKey, Sequence[ValueKey]],
+    reads: Mapping[ValueKey, ValueKey], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
 ) -> _EvaluationRows:
-    """The evaluation rows of a re-aggregation planned whole at its home: its reader's, each home key read as the
-    host key it joins back on."""
+    """The evaluation rows of a re-aggregation planned whole at its home: its reader's, each grain key read as the
+    first host member it joins back on (``members``), any other home key as the host key it ``reads``."""
     evaluation, supplied = _reader_rows(context, attach_phase=attach_phase, producer_registry=producer_registry)
     if evaluation.operand:
         return evaluation
@@ -4731,8 +4821,24 @@ def _evaluation_at_home(
         reader = _spine_rows(reader, context=context, producer_registry=producer_registry)
 
     def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
-        at_home = {host_by_rerooted[k]: k for k in on}
-        return reader(list(at_home), lambda k: name(at_home.get(k, k)))
+        at_home: Dict[ValueKey, ValueKey] = {}
+        for k in on:
+            if k in members:
+                at_home.setdefault(members[k][0], k)
+        for k in on:
+            if k not in members:
+                at_home.setdefault(reads[k], k)
+        named = {h: name(k) for h, k in at_home.items()}
+        taken = set(named.values())
+
+        def host_name(h: ValueKey) -> str:
+            # Any other host key the reader names is minted: it never takes a home key's name.
+            if h not in named:
+                named[h] = mint(f"cell_{_regroup_grain_name(h)}", taken=taken)
+                taken.add(named[h])
+            return named[h]
+
+        return _rekeyed(reader(list(at_home), host_name), member=at_home)
 
     return _EvaluationRows(rows_on=rows_on)
 
@@ -6973,7 +7079,8 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
         semi_join_filters=pop_semi_join_groups,
         spine=spine_factor,
         mode_policy=prebound.mode_policy,
-        row_supply=routed.row_supply,
+        row_supply=None if routed.row_supply is None else _rekeyed(
+            routed.row_supply, member=_substituted_grain(typed_prebound, rewritten=prebound)),
         row_plan=routed.row_plan,
         domain=_plan_domain(
             attaches=regroup_attach_plans, agg_slots=agg_slots, grain=grain,

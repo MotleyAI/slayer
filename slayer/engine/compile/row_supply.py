@@ -632,7 +632,7 @@ PlanCells = Callable[[CellsSpec], Optional[PlannedQuery]]
 def planned_supply(branches: Sequence[SupplyBranch], *, plan_cells: PlanCells,
                    name: Callable[[ValueKey], str]) -> PlannedRowSupply:
     """``branches`` with each cells planned by ``plan_cells`` (one plan per distinct cells); ``name`` names a key's
-    column."""
+    column, each key not an agreement key a grain member."""
     plans: Dict[CellsSpec, PlannedQuery] = {}
 
     def cells(spec: CellsSpec) -> PlannedQuery:
@@ -643,9 +643,10 @@ def planned_supply(branches: Sequence[SupplyBranch], *, plan_cells: PlanCells,
             plans[spec] = planned
         return plans[spec]
 
-    def branch(b: SupplyBranch) -> PlannedRowBranch:
-        return PlannedRowBranch(cells=cells(b.cells), restrict=[branch(r) for r in b.restrict],
-                                extra=[name(k) for k in b.extra])
+    def branch(b: SupplyBranch, agreeing: Tuple[ValueKey, ...] = ()) -> PlannedRowBranch:
+        extra = (*agreeing, *b.extra)
+        return PlannedRowBranch(cells=cells(b.cells), members={name(k): k for k in b.cells.keys if k not in extra},
+                                restrict=[branch(r, extra) for r in b.restrict], extra=[name(k) for k in b.extra])
 
     return PlannedRowSupply(branches=[branch(b) for b in branches])
 

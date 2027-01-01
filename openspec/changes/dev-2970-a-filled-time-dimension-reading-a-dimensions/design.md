@@ -83,10 +83,18 @@ composition primitive). No arc42 or model edit.
 15. **No docs change.** Rejected `(codex)`: the docs state no rule this changes; edge cases live in the spec.
 16. **Two grain members reading one home key.** In scope. When two of a stage's grain members reroot to the same home
     key (a spine bucket beside its axis column at the same granularity), the home producer joins back on every such
-    member, and a re-aggregation planned at its home reads its evaluation rows on every such member; the home-to-host
-    map is never inverted into one host key per home key. A cell off the diagonal reads the aggregate's empty value
-    (NULL for `sum`, 0 under `coalesce(…, 0)`). Today one member is dropped: `sum` repeats a cell's total in every
-    spine month, and a degenerate re-aggregation crashes. Key identity (decision 3) does not fix it. `(user)` `(fable)`
+    member; a re-aggregation planned at its home reads its evaluation rows, and a windowed producer its cells, on the
+    first such member, the join-back on every member keeping only the cells where they agree. The home-to-host map is
+    never inverted into one host key per home key. A cell off the diagonal reads the aggregate's empty value (NULL for
+    `sum`, 0 under `coalesce(…, 0)`). Today one member is dropped: `sum` repeats a cell's total in every spine month,
+    and a degenerate re-aggregation crashes. Key identity (decision 3) does not fix it. `(user)` `(fable)`
+17. **A degenerate re-aggregation's empty cell.** A degenerate re-aggregation planned at its reader's rows reads, in a
+    cell its home producer lacks (off decision 16's diagonal), its aggregation over its one operand cell with each inner
+    aggregate at its empty value, when that folds to a constant (`max(coalesce(sum(x), 0))` reads 0,
+    `count(coalesce(sum(x), 0))` reads 1); otherwise its own empty value. The value has its key's type (`EmptyValue`
+    admits a float). Options: this rule / one home grain column per host member / a typed refusal. Taken: this rule; a
+    producer rooted at a non-spine home cannot read a spine key, and the reader cannot host a re-aggregation over a
+    product. `(user)`
 
 ## Risks / Trade-offs
 
