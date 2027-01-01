@@ -173,3 +173,9 @@ def test_no_statement_holds_the_deprecated_setting(name: str) -> None:
 
 def test_a_concept_query_keeps_its_ontology_alone() -> None:
     assert spacing(printed(ONCE_FLAGGED["a concept query"])).endswith(spacing("WITH (ontology = 'Flights')"))
+
+
+def test_an_interval_count_inside_a_quoted_identifier_prints_as_written() -> None:
+    field = "orders.\"INTERVAL '{n}' day\""
+    text = printed({"population": "orders", "dimensions": [{"field": field, "alias": "x"}], "variables": {"n": 3}})
+    assert holds(text, f"SELECT DISTINCT {field} AS x FROM orders")

@@ -2424,11 +2424,25 @@ _IN_STRING = re.compile(r"\{\{|\}\}|\{(" + _VAR_NAME + r")\}")
 _INTERVAL_COUNT = re.compile(r"INTERVAL\s*'\{(" + _VAR_NAME + r")\}'\s*([A-Za-z]+)", re.IGNORECASE)
 
 
+def _interval_counted(text: str) -> str:
+    """``text`` with each interval count ``INTERVAL '{n}' unit`` written in code as ``{n} * INTERVAL '1 unit'``; one
+    inside a quoted identifier or a comment stays as written."""
+    regions = _regions(text)
+
+    def counted(m: "re.Match[str]") -> str:
+        inside = next((r for r in regions if r.start <= m.start() < r.end), None)
+        if inside is not None and inside.kind != "code":
+            return m.group(0)
+        return f"{{{m.group(1)}}} * INTERVAL '1 {m.group(2)}'"
+
+    return _INTERVAL_COUNT.sub(counted, text)
+
+
 def statement_parameters(text: str) -> str:
     """Native ``text`` as a statement spells it: each ``{name}`` inside a string literal a parameter — the literal
     holding only it as ``{name}``, a longer one a concatenation — and each doubled brace one brace; an interval count
     ``INTERVAL '{n}' unit`` as ``{n} * INTERVAL '1 unit'``."""
-    text = _INTERVAL_COUNT.sub(lambda m: f"{{{m.group(1)}}} * INTERVAL '1 {m.group(2)}'", text)
+    text = _interval_counted(text)
     out, at = [], 0
     for region in (r for r in _regions(text) if r.kind == "string"):
         out.append(text[at:region.start])
@@ -2507,7 +2521,7 @@ def bare_variable_names(text: str) -> List[str]:
 def text_variable_names(texts: Sequence[str]) -> List[str]:
     """The variables ``texts`` look up only inside string literals that their statement spelling
     (``statement_parameters``) keeps as text: an interval count is a number."""
-    counted = [_INTERVAL_COUNT.sub(lambda m: f"{{{m.group(1)}}} * INTERVAL '1 {m.group(2)}'", t) for t in texts]
+    counted = [_interval_counted(t) for t in texts]
     bare = {n for t in counted for n in bare_variable_names(t)}
     return list(dict.fromkeys(n for t in counted for n in string_variable_names(t) if n not in bare))
 
