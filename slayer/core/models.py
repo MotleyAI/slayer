@@ -2432,8 +2432,9 @@ class SlayerDataset(DatasetPart):
         ``deferring``: skip a field whose type its save generates."""
         custom_agg_names = {a.name for a in self.aggregations}
         valid_names = BUILTIN_AGGREGATIONS | custom_agg_names
-        for c in self.fields:
-            if c.allowed_aggregations is None or (deferring and self._awaits_type(c)):
+        checked = [c for c in self.fields if not (deferring and self._awaits_type(c))]
+        for c in checked:
+            if c.allowed_aggregations is None:
                 continue
             if c.datatype is not None and c.datatype.is_opaque:
                 db_type_note = f" (db_type={c.db_type!r})" if c.db_type else ""
