@@ -220,6 +220,7 @@ from slayer.engine.population.anchors import anchor_route, unknown_metric, unqua
 from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, Phase, TimeTruncKey, ValueKey
+from slayer.ir.prebound import PreboundQuery
 from slayer.ir.planned import (
     PlannedQuery,
     _walk_regroup_attaches,
@@ -271,7 +272,7 @@ from slayer.engine.composite_checks import (
 from slayer.engine.composite_queries import CompositeReadView, checked
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
-from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
+from slayer.engine.plan import bind_dataset, bind_read_datasets, bind_root, plan_stages
 from slayer.ir.variables import (
     apply_variables_to_query,
     bind_extension_metrics,
@@ -1320,6 +1321,25 @@ class _Rendered(BaseModel):
         return self.built.statement
 
 
+class _PreparedStatement(BaseModel):
+    """One statement as planning takes it: its final ``query`` and ``named`` stages (``sets`` its set queries), the
+    bundle they bind against (``unresolved``: before its types were resolved), and what preparing it found."""
+
+    model_config = PydanticConfigDict(arbitrary_types_allowed=True)
+
+    query: InstanceOf[SlayerQuery]
+    named: Dict[str, InstanceOf[SlayerQuery]]
+    sets: Dict[Optional[str], Any]
+    unresolved: ResolvedSourceBundle
+    bundle: ResolvedSourceBundle
+    datasource: DatasourceConfig
+    dialect: str
+    warnings: List[Any] = PydanticField(default_factory=list)
+    inference: Any = None
+    stage_displays: Dict[str, Any] = PydanticField(default_factory=dict)
+    dataset: InstanceOf[SlayerDataset]
+
+
 class _StageInference(BaseModel):
     """One stage planned from its population; ``supply`` set when its rows are inferred (semantics 12.4)."""
 
@@ -2220,6 +2240,117 @@ class SlayerQueryEngine:
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe; ``definition``, a query-backed
         dataset's definition, whose root is a stage; ``datasources``, the caller's lookups to share."""
+        prepared = await self._prepared_statement(
+            query=query, named_queries=named_queries, runtime_kwarg=runtime_kwarg,
+            prefer_data_source=prefer_data_source, override_datasource=override_datasource,
+            splice_chain=splice_chain, datasources=datasources)
+        query, bundle, datasource, dialect = prepared.query, prepared.bundle, prepared.datasource, prepared.dialect
+        warnings, inference, stage_displays = list(prepared.warnings), prepared.inference, prepared.stage_displays
+        dataset, population, population_inferred = prepared.dataset, inference.population, inference.population_inferred
+        if result_order:
+            query = _with_default_order(query)
+
+        # Plan the DAG (root last) and compose the whole chain as one statement.
+        queries = with_sets([*prepared.named.values(), query], prepared.sets)
+        planned_list, bundle = await self._measure_planned(
+            queries=queries, unresolved=prepared.unresolved, bundle=bundle, datasource=datasource)
+        # Only dataset dimensions (``D.*`` or a bare ``D``) leave a dimensioned query without a column.
+        check_result_has_a_column(
+            has_column=definition or bool(planned_list[-1].projection) or not query.dimensions)
+        render_dialect = await self._render_dialect(
+            dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
+        with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings, \
+                condition_resolver(condition_resolver_for(ds_type=datasource.type)):
+            built = build_planned_statement(
+                planned_list, bundle=bundle, dialect=render_dialect,
+                # Plan-derived canonical projection keys drive the write-side length
+                # fit; the read side decodes against the same set.
+                projection_aliases=projection_result_keys(root_planned=planned_list[-1]),
+                type_probe=type_probe, keep_root_keys=definition,
+            )
+        kept = built.kept_stages
+        reads: Set[str] = {*bundle.splice_chain, *read_datasets(built.statement)}
+
+        # Warnings come from the stages the SQL emits (a spliced stage nothing reads is pruned).
+        plans = emitted_plans(planned_list, kept_stages=kept)
+        reads |= {
+            p.stage_schema.display.dataset for p in plans
+            if p.stage_schema is not None and p.stage_schema.display is not None
+            and p.stage_schema.display.dataset is not None
+        }
+        emitted_ids = {id(p) for p in plans}
+        labels = [
+            _plan_label(planned=p, index=i, root=query if p is planned_list[-1] else None)
+            for i, p in enumerate(planned_list) if id(p) in emitted_ids
+        ]
+        warnings.extend(_collect_broadcast_warnings(planned_list=plans, labels=labels))
+        warnings.extend(_collect_associated_warnings(planned_list=plans, labels=labels))
+        warnings.extend(_collect_unrelated_warnings(planned_list=plans, labels=labels))
+        warnings.extend(_collect_semi_join_pushed_warnings(planned_list=plans, labels=labels))
+        warnings.extend(_collect_degenerate_warnings(planned_list=plans, labels=labels))
+        warnings.extend(_granularity_conflict_warnings(planned_list=plans, labels=labels))
+        warnings.extend(WholeListWarning(operation=r.operation, list=r.list)
+                        for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
+        warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
+        warnings.extend(w for p in plans for w in p.repeated_rows)
+        warnings[:] = _metrics_as_written(warnings, plans=plans)
+        absent: Dict[Tuple[str, str], AbsentValueWarning] = {}
+        for n in (n for p in plans for n in p.absent_values):
+            absent.setdefault((n.field, n.value), n)
+        warnings.extend(absent.values())
+        warnings.extend(zone_warnings)
+        warnings.extend(stale_spelling_warnings(list(dict.fromkeys([
+            *(s for p in plans for s in p.stale_spellings), *render_stale_spellings,
+        ]))))
+        # Stored datasets the statement reads that dropped keys SLayer does not read.
+        warnings.extend(
+            dropped for name in sorted(reads)
+            if (read := bundle.datasets_by_name.get(name)) is not None and (dropped := read.unknown_stored_keys)
+        )
+        # Stored query-backed datasets the statement reads: their stages' input deprecations.
+        read_stages = [
+            stage for name in sorted(reads) if name in bundle.query_backed
+            for stage in bundle.query_backed[name].source_queries or []
+        ]
+        warnings.extend(deprecated_inputs_of(read_stages))
+        warnings.extend(broadcast_deprecations(read_stages))
+        return _Rendered(
+            built=built, dialect=dialect, datasource=datasource, bundle=bundle,
+            planned_list=planned_list, emitted_list=plans, dataset=dataset, reads=reads,
+            warnings=warnings, population=population, population_inferred=population_inferred,
+            row_sources=_row_sources(inference, planned=planned_list[-1], displays=stage_displays,
+                                     root=query.name or ROOT_STAGE),
+        )
+
+    async def bound_query(
+        self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str] = None,
+    ) -> Optional[PreboundQuery]:
+        """The final query of ``query`` bound over its stages, unchecked and unplanned; ``None`` for a set query.
+        Reads no database."""
+        with collect_legacy_spellings(), announced_by_caller(), one_upgrade_pass():
+            run_input = _validated_run_input(resolve_run_input(query, None))
+            main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(
+                run_input, runtime_kwarg={}, prefer_data_source=data_source)
+            with collect_bind_records(), collect_read_notices(), relationship_graph_memo():
+                prepared = await self._prepared_statement(
+                    query=main_query, named_queries=named_queries, runtime_kwarg={},
+                    prefer_data_source=prefer_data_source, splice_chain=splice_chain)
+                queries = with_sets([*prepared.named.values(), prepared.query], prepared.sets)
+                return bind_root(queries=queries, bundle=prepared.bundle)
+
+    async def _prepared_statement(  # NOSONAR S3776 — linear pipeline (localize→infer→bundle→normalize→variables); splitting hides the order of operations
+        self,
+        *,
+        query: SlayerQuery,
+        named_queries: Dict[str, SlayerQuery],
+        runtime_kwarg: Dict[str, Any],
+        prefer_data_source: Optional[str],
+        override_datasource: Optional[DatasourceConfig] = None,
+        splice_chain: Tuple[str, ...] = (),
+        datasources: Optional[_StatementDatasources] = None,
+    ) -> "_PreparedStatement":
+        """One statement as planning takes it: its stages localized, their populations inferred, the bundle they
+        bind against resolved, and each stage normalized with its variables substituted."""
         pinned_override = override_datasource.pinned() if override_datasource is not None else None
         if datasources is None:
             datasources = _StatementDatasources(self.storage, pinned=pinned_override)
@@ -2247,7 +2378,6 @@ class SlayerQueryEngine:
             sets=sets,
         )
         query, named_queries = inference.query, inference.named_queries
-        population, population_inferred = inference.population, inference.population_inferred
         inferred_data_source = inference.data_source
         # Pin bundle resolution to the inferred datasource (anchor voting already
         # fixed exactly one), so the winning bare dataset name can't re-resolve to a
@@ -2335,80 +2465,10 @@ class SlayerQueryEngine:
             "stage_source_datasets": stage_sources, "stage_variable_layers": stage_layers})
         bundle = await self._resolved_bundle(unresolved, datasource=datasource)
 
-        if result_order:
-            query = _with_default_order(query)
-
-        # Plan the DAG (root last) and compose the whole chain as one statement.
-        queries = with_sets([*normed_named.values(), query], sets)
-        planned_list, bundle = await self._measure_planned(
-            queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
-        # Only dataset dimensions (``D.*`` or a bare ``D``) leave a dimensioned query without a column.
-        check_result_has_a_column(
-            has_column=definition or bool(planned_list[-1].projection) or not query.dimensions)
-        render_dialect = await self._render_dialect(
-            dialect=dialect, datasource=datasource, planned_list=planned_list, bundle=bundle)
-        with collect_stale_spellings() as render_stale_spellings, collect_zone_warnings() as zone_warnings, \
-                condition_resolver(condition_resolver_for(ds_type=datasource.type)):
-            built = build_planned_statement(
-                planned_list, bundle=bundle, dialect=render_dialect,
-                # Plan-derived canonical projection keys drive the write-side length
-                # fit; the read side decodes against the same set.
-                projection_aliases=projection_result_keys(root_planned=planned_list[-1]),
-                type_probe=type_probe, keep_root_keys=definition,
-            )
-        kept = built.kept_stages
-        reads: Set[str] = {*bundle.splice_chain, *read_datasets(built.statement)}
-
-        # Warnings come from the stages the SQL emits (a spliced stage nothing reads is pruned).
-        plans = emitted_plans(planned_list, kept_stages=kept)
-        reads |= {
-            p.stage_schema.display.dataset for p in plans
-            if p.stage_schema is not None and p.stage_schema.display is not None
-            and p.stage_schema.display.dataset is not None
-        }
-        emitted_ids = {id(p) for p in plans}
-        labels = [
-            _plan_label(planned=p, index=i, root=query if p is planned_list[-1] else None)
-            for i, p in enumerate(planned_list) if id(p) in emitted_ids
-        ]
-        warnings.extend(_collect_broadcast_warnings(planned_list=plans, labels=labels))
-        warnings.extend(_collect_associated_warnings(planned_list=plans, labels=labels))
-        warnings.extend(_collect_unrelated_warnings(planned_list=plans, labels=labels))
-        warnings.extend(_collect_semi_join_pushed_warnings(planned_list=plans, labels=labels))
-        warnings.extend(_collect_degenerate_warnings(planned_list=plans, labels=labels))
-        warnings.extend(_granularity_conflict_warnings(planned_list=plans, labels=labels))
-        warnings.extend(WholeListWarning(operation=r.operation, list=r.list)
-                        for r in dict.fromkeys(r for p in plans for r in p.whole_list_reads))
-        warnings.extend({n.message: n for p in plans for n in p.date_only_notices}.values())
-        warnings.extend(w for p in plans for w in p.repeated_rows)
-        warnings[:] = _metrics_as_written(warnings, plans=plans)
-        absent: Dict[Tuple[str, str], AbsentValueWarning] = {}
-        for n in (n for p in plans for n in p.absent_values):
-            absent.setdefault((n.field, n.value), n)
-        warnings.extend(absent.values())
-        warnings.extend(zone_warnings)
-        warnings.extend(stale_spelling_warnings(list(dict.fromkeys([
-            *(s for p in plans for s in p.stale_spellings), *render_stale_spellings,
-        ]))))
-        # Stored datasets the statement reads that dropped keys SLayer does not read.
-        warnings.extend(
-            dropped for name in sorted(reads)
-            if (read := bundle.datasets_by_name.get(name)) is not None and (dropped := read.unknown_stored_keys)
-        )
-        # Stored query-backed datasets the statement reads: their stages' input deprecations.
-        read_stages = [
-            stage for name in sorted(reads) if name in bundle.query_backed
-            for stage in bundle.query_backed[name].source_queries or []
-        ]
-        warnings.extend(deprecated_inputs_of(read_stages))
-        warnings.extend(broadcast_deprecations(read_stages))
-        return _Rendered(
-            built=built, dialect=dialect, datasource=datasource, bundle=bundle,
-            planned_list=planned_list, emitted_list=plans, dataset=dataset, reads=reads,
-            warnings=warnings, population=population, population_inferred=population_inferred,
-            row_sources=_row_sources(inference, planned=planned_list[-1], displays=stage_displays,
-                                     root=query.name or ROOT_STAGE),
-        )
+        return _PreparedStatement(
+            query=query, named=normed_named, sets=dict(sets), unresolved=unresolved, bundle=bundle,
+            datasource=datasource, dialect=dialect, warnings=warnings, inference=inference,
+            stage_displays=stage_displays, dataset=dataset)
 
     async def _respell_spine(
         self, *, queries: List[SlayerQuery], stage_names: Set[str], data_source: Optional[str],
@@ -4993,6 +5053,17 @@ class SlayerQueryEngine:
         qualified = await qualified_input(list(stages), storage=self.storage, data_source=data_source,
                                           deprecations_out=out)
         return await self._pinned_stages(qualified, name=name, prefer_data_source=None)
+
+    async def lent_stages(
+        self, stages: "Sequence[SlayerQuery | SetQuery]", *, data_source: Optional[str],
+    ) -> "List[SlayerQuery | SetQuery]":
+        """``stages`` (final last), each root-less one under the population planning lends it (``_pinned_stages``); as
+        written where inference refuses."""
+        name = mint("lent", taken={s.name for s in stages if s.name})
+        try:
+            return await self._pinned_stages(list(stages), name=name, prefer_data_source=data_source)
+        except ValueError:  # a SlayerError included: refused where the statement plans
+            return list(stages)
 
     async def _pinned_stages(
         self, stages: "List[SlayerQuery | SetQuery]", *, name: str, prefer_data_source: Optional[str],

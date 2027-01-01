@@ -475,7 +475,7 @@ class _Rewriter(TupleUnion):
         own = [self.extension(e) for e in data.get("extensions") or []]
         self.related(walked)
         data["extensions"] = _extensions(own, walked) or None
-        out = SlayerQuery.model_validate({k: v for k, v in data.items() if v is not None})
+        out = SlayerQuery.model_validate({k: v for k, v in data.items() if v is not None}).with_statement_marks(query)
         _attach_written(out, written, spellings=self.spelled.frozen())
         return out
 
