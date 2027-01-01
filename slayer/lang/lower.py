@@ -422,9 +422,10 @@ def _source_problem(source: Any, *, strict: bool) -> None:
         _structural_problem(source.query, strict=strict)
 
 
-def _probe_item(native: Any, item: Any, *, text: str, named: Dict[str, Any], keyed: bool) -> None:
+def _probe_item(native: Any, item: Any, *, text: str, named: Dict[str, Any], keyed: bool, kept: bool) -> None:
     """Add select item ``item`` to the probe ``native``: a value known to read rows, or one the query groups by
-    (``keyed``) and not known to aggregate, as a dimension; one the engine is asked about as a metric."""
+    (``keyed``) and not known to aggregate, as a dimension (a bucket as a time dimension, unless ``kept`` a dimension);
+    one the engine is asked about as a metric."""
     use = item.use
     # A time bucket keys the rows a transform reads, its field's reading still asked.
     bucket = isinstance(item.tree, DateTrunc) and (use is None or not (use.aggregate or use.partitioned))
@@ -432,10 +433,20 @@ def _probe_item(native: Any, item: Any, *, text: str, named: Dict[str, Any], key
     if not bucket and not grouped and not ((item.kind == "value" and not item.partitioned) if use is None else not (
             use.aggregate or use.asked or use.partitioned)):
         native.metrics.append({"metric": text, **named})
-    elif isinstance(item.tree, DateTrunc):
+    elif isinstance(item.tree, DateTrunc) and not kept:
         native.time_dimensions.append({"field": text_of(item.tree.value), "granularity": item.tree.unit, **named})
     else:
         native.dimensions.append({"field": text, **named})
+
+
+def _kept_dimension(item: Any) -> bool:
+    """Whether select item ``item``, a ``date_trunc`` call, is kept a dimension (``WITH (dimension = TRUE)``)."""
+    if not isinstance(item.tree, DateTrunc):
+        return False
+    try:
+        return _SelectLowering.entry_of(item, metric=False)[0] == "dimensions"
+    except SlayerError:  # an invalid option is refused where the entry is built
+        return False
 
 
 def _nodes(tree: Any) -> List[Any]:
@@ -1370,7 +1381,8 @@ class _SelectLowering:
             if text is None:
                 continue
             name = self.entry_names.get(item.alias) if item.alias is not None else None
-            _probe_item(native, item, text=text, named={"alias": name} if name is not None else {}, keyed=i in keys)
+            _probe_item(native, item, text=text, named={"alias": name} if name is not None else {}, keyed=i in keys,
+                        kept=_kept_dimension(item))
         out = native.dump()
         if "ontology" in self.settings:
             out["ontology"] = self.settings["ontology"]

@@ -27,11 +27,13 @@ from tests._dev1847_fixtures import sales_q
 from tests._dev1948_fixtures import make_dev1948_engine, root_over_b, stage_b, stage_c, stage_x
 from tests._dev2015_fixtures import spine_engine
 from tests._dev2187_fixtures import orders_engine
+from tests._dev2217_fixtures import fixture_texts, sql_engine
 from tests._dev2219_fixtures import ext, m, over, per_customer, q, relationship_to
 from tests._dev2219_fixtures import shop as inheritance_shop
 from tests._dev2476_fixtures import FLIGHTS_DS, concept_query, flights_engine, metric
 from tests._dev2501_fixtures import join, joined
 from tests._dev2598_fixtures import namer_engine
+from tests._dev2677_fixtures import SALES_SQL, sales_dataset
 from tests._engine_helpers import seeded_exec_engine
 from tests._graphql_fixtures import build_parameter_shop, region_customers, variable_orders
 from tests._inferred_host_fixtures import routing_engine
@@ -364,3 +366,16 @@ async def test_a_filter_restricting_a_home_is_routed_from_that_home() -> None:
     async with seeded_exec_engine(dialect=SQLITE, seed=lambda p: seed_backend(SQLITE, p, HOME_TABLES),
                                   datasets=HOME_DATASETS) as (engine, _):
         assert await round_trip_problem(engine, query) is None
+
+
+async def test_a_bucket_kept_a_dimension_beside_its_time_dimension(tmp_path: Path) -> None:
+    """A date_trunc kept a dimension beside the same bucket as a time dimension converts and runs."""
+    text = ("SELECT date_trunc('month', sales.sold_on) AS month WITH (dimension = TRUE), "
+            "date_trunc('month', sales.sold_on), cumsum(AGG(sum(sales.amount))) AS running GROUP BY 1, 2")
+    retail_sql, model = fixture_texts("retail")
+    async with sql_engine(tmp_path, sql=retail_sql + SALES_SQL, documents=[model],
+                          datasets=[sales_dataset()]) as engine:
+        final = SlayerQuery.model_validate((await convert(engine, text, conformance="slayer",
+                                                          data_source=None)).queries[-1])
+        assert [d.alias for d in final.dimensions or []] == ["month"]
+        assert [row["running"] for row in (await engine.execute_slayer_sql(text)).data] == [15, 22, 26]
