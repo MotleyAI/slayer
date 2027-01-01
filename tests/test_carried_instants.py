@@ -209,26 +209,29 @@ class TestIndexed:
 
     async def test_an_index_beyond_the_instant_is_refused(self, backend: str) -> None:
         history = tier_history_dataset(relationships=[_second_value()])
+        query = q(dimensions=["orders.tier_at_sale.second.region"], metrics=[REVENUE])
         async with engine(backend, all_datasets(tier_history=history)) as eng:
             with pytest.raises(MissingInstantError) as raised:
-                await eng.execute(q(dimensions=["orders.tier_at_sale.second.region"], metrics=[REVENUE]))
+                await eng.execute(query)
         text = refusal(raised.value)
         assert all(word in text for word in ("second", "as_of(2)", "from 1")), text
         assert re.search(r"\b(1|one)\b", text.replace("from 1", "")), text
 
     async def test_a_shorter_instant_carries_fewer_values(self, backend: str) -> None:
+        query = q(population="periods", distinct_dimension_values=False,
+                  dimensions=["periods.last_day", "periods.level_at.other.note"])
         async with point_engine(backend) as eng:
             with pytest.raises(MissingInstantError) as raised:
-                await eng.execute(q(population="periods", distinct_dimension_values=False,
-                                    dimensions=["periods.last_day", "periods.level_at.other.note"]))
+                await eng.execute(query)
         text = refusal(raised.value)
         assert all(word in text for word in ("other", "as_of(2)", "from 1")), text
 
     @pytest.mark.parametrize("index", ["0", "-1", "1.5", "'2'"], ids=["zero", "negative", "fractional", "text"])
     async def test_an_index_that_is_no_positive_integer_is_refused_at_save(self, tmp_path, index: str) -> None:
         storage = YAMLStorage(base_dir=str(tmp_path))
+        history = tier_history_dataset(relationships=[_second_value(index)])
         with pytest.raises(ValueError) as raised:
-            await storage.save_dataset(tier_history_dataset(relationships=[_second_value(index)]))
+            await storage.save_dataset(history)
         text = refusal(raised.value)
         assert "second" in text, text
         assert "from 1" in text, text
@@ -236,22 +239,25 @@ class TestIndexed:
     async def test_an_index_that_is_not_a_literal_is_refused_at_save(self, tmp_path) -> None:
         fields = [*tier_history_dataset().fields, _f("n_versions", DataType.INTEGER)]
         history = tier_history_dataset(fields=fields, relationships=[_second_value("n_versions")])
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(ValueError) as raised:
-            await YAMLStorage(base_dir=str(tmp_path)).save_dataset(history)
+            await storage.save_dataset(history)
         text = refusal(raised.value)
         assert "second" in text, text
         assert "from 1" in text, text
 
     async def test_as_of_n_outside_a_relationship_condition_is_refused(self, tmp_path) -> None:
         bad = orders_dataset(relationships=[], fields=[_f("as_of_seq", DataType.INTEGER, expression="as_of(2)")])
+        storage = YAMLStorage(base_dir=str(tmp_path))
         with pytest.raises(AsOfOutsideConditionError) as raised:
-            await YAMLStorage(base_dir=str(tmp_path)).save_dataset(bad)
+            await storage.save_dataset(bad)
         assert "as_of_seq" in refusal(raised.value), refusal(raised.value)
 
     async def test_as_of_n_in_a_query_is_refused(self, backend: str) -> None:
+        query = q(metrics=[REVENUE], filters=["as_of(2) > orders.id"])
         async with engine(backend) as eng:
             with pytest.raises(SlayerError) as raised:
-                await eng.execute(q(metrics=[REVENUE], filters=["as_of(2) > orders.id"]))
+                await eng.execute(query)
         assert "as_of" in refusal(raised.value)
 
     def test_a_condition_keeps_each_index_as_written(self) -> None:

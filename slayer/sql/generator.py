@@ -131,7 +131,7 @@ from slayer.sql.dialects.base import (
 )
 from slayer.sql.untrusted_projection import mark_carried, mark_untrusted, project_untrusted_hops
 from slayer.sql.conditioned_joins import (
-    HopSide, RenderedCondition, bounded_condition, conditioned_hops, native_match, rendered_condition,
+    HopSide, RenderedCondition, bounded_condition, conditioned_hops, native_on, rendered_condition,
     stamp_conditioned,
 )
 from slayer.sql.naming import (
@@ -6017,17 +6017,19 @@ class SQLGenerator:
         edge, next_dataset, next_alias = hops[-1].edge, hops[-1].target, hops[-1].alias
         rendered = self._hop_condition(hops, bundle=bundle, context=context)
         keyless = not pairs
-        match = native_match(rendered, target=next_dataset, dialect=self._dialect) if (
+        matched = native_on(rendered, pairs=pairs, target=next_dataset, dialect=self._dialect) if (
             native and self._native_asof_applies(edge=edge, rendered=rendered, pairs=pairs)) else None
-        if match is not None:
+        if matched is not None:
+            pairs, match = matched
             interval = rendered.interval
             assert interval is not None
-            end = interval.range_key.end
+            ends = set(interval.end_fields)
             demand = {f.name for f in next_dataset.fields if f.windowed} if windows is None else set(windows)
             relation = self._emit_relation(dataset=next_dataset, alias=next_alias, bundle=bundle,
-                                           windows=demand - {end} | _windows_read(match, dataset=next_dataset,
-                                                                                    alias=next_alias))
-            relation.meta[_NATIVE_ASOF_END] = (next_alias, windowed_column(end, dataset=next_dataset))
+                                           windows=demand - ends | _windows_read(match, dataset=next_dataset,
+                                                                                   alias=next_alias))
+            relation.meta[_NATIVE_ASOF_END] = frozenset(
+                (next_alias, windowed_column(end, dataset=next_dataset)) for end in ends)
             left = edge.join_type is JoinType.LEFT
             if self._dialect.native_asof == "match_condition":
                 on = _conjunction(pairs)
@@ -8990,7 +8992,7 @@ def build_planned_statement(
 
 def _reads_native_asof_end(statement: Expression) -> bool:
     """Whether ``statement`` reads the windowed end a native as-of join of it does not materialise."""
-    ends = {n.meta[_NATIVE_ASOF_END] for n in statement.walk() if _NATIVE_ASOF_END in n.meta}
+    ends = {end for n in statement.walk() if _NATIVE_ASOF_END in n.meta for end in n.meta[_NATIVE_ASOF_END]}
     return bool(ends) and any((c.table, c.name) in ends for c in statement.find_all(exp.Column))
 
 

@@ -10,7 +10,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expr, Expression
 
 from slayer.core.enums import DataType
-from slayer.core.errors import MissingInstantError, RelationshipConditionError
+from slayer.core.errors import MissingInstantError, RelationshipConditionError, index_beyond_instant
 from slayer.core.field_expression import running_form
 from slayer.core.keys import AS_OF
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
@@ -22,7 +22,7 @@ from slayer.sql.render.clock import with_zone_clock
 from slayer.sql.render.parse import parse_predicate
 
 __all__ = [
-    "CONDITIONED_HOP", "HopSide", "RenderedCondition", "bounded_condition", "conditioned_hops", "native_match",
+    "CONDITIONED_HOP", "HopSide", "RenderedCondition", "bounded_condition", "conditioned_hops", "native_on",
     "rendered_condition", "stamp_conditioned",
 ]
 
@@ -43,8 +43,8 @@ class HopSide(BaseModel):
 
 
 class RenderedCondition(BaseModel):
-    """A hop's condition as SQL: its tree, whether it is a dialect entry, its interval hop, its top-level conjuncts
-    and its instant."""
+    """A hop's condition as SQL: its tree, whether it is a dialect entry, its interval hop, its top-level conjuncts,
+    its instant and the start fields the instant is tested against."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -53,24 +53,39 @@ class RenderedCondition(BaseModel):
     #: The interval hop, when the tree's top-level conjuncts correspond one to one to the portable form's.
     interval: Optional[IntervalHop] = None
     conjuncts: Optional[List[Expression]] = None
-    instant_tree: Optional[Expression] = None
+    instant_trees: Optional[List[Expression]] = None
+    start_trees: Optional[List[Expression]] = None
 
-    def instant(self) -> Optional[Expression]:
-        """The interval hop's instant, as read at the hop's source."""
-        return self.instant_tree.copy() if self.instant_tree is not None else None
+    def instant(self) -> Optional[List[Expression]]:
+        """The interval hop's instant, each value as read at the hop's source."""
+        return None if self.instant_trees is None else [t.copy() for t in self.instant_trees]
 
 
-def native_match(rendered: RenderedCondition, *, target: SlayerDataset, dialect: SqlDialect) -> Optional[Expression]:
-    """The native as-of join's match condition: a guarded interval's lower test, its instant NULL at a date or timestamp
-    end's greatest value, which no open range holds; ``None`` for any other condition."""
-    interval, conjuncts = rendered.interval, rendered.conjuncts
-    if interval is None or conjuncts is None or not interval.guarded:
+def native_on(rendered: RenderedCondition, *, pairs: Sequence[Expression], target: SlayerDataset,
+              dialect: SqlDialect) -> Optional[tuple[Sequence[Expression], Expr]]:
+    """The native as-of join's equalities and match condition for a guarded interval whose instant has as many values
+    as the bounds have fields; ``None`` for any other condition, and for a point the database cannot match."""
+    interval = rendered.interval
+    if interval is None or not interval.guarded or not interval.whole:
         return None  # an unguarded upper test matches no open range: only the generic join keeps it
+    if len(interval.instant) == 1:
+        match = _scalar_match(rendered, target=target, dialect=dialect)
+        return None if match is None else (pairs, match)
+    instant, start = rendered.instant(), rendered.start_trees
+    on = None if instant is None or start is None else dialect.asof_point_on(pairs=pairs, instant=instant, start=start)
+    return None if on is None else ((), on)
+
+
+def _scalar_match(rendered: RenderedCondition, *, target: SlayerDataset, dialect: SqlDialect) -> Optional[Expression]:
+    """A one-value interval's lower test, its instant NULL at a date or timestamp end's greatest value, which no open
+    range holds."""
+    interval, conjuncts = rendered.interval, rendered.conjuncts
+    assert interval is not None and conjuncts is not None
     lower = conjuncts[interval.lower]
     if not isinstance(lower, (exp.GTE, exp.LTE)):
         return None
     out = lower.copy()
-    end = target.get_field(interval.range_key.end)
+    end = target.get_field(interval.end_fields[0])
     datatype = end.datatype if end is not None else None
     if datatype is not None and datatype in _TEMPORAL:
         side = "this" if interval.lower_instant_left else "expression"
@@ -121,10 +136,30 @@ def _replaced(tree: Expression, node: Expression, by: Expression) -> Expression:
     return tree
 
 
+def _written_index(call: exp.Anonymous) -> int:
+    """The index ``call``, an ``as_of(n)``, reads: 1 when it writes none, 0 when it writes no integer."""
+    if not call.expressions:
+        return 1
+    written = call.expressions[0]
+    return int(written.this) if isinstance(written, exp.Literal) and written.is_int else 0
+
+
+def _carried_value(call: exp.Anonymous, *, edge: OrientedRelationship,
+                   carried: Optional[Sequence[Expression]]) -> Expression:
+    """The value of the ``carried`` instant ``call``, an ``as_of(n)``, reads."""
+    if carried is None:
+        raise MissingInstantError(summary=f"relationship {label(edge)!r} reads as_of(), but its path carries "
+                                          f"no instant")
+    index = _written_index(call)
+    if not 1 <= index <= len(carried):
+        raise index_beyond_instant(relationship=label(edge), index=index, values=len(carried))
+    return carried[index - 1].copy()
+
+
 def _read(text: str, *, edge: OrientedRelationship, source: HopSide, target: HopSide, dialect: SqlDialect,
-          carried: Optional[Expression]) -> Expression:
+          carried: Optional[Sequence[Expression]]) -> Expression:
     """Native condition ``text`` with its clock read in the stage's zone, each field read at its side's alias and
-    ``as_of()`` as ``carried``."""
+    each ``as_of(n)`` as the n-th value of ``carried``."""
     declaring, declared_target = (source, target) if edge.forward else (target, source)
     qualifier = label(edge) if edge.name else declared_target.dataset.name
     tree = with_zone_clock(parse_predicate(sql=text, target_dialect=dialect), dialect=dialect)
@@ -133,19 +168,16 @@ def _read(text: str, *, edge: OrientedRelationship, source: HopSide, target: Hop
                             qualifier=qualifier)
         tree = _replaced(tree, column, side.read(_side_field(side, column.name, edge=edge)))
     for call in [c for c in tree.find_all(exp.Anonymous) if str(c.this).lower() == AS_OF]:
-        if carried is None:
-            raise MissingInstantError(summary=f"relationship {label(edge)!r} reads as_of(), but its path carries "
-                                              f"no instant")
-        tree = _replaced(tree, call, carried.copy())
+        tree = _replaced(tree, call, _carried_value(call, edge=edge, carried=carried))
     return tree
 
 
 def rendered_condition(
     *, edge: OrientedRelationship, source: HopSide, target: HopSide, dialect: SqlDialect,
-    carried: Optional[Expression],
+    carried: Optional[Sequence[Expression]],
 ) -> RenderedCondition:
-    """``edge``'s condition as resolved for the datasource, each field read at its side's alias and ``as_of()`` as
-    ``carried``; a condition that cannot run there is refused."""
+    """``edge``'s condition as resolved for the datasource, each field read at its side's alias and each ``as_of(n)``
+    as the n-th value of ``carried``; a condition that cannot run there is refused."""
     condition = edge.condition
     assert condition is not None
     edge = _resolved(edge, source=source, target=target, dialect=dialect)
@@ -159,12 +191,14 @@ def rendered_condition(
         return _read(text, edge=edge, source=source, target=target, dialect=dialect, carried=carried)
 
     tree = read(edge.native_condition)
-    instant = read(edge.native_instant) if edge.native_instant is not None else None
+    instant = [read(value) for value in edge.native_instant] if edge.native_instant is not None else None
     interval = None if native else edge_interval(edge=edge, target_dataset=target.dataset)
     conjuncts = _conjuncts(tree)
     matched = interval is not None and len(conjuncts) == _conjunct_count(edge)
+    start = None if interval is None else [
+        target.read(_side_field(target, name, edge=edge)) for name in interval.start_fields]
     return RenderedCondition(tree=tree, native=native, interval=interval if matched else None,
-                             conjuncts=conjuncts if matched else None, instant_tree=instant)
+                             conjuncts=conjuncts if matched else None, instant_trees=instant, start_trees=start)
 
 
 def _resolved(edge: OrientedRelationship, *, source: HopSide, target: HopSide,
@@ -199,12 +233,15 @@ def _reads(node: Expression, alias: str) -> bool:
 
 def bounded_condition(rendered: RenderedCondition, *, target: SlayerDataset, alias: str,
                       dialect: SqlDialect) -> Expr:
-    """The condition with a guarded upper test on a date or timestamp range key compared with
-    ``COALESCE(end, <greatest value>)``; anything else as written."""
+    """The condition with a guarded one-value upper test on a date or timestamp range key compared with
+    ``COALESCE(end, <greatest value>)``, a test of several values with each value after the first tested for NULL;
+    anything else as written."""
     interval, conjuncts = rendered.interval, rendered.conjuncts
+    if interval is not None and len(interval.instant) > 1:
+        return _present_condition(rendered)
     if interval is None or conjuncts is None or not interval.guarded:
         return rendered.tree
-    end = target.get_field(interval.range_key.end)
+    end = target.get_field(interval.end_fields[0])
     datatype = end.datatype if end is not None else None
     if datatype is None or datatype not in _TEMPORAL:
         return rendered.tree
@@ -221,6 +258,12 @@ def bounded_condition(rendered: RenderedCondition, *, target: SlayerDataset, ali
                            expression=test.expression.copy() if left else bounded)
     parts = [rewritten if i == interval.upper else c.copy() for i, c in enumerate(conjuncts)]
     return exp.and_(*(exp.Paren(this=p) if isinstance(p, exp.Or) else p for p in parts))
+
+
+def _present_condition(rendered: RenderedCondition) -> Expr:
+    """The condition as written, with each value of its instant after the first tested for NULL."""
+    present = [exp.Not(this=exp.Is(this=value, expression=exp.Null())) for value in (rendered.instant() or [])[1:]]
+    return exp.and_(*(exp.Paren(this=p) if isinstance(p, exp.Or) else p for p in _conjuncts(rendered.tree)), *present)
 
 
 def _coalesced(bound: Expression, *, greatest: Expr, alias: str, computed: bool) -> Expression:

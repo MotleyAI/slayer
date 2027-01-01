@@ -403,8 +403,9 @@ async def test_a_test_on_date_and_sequence_keeps_its_test(dialect: str) -> None:
 
 def _not_null_tests(on: exp.Expr) -> set[str]:
     """The columns ``on`` tests for not being NULL."""
-    return {name for n in on.find_all(exp.Not) if isinstance(n.this, exp.Is) and isinstance(n.this.expression, exp.Null)
-            for name in column_names(n.this.this)}
+    tests = [n.this.unnest() for n in on.find_all(exp.Not)]  # ClickHouse writes ``NOT (x IS NULL)``
+    return {name for t in tests if isinstance(t, exp.Is) and isinstance(t.expression, exp.Null)
+            for name in column_names(t.this)}
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])

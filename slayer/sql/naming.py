@@ -834,7 +834,7 @@ def key_tree(key: ValueKey) -> NameNode:  # NOSONAR(S3776) — explicit dispatch
     if isinstance(key, FillMemberKey):
         return NameExpression(parts=("fill", key_tree(key.member), key_tree(key.values)))
     if isinstance(key, AsOfKey):
-        return NameExpression(parts=(AS_OF,))
+        return NameExpression(parts=(AS_OF,) if key.index == 1 else (AS_OF, str(key.index)))
     raise TypeError(f"The namer has no rule for key kind {type(key).__name__}")
 
 

@@ -478,9 +478,24 @@ A condition matches at most one row when it tests one value against both the sta
 The tested value can be a field, a fixed date, `current_date()` or an expression over the row. Any other condition
 still works, but it counts like a relationship of unknown cardinality.
 
+A range key can order its rows by several fields, such as a date and a sequence number. Write the test out field by
+field:
+
+| Test | Example |
+|------|---------|
+| At or after the start | `(day > t.date or (day = t.date and seq >= t.seq))` |
+| Before the end, or the end is open | `(t.next_date is null or day < t.next_date or (day = t.next_date and seq < t.next_seq))` |
+
+A row with an empty `day` or `seq` matches nothing. You can also test only the first fields, such as a date alone
+with `last_day >= t.date and (t.next_date is null or last_day < t.next_date)`. The row then joins the last version of
+that date.
+
 <a id="as-of"></a>`as_of()` in a condition is the value the previous versioned hop on the path tested. So
 `orders.plan_at_sale.plan.name` finds the plan valid at the order's date, through a plan history in between. A path
 with no earlier versioned hop is refused.
+
+When that hop tested several values, `as_of(n)` reads the n-th one. The index counts from 1: after a hop on
+`(day, seq)`, `as_of(1)` is `day` and `as_of(2)` is `seq`. `as_of()` is the same as `as_of(1)`.
 
 ### Range keys
 
@@ -489,21 +504,26 @@ A range key says that rows with the same `key` fields have ranges that never ove
 | Key | Type | What it does |
 |-----|------|--------------|
 | `key` | list | The fields rows of one range share. Empty: all rows. |
-| `start` | string | The field where a row's range starts. |
-| `end` | string | The field where it ends. An empty end means the range never ends. |
+| `start` | string or list | The field where a row's range starts, or several fields compared in order. |
+| `end` | string or list | The field where it ends, or as many fields as `start`. An empty end means the range never ends. |
 | `end_inclusive` | bool | The end belongs to the range. Default `false`. |
 | `contiguous` | bool | Each range starts where the one before ends. `validate-datasets` then reports gaps. Default `false`. |
 
 `start` and `end` can be dates, times, numbers or text. An empty end means the range never ends. Test it with
 `(t.valid_to is null or order_date < t.valid_to)`: a plain `order_date < t.valid_to` skips rows with an empty end.
 
+A change log often has several rows on one date, told apart by a sequence number. Give both bounds as lists:
+`start: [date, seq], end: [next_date, next_seq]`. The end is open when its first field is empty.
+
 <a id="as-of-keys"></a>A change log stores only each row's start. Give it an `end` field defined as the next start of
 the same key: `lead(changed_at) over (partition by customer_id order by changed_at)`. The range key is then an
 **as-of key**. Its ranges can never overlap, so its joins need no checks. On DuckDB, MotherDuck, ClickHouse and
-Snowflake it runs as the database's own as-of join. Of two rows with the same start, the join picks one.
+Snowflake it runs as the database's own as-of join. Of two rows with the same start, the join picks one. With several
+start fields, define each end field the same way, ordered by all of them:
+`lead(seq) over (partition by account order by date, seq)`.
 
 `slayer validate-datasets` checks each range key against the data. It reports overlaps, repeated starts, ranges that
-end before they start and, with `contiguous`, gaps. It changes nothing.
+end before they start, ends with only some of their fields empty and, with `contiguous`, gaps. It changes nothing.
 
 ### Dataset filters
 

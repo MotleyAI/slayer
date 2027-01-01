@@ -365,6 +365,10 @@ def _refused_levels(**changes: Any) -> SlayerDataset:
     return levels_dataset(relationships=[], extra_fields=extra, range_keys=[{**POINT_KEY, **changes}])
 
 
+async def _save_refused(tmp_path, **changes: Any) -> None:
+    await _save(tmp_path, _refused_levels(**changes))
+
+
 class TestPointDeclaration:
     async def test_a_change_log_ordered_by_date_and_sequence_saves(self, tmp_path) -> None:
         levels = levels_dataset(relationships=[])
@@ -380,7 +384,7 @@ class TestPointDeclaration:
 
     async def test_bounds_of_different_lengths_are_refused_naming_both_lengths(self, tmp_path) -> None:
         with pytest.raises(ValueError) as raised:
-            await _save(tmp_path, _refused_levels(end="next_date"))
+            await _save_refused(tmp_path, end="next_date")
         text = refusal(raised.value)
         assert "next_date" in text, text
         assert re.search(r"\b2\b", text), text
@@ -388,7 +392,7 @@ class TestPointDeclaration:
 
     async def test_mismatched_types_at_one_position_are_refused_naming_both(self, tmp_path) -> None:
         with pytest.raises(ValueError) as raised:
-            await _save(tmp_path, _refused_levels(end=["next_date", "next_label"]))
+            await _save_refused(tmp_path, end=["next_date", "next_label"])
         text = refusal(raised.value)
         assert all(word in text for word in ("seq", "next_label", "Integer", "String")), text
 
@@ -402,7 +406,7 @@ class TestPointDeclaration:
             "an undeclared later field", "an empty bound"])
     async def test_a_malformed_point_bound_is_refused(self, tmp_path, changes: dict, named: str) -> None:
         with pytest.raises(ValueError) as raised:
-            await _save(tmp_path, _refused_levels(**changes))
+            await _save_refused(tmp_path, **changes)
         assert named in refusal(raised.value), refusal(raised.value)
 
 
