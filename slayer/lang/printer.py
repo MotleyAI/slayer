@@ -124,17 +124,19 @@ class _Reading(BaseModel):
               ) -> Optional[Tuple[int, int, str]]:
         """The edit writing out ``node`` at ``span`` (``whole``: the text's length); ``None`` when it stays."""
         if isinstance(node, Ref) and not node.evaluated:
-            if self.reads_own(node, entry=entry):
-                return None
-            name = node.name if node.quoted else node.name.casefold()
-            found = next((w for n, w in self.names.items() if (n == name if node.quoted else n.casefold() == name)
-                          and (own is None or n.casefold() != own.casefold())), None)
+            found = None if self.reads_own(node, entry=entry) else self._declared_text(node, own=own)
             if found is None:
                 return None
             return (*span, found if span == (0, whole) else _grouped(found))
         if isinstance(node, DottedRef) and node.parts[0].casefold() in self.hidden:
             return span[0], span[0], f"{self.hidden[node.parts[0].casefold()]}."
         return None
+
+    def _declared_text(self, node: Ref, *, own: Optional[str]) -> Optional[str]:
+        """What bare ``node`` names written out, a declaration other than ``own``; ``None`` when it names none."""
+        name = node.name if node.quoted else node.name.casefold()
+        return next((w for n, w in self.names.items() if (n == name if node.quoted else n.casefold() == name)
+                     and (own is None or n.casefold() != own.casefold())), None)
 
 
 async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalog: CatalogResolver) -> _Reading:
