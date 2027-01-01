@@ -144,6 +144,17 @@ async def test_a_native_named_cte_column_with_no_setting(scott: SlayerQueryEngin
     assert_rows(response, [(10, 8750), (20, 10875), (30, 9400)], backend=backend)
 
 
+@MODULE_LOOP
+async def test_unaliased_cte_items_sharing_a_column_name_are_named_as_the_json_stage_names_them(
+    shop: SlayerQueryEngine,
+) -> None:
+    text = ("WITH s AS (SELECT orders.id, customers.id FROM orders GROUP BY 1, 2) "
+            "SELECT s.id, s.customers__id FROM s ORDER BY 1")
+    stages = [{"name": "s", "population": "orders", "dimensions": ["orders.id", "customers.id"]},
+              {"population": "s", "dimensions": ["s.id", "s.customers__id"], "order": [{"field": "s.id"}]}]
+    await assert_reads_as(shop, text, stages)
+
+
 # --------------------------------------------------------------------------- #
 # A name over a composed subquery, and a star over a reached dataset
 # --------------------------------------------------------------------------- #

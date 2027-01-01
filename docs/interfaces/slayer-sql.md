@@ -296,7 +296,9 @@ Flight SQL with a header. The shortcuts under `slayer`:
 | A select alias in `WHERE` or `HAVING` | The aliased item. |
 | Paths, `count(orders.*)`, `{variables}`, query functions, window functions, model metrics | As in a JSON query. |
 | An aggregate with `partition_by=` | A value per row. |
+| An aggregate of `partition_by=` values, named in `GROUP BY` | A grouping key. |
 | A metric whose formula has no aggregate | A value per row. |
+| Two unaliased CTE columns with one name, such as `orders.id` and `customers.id` | Each named as a JSON query names it: `s.id` and `s.customers__id`. |
 | A statement without `FROM` | A query with no population. |
 
 ### Extensions

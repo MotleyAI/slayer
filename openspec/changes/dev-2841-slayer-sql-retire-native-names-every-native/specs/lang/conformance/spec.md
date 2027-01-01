@@ -9,7 +9,9 @@ model-scoped metrics by bare name, `{var}` placeholders, window functions, an or
 `FILTER` on a measure SHALL mean the measure's definition with the condition on every aggregation that reads rows
 (`aggregations/functional-form` › FILTER applies to every aggregate-valued term), a dataset measure and one a subquery
 defines with `METRIC` alike. An aggregate with `partition_by=` SHALL be read as a per-row value, so it MAY stand in a
-grouping key or a dimension as a native computed dimension does. One a native query refuses SHALL fail with the native
+grouping key or a dimension as a native computed dimension does. A select item `GROUP BY` names, whose every
+aggregate reads only such per-row values, SHALL be a grouping key too, where the native query reads it as a dimension.
+One a native query refuses SHALL fail with the native
 error. An ordinary aggregate whose argument reads a relationship path SHALL be refused
 (`lang/measures` › A plain aggregate over a path is refused); `AGG(<aggregate>)` SHALL carry the native meaning.
 
@@ -43,6 +45,10 @@ argument SHALL be read as the native query reads it.
 #### Scenario: A partition-by aggregate as a grouping key
 - **WHEN** `SELECT iif(sum(emp.sal, partition_by=emp.deptno) > 9000, 'high', 'low') AS band, AGG(emp.emp_count) AS n FROM scott_model.emp GROUP BY 1 ORDER BY 1` runs under `slayer`
 - **THEN** it returns `(high, 11)`, `(low, 3)`, as the native query with that computed dimension does
+
+#### Scenario: An aggregate of a per-partition aggregate as a grouping key
+- **WHEN** `SELECT orders.region, last(sum(orders.amount, partition_by=[orders.region, orders.ordered_at])) AS d, date_trunc('month', orders.ordered_at), AGG(sum(orders.amount)) AS v FROM orders GROUP BY 1, 2, 3` runs under `slayer`
+- **THEN** it returns the rows of the native query with dimensions `orders.region` and that `last(…)` aliased `d`, the month of `orders.ordered_at`, and metric `sum(orders.amount)` aliased `v`
 
 #### Scenario: An aggregation named like a library function
 - **WHEN** dataset `fn` declares the aggregations `nvl`, `round` and `to_date`, each as `MAX({value})`, and `SELECT nvl(fn.amount) AS m FROM fn`, `SELECT round(fn.amount) AS m FROM fn` and `SELECT to_date(fn.amount) AS m FROM fn` run under `slayer`

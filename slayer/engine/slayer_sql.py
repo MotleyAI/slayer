@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import warnings as _python_warnings
 from collections.abc import Generator
 from contextvars import ContextVar
@@ -35,7 +36,7 @@ from slayer.core.syntax import (
 )
 from slayer.engine.binding import bind_dataset_expression, callable_names, unknown_function_error
 from slayer.engine.extensions import naming_datasets
-from slayer.engine.legacy_references import qualified_input
+from slayer.engine.legacy_references import qualified_input, stage_naming_datasets
 from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
 from slayer.sql.dialects import dialect_for_ds_type
@@ -67,6 +68,7 @@ class StorageCatalog:
         self.by_source: Dict[str, Dict[str, SlayerDataset]] = {}
         #: Every datasource's datasets read so far (the first's on a clash): a subquery's columns are read over them.
         self.datasets: Dict[str, SlayerDataset] = {}
+        self._stage_columns: Dict[str, List[str]] = {}
 
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
@@ -209,9 +211,26 @@ class StorageCatalog:
         return overlaid.model_copy(update={"paths": [*overlaid.paths, *heads], "measures": await self._aggregating(
             extended, overlaid.measures, peers=peers), "model_metric_expressions": dataset.model_metric_expressions})
 
-    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
-        return list(stage_names(SlayerQuery.model_validate(query), among=[query_list_entry(s) for s in stages],
-                                datasets=self.datasets, data_source=None).outputs)
+    async def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                            data_source: Optional[str] = None) -> List[str]:
+        key = json.dumps([query, stages, data_source], sort_keys=True, default=str)
+        if key not in self._stage_columns:
+            self._stage_columns[key] = await self._named_stage_columns(query, stages=stages, data_source=data_source)
+        return list(self._stage_columns[key])
+
+    async def _named_stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                                   data_source: Optional[str]) -> List[str]:
+        """``query``'s columns as the engine names them: each root-less stage under the population planning lends it,
+        read over its populations' datasets."""
+        entries = [*(query_list_entry(s) for s in stages), SlayerQuery.model_validate(query)]
+        if self.engine is not None:
+            entries = await self.engine.lent_stages(entries, data_source=data_source)
+        loaded = await stage_naming_datasets(self.storage, [e for e in entries if isinstance(e, SlayerQuery)],
+                                             data_source=data_source)
+        *among, stage = entries
+        assert isinstance(stage, SlayerQuery)
+        # Its populations' own datasets win over a same-named one another datasource's read cached first.
+        return list(stage_names(stage, among=among, datasets={**self.datasets, **loaded}, data_source=None).outputs)
 
     async def bare_data_source(self, name: str) -> Optional[str]:
         try:

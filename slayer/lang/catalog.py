@@ -104,9 +104,10 @@ class CatalogResolver(Protocol):
         """``dataset`` with a native ``extensions`` entry applied; raises the native error when it refuses it."""
         ...
 
-    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
-        """The column names a later stage reads of stage ``query``, written over the earlier ``stages``, in result
-        order."""
+    async def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                            data_source: Optional[str] = None) -> List[str]:
+        """The column names a later stage reads of stage ``query``, written over the earlier ``stages`` in
+        ``data_source``, in result order, as planning names them."""
         ...
 
     async def bare_data_source(self, name: str) -> Optional[str]:

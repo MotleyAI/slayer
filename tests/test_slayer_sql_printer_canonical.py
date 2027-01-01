@@ -40,9 +40,9 @@ def test_a_stage_reading_a_later_stage_prints_after_it_and_no_query_carries_a_se
     assert [q.settings for q in _queries(statement)] == [None, None, None]
 
 
-def test_stage_items_sharing_a_column_name_print_the_names_a_later_stage_reads() -> None:
+def test_stage_items_sharing_a_column_name_print_unaliased() -> None:
     text = printed(SHARED_COLUMN_NAME)
-    assert holds(text, "orders.id AS id, customers.id AS customers__id")
+    assert holds(text, "orders.id, customers.id")
     assert "orders.status AS" not in text  # no other item shares its column name
 
 

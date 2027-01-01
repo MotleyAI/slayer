@@ -52,6 +52,8 @@
 - [x] 7.2 In-string placeholders as parameters, a doubled brace as one. Verify: tests 1.7.
 - [x] 7.3 The optional catalog and the written-out name (an entry with a declared type as its cast); `slayer/inspect/learnings.py` `printed_statement` and the SQL-flavour `inspect` / `search` pass it. Verify: tests 1.7 and the `mcp/flavours` scenarios "A memory's example query…" and "A query-backed dataset…".
 - [x] 7.4 PROBE FIRST: a non-final stage's unaliased item printed `AS` its JSON column name generates identical SQL; if not, STOP and ask. Then alias only items sharing a column name. Verify: the stage scenario of 1.7.
+- [x] 7.5 The printer prints a stage's unaliased items unaliased; the lowering names a CTE's unaliased items that share a column name as the JSON stage does. Verify: the new `lang/relations` scenario and the amended printer scenario; the harvest ids of `test_alias_equal_to_field_name`, `test_dev2219_stage_inheritance` and `test_linked_dimension_anchor` pass.
+- [x] 7.6 The lowering reads a `GROUP BY`-named item whose aggregates read only per-partition values as a grouping key, asking the engine. Verify: the new `lang/conformance` scenario; the harvest ids of `test_dev2436_ranked_keys_and_supply` pass.
 
 ## 8. Harness and CI
 
@@ -71,6 +73,6 @@
 ## 10. Gates
 
 - [x] 10.1 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the baseline, `poetry run la-arch-check`, the local test scope. Verify: all green.
-- [ ] 10.2 Run the harvest over the files this change names and compare with the 2026-12-30 baseline (shard 1: 242 failures, shard 2: 530, shard 3: 349). Verify: what remains is set-query printing, DEV-2945's six and the fill refusal of DEV-2961; anything else is reported before the PR.
+- [ ] 10.2 Run the harvest over the files this change names and compare with the 2026-12-30 baseline (shard 1: 242 failures, shard 2: 530, shard 3: 349). Verify: what remains is set-query printing, DEV-2945's six and the fill refusal of DEV-2961; anything else is reported before the PR; the 244 failures that also fail on `main` are listed on DEV-2952 (deferred there by Egor, 2027-01-01).
 - [ ] 10.3 Hand the build to the evals session for the `slayer-sql` profile, tune and hold-out, and compare passes and tokens per task with DEV-2916's last run. If either is worse, STOP and report both numbers. Verify: the numbers quoted in the PR.
 - [x] 10.4 After the PR: comment on DEV-2926 adding the to-many plain aggregate as a case, if not done at plan time. Verify: the comment exists.

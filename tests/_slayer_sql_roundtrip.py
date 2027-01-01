@@ -145,10 +145,10 @@ async def printed_with_catalog(engine: SlayerQueryEngine, query: QueryInput) -> 
     return await text if inspect.isawaitable(text) else text
 
 
-async def converted_back(engine: SlayerQueryEngine, text: str, *,
-                         data_source: Optional[str] = None) -> list[SlayerQuery | dict[str, Any]]:
-    """The native queries statement ``text`` converts to, as the engine runs them."""
-    conversion = await convert(engine, text, conformance="slayer", data_source=data_source)
+async def converted_back(engine: SlayerQueryEngine, text: str, *, data_source: Optional[str] = None,
+                         variables: Optional[dict[str, Any]] = None) -> list[SlayerQuery | dict[str, Any]]:
+    """The native queries statement ``text`` converts to, run with ``variables``, as the engine runs them."""
+    conversion = await convert(engine, text, conformance="slayer", data_source=data_source, variables=variables)
     return _engine_queries(conversion, conversion.queries)
 
 
@@ -158,7 +158,10 @@ async def round_trip_problem(engine: SlayerQueryEngine, query: QueryInput, *,
     """Why ``query``, printed with the catalog it runs on, does not convert back to its SQL on ``engine``; ``None``
     when it does."""
     text = await printed_with_catalog(engine, query)
-    converted = await converted_back(engine, text, data_source=data_source)
+    try:
+        converted = await converted_back(engine, text, data_source=data_source, variables=variables)
+    except ValueError as refusal:  # a SlayerError or a query the statement converts to failing validation
+        return f"{type(refusal).__name__}: {refusal}\n--- statement\n{text}"
     problem = await sql_difference(engine, reloaded(query), converted, variables=variables, data_source=data_source,
                                    execute=execute)
     return None if problem is None else f"{problem}\n--- statement\n{text}"

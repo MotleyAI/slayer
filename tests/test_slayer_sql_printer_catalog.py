@@ -141,7 +141,7 @@ async def test_a_stage_column_qualified_in_another_case_keeps_its_name(shop: Sla
     """``ORDERS.id`` is the population's own ``id``: the later stage reads it as ``s.id``."""
     query: list[SlayerQuery | dict[str, Any]] = [{"name": "s", "population": "orders", "dimensions": ["ORDERS.id", "customers.id"]},
              {"population": "s", "metrics": [{"metric": "max(s.id)", "alias": "n"}]}]
-    assert holds(await printed_on(shop, query), "ORDERS.id AS id")
+    assert holds(await printed_on(shop, query), "SELECT DISTINCT ORDERS.id, customers.id FROM orders")
     assert await round_trip_problem_on(shop, query) is None
 
 

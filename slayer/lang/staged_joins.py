@@ -109,6 +109,10 @@ def path_aggregate(query: SqlQuery, *, is_path: Callable[[Any], bool]) -> Option
 def _path_aggregate(node: Any, *, is_path: Callable[[Any], bool]) -> Optional[Tuple[AggCall, Any]]:
     if isinstance(node, AggOf) or isinstance(node, SUBQUERY_NODES):
         return None
+    if isinstance(node, WindowCall) and isinstance(node.function, AggCall):
+        # A window's aggregate reads the query's groups, not the rows of FROM: only its arguments are searched.
+        inner = [*_children(node.function), *(getattr(node, f) for f in type(node).model_fields if f != "function")]
+        return next((f for child in inner if (f := _path_aggregate(child, is_path=is_path)) is not None), None)
     if isinstance(node, AggCall) and node.agg.upper() not in _NOT_AGGREGATIONS and not _per_row(node):
         path = next((n for n in _row_level((node.source, *node.args)) if is_path(n)), None)
         if path is not None:

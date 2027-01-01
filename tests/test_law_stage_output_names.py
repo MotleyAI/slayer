@@ -225,7 +225,7 @@ async def test_the_slayer_sql_catalog_reads_stage_columns_over_its_datasets(name
     catalog = StorageCatalog(namer.storage)
     model = next(m for m in await catalog.models() if "hop" in m.datasets)
     assert _HOP in (await catalog.dataset(model=model, name="hop")).fields
-    assert _HOP in catalog.stage_columns(stage, stages=[])
+    assert _HOP in await catalog.stage_columns(stage, stages=[])
 
 
 async def test_legacy_anchors_read_a_stage_population_over_its_datasets(namer: SlayerQueryEngine) -> None:
@@ -297,7 +297,7 @@ async def test_the_catalog_reads_a_subquery_over_an_earlier_stage(engine: Slayer
     catalog = StorageCatalog(engine.storage)
     model = next(m for m in await catalog.models() if "orders" in m.datasets)
     await catalog.dataset(model=model, name="orders")
-    assert catalog.stage_columns(S2_OVER_S1, stages=[S1_UPPER]) == _OVER_NAMES
+    assert await catalog.stage_columns(S2_OVER_S1, stages=[S1_UPPER]) == _OVER_NAMES
 
 
 _NESTED_SET: list[dict[str, Any]] = [

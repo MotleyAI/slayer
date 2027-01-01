@@ -457,6 +457,19 @@ async def test_a_partition_by_aggregate_as_a_grouping_key(scott: SlayerQueryEngi
     assert_rows(await run(scott, text), result_rows(await scott.execute(native)), backend=backend)
 
 
+async def test_an_aggregate_of_a_per_partition_aggregate_as_a_grouping_key(exec_engine: SlayerQueryEngine) -> None:
+    last = "last(sum(orders.amount, partition_by=[orders.region, orders.ordered_at]))"
+    text = (f"SELECT orders.region, {last} AS d, date_trunc('month', orders.ordered_at), "
+            "AGG(sum(orders.amount)) AS v FROM orders GROUP BY 1, 2, 3")
+    native = {"population": "orders", "dimensions": ["orders.region", {"field": last, "alias": "d"}],
+              "time_dimensions": [{"field": "orders.ordered_at", "granularity": "month"}],
+              "metrics": [{"metric": "sum(orders.amount)", "alias": "v"}]}
+    assert (await converted(exec_engine, text))[-1]["dimensions"][1] == {"field": last, "alias": "d"}
+    want = result_rows(await exec_engine.execute(native))
+    assert want
+    assert sorted(result_rows(await run(exec_engine, text)), key=repr) == sorted(want, key=repr)
+
+
 @MODULE_LOOP
 async def test_a_partition_by_aggregate_grouped_by_all(scott: SlayerQueryEngine) -> None:
     text = "SELECT sum(emp.sal, partition_by=emp.deptno) AS dept_total FROM scott_model.emp GROUP BY "

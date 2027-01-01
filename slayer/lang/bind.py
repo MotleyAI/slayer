@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 
 from pydantic import BaseModel, ConfigDict
 
+from slayer.core.direction import SORT_ITEMS
 from slayer.core.enums import DataType
 from slayer.core.keys import DATE_UNIT_ARGS
 from slayer.core.errors import (
@@ -58,6 +59,8 @@ class Asked(BaseModel):
     alias: bool = False
     names: Tuple[SqlName, ...] = ()
     qualified: bool = False
+    #: Inside an aggregate: the outermost bound call, which the engine is asked about in its place.
+    context: Any = None
 
 
 class Use(BaseModel):
@@ -300,22 +303,29 @@ class Binder:
 
     async def _call(self, node: Any, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         """An aggregate, transform or window call and its arguments."""
+        if isinstance(node, AggCall) and node.agg.lower() in SORT_ITEMS and not (node.args or node.kwargs):
+            return await self._children(node, use=use, enclosing=enclosing, window=window)  # a sort item of order_by=
         if isinstance(node, AggCall):
             await self.known_call(node)
             if node.per:
                 return await self._per(node, use=use, enclosing=enclosing, window=window)
+            held = len(use.asked)
             if partitioned(node):
                 use.partitioned = True
-                return await self._children(node, use=use, enclosing=node.agg, window=True)
+                bound = await self._children(node, use=use, enclosing=node.agg, window=True)
+                _in_context(use, held=held, call=bound, outside=True)
+                return bound
             if enclosing is not None and not window:
                 self.nested(enclosing)
             if not window:
                 use.aggregate = True
             outer, self.aggregate = self.aggregate, text_of(node)
             try:
-                return self._counted(await self._children(node, use=use, enclosing=node.agg, window=window))
+                bound = self._counted(await self._children(node, use=use, enclosing=node.agg, window=window))
             finally:
                 self.aggregate = outer
+            _in_context(use, held=held, call=bound, outside=False)
+            return bound
         if isinstance(node, TransformCall):
             return await self._transform(node, use=use, window=window)
         use.window = True
@@ -491,8 +501,7 @@ class Binder:
         if isinstance(node, DottedRef) and node.parts[-1] == "*":
             return self._row(node, use=use)
         if self.source.population is None and not self.source.joined:
-            return self._passed(node, written=written, use=use, enclosing=enclosing, window=window,
-                                names=reference_names(node))
+            return self._without_from(node, written=written, use=use, enclosing=enclosing, window=window)
         found = resolve(self.source, node, outer=None if node.evaluated else self.outer)
         if found.depth:
             assert found.column is not None
@@ -507,11 +516,34 @@ class Binder:
         if node.evaluated:
             return self._evaluated(column, written=written, use=use, enclosing=enclosing, window=window)
         if column.measure is not None:
-            return self._bare_measure(column.measure.evaluated(), written=written, use=use, enclosing=enclosing,
-                                      window=window, measure=column.measure)
+            return self._bare_measure(self._joined_bare(node, column.measure.evaluated()), written=written, use=use,
+                                      enclosing=enclosing, window=window, measure=column.measure)
         if enclosing is None or window:
             use.fields.append((written, column.value))
+        if column.metric:  # a metric aggregating nothing: a key where GROUP BY names it, else one value per group
+            use.partitioned = True
         return column.value
+
+    def _without_from(self, node: Ref | DottedRef, *, written: str, use: Use, enclosing: Optional[str],
+                      window: bool) -> Any:
+        """``node`` where no FROM has a column: a select alias first (lang/relations), else passed; an item never
+        reads its own name."""
+        names = reference_names(node)
+        own = self.own is not None and same_name(names[0], self.own)
+        alias = None if node.evaluated or not isinstance(node, Ref) or own else self._alias(
+            names[0], written=written, use=use, enclosing=enclosing, window=window)
+        return alias if alias is not None else self._passed(node, written=written, use=use, enclosing=enclosing,
+                                                            window=window, names=names)
+
+    def _joined_bare(self, node: Ref | DottedRef, definition: Any) -> Any:
+        """A bare name a join's one relation has as its metric, bare as written: the native query reads it as that
+        metric (no model-scoped metric of the name takes it); else ``definition``."""
+        if not (isinstance(node, Ref) and self.source.joined and isinstance(definition, DottedRef)
+                and len(definition.parts) == 2 and definition.parts[1].casefold() == node.name.casefold()):
+            return definition
+        if any(node.name.casefold() == m.casefold() for d in self.source.operands.values() for m in d.model_metrics):
+            return definition
+        return Ref(name=node.name, quoted=node.quoted, evaluated=True)
 
     async def _uncaptured(self, node: Ref | DottedRef, found: Resolved, *, written: str, use: Use,
                           enclosing: Optional[str], window: bool) -> Any:
@@ -531,7 +563,8 @@ class Binder:
             member = field_member(source=self.source, names=names, element=self.element, lists=False)
             if member is not None:
                 raise member
-            if len(found.rest) == 1:  # a join's alias: its relation's columns, as its resolver reads them
+            # A join's alias of a dataset: its columns, as its resolver reads them; a stage's carries its measures.
+            if len(found.rest) == 1 and found.alias in self.source.operands:
                 raise unknown_column(self.source, written, name=names[-1].name, among=own_columns(self.source, names))
         head = found.alias if self.source.joined else self.source.population
         if not isinstance(head, str):
@@ -826,6 +859,15 @@ def settle(use: Use, answers: Sequence[bool], *, clause: str) -> None:
         if asked.reference and not asked.alias:
             use.measures.append(asked.written)
     use.asked = []
+
+
+def _in_context(use: Use, *, held: int, call: Any, outside: bool) -> None:
+    """Each name asked since ``held`` inside aggregate ``call`` asked as ``call``, the outermost call winning: the
+    native query reads it from the call's own anchor, where asked alone the population would route it. With
+    ``outside`` (a per-partition call) the names standing outside any aggregate too, their answer the call's; an
+    inner per-partition call's keys are this call's."""
+    use.asked[held:] = [a.model_copy(update={"context": call}) if outside or not a.outside or a.context is not None
+                        else a for a in use.asked[held:]]
 
 
 def _merge(use: Use, inner: Use) -> None:

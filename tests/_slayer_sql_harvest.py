@@ -37,12 +37,12 @@ def harvesting_now() -> bool:
 
 def _harvestable(arguments: dict[str, Any]) -> bool:
     """A run of query objects, not a saved query, refinement, plan or strict run, carrying no runtime-only row
-    filters (no statement spells them)."""
+    filters and no statement's typed placeholders (no JSON query holds either)."""
     query = arguments["query"]
     entries = query if isinstance(query, list) else [query]
     return (not isinstance(query, str) and arguments["refine"] is None and not arguments["explain"]
             and parse_conformance(arguments["conformance"]).conformance is Conformance.SLAYER
-            and not any(isinstance(e, SlayerQuery) and e.row_filters for e in entries))
+            and not any(isinstance(e, SlayerQuery) and (e.row_filters or e.statement_values) for e in entries))
 
 
 def _selects(query: Any) -> bool:

@@ -154,8 +154,11 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
     failing; that contradicts decision 1. `(codex)`, second half `rejected (codex)`
 23. **The harvest stays report-only.** Codex asked for a blocking gate; the decision in 8 stands until DEV-2570 and
     DEV-2945 land. `rejected (codex)`
-24. **A non-final stage's unaliased item gets an alias only where another item of the stage shares its column
-    name.** Printing every stage item with an alias would be exact too, and noisier. `(default)`
+24. **A stage's unaliased item prints unaliased; unaliased CTE items sharing a column name are named as the JSON
+    stage names them.** Options: alias the shared ones / name them as the engine does. Taken: the engine's names. An
+    alias the JSON never had changes the generated SQL (probed 2027-01-01 on `test_alias_equal_to_field_name`, a
+    root-less stage), and dropping an alias equal to the derived name breaks a JSON query that writes it. Two such
+    items would be ambiguous in SQL, so this reading sits in SQL's error space, as `AGG(…)` does. `(user)`
 
 25. **A relation name its alias hides is captured and refused, as DEV-2914 decided; the printer writes the path
     out.** Options: refuse / pass it through to the engine. Taken: refuse. Passed through, the engine reads a
@@ -167,6 +170,9 @@ statement of outcomes and wording; task 3.4 maps the engine's refusals onto it, 
 26. **A list's elements get no exception:** a plain aggregate over `<list>.value` is refused as over any path. Options: refuse / except lists. Taken: refuse. One rule. It alters the scenario "In WHERE and in an
     aggregate" that DEV-2916 merged on 2026-12-31. Probed on `fb4cff6e0`: `AGG(COUNT(tags.value))` returns what the
     plain form returns today. `(user)`
+27. **An aggregate over per-partition values is a grouping key where `GROUP BY` names it, the engine deciding.**
+    Options: accept it / a harvest exception. Taken: accept. It extends "A partition-by aggregate as a grouping key";
+    otherwise the JSON dimension `last(sum(…, partition_by=…))` has no statement. `(user)`
 
 ## Risks / Trade-offs
 

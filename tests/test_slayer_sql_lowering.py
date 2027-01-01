@@ -28,7 +28,8 @@ class _Catalog:
     async def extended(self, *, dataset: CatalogDataset, extension: Dict[str, Any]) -> CatalogDataset:
         return dataset
 
-    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
+    async def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                            data_source: Optional[str] = None) -> List[str]:
         return list(stage_names(SlayerQuery.model_validate(query), among=(), datasets={}, data_source="ds").outputs)
 
     async def bare_data_source(self, name: str) -> Optional[str]:
@@ -103,9 +104,10 @@ class _Recording(_Catalog):
     def __init__(self) -> None:
         self.calls: List[tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
 
-    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
+    async def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                            data_source: Optional[str] = None) -> List[str]:
         self.calls.append((query, list(stages)))
-        return super().stage_columns(query, stages=stages)
+        return await super().stage_columns(query, stages=stages, data_source=data_source)
 
 
 async def test_a_stage_over_an_earlier_stage_is_read_among_the_emitted_stages() -> None:

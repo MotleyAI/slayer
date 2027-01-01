@@ -5054,6 +5054,17 @@ class SlayerQueryEngine:
                                           deprecations_out=out)
         return await self._pinned_stages(qualified, name=name, prefer_data_source=None)
 
+    async def lent_stages(
+        self, stages: "Sequence[SlayerQuery | SetQuery]", *, data_source: Optional[str],
+    ) -> "List[SlayerQuery | SetQuery]":
+        """``stages`` (final last), each root-less one under the population planning lends it (``_pinned_stages``); as
+        written where inference refuses."""
+        name = mint("lent", taken={s.name for s in stages if s.name})
+        try:
+            return await self._pinned_stages(list(stages), name=name, prefer_data_source=data_source)
+        except ValueError:  # a SlayerError included: refused where the statement plans
+            return list(stages)
+
     async def _pinned_stages(
         self, stages: "List[SlayerQuery | SetQuery]", *, name: str, prefer_data_source: Optional[str],
     ) -> "List[SlayerQuery | SetQuery]":

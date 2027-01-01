@@ -2495,6 +2495,23 @@ def string_variable_names(text: str) -> List[str]:
     return list(names)
 
 
+def bare_variable_names(text: str) -> List[str]:
+    """The variables binding ``text`` looks up outside a string literal, in text order."""
+    names: Dict[str, None] = {}
+    for m, in_string in _lookups(text, [r for r in _regions(text) if r.kind in _BINDING_KINDS]):
+        if not in_string and re.fullmatch(_VAR_NAME, m.group(1)):
+            names[m.group(1)] = None
+    return list(names)
+
+
+def text_variable_names(texts: Sequence[str]) -> List[str]:
+    """The variables ``texts`` look up only inside string literals that their statement spelling
+    (``statement_parameters``) keeps as text: an interval count is a number."""
+    counted = [_INTERVAL_COUNT.sub(lambda m: f"{{{m.group(1)}}} * INTERVAL '1 {m.group(2)}'", t) for t in texts]
+    bare = {n for t in counted for n in bare_variable_names(t)}
+    return list(dict.fromkeys(n for t in counted for n in string_variable_names(t) if n not in bare))
+
+
 def look_alike_names(value: str) -> List[str]:
     """The variables a string literal of value ``value`` spells as ``{name}``, in text order."""
     return variable_names("'" + value.replace("'", "''") + "'")
@@ -7020,6 +7037,7 @@ __all__ = [
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "ref_text", "respell_portable", "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
     "string_literal_spans", "text_paths", "text_references", "unknown_call_hint", "unknown_calls",
-    "unknown_calls_reason", "value_text", "variable_names",
+    "unknown_calls_reason", "value_text", "variable_names", "bare_variable_names", "string_variable_names",
+    "text_variable_names",
     "walk_parsed", "walk_parsed_refs", "wildcard_ref",
 ]

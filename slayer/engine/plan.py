@@ -563,8 +563,10 @@ class _StagePlanner:
         with observe_traversals() as seen:
             try:
                 stamped = stamped.model_copy(update={"row_supply": rows.supply, "stage_anchor": rows.anchor})
-                if bind_only:
-                    raise _Bound(bind_stage(query=query, bundle=self._with_placeholders(stamped)))
+                if bind_only:  # bound as planning binds it: an inferred stage defers what its host cannot route
+                    hosted = self._with_placeholders(stamped)
+                    raise _Bound(bind_stage(query=query, bundle=hosted) if rows.anchor is None
+                                 else bind_inferred_stage(query=query, bundle=hosted)[0])
                 if rows.anchor is None:
                     planned = self._plan_once(query, bundle=self._with_placeholders(stamped), single=single)
                 else:

@@ -47,8 +47,8 @@ dimension when it has metrics, and
 its default. A dimension-only query SHALL print `SELECT DISTINCT` when it keeps distinct dimension values and plain
 `SELECT` when it does not. Query stages SHALL print as CTEs named by their stage names, in list order save
 that a stage prints after every stage it reads as its population, each carrying its own extensions in its `WITH` list;
-an unaliased item of a stage that is not the final query, whose column name (`lang/result-names`) another item of
-that stage shares, SHALL print with `AS` the name a later stage of the query list reads it by.
+an unaliased item of a stage SHALL print unaliased, even when another item of that stage shares its column name
+(`lang/relations`).
 
 Expression text SHALL be copied as written, save that:
 - each outermost aggregation call, in a metric, a filter or an order entry, SHALL print as `AGG(<call>)`, in every
@@ -82,7 +82,7 @@ The printer SHALL never write `native_names`.
 
 #### Scenario: Stage items sharing a column name
 - **WHEN** a stage list whose first stage, over `orders`, selects `orders.id` and `customers.id` unaliased, and whose final query reads `s.id` and `s.customers__id`, is printed
-- **THEN** the stage prints `orders.id AS id, customers.id AS customers__id`, and the statement converts back to a query generating the same SQL
+- **THEN** the stage prints `orders.id, customers.id` unaliased, and the statement converts back to a query generating the same SQL
 
 #### Scenario: A root-less query
 - **WHEN** `{"dimensions": ["emp.deptno"], "metrics": ["count(dept.*)"]}` is printed

@@ -8,8 +8,9 @@ fields the columns of its final stage and its measure columns the metrics it dec
 subquery or CTE SHALL have one column per select item, named as `lang/result-names` names it; a select item
 that carries or defines a measure SHALL be a measure column, and every other item a field. Under `slayer`, a column
 of a CTE SHALL also be read by the name a later stage of a JSON query reads it by (`queries/references`), where the
-CTE has no column of that name. Two columns of one subquery with the same name SHALL make a reference to that
-name fail as ambiguous.
+CTE has no column of that name. Under `slayer`, unaliased select items of a CTE that share a column name SHALL each
+be named as a later stage of a JSON query reads it (`queries/references`), so no two share a name. Otherwise, two
+columns of one subquery with the same name SHALL make a reference to that name fail as ambiguous.
 
 #### Scenario: A metric is a measure column
 - **WHEN** `SELECT deptno, AGG(sum_sal) AS s FROM scott_model.emp GROUP BY deptno` runs
@@ -26,6 +27,10 @@ name fail as ambiguous.
 #### Scenario: A native-named CTE column
 - **WHEN** `WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1) SELECT s.deptno, s.sal_sum FROM s ORDER BY 1` runs under `slayer`, with no setting
 - **THEN** it returns `(10, 8750.00)`, `(20, 10875.00)`, `(30, 9400.00)`
+
+#### Scenario: Unaliased CTE items sharing a column name
+- **WHEN** `orders` relates many-to-one to `customers`, and `WITH s AS (SELECT orders.id, customers.id FROM orders GROUP BY 1, 2) SELECT s.id, s.customers__id FROM s ORDER BY 1` runs under `slayer`
+- **THEN** it returns the rows of the JSON stage list whose stage `s` has dimensions `orders.id` and `customers.id` and whose final query reads `s.id` and `s.customers__id`
 
 ### Requirement: Names in an expression resolve by one order
 `FROM` SHALL *capture* a name: a dotted name whose head is, first match winning, a `FROM` alias, the name of a
