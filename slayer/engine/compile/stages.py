@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import itertools
+import operator
 from decimal import Decimal
 from types import MappingProxyType
 from typing import (
@@ -1235,15 +1236,18 @@ def _degenerate_empty_value(key: AggregateKey, *, bundle: ResolvedSourceBundle) 
     typed = None if root is None else value_type(
         key, field_type=dataset_field_type(dataset=root, datasets_by_name=bundle.datasets_by_name))
     # Emitted as the type its key derives.
-    return float(value) if typed in (DataType.FLOAT, DataType.DECIMAL) else value
+    if typed in (DataType.FLOAT, DataType.DECIMAL) or value != value.to_integral_value():
+        return float(value)
+    return int(value)
 
 
-def _operand_at_empty(key: AggregateKey, *, bundle: ResolvedSourceBundle) -> Tuple[Optional[int], bool]:
+def _operand_at_empty(key: AggregateKey, *, bundle: ResolvedSourceBundle) -> Tuple[Optional[Decimal], bool]:
     """``key``'s operand with each inner aggregate at its empty value, folded; and whether it folded."""
     empties: Dict[ValueKey, ValueKey] = {}
     for c in operand_constituents(key.source):
-        # A transform's, a list's or a non-integer empty value does not fold.
-        if not isinstance(c, AggregateKey):
+        # A transform's, a declared aggregation's, a list's or a non-integer empty value does not fold.
+        if not isinstance(c, AggregateKey) or not builtin_semantics(aggregation_definition(owner=aggregation_owner(
+                root=bundle.population, source=c.source, datasets_by_name=bundle.datasets_by_name), agg=c.agg)):
             return None, False
         v = _empty_value(c, bundle=bundle)
         if v is not None and not (isinstance(v, int) and not isinstance(v, bool)):
@@ -1252,26 +1256,41 @@ def _operand_at_empty(key: AggregateKey, *, bundle: ResolvedSourceBundle) -> Tup
     return _folded_constant(substitute_value_keys(key.source, empties))
 
 
-def _folded_constant(key: ValueKey) -> Tuple[Optional[int], bool]:
-    """``key``'s value when it is an integer or NULL literal or a ``coalesce`` of such, and whether it folded."""
+#: The arithmetic a folded operand may apply, NULL in, NULL out.
+_FOLDED_OPS: Dict[str, Callable[[Decimal, Decimal], Decimal]] = {
+    "+": operator.add, "-": operator.sub, "*": operator.mul}
+
+
+def _folded_constant(key: ValueKey) -> Tuple[Optional[Decimal], bool]:
+    """``key``'s value when it is a numeric or NULL literal, a ``coalesce``, ``+``, ``-`` or ``*`` of such, and
+    whether it folded."""
     if isinstance(key, LiteralKey):
-        v = key.value
-        if v is None:
-            return None, True
-        if isinstance(v, Decimal) and v == v.to_integral_value():
-            return int(v), True
-        return (v, True) if isinstance(v, int) and not isinstance(v, bool) else (None, False)
+        return _folded_literal(key.value)
     if isinstance(key, ScalarCallKey) and key.name == "coalesce":
-        for arg in key.args:
-            if not isinstance(arg, VALUE_KEY_TYPES):
-                return None, False
-            v, folded = _folded_constant(cast(ValueKey, arg))
-            if not folded:
-                return None, False
-            if v is not None:
-                return v, True
-        return None, True
+        return _folded_coalesce(key.args)
+    if isinstance(key, ArithmeticKey) and key.op in _FOLDED_OPS and len(key.operands) == 2:
+        (a, fa), (b, fb) = (_folded_constant(o) for o in key.operands)
+        if not (fa and fb):
+            return None, False
+        return (None if a is None or b is None else _FOLDED_OPS[key.op](a, b)), True
     return None, False
+
+
+def _folded_literal(v: object) -> Tuple[Optional[Decimal], bool]:
+    if v is None or isinstance(v, Decimal):
+        return v, True
+    return (Decimal(v), True) if isinstance(v, int) and not isinstance(v, bool) else (None, False)
+
+
+def _folded_coalesce(args: Sequence[object]) -> Tuple[Optional[Decimal], bool]:
+    """``coalesce(args)`` folded: its first non-NULL argument."""
+    for arg in args:
+        if not isinstance(arg, VALUE_KEY_TYPES):
+            return None, False
+        v, folded = _folded_constant(cast(ValueKey, arg))
+        if not folded or v is not None:
+            return v, folded
+    return None, True
 
 
 def _synthesize_wrap_attach(

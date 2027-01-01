@@ -10,8 +10,9 @@ from typing import Any, Optional
 import pytest
 import pytest_asyncio
 
+from slayer.core.models import Aggregation
 from slayer.engine.query_engine import SlayerQueryEngine
-from tests._dev2212_fixtures import seed_engine
+from tests._dev2212_fixtures import DS, seed_engine
 from tests._ossie_gate import IN_PROCESS
 from tests._slayer_sql_fixtures import MODULE_LOOP, Backend, assert_rows
 
@@ -48,6 +49,7 @@ CASES = {
     "min over coalesce to 7": ("min(coalesce(sum(orders.amount), 7))", lambda t: t, 7.0),
     "max with no coalesce": ("max(sum(orders.amount))", lambda t: t, None),
     "count over coalesce": ("count(coalesce(sum(orders.amount), 0))", lambda _t: 1, 1),
+    "sum over arithmetic": ("sum(coalesce(sum(orders.amount), 0) * 2 + 1)", lambda t: t * 2 + 1, 1.0),
 }
 
 
@@ -58,3 +60,19 @@ async def test_an_off_diagonal_cell_reads_the_operand_at_its_empty_values(
     metric, on, off = CASES[name]
     response = await seed.execute({**QUERY, "metrics": [{"metric": metric, "alias": "v"}]})
     assert_rows(response, _rows(on=on, off=off), backend=backend, ordered=False)
+
+
+@MODULE_LOOP
+async def test_a_declared_inner_aggregation_folds_no_constant(seed: SlayerQueryEngine, backend: str) -> None:
+    """A declared aggregation's value over no rows is unknown: the cell reads the outer aggregation's own empty value."""
+    orders = await seed.storage.get_dataset("orders", data_source=DS)
+    assert orders is not None
+    declared = orders.model_copy(update={"aggregations": [
+        *orders.aggregations, Aggregation(name="zsum", expression="COALESCE(SUM({value}), 0)")]})
+    await seed.save_dataset(declared)
+    try:
+        response = await seed.execute({**QUERY, "metrics": [
+            {"metric": "min(coalesce(zsum(orders.amount), 7))", "alias": "v"}]})
+    finally:
+        await seed.save_dataset(orders)
+    assert_rows(response, _rows(on=lambda t: t, off=None), backend=backend, ordered=False)
