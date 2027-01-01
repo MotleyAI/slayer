@@ -74,11 +74,21 @@ def test_authored_and_generated_read_non_defaults() -> None:
     assert (authored(DatasetField(name="x")), set_generated(DatasetField(name="x"))) == ({}, [])
 
 
-def test_an_annotation_of_an_untyped_column_defers_its_aggregation_check() -> None:
-    dataset = _dataset({"name": "target", "allowed_aggregations": ["sum"]})
-    assert dataset.annotated_columns[0].allowed_aggregations == ["sum"]
+@pytest.mark.parametrize("expression", [None, "target", {"sql": "target"}])
+def test_an_annotation_of_an_untyped_column_defers_its_aggregation_check(expression: Any) -> None:
+    dataset = _dataset({"name": "target", "expression": expression, "allowed_aggregations": ["sum"]})
+    assert dataset.fields[0].allowed_aggregations == ["sum"]
+
+
+@pytest.mark.parametrize("field", [
+    pytest.param({"name": "target", "datatype": "String"}, id="typed"),
+    pytest.param({"name": "target", "expression": "upper(target)"}, id="derived"),
+    pytest.param({"name": "target", "expression": {"sql": "target", "nonportable_dialects": [
+        {"dialect": "DUCKDB", "expression": "target"}]}}, id="a dialect entry"),
+])
+def test_any_other_field_is_checked_at_once(field: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="not applicable to String"):
-        _dataset({"name": "target", "datatype": "String", "allowed_aggregations": ["sum"]})
+        _dataset({**field, "allowed_aggregations": ["sum"]})
 
 
 @pytest.mark.parametrize(("expression", "name", "own"), [

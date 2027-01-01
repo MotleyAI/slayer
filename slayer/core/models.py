@@ -2408,8 +2408,11 @@ class SlayerDataset(DatasetPart):
 
     def _awaits_type(self, field: DatasetField) -> bool:
         """Whether ``field`` annotates an output column whose type this query-backed dataset's save generates."""
+        expression = field.expression
+        if isinstance(expression, ExpressionObject):
+            expression = None if expression.nonportable_dialects else expression.sql or None
         return (bool(self.source_queries) and "datatype" not in field.model_fields_set and field.filter is None
-                and field.sql is None and field.expression in (None, field.name))
+                and field.sql is None and (field.expression is None or expression == field.name))
 
     @model_validator(mode="after")
     def _validate_allowed_aggregations(self) -> "SlayerDataset":

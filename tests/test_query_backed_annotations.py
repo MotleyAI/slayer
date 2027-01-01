@@ -388,6 +388,16 @@ async def test_a_composite_over_an_annotated_dataset(backend: str) -> None:
     assert (_field(stored, "month").meta, _field(stored, "region").meta) == (META, META)
 
 
+async def test_a_composite_over_a_dataset_with_a_filtered_own_name_field(backend: str) -> None:
+    above = {"name": "target", "expression": "target", "datatype": "Float", "filter": "target > 10"}
+    async with _engine(backend) as engine:
+        await save_statement(engine, "q", PLAIN, fields=[above])
+        await engine.save_dataset(composite("q_report", _base("q")))
+        response = await _rows(engine, "q_report", "month", "region", "target")
+    assert_rows(response, [(JAN, "north", None), (JAN, "south", 20.0), (FEB, "north", 30.0)], backend=backend,
+                ordered=False)
+
+
 # --------------------------------------------------------------------------- #
 # Each attribute an annotation may carry, and each it may not
 # --------------------------------------------------------------------------- #
