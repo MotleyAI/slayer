@@ -227,3 +227,16 @@ def test_invalid_input_fails_with_the_querys_own_error(bad: Any) -> None:
     with pytest.raises(ValidationError) as got:
         to_slayer_sql(bad)
     assert got.value.errors(include_context=False) == want.value.errors(include_context=False)
+
+
+JOINED = {"dataset": "orders", "alias": "o",
+          "joins": [{"type": "inner", "dataset": "customers", "alias": "c", "on": "c.id = o.customer_id"}]}
+
+
+@pytest.mark.parametrize(("metric", "agg"), [
+    ("sum(o.amount) filter (where o.discount > 1)", "AGG(sum(o.amount) filter (where o.discount > 1))"),
+    ("sum(o.amount)   FILTER(WHERE o.discount > 1) + 1", "AGG(sum(o.amount)   FILTER(WHERE o.discount > 1)) + 1"),
+    ("sum(o.amount) FILTER (WHERE o.status = 'filter (x')", "AGG(sum(o.amount) FILTER (WHERE o.status = 'filter (x'))"),
+], ids=["lower case", "no space before the parenthesis", "a parenthesis in a string"])
+def test_agg_encloses_the_filter_clause_as_written(metric: str, agg: str) -> None:
+    assert f"SELECT {agg} AS x FROM" in to_slayer_sql({"population": JOINED, "metrics": [{"metric": metric, "alias": "x"}]})

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Awaitable, Dict, List, Optional, Sequence, Set, Tuple, overload
 
 from pydantic import BaseModel
@@ -588,7 +587,14 @@ def _counted_once(text: str) -> str:
     return text
 
 
-_FILTER = re.compile(r"\s*FILTER\s*\(", re.IGNORECASE)
+def _filter_paren(text: str, end: int) -> Optional[int]:
+    """The offset of the parenthesis opening a ``FILTER`` clause (any case) written from ``end``; ``None`` when none
+    is."""
+    i = len(text) - len(text[end:].lstrip())
+    if text[i:i + 6].casefold() != "filter":
+        return None
+    j = len(text) - len(text[i + 6:].lstrip())
+    return j if text[j:j + 1] == "(" else None
 
 
 def _call_spans(text: str, calls: List[AggCall]) -> Optional[List[Tuple[int, int]]]:
@@ -603,9 +609,9 @@ def _call_spans(text: str, calls: List[AggCall]) -> Optional[List[Tuple[int, int
         if found is None:
             return None
         end = found.end
-        clause = _FILTER.match(text, end) if call.filter is not None else None
-        if clause is not None:
-            end = _closing(text, clause.end() - 1)
+        paren = _filter_paren(text, end) if call.filter is not None else None
+        if paren is not None:
+            end = _closing(text, paren)
             if end is None:
                 return None
         out.append((found.start, end))
