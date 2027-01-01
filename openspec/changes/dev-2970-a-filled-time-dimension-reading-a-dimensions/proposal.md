@@ -14,6 +14,8 @@ keys its time dimension by a name SLayer minted (`__slayer_joined_0.status`) or 
   dimension with that written-out twin. **BREAKING** for result keys only: keys such as `__slayer_joined_0.status` and
   `orders.d` become the written-out keys (`o.created_at`, `orders.date_add_created_at_1_day`).
 - `fill(k)` whose `k` is such a name is keyed and planned as `fill` of the written-out `k`.
+- A spine bucket beside its axis column at the same granularity keeps both as grain members, so `sum` no longer
+  repeats a cell's total in every spine month and a degenerate re-aggregation no longer crashes.
 
 ## Capabilities
 

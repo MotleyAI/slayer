@@ -74,10 +74,19 @@ composition primitive). No arc42 or model edit.
     `main_time_dimension` is not added, since A2 does not change what it reads. `(codex)`
 13. **One regression per supply path.** The collision case (a dimension alias equal to a time dimension's declared
     name, with a fill) runs on each path that reaches the generator's map: a named population's host rows, an inferred
-    population-less stage, the spine population, and a second-order operand supply. If a path cannot express it,
-    narrowing needs the user's OK. `(codex)`
+    population-less stage, the spine population, a transform or a partitioned aggregate beside the filled grain, and a
+    degenerate re-aggregation reading its reader's rows over the spine (its second time dimension at `day`, so the two
+    read two home keys). A fill under a partitioned aggregate and the spine reader's own producer cannot collide: their
+    consumer is a carrier whose grain names are key-derived and unique, so each gets a regression guard asserting the
+    rows of the same query with the alias renamed. `(codex)` `(user)` `(fable)`
 14. **`_domain_base` unchanged.** Rejected `(codex)`: it maps forward from the stage's own slot ids and cannot collide.
 15. **No docs change.** Rejected `(codex)`: the docs state no rule this changes; edge cases live in the spec.
+16. **Two grain members reading one home key.** In scope. When two of a stage's grain members reroot to the same home
+    key (a spine bucket beside its axis column at the same granularity), the home producer joins back on every such
+    member, and a re-aggregation planned at its home reads its evaluation rows on every such member; the home-to-host
+    map is never inverted into one host key per home key. A cell off the diagonal reads the aggregate's empty value
+    (NULL for `sum`, 0 under `coalesce(…, 0)`). Today one member is dropped: `sum` repeats a cell's total in every
+    spine month, and a degenerate re-aggregation crashes. Key identity (decision 3) does not fix it. `(user)` `(fable)`
 
 ## Risks / Trade-offs
 
