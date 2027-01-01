@@ -313,7 +313,7 @@ def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill]) -> bool:
         for other in (f.member for f in fills if f is not fill))
 
 
-def _cell_columns(
+def _cells_by_slot(
     named: Iterable[Tuple[str, str]], *, members: Mapping[str, Any], sid_of: Mapping[Any, str], extra: Sequence[str],
 ) -> Dict[str, str]:
     """Each cell column by its main dimension slot (its ``members`` key), or an agreement column by its own name."""
@@ -4853,7 +4853,7 @@ class SQLGenerator:
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
             names = [cell_slots[sid].public_name or cell_slots[sid].declared_name or "" for sid in plan.projection]
-            return body, _cell_columns(zip(names, outputs), members=branch.members, sid_of=sid_of, extra=extra)
+            return body, _cells_by_slot(zip(names, outputs), members=branch.members, sid_of=sid_of, extra=extra)
 
         # A spine stage's rows are every bucket × its tuples' union (semantics Axiom 15).
         spine_sids = [sid for sid in dims if planned_query.spine is not None
