@@ -99,10 +99,10 @@ from slayer.core.scope import (
     root_spelling,
     stale_spelling_position,
 )
-from slayer.engine.extensions import declared_names, written_out, written_twin
+from slayer.engine.extensions import declared_names, written_twin
 from slayer.engine.population import dimension_routing
 from slayer.engine.population.anchors import (
-    AnchoredSpelling, anchor_route, derived_entry_key, derived_template_parts, find_anchor, reference_spellings,
+    AnchoredSpelling, anchor_route, derived_template_parts, find_anchor, reference_spellings,
 )
 from slayer.engine.binding import (
     QueryNames, bind_dataset_dimension, bind_expr, bind_fill_values, bind_filter, bind_time_dimension,
@@ -1850,11 +1850,7 @@ def _time_dimension_naming(
 ) -> Tuple[Optional[FieldRef], Optional[str], Optional[str]]:
     """A time dimension's reference, route and key; one reading a name another entry declares as that entry's
     definition written in its place."""
-    written = written_out(td, dimensions=query.dimensions or [], time_dimensions=query.time_dimensions or [])
-    twin = written_twin(td, written=written)
-    if written is not None and twin is None:
-        return None, None, derived_entry_key(written.parsed, reader=scope.population if is_anchored(scope) else None,
-                                             datasets_by_name=bundle.datasets_by_name, aliases=aliases)
+    twin = written_twin(td, dimensions=query.dimensions or [], time_dimensions=query.time_dimensions or [])
     named = twin or td
     named_bound = bound if twin is None else bind_time_dimension(
         td=twin, scope=scope, bundle=bundle, granularity=granularity, names=names).bound
@@ -2558,11 +2554,7 @@ def _written_bucket(
     granularity: Granularity,
 ) -> ValueKey:
     """``td``'s bucket bound without the query's names; one reading an alias as its written-out twin."""
-    written = written_out(td, dimensions=query.dimensions or [], time_dimensions=query.time_dimensions or [])
-    twin = written_twin(td, written=written)
-    if written is not None and twin is None:
-        return TimeTruncKey(source=bind_expr(parsed=written.parsed, scope=scope, bundle=bundle).value_key,
-                            granularity=granularity)
+    twin = written_twin(td, dimensions=query.dimensions or [], time_dimensions=query.time_dimensions or [])
     return bind_time_dimension(td=twin or td, scope=scope, bundle=bundle, granularity=granularity).bound.value_key
 
 

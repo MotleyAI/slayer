@@ -313,6 +313,22 @@ def _derived_fill(fill: PlannedFill, *, fills: Sequence[PlannedFill]) -> bool:
         for other in (f.member for f in fills if f is not fill))
 
 
+def _cell_columns(
+    named: Iterable[Tuple[str, str]], *, members: Mapping[str, Any], sid_of: Mapping[Any, str], extra: Sequence[str],
+) -> Dict[str, str]:
+    """Each cell column by its main dimension slot (its ``members`` key), or an agreement column by its own name."""
+    out: Dict[str, str] = {}
+    for name, col in named:
+        member = members.get(name)
+        if member is not None and member in sid_of:
+            out[sid_of[member]] = col
+        elif member is None and name in extra:
+            out[name] = col
+        else:
+            raise ValueError("a row-source plan projects a column that is no dimension of its stage")
+    return out
+
+
 def _crossed(union: Expression, *, columns: Sequence[str], filled: Mapping[str, Expression],
              sources: Sequence[Expression]) -> exp.Select:
     """Each filled column's values crossed with ``union``'s distinct tuples of the other columns; with no other
@@ -4836,17 +4852,8 @@ class SQLGenerator:
             outputs = [e.alias_or_name for e in body.expressions]
             if len(outputs) != len(plan.projection):
                 raise ValueError("a row-source plan projects other values than its dimensions")
-            out: Dict[str, str] = {}
-            for sid, col in zip(plan.projection, outputs):
-                name = cell_slots[sid].public_name or cell_slots[sid].declared_name or ""
-                member = branch.members.get(name)
-                if member is not None and member in sid_of:
-                    out[sid_of[member]] = col
-                elif member is None and name in extra:
-                    out[name] = col
-                else:
-                    raise ValueError("a row-source plan projects a column that is no dimension of its stage")
-            return body, out
+            names = [cell_slots[sid].public_name or cell_slots[sid].declared_name or "" for sid in plan.projection]
+            return body, _cell_columns(zip(names, outputs), members=branch.members, sid_of=sid_of, extra=extra)
 
         # A spine stage's rows are every bucket × its tuples' union (semantics Axiom 15).
         spine_sids = [sid for sid in dims if planned_query.spine is not None
@@ -4994,7 +5001,7 @@ class SQLGenerator:
         type and named as its stage names it, an agreement column (its own, or one of ``extra`` it agrees on) by its
         own name. Also each projected column's name by its identity (a slot id, else its own name)."""
         extra = [*extra, *branch.extra]
-        body, by_col = cells(branch, extra)
+        body, by_col = cells(branch=branch, extra=extra)
         alias = f"_cells{index}"
         order = list(by_col) if keep is None else [c for c in keep if c in by_col]
         columns = {col_id: key_names.get(col_id, col_id) for col_id in order}
@@ -5016,7 +5023,7 @@ class SQLGenerator:
                 r_body, r_by = self._row_branch_rows(index=f"{index}_{j}", branch=restrict, cells=cells, keep=None,
                                                      key_names=key_names, slots_by_id=slots_by_id, extra=extra)
             else:
-                r_body, r_by = cells(restrict, extra)
+                r_body, r_by = cells(branch=restrict, extra=extra)
             on = build_grain_joinback_condition(pairs=self._keyed_pairs([
                 (relation_column(col, relation=r_alias), relation_column(by_col[col_id], relation=alias),
                  slots_by_id[col_id].key if col_id in slots_by_id else None)

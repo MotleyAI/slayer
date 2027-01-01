@@ -1221,7 +1221,8 @@ def _degenerate_empty_value(key: AggregateKey, *, bundle: ResolvedSourceBundle) 
     each inner aggregate at its empty value, where that folds to a constant; else its own empty value."""
     own = _empty_value(key, bundle=bundle)
     owner = aggregation_owner(root=bundle.population, source=key.source, datasets_by_name=bundle.datasets_by_name)
-    if not builtin_semantics(aggregation_definition(owner=owner, agg=key.agg)):
+    # A filtered one's value depends on whether its cell passes the filter: no constant.
+    if key.filter is not None or not builtin_semantics(aggregation_definition(owner=owner, agg=key.agg)):
         return own
     value, folded = _operand_at_empty(key, bundle=bundle)
     if not folded:
@@ -1253,7 +1254,7 @@ def _operand_at_empty(key: AggregateKey, *, bundle: ResolvedSourceBundle) -> Tup
         if v is not None and not (isinstance(v, int) and not isinstance(v, bool)):
             return None, False
         empties[c] = LiteralKey(value=None if v is None else Decimal(v))
-    return _folded_constant(substitute_value_keys(key.source, empties))
+    return _folded_constant(substitute_value_keys(key=key.source, mapping=empties))
 
 
 #: The arithmetic a folded operand may apply, NULL in, NULL out.
@@ -4826,6 +4827,20 @@ def _rekeyed(supply: PlannedRowSupply, *, member: Mapping[ValueKey, ValueKey]) -
         "fills": [f.model_copy(update={"member": member.get(f.member, f.member)}) for f in supply.fills]})
 
 
+def _home_keys(
+    on: Sequence[ValueKey], *, members: Mapping[ValueKey, Sequence[ValueKey]], reads: Mapping[ValueKey, ValueKey],
+) -> Dict[ValueKey, ValueKey]:
+    """Each key of ``on`` by the host key it is read as: a grain key's first member first, then ``reads``."""
+    at_home: Dict[ValueKey, ValueKey] = {}
+    for k in on:
+        if k in members:
+            at_home.setdefault(members[k][0], k)
+    for k in on:
+        if k not in members:
+            at_home.setdefault(reads[k], k)
+    return at_home
+
+
 def _evaluation_at_home(
     context: _ProducerSynthesisContext, *, attach_phase: str, members: Mapping[ValueKey, Sequence[ValueKey]],
     reads: Mapping[ValueKey, ValueKey], producer_registry: Optional[Dict[Hashable, PlannedQuery]],
@@ -4840,13 +4855,7 @@ def _evaluation_at_home(
         reader = _spine_rows(reader, context=context, producer_registry=producer_registry)
 
     def rows_on(on: Sequence[ValueKey], name: Callable[[ValueKey], str]) -> PlannedRowSupply:
-        at_home: Dict[ValueKey, ValueKey] = {}
-        for k in on:
-            if k in members:
-                at_home.setdefault(members[k][0], k)
-        for k in on:
-            if k not in members:
-                at_home.setdefault(reads[k], k)
+        at_home = _home_keys(on, members=members, reads=reads)
         named = {h: name(k) for h, k in at_home.items()}
         taken = set(named.values())
 

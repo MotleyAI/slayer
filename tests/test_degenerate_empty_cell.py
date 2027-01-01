@@ -65,6 +65,17 @@ async def test_an_off_diagonal_cell_reads_the_operand_at_its_empty_values(
 
 
 @MODULE_LOOP
+async def test_a_filtered_outer_aggregation_folds_no_constant(seed: SlayerQueryEngine, backend: str) -> None:
+    """Whether an off-diagonal cell passes the outer ``FILTER`` is unknown: it reads the outer aggregation's own empty
+    value."""
+    response = await seed.execute({**QUERY, "metrics": [
+        {"metric": "count(coalesce(sum(orders.amount), 0)) FILTER (WHERE customers.region = 'WEST')", "alias": "v"}]})
+    rows = [(region, priority, _month(spine), _month(ordered), int(spine == ordered and region == "WEST"))
+            for region, ordered in ORDERED for priority in ("high", "low") for spine in (1, 2)]
+    assert_rows(response, rows, backend=backend, ordered=False)
+
+
+@MODULE_LOOP
 async def test_a_declared_inner_aggregation_folds_no_constant(seed: SlayerQueryEngine, backend: str) -> None:
     """A declared aggregation's value over no rows is unknown: the cell reads the outer aggregation's own empty value."""
     orders = await seed.storage.get_dataset("orders", data_source=DS)

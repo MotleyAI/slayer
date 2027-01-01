@@ -10,6 +10,8 @@ import pytest
 import pytest_asyncio
 
 from slayer.core.models import SlayerDataset
+from slayer.core.query import SlayerQuery
+from slayer.engine.extensions import query_names, stage_entry_names
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
 from tests._dev2501_fixtures import join, joined
 from tests._ossie_gate import IN_PROCESS
@@ -43,6 +45,13 @@ def _joined(*dimensions: Any, tds: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _plain(*dimensions: Any, tds: list[dict[str, Any]]) -> dict[str, Any]:
     return {"population": "orders", "dimensions": list(dimensions), "time_dimensions": tds, "metrics": [PLAIN_AMOUNT]}
+
+
+EXPR = "o.created_at + interval '1' day"
+EXPR_D = {"field": EXPR, "alias": "d"}
+VAR_EXPR = "o.created_at + interval '{days}' day"
+VAR_D = {"field": VAR_EXPR, "alias": "d"}
+VARS = {"variables": {"days": 1}}
 
 
 def _rows(response: SlayerResponse) -> list[list[tuple[str, Any]]]:
@@ -80,6 +89,19 @@ KEYED: dict[str, tuple[dict[str, Any], dict[str, Any], list[str]]] = {
         _plain(tds=[_td("created_at", "day", alias="dd"), _td("dd")]),
         _plain(tds=[_td("created_at", "day", alias="dd"), _td("date_trunc('day', created_at)")]),
         ["dd", "orders.created_at_day", "amount"]),
+    "a chain of time dimension aliases": (
+        _joined(tds=[_td("o.created_at", "day", alias="dd"), _td("dd", "week", alias="ww"), _td("ww")]),
+        _joined(tds=[_td("o.created_at", "day", alias="dd"), _td("dd", "week", alias="ww"),
+                     _td("date_trunc('week', date_trunc('day', o.created_at))")]),
+        ["dd", "ww", "o.created_at_day_week", "amount"]),
+    "a variable expression dimension's alias": (
+        {**_joined(VAR_D, tds=[_td("d")]), **VARS},
+        {**_joined(VAR_D, tds=[_td(VAR_EXPR)]), **VARS},
+        ["d", "o.created_at_interval_days_day", "amount"]),
+    "an expression alias beside its written-out form at another granularity": (
+        _joined(EXPR_D, tds=[_td("d"), _td(EXPR, "year")]),
+        _joined(EXPR_D, tds=[_td(EXPR), _td(EXPR, "year")]),
+        ["d", "o.date_add_created_at_1_day.month", "o.date_add_created_at_1_day.year", "amount"]),
 }
 
 
@@ -103,6 +125,9 @@ TWINS: dict[str, tuple[dict[str, Any], dict[str, Any], str]] = {
     "a named population": (
         _plain({"field": "created_at", "alias": "d"}, tds=[_td("d"), _td("created_at")]),
         _plain({"field": "created_at", "alias": "d"}, tds=[_td("created_at")]), "orders.created_at"),
+    "a variable expression": (
+        {**_joined(VAR_D, tds=[_td("d"), _td(VAR_EXPR)]), **VARS},
+        {**_joined(VAR_D, tds=[_td(VAR_EXPR)]), **VARS}, "o.created_at_interval_days_day"),
 }
 
 
@@ -116,6 +141,19 @@ async def test_a_time_dimension_reading_an_alias_and_its_twin_are_one_column(
     response = await shop.execute(both)
     assert response.columns == twin.columns
     assert _rows(response) == _rows(twin)
+
+
+def _static_names(query: dict[str, Any]) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """A query's stage field names and its time dimensions' declared names, read statically."""
+    parsed = SlayerQuery.model_validate(query)
+    return (stage_entry_names(parsed, datasets=None, respell=None),
+            [(n.explicit, n.keys) for n in query_names(parsed) if n.kind == "time_dimension"])
+
+
+@pytest.mark.parametrize("name", list(KEYED))
+def test_the_static_names_read_the_alias_written_out(name: str) -> None:
+    query, written_out, _keys = KEYED[name]
+    assert _static_names(query) == _static_names(written_out)
 
 
 # --------------------------------------------------------------------------- #

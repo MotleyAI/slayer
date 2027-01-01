@@ -646,7 +646,7 @@ def planned_supply(branches: Sequence[SupplyBranch], *, plan_cells: PlanCells,
     def branch(b: SupplyBranch, agreeing: Tuple[ValueKey, ...] = ()) -> PlannedRowBranch:
         extra = (*agreeing, *b.extra)
         return PlannedRowBranch(cells=cells(b.cells), members={name(k): k for k in b.cells.keys if k not in extra},
-                                restrict=[branch(r, extra) for r in b.restrict], extra=[name(k) for k in b.extra])
+                                restrict=[branch(b=r, agreeing=extra) for r in b.restrict], extra=[name(k) for k in b.extra])
 
     return PlannedRowSupply(branches=[branch(b) for b in branches])
 

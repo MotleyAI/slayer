@@ -32,7 +32,7 @@ from slayer.core.query import (
 from slayer.core.syntax import DateTrunc, drop_root_hop, name_segments, parse_template, text_paths, text_references
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.engine.population import dimension_routing
-from slayer.engine.population.anchors import anchor_route, derived_entry_parts, derived_template_parts, find_anchor
+from slayer.engine.population.anchors import anchor_route, derived_template_parts, find_anchor
 from slayer.engine.statement_loads import statement_load
 from slayer.sql.naming import derived_key, name_of_text, with_partition_aliases
 from slayer.ir.source_bundle import (
@@ -521,15 +521,12 @@ def query_names(query: Any, *, root: Optional[str] = None,
 Derived = Optional[Tuple[str, str]]
 
 
-def _written_source(td: TimeDimension, *, dims: Sequence[QueryDimension], tds: Sequence[TimeDimension],
-                    derived: Derived) -> Tuple[str, str]:
+def _written_source(td: TimeDimension, *, dims: Sequence[QueryDimension],
+                    tds: Sequence[TimeDimension]) -> Tuple[str, str]:
     """What a time dimension buckets, its alias reads written out: a reference's spelling, else its formula."""
-    written = written_out(td, dimensions=dims, time_dimensions=tds)
-    twin = written_twin(td, written=written)
-    if written is not None and twin is None and derived is not None:
-        return "expr", derived[0]
-    ref = (twin or td).field_ref
-    return ("ref", qualified_reference(*ref.parts)) if ref is not None else ("expr", td.template)
+    written = written_twin(td, dimensions=dims, time_dimensions=tds) or td
+    ref = written.field_ref
+    return ("ref", qualified_reference(*ref.parts)) if ref is not None else ("expr", written.template)
 
 
 def _dimension_entry_names(i: int, d: QueryDimension, *, derived: Derived) -> EntryNames:
@@ -541,7 +538,7 @@ def _dimension_entry_names(i: int, d: QueryDimension, *, derived: Derived) -> En
 def _time_dimension_entry_names(tds: Sequence[TimeDimension], *, derived: Sequence[Derived],
                                 dims: Sequence[QueryDimension]) -> List[EntryNames]:
     """Each time dimension's names; an unaliased one whose source another shares also its granularity-suffixed key."""
-    sources = [_written_source(td, dims=dims, tds=tds, derived=d) for td, d in zip(tds, derived)]
+    sources = [_written_source(td, dims=dims, tds=tds) for td in tds]
     shared = Counter(sources)
     out: List[EntryNames] = []
     for i, (td, source, named) in enumerate(zip(tds, sources, derived)):
@@ -569,30 +566,27 @@ def _short_forms(key: Optional[str], name: Optional[str]) -> Tuple[Tuple[str, st
     return tuple(forms)
 
 
-class WrittenOut(BaseModel):
-    """An alias-reading time dimension's field written out: the definition parsed, and as written when it is one
-    entry's whole field."""
-
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    parsed: Any
-    text: Optional[str] = None
-
-
-def written_out(td: TimeDimension, *, dimensions: Sequence[QueryDimension],
-                time_dimensions: Sequence[TimeDimension]) -> Optional[WrittenOut]:
-    """An unaliased time dimension whose whole field names a dimension's or another time dimension's alias: that
-    entry's definition in place of the name, through chains of such names; else ``None``."""
+def written_twin(td: TimeDimension, *, dimensions: Sequence[QueryDimension],
+                 time_dimensions: Sequence[TimeDimension]) -> Optional[TimeDimension]:
+    """An unaliased time dimension whose whole field names a dimension's or another time dimension's alias, with that
+    entry's definition written in place of the name, through chains of such names; else ``None``."""
     if td.alias is not None:
         return None
     dims = {d.alias: d for d in dimensions if d.alias is not None}
     tds = {t.alias: t for t in time_dimensions if t.alias is not None and t is not td}
-    return _alias_definition(td.field, dims=dims, tds=tds, seen=frozenset())
+    written = _alias_definition(td.field, dims=dims, tds=tds, seen=frozenset())
+    if written is None:
+        return None
+    field, template = written
+    twin = td.model_copy(update={"field": field})
+    twin._template = template if template != field else None
+    return twin
 
 
 def _alias_definition(
     text: str, *, dims: Mapping[str, QueryDimension], tds: Mapping[str, TimeDimension], seen: FrozenSet[str],
-) -> Optional[WrittenOut]:
+) -> Optional[Tuple[str, str]]:
+    """The definition ``text`` names, as ``(field, template)``."""
     ref = field_ref_of(text)
     if ref is None or ref.path:
         return None
@@ -604,19 +598,11 @@ def _alias_definition(
         return None
     if name in dims:
         d = dims[name]
-        return _alias_definition(d.field, dims=dims, tds=tds, seen=seen | {name}) or WrittenOut(
-            parsed=parse_template(d.template), text=d.field)
+        return _alias_definition(d.field, dims=dims, tds=tds, seen=seen | {name}) or (d.field, d.template)
     t = tds[name]
-    inner = _alias_definition(t.field, dims=dims, tds=tds, seen=seen | {name})
-    value = inner.parsed if inner is not None else parse_template(t.template)
-    return WrittenOut(parsed=DateTrunc(unit=str(t.granularity), value=value))
-
-
-def written_twin(td: TimeDimension, *, written: Optional[WrittenOut]) -> Optional[TimeDimension]:
-    """``td`` with ``written`` in place of its field when that is a reference as written, else ``None``."""
-    if written is None or written.text is None or field_ref_of(written.text) is None:
-        return None
-    return td.model_copy(update={"field": written.text})
+    field, template = _alias_definition(t.field, dims=dims, tds=tds, seen=seen | {name}) or (t.field, t.template)
+    unit = str(t.granularity)
+    return f"date_trunc('{unit}', {field})", f"date_trunc('{unit}', {template})"
 
 
 def entry_naming_aliases(
@@ -665,25 +651,15 @@ class _EntryNamer:
             _named_alias(self.aliases, name=name, text=_alias_text(d.template))
         return derived
 
-    def derive_parsed(self, parsed: Any) -> Tuple[str, str]:
-        """``derive`` of a parsed formula."""
-        prefix, name = derived_entry_parts(parsed, reader=self.reader, datasets_by_name=self.datasets,
-                                           aliases=self.aliases)
-        key = derived_key(prefix=prefix, name=name)
-        return key, _root_relative(key, root=self.root)
-
     def time_dimensions(self) -> List[Derived]:
         out: List[Derived] = []
-        for i, td in enumerate(self.tds):
+        written = [written_twin(td, dimensions=self.dims, time_dimensions=self.tds) or td for td in self.tds]
+        for i, td in enumerate(written):
             self.seen[("time_dimension", i)] = dict(self.aliases)
-            written = written_out(td, dimensions=self.dims, time_dimensions=self.tds)
-            if written is not None and written_twin(td, written=written) is None:
-                out.append(self.derive_parsed(written.parsed))
-                continue
             out.append(self.derive(td.template) if td.alias is None and td.field_ref is None else None)
-        names = [td.alias or (d[1] if d is not None else None) for td, d in zip(self.tds, out)]
+        names = [td.alias or (d[1] if d is not None else None) for td, d in zip(written, out)]
         counts = Counter(n for n in names if n)
-        for td, name in zip(self.tds, names):
+        for td, name in zip(written, names):
             if name and counts[name] == 1 and (text := _alias_text(td.template, str(td.granularity))) is not None:
                 self.aliases[name] = text
         return out
@@ -735,19 +711,18 @@ def stage_entry_names(
         names.append(name)
     td_names = _time_dimension_field_names(
         query.time_dimensions or [], dims=query.dimensions or [], relations=relations, derived=derived,
-        derived_parsed=partial(_derived_parsed_field_name, relations=relations, reader=reader,
-                               datasets_by_name=by_name, aliases=aliases),
         respell=respell)
-    _named_time_dimensions(aliases, tds=query.time_dimensions or [], names=td_names)
+    _named_time_dimensions(aliases, tds=query.time_dimensions or [], dims=query.dimensions or [], names=td_names)
     names.extend(td_names)
     names.extend(m.alias or reference_field_name(m.metric, relations=relations, respell=respell) or derived(m.template)
                  for m in query.metrics or [])
     return names
 
 
-def _named_time_dimensions(aliases: Dict[str, object], *, tds: Sequence[TimeDimension], names: Sequence[str]) -> None:
-    """Record each aliased or expression time dimension's bucket under its field name."""
-    for td, name in zip(tds, names):
+def _named_time_dimensions(aliases: Dict[str, object], *, tds: Sequence[TimeDimension],
+                           dims: Sequence[QueryDimension], names: Sequence[str]) -> None:
+    """Record each aliased or expression time dimension's bucket under its field name, an alias read written out."""
+    for td, name in zip((written_twin(t, dimensions=dims, time_dimensions=tds) or t for t in tds), names):
         named = td.alias is not None or td.field_ref is None
         _named_alias(aliases, name=name, text=_alias_text(td.template, str(td.granularity)) if named else None)
 
@@ -807,15 +782,6 @@ def _derived_field_name(
     return flat_field_name(list(name_segments(derived_key(prefix=prefix, name=name))), relations=relations)
 
 
-def _derived_parsed_field_name(
-    parsed: Any, *, relations: Sequence[str], reader: Optional[SlayerDataset],
-    datasets_by_name: Mapping[str, SlayerDataset], aliases: Mapping[str, object],
-) -> str:
-    """``_derived_field_name`` of a parsed formula."""
-    prefix, name = derived_entry_parts(parsed, reader=reader, datasets_by_name=datasets_by_name, aliases=aliases)
-    return flat_field_name(list(name_segments(derived_key(prefix=prefix, name=name))), relations=relations)
-
-
 def _alias_text(template: str, granularity: Optional[str] = None) -> Optional[object]:
     """A named entry's formula as a ``partition_by=`` naming it reads it (a time dimension's: its bucket)."""
     try:
@@ -827,24 +793,18 @@ def _alias_text(template: str, granularity: Optional[str] = None) -> Optional[ob
 
 def _time_dimension_field_names(
     tds: Sequence[TimeDimension], *, dims: Sequence[QueryDimension], relations: Sequence[str],
-    derived: Callable[[str], str], derived_parsed: Callable[[Any], str], respell: Respell,
+    derived: Callable[[str], str], respell: Respell,
 ) -> List[str]:
     """Time-dimension field names, an alias read written out; an unaliased one whose source another one shares takes
     its granularity suffix."""
-    sources: List[Tuple[str, str]] = []
-    for td in tds:
-        written = written_out(td, dimensions=dims, time_dimensions=tds)
-        twin = written_twin(td, written=written)
-        if written is not None and twin is None:
-            sources.append(("written", derived_parsed(written.parsed)))
-        elif f := reference_field_name((twin or td).field, relations=relations, respell=respell):
-            sources.append(("ref", f))
-        else:
-            sources.append(("expr", td.template))
+    written = [written_twin(td, dimensions=dims, time_dimensions=tds) or td for td in tds]
+    sources = [("ref", f) if (f := reference_field_name(w.field, relations=relations, respell=respell))
+               else ("expr", w.template)
+               for w in written]
     shared = Counter(sources)
     out: List[str] = []
     for td, source in zip(tds, sources):
-        base = td.alias or (derived(td.template) if source[0] == "expr" else source[1])
+        base = td.alias or (derived(source[1]) if source[0] == "expr" else source[1])
         out.append(f"{base}__{td.granularity}" if td.alias is None and shared[source] > 1 else base)
     return out
 
