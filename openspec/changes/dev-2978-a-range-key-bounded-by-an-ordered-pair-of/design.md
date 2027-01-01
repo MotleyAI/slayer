@@ -102,6 +102,13 @@ Spec attachment: no new capability; the deltas extend `models/range-keys`, `mode
     returns the as-written result on `(03-03, NULL)`, `(03-01, NULL)` and `(03-05, NULL)` together. The generic `ON`
     therefore tests each later value for NULL, so both forms agree on every database. Options rejected: no native
     join for a point instant; a parity exception for this case. (user)
+18. **The native as-of join needs the pairs to be exactly the key.** The generic end is the next start of the whole
+    key; a further pair narrows the native join's candidates before the latest start is chosen, so it can pick a
+    row already ended by another value of that field. (coderabbit)
+19. **The native point join needs each later start field declared not NULL.** DuckDB orders a NULL tuple component
+    as greatest, so a start `(d, NULL)` after `(d, s)` leaves the earlier row in effect natively, while the generic
+    end `(d, NULL)` matches nothing; no native form reads the next start. The declaration makes that data wrong by
+    contract. Options rejected (decision 17): no native point join; a parity exception. (coderabbit)
 
 ## Risks / Trade-offs
 

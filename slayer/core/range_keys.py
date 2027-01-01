@@ -120,7 +120,7 @@ def is_as_of_end(*, expression: Expression | None, start: Read, order: Sequence[
     if None in partition or len(partition) != len(set(partition)) or set(partition) != set(key):
         return False
     return len(window.order) == len(order) and all(
-        _ascending_on(item, field, reads=reads) for item, field in zip(window.order, order))
+        _ascending_on(item=item, start=field, reads=reads) for item, field in zip(window.order, order))
 
 
 def _ascending_on(item: OrderItem, start: Read, *, reads: ReadOf) -> bool:

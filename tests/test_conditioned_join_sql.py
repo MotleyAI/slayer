@@ -52,8 +52,10 @@ from tests._engine_helpers import owned_query_engine, seeded_exec_engine
 from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
 from tests._point_fixtures import (
     CUR,
+    LEVEL_PAIRS,
     STEP_TIERS,
     generic_levels_dataset,
+    levels_dataset,
     per_step,
     point_datasets,
     point_engine,
@@ -456,6 +458,44 @@ async def test_an_impure_point_hop_takes_the_generic_form(dialect: str, conditio
     assert leads(join)
 
 
+#: One key of ``levels`` whose first row, product ``A``, is ended by a row of product ``X``, and a step after both.
+BEYOND_KEY_LEVELS = [("A", 1, "2026-03-01", 1, "A", "bronze"), ("A", 1, "2026-03-02", 1, "X", "silver")]
+BEYOND_KEY_PAIRS = [*LEVEL_PAIRS, ("account", "product")]
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+async def test_a_pair_beyond_the_key_takes_the_generic_form(dialect: str) -> None:
+    async with emission_engine(dialect, point_datasets()) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier", pairs=BEYOND_KEY_PAIRS), dry_run=True)
+    assert resp.sql is not None
+    join = join_of(sqlglot.parse_one(resp.sql, read=sqlglot_name(dialect)), "levels")
+    assert not is_asof(join)
+    assert leads(join)
+
+
+async def test_a_pair_beyond_the_key_joins_no_superseded_row() -> None:
+    async with point_engine("duckdb", level_rows=BEYOND_KEY_LEVELS, step_rows=[("A", 1, "2026-03-03", 1)]) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier", pairs=BEYOND_KEY_PAIRS))
+    assert per_step(resp, "k.cur.tier") == {step("2026-03-03", 1): None}
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+async def test_a_nullable_later_start_field_takes_the_generic_form(dialect: str) -> None:
+    datasets = point_datasets(levels=levels_dataset(seq_not_null=False))
+    join = join_of(await emitted_steps(dialect, datasets=datasets), "levels")
+    assert not is_asof(join)
+    assert leads(join)
+
+
+async def test_a_null_later_start_after_a_start_of_its_date_ends_that_row() -> None:
+    datasets = point_datasets(levels=levels_dataset(seq_not_null=False))
+    level_rows = [("A", 1, "2026-03-01", 1, "P", "bronze"), ("A", 1, "2026-03-01", None, "P", "no seq")]
+    async with point_engine("duckdb", datasets, level_rows=level_rows,
+                            step_rows=[("A", 1, "2026-03-01", 2)]) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier"))
+    assert per_step(resp, "k.cur.tier") == {step("2026-03-01", 2): None}
+
+
 @pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
 async def test_a_shorter_instant_takes_the_generic_form(dialect: str) -> None:
     join = join_of(await emitted(dialect, PERIOD_QUERY, point_datasets()), "levels")
@@ -464,11 +504,11 @@ async def test_a_shorter_instant_takes_the_generic_form(dialect: str) -> None:
 
 
 #: A key with no rows, a step before the first row, at a start, between two rows of one date, with a NULL ``day`` and
-#: with a NULL ``seq`` (on a row's date, and between two dates); a row with a NULL ``date`` and one with a NULL ``seq``.
+#: with a NULL ``seq`` (on a row's date, and between two dates); a row with a NULL ``date``.
 PARITY_LEVEL_ROWS = [
     ("A", 1, "2026-03-01", 1, "P", "bronze"), ("A", 1, "2026-03-01", 5, "P", "silver"),
     ("A", 1, "2026-03-05", 1, "P", "gold"), ("C", 1, None, 1, "P", "no date"),
-    ("D", 1, "2026-03-01", None, "P", "no seq"), ("D", 1, "2026-03-02", 1, "P", "later")]
+    ("D", 1, "2026-03-02", 1, "P", "later")]
 PARITY_STEP_ROWS = [
     ("Z", 1, "2026-03-01", 1), ("A", 1, "2026-02-01", 9), ("A", 1, "2026-03-01", 5), ("A", 1, "2026-03-01", 3),
     ("A", 1, None, 1), ("A", 1, "2026-03-01", None), ("A", 1, "2026-03-03", None), ("C", 1, "2026-03-01", 1),

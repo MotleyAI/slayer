@@ -1823,7 +1823,7 @@ def check_range_keys(dataset: "SlayerDataset") -> None:
     """Refuse a range key of ``dataset`` naming what it may not (``RangeKeyError``)."""
     if not dataset.awaits_fields:
         for entry in dataset.range_keys:
-            _check_range_key(dataset, entry)
+            _check_range_key(dataset=dataset, entry=entry)
 
 
 def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
@@ -1834,8 +1834,8 @@ def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
         if dataset.get_field(name) is None:
             raise RangeKeyError(summary=f"{label} names {name!r}, no field of the dataset",
                                 suggestion="name declared fields")
-    starts = [_declared_field(dataset, n) for n in entry.start_fields]
-    ends = [_declared_field(dataset, n) for n in entry.end_fields]
+    starts = [_declared_field(dataset=dataset, name=n) for n in entry.start_fields]
+    ends = [_declared_field(dataset=dataset, name=n) for n in entry.end_fields]
     if len(starts) != len(ends):
         raise RangeKeyError(summary=f"{label}: start has {len(starts)} field(s) and end has {len(ends)}",
                             suggestion="give the start and the end as many fields each")

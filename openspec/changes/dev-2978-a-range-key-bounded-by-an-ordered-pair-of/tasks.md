@@ -60,6 +60,10 @@
   verify the native scenarios and the parity test pass
 - [x] 6.3 Compare the DuckDB plan and timing of the native form against the generic join on a generated log (design
   Risks); if the native form is slower, stop and raise it as a plan question
+- [x] 6.4 Decline the native as-of join when the hop's pairs name a field beyond the range key's key, one start
+  field or several; verify "A pair beyond the key takes the generic form" on DuckDB
+- [x] 6.5 Take the native point join only when each start field after the first has non-NULL evidence; declare
+  `levels.seq` `not_null` in the native fixtures; verify "A nullable later start field takes the generic form"
 
 ## 7. Data check
 

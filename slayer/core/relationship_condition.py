@@ -248,6 +248,8 @@ class _Test(BaseModel):
     instant_left: bool
     inclusive: bool = False
     guarded: bool = False
+    #: Pairs of written target fields that must name one field: each tie and the guard with its comparison.
+    same: tuple[tuple[str, str], ...] = ()
 
 
 #: One comparison of a point test: the value, the target field, and whether the value is the left operand.
@@ -270,49 +272,62 @@ def _comparison(node: Any, *, ops: Mapping[str, bool], declaring: Optional[str],
     return None
 
 
-def _branches(node: Any, op: str) -> list[Any]:
+def _branches(node: Any, *, op: str) -> list[Any]:
     """``node``'s operands under ``op``, nested ones of the same ``op`` flattened."""
     if isinstance(node, BoolOp) and node.op == op:
-        return [b for operand in node.operands for b in _branches(operand, op)]
+        return [b for operand in node.operands for b in _branches(operand, op=op)]
     return [node]
 
 
+class _Point(BaseModel):
+    """An expanded lexicographic comparison: its parts, whether its last one is inclusive, and the written target
+    fields that must name one field."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    parts: tuple[_Part, ...]
+    inclusive: bool
+    same: tuple[tuple[str, str], ...] = ()
+
+
 def _point(branches: Sequence[Any], *, strict: str, last: Mapping[str, bool], declaring: Optional[str],
-           qualifier: str) -> Optional[tuple[list[_Part], bool]]:
+           qualifier: str) -> Optional[_Point]:
     """The expanded lexicographic comparison the ``or`` of ``branches`` spells: one comparison by ``last``, or
-    ``a <strict> x or (a = x and <the comparison of the rest>)`` with operands and branches in either order; with
-    whether its last comparison is inclusive."""
+    ``a <strict> x or (a = x and <the comparison of the rest>)`` with operands and branches in either order."""
     sides = {"declaring": declaring, "qualifier": qualifier}
     if len(branches) == 1:
         single = _comparison(branches[0], ops=last, **sides)
-        return None if single is None else ([single[:3]], single[3])
+        return None if single is None else _Point(parts=(single[:3],), inclusive=single[3])
     if len(branches) != 2:
         return None
     for head, tail in (branches, reversed(branches)):
         first = _comparison(head, ops={strict: False}, **sides)
-        rest = None if first is None else _tied_rest(tail, first, **sides)
-        found = None if rest is None else _point(_branches(rest, "or"), strict=strict, last=last, **sides)
-        if first is not None and found is not None:
-            return [first[:3], *found[0]], found[1]
+        tied = None if first is None else _tied_rest(tail, first, **sides)
+        found = None if tied is None else _point(_branches(tied[0], op="or"), strict=strict, last=last, **sides)
+        if first is not None and tied is not None and found is not None:
+            return _Point(parts=(first[:3], *found.parts), inclusive=found.inclusive,
+                          same=((first[1], tied[1]), *found.same))
     return None
 
 
 def _tied_rest(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Optional[str],
-               qualifier: str) -> Optional[Any]:
-    """The other operand of ``node``, an ``and`` of two, one of which equates what ``first`` compares."""
-    ties = _branches(node, "and")
+               qualifier: str) -> Optional[tuple[Any, str]]:
+    """The other operand of ``node``, an ``and`` of two, one of which equates ``first``'s value with a target field;
+    with that field as written."""
+    ties = _branches(node, op="and")
     if len(ties) != 2:
         return None
-    return next((rest for tie, rest in (ties, reversed(ties))
-                 if _ties(tie, first, declaring=declaring, qualifier=qualifier)), None)
+    return next(((rest, field) for tie, rest in (ties, reversed(ties))
+                 if (field := _tie(tie, first, declaring=declaring, qualifier=qualifier)) is not None), None)
 
 
-def _ties(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Optional[str], qualifier: str) -> bool:
-    """``node`` equates the value and the target field ``first`` compares."""
+def _tie(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Optional[str], qualifier: str) -> Optional[str]:
+    """The target field ``node`` equates with the value ``first`` compares, as written."""
     equal = _comparison(node, ops={"==": True}, declaring=declaring, qualifier=qualifier)
-    return equal is not None and equal[1] == first[1] and _canonical(
-        equal[0], declaring=declaring, qualifier=qualifier) == _canonical(
-        first[0], declaring=declaring, qualifier=qualifier)
+    if equal is None or _canonical(equal[0], declaring=declaring, qualifier=qualifier) != _canonical(
+            first[0], declaring=declaring, qualifier=qualifier):
+        return None
+    return equal[1]
 
 
 def _is_null_test(node: Any, *, declaring: Optional[str], qualifier: str) -> Optional[str]:
@@ -327,19 +342,19 @@ def _test(node: Any, *, index: int, bound: tuple[str, Mapping[str, bool]], decla
     """``node`` as a point test by ``bound``; an upper test may hold an ``<its first field> is null`` guard as one
     more branch of its ``or``."""
     sides = {"declaring": declaring, "qualifier": qualifier}
-    branches = _branches(node, "or")
+    branches = _branches(node, op="or")
     guards = [b for b in branches if _is_null_test(b, **sides) is not None] if bound is _UPPER else []
     if len(guards) > 1:
         return None
     found = _point([b for b in branches if b not in guards], strict=bound[0], last=bound[1], **sides)
     if found is None:
         return None
-    parts, inclusive = found
-    if guards and _is_null_test(guards[0], **sides) != parts[0][1]:
-        return None
+    parts = found.parts
+    guard = _is_null_test(guards[0], **sides) if guards else None
+    same = found.same if guard is None else ((guard, parts[0][1]), *found.same)
     return _Test(index=index, instant=tuple(p[0] for p in parts), fields=tuple(p[1] for p in parts),
                  canonical=tuple(_canonical(p[0], **sides) for p in parts), instant_left=parts[0][2],
-                 inclusive=inclusive, guarded=bool(guards))
+                 inclusive=found.inclusive, guarded=bool(guards), same=same)
 
 
 @lru_cache(maxsize=2048)
@@ -365,7 +380,7 @@ def _canonical(instant: Any, *, declaring: Optional[str], qualifier: str) -> Any
     return map_refs(instant, spelled)
 
 
-def _field_of(written: str, fields: Sequence[str]) -> Optional[str]:
+def _field_of(*, written: str, fields: Sequence[str]) -> Optional[str]:
     """The field of ``fields`` that ``written`` names; ``None`` when none or several do."""
     try:
         return match_name(name=written, declared=fields, quoted=False)
@@ -373,11 +388,17 @@ def _field_of(written: str, fields: Sequence[str]) -> Optional[str]:
         return None
 
 
-def _same_fields(written: Sequence[str], declared: Sequence[str], fields: Sequence[str]) -> bool:
+def _one_field(*, a: str, b: str, fields: Sequence[str]) -> bool:
+    return (found := _field_of(written=a, fields=fields)) is not None and found == _field_of(written=b, fields=fields)
+
+
+def _same_fields(*, written: Sequence[str], declared: Sequence[str], fields: Sequence[str]) -> bool:
     """``written`` names, in order, the leading fields of ``declared``."""
-    return len(written) <= len(declared) and all(
-        (found := _field_of(w, fields)) is not None and found == _field_of(d, fields)
-        for w, d in zip(written, declared))
+    return len(written) <= len(declared) and all(_one_field(a=w, b=d, fields=fields) for w, d in zip(written, declared))
+
+
+def _agrees(test: _Test, *, fields: Sequence[str]) -> bool:
+    return all(_one_field(a=a, b=b, fields=fields) for a, b in test.same)
 
 
 def _reads_row(instant: Sequence[Any]) -> bool:
@@ -394,15 +415,18 @@ def interval_hop(
     if text is None or not target.range_keys:
         return None
     lowers, uppers = _tests(text, declaring, qualifier)
+    fields = [f.name for f in target.fields]
+    lowers = [t for t in lowers if _agrees(t, fields=fields)]
+    uppers = [t for t in uppers if _agrees(t, fields=fields)]
     if not lowers or not uppers:
         return None
-    fields = [f.name for f in target.fields]
-    covered = {_field_of(k, fields) for k in target_keys} - {None}
+    covered = {_field_of(written=k, fields=fields) for k in target_keys} - {None}
     for entry in target.range_keys:
-        if not {_field_of(k, fields) for k in entry.key} <= covered:
+        if not {_field_of(written=k, fields=fields) for k in entry.key} <= covered:
             continue
-        matched = next(((lo, up) for lo in lowers if _same_fields(lo.fields, entry.start_fields, fields)
-                        for up in uppers if _bounds(lo, up, entry, fields)), None)
+        matched = next(((lo, up) for lo in lowers
+                        if _same_fields(written=lo.fields, declared=entry.start_fields, fields=fields)
+                        for up in uppers if _bounds(lower=lo, upper=up, entry=entry, fields=fields)), None)
         if matched is not None:
             lower, upper = matched
             conjuncts = _reading(text, declaring, qualifier).conjuncts
@@ -414,13 +438,27 @@ def interval_hop(
     return None
 
 
-def _bounds(lower: _Test, upper: _Test, entry: RangeKey, fields: Sequence[str]) -> bool:
+def _bounds(*, lower: _Test, upper: _Test, entry: RangeKey, fields: Sequence[str]) -> bool:
     """``upper`` tests ``lower``'s instant against ``entry``'s end: inclusively only on an inclusive end, and never
     when the instant is shorter than the bounds, whose prefix ranges share their boundaries."""
     whole = len(lower.fields) == len(entry.end_fields)
     return (upper.canonical == lower.canonical and len(upper.fields) == len(lower.fields)
-            and _same_fields(upper.fields, entry.end_fields, fields)
+            and _same_fields(written=upper.fields, declared=entry.end_fields, fields=fields)
             and ((entry.end_inclusive and whole) or not upper.inclusive))
+
+
+def pairs_are_key(interval: IntervalHop, *, target_keys: Sequence[str], target: SlayerDataset) -> bool:
+    """The hop's pairs name exactly its range key's key fields."""
+    fields = [f.name for f in target.fields]
+    return ({_field_of(written=k, fields=fields) for k in target_keys}
+            == {_field_of(written=k, fields=fields) for k in interval.range_key.key})
+
+
+def later_starts_not_null(interval: IntervalHop, *, target: SlayerDataset) -> bool:
+    """Each start field the instant is tested against after the first is declared not NULL."""
+    fields = [f.name for f in target.fields]
+    found = [_field_of(written=f, fields=fields) for f in interval.start_fields[1:]]
+    return all(f is not None and target.has_non_null_evidence(f) for f in found)
 
 
 # --------------------------------------------------------------------------- #

@@ -6017,7 +6017,8 @@ class SQLGenerator:
         edge, next_dataset, next_alias = hops[-1].edge, hops[-1].target, hops[-1].alias
         rendered = self._hop_condition(hops, bundle=bundle, context=context)
         keyless = not pairs
-        matched = native_on(rendered, pairs=pairs, target=next_dataset, dialect=self._dialect) if (
+        matched = native_on(rendered, pairs=pairs, target_keys=[p[1] for p in edge.column_pairs], target=next_dataset,
+                            dialect=self._dialect) if (
             native and self._native_asof_applies(edge=edge, rendered=rendered, pairs=pairs)) else None
         if matched is not None:
             pairs, match = matched

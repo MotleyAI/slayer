@@ -520,7 +520,8 @@ the same key: `lead(changed_at) over (partition by customer_id order by changed_
 **as-of key**. Its ranges can never overlap, so its joins need no checks. On DuckDB, MotherDuck, ClickHouse and
 Snowflake it runs as the database's own as-of join. Of two rows with the same start, the join picks one. With several
 start fields, define each end field the same way, ordered by all of them:
-`lead(seq) over (partition by account order by date, seq)`.
+`lead(seq) over (partition by account order by date, seq)`. Mark each start field after the first `not_null` to get the
+database's own as-of join.
 
 `slayer validate-datasets` checks each range key against the data. It reports overlaps, repeated starts, ranges that
 end before they start, ends with only some of their fields empty and, with `contiguous`, gaps. It changes nothing.

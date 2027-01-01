@@ -257,6 +257,13 @@ async def test_a_partly_null_end_is_reported_and_counted_under_no_other_kind(bac
     assert kinds(found, dataset="spans") == {"partial_end"}
 
 
+async def test_a_partly_null_end_is_reported_whatever_its_start_holds(backend: str) -> None:
+    async with spans(backend, [(1, "2026-03-01", None, "2026-03-05", None)]) as eng:
+        found = await findings(eng)
+    assert only(found, dataset="spans", kind="partial_end")["violations"] == 1
+    assert kinds(found, dataset="spans") == {"partial_end"}
+
+
 async def test_an_end_whose_first_field_is_null_is_open(backend: str) -> None:
     rows = [(1, "2026-03-01", 1, "2026-03-05", 1), (1, "2026-03-05", 1, None, 3)]
     async with spans(backend, rows, contiguous=True) as eng:

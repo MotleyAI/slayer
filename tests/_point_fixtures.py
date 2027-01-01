@@ -106,9 +106,11 @@ def lead_end(field: str, *, date_column: str = "changed_on", order: Optional[str
 # --------------------------------------------------------------------------- #
 # Datasets
 # --------------------------------------------------------------------------- #
-def _log_fields(*, date_column: str, next_date: Optional[str], next_seq: Optional[str]) -> list[Any]:
+def _log_fields(*, date_column: str, next_date: Optional[str], next_seq: Optional[str],
+                seq_not_null: bool = False) -> list[Any]:
     start = _f("date", DataType.DATE, expression=None if date_column == "date" else date_column)
-    return [_f("account"), _f("line", DataType.INTEGER), start, _f("seq", DataType.INTEGER),
+    seq = _f("seq", DataType.INTEGER).model_copy(update={"not_null": seq_not_null})
+    return [_f("account"), _f("line", DataType.INTEGER), start, seq,
             _f("next_date", DataType.DATE, expression=next_date or lead_end(date_column, date_column=date_column)),
             _f("next_seq", DataType.INTEGER, expression=next_seq or lead_end("seq", date_column=date_column))]
 
@@ -116,15 +118,16 @@ def _log_fields(*, date_column: str, next_date: Optional[str], next_seq: Optiona
 def levels_dataset(*, date_column: str = "changed_on", next_date: Optional[str] = None,
                    next_seq: Optional[str] = None, range_keys: Optional[list[dict]] = None,
                    relationships: Optional[list[DatasetRelationship]] = None, name: str = "levels",
-                   extra_fields: Optional[list[Any]] = None) -> SlayerDataset:
-    """``levels`` with the as-of key on ``[date, seq]`` and the hops ``at`` / ``at1`` to ``price`` and ``other`` to
-    ``other_log``, unless replaced."""
+                   extra_fields: Optional[list[Any]] = None, seq_not_null: bool = True) -> SlayerDataset:
+    """``levels`` with the as-of key on ``[date, seq]``, ``seq`` declared ``not_null``, and the hops ``at`` / ``at1``
+    to ``price`` and ``other`` to ``other_log``, unless replaced."""
     if relationships is None:
         relationships = [
             rel("price", pairs=[("product", "product"), ("tier", "tier")], condition=AT, name="at"),
             rel("price", pairs=[("product", "product"), ("tier", "tier")], condition=AT1, name="at1"),
             rel("other_log", pairs=LEVEL_PAIRS, condition=OTHER, name="other")]
-    fields = [*_log_fields(date_column=date_column, next_date=next_date, next_seq=next_seq), _f("product"),
+    fields = [*_log_fields(date_column=date_column, next_date=next_date, next_seq=next_seq,
+                           seq_not_null=seq_not_null), _f("product"),
               _f("tier"), *(extra_fields or [])]
     return dataset(name, fields, relationships=relationships, source="levels",
                    range_keys=[POINT_KEY] if range_keys is None else range_keys)
@@ -203,10 +206,13 @@ async def point_engine(backend: str, datasets: Optional[list[SlayerDataset]] = N
 STEP_KEY = ("k.account", "k.day", "k.seq")
 
 
-def cur_extension(condition: str = CUR, *, to: str = "levels", **extra: Any) -> dict[str, Any]:
-    """The query-scoped relationship ``cur`` from the stage ``k`` to ``to`` on ``[account, line]``."""
+def cur_extension(condition: str = CUR, *, to: str = "levels", pairs: Optional[list[tuple[str, str]]] = None,
+                  **extra: Any) -> dict[str, Any]:
+    """The query-scoped relationship ``cur`` from the stage ``k`` to ``to`` on ``pairs`` (default
+    ``[account, line]``)."""
+    pairs = LEVEL_PAIRS if pairs is None else pairs
     return {"dataset": "k", "relationships": [{
-        "to": to, "name": "cur", "from_columns": ["account", "line"], "to_columns": ["account", "line"],
+        "to": to, "name": "cur", "from_columns": [a for a, _ in pairs], "to_columns": [b for _, b in pairs],
         "condition": condition, **extra}]}
 
 
@@ -216,15 +222,16 @@ def k_stage(steps: str = "steps") -> SlayerQuery:
              dimensions=[f"{steps}.account", f"{steps}.line", f"{steps}.day", f"{steps}.seq"])
 
 
-def over_k(*, condition: str = CUR, to: str = "levels", **body: Any) -> SlayerQuery:
+def over_k(*, condition: str = CUR, to: str = "levels", pairs: Optional[list[tuple[str, str]]] = None,
+           **body: Any) -> SlayerQuery:
     """A query over ``k`` declaring ``cur``."""
-    return q(population="k", extensions=[cur_extension(condition, to=to)], **body)
+    return q(population="k", extensions=[cur_extension(condition, to=to, pairs=pairs)], **body)
 
 
 def step_queries(*read: str, condition: str = CUR, to: str = "levels", steps: str = "steps",
-                 ) -> list[SlayerQuery | dict[Any, Any]]:
+                 pairs: Optional[list[tuple[str, str]]] = None) -> list[SlayerQuery | dict[Any, Any]]:
     """``k`` and a query reading each step's key and ``read`` across ``cur``, one row per step."""
-    return [k_stage(steps), over_k(condition=condition, to=to, distinct_dimension_values=False,
+    return [k_stage(steps), over_k(condition=condition, to=to, pairs=pairs, distinct_dimension_values=False,
                                    dimensions=[*STEP_KEY, *read])]
 
 

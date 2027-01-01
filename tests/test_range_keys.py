@@ -471,9 +471,13 @@ class TestPointHopProof:
         f"{lower_test('cur', day='steps.day')} and {upper_test('cur', seq='steps.seq')}",
         point_test("cur", day="current_date()"),
         point_test("cur", seq="seq + 1"),
+        f"(day > cur.date or (day = cur.DATE and seq >= cur.seq)) and {upper_test('cur')}",
+        (f"{lower_test('cur')} and (cur.NEXT_DATE is null or day < cur.next_date or "
+         f"(day = cur.next_date and seq < cur.next_seq))"),
     ], ids=["as the spec writes it", "operands and branches reversed", "no NULL guard", "the guard around the test",
             "conjuncts reversed", "an extra conjunct", "a qualified value", "bare and qualified values",
-            "a value reading the clock", "an expression over the row"])
+            "a value reading the clock", "an expression over the row", "a tie in another case",
+            "a guard in another case"])
     def test_an_expanded_point_test_is_an_interval_hop(self, condition: str) -> None:
         levels = levels_dataset(relationships=[])
         hop = edge_interval(edge=cur_rel(condition), target_dataset=levels)

@@ -56,11 +56,13 @@ open-ended rows match nothing.
 
 On DuckDB, MotherDuck, ClickHouse and Snowflake, an interval hop whose tests read one start field SHALL be emitted as
 the database's native as-of join
-when the range key is an as-of key of one start field, the condition's portable form is the one emitted and its
+when the range key is an as-of key of one start field, the hop's equality pairs are exactly the range key's key
+fields, the condition's portable form is the one emitted and its
 conjuncts are exactly the two interval tests, the instant is not
 a constant, and, on ClickHouse, the hop has at least one equality pair. On DuckDB and MotherDuck, an interval hop
 whose instant has several values SHALL be emitted as the native as-of join under the same conditions when its instant
-has as many values as the as-of key's bounds have fields and the hop has at least one equality pair. Every other hop,
+has as many values as the as-of key's bounds have fields, each start field after the first is declared not NULL
+(`not_null`, or listed in `enforced_not_null`), and the hop has at least one equality pair. Every other hop,
 and every other database, SHALL use the join of the first requirement over the windowed end. Both forms SHALL return
 the same rows, except that of two rows with one key and one start either form may pick either.
 
@@ -85,6 +87,12 @@ the same rows, except that of two rows with one key and one start either form ma
 - **WHEN** the condition adds `and t.tier <> 'gold'`
 - **THEN** the statement holds no `ASOF`, and an order whose valid version is gold joins no version
 
+#### Scenario: A pair beyond the key takes the generic form
+
+- **WHEN** a hop onto an as-of key also pairs a field that is not one of the key's fields, on DuckDB
+- **THEN** the statement holds no `ASOF`, and a row whose version was superseded by a version with another value of
+  that field joins no version
+
 #### Scenario: Parity
 
 - **WHEN** the as-of query runs live on DuckDB, ClickHouse and Snowflake in both forms, over data with a key that has
@@ -94,7 +102,7 @@ the same rows, except that of two rows with one key and one start either form ma
 #### Scenario: Date and sequence, native on DuckDB
 
 - **WHEN** the step query of `models/range-keys` is generated for DuckDB, `levels`' range key on `[date, seq]` being
-  an as-of key
+  an as-of key and `levels.seq` declaring `not_null`
 - **THEN** the statement holds an `ASOF` join for `cur`, and no `LEAD` for that hop
 
 #### Scenario: Date and sequence on Snowflake and ClickHouse
@@ -111,5 +119,11 @@ the same rows, except that of two rows with one key and one start either form ma
 
 - **WHEN** the step query runs on DuckDB in both forms, over data with a key that has no rows, a step before the
   first row, a step exactly at a row's start, a step between two rows of one date, a step with a NULL `day`, a step
-  with a NULL `seq`, a row with a NULL `date` and a row with a NULL `seq`
+  with a NULL `seq` and a row with a NULL `date`
 - **THEN** both forms return the same rows
+
+#### Scenario: A nullable later start field takes the generic form
+
+- **WHEN** `levels.seq` declares no `not_null`, on DuckDB, and one key holds the starts `(2026-03-01, 1)` and
+  `(2026-03-01, NULL)`
+- **THEN** the statement holds no `ASOF`, and the step `(2026-03-01, 2)` joins no row

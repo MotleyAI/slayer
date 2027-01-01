@@ -15,7 +15,9 @@ from slayer.core.field_expression import running_form
 from slayer.core.keys import AS_OF
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
 from slayer.core.names import match_name
-from slayer.core.relationship_condition import IntervalHop, condition_reading, resolve_condition
+from slayer.core.relationship_condition import (
+    IntervalHop, condition_reading, later_starts_not_null, pairs_are_key, resolve_condition,
+)
 from slayer.core.relationship_walker import OrientedRelationship, edge_interval
 from slayer.sql.dialects import SqlDialect
 from slayer.sql.render.clock import with_zone_clock
@@ -61,16 +63,21 @@ class RenderedCondition(BaseModel):
         return None if self.instant_trees is None else [t.copy() for t in self.instant_trees]
 
 
-def native_on(rendered: RenderedCondition, *, pairs: Sequence[Expression], target: SlayerDataset,
-              dialect: SqlDialect) -> Optional[tuple[Sequence[Expression], Expr]]:
+def native_on(rendered: RenderedCondition, *, pairs: Sequence[Expression], target_keys: Sequence[str],
+              target: SlayerDataset, dialect: SqlDialect) -> Optional[tuple[Sequence[Expression], Expr]]:
     """The native as-of join's equalities and match condition for a guarded interval whose instant has as many values
-    as the bounds have fields; ``None`` for any other condition, and for a point the database cannot match."""
+    as the bounds have fields and whose pairs, named ``target_keys`` on the target, are exactly its key; ``None`` for
+    any other condition, and for a point the database cannot match."""
     interval = rendered.interval
     if interval is None or not interval.guarded or not interval.whole:
         return None  # an unguarded upper test matches no open range: only the generic join keeps it
+    if not pairs_are_key(interval, target_keys=target_keys, target=target):
+        return None  # a further pair narrows the candidates: the latest start among them may be ended by another
     if len(interval.instant) == 1:
-        match = _scalar_match(rendered, target=target, dialect=dialect)
+        match = _scalar_match(rendered=rendered, target=target, dialect=dialect)
         return None if match is None else (pairs, match)
+    if not later_starts_not_null(interval, target=target):
+        return None  # a NULL later start ends the row before it generically, and natively ends nothing
     instant, start = rendered.instant(), rendered.start_trees
     on = None if instant is None or start is None else dialect.asof_point_on(pairs=pairs, instant=instant, start=start)
     return None if on is None else ((), on)
@@ -166,9 +173,9 @@ def _read(text: str, *, edge: OrientedRelationship, source: HopSide, target: Hop
     for column in list(tree.find_all(exp.Column)):  # NOSONAR(S7504) — materialised before in-place replace
         side = _column_side(column, edge=edge, declaring=declaring, declared_target=declared_target,
                             qualifier=qualifier)
-        tree = _replaced(tree, column, side.read(_side_field(side, column.name, edge=edge)))
+        tree = _replaced(tree=tree, node=column, by=side.read(_side_field(side=side, name=column.name, edge=edge)))
     for call in [c for c in tree.find_all(exp.Anonymous) if str(c.this).lower() == AS_OF]:
-        tree = _replaced(tree, call, _carried_value(call, edge=edge, carried=carried))
+        tree = _replaced(tree=tree, node=call, by=_carried_value(call=call, edge=edge, carried=carried))
     return tree
 
 
@@ -196,7 +203,7 @@ def rendered_condition(
     conjuncts = _conjuncts(tree)
     matched = interval is not None and len(conjuncts) == _conjunct_count(edge)
     start = None if interval is None else [
-        target.read(_side_field(target, name, edge=edge)) for name in interval.start_fields]
+        target.read(_side_field(side=target, name=name, edge=edge)) for name in interval.start_fields]
     return RenderedCondition(tree=tree, native=native, interval=interval if matched else None,
                              conjuncts=conjuncts if matched else None, instant_trees=instant, start_trees=start)
 
@@ -272,7 +279,7 @@ def _coalesced(bound: Expression, *, greatest: Expr, alias: str, computed: bool)
     out = bound.copy()
     end = out if computed or isinstance(out, exp.Column) else next(
         c for c in out.find_all(exp.Column) if c.table == alias)
-    return _replaced(out, end, exp.Coalesce(this=end.copy(), expressions=[greatest]))
+    return _replaced(tree=out, node=end, by=exp.Coalesce(this=end.copy(), expressions=[greatest]))
 
 
 def _guarded_test(node: Expression) -> Optional[Expression]:
