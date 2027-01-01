@@ -42,6 +42,7 @@ from slayer.core.errors import (
     UnresolvedEnvironmentVariableError,
 )
 from slayer.core.models import (
+    AUTHORED_ATTRIBUTES,
     GENERATED_ATTRIBUTES,
     Aggregation,
     DatasetField,
@@ -1807,7 +1808,9 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
 
         if validated.source_queries:
             generated = {f.name for f in validated.generated_columns}
-            supplied = [s.get("name") for s in fields or [] if s.get("name") in generated]
+            # An edit of only authored attributes is an annotation's, even one clearing its last.
+            supplied = [s.get("name") for s in fields or [] if s.get("name") in generated
+                        and not (set(s) - {"name"} and set(s) <= {"name", *AUTHORED_ATTRIBUTES})]
             if supplied:
                 return (
                     f"Validation error: dataset '{dataset_name}' is query-backed; its output columns are "

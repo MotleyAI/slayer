@@ -4558,7 +4558,7 @@ class SlayerQueryEngine:
         })
         if save:
             return await self.save_dataset(dataset, warnings_out=warnings_out)
-        return await self._validate_and_populate_cache(dataset)
+        return await self._validate_and_populate_cache(await self._own_fields_checked(dataset))
 
     @method_twin("save_dataset", arguments={"model": "dataset"})
     @deprecated("save_model is deprecated; use save_dataset", category=None)
@@ -4662,19 +4662,11 @@ class SlayerQueryEngine:
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
         if dataset.source_queries:
-            dataset = await self._with_own_columns_unset(dataset)
+            dataset = await self._own_fields_checked(dataset)
         prior_data_source = await self._prior_data_source(dataset)
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
-            _refuse_generated_annotations(dataset)
-            supplied = [f.name for f in dataset.generated_columns]
-            if supplied:
-                raise ValueError(
-                    f"Dataset '{dataset.name}' is query-backed; its output columns are "
-                    f"auto-generated and must not be supplied "
-                    f"(got {supplied}, each a field with no expression)."
-                )
             dataset = await self._validate_and_populate_cache(dataset, notices_out=notices, columns_out=columns)
         failures = DocumentLoadFailures()
         loaded = await self._preload_relationship_targets(dataset, failures=failures)
@@ -4700,6 +4692,20 @@ class SlayerQueryEngine:
         if moved_from is not None:
             await self.storage.delete_dataset(dataset.name, data_source=moved_from)
         await self._report_save(dataset, prior=prior, notices=notices, warnings_out=warnings_out)
+        return dataset
+
+    async def _own_fields_checked(self, dataset: SlayerDataset) -> SlayerDataset:
+        """Query-backed ``dataset``'s own fields as its cache reads them; refuses a supplied output column and an
+        annotation setting what the backing query generates."""
+        dataset = await self._with_own_columns_unset(dataset)
+        _refuse_generated_annotations(dataset)
+        supplied = [f.name for f in dataset.generated_columns]
+        if supplied:
+            raise ValueError(
+                f"Dataset '{dataset.name}' is query-backed; its output columns are "
+                f"auto-generated and must not be supplied "
+                f"(got {supplied}, each a field with no expression)."
+            )
         return dataset
 
     async def _with_own_columns_unset(self, dataset: SlayerDataset) -> SlayerDataset:
@@ -4989,7 +4995,7 @@ class SlayerQueryEngine:
         _refuse_undetermined_keys(dataset, determined=virtual.key_sets,
                                   basis=schemas[0].key_basis if schemas else None)
         merged = dataset.model_copy(update={"fields": fields})
-        merged.check_allowed_aggregations()  # an annotation's, against its column's type
+        merged.check_allowed_aggregations(deferring=False)  # an annotation's, against its column's type
         return dataset.model_copy(update={
             "fields": fields,
             "primary_key": list(virtual.primary_key),

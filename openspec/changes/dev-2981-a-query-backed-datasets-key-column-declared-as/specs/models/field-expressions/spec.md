@@ -120,9 +120,10 @@ description `the month`. `q` is the dataset backed by
   description `the month` and that `meta`
 
 #### Scenario: The annotated column is read as the column
-- **WHEN** that `q` is queried for `q.month` and `sum(q.target)`, read through a relationship from `cells`, and read
-  by `SELECT month, target FROM q`
-- **THEN** each returns the rows `cells` holds, with `month` a date
+- **WHEN** that `q` is queried for its fields, read through a relationship from `cells`, and read by
+  `SELECT month, target FROM q`
+- **THEN** each returns the rows `cells` holds, with `month` a date; and `q` queried for `q.month` and
+  `sum(q.target)` returns `(2026-01-01, 30)` and `(2026-02-01, 30)`
 
 #### Scenario: A field with no expression that carries meta
 - **WHEN** `q` is saved with the field `{name: target, meta: {provenance: copied}}`

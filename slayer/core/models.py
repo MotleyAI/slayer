@@ -58,7 +58,7 @@ from slayer.core.errors import AIContextError, AmbiguousAggregationError, Slayer
 from slayer.core.env_references import ENV_REFERENCE, holds_reference, is_whole_reference
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference, quoted_name,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core.statement_memo import memoised
@@ -404,8 +404,13 @@ def _derived(field: "DatasetField") -> bool:
 
 
 def set_generated(field: "DatasetField") -> list[str]:
-    """The generated attributes ``field`` sets to other than their default."""
-    return [a for a in GENERATED_ATTRIBUTES if getattr(field, a) != DatasetField.model_fields[a].default]
+    """The generated attributes ``field`` sets, default values included."""
+    return [a for a in GENERATED_ATTRIBUTES if a in field.model_fields_set]
+
+
+def _typed_column(field: "DatasetField") -> bool:
+    """Whether output column ``field`` is typed: an annotation is typed once its save merges it into the column."""
+    return not authored(field) or "datatype" in field.model_fields_set
 
 
 _VOCABULARIES: dict[str, tuple[str, ...]] = {
@@ -2407,24 +2412,28 @@ class SlayerDataset(DatasetPart):
         return self
 
     def _awaits_type(self, field: DatasetField) -> bool:
-        """Whether ``field`` annotates an output column whose type this query-backed dataset's save generates."""
+        """Whether ``field`` may annotate an output column whose type this query-backed dataset's save generates: its
+        expression the name, or it quoted as written or folded as a dialect folds it (the save reads its dialect)."""
         expression = field.expression
         if isinstance(expression, ExpressionObject):
             expression = None if expression.nonportable_dialects else expression.sql or None
+        name = field.name
+        spelled = expression in (name, *(quoted_name(n) for n in (name, name.upper(), name.lower())))
         return (bool(self.source_queries) and "datatype" not in field.model_fields_set and field.filter is None
-                and field.sql is None and (field.expression is None or expression == field.name))
+                and field.sql is None and (field.expression is None or spelled))
 
     @model_validator(mode="after")
     def _validate_allowed_aggregations(self) -> "SlayerDataset":
         self.check_allowed_aggregations()
         return self
 
-    def check_allowed_aggregations(self) -> None:
-        """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set."""
+    def check_allowed_aggregations(self, *, deferring: bool = True) -> None:
+        """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set;
+        ``deferring``: skip a field whose type its save generates."""
         custom_agg_names = {a.name for a in self.aggregations}
         valid_names = BUILTIN_AGGREGATIONS | custom_agg_names
         for c in self.fields:
-            if c.allowed_aggregations is None or self._awaits_type(c):
+            if c.allowed_aggregations is None or (deferring and self._awaits_type(c)):
                 continue
             if c.datatype is not None and c.datatype.is_opaque:
                 db_type_note = f" (db_type={c.db_type!r})" if c.db_type else ""
@@ -2877,8 +2886,8 @@ class SlayerDataset(DatasetPart):
 
     @property
     def awaits_fields(self) -> bool:
-        """Query-backed, holding no generated output column yet."""
-        return bool(self.source_queries) and not self.generated_columns
+        """Query-backed, holding no typed output column yet."""
+        return bool(self.source_queries) and not any(_typed_column(f) for f in self.output_columns)
 
     @property
     def output_columns(self) -> list[DatasetField]:

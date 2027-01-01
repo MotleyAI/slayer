@@ -56,6 +56,7 @@ AUTHORED = [
 #: The attributes SLayer generates for an output column, each with a value an annotation is refused for.
 GENERATED = [
     ("datatype", "Date"),
+    ("datatype", "String"),  # its default
     ("element_type", "String"),
     ("dimension", {"is_time": True}),
     ("granularity", "month"),
@@ -333,7 +334,7 @@ async def test_a_backing_query_that_drops_an_annotated_column_is_refused_at_the_
     assert after == before
 
 
-@pytest.mark.parametrize(("attribute", "value"), GENERATED, ids=[a for a, _ in GENERATED])
+@pytest.mark.parametrize(("attribute", "value"), GENERATED, ids=[f"{a}={v}" for a, v in GENERATED])
 async def test_an_annotation_that_sets_a_generated_attribute_is_refused(backend: str, attribute: str,
                                                                         value: Any) -> None:
     async with _engine(backend) as engine:
@@ -412,6 +413,52 @@ async def test_a_composite_over_a_dataset_with_a_filtered_own_name_field(backend
 # --------------------------------------------------------------------------- #
 # Each attribute an annotation may carry, and each it may not
 # --------------------------------------------------------------------------- #
+async def test_a_quoted_own_spelling_is_typed_as_the_column_for_its_allowed_aggregations(backend: str) -> None:
+    reserved = 'SELECT c.month AS month, c.region AS region, c.target AS "order" FROM cells c'
+    async with _engine(backend) as engine:
+        stored = await save_statement(engine, "q", reserved, fields=[{"name": "order", "expression": '"order"',
+                                                                      "allowed_aggregations": ["sum"]}])
+    column = _field(stored, "order")
+    assert (column.expression, column.datatype, column.allowed_aggregations) == (None, DataType.FLOAT, ["sum"])
+    assert keys_of(stored) == MONTH_REGION
+
+
+async def test_a_derived_field_keeps_its_allowed_aggregations_checked() -> None:
+    async with _engine("duckdb") as engine:
+        refusal = await _refused(engine, PLAIN, {"name": "month", "expression": '"Month"',
+                                                 "allowed_aggregations": ["sum"]})
+    assert "sum" in str(refusal)
+
+
+async def test_every_column_annotated_checks_its_range_keys(backend: str) -> None:
+    gap = [{"key": ["region"], "start": "missing", "end": "month"}]
+    async with _engine(backend) as engine:
+        stored = await save_statement(engine, "q", KEY_ONLY, fields=[MONTH, REGION])
+        refusal = await _refused(engine, KEY_ONLY, MONTH, REGION, name="r", range_keys=gap)
+    assert not stored.awaits_fields
+    assert "missing" in str(refusal)
+
+
+async def test_an_unsaved_dataset_from_a_query_annotates_as_a_save_does(backend: str) -> None:
+    query = {"population": "cells", "dimensions": ["cells.month", "cells.region"]}
+    async with _engine(backend) as engine:
+        saved, unsaved = [await engine.create_dataset_from_query(query, name=f"q{save}", save=save,
+                                                                 attributes={"fields": [MONTH]})
+                          for save in (True, False)]
+    assert keys_of(unsaved) == keys_of(saved)
+    assert [(f.name, f.expression, f.datatype, f.meta) for f in unsaved.fields] == [
+        (f.name, f.expression, f.datatype, f.meta) for f in saved.fields]
+
+
+async def test_an_edit_clears_the_last_authored_attribute(backend: str) -> None:
+    async with _engine(backend) as engine, _mcp(engine) as server:
+        bare = await save_statement(engine, "bare", PLAIN)
+        await save_statement(engine, "q", PLAIN, fields=[MONTH])
+        stored = await _edited(engine, server, fields=[{"name": "month", "meta": None}])
+    assert _field(stored, "month").model_dump(mode="json") == _field(bare, "month").model_dump(mode="json")
+    assert keys_of(stored) == MONTH_REGION
+
+
 @pytest.mark.parametrize(("column", "attribute", "value"), AUTHORED, ids=[a for _, a, _ in AUTHORED])
 async def test_an_authored_attribute_is_kept_through_save_load_and_edit(backend: str, column: str, attribute: str,
                                                                         value: Any) -> None:

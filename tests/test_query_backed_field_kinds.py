@@ -74,7 +74,7 @@ def test_authored_and_generated_read_non_defaults() -> None:
     assert (authored(DatasetField(name="x")), set_generated(DatasetField(name="x"))) == ({}, [])
 
 
-@pytest.mark.parametrize("expression", [None, "target", {"sql": "target"}])
+@pytest.mark.parametrize("expression", [None, "target", {"sql": "target"}, '"target"', '"TARGET"'])
 def test_an_annotation_of_an_untyped_column_defers_its_aggregation_check(expression: Any) -> None:
     dataset = _dataset({"name": "target", "expression": expression, "allowed_aggregations": ["sum"]})
     assert dataset.fields[0].allowed_aggregations == ["sum"]
@@ -83,6 +83,7 @@ def test_an_annotation_of_an_untyped_column_defers_its_aggregation_check(express
 @pytest.mark.parametrize("field", [
     pytest.param({"name": "target", "datatype": "String"}, id="typed"),
     pytest.param({"name": "target", "expression": "upper(target)"}, id="derived"),
+    pytest.param({"name": "target", "expression": '"Target"'}, id="a spelling no dialect folds to"),
     pytest.param({"name": "target", "expression": {"sql": "target", "nonportable_dialects": [
         {"dialect": "DUCKDB", "expression": "target"}]}}, id="a dialect entry"),
 ])
