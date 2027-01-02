@@ -17,7 +17,7 @@
 - [x] 3.1 `_Joining._new_stage` names each column the statement names by that name, with the clash test `_SelectLowering.stage_names` uses, and a generated name (`_alias_from`, taken from the names not in use in that stage) only for a clash or a dotted name; the `held` columns join the same set and `carried()` keeps reading the right one (design.md decisions 8, 13, 14). Verify: 1.3 passes for the joined shapes.
 - [x] 3.2 `Lowering.materialized` names a set operation's columns by its first input's names under the same rule. Verify: 1.4's set-operation scenarios pass.
 - [x] 3.3 A CTE body's stage keeps a quoted name with a space (`settle_alias`). Verify: `lang/relations` › "A quoted name with a space" passes as a CTE and as a subquery.
-- [ ] 3.4 Classify every caller of `Lowering.key()` in the PR description: names a statement column (now under the rule) or internal (stays minted). Verify: 1.5 passes; no caller is left unclassified.
+- [x] 3.4 Classify every caller of `Lowering.key()` in the PR description: names a statement column (now under the rule) or internal (stays minted). Verify: 1.5 passes; no caller is left unclassified.
 
 ## 4. The written name of a generated column
 
