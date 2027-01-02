@@ -35,7 +35,8 @@ and the import law (`lang -> core`). No arc42 or model edit; no new capability.
 Built on DEV-2841 (merged before this), which retires `native_names`, gives the printer an optional catalog, and adds
 to `lang/printer` the fill clause, the scenario "A fill of written values is refused" and DEV-2961 among the
 round-trip harvest's excepted families. The `lang/printer` delta here is DEV-2841's text (branch commit `c81525376`)
-with exactly three edits: that clause removed, that scenario replaced by "A fill of written values prints", and
+with exactly three edits: that clause removed, that scenario's body replaced, its title kept (OpenSpec keys a
+MODIFIED scenario by title), and
 "DEV-2570, DEV-2945 or DEV-2961" reading "DEV-2570 or DEV-2945". DEV-2570 merges after this and removes the
 set-query exception and the `mcp/flavours` fallback.
 
@@ -66,8 +67,8 @@ set-query exception and the `mcp/flavours` fallback.
 3. **Merge order: DEV-2841, then this, then DEV-2570.** The plan is written on DEV-2841's end state. `(user)`
 4. **Test alignment.** `tests/test_slayer_sql_group_fill.py` `MALFORMED["from a literal"]` expects the fill-field
    error (`MeasureTypeError`) instead of the syntax error, and joins the cases asserting the message names `FILL`.
-   The test DEV-2841 adds for "A fill of written values is refused" is replaced by one for "A fill of written values
-   prints". `(user)`
+   The test DEV-2841 adds for "A fill of written values is refused" is rewritten for that scenario's new body.
+   `(user)`
 5. **The `GROUP BY` key reads its `FROM` as the `PER` key does, with one shared bind check.** Two rules for two keys
    has nothing for it. `(default)`
 6. **`V` keeps its own parentheses when printed.** No stripping rule is needed once a `(` that opens no query is an

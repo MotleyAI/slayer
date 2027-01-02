@@ -50,6 +50,8 @@ from tests._filled_dimension_fixtures import (
 )
 from tests._module_engines import MODULE_LOOP, checked
 from tests._pg_helpers import pg_database, pg_query_engine
+from tests._slayer_sql_printing import holds
+from tests._slayer_sql_roundtrip import converted_back, printed_with_catalog, round_trip_problem
 from tests._time_points_fixtures import PinnedClock
 
 pg_proc = factories.postgresql_proc(port=None, postgres_options="-c unix_socket_directories=")
@@ -365,6 +367,19 @@ class TestTransformsOverFilledDimensions:
         assert {k: beside.get(k) for k in alone} == alone
 
 
+#: A fill field's spelling → (query on the spine seed, what its statement groups by).
+FILL_FIELD_SPELLINGS: dict[str, tuple[dict[str, Any], str]] = {
+    "in parentheses": ({"dimensions": [f"fill({CID}, (customers.id))"], "metrics": [ORDER_COUNT]},
+                       f"GROUP BY {CID} WITH FILL FROM (customers.id)"),
+    "quoted": ({"dimensions": [f'fill({CID}, "customers"."id")'], "metrics": [ORDER_COUNT]},
+               f'GROUP BY {CID} WITH FILL FROM "customers"."id"'),
+    "on a time dimension": ({"time_dimensions": [{"field": "fill(orders.order_date, calendar.date)",
+                                                  "granularity": "month"}],
+                             "filters": ["calendar.date < '2025-04-01'"], "metrics": [ORDER_COUNT]},
+                            "date_trunc('month', orders.order_date) WITH FILL FROM calendar.date"),
+}
+
+
 # --------------------------------------------------------------------------- #
 # WITH FILL fills a GROUP BY key (the grid seed)
 # --------------------------------------------------------------------------- #
@@ -409,6 +424,21 @@ class TestGroupByWithFill:
         back = (await convert(engine, text, conformance="slayer", data_source=None)).queries
         rows = {r[CID] for r in (await engine.execute(list(back))).data}
         assert rows == {r[CID] for r in (await engine.execute(q)).data} == {1, 2, 3}
+
+    @pytest.mark.parametrize("name", sorted(FILL_FIELD_SPELLINGS))
+    async def test_a_fill_field_in_parentheses_quoted_and_on_a_time_dimension(self, engine, name: str) -> None:
+        q, held = FILL_FIELD_SPELLINGS[name]
+        text = await printed_with_catalog(engine, q)
+        assert holds(text, held), text
+        assert await round_trip_problem(engine, q) is None
+        back = await engine.execute(await converted_back(engine, text))
+        original = await engine.execute(q)
+        assert original.data
+        assert sorted(map(_values, back.data), key=repr) == sorted(map(_values, original.data), key=repr)
+
+
+def _values(row: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(row.values())
 
 
 def test_a_fill_from_a_quoted_field_prints_as_sql() -> None:

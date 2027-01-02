@@ -17,9 +17,9 @@ SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is D
 - **WHEN** a stage list whose last entry is `{"operation": "union", "inputs": ["a", "b"]}` over two stages is printed
 - **THEN** it fails with an `UnsupportedSlayerSqlError` naming the set query, and nothing is read
 
-#### Scenario: A fill of written values prints
+#### Scenario: A fill of written values is refused
 - **WHEN** `{"population": "emp", "dimensions": ["fill(emp.deptno, [10, 20])"], "metrics": ["count(*)"]}` is printed
-- **THEN** it prints a statement holding `GROUP BY emp.deptno WITH FILL FROM ([10, 20])`, and nothing is read
+- **THEN** it prints a statement holding `GROUP BY emp.deptno WITH FILL FROM ([10, 20])`, nothing is read, and the statement is refused when converted with the fill-field error, before any database is read
 
 #### Scenario: No catalog is read
 - **WHEN** a query naming datasets that exist nowhere is printed with no catalog
@@ -34,8 +34,9 @@ For every valid query or stage list `q`, the statement `to_slayer_sql(q)`, print
 SHALL convert, under the `slayer`
 conformance against that catalog, to a query whose generated SQL equals the generated SQL of `q` on the same
 engine, both compared as parse trees in which every chain of `AND` or of `OR` is flattened, stripped of the
-parentheses that only group it, and its operands sorted. Nothing else SHALL differ: result names, stage structure,
-filters, NULL placement and every setting SHALL generate the same SQL. A query that carries state its JSON form does
+parentheses that only group it, and its operands sorted. Nothing else SHALL differ: stage structure,
+filters, NULL placement and every setting SHALL generate the same SQL; the names of projected columns are not
+compared, and the statement's result names are those of `lang/result-names`. A query that carries state its JSON form does
 not hold SHALL be compared as its JSON form reloaded.
 
 #### Scenario: Filter shape and order
@@ -49,7 +50,8 @@ not hold SHALL be compared as its JSON form reloaded.
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
 - **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a
-  family DEV-2570 or DEV-2945 tracks
+  family DEV-2570, DEV-2945 or DEV-2967 tracks, and an entry with a declared type that another entry reads,
+  which returns the same rows
 
 #### Scenario: Joined populations, unnest operands and window filters
 - **WHEN** each query of `queries/joined-relations`' scenarios, and the two queries of the window-filter printing scenario, are printed and converted back
