@@ -18,14 +18,15 @@ import yaml
 
 from slayer.core import document_text
 from slayer.core.models import DatasourceConfig
-from slayer.storage import sqlite_conn
+from slayer.storage import content_fingerprint, sqlite_conn, yaml_storage
+from slayer.storage.content_fingerprint import StatKey
 from slayer.storage.sqlite_conn import open_connection
 from slayer.storage.sqlite_storage import BUSY_TIMEOUT_SECONDS
 from tests._per_file_fixtures import (
     FIELDS, counting, drop, edit_yaml, fresh_state, linked_store, loaded_state, ossie_dataset, put, stored_text,
 )
 from tests._stored_format_fixtures import (
-    DS, STORAGES, dataset_documents, folder, make_storage, model_file, sqlite_path, table_dataset, texts,
+    DS, STORAGES, dataset_documents, folder, link, make_storage, model_file, sqlite_path, table_dataset, texts,
 )
 from tests._stored_upgrade_fixtures import regions_v10
 
@@ -180,6 +181,24 @@ async def test_a_file_changed_while_read_is_read_again(tmp_path: Path, monkeypat
     assert during is not None
     assert after is not None
     assert (during.description, after.description) == ("newest", "newest")
+
+
+async def test_the_files_a_save_wrote_are_read_again_under_a_lagging_file_clock(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def lagging(path: str) -> StatKey:
+        ino, size, mtime, ctime = content_fingerprint.stat_key(path)
+        return ino, size, mtime - 1_000_000_000, ctime - 1_000_000_000
+
+    monkeypatch.setattr(yaml_storage, "stat_key", lagging)
+    storage = await linked_store("yaml", tmp_path, n=2)
+    await storage.get_dataset("t0", data_source=DS)
+    work = counting(monkeypatch, kind="yaml", base=tmp_path)
+    await storage.get_dataset("t0", data_source=DS)
+    work.reset()
+    await storage.save_dataset(table_dataset("t2", fields=FIELDS, primary_key=["id"], relationships=[
+        link("t1", from_columns=["parent_id"], to_columns=["id"])]))
+    assert await storage.get_dataset("t2", data_source=DS) is not None
+    assert sorted(work.reads) == sorted([model_file("yaml", tmp_path, DS), "t2.dataset.yaml"])
 
 
 # ---- SQLite rows changed by another client ------------------------------------------
