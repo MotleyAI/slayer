@@ -7025,7 +7025,7 @@ def _emit_planned(routed: _Routed) -> PlannedQuery:  # NOSONAR(S3776) — projec
                    for attach in regroup_attach_plans for sub in attach.substitutions},
         upstream=_upstream_respellings(scope),
         restricted=_stage_restricts(prebound=typed_prebound, population=render_source_dataset, bundle=bundle),
-        bundle=bundle, added_names=prebound.added_names,
+        bundle=bundle, added_names=prebound.added_names, written_names=prebound.written_names,
     )
 
     frame_bound_fields = _frame_bound_fields(grain=grain, registry=projection.registry)
@@ -7421,15 +7421,19 @@ def _hidden_key_field(
 
 
 def _public_field(
-    *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset], datasets_by_name: Dict[str, SlayerDataset],
-    originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], zone: Optional[str],
-    datasource_zone: Optional[str], stages: frozenset[str], dialect: SqlDialect, added_name: bool = False,
+    *, slot: ValueSlot, column: ProjectionColumn, alias: str, flat: str, root: Optional[SlayerDataset],
+    originals: Mapping[ValueKey, ValueKey], upstream: Mapping[str, Tuple[str, ...]], bundle: ResolvedSourceBundle,
+    added_name: bool = False, written_name: Optional[str] = None,
 ) -> StageField:
     """A stage schema's public field ``alias`` (downstream name ``flat``) of projected ``slot``; under ``added_name``
-    (a name its query's author did not write) it keeps how a joined relation's field it passes through is written."""
+    (a name its query's author did not write) it keeps how a joined relation's field it passes through is written,
+    and under ``written_name`` (a generated name) it is written so."""
+    datasets_by_name = bundle.datasets_by_name
     written = slot.key.written if added_name and isinstance(slot.key, FieldKey) else None
-    state = _slot_time_zone(slot, root=root, datasets_by_name=datasets_by_name, originals=originals, zone=zone,
-                            datasource_zone=datasource_zone, stages=stages, dialect=dialect)
+    written = (None, written_name) if written_name is not None else written
+    state = _slot_time_zone(slot, root=root, datasets_by_name=datasets_by_name, originals=originals,
+                            zone=bundle.time_zone, datasource_zone=bundle.datasource_time_zone,
+                            stages=frozenset(bundle.stage_displays), dialect=bundle_dialect(bundle))
     return _stage_field(
         slot=slot, column=column, alias=alias, flat=flat, time_zone=state,
         source=_source_field(key=slot.key, root=root, datasets_by_name=datasets_by_name),
@@ -7455,12 +7459,13 @@ def _emit_stage_schema(
     restricted: bool = False,
     bundle: ResolvedSourceBundle,
     added_names: bool = False,
+    written_names: Mapping[str, str] = MappingProxyType({}),
 ) -> Tuple[StageSchema, List[Tuple[SlotId, str]]]:
     """Each grain slot's first public field names the schema grain; ``None`` in raw-row mode; a grain member no column
     shows is a hidden pass-through field under a minted name, returned with its slot. Under ``bundle``'s zone each
     timestamp output carries its zone state. Under ``added_names`` a field passing a joined relation's field through
-    keeps how that field is written."""
-    datasets_by_name, dialect = bundle.datasets_by_name, bundle_dialect(bundle)
+    keeps how that field is written; a field ``written_names`` holds is written by its name there."""
+    datasets_by_name = bundle.datasets_by_name
     fields: List[StageField] = []
     flat_by_sid: Dict[SlotId, str] = {}
     key_by_flat: Dict[str, str] = {}
@@ -7483,9 +7488,8 @@ def _emit_stage_schema(
         key_by_flat[flat] = rk
         fields.append(_public_field(
             slot=slot, column=column, alias=rk.removeprefix(f"{field_relation}."), flat=flat, root=root,
-            datasets_by_name=datasets_by_name, originals=originals, upstream=upstream, zone=bundle.time_zone,
-            datasource_zone=bundle.datasource_time_zone, stages=frozenset(bundle.stage_displays), dialect=dialect,
-            added_name=added_names,
+            originals=originals, upstream=upstream, bundle=bundle,
+            added_name=added_names, written_name=written_names.get(flat),
         ))
         flat_by_sid.setdefault(sid, flat)
         value_by_flat[flat] = slot.key

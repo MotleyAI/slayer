@@ -846,6 +846,8 @@ class RepeatedRowsWarning(SlayerWarning):
     fix: str
     #: The native entry holding the aggregation, which a statement restates in its own terms.
     entry: Optional[QueryPart] = Field(default=None, exclude=True)
+    #: The join's ``ON`` expression, with which ``condition`` ends; a statement restates it in its own terms.
+    on: str = Field(default="", exclude=True)
 
     def human_message(self) -> str:
         return repeated_rows_text(aggregation=self.aggregation, location=self.location, alias=self.alias,

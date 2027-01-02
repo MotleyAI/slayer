@@ -472,8 +472,9 @@ class FieldKey(_LeafKey, frozen=True):
     leaf: str
     #: A query reference anchored off its reading dataset: the anchor's name and canonical route (Principle 1).
     anchor: Optional[KeyPath] = None
-    #: A joined relation's column as its query wrote it, ``(alias, field)``: shown in messages, outside identity.
-    written: Optional[Tuple[str, str]] = Field(default=None, exclude=True, repr=False)
+    #: The field as its query wrote it, ``(alias, field)`` (no alias read with no join): shown in messages, outside
+    #: identity.
+    written: Optional[Tuple[Optional[str], str]] = Field(default=None, exclude=True, repr=False)
 
     @property
     def phase(self) -> Phase:

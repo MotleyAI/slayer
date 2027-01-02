@@ -129,6 +129,8 @@ class PreboundQuery(BaseModel):
     written_population: Optional[str] = None
     #: A stage whose column names a SLayer SQL statement's lowering added, not its author.
     added_names: bool = False
+    #: Each column of a SLayer SQL statement's stage given a generated name: the name the statement wrote.
+    written_names: Dict[str, str] = Field(default_factory=dict)
     # Each reference the host reaches by more than one path, read from its anchor's frame → its routing error, raised
     # where the host's own rows read it.
     unrouted: Dict[ValueKey, UnresolvableDimensionRelationshipError] = Field(default_factory=dict)

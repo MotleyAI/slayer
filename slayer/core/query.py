@@ -2154,6 +2154,13 @@ class SlayerQuery(QueryInput):
     def added_names(self) -> bool:
         return self._added_names
 
+    # Runtime-only: a SLayer SQL statement's stage, each column given a generated name → the name the statement wrote.
+    _written_names: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @property
+    def written_names(self) -> dict[str, str]:
+        return self._written_names
+
     # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
     _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
 
@@ -2162,10 +2169,11 @@ class SlayerQuery(QueryInput):
         return self._row_filters
 
     def with_statement_marks(self, source: "SlayerQuery") -> "SlayerQuery":
-        """A copy marked as ``source`` is as a SLayer SQL statement's query: how its placeholders bind, and whether its
-        column names were added."""
+        """A copy marked as ``source`` is as a SLayer SQL statement's query: how its placeholders bind, whether its
+        column names were added, and the written name of each column given a generated one."""
         out = self.model_copy()
         out._statement_values, out._added_names = source._statement_values, source._added_names
+        out._written_names = dict(source._written_names)
         return out
 
     def with_row_filters(self, filters: Mapping[str, Sequence[str]]) -> "SlayerQuery":

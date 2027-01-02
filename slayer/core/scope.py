@@ -112,9 +112,9 @@ class StageField(BaseModel):
     respellings: Tuple[str, ...] = ()
     #: Set only for an untransformed public row-level output.
     pass_through: Optional[PassThrough] = None
-    #: Under a name its query's author did not write: the joined relation's field it passes through, as written
-    #: (``(alias, field)``); messages name it so.
-    written: Optional[Tuple[str, str]] = None
+    #: Under a name its query's author did not write: the field as written (``(alias, field)``, no alias for a field
+    #: of the stage itself); messages name it so.
+    written: Optional[Tuple[Optional[str], str]] = None
     #: A timestamp output's zone state under the stage's zone: that zone, ``civil``, or ``None`` (undeclared, or no
     #: zone); a reader in another zone converts a zoned one.
     time_zone: Optional[str] = None

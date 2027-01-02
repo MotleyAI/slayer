@@ -352,6 +352,17 @@ def _written_steps(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, s
     return out
 
 
+def _conditions(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, str]:
+    """Each alias's ``ON`` expression, as written, a nested relation's own aliases by their own joins."""
+    for step in relation.joins:
+        if step.relation is not None:
+            _conditions(relation=step.relation, out=out)
+        for alias in step.aliases():
+            if step.on is not None:
+                out.setdefault(alias, step.on)
+    return out
+
+
 def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping[str, SlayerDataset],
                 columns: Mapping[str, JoinedColumns]) -> RowRepetition:
     """Which aliases' rows the joins of ``tree`` may repeat: an alias is matched at most once by the aliases whose
@@ -375,7 +386,8 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
     plain = tuple(dict.fromkeys((a, by) for a, by, _ in rules))
     return RowRepetition(aliases=tuple(columns), rules=plain, joins=_written_steps(relation, {}),
                          trusted_rules=tuple(dict.fromkeys((a, by) for a, by, t in rules if t)),
-                         padding=tuple(_padding(tree)), keys={a: cell_keys(operands[a]) for a in columns})
+                         padding=tuple(_padding(tree)), keys={a: cell_keys(operands[a]) for a in columns},
+                         conditions=_conditions(relation=relation, out={}))
 
 
 def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, List[FrozenSet[str]]]) -> List[Tuple[FrozenSet[str], bool]]:
@@ -531,7 +543,7 @@ def _joints(sets: Sequence[FrozenSet[str]], *, aliases: Sequence[str], operands:
         held = [columns[a].identity for a in members]
         key = identity_token([*held, *(c for a in members for c in columns[a].fields.values())])
         fields = [_identity_field(key), *(_identity_field(i) for i in held), *(
-            _plain_field(f, name=columns[a].fields[f.name]).written_as(a, f.name)
+            _plain_field(f, name=columns[a].fields[f.name]).written_as(a, f.written_name)
             for a in members for f in _readable(operands[a]))]
         # Inherited from the relation's own edge: a route from the joint rows to another alias runs through the
         # relation, never through a member.
@@ -706,7 +718,8 @@ def _host_dataset(*, name: str, operands: Dict[str, SlayerDataset], columns: Dic
     relationships: List[DatasetRelationship] = []
     for alias, operand in operands.items():
         held = columns[alias]
-        fields.extend(_plain_field(f, name=held.fields[f.name]).written_as(alias, f.name) for f in _readable(operand))
+        fields.extend(_plain_field(f, name=held.fields[f.name]).written_as(alias, f.written_name)
+                      for f in _readable(operand))
         fields.append(_identity_field(held.identity).written_as(alias, identity_token(held.fields)))
         relationships.append(DatasetRelationship(
             to="_alias", from_columns=["_identity"], to_columns=["_identity"], join_type=JoinType.LEFT,
@@ -732,7 +745,7 @@ def _alias_dataset(alias: str, *, name: str, operand: SlayerDataset, data_source
     (inherited, so a route back to the joined relation runs through the alias)."""
     readable = _readable(operand)
     fields = [_identity_field(identity_token(f.name for f in readable)),
-              *(_plain_field(f, name=f.name).written_as(alias, f.name) for f in readable)]
+              *(_plain_field(f, name=f.name).written_as(alias, f.written_name) for f in readable)]
     dataset = SlayerDataset(name="_alias", data_source=data_source, source="_alias")
     out = dataset.model_copy(update={
         "name": name, "source": name, "fields": fields, "primary_key": [fields[0].name], "metrics": list(operand.metrics),

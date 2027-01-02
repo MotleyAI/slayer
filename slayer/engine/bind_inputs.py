@@ -929,6 +929,7 @@ def bind_query_inputs(  # NOSONAR(S3776) — one cohesive bind pass. The stages 
         absent_values=absent_values,
         written_population=written_population,
         added_names=query.added_names,
+        written_names=dict(query.written_names),
         dimension_fills=dimension_fills,
     )
 
@@ -2432,7 +2433,7 @@ def _reference_key(parsed: ParsedExpr, *, value_key: ValueKey, scope: DatasetSco
 
 def _operand_leaf(key: FieldKey | FieldSqlKey) -> Optional[str]:
     """A joined population's own column, named as its alias's field (semantics Axiom 16)."""
-    if key.path or not isinstance(key, FieldKey) or key.written is None:
+    if key.path or not isinstance(key, FieldKey) or key.written is None or key.written[0] is None:
         return None
     return key.written[1]
 

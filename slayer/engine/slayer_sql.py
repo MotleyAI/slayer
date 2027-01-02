@@ -31,8 +31,8 @@ from slayer.core.relationship_walker import incident_dataset_names, neighbors, u
 from slayer.core.time_spine import TIME_SPINE_DATASET
 from slayer.core.vocabulary import one_document
 from slayer.core.syntax import (
-    DottedRef, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, parse_statement,
-    positional_uses, unbound_positionals,
+    DottedRef, Ref, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, map_refs, parse_expr,
+    parse_statement, positional_uses, unbound_positionals,
 )
 from slayer.engine.binding import bind_dataset_expression, callable_names, unknown_function_error
 from slayer.engine.extensions import naming_datasets
@@ -44,7 +44,7 @@ from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    ADDED_NAMES_KEY, STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, respelled,
+    ADDED_NAMES_KEY, STATEMENT_VALUES_KEY, WRITTEN_NAMES_KEY, OutputColumn, convert_statement, in_sql, respelled,
     suggested_syntax_error, to_slayer_sql, warning_in_sql, with_defaults,
 )
 
@@ -540,7 +540,123 @@ async def statement_mismatch(engine: "SlayerQueryEngine", text: str, stored: Seq
         held = await as_stored(engine, stored, dataset=dataset, data_source=data_source)
     except (ValueError, LookupError):
         held = [query_list_entry(q) for q in stored]
-    return None if _dumped(fresh) == _dumped(held) else "converts to a different query"
+    return None if _renamed_alike(held=_dumped(held), fresh=_dumped(fresh)) else "converts to a different query"
+
+
+#: A native query's entry lists, each entry naming one column of its stage.
+_ENTRY_LISTS = ("dimensions", "time_dimensions", "metrics")
+
+
+class _Renaming(BaseModel):
+    """How ``held`` queries become ``fresh`` ones: each stage's new name, and each stage's columns' (by new name)."""
+
+    stages: Dict[str, str]
+    columns: Dict[str, Dict[str, str]]
+
+    def stage(self, name: str) -> str:
+        return self.stages[name] if name in self.stages else name
+
+    def column(self, relation: Optional[str], name: str) -> str:
+        return self.columns.get(relation or "", {}).get(name, name)
+
+
+def _renamed_alike(held: List[Dict[str, Any]], fresh: List[Dict[str, Any]]) -> bool:
+    """Whether ``held`` becomes ``fresh`` by renaming its stages, and each stage's columns, one to one."""
+    if held == fresh:
+        return True
+    if len(held) != len(fresh):
+        return False
+    stages = {h["name"]: f["name"] for h, f in zip(held, fresh) if h.get("name") and f.get("name")}
+    columns: Dict[str, Dict[str, str]] = {}
+    for h, f in zip(held, fresh):
+        if not f.get("name"):
+            continue
+        if "inputs" in f:
+            columns[f["name"]] = columns.get(f["inputs"][0], {}) if f["inputs"] else {}
+            continue
+        columns[f["name"]] = {he["alias"]: fe["alias"] for listed in _ENTRY_LISTS
+                              for he, fe in zip(h.get(listed) or [], f.get(listed) or [])
+                              if _aliased(he) and _aliased(fe)}
+    if not all(_one_to_one(m) for m in (stages, *columns.values())):
+        return False
+    renaming = _Renaming(stages=stages, columns=columns)
+    return all(_alike(held=h, fresh=f, renaming=renaming, query=f, path=()) for h, f in zip(held, fresh))
+
+
+def _aliased(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("alias") is not None
+
+
+def _one_to_one(mapping: Mapping[str, str]) -> bool:
+    return len(set(mapping.values())) == len(mapping)
+
+
+#: The keys whose string values are native expressions, which may name a stage or a stage column.
+_EXPRESSION_KEYS = frozenset({*_ENTRY_LISTS, "field", "metric", "filters", "main_time_dimension", "raw_expression",
+                              "on", "unnest", "using", "order"})
+
+
+def _alike(held: Any, fresh: Any, *, renaming: _Renaming, query: Dict[str, Any], path: tuple[str, ...]) -> bool:
+    """Whether ``held``, at ``path`` of a query that becomes ``query``, becomes ``fresh`` under ``renaming``."""
+    if isinstance(held, dict) and isinstance(fresh, dict):
+        return held.keys() == fresh.keys() and all(
+            _alike(held=held[k], fresh=fresh[k], renaming=renaming, query=query, path=(*path, k)) for k in held)
+    if isinstance(held, list) and isinstance(fresh, list):
+        return len(held) == len(fresh) and all(
+            _alike(held=h, fresh=f, renaming=renaming, query=query, path=path) for h, f in zip(held, fresh))
+    if not isinstance(held, str) or not isinstance(fresh, str) or path[:1] == ("variables",):
+        return held == fresh
+    if path[-1:] in (("name",), ("inputs",), ("dataset",)) or path == ("population",):
+        return renaming.stage(held) == fresh
+    if path[-1:] == ("alias",) and path[0] in _ENTRY_LISTS and query.get("name"):
+        return renaming.column(relation=query["name"], name=held) == fresh
+    if path[-1:] and path[-1] in _EXPRESSION_KEYS:
+        return _expression_alike(held=held, fresh=fresh, renaming=renaming, query=query)
+    return held == fresh
+
+
+def _expression_alike(held: str, fresh: str, *, renaming: _Renaming, query: Dict[str, Any]) -> bool:
+    """Whether native expression ``held`` reads as ``fresh`` once each stage and stage column it names is renamed."""
+    try:
+        held_tree, fresh_tree = parse_expr(held), parse_expr(fresh)
+    except ValueError:
+        return held == fresh
+    relations = _relations(query.get("population"), into={})
+    own = _own_relation(query)
+
+    def renamed(ref: Any) -> Any:
+        if isinstance(ref, Ref):
+            return ref.model_copy(update={"name": renaming.column(relation=own, name=ref.name)})
+        head = renaming.stage(ref.parts[0])
+        if len(ref.parts) != 2:
+            return ref.model_copy(update={"parts": (head, *ref.parts[1:])})
+        leaf = renaming.column(relation=relations[head] if head in relations else head, name=ref.parts[1])
+        return ref.model_copy(update={"parts": (head, leaf), "quoted_parts": (ref.quoted_at(0), False)})
+    return canonical_metric_text(map_refs(node=held_tree, fn=renamed)) == canonical_metric_text(fresh_tree)
+
+
+def _own_relation(query: Dict[str, Any]) -> Optional[str]:
+    """The relation a bare reference of ``query`` reads: its population stage, else a set query's first input."""
+    population = query.get("population")
+    if isinstance(population, str):
+        return population
+    if query.get("inputs"):
+        return query["inputs"][0]
+    return query.get("name")
+
+
+def _relations(population: Any, *, into: Dict[str, str]) -> Dict[str, str]:
+    """Each alias of joined ``population`` (a nested one's included), by the dataset it reads."""
+    if not isinstance(population, dict):
+        return into
+    if population.get("alias") and isinstance(population.get("dataset"), str):
+        into[population["alias"]] = population["dataset"]
+    for step in population.get("joins") or []:
+        if isinstance(step.get("relation"), dict):
+            _relations(step["relation"], into=into)
+        elif step.get("alias") and isinstance(step.get("dataset"), str):
+            into[step["alias"]] = step["dataset"]
+    return into
 
 
 def statement_warning(*, entity: str, reason: str) -> str:
@@ -743,7 +859,8 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
 
 def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -> List[SlayerQuery | dict]:
     """``entries``, native queries of ``conversion``, as the engine runs them: each query object reading its
-    placeholders as statement values; every other entry as it is."""
+    placeholders as statement values, a stage with the written name of each column given a generated one; every
+    other entry as it is."""
     out: List[SlayerQuery | dict] = []
     with one_document():
         for entry in entries:
@@ -753,6 +870,7 @@ def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -
             query = SlayerQuery.model_validate(entry)
             setattr(query, STATEMENT_VALUES_KEY, True)
             setattr(query, ADDED_NAMES_KEY, conversion.added_names(entry))
+            setattr(query, WRITTEN_NAMES_KEY, dict(conversion.written_names.get(entry.get("name") or "", {})))
             out.append(query)
     return out
 
