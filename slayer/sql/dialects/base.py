@@ -3659,6 +3659,12 @@ class SqlDialect(BaseModel):
     #: A native as-of join needs at least one equality.
     native_asof_needs_pairs: ClassVar[bool] = False
 
+    def asof_point_on(self, *, pairs: Sequence[Expr], instant: Sequence[Expr],  # NOSONAR(S1172) — no-op hook default
+                      start: Sequence[Expr]) -> Optional[Expr]:  # NOSONAR(S1172) — no-op hook default
+        """Hook: the ``ON`` of a native as-of join matching the last row whose ``start`` point is at or before the
+        ``instant`` point, among rows equal on ``pairs``; ``None`` where the database has no such join."""
+        return None
+
     def greatest_value(self, datatype: DataType) -> Expr:
         """The greatest value of the date or timestamp ``datatype`` the database holds."""
         if datatype is DataType.DATE:

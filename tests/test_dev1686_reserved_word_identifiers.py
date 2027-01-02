@@ -200,6 +200,11 @@ class TestDialectReservedKeywords:
         """Databricks' reserved-word list requires backticks for each as a table alias."""
         assert exp.to_identifier(word).sql(dialect="databricks") == f"`{word}`"
 
+    @pytest.mark.parametrize("word", ["normalize", "uescape"])
+    def test_presto_live_probed_words_are_quoted(self, word: str) -> None:
+        """Each fails as a bare alias on Presto."""
+        assert exp.to_identifier(word).sql(dialect="presto") == f'"{word}"'
+
     def test_spark_4_live_probed_word_is_quoted(self) -> None:
         """``varbyte`` fails as a bare table alias on Spark 4.3."""
         assert exp.to_identifier("varbyte").sql(dialect="spark") == "`varbyte`"

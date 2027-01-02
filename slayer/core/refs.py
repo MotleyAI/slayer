@@ -360,7 +360,7 @@ def _call_like_display(key: ValueKey) -> str | None:
         own = key.values == key.member or (isinstance(key.member, TimeTruncKey) and key.values == key.member.source)
         return _call_display("fill", [key_display(key.member), *([] if own else [key_display(key.values)])])
     if isinstance(key, AsOfKey):
-        return _call_display(AS_OF, [])
+        return _call_display(AS_OF, [] if key.index == 1 else [str(key.index)])
     return None
 
 
