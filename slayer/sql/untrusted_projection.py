@@ -43,7 +43,8 @@ def project_untrusted_hops(statement: _E, *, minted: AbstractSet[str] = frozense
     are minted against the statement's identifiers other than the names composing it minted (``minted`` and the open
     collection's), which a projection reuses in a scope of its own."""
     taken = frozenset(identifiers_in(statement) - minted - open_minted())
-    for select in list(statement.find_all(exp.Select)):  # NOSONAR(S7504) — each rewrite edits the tree being walked
+    # Innermost first: a projection copies its subtree, so a derived table in it is projected before it is copied.
+    for select in reversed(list(statement.find_all(exp.Select))):  # NOSONAR(S7504) — each rewrite edits the tree
         _project_select(select, taken=taken)
     return statement
 

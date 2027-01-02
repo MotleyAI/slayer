@@ -84,6 +84,20 @@ def test_one_call_leaves_no_marked_join_at_any_depth() -> None:
     _hop(_hop(statement, "p"), "s")
 
 
+def test_a_marked_join_inside_a_marked_derived_table_is_projected() -> None:
+    statement = sqlglot.parse_one(
+        "SELECT p.name, SUM(c.amount) FROM charges AS c LEFT JOIN "
+        "(SELECT pl.id, pl.name, s.region FROM plans AS pl LEFT JOIN subs AS s ON pl.sid = s.id) AS p "
+        "ON c.pid = p.id GROUP BY p.name")
+    assert isinstance(statement, exp.Select)
+    derived = statement.args["joins"][0].this
+    mark_untrusted(derived)
+    mark_untrusted(derived.this.args["joins"][0].this)
+    projected = project_untrusted_hops(statement)
+    assert [j.this.alias_or_name for j in projected.find_all(exp.Join) if j.this.meta.get(UNTRUSTED_HOP)] == []
+    _hop(_hop(projected, "p"), "s")
+
+
 def test_a_nested_rank_projection_groups_the_enclosing_grouped_reads() -> None:
     """``st.status`` and ``st.flag`` tell the enclosing body's rows apart, so the nested projection groups them."""
     statement = _projected(_RANKED, "p", "s")
