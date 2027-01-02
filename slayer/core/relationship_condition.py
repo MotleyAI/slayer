@@ -31,7 +31,8 @@ from slayer.core.syntax import (
 
 __all__ = [
     "ConditionRef", "ConditionReading", "IntervalHop", "Side", "condition_reading",
-    "ConditionResolver", "condition_binding", "condition_over_aliases", "condition_resolver", "resolve_condition", "condition_problem", "in_condition_binding", "respelled_condition", "condition_qualifier", "interval_hop", "refuse_stray_as_of", "relationship_problem",
+    "condition_binding", "condition_over_aliases", "condition_problem", "in_condition_binding", "respelled_condition",
+    "condition_qualifier", "interval_hop", "refuse_stray_as_of", "relationship_problem",
 ]
 
 #: The side of a relationship in its declared orientation: the declaring dataset, or its target.
@@ -52,30 +53,6 @@ def condition_binding() -> Generator[None]:
 
 def in_condition_binding() -> bool:
     return _BINDING.get()
-
-
-#: Resolves a relationship's condition for the datasource a statement renders on: ``(relationship, declaring
-#: dataset, target dataset)`` to the relationship carrying its native condition or the error refusing it.
-ConditionResolver = Callable[[DatasetRelationship, SlayerDataset, SlayerDataset], DatasetRelationship]
-_RESOLVER: ContextVar[Optional[ConditionResolver]] = ContextVar("slayer_condition_resolver", default=None)
-
-
-@contextmanager
-def condition_resolver(resolve: ConditionResolver) -> Generator[None]:
-    """Inside the block, a condition not resolved with its dataset is resolved by ``resolve``."""
-    token = _RESOLVER.set(resolve)
-    try:
-        yield
-    finally:
-        _RESOLVER.reset(token)
-
-
-def resolve_condition(
-    relationship: DatasetRelationship, *, declaring: SlayerDataset, target: SlayerDataset,
-) -> Optional[DatasetRelationship]:
-    """``relationship`` resolved by the block's resolver; ``None`` outside one."""
-    resolve = _RESOLVER.get()
-    return resolve(relationship, declaring, target) if resolve is not None else None
 
 
 class ConditionRef(BaseModel):

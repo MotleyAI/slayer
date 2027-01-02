@@ -50,6 +50,7 @@ from slayer.engine.joined import (
     joined_population,
 )
 from slayer.engine.normalization import normalize_query
+from slayer.engine.relationship_conditions import resolved_conditions
 from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, set_repeated
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
@@ -279,9 +280,7 @@ class _StagePlanner:
     def __init__(
         self, *, bundle: ResolvedSourceBundle, outer_variables: Dict[str, Any], time_zone: Optional[str] = None,
     ) -> None:
-        self.bundle = bundle.model_copy(update={"referenced_datasets": [
-            m for m in bundle.referenced_datasets if m.name not in bundle.query_backed
-        ]})
+        self.bundle = _statement_bundle(bundle)
         self.outer_variables = outer_variables
         # The query's zone (its final stage's): every stage without its own takes it (D9).
         self.time_zone = time_zone
@@ -318,6 +317,8 @@ class _StagePlanner:
         datasets = dict(self.bundle.datasets_by_name)
         stages: Dict[str, SlayerDataset] = {}
         for name, schema in self.state.schemas.items():
+            if name in self.bundle.datasets_by_name:
+                raise _two_forms(name)
             cached = self._stage_datasets.get(id(schema))
             if cached is None or cached[1].name != name:
                 built = dataset_from_stage_schema(
@@ -424,7 +425,8 @@ class _StagePlanner:
         spliced = [d for n, d in datasets.items() if n in self.bundle.query_backed]
         extended = apply_query_extensions(query=query, bundle=self.bundle.model_copy(update={
             "referenced_datasets": [*self.bundle.referenced_datasets, *spliced]}))
-        universe = {**{p.name: p for p in self._placeholders()}, **extended.datasets_by_name}
+        universe = _one_form({p.name: p for p in self._placeholders()}, extended.datasets_by_name)
+        operands = _one_form(universe, stages)
         index = sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
         taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays,
                  *relation.aliases()}
@@ -438,7 +440,7 @@ class _StagePlanner:
 
         joined = joined_population(
             relation=relation, name=name, alias_names=alias_name,
-            lookup=lambda operand: stages.get(operand) or universe.get(operand),
+            lookup=operands.get,
             sibling=lambda operand: operand in self.state.schemas, bundle=extended, universe=universe,
             data_source=self.data_source, variables=query.bound_variables, joints=joint_alias_sets(query),
         )
@@ -770,14 +772,14 @@ class _StagePlanner:
         if single:
             if stage_dataset is not None:
                 base = _hosted(base, stage_dataset)
-            return _framed(query=query, bundle=apply_query_extensions(query=query, bundle=base),
-                           placeholders=self._placeholders())
-        return _stage_bundle(
+            return resolved_conditions(_framed(query=query, bundle=apply_query_extensions(query=query, bundle=base),
+                                               placeholders=self._placeholders()))
+        return resolved_conditions(_stage_bundle(
             query=query, bundle=base, stage_schemas=self.state.schemas,
             data_source=self.data_source,
             stage_dataset=stage_dataset or self.bundle.population,
             placeholders=self._placeholders(), reads=self.sibling_reads(query),
-        )
+        ))
 
     def _placeholders(self) -> List[SlayerDataset]:
         return [
@@ -1137,6 +1139,30 @@ def _cells_sources(branch: PlannedRowBranch) -> Set[str]:
         own = b.cells.stage_bundle.population if b.cells.stage_bundle is not None else None
         out |= {own.name} if own is not None else set()
         pending.extend(b.restrict)
+    return out
+
+
+def _statement_bundle(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
+    """``bundle`` holding no query-backed dataset in stored form, its population included: each is read once
+    spliced."""
+    population = bundle.population
+    return bundle.model_copy(update={
+        "population": None if population is not None and population.name in bundle.query_backed else population,
+        "referenced_datasets": [m for m in bundle.referenced_datasets if m.name not in bundle.query_backed]})
+
+
+def _two_forms(name: str) -> RuntimeError:
+    return RuntimeError(f"dataset {name!r} reaches the stage planner in two forms")
+
+
+def _one_form(*maps: Mapping[str, SlayerDataset]) -> Dict[str, SlayerDataset]:
+    """``maps`` merged; a name two of them hold is refused."""
+    out: Dict[str, SlayerDataset] = {}
+    for found in maps:
+        for name, dataset in found.items():
+            if name in out:
+                raise _two_forms(name)
+            out[name] = dataset
     return out
 
 

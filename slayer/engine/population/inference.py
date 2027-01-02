@@ -690,7 +690,8 @@ def _anchor_names(
 async def _classification_scopes(
     *, storage: StorageBackend, data_source: str | None, anchors: set[str]
 ) -> tuple[dict[str, dict[str, SlayerDataset]], dict[str, set[str]]]:
-    """``(datasets-by-name per candidate datasource, datasources per dataset name)``.
+    """``(datasets-by-name per candidate datasource, each query-backed one as its final stage defines it,
+    datasources per dataset name)``.
 
     Candidates are the datasources holding at least one syntactic anchor dataset —
     or just the explicit ``data_source``, which pins scoping before anchor voting.
@@ -706,7 +707,9 @@ async def _classification_scopes(
         )
     scopes: dict[str, dict[str, SlayerDataset]] = {}
     for ds in sorted(candidates):
-        scopes[ds] = {m.name: m for m in all_or_raise(await storage.load_datasets(data_source=ds))}
+        stored = {m.name: m for m in all_or_raise(await storage.load_datasets(data_source=ds))}
+        scopes[ds] = with_query_backed(stored, zones=StageZones()) if any(
+            d.source_queries for d in stored.values()) else stored
     return scopes, ds_by_dataset
 
 

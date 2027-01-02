@@ -22,6 +22,7 @@ from slayer.core.models import (
     SlayerDataset,
     _check_field_metric_namespace,
     _check_relationship_keys,
+    check_range_keys,
 )
 from slayer.core.query import DatasetExtension, JoinedRelation, SlayerQuery, SourceSpec
 from slayer.core.scope import CarriedAlias, DatasetScope, StageDisplay, StageField, StageSchema
@@ -463,6 +464,7 @@ def dataset_from_stage_schema(
         "default_time_dimension": default_time_dimension or schema.default_time_dimension,
         "relationships": [*declared, *carried, *(e.as_relationship() for e in schema.inherited_edges)],
         "filters": list(saved.filters) if saved is not None else [],
+        "range_keys": list(saved.range_keys) if saved is not None else [],
         # A query-backed dataset's metrics are measures over its final stage's rows; a raw-row stage carries its
         # population's.
         "metrics": [*(saved.metrics if saved is not None else []),
@@ -478,6 +480,7 @@ def dataset_from_stage_schema(
         shadowed=frozenset(m.name for m in schema.carried_metrics if m.name in names),
         metrics=frozenset(m.name for m in schema.carried_metrics if m.name), presence=schema.presence,
         columns=frozenset(c.name for c in schema.fields if c.hidden)).with_repeated_rows(schema.repeated)
+    check_range_keys(out)
     return _finished_stage(out, schema=schema, cte=name if sql is None else None)
 
 

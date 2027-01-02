@@ -163,6 +163,7 @@ elaborate→compile and `query_engine.py` orchestrates.
    dataset. [review]
    [enforced: test:tests/test_law_stage_dataset_parity.py]
    [enforced: test:tests/test_law_stage_output_names.py]
+   [enforced: test:tests/test_law_joined_operand_parity.py]
 6. **Phase and stage are properties of the value**: phase (ROW / AGGREGATE /
    POST — when the value exists relative to aggregation) is intrinsic to the
    term; stage (the relation of the emitted statement that computes the value)
