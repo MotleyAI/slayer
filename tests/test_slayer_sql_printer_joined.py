@@ -50,7 +50,7 @@ GOLDENS: dict[str, tuple[Any, str]] = {
             {"type": "inner", "dataset": "dept", "alias": "d", "on": "e.deptno = d.deptno"},
             {"type": "cross", "unnest": "e.tags", "alias": "u", "column": "tag"}]},
          "dimensions": ["d.dname"], "metrics": ["e.emp_count"]},
-        "SELECT d.dname, AGG(e.emp_count) FROM emp AS e JOIN dept AS d ON e.deptno = d.deptno "
+        "SELECT d.dname, e.emp_count FROM emp AS e JOIN dept AS d ON e.deptno = d.deptno "
         "CROSS JOIN UNNEST(e.tags) AS u(tag) GROUP BY 1"),
     "using, the alias left out": (_count(joined("emp", None, join("left", "dept", using=["deptno"]))),
                                   "SELECT AGG(count(*)) FROM emp LEFT JOIN dept USING (deptno)"),
@@ -74,11 +74,11 @@ GOLDENS: dict[str, tuple[Any, str]] = {
         "SELECT DISTINCT emp.ename FROM emp WHERE emp.deptno = 10 QUALIFY rank() OVER (ORDER BY emp.sal DESC) <= 2"),
     "aggregate filters beside a window over aggregates": (
         WINDOW_GROUPS,
-        "SELECT emp.deptno, sum(emp.sal) FROM emp GROUP BY 1 "
-        "QUALIFY sum(emp.sal) < 10000 AND rank() OVER (ORDER BY sum(emp.sal) DESC) = 2"),
+        "SELECT emp.deptno, AGG(sum(emp.sal)) FROM emp GROUP BY 1 "
+        "QUALIFY AGG(sum(emp.sal)) < 10000 AND rank() OVER (ORDER BY AGG(sum(emp.sal)) DESC) = 2"),
     "an aggregation over a joined population": (
         JOINED_AGGREGATIONS,
-        "SELECT e.job, AGG(sum(m.sal)), AGG(m.sum_sal), AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), "
+        "SELECT e.job, AGG(sum(m.sal)), m.sum_sal, AGG(sum(m.sal)) / AGG(count(m.empno)), AGG(count(*)), "
         "sum(AGG(sum(m.sal))) OVER () FROM emp AS e JOIN emp AS m ON e.mgr = m.empno GROUP BY 1 "
         "QUALIFY AGG(sum(m.sal)) > 1000"),
 }
@@ -96,9 +96,8 @@ def test_a_joined_stage_prints_before_the_stage_reading_it() -> None:
     stage = {"name": "s1", "population": joined("emp", "e", join("left", "pet", "p", on="e.empno = p.empno")),
              "dimensions": ["e.deptno"], "metrics": [{"metric": "count(*)", "alias": "n"}]}
     assert_prints([reader, stage, {"population": "s2", "dimensions": ["s2.deptno", "s2.t"]}], (
-        "WITH s1 AS (SELECT e.deptno, AGG(count(*)) AS n FROM emp AS e LEFT JOIN pet AS p ON e.empno = p.empno GROUP BY 1 "
-        "WITH (native_names = TRUE)), s2 AS (SELECT s1.deptno, sum(s1.n) AS t FROM s1 GROUP BY 1 "
-        "WITH (native_names = TRUE)) SELECT DISTINCT s2.deptno, s2.t FROM s2 WITH (native_names = TRUE)"))
+        "WITH s1 AS (SELECT e.deptno, AGG(count(*)) AS n FROM emp AS e LEFT JOIN pet AS p ON e.empno = p.empno GROUP BY 1), "
+        "s2 AS (SELECT s1.deptno, AGG(sum(s1.n)) AS t FROM s1 GROUP BY 1) SELECT DISTINCT s2.deptno, s2.t FROM s2"))
 
 
 def test_a_stage_read_in_a_nested_relation_prints_first() -> None:
@@ -108,9 +107,9 @@ def test_a_stage_read_in_a_nested_relation_prints_first() -> None:
               "metrics": [{"metric": "count(*)", "alias": "t"}]}
     stage = {"name": "s1", "population": "emp", "dimensions": ["emp.empno"]}
     assert_prints([reader, stage, {"population": "s2", "dimensions": ["s2.deptno", "s2.t"]}], (
-        "WITH s1 AS (SELECT DISTINCT emp.empno FROM emp WITH (native_names = TRUE)), s2 AS (SELECT e.deptno, "
+        "WITH s1 AS (SELECT DISTINCT emp.empno FROM emp), s2 AS (SELECT e.deptno, "
         "AGG(count(*)) AS t FROM emp AS e LEFT JOIN (pet AS p JOIN s1 AS x ON p.empno = x.empno) ON e.empno = x.empno "
-        "GROUP BY 1 WITH (native_names = TRUE)) SELECT DISTINCT s2.deptno, s2.t FROM s2 WITH (native_names = TRUE)"))
+        "GROUP BY 1) SELECT DISTINCT s2.deptno, s2.t FROM s2"))
 
 
 # --------------------------------------------------------------------------- #

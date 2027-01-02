@@ -559,8 +559,18 @@ fields:
 
 A bare name such as `amount_sum` reads a column of the query. A path reads a field across a relationship.
 
-SLayer keeps your fields as written. It works out the query's columns again on every save. A field with no
-`expression` is refused, because the columns come from the query.
+SLayer keeps your fields as written. It works out the query's columns again on every save.
+
+To add notes to one of the query's columns, list a field under the column's name with no `expression`:
+
+```yaml
+fields:
+  - {name: customer_id, meta: {provenance: copied}}
+```
+
+The column keeps its type, description, place and keys. You can set `meta`, `ai_context`, `group_labels`,
+`default_aggregation`, `default_time_granularity`, `allowed_aggregations`, `not_null` and `nonportable_extensions`.
+The query sets the rest, such as `datatype`, `label`, `description` and `hidden`, so a save that sets them is refused.
 
 SLayer also works out its keys, so other datasets can join to it:
 
@@ -571,7 +581,7 @@ SLayer also works out its keys, so other datasets can join to it:
 | Returns raw rows of a join | The keys of the aliases that tell its rows apart. A to-one join keeps the first alias's key. |
 
 A key you declare must be one of these. A cast or other expression over a column drops each key that uses it, and so
-does a field of your own that takes the column's name. A join that can repeat rows drops each key that does not tell
+does a field of your own that changes the column. Notes on a column keep its keys. A join that can repeat rows drops each key that does not tell
 its rows apart. The save then says which column or join
 stops a declared key, and in which stage.
 

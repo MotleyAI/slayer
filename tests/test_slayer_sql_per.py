@@ -216,10 +216,17 @@ async def test_excluding_reads_its_keys_alike_over_the_groups_having_keeps(scott
 
 
 @MODULE_LOOP
-@pytest.mark.parametrize("keys", ["d", "nosuch.job", "nosuch || ''"])
+@pytest.mark.parametrize("keys", ["nosuch.job", "nosuch || ''"])
 async def test_an_unbound_excluded_key_is_refused_over_the_groups_having_keeps(scott: SlayerQueryEngine,
                                                                               keys: str) -> None:
     await refused(scott, KEYED.format(keys=keys, having="HAVING COUNT(*) > 0"), COLUMN_ERROR)
+
+
+@MODULE_LOOP
+async def test_an_excluded_select_alias_reads_its_item_over_the_groups_having_keeps(scott: SlayerQueryEngine) -> None:
+    written = result_rows(await run(scott, KEYED.format(keys="deptno", having="HAVING COUNT(*) > 0")))
+    assert written
+    assert result_rows(await run(scott, KEYED.format(keys="d", having="HAVING COUNT(*) > 0"))) == written
 
 
 @MODULE_LOOP

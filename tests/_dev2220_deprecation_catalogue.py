@@ -1294,6 +1294,10 @@ SLAYER_SQL: tuple[Case, ...] = (
          kind="deprecated_input", surfaced=True, check=partial(
              _statements_agree, old="SELECT AGG(s) AS s FROM (SELECT SUM(amount) TO MEASURE AS s FROM orders) AS t",
              new="SELECT AGG(s) AS s FROM (SELECT METRIC(SUM(amount)) AS s FROM orders) AS t")),
+    Case(id="SLayer SQL:native_names", pinned=("slayer/lang/lower.py", "the setting native_names"),
+         surface="SLayer SQL", kind="deprecated_input", surfaced=True, check=partial(
+             _statements_agree, old="SELECT AGG(revenue) AS r FROM orders WITH (native_names = TRUE)",
+             new="SELECT AGG(revenue) AS r FROM orders")),
     Case(id="SLayer SQL:conformance ossie-l2", pinned=("slayer/core/ossie_conformance.py", "conformance"),
          surface="SLayer SQL", kind="deprecated_input", surfaced=True,
          check=partial(_conformance_agrees, old="ossie-l2")),

@@ -32,6 +32,7 @@ from slayer.core import timing
 from slayer.core.enums import DataType
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
+from slayer.lang import deprecated_setting
 from slayer.facade.catalog import FacadeCatalog, RelationSnapshot, read_store
 from slayer.facade.catalog_sql import build_catalog_relations, executor_for
 from slayer.facade.errors import TranslationError
@@ -1082,6 +1083,10 @@ class PgConnection:
                                    message="cached plan must not change result type")
             self._fail_tx()
             return False
+        for warning in response.warnings:
+            if deprecated_setting(warning):
+                self._writer.write(proto.encode_notice_response(code=SQLSTATE_DEPRECATED_FEATURE,
+                                                                message=warning.human_message()))
         if send_row_description:
             self._writer.write(proto.encode_row_description(fields))
         for row in response.data:
