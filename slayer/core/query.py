@@ -843,6 +843,26 @@ def fill_call_parts(text: str) -> tuple[str, str | None] | None:
 _Entry = TypeVar("_Entry", "QueryDimension", "TimeDimension")
 
 
+class ReplacedName(BaseModel):
+    """A name an entry wrote that a step before binding replaced: as ``written``, the ``text`` it reads as now (its
+    ``occurrence`` among the references reading as that text), whether it named a ``model_metric``, and whether it was
+    the ``whole`` entry."""
+
+    model_config = ConfigDict(frozen=True)
+
+    written: str
+    text: str
+    occurrence: int = 0
+    model_metric: bool = False
+    whole: bool = False
+
+
+def noting_replaced(entry: _Entry, *, names: Iterable[ReplacedName]) -> _Entry:
+    """``entry``, a fresh copy, also carrying ``names``."""
+    entry._replaced = (*entry._replaced, *names)
+    return entry
+
+
 def _unfilled_entry(entry: _Entry) -> _Entry:
     """``entry`` written ``fill(k[, V])`` as its ``k``, carrying the fill; else ``entry``."""
     parts = fill_call_parts(entry.field)
@@ -897,6 +917,13 @@ class QueryDimension(QueryInput):
     _written: Written | None = PrivateAttr(default=None)
     # Written ``fill(k[, V])`` and read as ``k`` (``unfilled_query``).
     _fill: DimensionFill | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    # The names a step before binding replaced in ``field``.
+    _replaced: tuple[ReplacedName, ...] = PrivateAttr(default=())
+
+    @property
+    def replaced(self) -> tuple[ReplacedName, ...]:
+        """The names a step before binding replaced in the field, as written."""
+        return self._replaced
 
     @property
     def fill(self) -> DimensionFill | None:
@@ -1075,6 +1102,12 @@ class TimeDimension(QueryInput):
     _template: str | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
     _written: Written | None = PrivateAttr(default=None)
     _fill: DimensionFill | None = PrivateAttr(default=None)  # NOSONAR(S5890) — pydantic PrivateAttr descriptor
+    _replaced: tuple[ReplacedName, ...] = PrivateAttr(default=())
+
+    @property
+    def replaced(self) -> tuple[ReplacedName, ...]:
+        """The names a step before binding replaced in the field, as written."""
+        return self._replaced
 
     @property
     def fill(self) -> DimensionFill | None:
@@ -2127,6 +2160,13 @@ class SlayerQuery(QueryInput):
     @property
     def row_filters(self) -> dict[str, tuple[str, ...]]:
         return self._row_filters
+
+    def with_statement_marks(self, source: "SlayerQuery") -> "SlayerQuery":
+        """A copy marked as ``source`` is as a SLayer SQL statement's query: how its placeholders bind, and whether its
+        column names were added."""
+        out = self.model_copy()
+        out._statement_values, out._added_names = source._statement_values, source._added_names
+        return out
 
     def with_row_filters(self, filters: Mapping[str, Sequence[str]]) -> "SlayerQuery":
         """A copy reading each dataset of ``filters`` under its row filters, beside its own."""

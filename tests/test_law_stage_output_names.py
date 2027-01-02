@@ -12,7 +12,9 @@ import pytest
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery, query_list_entry
 from slayer.engine.legacy_references import anchor_names, stage_renames
-from slayer.engine.population.stage_reading import _declared_path, _read, final_stage_names, read_stage, stage_names
+from slayer.engine.population.stage_reading import (
+    StageZones, _declared_path, _read, final_stage_names, read_stage, stage_names,
+)
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import StorageCatalog
 from slayer.storage.qualified_references import _population_names
@@ -223,7 +225,7 @@ async def test_the_slayer_sql_catalog_reads_stage_columns_over_its_datasets(name
     catalog = StorageCatalog(namer.storage)
     model = next(m for m in await catalog.models() if "hop" in m.datasets)
     assert _HOP in (await catalog.dataset(model=model, name="hop")).fields
-    assert _HOP in catalog.stage_columns(stage, stages=[])
+    assert _HOP in await catalog.stage_columns(stage, stages=[])
 
 
 async def test_legacy_anchors_read_a_stage_population_over_its_datasets(namer: SlayerQueryEngine) -> None:
@@ -295,7 +297,7 @@ async def test_the_catalog_reads_a_subquery_over_an_earlier_stage(engine: Slayer
     catalog = StorageCatalog(engine.storage)
     model = next(m for m in await catalog.models() if "orders" in m.datasets)
     await catalog.dataset(model=model, name="orders")
-    assert catalog.stage_columns(S2_OVER_S1, stages=[S1_UPPER]) == _OVER_NAMES
+    assert await catalog.stage_columns(S2_OVER_S1, stages=[S1_UPPER]) == _OVER_NAMES
 
 
 _NESTED_SET: list[dict[str, Any]] = [
@@ -384,7 +386,8 @@ async def test_a_set_query_reads_case_differing_input_names_as_compiled(engine: 
 
 def test_a_repeated_dimension_keeps_each_pass_through_on_its_own_field() -> None:
     stage = SlayerQuery.model_validate(_orders(dimensions=["orders.STATUS", "orders.status", "orders.customer_id"]))
-    reading = _read(read_stage("s", stage=stage, named={}, displays={}), datasets=DATASETS, data_source="test")
+    reading = _read(read_stage("s", stage=stage, named={}, displays={}), datasets=DATASETS, data_source="test",
+                    zones=StageZones())
     assert set(reading.passes) == {("status", (), "status"), ("customer_id", (), "customer_id")}
 
 

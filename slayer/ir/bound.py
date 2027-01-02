@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,6 +50,26 @@ class BoundExpr(BaseModel):
     @property
     def phase(self) -> Phase:
         return self.value_key.phase
+
+
+class NameKind(StrEnum):
+    """What a reference resolved to."""
+
+    DATASET_METRIC = "dataset_metric"
+    MODEL_METRIC = "model_metric"
+    METRIC_ALIAS = "metric_alias"
+
+
+class NameRead(BaseModel):
+    """A reference that resolved to a metric or to a metric entry's alias: its ``spelling`` as written, the ``key`` it
+    bound to, and whether it is the ``whole`` entry."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    spelling: str
+    kind: NameKind
+    key: ValueKey
+    whole: bool = False
 
 
 class BoundTimeDimension(BaseModel):

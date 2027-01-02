@@ -16,6 +16,7 @@ from slayer.core.keys import (
 )
 from slayer.core.models import (
     DatasetField, DatasetMetric, DatasetRelationship, JoinedColumns, RowRepetition, RelationshipOrigin, SlayerDataset,
+    is_key_set_unique,
 )
 from slayer.core.minting import mint
 from slayer.core.names import match_name, quoted_name
@@ -30,6 +31,7 @@ from slayer.core.syntax import (
 from slayer.engine.binding import bind_expr
 from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.stage_edges import alias_edges
+from slayer.engine.stage_keys import cell_keys
 from slayer.ir.planned import (
     JoinedList, JoinedOperand, JoinedStep, JoinedTree, PlannedAliasRelation, PlannedJoinedRelation, PlannedQuery,
 )
@@ -352,49 +354,62 @@ def _written_steps(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, s
 def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping[str, SlayerDataset],
                 columns: Mapping[str, JoinedColumns]) -> RowRepetition:
     """Which aliases' rows the joins of ``tree`` may repeat: an alias is matched at most once by the aliases whose
-    values its join condition equates with every field of one of its keys (semantics Axiom 1)."""
+    values its join condition equates with every field of one of its keys (semantics Axiom 1); with each alias's cell
+    keys and each outer join's padding, for the keys a stage over it derives."""
     owner: Dict[str, Tuple[str, Optional[str]]] = {c: (a, f) for a, held in columns.items()
                                                    for f, c in held.fields.items()}
     owner.update({held.identity: (a, None) for a, held in columns.items()})
-    rules: List[Tuple[str, FrozenSet[str]]] = [(a, frozenset()) for a in columns if operands[a].singleton]
+    rules: List[Tuple[str, FrozenSet[str], bool]] = [(a, frozenset(), True) for a in columns if operands[a].singleton]
     equated: Dict[str, Dict[str, List[FrozenSet[str]]]] = {}
     padded = _padded(tree)
     for step in _steps(tree):
         if isinstance(step.right, JoinedOperand) and step.right.unnest is not None:
             parent = owner.get(step.right.unnest.parent)
             if parent is not None:
-                rules.append((parent[0], frozenset({step.right.alias})))
+                rules.append((parent[0], frozenset({step.right.alias}), True))
         for conjunct in split_top_level_and(step.condition) if step.condition is not None else []:
             _equated(conjunct, owner=owner, operands=operands, padded=padded, into=equated)
     for alias, fields in equated.items():
-        rules.extend((alias, by) for by in _keyed_by(operands[alias], fields=fields))
-    return RowRepetition(aliases=tuple(columns), rules=tuple(rules), joins=_written_steps(relation, {}))
+        rules.extend((alias, by, trusted) for by, trusted in _keyed_by(operands[alias], fields=fields))
+    plain = tuple(dict.fromkeys((a, by) for a, by, _ in rules))
+    return RowRepetition(aliases=tuple(columns), rules=plain, joins=_written_steps(relation, {}),
+                         trusted_rules=tuple(dict.fromkeys((a, by) for a, by, t in rules if t)),
+                         padding=tuple(_padding(tree)), keys={a: cell_keys(operands[a]) for a in columns})
 
 
-def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, List[FrozenSet[str]]]) -> List[FrozenSet[str]]:
+def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, List[FrozenSet[str]]]) -> List[Tuple[FrozenSet[str], bool]]:
     """For each key of ``operand`` whose every field is equated (``fields``: field to each alias set it is equated
-    with), each alias set that pins it: one equation per field."""
-    out: List[FrozenSet[str]] = []
+    with), each alias set that pins it, with whether that key is trusted: one equation per field."""
+    out: Dict[FrozenSet[str], bool] = {}
+    trusted = operand.trusted_keys
     for key in [operand.primary_key, *operand.unique_keys, *operand.constructed_keys]:
         if key and all(f in fields for f in key):
-            out.extend(frozenset().union(*pick) for pick in itertools.product(*(fields[f] for f in key)))
-    return list(dict.fromkeys(out))
+            sure = is_key_set_unique(key_fields=list(key), unique_key_sets=trusted)
+            for pick in itertools.product(*(fields[f] for f in key)):
+                by = frozenset().union(*pick)
+                out[by] = out.get(by, False) or sure
+    return list(out.items())
 
 
-def _padded(tree: JoinedTree) -> Set[str]:
-    """The aliases an outer join of ``tree`` may null-pad."""
-    out: Set[str] = set()
+def _padding(tree: JoinedTree) -> List[Tuple[FrozenSet[str], FrozenSet[str]]]:
+    """Each outer join of ``tree``'s ``(kept, padded)`` aliases, a nested tree's own included."""
+    out: List[Tuple[FrozenSet[str], FrozenSet[str]]] = []
     seen = [tree.first.alias]
     for step in tree.steps:
         right = [o.alias for o in step.right.operands()] if isinstance(step.right, JoinedTree) else [step.right.alias]
         if isinstance(step.right, JoinedTree):
-            out |= _padded(step.right)
+            out.extend(_padding(step.right))
         if step.type in ("left", "full"):
-            out.update(right)
+            out.append((frozenset(seen), frozenset(right)))
         if step.type in ("right", "full"):
-            out.update(seen)
+            out.append((frozenset(right), frozenset(seen)))
         seen.extend(right)
     return out
+
+
+def _padded(tree: JoinedTree) -> Set[str]:
+    """The aliases an outer join of ``tree`` may null-pad."""
+    return {a for _, padded in _padding(tree) for a in padded}
 
 
 def _steps(tree: JoinedTree) -> List[JoinedStep]:

@@ -193,9 +193,11 @@ class _Restaging:
                                                        "filter": self.split(function.filter, like=like)})
             else:
                 function = self.split(function, like=like)
-            partition = self.excluded(tree.partition, like=like) if tree.excluding else tree.partition
+            # A select alias in a window's keys reads its item (lang/relations).
+            partition, order = self.aliased(tree.partition), self.aliased(tree.order)
+            partition = self.excluded(partition, like=like) if tree.excluding else partition
             return tree.model_copy(update={"function": function, "partition": self.split(partition, like=like),
-                                           "order": self.split(tree.order, like=like), "excluding": False})
+                                           "order": self.split(order, like=like), "excluding": False})
         if isinstance(tree, (AggCall, AggOf, TransformCall, Ref, DottedRef, *SUBQUERY_NODES)):
             return self.ref(self.leaf(tree, like=like))
         if isinstance(tree, (tuple, list)):
@@ -214,7 +216,7 @@ class _Restaging:
                 grain.append(key)
         for key in keys:
             self.leaf(AggCall(source=key, agg="count"), like=like)
-        kept = [g for g in grain if not any(_same_key(g, k) for k in keys)]
+        kept = [g for g in grain if not any(_same_key(g, k) or _same_key(self.aliased(g), k) for k in keys)]
         flags = [AggCall(source=g, agg="GROUPING") for g in grain] if len(sets) > 1 else []
         return (*flags, *kept)
 

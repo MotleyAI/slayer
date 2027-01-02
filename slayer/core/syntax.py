@@ -155,9 +155,9 @@ class Positional(_BaseNode):
 
 
 class TupleLit(_BaseNode):
-    """Literal-only list RHS for ``IN`` / ``NOT IN``."""
+    """Literal-only list RHS for ``IN`` / ``NOT IN``; in a statement a placeholder may stand for one item."""
 
-    elements: Tuple[Literal | TemporalLiteral, ...]
+    elements: Tuple[Literal | TemporalLiteral | Placeholder, ...]
 
 
 class ArrayLit(_BaseNode):
@@ -1913,6 +1913,9 @@ def _in_rhs_elements(items: List[Any]) -> TupleLit | _ListItems:
             )
         return _ListItems(items)
     elements = [_in_scalar_item(item) for item in items]
+    if _STATE.statement and len(elements) > 1 and not any(isinstance(item, Positional) for item in elements):
+        # A statement's placeholder stands for one item of the list, bound as a native query's is.
+        return TupleLit(elements=tuple(cast(Literal | TemporalLiteral | Placeholder, item) for item in elements))
     if any(isinstance(item, (Placeholder, Positional)) for item in elements):
         # Each variable's value decides once bound whether its item is a list or a scalar.
         return _ListItems(elements)
@@ -2417,6 +2420,72 @@ def binds_in_strings(text: str) -> bool:
     return escaped or _bound_strings(text) != text
 
 
+_IN_STRING = re.compile(r"\{\{|\}\}|\{(" + _VAR_NAME + r")\}")
+_INTERVAL_COUNT = re.compile(r"INTERVAL\s*'\{(" + _VAR_NAME + r")\}'\s*([A-Za-z]+)", re.IGNORECASE)
+
+
+def _interval_counted(text: str) -> str:
+    """``text`` with each interval count ``INTERVAL '{n}' unit`` written in code as ``{n} * INTERVAL '1 unit'``; one
+    inside a quoted identifier or a comment stays as written."""
+    regions = _regions(text)
+
+    def counted(m: "re.Match[str]") -> str:
+        inside = next((r for r in regions if r.start <= m.start() < r.end), None)
+        if inside is not None and inside.kind != "code":
+            return m.group(0)
+        return f"{{{m.group(1)}}} * INTERVAL '1 {m.group(2)}'"
+
+    return _INTERVAL_COUNT.sub(counted, text)
+
+
+def statement_parameters(text: str) -> str:
+    """Native ``text`` as a statement spells it: each ``{name}`` inside a string literal a parameter — the literal
+    holding only it as ``{name}``, a longer one a concatenation — and each doubled brace one brace; an interval count
+    ``INTERVAL '{n}' unit`` as ``{n} * INTERVAL '1 unit'``."""
+    text = _interval_counted(text)
+    out, at = [], 0
+    for region in (r for r in _regions(text) if r.kind == "string"):
+        out.append(text[at:region.start])
+        out.append(_string_parameters(text[region.start + 1:region.end - 1].replace("''", "'")))
+        at = region.end
+    return "".join([*out, text[at:]])
+
+
+def _string_parameters(value: str) -> str:
+    """String literal ``value`` (unquoted) as a statement spells it."""
+    pieces: List[str] = []
+    chunk, at = [], 0
+    for m in _IN_STRING.finditer(value):
+        chunk.append(value[at:m.start()])
+        at = m.end()
+        if m.group(1) is None:
+            chunk.append(m.group(0)[0])
+            continue
+        if "".join(chunk):
+            pieces.append(_quoted_text("".join(chunk)))
+        chunk = []
+        pieces.append(f"{{{m.group(1)}}}")
+    rest = "".join([*chunk, value[at:]])
+    if rest or not pieces:
+        pieces.append(_quoted_text(rest))
+    return " || ".join(pieces)
+
+
+def _quoted_text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def statement_expression(text: str) -> Optional[ParsedExpr]:
+    """``text`` read as one expression of a statement; ``None`` when it is not one."""
+    try:
+        statement = parse_statement("SELECT " + text)
+    except SlayerSqlSyntaxError:
+        return None
+    body = statement.body if isinstance(statement, SqlQuery) else None
+    item = body.items[0] if isinstance(body, SqlSelect) and len(body.items) == 1 else None
+    return item.expr.tree if item is not None and item.expr is not None else None
+
+
 def parse_template(text: str) -> ParsedExpr:
     """``parse_expr`` of ``text`` before its string-literal variables are bound: the shape binding parses."""
     return parse_expr(_bound_strings(text))
@@ -2438,6 +2507,23 @@ def string_variable_names(text: str) -> List[str]:
         if in_string and re.fullmatch(_VAR_NAME, m.group(1)):
             names[m.group(1)] = None
     return list(names)
+
+
+def bare_variable_names(text: str) -> List[str]:
+    """The variables binding ``text`` looks up outside a string literal, in text order."""
+    names: Dict[str, None] = {}
+    for m, in_string in _lookups(text, [r for r in _regions(text) if r.kind in _BINDING_KINDS]):
+        if not in_string and re.fullmatch(_VAR_NAME, m.group(1)):
+            names[m.group(1)] = None
+    return list(names)
+
+
+def text_variable_names(texts: Sequence[str]) -> List[str]:
+    """The variables ``texts`` look up only inside string literals that their statement spelling
+    (``statement_parameters``) keeps as text: an interval count is a number."""
+    counted = [_interval_counted(t) for t in texts]
+    bare = {n for t in counted for n in bare_variable_names(t)}
+    return list(dict.fromkeys(n for t in counted for n in string_variable_names(t) if n not in bare))
 
 
 def look_alike_names(value: str) -> List[str]:
@@ -3664,7 +3750,9 @@ def _date_args(*, name: str, args: Tuple[Any, ...], original: str) -> Tuple[Any,
     if unit is not None and unit[0] < len(out):
         pos, vocab = unit
         words = tuple(v.value for v in vocab)
-        out[pos] = Literal(value=_unit_word(out[pos], name=name, words=words, original=original))
+        # A statement's placeholder stands where the unit literal does, read as that unit once bound.
+        if not (_STATE.statement and isinstance(out[pos], Placeholder)):
+            out[pos] = Literal(value=_unit_word(out[pos], name=name, words=words, original=original))
     count_pos = _COUNT_ARG.get(name)
     if count_pos is not None and count_pos < len(out):
         out[count_pos] = _folded(out[count_pos])
@@ -3693,6 +3781,19 @@ def _unit_word(arg: Any, *, name: str, words: Tuple[str, ...], original: str) ->
             f"{arg.value!r}; accepted: {accepted}."
         )
     return word
+
+
+def unit_problem(name: str, value: Any) -> Optional[str]:
+    """Why ``value`` is no unit (or ``date_part`` part) of date scalar ``name``; ``None`` when it is one."""
+    unit = DATE_UNIT_ARGS.get(name)
+    if unit is None:
+        return None
+    try:
+        _unit_word(Literal(value=value) if isinstance(value, str) else value, name=name,
+                   words=tuple(v.value for v in unit[1]), original=name)
+    except ValueError as problem:
+        return str(problem).split(": ", 1)[-1]
+    return None
 
 
 def _part_word(value: str, *, original: str) -> str:
@@ -6949,7 +7050,7 @@ __all__ = [
     "BoundVariable", "Placeholder", "Ref", "ScalarCall", "StarSource", "TemporalLiteral", "TransformCall", "TupleLit", "UnaryOp",
     "CallSpan", "DateTrunc", "MappingExpression", "NamedArg", "DATE_TRUNC_FORM", "call_spans", "legacy_spans",
     "parse_mapping_expression", "MappedValue", "mapped_value", "RequiresReading", "read_requires",
-    "aggregation_reading", "bind_variables", "call_keywords", "call_source", "canonical_metric_text",
+    "aggregation_reading", "bind_variables", "statement_expression", "statement_parameters", "call_keywords", "call_source", "canonical_metric_text",
     "classify_arguments", "colon_twin", "comparison_hint",
     "bare_literal_text", "dataset_star_of", "dotted_quoting", "drop_root_hop", "drop_root_qualifier", "has_bindings", "keyword_spelling", "leaf_quoted",
     "map_refs", "metric_dependency_problems", "metric_text_at_path", "onto_path",
@@ -6957,6 +7058,7 @@ __all__ = [
     "parse_bound_expr", "parse_expr", "parse_template", "placeholder_names", "positional_hint", "referenced_paths",
     "ref_text", "respell_portable", "respell_references", "rewrite_colon_spans", "root_relative", "split_entity_agg_ref", "StringLiteralSpan",
     "string_literal_spans", "text_paths", "text_references", "unknown_call_hint", "unknown_calls",
-    "unknown_calls_reason", "value_text", "variable_names",
+    "unknown_calls_reason", "value_text", "variable_names", "bare_variable_names", "string_variable_names",
+    "text_variable_names",
     "walk_parsed", "walk_parsed_refs", "wildcard_ref",
 ]

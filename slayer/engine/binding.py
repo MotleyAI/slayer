@@ -198,7 +198,7 @@ from slayer.sql.dialects.base import LIBRARY_FUNCTIONS, is_list_fn, require_libr
 from slayer.sql.naming import identity_token
 from slayer.sql.sql_expr import build_cast_type, cast_slayer_type, native_json_type
 from slayer.sql.sql_template import SqlTemplateError, aggregation_reads
-from slayer.ir.bound import BoundExpr, BoundFilter, BoundTimeDimension
+from slayer.ir.bound import BoundExpr, BoundFilter, BoundTimeDimension, NameKind, NameRead
 from slayer.core.models import DatasetField
 from slayer.core.models import DatasetMetric
 
@@ -210,6 +210,7 @@ __all__ = [
     "bind_time_dimension",
     "bind_dataset_dimension",
     "collect_bind_records",
+    "collect_name_reads",
     "or_bare_dataset",
     "dataset_star_spellings",
     "deferring_routes",
@@ -226,11 +227,20 @@ class QueryNames(BaseModel):
     declared: Tuple[Tuple[Tuple[str, ...], str, ValueKey], ...] = ()
     #: The dataset the values are keyed from; a reader framed on another dataset reads them through it.
     frame: Optional[str] = None
+    #: The names metric entries declare.
+    metrics: frozenset[Tuple[str, ...]] = frozenset()
 
-    def with_entry(self, names: Sequence[Tuple[str, ...] | str], *, entry: str, value: ValueKey) -> "QueryNames":
-        """These names with ``names`` (each its segments, a string one name) declared by ``entry``."""
+    def with_entry(self, names: Sequence[Tuple[str, ...] | str], *, entry: str, value: ValueKey,
+                   metric: bool = False) -> "QueryNames":
+        """These names with ``names`` (each its segments, a string one name) declared by ``entry``, a ``metric`` entry
+        or another."""
         segments = [n if isinstance(n, tuple) else (n,) for n in names]
-        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in segments))})
+        return self.model_copy(update={"declared": (*self.declared, *((n, entry, value) for n in segments)),
+                                       "metrics": self.metrics | set(segments) if metric else self.metrics})
+
+    def reads_metric(self, parts: Sequence[str], *, quoted: Sequence[bool]) -> bool:
+        """Whether the name ``parts`` is one a metric entry declares."""
+        return match_path(parts=parts, declared=[n for n, _, _ in self.declared], quoted=quoted) in self.metrics
 
     def read(self, parts: Sequence[str], *, quoted: Sequence[bool]) -> Optional[ValueKey]:
         """The value the name ``parts`` reads, else ``None``; a name two entries with different values declare is
@@ -283,6 +293,23 @@ def collect_bind_records() -> Generator[BindRecords, None, None]:
         yield records
     finally:
         _bind_records.reset(token)
+
+
+_name_reads: ContextVar[Optional[List[NameRead]]] = ContextVar("slayer_name_reads", default=None)
+#: Set by the reference being read once it resolves to a saved metric.
+_read_saved_metric: ContextVar[Optional[List[bool]]] = ContextVar("slayer_read_saved_metric", default=None)
+
+
+@contextmanager
+def collect_name_reads() -> Generator[List[NameRead], None, None]:
+    """Collect, in written order, each reference bound in the block that resolved to a saved metric or to a metric
+    entry's alias."""
+    reads: List[NameRead] = []
+    token = _name_reads.set(reads)
+    try:
+        yield reads
+    finally:
+        _name_reads.reset(token)
 
 
 _unrouted: ContextVar[Optional[Dict[ValueKey, UnresolvableDimensionRelationshipError]]] = ContextVar(
@@ -476,24 +503,46 @@ def _named_or_resolved(
     resolve: Callable[[], ValueKey],
 ) -> ValueKey:
     """``parsed`` read as a name of the query, else ``resolve()``; a dotted name reads a field or dataset metric first,
-    then a derived result key (queries/references › A bare name is a metric)."""
+    then a derived result key (queries/references › A bare name is a metric). A read of a saved metric or of a metric
+    entry's alias is noted (``collect_name_reads``)."""
+    reads = _name_reads.get()
+    if reads is None:
+        return _name_or_resolved(parsed=parsed, names=names, scope=scope, bundle=bundle, resolve=resolve)[0]
+    saved: List[bool] = []
+    token = _read_saved_metric.set(saved)
+    try:
+        key, alias = _name_or_resolved(parsed=parsed, names=names, scope=scope, bundle=bundle, resolve=resolve)
+    finally:
+        _read_saved_metric.reset(token)
+    if alias or saved:
+        reads.append(NameRead(spelling=canonical_metric_text(parsed), key=key,
+                              kind=NameKind.METRIC_ALIAS if alias else NameKind.DATASET_METRIC))
+    return key
+
+
+def _name_or_resolved(
+    parsed: Ref | DottedRef, *, names: Optional[QueryNames], scope: DatasetScope, bundle: ResolvedSourceBundle,
+    resolve: Callable[[], ValueKey],
+) -> Tuple[ValueKey, bool]:
+    """The key ``parsed`` reads, and whether it read a metric entry's alias."""
     if names is None:
-        return resolve()
+        return resolve(), False
     parts, quoted = ((parsed.name,), (parsed.quoted,)) if isinstance(parsed, Ref) else (
         parsed.parts, dotted_quoting(parsed))
 
-    def named() -> Optional[ValueKey]:
-        return _name_read(names, parts=parts, quoted=quoted, scope=scope, bundle=bundle)
+    def named() -> Optional[Tuple[ValueKey, bool]]:
+        value = _name_read(names, parts=parts, quoted=quoted, scope=scope, bundle=bundle)
+        return None if value is None else (value, names.reads_metric(parts=parts, quoted=quoted))
 
-    if isinstance(parsed, Ref) and (value := named()) is not None:
-        return value
+    if isinstance(parsed, Ref) and (found := named()) is not None:
+        return found
     try:
-        return resolve()
+        return resolve(), False
     except (UnknownReferenceError, UnresolvableDimensionRelationshipError):
-        value = named() if isinstance(parsed, DottedRef) else None
-        if value is None:
+        found = named() if isinstance(parsed, DottedRef) else None
+        if found is None:
             raise
-        return value
+        return found
 
 
 def _name_read(
@@ -1139,6 +1188,15 @@ def _time_point_comparison(
     return None
 
 
+def _in_item(elt: Literal | TemporalLiteral | Placeholder, *, parsed: Cmp) -> LiteralKey:
+    """One item of the ``IN`` list of ``parsed``; an unsubstituted ``{name}`` is refused."""
+    if isinstance(elt, Placeholder):
+        raise UnresolvedPlaceholderError(name=elt.name, expression=canonical_metric_text(parsed))
+    if isinstance(elt, TemporalLiteral):
+        return LiteralKey(value=_temporal_literal_value(elt))
+    return LiteralKey(value=normalize_scalar(elt.value))
+
+
 def _bind_in(
     parsed: Cmp,
     *,
@@ -1170,11 +1228,7 @@ def _bind_in(
             f"{type(parsed.right).__name__}."
         )
     field = _bind(parsed.left, **ctx)
-    values = tuple(
-        LiteralKey(value=_temporal_literal_value(elt) if isinstance(elt, TemporalLiteral)
-                   else normalize_scalar(elt.value))
-        for elt in parsed.right.elements
-    )
+    values = tuple(_in_item(elt, parsed=parsed) for elt in parsed.right.elements)
     # SQL three-valued logic makes NULL in the list a silent trap:
     # ``col NOT IN (a, NULL)`` is NULL for every row (zero rows returned).
     if any(v.value is None for v in values):
@@ -1992,6 +2046,18 @@ def _metric_descent(metric: DatasetMetric, *, terminal_dataset: SlayerDataset,
     return child
 
 
+def _note_saved_metric_read(metric: DatasetMetric, *, dataset: str, written: bool) -> None:
+    """Record a read of the saved ``metric`` of ``dataset``, ``written`` when the reference itself names it."""
+    assert metric.name is not None  # a saved metric is named
+    reading = _read_saved_metric.get()
+    if reading is not None and written:
+        reading.append(True)
+    records = _bind_records.get()
+    if records is not None:
+        records.metrics[(dataset, metric.name)] = None
+    record_metric_read(metric)
+
+
 def _resolve_saved_metric(
     *,
     metric: DatasetMetric,
@@ -2008,10 +2074,7 @@ def _resolve_saved_metric(
     Axiom 2.6), any other reference through ``host_path``."""
     child = _metric_descent(metric, terminal_dataset=terminal_dataset, metric_ctx=metric_ctx)
     assert metric.name is not None  # a saved metric is named
-    records = _bind_records.get()
-    if records is not None:
-        records.metrics[(terminal_dataset.name, metric.name)] = None
-    record_metric_read(metric)
+    _note_saved_metric_read(metric=metric, dataset=terminal_dataset.name, written=not metric_ctx.chain)
     parsed = parse_bound_expr(metric.text, metric.bound_variables)
     _reject_placeholders(parsed, text=metric.text)
     presence = terminal_dataset.presence if terminal_dataset.counts_present_rows(metric.name) else None
@@ -2688,10 +2751,15 @@ def _bind_filtered_term(
     """``E FILTER (WHERE c)``: ``E`` with ``c``, bound where the clause is written, on every aggregation inside it
     that reads rows; an aggregation over cells takes none, its operand in turn."""
     condition = _row_condition(parsed.condition, scope=scope, bundle=bundle, metric_ctx=metric_ctx, names=names)
+    reads = _name_reads.get()
+    noted = len(reads or ())
     operand = _bind(parsed.operand, scope=scope, bundle=bundle, in_filter=in_filter, names=names,
                     metric_ctx=metric_ctx)
     filtered = _FilterDistribution(condition=condition, writer=scope.population, bundle=bundle)
     key = filtered.visit(operand)
+    if reads is not None:
+        # A name read under the clause holds the key the clause leaves it.
+        reads[noted:] = [r.model_copy(update={"key": filtered.model_copy().visit(r.key)}) for r in reads[noted:]]
     if not filtered.applied:
         raise _filter_error(f"applies only to a term holding an aggregation over rows; "
                             f"`{canonical_metric_text(parsed.operand)}` holds none.")

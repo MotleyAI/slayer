@@ -76,9 +76,9 @@ The response has a `repeated_rows` warning for `summed`. It names the join that 
 matches at most one row, such as a join to a primary key. Add `WITH (to_many_handling = 'error')` to refuse the
 statement instead.
 
-A path can reach many rows, such as `c.orders.amount` for a `customers c` table. Over a join, write
-`AGG(SUM(c.orders.amount))` to add them up. You can also add `CROSS JOIN UNNEST(c.orders) AS o` and write
-`SUM(o.amount)`. A plain `SUM(c.orders.amount)` over a join is refused.
+A path reads another dataset's rows, such as `c.orders.amount` for a `customers c` table. An aggregate over it goes
+inside `AGG`: `AGG(SUM(c.orders.amount))` adds each order once. You can also add `CROSS JOIN UNNEST(c.orders) AS o`
+and write `SUM(o.amount)`. A plain `SUM(c.orders.amount)` is refused, with or without a join.
 
 ### Totals with `ROLLUP`
 
@@ -177,6 +177,9 @@ statement becomes, and the statement as you wrote it beside it.
 
 - A saved statement cannot hold `$1` or `?`: write the value in, or use a `{name}` variable.
 - A memory holds one query: a `SELECT` without CTEs or `UNION`. A dataset takes CTEs as its stages.
+- A dataset keeps the keys its statement keeps. `SELECT c.month, c.region, c.target FROM cells c` keeps the key
+  `[month, region]` of `cells`. A `LEFT JOIN` to a CTE grouped by those columns keeps it too. See
+  [query-backed datasets](../concepts/datasets.md#query-backed-datasets).
 - An MCP server started with `--flavor sql` shows a saved statement in `inspect` and `search` exactly as written.
   A query saved as JSON is shown as the statement it reads as, or as JSON when it has no statement form.
 - The JSON query is what runs. When the statement no longer converts to it, for example after a dataset it reads
@@ -215,7 +218,8 @@ The Python client sends a `date`, `time`, `datetime` or `Decimal` as its typed v
 | `"Custom SQL Query"` | A quoted name, for an alias with any characters. |
 | `AS limit` | After `AS`, any keyword but `with` is an alias. Read it back in quotes: `ORDER BY "limit"`. |
 
-A dataset outside any named semantic model is in a model named after its datasource.
+A name that starts with an alias or table of `FROM`, or is a column of one, reads as in SQL. Any other name reads as
+in a JSON query. A dataset outside any named semantic model is in a model named after its datasource.
 
 ### Measures
 
@@ -225,8 +229,8 @@ A dataset outside any named semantic model is in a model named after its datasou
 | `AGG(m) FILTER (WHERE …)` | Computes it over the rows that pass the condition. Not under `ossie`. |
 | `METRIC(<aggregate>) AS name` | Makes a measure in a subquery or CTE, from aggregates or `AGG` calls. |
 | `GROUP BY ALL` | Groups by every select item that is not a measure or an aggregate. |
-| `AGG(<aggregate>)` | Over a join, counts each row of the tables the aggregate reads once: `AGG(SUM(o.order_total))`. Not under `ossie`. |
-| `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the joined rows. A sum, count or average over rows a join may repeat gets a `repeated_rows` warning. |
+| `AGG(<aggregate>)` | Counts each row of the datasets the aggregate reads once, over a join or a path: `AGG(SUM(o.order_total))`. Not under `ossie`. |
+| `SUM(x)`, `COUNT(*)` and other aggregates | Work as in SQL, over the rows of `FROM`. A sum, count or average over rows a join may repeat gets a `repeated_rows` warning. One over a path is refused: write it inside `AGG`. |
 | `AVG(SUM(x))`, `MAX(AGG(m))` | An aggregate over aggregates: the inner value per group, then the outer over those. Not under `ossie`. |
 
 `AGG` takes a measure or an aggregate, not a field. Write `AGG(a) + AGG(b)`, not `AGG(a + b)`. A measure keeps its meaning through
@@ -292,7 +296,9 @@ Flight SQL with a header. The shortcuts under `slayer`:
 | A select alias in `WHERE` or `HAVING` | The aliased item. |
 | Paths, `count(orders.*)`, `{variables}`, query functions, window functions, model metrics | As in a JSON query. |
 | An aggregate with `partition_by=` | A value per row. |
+| An aggregate of `partition_by=` values, named in `GROUP BY` | A grouping key. |
 | A metric whose formula has no aggregate | A value per row. |
+| Two unaliased CTE columns with one name, such as `orders.id` and `customers.id` | Each named as a JSON query names it: `s.id` and `s.customers__id`. |
 | A statement without `FROM` | A query with no population. |
 
 ### Extensions
@@ -311,8 +317,8 @@ Extensions say what a JSON query can say and plain SQL cannot. They work under `
 | `to_many_handling` | `associate` or `error`. |
 | `variables` | Values for `{names}`, such as `variables = (floor = 50)`. |
 | `population_inferred` | As in a JSON query. |
-| `ontology` | Reads names as [concepts](../concepts/ontologies.md#queries-by-concept). Needs `native_names = TRUE`. |
-| `native_names` | `TRUE` reads every name as a JSON query does, with the `FROM` dataset as the population. |
+| `ontology` | Reads names as [concepts](../concepts/ontologies.md#queries-by-concept). |
+| `native_names` | Deprecated, with no effect, until 3.0. A warning names what it used to change and how to write that. |
 
 **Item metadata.** `WITH (…)` after a select item's alias.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import warnings as _python_warnings
 from collections.abc import Generator
 from contextvars import ContextVar
@@ -17,6 +18,8 @@ from slayer.core.errors import (
     StatementMismatchError, SubqueryCardinalityError, UnstorableStatementError,
 )
 from slayer.core.field_expression import portable_text
+from slayer.core.keys import AggregateKey, TransformKey, walk_value_keys
+from slayer.core.minting import mint
 from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
 from slayer.core.deprecation import outside_stacklevel
@@ -31,11 +34,12 @@ from slayer.core.syntax import (
     DottedRef, SqlDescribe, SqlQuery, bind_positionals, canonical_metric_text, parse_statement,
     positional_uses, unbound_positionals,
 )
-from slayer.engine.binding import callable_names, unknown_function_error
+from slayer.engine.binding import bind_dataset_expression, callable_names, unknown_function_error
 from slayer.engine.extensions import naming_datasets
-from slayer.engine.legacy_references import qualified_input
+from slayer.engine.legacy_references import qualified_input, stage_naming_datasets
 from slayer.engine.population.stage_reading import final_stage_names, stage_names
 from slayer.ir.source_bundle import apply_extension_overlay
+from slayer.sql.dialects import dialect_for_ds_type
 from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
@@ -49,6 +53,10 @@ if TYPE_CHECKING:
     from slayer.storage.base import StorageBackend
 
 
+#: The calls writing a sort key's direction in an ``order_by=`` argument.
+_SORT_KEYS = ("asc", "desc")
+
+
 class StorageCatalog:
     """The catalog a statement names: every semantic model in ``storage`` and its datasets; ``engine`` types a
     query-backed dataset's columns from its final stage."""
@@ -60,6 +68,8 @@ class StorageCatalog:
         self.by_source: Dict[str, Dict[str, SlayerDataset]] = {}
         #: Every datasource's datasets read so far (the first's on a clash): a subquery's columns are read over them.
         self.datasets: Dict[str, SlayerDataset] = {}
+        self._stage_columns: Dict[str, List[str]] = {}
+        self._naming_datasets: Dict[str, Dict[str, SlayerDataset]] = {}
 
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
@@ -104,11 +114,16 @@ class StorageCatalog:
         dataset, resolution = await self._reading(name=name, data_source=model.data_source)
         peers = await self._source_datasets(model.data_source)
         declared = await self.storage.semantic_model_owner(name, model.data_source) is not None
-        model_metrics = [m.name for m in await self.storage.list_model_scoped_metrics(model.data_source)
-                         if declared and m.semantic_model == model.name]
-        found = catalog_dataset(dataset, model=model.name, data_source=model.data_source, model_metrics=model_metrics,
+        scoped = [m for m in await self.storage.list_model_scoped_metrics(model.data_source)
+                  if declared and m.semantic_model == model.name]
+        found = catalog_dataset(dataset, model=model.name, data_source=model.data_source,
+                                model_metrics=[m.name for m in scoped],
                                 targets=await self._targets(dataset, data_source=model.data_source, peers=peers),
                                 datasets=peers)
+        texts = {m.name: portable_text(m.expression) for m in scoped}
+        found = found.model_copy(update={"model_metric_expressions": {
+            name: text for name, text in texts.items() if text is not None}})
+        found = found.model_copy(update={"measures": await self._aggregating(dataset, found.measures, peers=peers)})
         if resolution is not None:
             heads = table_paths(resolution)
             return found.model_copy(update={"paths": [*found.paths, *heads], "members": heads,
@@ -116,6 +131,29 @@ class StorageCatalog:
         if not dataset.source_queries:
             return found
         return found.model_copy(update=await self._final_stage(dataset, names=found.fields, stored=found.listed))
+
+    async def _aggregating(self, dataset: SlayerDataset, measures: Sequence[CatalogMeasure], *,
+                           peers: Mapping[str, SlayerDataset]) -> List[CatalogMeasure]:
+        """``measures`` of ``dataset``, each marked with whether its formula binds to an aggregate; one that has no
+        portable formula, or does not bind, is taken to."""
+        if not measures:
+            return []
+        config = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
+        dialect = dialect_for_ds_type(config.type if config is not None else None).sqlglot_name
+        granularities = config.granularity_definitions if config is not None else {}
+        out = []
+        for measure in measures:
+            aggregates = True
+            if measure.expression is not None:
+                try:
+                    with unobserved():
+                        aggregates = _aggregate_valued(bind_dataset_expression(
+                            measure.expression, dataset=dataset, datasets=list(peers.values()), dialect=dialect,
+                            granularities=granularities))
+                except (ValueError, LookupError):  # a SlayerError included: refused where it is read
+                    aggregates = True
+            out.append(measure.model_copy(update={"aggregates": aggregates}))
+        return out
 
     async def _targets(self, dataset: SlayerDataset, *, data_source: str,
                        peers: Mapping[str, SlayerDataset]) -> Dict[str, str]:
@@ -175,12 +213,40 @@ class StorageCatalog:
                                    targets=await self._targets(extended, data_source=dataset.data_source, peers=peers),
                                    datasets=peers)
         heads = [r.name or r.to for r in native.relationships or []]
-        return overlaid.model_copy(update={"paths": list(dict.fromkeys([*overlaid.paths, *dataset.paths, *heads])),
-                                           "members": dataset.members, "member_fields": dataset.member_fields})
+        return overlaid.model_copy(update={
+            "paths": list(dict.fromkeys([*overlaid.paths, *dataset.paths, *heads])), "members": dataset.members,
+            "member_fields": dataset.member_fields, "measures": await self._aggregating(extended, overlaid.measures,
+                                                                                         peers=peers),
+            "model_metric_expressions": dataset.model_metric_expressions})
 
-    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
-        return list(stage_names(SlayerQuery.model_validate(query), among=[query_list_entry(s) for s in stages],
-                                datasets=self.datasets, data_source=None).outputs)
+    async def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                            data_source: Optional[str] = None) -> List[str]:
+        key = json.dumps([query, stages, data_source], sort_keys=True, default=str)
+        if key not in self._stage_columns:
+            self._stage_columns[key] = await self._named_stage_columns(query, stages=stages, data_source=data_source)
+        return list(self._stage_columns[key])
+
+    async def _named_stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                                   data_source: Optional[str]) -> List[str]:
+        """``query``'s columns as the engine names them: each root-less stage under the population planning lends it,
+        read over its populations' datasets."""
+        entries = [*(query_list_entry(s) for s in stages), SlayerQuery.model_validate(query)]
+        if self.engine is not None:
+            entries = await self.engine.lent_stages(entries, data_source=data_source)
+        loaded = await self._naming(entries, data_source=data_source)
+        *among, stage = entries
+        assert isinstance(stage, SlayerQuery)
+        # Its populations' own datasets win over a same-named one another datasource's read cached first.
+        return list(stage_names(stage, among=among, datasets={**self.datasets, **loaded}, data_source=None).outputs)
+
+    async def _naming(self, entries: Sequence[Any], *, data_source: Optional[str]) -> Dict[str, SlayerDataset]:
+        """The datasets ``entries``' names are read over, loaded once per set of populations."""
+        queries = [e for e in entries if isinstance(e, SlayerQuery)]
+        key = json.dumps([[q.population for q in queries], sorted(q.name for q in queries if q.name), data_source],
+                         sort_keys=True, default=str)
+        if key not in self._naming_datasets:
+            self._naming_datasets[key] = await stage_naming_datasets(self.storage, queries, data_source=data_source)
+        return self._naming_datasets[key]
 
     async def bare_data_source(self, name: str) -> Optional[str]:
         try:
@@ -212,7 +278,7 @@ class StorageCatalog:
             config = await self.storage.get_datasource(source)
             granularities |= set(config.granularity_definitions) if config is not None else set()
         known = {n.casefold() for n in (*callable_names(aggregations=aggregations, granularities=granularities),
-                                         *RESERVED_NAMES, *LIBRARY_FUNCTIONS)}
+                                         *RESERVED_NAMES, *LIBRARY_FUNCTIONS, *_SORT_KEYS)}
         if {name.casefold(), normalize_aggregation_name(name).casefold()} & known:
             return
         raise unknown_function_error(name, aggregations=aggregations, granularities=granularities)
@@ -220,6 +286,30 @@ class StorageCatalog:
     async def granularities(self, data_source: str) -> List[str]:
         config = await self.storage.get_datasource(data_source)
         return sorted(config.granularity_definitions) if config is not None else []
+
+    async def aggregations(self, data_source: Optional[str]) -> List[str]:
+        sources = [data_source] if data_source is not None else await self.storage.list_datasources()
+        return sorted({a.name for source in sources for d in (await self._source_datasets(source)).values()
+                       for a in d.aggregations or []})
+
+    async def aggregate_valued(self, expressions: Sequence[str], *, query: Dict[str, Any],
+                               stages: Sequence[Dict[str, Any]], data_source: Optional[str]) -> List[bool]:
+        assert self.engine is not None, "the aggregate question is the engine's"
+        held = list(query.get("metrics") or [])
+        taken = {str(e.get("alias")) for e in held if isinstance(e, dict)}
+        asked = [{"metric": text, "alias": mint(f"asked_{i}", taken=taken)} for i, text in enumerate(expressions)]
+        with one_document():
+            probe = [*(query_list_entry(s) for s in stages), SlayerQuery.model_validate({**query, "metrics": [*held, *asked]})]
+        for entry in probe:
+            if isinstance(entry, SlayerQuery):
+                setattr(entry, STATEMENT_VALUES_KEY, True)
+        with _python_warnings.catch_warnings():  # the statement's own run warns of what it reads
+            _python_warnings.simplefilter("ignore")
+            bound = await self.engine.bound_query(probe, data_source=data_source)
+        assert bound is not None
+        # An asked name that is a field of the population is read as a dimension, under no alias.
+        keys = {dm.declared_name: dm.bound.value_key for dm in bound.declared_metrics if not dm.is_dimension}
+        return [a["alias"] in keys and _aggregate_valued(keys[a["alias"]]) for a in asked]
 
     async def measure_types(self, dataset: CatalogDataset) -> Dict[str, str]:
         """Each measure of ``dataset`` stored without a datatype, typed as the query evaluating it is planned."""
@@ -244,6 +334,13 @@ class StorageCatalog:
         types = await self.engine.planned_column_types({"population": dataset.name, "metrics": metrics},
                                                        data_source=dataset.data_source)
         return {m: t.value for m, t in zip(measures, types) if t is not None}
+
+
+def _aggregate_valued(key: Any) -> bool:
+    """Whether bound ``key`` aggregates over the query's groups: an aggregation with no partition of its own, a
+    transform, or a window over one."""
+    return any(isinstance(k, TransformKey) or (isinstance(k, AggregateKey) and k.written_grain is None)
+               for k in walk_value_keys(key))
 
 
 def _fields(dataset: SlayerDataset, *, datasets: Mapping[str, SlayerDataset]) -> List[str]:
@@ -358,7 +455,7 @@ async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, d
     statement = unbound_positionals(statement) if unbound else bind_positionals(statement, parameters)
     with _typed_values():
         conversion = await convert_statement(statement, resolver=resolver, conformance=chosen.conformance,
-                                             data_source=data_source, variables=list(variables or {}))
+                                             data_source=data_source, variables=dict(variables or {}))
     if not deprecated:
         return conversion
     return conversion.model_copy(update={"warnings": [*conversion.warnings, *deprecated]})
@@ -469,6 +566,14 @@ def printed_statement(query_or_stages: Any) -> Optional[str]:
     """A stored query or stage list as the one SLayer SQL statement it prints as; ``None`` when it does not print."""
     try:
         return to_slayer_sql(query_or_stages)
+    except ValueError:  # a SlayerSqlError included
+        return None
+
+
+async def printed_on(engine: "SlayerQueryEngine", query_or_stages: Any) -> Optional[str]:
+    """``printed_statement``, the names ``FROM`` would capture written out over ``engine``'s catalog."""
+    try:
+        return await to_slayer_sql(query_or_stages, catalog=StorageCatalog(engine.storage, engine=engine))
     except ValueError:  # a SlayerSqlError included
         return None
 
@@ -637,18 +742,17 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
 
 
 def _engine_queries(conversion: Conversion, entries: Sequence[Dict[str, Any]]) -> List[SlayerQuery | dict]:
-    """``entries``, native queries of ``conversion``, as the engine runs them: each query object lowered without
-    ``native_names`` marked as reading its placeholders as statement values; every other entry as it is."""
+    """``entries``, native queries of ``conversion``, as the engine runs them: each query object reading its
+    placeholders as statement values; every other entry as it is."""
     out: List[SlayerQuery | dict] = []
     with one_document():
         for entry in entries:
-            values, added = conversion.statement_values(entry), conversion.added_names(entry)
-            if "operation" in entry or not (values or added):
+            if "operation" in entry:
                 out.append(entry)
                 continue
             query = SlayerQuery.model_validate(entry)
-            setattr(query, STATEMENT_VALUES_KEY, values)
-            setattr(query, ADDED_NAMES_KEY, added)
+            setattr(query, STATEMENT_VALUES_KEY, True)
+            setattr(query, ADDED_NAMES_KEY, conversion.added_names(entry))
             out.append(query)
     return out
 
