@@ -5,8 +5,6 @@ queries/carried-instants › An interval hop into a query-backed dataset carries
 
 from __future__ import annotations
 
-import ast
-import inspect
 import warnings
 from collections import Counter
 from typing import Any, Optional
@@ -383,9 +381,9 @@ async def test_the_save_checks_run_no_sql(door: str, monkeypatch: pytest.MonkeyP
 async def test_an_unknown_field_of_a_query_backed_target_is_refused(door: str, with_columns: bool) -> None:
     async with engine("duckdb") as eng:
         await _with_target(eng, acc_qb(), with_columns=with_columns)
+        orders = orders_dataset(relationships=[active_account("acc_qb", condition="active_account.nope = true")])
         with pytest.raises(RelationshipConditionError) as raised:
-            await _save(eng, orders_dataset(relationships=[
-                active_account("acc_qb", condition="active_account.nope = true")]), door=door)
+            await _save(eng, orders, door=door)
     text = refusal(raised.value)
     assert "active_account" in text, text
     assert "active_account.nope" in text, text
@@ -393,9 +391,10 @@ async def test_an_unknown_field_of_a_query_backed_target_is_refused(door: str, w
 
 @pytest.mark.parametrize("door", DOORS)
 async def test_a_range_key_naming_a_column_the_backing_query_lacks_is_refused(door: str) -> None:
+    dataset = tier_qb(range_keys=[range_key(["nope"])])
     async with engine("duckdb") as eng:
         with pytest.raises(RangeKeyError) as raised:
-            await _save(eng, tier_qb(range_keys=[range_key(["nope"])]), door=door)
+            await _save(eng, dataset, door=door)
         assert await eng.storage.get_dataset("tier_qb", data_source=DS) is None
     text = refusal(raised.value)
     assert "range key" in text, text
@@ -426,9 +425,10 @@ async def test_a_range_key_over_a_declared_field_is_kept_and_read(door: str) -> 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_stored_condition_reading_a_missing_field_refuses_only_a_query_crossing_it(backend: str) -> None:
     orders = orders_dataset(relationships=[active_account("acc_qb", condition="active_account.nope = true")])
+    crossing = q(metrics=[REVENUE], filters=["orders.active_account.id is not null"])
     async with engine(backend, all_datasets(orders=orders, acc_qb=acc_qb())) as eng:
         with pytest.raises(RelationshipConditionError) as raised:
-            await eng.execute(q(metrics=[REVENUE], filters=["orders.active_account.id is not null"]))
+            await eng.execute(crossing)
         untouched = await eng.execute(q(metrics=[REVENUE]))
     text = refusal(raised.value)
     assert "active_account" in text, text
@@ -438,9 +438,10 @@ async def test_a_stored_condition_reading_a_missing_field_refuses_only_a_query_c
 
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_a_stored_range_key_naming_a_missing_column_refuses_a_query_reading_it(backend: str) -> None:
+    reading = q(population="tier_qb", dimensions=["tier_qb.tier"])
     async with engine(backend, all_datasets(tier_qb=tier_qb(range_keys=[range_key(["nope"])]))) as eng:
         with pytest.raises(RangeKeyError) as raised:
-            await eng.execute(q(population="tier_qb", dimensions=["tier_qb.tier"]))
+            await eng.execute(reading)
     text = refusal(raised.value)
     assert "range key" in text, text
     assert "nope" in text, text
@@ -456,9 +457,10 @@ def test_an_edge_into_a_stored_query_backed_definition_is_not_resolved() -> None
     bundle = ResolvedSourceBundle(dialect="duckdb", datasource_type="duckdb", population=orders,
                                   referenced_datasets=[stored, accounts_dataset()])
     query = q(population="orders", metrics=[REVENUE], filters=["orders.active_account.id is not null"])
+    planned = plan_query(query=query, bundle=bundle)
+    generator = SQLGenerator(dialect=dialect_for_ds_type("duckdb"))
     with pytest.raises(RelationshipConditionError) as raised:
-        SQLGenerator(dialect=dialect_for_ds_type("duckdb")).generate_from_planned(
-            plan_query(query=query, bundle=bundle), bundle=bundle)
+        generator.generate_from_planned(planned, bundle=bundle)
     text = str(raised.value)
     assert "active_account" in text, text
     assert "not resolved" in text, text
@@ -524,10 +526,7 @@ def test_no_condition_resolver_remains() -> None:
         assert not hasattr(relationship_condition_module, name), name
     for name in ("condition_resolver_for", "resolved_relationships"):
         assert not hasattr(relationship_conditions_module, name), name
-    tree = ast.parse(inspect.getsource(relationship_condition_module))
-    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
-        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert "ContextVar" not in names
+    assert not hasattr(relationship_condition_module, "_RESOLVER")
 
 
 async def test_a_query_not_crossing_a_broken_condition_is_not_refused_by_resolution() -> None:

@@ -13,11 +13,9 @@ from slayer.core.enums import DataType
 from slayer.core.errors import MissingInstantError, RelationshipConditionError, index_beyond_instant
 from slayer.core.field_expression import running_form
 from slayer.core.keys import AS_OF
-from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.names import match_name
-from slayer.core.relationship_condition import (
-    IntervalHop, condition_reading, later_starts_not_null, pairs_are_key, resolve_condition,
-)
+from slayer.core.relationship_condition import IntervalHop, condition_reading, later_starts_not_null, pairs_are_key
 from slayer.core.relationship_walker import OrientedRelationship, edge_interval
 from slayer.sql.dialects import SqlDialect
 from slayer.sql.render.clock import with_zone_clock
@@ -187,10 +185,11 @@ def rendered_condition(
     as the n-th value of ``carried``; a condition that cannot run there is refused."""
     condition = edge.condition
     assert condition is not None
-    edge = _resolved(edge, source=source, target=target, dialect=dialect)
     if edge.condition_error is not None:
         raise edge.condition_error
-    assert edge.native_condition is not None
+    if edge.native_condition is None:
+        raise RelationshipConditionError(
+            summary=f"relationship {label(edge)!r}: its condition was not resolved for {dialect.database_name}")
     native = running_form(owner=f"Relationship {label(edge)!r}'s condition", expression=condition,
                           dialect=dialect.ossie_token).native
 
@@ -206,25 +205,6 @@ def rendered_condition(
         target.read(_side_field(side=target, name=name, edge=edge)) for name in interval.start_fields]
     return RenderedCondition(tree=tree, native=native, interval=interval if matched else None,
                              conjuncts=conjuncts if matched else None, instant_trees=instant, start_trees=start)
-
-
-def _resolved(edge: OrientedRelationship, *, source: HopSide, target: HopSide,
-              dialect: SqlDialect) -> OrientedRelationship:
-    """``edge`` with its condition resolved for the datasource: as its dataset was, else by the statement's resolver."""
-    if edge.native_condition is not None or edge.condition_error is not None:
-        return edge
-    declaring, declared_target = (source, target) if edge.forward else (target, source)
-    pairs = edge.column_pairs if edge.forward else [(b, a) for a, b in edge.column_pairs]
-    relationship = DatasetRelationship(
-        to=declared_target.dataset.name, from_columns=[a for a, _ in pairs], to_columns=[b for _, b in pairs],
-        condition=edge.condition, name=edge.name, trusted=edge.trusted)
-    resolved = resolve_condition(relationship, declaring=declaring.dataset, target=declared_target.dataset)
-    if resolved is None:
-        raise RelationshipConditionError(
-            summary=f"relationship {label(edge)!r}: its condition was not resolved for {dialect.database_name}")
-    return edge.model_copy(update={"native_condition": resolved.native_condition,
-                                   "native_instant": resolved.native_instant,
-                                   "condition_error": resolved.condition_error})
 
 
 def _conjunct_count(edge: OrientedRelationship) -> int:
