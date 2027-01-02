@@ -426,8 +426,11 @@ carve_outs:
   - {name: model_metrics, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/engine/slayer_sql.py, reason: "Ossie's semantic model (the document)"}
   - {name: stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _named_stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure_types, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
+  - {name: measure, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
   - {name: from_columns, file: slayer/engine/stage_edges.py, reason: "Ossie's own wire name"}
   - {name: column_pairs, file: slayer/facade/catalog.py, reason: "Ossie's own wire name"}
   - {name: columns, file: slayer/facade/catalog.py, reason: "column of the SQL facade's tables (SQL surface)"}
@@ -506,6 +509,7 @@ carve_outs:
   - {name: measures, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: _aggregate_measure, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
+  - {name: _measure_key, file: slayer/lang/bind.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogMeasure, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
   - {name: CatalogModel, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: measures, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's measure column"}
@@ -515,16 +519,17 @@ carve_outs:
   - {name: stage_columns, file: slayer/lang/catalog.py, reason: "Ossie Layer 2's relation column"}
   - {name: from_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
   - {name: to_columns, file: slayer/lang/catalog.py, reason: "Ossie's own wire name"}
+  - {name: model_metric_expressions, file: slayer/lang/catalog.py, reason: "Ossie's semantic model (the document)"}
   - {name: model, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/lang/guesses.py, reason: "Ossie's semantic model (the document)"}
   - {name: column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: column_of, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column_name, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: model, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: _models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
-  - {name: model_metrics, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: OutputColumn, file: slayer/lang/lower.py, reason: "result-set column"}
   - {name: _reads_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
@@ -537,12 +542,20 @@ carve_outs:
   - {name: dataset_columns, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: is_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: _measure_reads, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
+  - {name: cached_models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
   - {name: _reads_a_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: column_of, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: staged_join, file: slayer/lang/staged_joins.py, reason: "SQL JOIN as an operation"}
   - {name: column, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _column_name, file: slayer/lang/printer.py, reason: "result-set column"}
+  - {name: _columns, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _column_names, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: named_columns, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: columns, file: slayer/lang/printer.py, reason: "Ossie Layer 2's relation column"}
+  - {name: measures, file: slayer/lang/printer.py, reason: "Ossie Layer 2's measure column"}
+  - {name: model_metrics, file: slayer/lang/printer.py, reason: "Ossie's semantic model (the document)"}
   - {name: _correlation_columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
@@ -557,6 +570,7 @@ carve_outs:
   - {name: Measure, file: slayer/lang/scope.py, reason: "Ossie Layer 2's measure column"}
   - {name: unknown_column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: _joined_column, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
+  - {name: own_columns, file: slayer/lang/scope.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/subqueries.py, reason: "Ossie Layer 2's relation column"}
   - {name: one_column, file: slayer/lang/subqueries.py, reason: "Ossie Layer 2's relation column"}
   - {name: IntrospectedColumn, file: slayer/live_schema/ingestion.py, reason: "physical database or result-set column"}
@@ -824,6 +838,7 @@ carve_outs:
   - {name: _joined_column, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: joined_columns, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: column_spelling, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
+  - {name: is_own_column, file: slayer/sql/naming.py, reason: "physical database or result-set column"}
   - {name: denoted_live_column, file: slayer/sql/dialects/schema_names.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/sql/render/cte_assembly.py, reason: "SQL column in a SQL AST, statement or wire surface"}
   - {name: column, file: slayer/sql/render/row_expr.py, reason: "SQL column in a SQL AST, statement or wire surface"}
@@ -1150,9 +1165,13 @@ carve_outs:
   - {name: columns, file: slayer/engine/compile/projection.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/engine/composite_checks.py, reason: "physical database or result-set column"}
   - {name: output_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: generated_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: annotated_columns, file: slayer/core/models.py, reason: "physical database or result-set column"}
+  - {name: _typed_column, file: slayer/core/models.py, reason: "physical database or result-set column"}
   - {name: _check_output_column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: _reading_column, file: slayer/engine/definitions.py, reason: "physical database or result-set column"}
   - {name: columns_out, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
+  - {name: _with_own_columns_unset, file: slayer/engine/query_engine.py, reason: "physical database or result-set column"}
   - {name: columns, file: slayer/ir/source_bundle.py, reason: "physical database or result-set column"}
   - {name: _plain_column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}
   - {name: column, file: slayer/engine/composite_reading.py, reason: "physical database or result-set column"}

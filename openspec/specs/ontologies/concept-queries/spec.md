@@ -269,7 +269,7 @@ The rewrite SHALL read the mappings as the caller sees them (`ontologies/ontolog
 - **THEN** it answers
 
 ### Requirement: Stored queries, refinement and conformances
-A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`).
+A saved query or query-backed dataset holding a concept query SHALL be stored as written, validated when saved as any stored query is, and rewritten each time it is read. A refinement SHALL NOT take `ontology`; its clauses SHALL merge into the saved query's final stage and be read under that stage's ontology. Under `conformance="ossie"` a query carrying `ontology` SHALL fail with `E_INVALID_QUERY`, as every key outside Ossie's query shape does. A SLayer SQL statement SHALL carry the field as the trailing setting `ontology` (`lang/extensions`), and SHALL need no other setting.
 
 #### Scenario: A stored concept query
 - **WHEN** a query-backed dataset `delays` is saved from `{"ontology": "Flights", "dimensions": [{"field": "Airport.code", "alias": "code"}, {"field": "Airport.average_departure_delay", "alias": "d"}]}`, exported, and read as a population with metric `max(delays.d)`
@@ -289,7 +289,15 @@ A saved query or query-backed dataset holding a concept query SHALL be stored as
 
 #### Scenario: A statement and back
 - **WHEN** the concept query of the first scenario of this capability is printed as SLayer SQL and the statement is run
-- **THEN** the statement carries `WITH (ontology = 'Flights', native_names = TRUE)` and returns the query's rows
+- **THEN** the statement carries `WITH (ontology = 'Flights')` and no other setting, and returns the query's rows
+
+#### Scenario: A concept statement written by hand
+- **WHEN** `SELECT Flight.route.departure.city.name AS city, COUNT(*) AS n FROM Flight GROUP BY 1 WITH (ontology = 'Flights')` runs
+- **THEN** it returns one row per departure city name with its number of flights, as the concept query with that dimension and the metric `count(Flight.*)` does
+
+#### Scenario: A dataset is not visible in a concept statement
+- **WHEN** a statement carrying `WITH (ontology = 'Flights')` names a dataset of the datasource that is no concept, in `FROM` or as the head of a name
+- **THEN** it fails with the typed error naming it, before any database is read
 
 ### Requirement: Conditions are two-valued
 Every condition of a rule, `derived_by` and `requires` alike, SHALL be read as Ossie reads a formula: an atom — a comparison, `IN`, a fact or an existence test — SHALL be true or false, never unknown. An atom SHALL be false when a path it reads reaches no link, or when an operand has no value (a function or arithmetic over present values that yields none, a division by zero the database does not refuse). `NOT`, `AND` and `OR` SHALL combine atoms as two-valued logic does.

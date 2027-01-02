@@ -12,7 +12,7 @@ from slayer.core.markdown import markdown_sections, section_anchors
 from slayer.core.models import SlayerDataset
 from slayer.core.names import entity_reference
 from slayer.core.query import SlayerQuery
-from slayer.engine.slayer_sql import printed_statement, statement_mismatch, statement_warning
+from slayer.engine.slayer_sql import printed_on, printed_statement, statement_mismatch, statement_warning
 from slayer.inspect.truncation import truncate_description
 from slayer.memories.models import Memory
 from slayer.search.render import first_paragraph
@@ -43,9 +43,13 @@ async def shown_statement(engine: SlayerQueryEngine | None, text: str | None, st
                           entity: str, flavor: McpFlavor, dataset: str | None = None,
                           data_source: str | None = None) -> ShownStatement | None:
     """Stored ``text`` as a ``flavor`` reply shows it, checked against its ``stored`` queries (``statement_mismatch``)
-    when ``engine`` is given; ``None`` when the reply shows no text."""
-    if flavor is not McpFlavor.SQL or text is None or not stored:
+    when ``engine`` is given; with no ``text``, the stored queries printed over ``engine``'s catalog; ``None`` when
+    the reply shows no text."""
+    if flavor is not McpFlavor.SQL or not stored:
         return None
+    if text is None:
+        printed = await printed_on(engine, list(stored)) if engine is not None else None
+        return ShownStatement(text=printed) if printed is not None else None
     reason = None if engine is None else await statement_mismatch(engine, text, stored, dataset=dataset,
                                                                   data_source=data_source)
     return ShownStatement(text=text, warning=None if reason is None else statement_warning(entity=entity, reason=reason))

@@ -107,12 +107,12 @@ def route_dotted_target(
         if base is not None:
             suggested = qualified_reference(*map(display_token, base.tokens), leaf)
     reason = "ambiguous route" if status == "ambiguous" else "no route to target"
-    if suggested is None:
-        pairs = blocking_pairs(root=root, target=target_dataset, datasets_by_name=datasets_by_name)
-        reason = "; ".join([reason, *(p.describe() for p in pairs)])
+    pairs = blocking_pairs(root=root, target=target_dataset, datasets_by_name=datasets_by_name) \
+        if suggested is None else []
     raise UnresolvableDimensionRelationshipError(
         reference=qualified_reference(target_dataset, leaf),
         root_dataset=root.spelling,
-        reason=reason,
+        reason="; ".join([reason, *(p.describe() for p in pairs)]),
         suggested_path=suggested,
+        blocked=bool(pairs),
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from pydantic import BaseModel
 
@@ -18,6 +18,8 @@ class CatalogMeasure(BaseModel):
     datatype: Optional[str] = None
     #: Left out of listings, still queryable.
     hidden: bool = False
+    #: Its formula aggregates; one that does not is a per-row value.
+    aggregates: bool = True
 
 
 class CatalogField(BaseModel):
@@ -60,6 +62,8 @@ class CatalogDataset(BaseModel):
     measures: List[CatalogMeasure] = []
     paths: List[str] = []
     model_metrics: List[str] = []
+    #: Each model-scoped metric with a portable formula: that formula.
+    model_metric_expressions: Dict[str, str] = {}
     #: Each field in order, as discovery lists it.
     listed: List[CatalogField] = []
     relationships: List[CatalogRelationship] = []
@@ -100,9 +104,10 @@ class CatalogResolver(Protocol):
         """``dataset`` with a native ``extensions`` entry applied; raises the native error when it refuses it."""
         ...
 
-    def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]]) -> List[str]:
-        """The column names a later stage reads of stage ``query``, written over the earlier ``stages``, in result
-        order."""
+    async def stage_columns(self, query: Dict[str, Any], *, stages: List[Dict[str, Any]],
+                            data_source: Optional[str] = None) -> List[str]:
+        """The column names a later stage reads of stage ``query``, written over the earlier ``stages`` in
+        ``data_source``, in result order, as planning names them."""
         ...
 
     async def bare_data_source(self, name: str) -> Optional[str]:
@@ -125,4 +130,15 @@ class CatalogResolver(Protocol):
 
     async def granularities(self, data_source: str) -> List[str]:
         """The names of the granularities ``data_source`` defines."""
+        ...
+
+    async def aggregations(self, data_source: Optional[str]) -> List[str]:
+        """The names of the aggregations the datasets of ``data_source`` (of every datasource when ``None``)
+        declare."""
+        ...
+
+    async def aggregate_valued(self, expressions: Sequence[str], *, query: Dict[str, Any],
+                               stages: Sequence[Dict[str, Any]], data_source: Optional[str]) -> List[bool]:
+        """Whether each of ``expressions`` is aggregate-valued where native ``query``, written over ``stages``, reads
+        it beside its entries; raises the native error of one the query cannot read. Reads no database."""
         ...
