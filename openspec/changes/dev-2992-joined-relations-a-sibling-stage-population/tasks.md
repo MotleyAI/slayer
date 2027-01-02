@@ -26,18 +26,18 @@ is the spec delta's `lines` / `prices` / `price_list`; the issue's script (DEV-2
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `_StagePlanner`: one helper builds the statement bundle with no query-backed dataset among its datasets,
+- [x] 2.1 `_StagePlanner`: one helper builds the statement bundle with no query-backed dataset among its datasets,
   the `population` included (design decision 4); verify by 1.1, 1.2 and 1.4.
-- [ ] 2.2 `_known_datasets` refuses a name the statement's datasets already hold (decisions 5, 9); verify by 1.3
+- [x] 2.2 `_known_datasets` refuses a name the statement's datasets already hold (decisions 5, 9); verify by 1.3
   and the existing query-backed suites.
-- [ ] 2.3 `_build_joined` looks every operand up in one mapping, checked after extensions (decisions 6, 11); the
+- [x] 2.3 `_build_joined` looks every operand up in one mapping, checked after extensions (decisions 6, 11); the
   `stages.get(...) or universe.get(...)` two-step goes; verify by 1.1, 1.2 and the existing joined suites.
-- [ ] 2.4 If 1.4 fails after 2.1, `_lowered` resolves its base from the planner's as-read map (decision 10).
-- [ ] 2.5 Docs: re-read `docs/concepts/cross-dataset-queries.md` on joined populations; change it only if it says
+- [x] 2.4 If 1.4 fails after 2.1, `_lowered` resolves its base from the planner's as-read map (decision 10).
+- [x] 2.5 Docs: re-read `docs/concepts/cross-dataset-queries.md` on joined populations; change it only if it says
   something the new requirement contradicts.
-- [ ] 2.6 rentman-mock-data (issue acceptance): if a local checkout exists, run its `tests/test_ledger.py` against
+- [x] 2.6 rentman-mock-data (issue acceptance): if a local checkout exists, run its `tests/test_ledger.py` against
   this worktree's `slayer`; otherwise note on DEV-2992 that it is checked once the fix is released.
-- [ ] 2.7 Gates: the local test scope (with `tests/test_joined_alias_into_query_backed.py`,
+- [x] 2.7 Gates: the local test scope (with `tests/test_joined_alias_into_query_backed.py`,
   `tests/test_query_backed_named_like_a_table.py`, `tests/test_dev1966_stage_scope.py`,
   `tests/test_law_stage_dataset_parity.py`), `poetry run ruff check slayer/ tests/`, `poetry run basedpyright`
   against the baseline, `poetry run la-arch-check`.

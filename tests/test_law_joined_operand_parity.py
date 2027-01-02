@@ -302,7 +302,8 @@ def _planner(*, stage: str, spliced: bool) -> _StagePlanner:
 def test_one_name_in_two_forms_is_refused(stage: str, spliced: bool) -> None:
     """Design decisions 5 and 9: a statement dataset named like a planned stage or a spliced dataset is refused."""
     _planner(stage="s", spliced=spliced)._known_datasets()
+    planner = _planner(stage=stage, spliced=spliced)
     with pytest.raises(Exception) as raised:  # noqa: PT011 — the class is internal; its message names the dataset
-        _planner(stage=stage, spliced=spliced)._known_datasets()
+        planner._known_datasets()
     assert not isinstance(raised.value, (AssertionError, KeyError, AttributeError, TypeError, SlayerError)), raised.value
     assert stage in str(raised.value), raised.value
