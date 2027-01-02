@@ -1710,8 +1710,7 @@ class StorageBackend(ABC):
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
         check_enforced_not_null(dataset)
-        if not dataset.source_queries:
-            check_range_keys(dataset)
+        _check_table_range_keys(dataset)
         refuse_stray_as_of(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
@@ -4616,6 +4615,12 @@ def _check_decomposed_indexes(decomposed: Decomposition) -> None:
     """Refuse a document one of whose datasets has a document index naming a field it lacks or no id."""
     for dataset in decomposed.datasets:
         checked_document_index(dataset)
+
+
+def _check_table_range_keys(dataset: SlayerDataset) -> None:
+    """Refuse a range key of ``dataset`` naming what it may not; a query-backed one is checked by its backing query."""
+    if not dataset.source_queries:
+        check_range_keys(dataset)
 
 
 def _check_range_keys_by_backing_query(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
