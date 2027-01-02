@@ -2088,11 +2088,13 @@ class _SelectLowering:
         element = self.owner.element
         refused = unnest_call(first, clause=clause, element=element)
         argument = unnest_argument(first)
-        if self.select.source is None or {unnest_argument(c) for _, c in calls} != {argument} \
-                or not await self.reads_a_list(first):
+        if self.select.source is None:
+            raise refused
+        lists = [await self.listed_by(c) for _, c in calls]
+        if lists[0] is None or any(listed != lists[0] for listed in lists):
             raise refused
         joined = f"CROSS JOIN UNNEST({argument}) AS {element}"
-        read(refused.carrying(reading(f"UNNEST({argument})", f"{element} with {joined} in FROM")))
+        read(refused.carrying(reading(written=text_of(first), read_as=f"{element} with {joined} in FROM")))
         self.rewritten({id(call): Ref(name=element) for _, call in calls})
         table = UnnestTable(args=(SqlExpr(tree=first.source, text=argument, start=self.select.start),),
                             alias=SqlName(name=element), start=self.select.start)
@@ -2101,23 +2103,28 @@ class _SelectLowering:
         self.query = self.query.model_copy(update={"body": self.select})
         return True
 
-    async def reads_a_list(self, call: AggCall) -> bool:
-        """Whether ``UNNEST`` of ``call``'s one argument in this query's ``FROM`` reads a list's elements."""
+    async def listed_by(self, call: AggCall) -> Optional[Tuple[Any, ...]]:
+        """The list field ``UNNEST`` of ``call``'s one argument in this query's ``FROM`` reads, however spelled:
+        ``None`` when it reads no list, or writes more than the list (``FILTER``, ``DISTINCT``, …) the element drops."""
         tree = call.source
-        if call.args or not isinstance(tree, (Ref, DottedRef)) or tree.evaluated:
-            return False
+        if call.args or call.kwargs or call.filter is not None or call.distinct or call.order or call.per \
+                or not isinstance(tree, (Ref, DottedRef)) or tree.evaluated:
+            return None
         with quietly():
             try:
                 column = resolve(self.source, tree).column
                 if column is not None:
-                    return column.measure is None and column.datatype == DataType.ARRAY.value
+                    listed = column.measure is None and column.datatype == DataType.ARRAY.value
+                    return (id(column),) if listed else None
                 path = await resolve_path(source=self.source, names=reference_names(tree), datasets=self.owner,
                                           walk=True, element=self.owner.element)
             except SlayerError:
-                return False
-        target, member = path.target, path.member
-        return target is not None and any(f.name == member and f.datatype == DataType.ARRAY.value
-                                          for f in target.listed)
+                return None
+        target, member, relation = path.target, path.member, path.relation
+        if target is None or relation is None \
+                or not any(f.name == member and f.datatype == DataType.ARRAY.value for f in target.listed):
+            return None
+        return relation.alias, relation.dataset.name, *(h.name for h in path.hops), member
 
     async def refuse_path_aggregate(self) -> None:
         """Refuse each aggregate outside ``AGG(…)`` whose argument reads a path: the rows of ``FROM`` hold no value
@@ -2155,7 +2162,7 @@ class _SelectLowering:
                     f"{element}.{sql_name_text(names[-1].name, quoted=names[-1].quoted)}")
         read(DistinctDimensionValuesError(
             summary=f"{aggregate} aggregates the rows of FROM, which hold no value of {spelled}.",
-            location=place, suggestion=f"{fix}.").carrying(reading(aggregate, read_as)))
+            location=place, suggestion=f"{fix}.").carrying(reading(written=aggregate, read_as=read_as)))
         return read_call
 
     def is_path(self, node: Any) -> bool:

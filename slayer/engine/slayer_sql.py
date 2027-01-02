@@ -14,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 from slayer.core.composite import Resolution, is_composite, member_fields, resolve, table_of, table_paths
 from slayer.core.enums import BUILTIN_AGGREGATIONS, CAST_TYPES, RESERVED_NAMES, Conformance, DataType, normalize_aggregation_name
 from slayer.core.errors import (
-    AmbiguousDatasetError, QueryTypeError, SlayerError, SlayerSqlSyntaxError, SlayerSqlValueError,
+    AmbiguousDatasetError, QueryTypeError, SchemaDriftError, SlayerError, SlayerSqlSyntaxError, SlayerSqlValueError,
     StatementMismatchError, SubqueryCardinalityError, UnstorableStatementError,
 )
 from slayer.core.field_expression import portable_text
@@ -736,6 +736,8 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
     try:
         return await _executed(engine, conversion, variables=variables, dry_run=dry_run, explain=explain,
                                data_source=data_source, observe=observe, row_cap=row_cap)
+    except SchemaDriftError:  # a database's own error
+        raise
     except SlayerError:
         if not _read_any(conversion):
             raise

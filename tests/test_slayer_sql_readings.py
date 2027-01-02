@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter
 
-from slayer.core.errors import DistinctDimensionValuesError, MisplacedConstructError
+from slayer.core.errors import DistinctDimensionValuesError, MisplacedConstructError, SchemaDriftError
 from slayer.core.warnings import AnySlayerWarning
 from slayer.engine import slayer_sql
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -162,6 +162,19 @@ async def test_a_databases_own_error_is_raised_as_it_is(model: SlayerQueryEngine
         await forgiving(model, text)
     assert type(read.value) is type(strict.value)
     assert str(read.value) == str(strict.value)
+
+
+@MODULE_LOOP
+async def test_a_schema_drift_is_raised_as_it_is(model: SlayerQueryEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    drift = SchemaDriftError(datasets=["customers"], to_delete=[], original=RuntimeError("gone"))
+
+    async def _drifted(*args: Any, **kwargs: Any) -> Any:
+        raise drift
+
+    monkeypatch.setattr(SlayerQueryEngine, "execute", _drifted)
+    with pytest.raises(SchemaDriftError) as raised:
+        await forgiving(model, VALUE)
+    assert raised.value is drift
 
 
 @MODULE_LOOP

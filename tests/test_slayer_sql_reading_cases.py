@@ -135,6 +135,23 @@ async def test_beside_other_columns(model: SlayerQueryEngine) -> None:
 
 
 @MODULE_LOOP
+async def test_the_call_is_reported_as_written(model: SlayerQueryEngine) -> None:
+    response = await assert_read(model, "SELECT name, unnest(tags) AS tag FROM customers ORDER BY 1, 2",
+                                 [("Ann", "a"), ("Ann", "b"), ("Bob", "b")], count=1)
+    _one_call(readings(response.warnings), written="unnest(tags)", joined=JOINED)
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("text", [
+    "SELECT UNNEST(tags) FILTER (WHERE FALSE) AS t FROM customers",
+    "SELECT UNNEST(tags PER (tier)) AS t FROM customers",
+], ids=["FILTER", "PER"])
+async def test_a_call_writing_more_than_its_list_fails_as_without_forgiving(model: SlayerQueryEngine,
+                                                                            text: str) -> None:
+    await assert_fails_alike(model, text)
+
+
+@MODULE_LOOP
 async def test_in_a_cte(model: SlayerQueryEngine) -> None:
     """Spec scenario: Beside other columns, in a CTE and in a filter (the CTE)."""
     text = ("WITH t AS (SELECT c.name, UNNEST(c.tags) AS tag FROM customers c) "
@@ -162,6 +179,23 @@ async def test_the_same_call_twice_inside_another_call_and_inside_an_aggregate(
     """Spec scenario: The same call twice, inside another call and inside an aggregate."""
     response = await assert_read(model, text, rows, count=1)
     read_as = _one_call(readings(response.warnings), written="UNNEST(tags)", joined=JOINED)
+    assert read_as.count("CROSS JOIN") == 1, read_as
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize(("text", "rows", "written", "joined"), [
+    ("SELECT name, UNNEST(tags) AS t FROM customers WHERE UNNEST(TAGS) <> 'a' ORDER BY 1, 2",
+     [("Ann", "b"), ("Bob", "b")], "UNNEST(tags)", JOINED),
+    ("SELECT name, UNNEST(tags) AS t FROM customers WHERE UNNEST(customers.tags) <> 'a' ORDER BY 1, 2",
+     [("Ann", "b"), ("Bob", "b")], "UNNEST(tags)", JOINED),
+    ("SELECT UNNEST(orders.buyer.tags) AS t FROM orders WHERE UNNEST(orders.BUYER.TAGS) <> 'a' ORDER BY 1",
+     [("b",), ("b",)], "UNNEST(orders.buyer.tags)", "CROSS JOIN UNNEST(orders.buyer.tags) AS e"),
+], ids=["case", "qualified", "a path"])
+async def test_one_list_spelled_two_ways(model: SlayerQueryEngine, text: str, rows: list[tuple], written: str,
+                                         joined: str) -> None:
+    """Spec scenario: The same call twice (one list, two spellings)."""
+    response = await assert_read(model, text, rows, count=1)
+    read_as = _one_call(readings(response.warnings), written=written, joined=joined)
     assert read_as.count("CROSS JOIN") == 1, read_as
 
 
@@ -221,11 +255,12 @@ async def test_in_a_set_operations_input(model: SlayerQueryEngine) -> None:
 @MODULE_LOOP
 @pytest.mark.parametrize("text", [
     "SELECT UNNEST(tags) AS t, UNNEST(ratings) AS r FROM customers CROSS JOIN products",
+    "SELECT UNNEST(a.buyer.tags) AS t, UNNEST(b.buyer.tags) AS u FROM orders a JOIN orders b ON a.id = b.id",
     "SELECT UNNEST(name) AS t FROM customers",
     "SELECT o.id FROM orders o JOIN customers c ON UNNEST(c.tags) = 'a'",
     "SELECT UNNEST(tags) AS t",
     "SELECT UNNEST(o.buyer) AS b FROM orders o",
-], ids=["two lists", "no list", "join condition", "no FROM", "a relationship's rows"])
+], ids=["two lists", "two relations' lists", "no list", "join condition", "no FROM", "a relationship's rows"])
 async def test_a_call_with_no_reading_fails_as_without_forgiving(model: SlayerQueryEngine, text: str) -> None:
     """Spec scenario: Two lists, no list, a join condition and no FROM."""
     await assert_fails_alike(model, text)

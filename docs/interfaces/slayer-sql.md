@@ -169,7 +169,8 @@ A saved query takes its variables the same way: end the statement that reads it 
 Use the SQL API for BI tools and Postgres clients. Use Flight SQL when your tool reads Arrow. GraphQL does not take
 SLayer SQL.
 
-Only MCP and the SQL API run a refused statement that can mean one thing alone as its fix, with a `read_as` warning.
+Only MCP and the SQL API run a refused statement that can mean one thing alone as its fix. MCP reports it as a
+`read_as` warning, the SQL API as a NOTICE with SQLSTATE `01P01`.
 
 ### Where a query is saved
 
