@@ -32,7 +32,7 @@ from slayer.core.syntax import (
     wildcard_ref,
     unit_problem, written_conjuncts,
 )
-from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, partitioned, settle, text_of
+from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, fill_field, partitioned, settle, text_of
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogRelationship, CatalogResolver
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
@@ -1879,11 +1879,7 @@ class _SelectLowering:
         assert element.expr is not None
         if element.fill_field is not None:
             bound, use = await self.bind(element.fill_field, _GROUP_BY)
-            if use.aggregate or use.outer or not isinstance(bound, (Ref, DottedRef)):
-                raise MeasureTypeError(construct=f"{element.expr.text} {WITH_FILL} FROM {element.fill_field.text}",
-                                       clause=_GROUP_BY, reason="a fill field is a column the statement reads",
-                                       hint=f"Write {WITH_FILL} FROM (<query>) for any other values")
-            return bound
+            return fill_field(bound, use, key=element.expr.text, written=element.fill_field.text, clause=_GROUP_BY)
         if element.fill_from is None:
             return None
         return await self.fill_stage(element.fill_from, construct=f"{element.expr.text} {WITH_FILL} FROM (…)")

@@ -415,13 +415,6 @@ def _unfilled(entry: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Tuple[Opt
     return {**entry, "field": parts[0]}, (parts[1],)
 
 
-def _fill_field(values: str) -> SqlExpr:
-    """``FROM V``'s field."""
-    if not isinstance(_parsed(values), (Ref, DottedRef)):
-        raise UnsupportedSlayerSqlError(construct=values, reason="printing a fill whose values are no field")
-    return _expr(values)
-
-
 class _Printed:
     """One query's select items, clauses and settings, read off its JSON dump."""
 
@@ -441,6 +434,7 @@ class _Printed:
 
     def texts(self) -> List[str]:
         return [*(d["field"] for d in self.dimensions), *(t["field"] for t in self.time_dimensions),
+                *(f[0] for f in self.fills if f is not None and f[0] is not None),
                 *(m["metric"] for m in self.metrics), *self.filters, *(o["field"] for o in self.order)]
 
     def items(self) -> List[SelectItem]:
@@ -489,8 +483,9 @@ class _Printed:
                      *(self.truncated(t) for t in self.time_dimensions)]
             return GroupBy(elements=tuple(
                 GroupingElement(kind="key", expr=_expr(str(i)))
-                if fill is None else GroupingElement(kind="key", expr=_expr(text), fill=True,
-                                                     fill_field=None if fill[0] is None else _fill_field(fill[0]))
+                if fill is None else GroupingElement(
+                    kind="key", expr=_expr(text), fill=True,
+                    fill_field=None if fill[0] is None else _expr(self.reading.written_out(fill[0].strip(), entry=True)))
                 for i, (text, fill) in enumerate(zip(texts, self.fills), start=1)))
         if not self.metrics:
             return None

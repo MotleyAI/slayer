@@ -110,7 +110,8 @@ async def test_a_fill_field_before_trailing_settings_and_in_rollup(scott: Slayer
 
 
 #: Fill fields that parse as one expression, each written back as written.
-FILL_FIELDS = ["(dept.deptno)", "([10, 20])", "(order)", "{v}", "dept.deptno::int", "dept.deptno + 1", "1"]
+FILL_FIELDS = ["(dept.deptno)", "([10, 20])", "(order)", "{v}", "dept.deptno::int", "dept.deptno + 1", "1",
+               "select.x", "(with.x)"]
 
 
 @pytest.mark.parametrize("field", FILL_FIELDS)
@@ -124,13 +125,15 @@ def test_doubled_parentheses_around_a_query_open_a_fill_query() -> None:
     statement = parse_statement(BY_DEPT.format(fill=f"WITH FILL FROM (({DEPTS}))"))
     assert isinstance(statement, SqlQuery)
     (element,) = statement.body.group_by.elements
-    assert element.fill_from is not None and element.fill_field is None
+    assert element.fill_from is not None
+    assert element.fill_field is None
 
 
 @pytest.mark.parametrize("query", [DEPTS, f"WITH d AS ({DEPTS}) SELECT deptno FROM d"], ids=["select", "with"])
 def test_from_a_bare_query_start_is_a_syntax_error(query: str) -> None:
+    text = BY_DEPT.format(fill=f"WITH FILL FROM {query}")
     with pytest.raises(error(SYNTAX_ERROR)):
-        parse_statement(BY_DEPT.format(fill=f"WITH FILL FROM {query}"))
+        parse_statement(text)
 
 
 #: Statement → the typed error it fails with.
@@ -186,7 +189,8 @@ async def test_a_fill_whose_values_are_no_field_is_refused_when_read(scott: Slay
     text = to_slayer_sql(query)
     assert holds(text, held), text
     refusal = await refused(scott, text, MEASURE_ERROR)
-    assert "FILL" in str(refusal).upper() and FILL_FIX in refusal.hint, refusal
+    assert "FILL" in str(refusal).upper(), refusal
+    assert FILL_FIX in refusal.hint, refusal
 
 
 @MODULE_LOOP

@@ -135,6 +135,7 @@ UNFIELDED_FILLS = {
     "[10, 20]": "GROUP BY emp.deptno WITH FILL FROM ([10, 20])",
     "dept.deptno + 1": "GROUP BY emp.deptno WITH FILL FROM dept.deptno + 1",
     "order": "GROUP BY emp.deptno WITH FILL FROM (order)",
+    "select.x": "GROUP BY emp.deptno WITH FILL FROM select.x",
 }
 
 
