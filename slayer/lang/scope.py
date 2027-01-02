@@ -227,8 +227,21 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
         element = next((c for c in own if c.element is not None), None)
         if element is not None:
             raise element_member(source, names, column=element)
-        raise unknown_column(source, written, name=names[-1].name, among=own)
+        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
     return Resolved(column=found[0])
+
+
+def relation_qualifier(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
+    """The longest qualifier of a relation of ``source`` that ``names`` starts with."""
+    return _relation_qualifier(source=source, names=names)
+
+
+def own_columns(source: Source, names: Sequence[SqlName]) -> Optional[List[Column]]:
+    """The columns of the relation of ``source`` whose qualifier heads ``names``; ``None`` when none does."""
+    qualifier = _relation_qualifier(source=source, names=names)
+    if qualifier is None:
+        return None
+    return [c for c in source.columns if not source.joined or qualifier in c.qualifiers]
 
 
 def refuse_hidden(source: Source, names: Sequence[SqlName], *, written: str) -> None:
@@ -266,7 +279,7 @@ def _resolve_names(source: Source, names: Tuple[SqlName, ...]) -> Resolved:
             return Resolved(column=column)
         native = next((c for c in source.native if same_name(names[-1], c.name)), None)
         if native is None:
-            raise unknown_column(source, written, name=names[-1].name)
+            return Resolved(rest=tuple(rest), qualified=True)
         return Resolved(column=native, native=True)
     hidden = _hidden_by(source=source, names=names)
     if hidden is not None:
@@ -420,11 +433,11 @@ def _spelled(names: Sequence[SqlName]) -> List[str]:
 
 
 async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets, walk: bool = False,
-                       element: str = "e", also: Sequence[str] = ()) -> Path:
+                       element: str = "e", also: Sequence[str] = (), lenient: bool = False) -> Path:
     """``names`` by the one order of a dotted path: a column; a path from an alias or a relation name; a member of a
     field, refused with the field's fix; a path headed by a dataset one relation of ``source`` reaches. With ``walk``
     (an ``UNNEST`` path) the segments past the relation are resolved too; ``also`` joins the guess of a path naming
-    nothing."""
+    nothing; ``lenient``, such a path is returned with no relation."""
     written = written_name(names)
     path = _started(source=source, names=names, written=written)
     if path.column is not None:
@@ -435,7 +448,9 @@ async def resolve_path(source: Source, names: Tuple[SqlName, ...], *, datasets: 
     if member is not None:
         raise member
     if relation is None:
-        relation = await _reaching(source=source, names=names, datasets=datasets, also=also)
+        relation = await _reaching(source=source, names=names, datasets=datasets, also=also, lenient=lenient)
+        if relation is None:
+            return path
     path = path.model_copy(update={"relation": relation})
     return await _walked(path=path, datasets=datasets, written=written) if walk else path
 
@@ -461,9 +476,9 @@ def _started(source: Source, names: Tuple[SqlName, ...], *, written: str) -> Pat
 
 
 async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Datasets,
-                    also: Sequence[str]) -> Relation:
+                    also: Sequence[str], lenient: bool = False) -> Optional[Relation]:
     """The one relation of ``source`` with a declared relationship, on either side, to the dataset heading ``names``;
-    every other head is refused."""
+    every other head is refused, save (``lenient``) one that names nothing known here: ``None``."""
     head, written, scope = names[0], written_name(names), relations(source)
     rest = _spelled(names[1:])
     named = await datasets.named(head)
@@ -486,6 +501,8 @@ async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Dat
         raise SlayerSqlColumnError(name=written, candidates=listed,
                                    reason=f"{head.name!r} is a relationship, read from its relation",
                                    suggestion=f"Write {' or '.join(fixes)}.")
+    if lenient:
+        return None
     raise unknown_column(source, written, name=names[-1].name, also=also)
 
 

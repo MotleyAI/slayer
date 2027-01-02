@@ -70,6 +70,7 @@ nav = [
       { "The SQL interfaces" = "upgrading/sql-interfaces.md" },
       { "Queries over a joined population" = "upgrading/joined-populations.md" },
       { "Help topics and search" = "upgrading/help-and-search.md" },
+      { "SLayer SQL names and paths" = "upgrading/slayer-sql-names.md" },
     ]},
   ]},
   { "Build with Python" = [

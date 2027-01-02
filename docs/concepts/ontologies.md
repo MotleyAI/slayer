@@ -241,7 +241,7 @@ from disk, use [`slayer import-osi`](../osi/osi_import.md).
 | CLI | `slayer ontologies` and `slayer ontology-mappings`, each with `list`, `show`, `create`, `replace` and `delete`. |
 | CLI import and export | [`slayer import-osi`](../osi/osi_import.md), and `slayer export-osi --ontology` or `--mapping`. See [Exporting](../osi/osi_export.md). |
 | Python | See the [Python client](../reference/python-client.md). |
-| SLayer SQL | `WITH (ontology = 'Shop', native_names = TRUE)`. See [SLayer SQL](../interfaces/slayer-sql.md). |
+| SLayer SQL | `WITH (ontology = 'Shop')`. See [SLayer SQL](../interfaces/slayer-sql.md). |
 
 ### Ontology keys
 

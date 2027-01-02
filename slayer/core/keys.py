@@ -671,10 +671,12 @@ def _sort_kwargs_tuple(v):
 
 
 class AsOfKey(_LeafKey, frozen=True):
-    """``as_of()`` in a relationship's condition: the instant an earlier interval hop on the path binds, supplied
-    when the hop is joined; ``datatype`` that of the value it is compared with, once known. Phase ROW."""
+    """``as_of(n)`` in a relationship's condition: the ``index``-th value, from 1, of the instant an earlier interval
+    hop on the path binds, supplied when the hop is joined; ``datatype`` that of the value it is compared with, once
+    known. Phase ROW."""
 
     datatype: Optional[DataType] = None
+    index: int = 1
 
     @property
     def phase(self) -> Phase:

@@ -89,6 +89,8 @@ PINNED: dict[tuple[str, str], str] = {
     ("slayer/engine/population/home_reading.py", "it used to read it along"): "3.0",
     # SLayer SQL's `expr TO MEASURE AS name`, read as `METRIC(expr) AS name`.
     ("slayer/lang/lower.py", "TO MEASURE AS"): "3.0",
+    # SLayer SQL's setting `native_names`, accepted without effect.
+    ("slayer/lang/lower.py", "the setting native_names"): "3.0",
     # The conformance spellings `ossie-l3` and `ossie-l2`, read as `ossie`.
     ("slayer/core/ossie_conformance.py", "conformance"): "3.0",
     # The string schema methods, and an unquoted dotted schema spelling read the old way.

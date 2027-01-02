@@ -79,6 +79,7 @@ from tests._dev2457_fixtures import server_statements as window_statements
 from tests._dev2457_fixtures import window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_points,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1426,6 +1427,10 @@ def test_conditioned_tiers(rs_conditioned: SlayerQueryEngine) -> None:
 def test_conditioned_boundary_instant(rs_conditioned: SlayerQueryEngine) -> None:
     """Spec: sql/conditioned-joins › The boundary instant."""
     run_sync(check_boundary(rs_conditioned))
+
+
+def test_conditioned_points(rs_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_points(rs_conditioned))
 
 # ---------------------------------------------------------------------------
 # A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many

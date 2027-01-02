@@ -228,6 +228,7 @@ class _Exporter(OssieRenderer):
                 self._report(f"The {kind} {key} of {name!r} names fields that are not plain, unfiltered fields; "
                              f"not exported.", severity="dropped", category="key",
                              suggestion="Key on plain, unfiltered fields of the dataset.", dataset=name)
+        self._report_range_keys(self.datasets[name])
         if not (payload.fields or payload.metrics):
             return
         members = {f.name for f in payload.fields} | {m.name for m in payload.metrics}
@@ -747,8 +748,8 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     virtual = await _expanded_query_backed(engine=engine, stored=stored, selected=selected)
     resolved = await engine.resolved_datasets(list(stored.values()), datasource=config)
     parsed = [data for _, _, data in documents]
-    # Without extensions a dataset's access tags would be dropped: such a dataset needs the report path.
-    plain = (extensions or not _access_tagged(stored=stored, parsed=parsed)) and not notes
+    # Without extensions a dataset's access tags and range keys would be dropped: such a dataset needs the report path.
+    plain = (extensions or not _dropped_without_extensions(stored=stored, parsed=parsed)) and not notes
     verbatim = _verbatim_text(documents, stored=stored, datasets=datasets,
                               dialect=dialect_for_ds_type(config.type)) if plain else None
     if verbatim is not None:
@@ -760,6 +761,11 @@ async def _export_flat(*, engine: SlayerQueryEngine, datasource: str, datasets: 
     result.warnings = [*left_out, *notes, *result.warnings]
     result.text = dump_yaml(result.document)
     return result
+
+
+def _dropped_without_extensions(*, stored: dict[str, SlayerDataset], parsed: list[Any]) -> bool:
+    """Whether an export without extensions drops something it must report: access tags or a range key."""
+    return _access_tagged(stored=stored, parsed=parsed) or any(d.range_keys for d in stored.values())
 
 
 def _access_tagged(*, stored: dict[str, SlayerDataset], parsed: list[Any]) -> bool:

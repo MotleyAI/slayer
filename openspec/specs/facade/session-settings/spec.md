@@ -8,8 +8,8 @@ tool that cannot write `WITH (…)` still reaches them.
 
 ### Requirement: A connection sets query-setting defaults
 On the Postgres wire a client SHALL be able to give a default for each of the query settings `main_time_dimension`,
-`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables`,
-`population_inferred` and `native_names` as the session setting `slayer.<setting>`: with the startup parameter
+`whole_periods_only`, `distinct_dimension_values`, `to_many_handling`, `time_zone`, `variables` and
+`population_inferred` as the session setting `slayer.<setting>`: with the startup parameter
 `options=-c slayer.<setting>=<value>` or `options=--slayer.<setting>=<value>`, and with
 `SET slayer.<setting> = <value>` or `SET slayer.<setting> TO <value>`, the value quoted or bare. `RESET
 slayer.<setting>`, `RESET ALL` and `DISCARD ALL` SHALL restore every reset setting to its startup value, or leave it
@@ -19,6 +19,11 @@ value as text, and an empty string when it is unset. A text setting SHALL take t
 reads as the body of `variables = (…)` in a statement's `WITH (…)`, and SHALL be read when it is set. A value a
 setting does not take, and any other name under `slayer.` (`slayer.name` included) other than `slayer.conformance`,
 SHALL be refused with SQLSTATE `22023` naming the settings a connection takes, leaving every setting unchanged.
+
+The session setting `slayer.native_names` is deprecated and SHALL be removed in 3.0. Until then it SHALL be set,
+shown and reset as a flag, SHALL change no statement's reading or result, and a statement run while it is on SHALL
+carry the deprecation warning of the statement key (`lang/extensions`). The `22023` refusal SHALL NOT list it among
+the settings a connection takes.
 
 #### Scenario: SET, SHOW and RESET
 - **WHEN** a client connected with `options=-c slayer.time_zone=UTC` runs `SET slayer.time_zone = 'Europe/Berlin'`, `SHOW slayer.time_zone`, `RESET slayer.time_zone`, `SHOW slayer.time_zone`, `SHOW slayer.whole_periods_only`
@@ -31,6 +36,10 @@ SHALL be refused with SQLSTATE `22023` naming the settings a connection takes, l
 #### Scenario: Refused values and names
 - **WHEN** a client runs `SET slayer.whole_periods_only = 'maybe'`, `SET slayer.variables = 'a = '`, `SET slayer.name = 'q'` and `SET slayer.nope = 1`
 - **THEN** each fails with `22023` naming the settings a connection takes, and every setting keeps its value
+
+#### Scenario: The deprecated setting
+- **WHEN** a client runs `SET slayer.native_names = on`, `SHOW slayer.native_names`, and then `SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 ORDER BY 1`, and the same statement after `RESET slayer.native_names`
+- **THEN** `SHOW` returns `on`, both runs return the same rows and column names, and only the first carries the deprecation warning
 
 ### Requirement: A default acts as the statement's own setting unless the statement sets it
 Every data statement of a connection SHALL be read as though its outermost `WITH (…)` carried each setting the
@@ -46,8 +55,8 @@ startup value, then a `SET`, then the statement's own `WITH (…)` SHALL take pr
 - **THEN** the first returns `n = 3` and the second `n = 5`
 
 #### Scenario: Describe reads the defaults
-- **WHEN** a client runs `SET slayer.native_names = on` and then parses and describes `SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1`
-- **THEN** the description names `deptno` and `total`, as execution of the same statement does
+- **WHEN** a client runs `SET slayer.variables = 'd = 10'` and then parses and describes `SELECT deptno, COUNT(*) AS n FROM scott_model.emp WHERE deptno = {d} GROUP BY 1`
+- **THEN** the description names and types `deptno` and `n` as execution of the same statement does, and neither fails for a missing variable
 
 #### Scenario: A default a statement cannot take
 - **WHEN** a client runs `SET slayer.to_many_handling = 'nope'` and then `SELECT hiredate, AGG(emp_count) FROM scott_model.emp GROUP BY hiredate`
