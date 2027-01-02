@@ -73,6 +73,7 @@ from slayer.engine.field_dependency import (
     warn_broken_dependents,
 )
 from slayer.core.relationship_condition import refuse_stray_as_of
+from slayer.engine.population.stage_reading import named_by_backing_query
 from slayer.engine.relationship_conditions import check_relationship_conditions
 from slayer.core.relationship_walker import edges_between
 from slayer.core.names import check_name, entity_reference, folded_collisions, match_name
@@ -1709,7 +1710,7 @@ class StorageBackend(ABC):
         _refuse_metric_cycles(dataset)
         check_enforced_keys(dataset)
         check_enforced_not_null(dataset)
-        check_range_keys(dataset)
+        _check_table_range_keys(dataset)
         refuse_stray_as_of(dataset)
         datasource = await self.get_datasource(dataset.data_source) if dataset.data_source else None
         stored = await self.get_dataset(dataset.name, data_source=dataset.data_source)
@@ -1739,7 +1740,10 @@ class StorageBackend(ABC):
         check_metric_filters(dataset=dataset, reachable=peers, dialect=dialect.sqlglot_name)
         await _check_live_source_measures(dataset, datasource=datasource)
         self._validate_relationship_edges(dataset, peers=peers)
-        check_relationship_conditions(dataset, peers=peers, ds_type=datasource.type if datasource is not None else None)
+        _check_range_keys_by_backing_query(dataset, peers=peers)
+        check_relationship_conditions(named_by_backing_query(dataset, datasets=peers),
+                                      peers=_conditioned_targets_by_backing_query(dataset, peers=peers),
+                                      ds_type=datasource.type if datasource is not None else None)
         await self._validate_aggregations(dataset)
         await self._validate_field_granularities(dataset)
         check_default_time_dimension(dataset)
@@ -4611,6 +4615,28 @@ def _check_decomposed_indexes(decomposed: Decomposition) -> None:
     """Refuse a document one of whose datasets has a document index naming a field it lacks or no id."""
     for dataset in decomposed.datasets:
         checked_document_index(dataset)
+
+
+def _check_table_range_keys(dataset: SlayerDataset) -> None:
+    """Refuse a range key of ``dataset`` naming what it may not; a query-backed one is checked by its backing query."""
+    if not dataset.source_queries:
+        check_range_keys(dataset)
+
+
+def _check_range_keys_by_backing_query(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:
+    """Refuse a range key of a query-backed ``dataset`` naming neither a column its backing query defines nor a field
+    it declares."""
+    if dataset.source_queries and dataset.range_keys:
+        check_range_keys(named_by_backing_query(dataset, datasets=peers))
+
+
+def _conditioned_targets_by_backing_query(
+    dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset],
+) -> dict[str, SlayerDataset]:
+    """``peers`` with each query-backed target of a conditioned relationship of ``dataset`` read by its backing
+    query's names."""
+    targets = {r.to for r in dataset.relationships if r.condition is not None}
+    return {n: named_by_backing_query(p, datasets=peers) if n in targets else p for n, p in peers.items()}
 
 
 def _check_joined_populations(dataset: SlayerDataset, *, peers: Mapping[str, SlayerDataset]) -> None:

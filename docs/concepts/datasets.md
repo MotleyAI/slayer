@@ -464,6 +464,8 @@ dataset's name.
 A condition reads one row of each dataset. It cannot aggregate or reach a third dataset. Like a field's
 [expression](#field-expressions), it can have an object form with SQL for one database.
 
+The other dataset can be [query-backed](#query-backed-datasets): the condition reads the columns its query returns.
+
 A row can match several rows of the other dataset. Totals still count it once, but it can appear in several groups.
 A condition matches at most one row when it tests one value against both the start and the end of a
 [range key](#range-keys), joined by `and`, and the key fields cover the range key's `key`. These spellings work:
@@ -511,6 +513,8 @@ A range key says that rows with the same `key` fields have ranges that never ove
 
 `start` and `end` can be dates, times, numbers or text. An empty end means the range never ends. Test it with
 `(t.valid_to is null or order_date < t.valid_to)`: a plain `order_date < t.valid_to` skips rows with an empty end.
+
+A [query-backed](#query-backed-datasets) dataset can have range keys too, over the columns its query returns.
 
 A change log often has several rows on one date, told apart by a sequence number. Give both bounds as lists:
 `start: [date, seq], end: [next_date, next_seq]`. The end is open when its first field is empty.
