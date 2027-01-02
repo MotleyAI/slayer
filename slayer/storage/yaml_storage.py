@@ -791,12 +791,11 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             journal = os.path.join(root, JOURNAL) if write.steps() > 1 else None
             if journal is not None:
                 _atomic_write_text(path=journal, text=journal_text(write), temp_dir=self._staging())
-            started = time.time_ns()
             self._perform(data_source, write)
             if journal is not None:
                 os.unlink(journal)
                 _fsync_dir(root)
-            self._record(data_source, folder=folder, write=write, started=started)
+            self._record(data_source, folder=folder, write=write)
 
     def _complete_journal(self, data_source: str) -> None:
         """Finish the write a crash left pending in ``data_source``'s folder; the caller holds its lock."""
@@ -807,8 +806,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             os.unlink(os.path.join(root, JOURNAL))
             _fsync_dir(root)
 
-    def _record(self, data_source: str, *, folder: Folder, write: FolderWrite, started: int) -> None:
-        """Publish the folder as ``write`` left it: its files read again only once their stat changes or is racy."""
+    def _record(self, data_source: str, *, folder: Folder, write: FolderWrite) -> None:
+        """Publish the folder as ``write`` left it: the next load reads each written file again once."""
         snapshots = self._snapshots()
         held = snapshots.get(data_source)
         root = self._folder_root(data_source)
@@ -817,7 +816,8 @@ class YAMLStorage(SidecarEmbeddingsMixin, FolderDocuments, StorageBackend):
             versions.pop(file, None)
         for file, text in write.ordered_writes():
             try:
-                versions[file] = FileVersion(text=text, stamp=stat_key(os.path.join(root, file)), read_at_ns=started)
+                stamp = stat_key(os.path.join(root, file))
+                versions[file] = FileVersion(text=text, stamp=stamp, read_at_ns=stamp[3])  # never trusted as is
             except OSError:
                 versions.pop(file, None)
         texts = {**{f: t for f, t in folder.texts.items() if f not in write.deletes}, **dict(write.ordered_writes())}
