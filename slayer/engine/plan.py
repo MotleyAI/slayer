@@ -427,7 +427,7 @@ class _StagePlanner:
             "referenced_datasets": [*self.bundle.referenced_datasets, *spliced]}))
         universe = _one_form({p.name: p for p in self._placeholders()}, extended.datasets_by_name)
         operands = _one_form(universe, stages)
-        index =sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
+        index = sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
         taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays,
                  *relation.aliases()}
         name = mint(f"joined_{index}", taken=taken)
