@@ -241,6 +241,16 @@ async def test_a_field_named_like_a_query_start_prints_and_converts_back(engine:
     assert await round_trip_problem(engine, query) is None
 
 
+@pytest.mark.parametrize("typed", ["with", "WiTh"])
+async def test_a_model_metric_named_like_a_query_start_converts_back(typed: str) -> None:
+    async with names_engine() as eng:
+        await eng.storage.edit_semantic_model("sales", data_source=DS, metrics=[
+            {"name": "with", "expression": 'SUM("My Orders".amount)'}])
+        query = {"population": "My Orders", "dimensions": ["order_id"], "metrics": [typed]}
+        assert (await eng.execute(query)).data
+        assert await round_trip_problem(eng, query) is None
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize("key", ["order_id", "select"])
 async def test_an_order_key_over_a_quoted_population_converts_back(engine: SlayerQueryEngine, key: str) -> None:

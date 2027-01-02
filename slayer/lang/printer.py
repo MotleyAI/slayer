@@ -270,7 +270,7 @@ async def _from(population: Any, *, stages: List[Dict[str, Any]], catalog: Catal
             return _Relation()
         return _Relation(columns=_columns(dataset), fields=list(dataset.fields),
                          measures=[m.name for m in dataset.measures], model_metrics=list(dataset.model_metrics),
-                         scoped=dict(dataset.model_metric_expressions), spellings=_dataset_spellings(dataset))
+                         scoped=dict(dataset.model_metric_expressions), spellings=_read_spellings(dataset))
     return await _joined_from(population, stages=stages, catalog=catalog)
 
 
@@ -292,7 +292,7 @@ async def _joined_from(population: Dict[str, Any], *, stages: List[Dict[str, Any
         dataset = await _dataset(name, catalog=catalog)
         if dataset is not None:
             columns |= _columns(dataset)
-            spellings = {**_dataset_spellings(dataset), **spellings}
+            spellings = {**_read_spellings(dataset), **spellings}
             read[alias] = dataset
     return _Relation(columns=columns, hidden=_hidden(operands, read=read, stages=stages), spellings=spellings)
 
@@ -333,6 +333,11 @@ def _columns(dataset: CatalogDataset) -> Set[str]:
 def _dataset_spellings(dataset: CatalogDataset) -> Dict[str, str]:
     """Each folded field and measure name of ``dataset``, with its declared spelling."""
     return _spellings_of([*dataset.fields, *(m.name for m in dataset.measures)])
+
+
+def _read_spellings(dataset: CatalogDataset) -> Dict[str, str]:
+    """``_dataset_spellings`` with the model-scoped metrics ``dataset`` reads, its own names first."""
+    return {**_spellings_of(dataset.model_metrics), **_dataset_spellings(dataset)}
 
 
 def _spellings_of(names: Sequence[str]) -> Dict[str, str]:

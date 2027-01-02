@@ -165,11 +165,13 @@ async def test_malformed_and_refused_fills(scott: SlayerQueryEngine, name: str) 
 
 
 @MODULE_LOOP
-async def test_a_group_by_key_and_a_per_key_refuse_a_fill_field_alike(scott: SlayerQueryEngine) -> None:
-    per = ("SELECT AVG(COALESCE(AGG(emp_count), 0) PER (deptno WITH FILL FROM 1)) AS a FROM scott_model.emp")
-    group = await refused(scott, MALFORMED["from a literal"][0], MEASURE_ERROR)
+@pytest.mark.parametrize("field", ["1", "emp_count", "emp_count + 1", "emp.emp_count"])
+async def test_a_group_by_key_and_a_per_key_refuse_a_fill_field_alike(scott: SlayerQueryEngine, field: str) -> None:
+    per = f"SELECT AVG(COALESCE(AGG(emp_count), 0) PER (deptno WITH FILL FROM {field})) AS a FROM scott_model.emp"
+    group = await refused(scott, BY_DEPT.format(fill=f"WITH FILL FROM {field}"), MEASURE_ERROR)
     keyed = await refused(scott, per, MEASURE_ERROR)
     assert (group.construct, group.hint) == (keyed.construct, keyed.hint)
+    assert FILL_FIX in group.hint, group
 
 
 #: A JSON fill whose values are no field → what its statement groups by.
