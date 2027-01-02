@@ -109,8 +109,8 @@ class TestNamedEdgeTargetPathPushesDown:
                        "alias": "rp"}],
             filters=["orders.billing_customer.tier = 'gold'"]))
         assert len(resp.data) == 1
-        # Gold billing customers with orders: Alice — North counts once.
-        assert resp.data[0]["rp"] == pytest.approx(100.0)
+        # Each region counts once when one of its customers is gold: Alice in North, Cara in South.
+        assert resp.data[0]["rp"] == pytest.approx(300.0)
 
 
 class TestNamedEdgeCarriesTheCorrelation:
