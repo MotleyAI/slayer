@@ -81,6 +81,17 @@ class Guard(BaseModel):
     subquery: str
 
 
+def _joined_as(relation: Dict[str, Any], *, alias: str) -> Set[str]:
+    """The datasets joined population ``relation`` (a nested one's included) reads as ``alias``."""
+    out = {relation["dataset"]} if relation.get("alias") == alias and isinstance(relation.get("dataset"), str) else set()
+    for step in relation.get("joins", []):
+        if isinstance(step.get("relation"), dict):
+            out |= _joined_as(step["relation"], alias=alias)
+        elif step.get("alias") == alias and isinstance(step.get("dataset"), str):
+            out.add(step["dataset"])
+    return out
+
+
 class Conversion(BaseModel):
     """A statement as native query objects (stages first, the final query last), its result columns in order, the
     datasource its relations live in, the scalar-subquery guards to run first and the deprecations it read. A
@@ -114,6 +125,8 @@ class Conversion(BaseModel):
     placeholders: Dict[str, List[str]] = {}
     #: Each stage that is a CTE or an aliased subquery: how the statement names it.
     places: Dict[str, str] = {}
+    #: Per stage, each column given a generated name: the name the statement wrote.
+    written_names: Dict[str, Dict[str, str]] = {}
 
     def written(self, part: QueryPart) -> Optional[str]:
         """The statement part, as written, behind native ``part``: by its index, else by its alias or filter text;
@@ -138,6 +151,24 @@ class Conversion(BaseModel):
             return None
         entry = entries[part.index]
         return entry if isinstance(entry, dict) else {"metric": entry}
+
+    def written_column(self, relation: Optional[str], column: str) -> Optional[str]:
+        """The name the statement wrote for generated ``column`` of ``relation`` (a join alias or a stage; ``None``
+        for a population read with no join); ``None`` when no one name is."""
+        found = {self.written_names[s][column] for s in self._read_as(relation)
+                 if column in self.written_names.get(s, {})}
+        return found.pop() if len(found) == 1 else None
+
+    def _read_as(self, relation: Optional[str]) -> Set[str]:
+        """The stages a query of this statement reads as ``relation``."""
+        out: Set[str] = set()
+        for query in self.queries:
+            population = query.get("population")
+            if isinstance(population, str) and relation in (None, population):
+                out.add(population)
+            elif isinstance(population, dict) and relation is not None:
+                out |= _joined_as(population, alias=relation)
+        return out
 
     def added_names(self, entry: Dict[str, Any]) -> bool:
         """Whether native query ``entry`` is a stage whose column names the lowering added."""
@@ -172,6 +203,8 @@ class _Item(BaseModel):
     written: bool = False  # under native_names: its entry holds ``text``, as written
     key: str = ""
     native: Optional[str] = None  # its native entry's alias, once placed: never the SQL alias but as written
+    #: ``native`` was generated: the alias cannot name a stage column.
+    generated: bool = False
     entry: str = ""
     index: int = -1
     #: Written in the statement: its entry is placed at it.
@@ -525,16 +558,18 @@ class Lowering:
         self.element = "e"
         #: Each stage that is a CTE or an aliased subquery: how the statement names it.
         self.places: Dict[str, str] = {}
+        #: Per stage, each column given a generated name: the name the statement wrote.
+        self.written_names: Dict[str, Dict[str, str]] = {}
 
     def mark(self) -> Tuple[Any, ...]:
         """What lowering a query adds to the statement, to roll back to."""
         return (len(self.stages), len(self.guards), len(self.warnings), set(self._warned), self.anchor, self.data_source,
                 dict(self._ctes), set(self.native_named), len(self.written), set(self.added_named),
-                dict(self.places))
+                dict(self.places), dict(self.written_names))
 
     def rollback(self, mark: Tuple[Any, ...]) -> None:
         (stages, guards, warnings, warned, self.anchor, self.data_source, ctes, self.native_named, written,
-         self.added_named, self.places) = mark
+         self.added_named, self.places, self.written_names) = mark
         del self.stages[stages:], self.guards[guards:], self.warnings[warnings:], self.written[written:]
         self._warned, self._ctes = warned, ctes
 
@@ -675,7 +710,8 @@ class Lowering:
                           native_named=sorted(self.native_named), added_named=sorted(self.added_named), native_final=self.native_final,
                           parts=self.written, strict=self.strict, respelled=self.respelled,
                           correlations=self.correlations, element=self.element,
-                          placeholders=_placeholder_parts(query, {}), places=self.places)
+                          placeholders=_placeholder_parts(query, {}), places=self.places,
+                          written_names=self.written_names)
 
     def pinned(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """``entries`` with each ``SELECT`` of constants without ``FROM`` pinned to the statement's first dataset:
@@ -996,9 +1032,41 @@ class Lowering:
                                    hint=f"Evaluate it first: AGG({column.name})")
         native = Native(population=source.population, filters=[text_of(f) for f in source.filters],
                         relationships=list(source.relationships), distinct=False)
-        keys = [self.key() for _ in source.columns]
-        native.dimensions = [{"field": text_of(c.value), "alias": k} for c, k in zip(source.columns, keys)]
-        return self.stage(native), keys
+        written, generated = {c.name.casefold() for c in source.columns}, {}
+        keys = [self.column(native, name=c.name, field=text_of(c.value), written=written, generated=generated)
+                for c in source.columns]
+        return self.named_stage(native, generated=generated), keys
+
+    def stage_names(self, native: Native, *, extra: Optional[Tuple[str, Dict[str, Any]]] = None) -> Set[str]:
+        """The casefolded stage column names of ``native``'s entries, plus ``extra`` (its list and entry), as a later
+        stage reads them."""
+        lists = {"dimensions": list(native.dimensions), "time_dimensions": list(native.time_dimensions),
+                 "metrics": list(native.metrics)}
+        if extra is not None:
+            lists[extra[0]].append(extra[1])
+        if not any(lists.values()):
+            return set()
+        return {n.casefold() for n in self.resolver.stage_columns(
+            {"population": native.population, **lists}, stages=list(self.stages))}
+
+    def column(self, native: Native, *, name: str, field: str, written: Set[str], generated: Dict[str, str]) -> str:
+        """Add ``field`` to stage ``native`` as a column named ``name``; a dotted name, or one the stage reads as one of
+        its columns', is generated instead, differing from each of the stage's and ``written``, and noted in
+        ``generated``."""
+        entry = {"field": field, "alias": name}
+        before = self.stage_names(native)
+        if "." in name or len(self.stage_names(native, extra=("dimensions", entry))) == len(before):
+            entry["alias"] = generated_alias = _alias_from(name, taken=before | written)
+            generated[generated_alias] = name
+        native.dimensions.append(entry)
+        return entry["alias"]
+
+    def named_stage(self, native: Native, *, generated: Dict[str, str]) -> str:
+        """``native`` as a stage whose ``generated`` columns stand for the names the statement wrote."""
+        stage = self.stage(native)
+        if generated:
+            self.written_names[stage] = dict(generated)
+        return stage
 
     # ---- set operations ------------------------------------------------------------
     async def compound(self, query: SqlQuery, *, scope: Tuple[_Cte, ...], top: bool) -> Lowered:
@@ -1060,7 +1128,7 @@ class Lowering:
         if chosen is None:
             raise SlayerSqlColumnError(name=item.expr.text, candidates=names,
                                        reason="the ORDER BY of a set operation names its result columns")
-        entry: Dict[str, Any] = {"field": chosen, "direction": "desc" if item.descending else "asc"}
+        entry: Dict[str, Any] = {"field": text_of(Ref(name=chosen)), "direction": "desc" if item.descending else "asc"}
         if item.nulls != "default":
             entry["nulls"] = _nulls(item)
         return entry
@@ -1449,15 +1517,15 @@ class _SelectLowering:
 
     def native_aliases(self) -> None:
         """Each aliased item's native alias: its SQL alias when a valid name no earlier item's alias takes, else a fresh
-        one derived from it."""
+        one derived from it; a stage's column keeps any name but a dotted one."""
         taken = {i.alias.casefold() for i in self.items if i.alias is not None}
         held: Set[str] = set()
         for item in self.items:
             if item.alias is None or item.written:
                 continue
-            clash = item.alias.casefold() in held
-            item.native = item.alias if is_regular_name(item.alias) and not clash else _alias_from(item.alias,
-                                                                                                    taken=taken)
+            valid = is_regular_name(item.alias) or (not self.top and "." not in item.alias)
+            item.generated = not valid or item.alias.casefold() in held
+            item.native = _alias_from(item.alias, taken=taken) if item.generated else item.alias
             taken.add(item.native.casefold())
             held.add(item.native.casefold())
 
@@ -1930,7 +1998,8 @@ class _SelectLowering:
         # Read back from a stage under its own name: the alias is that stage's column too.
         own = isinstance(item.tree, DottedRef) and len(item.tree.parts) == 2 and item.native is not None \
             and item.tree.parts[1].casefold() == item.native.casefold() and self.owner.is_stage(item.tree.parts[0])
-        return item.native if item.native is not None and not misread and not own else text_of(item.tree)
+        named = item.native is not None and not misread and not own
+        return text_of(Ref(name=item.native)) if named and item.native is not None else text_of(item.tree)
 
     async def order_key(self, expr: SqlExpr) -> str:
         tree = expr.tree
@@ -2052,22 +2121,12 @@ class _SelectLowering:
             clash = (alias is not None and alias.casefold() in taken) or (alias is None and any(
                 "alias" not in e and {k: e.get(k) for k in identity} == identity for e in entries))
         else:  # a stage column: named as the engine flattens it
-            before = self.stage_names(native)
-            clash = len(self.stage_names(native, extra=(listed, entry))) == len(before)
+            before = self.owner.stage_names(native)
+            clash = len(self.owner.stage_names(native, extra=(listed, entry))) == len(before)
             taken |= before
         if clash:
             item.native = entry["alias"] = _alias_from(item.name, taken=taken)
-
-    def stage_names(self, native: Native, *, extra: Optional[Tuple[str, Dict[str, Any]]] = None) -> Set[str]:
-        """The casefolded stage column names of ``native``'s entries, plus ``extra`` (its list and entry)."""
-        lists = {"dimensions": list(native.dimensions), "time_dimensions": list(native.time_dimensions),
-                 "metrics": list(native.metrics)}
-        if extra is not None:
-            lists[extra[0]].append(extra[1])
-        if not any(lists.values()):
-            return set()
-        return {n.casefold() for n in self.owner.resolver.stage_columns(
-            {"population": native.population, **lists}, stages=list(self.owner.stages))}
+            item.generated = True
 
     def staged(self, native: Native, *, name: Optional[str] = None) -> Tuple[str, List[str]]:
         """``native`` as a stage, and its column names in order."""
@@ -2075,7 +2134,11 @@ class _SelectLowering:
         stage = self.owner.stage(native, name=name)
         if self.owner.raw_rows(self.query):
             self.owner.added_named.add(stage)
-        return stage, self.owner.resolver.stage_columns(native.dump(stage), stages=before)
+        names = self.owner.resolver.stage_columns(native.dump(stage), stages=before)
+        generated = {i.native: i.name for i in self.items if i.generated and i.native in names}
+        if generated:
+            self.owner.written_names[stage] = generated
+        return stage, names
 
     # ---- lowering ------------------------------------------------------------------
     def native(self, *, filters: List[Any], distinct: bool = True) -> Native:
@@ -2158,7 +2221,7 @@ class _SelectLowering:
         for item in self.items:
             field = DottedRef(parts=(stage, names[_position(native, item)]))
             carried = _Item(name=item.name, text=item.text, alias=item.alias, tree=field, kind="value", key=item.key,
-                            native=item.native)
+                            native=item.native, generated=item.generated)
             self.add_entry(out, carried, metric=False)
             item.tree, item.entry, item.index, item.native = field, carried.entry, carried.index, carried.native
         for alias, _outer in self.correlated:
@@ -2871,20 +2934,20 @@ class _Joining:
         field its columns and measures read."""
         keys: Dict[int, str] = {}
         native = Native(population=inner.population, filters=[text_of(f) for f in inner.filters], distinct=False)
+        written, generated = {c.name.casefold() for c in inner.columns}, {}
         for c in inner.columns:
             if c.measure is not None:
                 continue
-            keys[id(c)] = self.owner.key()
-            native.dimensions.append({"field": text_of(c.value), "alias": keys[id(c)]})
+            keys[id(c)] = self.owner.column(native, name=c.name, field=text_of(c.value), written=written,
+                                            generated=generated)
             field = _field_of(c.value, population=inner.population)
             if field is not None:
                 held.setdefault(field, keys[id(c)])  # the first projection of a field holds it
         for field in _measure_reads(inner):
             if field not in held:
-                held[field] = self.owner.key()
-                native.dimensions.append({"field": text_of(DottedRef(parts=(inner.population, field))),
-                                          "alias": held[field]})
-        return self.owner.stage(native), keys
+                held[field] = self.owner.column(native, name=field, field=text_of(DottedRef(
+                    parts=(inner.population, field))), written=written, generated=generated)
+        return self.owner.named_stage(native, generated=generated), keys
 
 
 def _field_of(value: Any, *, population: Any) -> Optional[str]:

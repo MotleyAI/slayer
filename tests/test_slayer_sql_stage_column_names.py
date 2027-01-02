@@ -164,7 +164,8 @@ async def test_a_held_field_beside_a_column_of_its_name_is_read_from_its_own_col
     assert alias["emp.ename"] == "sal"
     assert alias["emp.sal"] not in {"sal", "deptno", "rev"}
     final = json.dumps(stages.queries[-1])
-    assert f"e.{alias['emp.sal']}" in final and "e.sal)" not in final, final
+    assert f"e.{alias['emp.sal']}" in final, final
+    assert "e.sal)" not in final, final
 
 
 # --------------------------------------------------------------------------- #
@@ -192,6 +193,17 @@ async def test_a_statement_returns_the_rows_and_names_it_returned(scott: SlayerQ
 async def test_columns_named_like_generated_names_read_as_any_other(scott: SlayerQueryEngine) -> None:
     got = plain_rows(await run(scott, GENERATED_LIKE.format("_1", "_2", "_3")))
     assert got == plain_rows(await run(scott, GENERATED_LIKE.format("a", "b", "c")))
+
+
+#: An operand ordered and limited by a column whose name ``{0}`` is no regular identifier.
+ORDERED = ("SELECT e.j, e.{0} FROM (SELECT job AS j, sum(sal) AS {0} FROM scott_model.emp GROUP BY 1 "
+           "ORDER BY {0} DESC LIMIT 2) e ORDER BY 2 DESC")
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", ['"My Job"', '"$__alias__0"'])
+async def test_an_operand_ordered_by_a_quoted_name_reads_as_any_other(scott: SlayerQueryEngine, name: str) -> None:
+    assert plain_rows(await run(scott, ORDERED.format(name))) == plain_rows(await run(scott, ORDERED.format("s")))
 
 
 @MODULE_LOOP

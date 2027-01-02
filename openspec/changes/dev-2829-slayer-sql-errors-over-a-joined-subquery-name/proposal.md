@@ -20,7 +20,8 @@ System principle 17 and `lang/entry-point` already forbid it.
   from its key shows the written name.
 - **A warning's or an error's expression parts are respelled on the tree** by the front end, so a `repeated_rows`
   warning's condition reads `ON e.deptno = d.deptno`.
-- Result column names, result rows and a native query's own messages do not change.
+- Result column names, result rows and a native query's own messages do not change; a dataset saved again from a
+  top-level set operation's text names its fields as the statement does.
 
 ## Capabilities
 
@@ -34,6 +35,8 @@ None.
   subquery, a CTE or a set operation is converted to.
 - `lang/set-operations`: "A set operation's columns are positional and typed once" — a set operation read in `FROM`
   is read by its first input's column names in its stage too.
+- `lang/stored-statements`: a stored text and its stored query are compared up to a renaming of stages and stage
+  columns.
 - `lang/entry-point`: "A refusal of a statement names its place and its fix in SQL" names each field of the summary as
   the statement wrote it; "A statement's warnings name a statement part" covers a warning's join condition.
 
@@ -42,7 +45,7 @@ None.
 - `slayer/lang/lower.py` (`_Joining._new_stage`, `Lowering.materialized`, `settle_alias`), `slayer/lang/remedies.py`
   (respelling of a warning's expression parts), `slayer/engine/slayer_sql.py`, `slayer/core/query.py`,
   `slayer/ir/prebound.py`, `slayer/engine/compile/stages.py`, `slayer/ir/source_bundle.py`, `slayer/engine/joined.py`
-  (the written name of a generated column).
+  (the written name of a generated column), `slayer/engine/slayer_sql.py` (`statement_mismatch`).
 - The generated SQL of a statement with such an operand names its stage columns differently; its rows do not change.
 - Element principles: system principles 8, 16 and 17; no `architecture/` file changes.
 - Left open, each with its own issue: a prose summary echoing an expression over a column whose quoted name has a dot

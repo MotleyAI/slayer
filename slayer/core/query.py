@@ -2121,6 +2121,13 @@ class SlayerQuery(QueryInput):
     def added_names(self) -> bool:
         return self._added_names
 
+    # Runtime-only: a SLayer SQL statement's stage, each column given a generated name → the name the statement wrote.
+    _written_names: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @property
+    def written_names(self) -> dict[str, str]:
+        return self._written_names
+
     # Runtime-only: per dataset, the row filters this query reads it under (a concept query's direct reads).
     _row_filters: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
 

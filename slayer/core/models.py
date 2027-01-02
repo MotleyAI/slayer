@@ -484,8 +484,8 @@ class DatasetField(DatasetPart):
     _respellings: tuple[str, ...] = PrivateAttr(default=())
     # Runtime-only: a column of SLayer's own relation, declared by its exact spelling.
     _exact: bool = PrivateAttr(default=False)
-    # Runtime-only: a joined relation's column, as ``(alias, field)`` its query writes it.
-    _written: tuple[str, str] | None = PrivateAttr(default=None)
+    # Runtime-only: the field as ``(alias, field)`` its query writes it; no alias for a field read with no join.
+    _written: tuple[str | None, str] | None = PrivateAttr(default=None)
     # Runtime-only: the definition came from the deprecated ``sql`` spelling.
     _from_sql: bool = PrivateAttr(default=False)
     # Runtime-only: the native SQL this field runs on its datasource (``with_native``); ``None`` is unresolved.
@@ -835,12 +835,17 @@ class DatasetField(DatasetPart):
         return out
 
     @property
-    def written(self) -> tuple[str, str] | None:
-        """A joined relation's column as its query writes it, ``(alias, field)``."""
+    def written(self) -> tuple[str | None, str] | None:
+        """The field as its query writes it, ``(alias, field)``; no alias for a field read with no join."""
         return self._written
 
-    def written_as(self, alias: str, field: str) -> "DatasetField":
-        """A copy written ``alias.field`` by its query."""
+    @property
+    def written_name(self) -> str:
+        """The field's name as its query writes it."""
+        return self._written[1] if self._written is not None else self.name
+
+    def written_as(self, alias: str | None, field: str) -> "DatasetField":
+        """A copy written ``alias.field`` (``field`` with no alias) by its query."""
         out = self.model_copy()
         out._written = (alias, field)
         return out
@@ -1382,8 +1387,9 @@ class JoinedColumns(BaseModel):
 
 
 class RepeatedRows(BaseModel):
-    """Rows of ``alias`` a joined relation may repeat: the join adding ``joined`` (its ``condition`` as written) may
-    match one of its rows more than once; ``read`` is how a column reading them is written over the joined relation."""
+    """Rows of ``alias`` a joined relation may repeat: the join adding ``joined`` (its ``condition`` as written, ending
+    in its ``ON`` expression ``on``) may match one of its rows more than once; ``read`` is how a column reading them is
+    written over the joined relation."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1391,17 +1397,20 @@ class RepeatedRows(BaseModel):
     joined: str
     condition: str
     read: str = ""
+    on: str = ""
 
 
 class RowRepetition(BaseModel):
     """Which aliases' rows a joined relation's joins may repeat (semantics Axiom 16): each rule ``(alias, by)`` says the
-    aliases ``by`` match at most one row of ``alias``; ``joins`` is each alias's join as written."""
+    aliases ``by`` match at most one row of ``alias``; ``joins`` is each alias's join as written, ``conditions`` its
+    ``ON`` expression."""
 
     model_config = ConfigDict(frozen=True)
 
     aliases: tuple[str, ...]
     rules: tuple[tuple[str, frozenset[str]], ...] = ()
     joins: dict[str, str] = {}
+    conditions: dict[str, str] = {}
 
     def closure(self, read: frozenset[str]) -> frozenset[str]:
         """The aliases ``read`` pin, themselves included: each matched at most once per combination of their rows."""
@@ -1426,7 +1435,8 @@ class RowRepetition(BaseModel):
         alias = next((a for a in self.aliases if a in read and len(self.closure(frozenset({a}))) < len(self.aliases)),
                      next(a for a in self.aliases if a in read))
         joined = other if other in self.joins else alias
-        return RepeatedRows(alias=alias, joined=joined, condition=self.joins.get(joined, ""))
+        return RepeatedRows(alias=alias, joined=joined, condition=self.joins.get(joined, ""),
+                            on=self.conditions.get(joined, ""))
 
 
 def empty_value(*, agg: str, definition: Aggregation | None, element_type: DataType | None = None) -> EmptyValue:

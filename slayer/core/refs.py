@@ -284,7 +284,7 @@ def _leaf_display(key: ValueKey) -> str | None:
     if isinstance(key, FieldKey):
         if key.written is not None and not key.path:
             alias, field = key.written
-            return field_display((alias,), field)
+            return field_display((alias,) if alias is not None else (), field)
         return field_display(key.path, key.leaf)
     if isinstance(key, FieldSqlKey):
         return field_display(key.path, key.field_name)

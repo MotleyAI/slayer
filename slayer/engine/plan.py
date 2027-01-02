@@ -482,6 +482,7 @@ class _StagePlanner:
                                        alias=f.name) for f in fields],
             order=query.order, limit=query.limit, offset=query.offset,
         ).model_copy(update={"name": query.name})  # a minted identity bypasses the name validator
+        wrapper.written_names.update({f.name: f.written[1] for f in fields if f.written is not None and f.written[0] is None})
         self.plan_stage(wrapper, chain=chain, stage_dataset=None, owner=owner)
         set_relation = PlannedSetRelation(
             name=relation, operation=query.operation, all=query.all, columns=[f.name for f in fields], types=types,

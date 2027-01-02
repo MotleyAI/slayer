@@ -82,7 +82,7 @@ class RepeatedRead(BaseModel):
     def warning(self) -> RepeatedRowsWarning:
         return RepeatedRowsWarning(aggregation=self.aggregation, location=self.part.native(), alias=self.rows.alias,
                                    joined=self.rows.joined, condition=self.rows.condition, fix=self.fix,
-                                   entry=self.part)
+                                   entry=self.part, on=self.rows.on)
 
     def refusal(self) -> RepeatedRowsError:
         error = RepeatedRowsError(summary=self.text(), part=self.part, suggestion=self.fix)

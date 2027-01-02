@@ -297,6 +297,8 @@ async def test_a_refusal_over_an_operand_in_from_names_its_columns_as_written(sc
 
 PARTITIONED = "SELECT d.dname, sum(e.{}, partition_by=e.{}) AS x FROM {} GROUP BY 1"
 DOTTED = '(SELECT deptno, sal, job AS "a.b" FROM scott_model.emp)'
+DOTTED_UNION = ('(SELECT deptno, sal, job AS "a.b" FROM scott_model.emp '
+                'UNION ALL SELECT deptno, sal, job FROM scott_model.emp)')
 #: A statement refused with ``PartitionKeyError``, and a pattern for the partition key as shown.
 RENAMED = {
     "a renamed column": (
@@ -306,6 +308,11 @@ RENAMED = {
         PARTITIONED.format("sal", '"a.b"', dept_joined(DOTTED)), r'e\."?a\.b"?'),
     "a column with a generated name, a CTE alone": (
         f'WITH e AS {DOTTED} SELECT e.deptno, sum(e.sal, partition_by=e."a.b") AS x FROM e GROUP BY 1',
+        r'(?:e\.)?"?a\.b"?'),
+    "a column with a generated name, a set operation joined": (
+        PARTITIONED.format("sal", '"a.b"', dept_joined(DOTTED_UNION)), r'e\."?a\.b"?'),
+    "a column with a generated name, a set operation alone": (
+        f'SELECT e.deptno, sum(e.sal, partition_by=e."a.b") AS x FROM {DOTTED_UNION} e GROUP BY 1',
         r'(?:e\.)?"?a\.b"?'),
 }
 
@@ -336,6 +343,9 @@ REPEATS = {
     "an operand's column, kept": (OVER_TWO.format("sal", ""), "ON f.deptno = d.deptno", "sum(e.sal)"),
     "an operand's column, generated": (OVER_TWO.format('"a.b"', ' AS "a.b"'), "ON f.deptno = d.deptno",
                                        'sum(e."a.b")'),
+    "a generated join key": (
+        'SELECT e.job, sum(d.deptno) AS x FROM (SELECT deptno AS "k.k", job, sal FROM scott_model.emp) e JOIN '
+        + DEPT + ' ON e."k.k" = d.deptno GROUP BY 1', 'ON e."k.k" = d.deptno', "sum(d.deptno)"),
 }
 
 

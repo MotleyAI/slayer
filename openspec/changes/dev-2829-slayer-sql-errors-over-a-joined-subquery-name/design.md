@@ -101,6 +101,11 @@ SQL front end). No `architecture/` file changes.
     and after (rows, result names, round trip). `(codex)`
 18. **`lang/relations` › "A relation's columns are its fields and its measures" is amended in place**, not joined by a
     new requirement, so subquery and CTE column names keep one definition. `(codex)`
+19. **A stored text is compared with its stored query up to a one-to-one renaming of stages and stage columns.** A
+    text stored before this change still converts to its stages, which name columns `_N`; a top-level set operation's
+    `_2` stays the stored dataset's field until the dataset is saved from its text alone. Weighed: keeping a top-level
+    set operation's stages minted and renaming only columns no output shows; exact comparison, with the
+    stored-statements guarantee amended. `(user)`
 
 ## Risks / Trade-offs
 
@@ -113,6 +118,8 @@ SQL front end). No `architecture/` file changes.
   decision if one does.
 - [Generated SQL text changes for statements with such operands] → rows do not; any test pinning that SQL is aligned
   with approval (task 1.1).
+- [A stored text no longer equals its stored query] → compared up to generated names (decision 19);
+  `tests/test_stored_statement_stores.py` loads a frozen store holding one.
 - [Merge with DEV-2841] → it edits `slayer/lang/lower.py` near `_new_stage` and `materialized` without naming them, and
   its `lang/relations` says a CTE column is also read by the name a later JSON stage reads it by. Its task 4.1 sends
   more statements through the raw-row restating, whose `FROM` operands pass `_new_stage`; the naming rule then applies
@@ -120,7 +127,8 @@ SQL front end). No `architecture/` file changes.
 
 ## Migration Plan
 
-None: no stored format, result name or row changes.
+No stored format changes. A stored statement keeps its stored stages (decision 19); a dataset saved from a top-level
+set operation names its fields as the statement does (`job`, not `_2`) once saved from its text again.
 
 ## Open Questions
 

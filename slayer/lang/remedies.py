@@ -128,6 +128,7 @@ def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -
     staged = part.staged if part is not None and part.aggregates \
         else _respelled(text=warning.aggregation, conversion=conversion) != warning.aggregation
     aggregation = _respelled(text=aggregation, conversion=conversion) or aggregation
+    condition = _condition_written(warning, conversion=conversion)
     shown = part.text if part is not None else entry.name
     if conversion.strict:
         fix = (f"Define it as METRIC({aggregation}) AS <name> in a subquery on the relation it reads, and read it "
@@ -138,7 +139,16 @@ def repeated_rows_in_sql(warning: RepeatedRowsWarning, conversion: Conversion) -
         fix = (f"Move it into the subquery or CTE that joins, as AGG({aggregation}), to count each row of the "
                f"relations it reads once.")
     location = f"select item {shown!r}" if shown is not None else "the statement"
-    return warning.model_copy(update={"aggregation": aggregation, "location": location, "fix": fix})
+    return warning.model_copy(update={"aggregation": aggregation, "location": location, "fix": fix,
+                                      "condition": condition})
+
+
+def _condition_written(warning: RepeatedRowsWarning, *, conversion: Conversion) -> str:
+    """``warning``'s join condition, its ``ON`` expression naming each column as the statement wrote it."""
+    condition = warning.condition
+    if not warning.on or not condition.endswith(warning.on):
+        return condition
+    return condition[:-len(warning.on)] + (_respelled(text=warning.on, conversion=conversion) or warning.on)
 
 
 def _named_part(entry: QueryPart, conversion: Conversion) -> Optional[WrittenPart]:
@@ -329,11 +339,11 @@ def _correlation_columns(native: str, *, conversion: Conversion) -> list[str]:
 
 
 def respelled(error: SlayerError, conversion: Conversion) -> SlayerError:
-    """``error``, of a native query of ``conversion``, naming each raw-row column the lowering added as written; an
+    """``error``, of a native query of ``conversion``, naming each column the lowering added or named as written; an
     undefined variable placed and fixed in the statement's terms."""
     if isinstance(error, VariableError) and error.variable is not None:
         return _undefined_variable(name=error.variable, conversion=conversion)
-    if not conversion.respelled:
+    if not (conversion.respelled or conversion.written_names):
         return error
     error.args = tuple(_respelled(text=a, conversion=conversion) if isinstance(a, str) else a for a in error.args)
     for key, value in vars(error).items():
@@ -353,9 +363,9 @@ def _undefined_variable(*, name: str, conversion: Conversion) -> VariableError:
 
 
 def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:
-    """``text``, an expression, naming each raw-row column the lowering added by the reference it holds, as written;
-    any other text unchanged."""
-    if not text or not conversion.respelled:
+    """``text``, an expression, naming each raw-row column the lowering added by the reference it holds, and each
+    column given a generated name by the name the statement wrote, as written; any other text unchanged."""
+    if not text or not (conversion.respelled or conversion.written_names):
         return text
     try:
         tree = parse_expr(text)
@@ -365,13 +375,35 @@ def _respelled(text: Optional[str], conversion: Conversion) -> Optional[str]:
 
     def written(ref: Any) -> Any:
         nonlocal changed
-        added = conversion.respelled.get(ref.name if isinstance(ref, Ref) else ref.parts[-1])
-        if added is None or isinstance(ref, DottedRef) and not (len(ref.parts) == 2 and _added_relation(ref.parts[0])):
+        found = _added_column(ref, conversion=conversion)
+        if found is None:
+            found = _generated_column(ref, conversion=conversion)
+        if found is None:
             return ref
         changed = True
-        return parse_expr(added)
+        return found
     respelt = map_refs(tree, written)
     return canonical_metric_text(respelt) if changed else text
+
+
+def _added_column(ref: Any, *, conversion: Conversion) -> Any:
+    """``ref`` as the reference a raw-row column the lowering added holds, as written; ``None`` for any other."""
+    added = conversion.respelled.get(ref.name if isinstance(ref, Ref) else ref.parts[-1])
+    if added is None or isinstance(ref, DottedRef) and not (len(ref.parts) == 2 and _added_relation(ref.parts[0])):
+        return None
+    return parse_expr(added)
+
+
+def _generated_column(ref: Any, *, conversion: Conversion) -> Any:
+    """``ref`` read by the name the statement wrote, when it reads a column given a generated name; else ``None``."""
+    if isinstance(ref, Ref):
+        name = conversion.written_column(None, ref.name)
+        return None if name is None else ref.model_copy(update={"name": name, "quoted": False})
+    if len(ref.parts) != 2:
+        return None
+    name = conversion.written_column(ref.parts[0], ref.parts[1])
+    return None if name is None else ref.model_copy(update={"parts": (ref.parts[0], name),
+                                                            "quoted_parts": (ref.quoted_at(0), False)})
 
 
 def _added_relation(name: str) -> bool:
