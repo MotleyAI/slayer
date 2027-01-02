@@ -37,7 +37,7 @@ expression is applied, so a NULL operand makes the result NULL as in SQL.
 - **THEN** it returns `(10, 1982-01-23, 8750.00)`, `(20, 1987-05-23, 10875.00)`, `(30, 1981-12-03, 9400.00)`
 
 ### Requirement: GROUP BY ALL groups by the non-measure select items
-`GROUP BY ALL` SHALL group by every select item that holds no aggregate, no `AGG` call and no measure.
+`GROUP BY ALL` SHALL group by every select item that holds no aggregate, no window, no `AGG` call and no measure.
 `GROUP BY ()` SHALL be the grand total.
 
 #### Scenario: GROUP BY ALL skips measures

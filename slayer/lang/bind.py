@@ -13,11 +13,12 @@ from slayer.core.errors import (
     MeasureTypeError, MisplacedConstructError, OssieL2RefusalError, SlayerSqlColumnError, UnknownFunctionError, UnknownReferenceError,
     UnresolvableDimensionRelationshipError, UnsupportedSlayerSqlError,
 )
+from slayer.core.names import is_regular_name
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, Cast, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Placeholder, Ref,
-    RelativeGrain, ScalarCall, SqlName, StarSource, TransformCall, WindowCall, aggregation_reading, canonical_metric_text, map_refs,
-    unreadable_unit, walk_parsed,
+    RelativeGrain, ScalarCall, SqlName, StarSource, TransformCall, WindowCall, aggregation_reading, canonical_metric_text,
+    column_ref, map_refs, unreadable_unit, walk_parsed, wildcard_ref,
 )
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
@@ -124,6 +125,13 @@ def _agg_text(node: Any) -> str:
 def measure_hint(argument: Any) -> str:
     """``argument`` with each reference evaluated: how ``AGG`` of an expression over measures is written."""
     return text_of(map_refs(argument, lambda ref: ref.model_copy(update={"evaluated": True})))
+
+
+def names_ref(*, heads: Tuple[str, ...] = (), names: Sequence[SqlName], evaluated: bool = False) -> DottedRef:
+    """``heads`` (unquoted) then ``names``, each name's quoted flag kept."""
+    flags = (*(False,) * len(heads), *(n.quoted for n in names))
+    return DottedRef(parts=(*heads, *(n.name for n in names)), quoted=any(flags), quoted_parts=flags,
+                     evaluated=evaluated)
 
 
 def _call(node: Any, name: str) -> bool:
@@ -379,7 +387,7 @@ class Binder:
                 raise UnsupportedSlayerSqlError(construct=f"{written} {WITH_FILL} FROM", reason=f"a fill in {self.clause}")
             return FillKey(key=bound, values=await self.fills(key.values))
         field = bound.value if isinstance(bound, DateTrunc) else bound
-        if field == DottedRef(parts=(TIME_SPINE_DATASET, TIME_SPINE_FIELD)):
+        if field == column_ref(TIME_SPINE_DATASET, name=TIME_SPINE_FIELD):
             return bound  # a spine bucket: natively filled within the spine's bounds
         if any(isinstance(n, DottedRef) and not n.evaluated for n in walk_parsed(bound)):
             return FillKey(key=bound)
@@ -498,7 +506,7 @@ class Binder:
 
     async def _reference(self, node: Ref | DottedRef, *, use: Use, enclosing: Optional[str], window: bool) -> Any:
         written = text_of(node.model_copy(update={"evaluated": False}))
-        if isinstance(node, DottedRef) and node.parts[-1] == "*":
+        if wildcard_ref(node):
             return self._row(node, use=use)
         if self.source.population is None and not self.source.joined:
             return self._without_from(node, written=written, use=use, enclosing=enclosing, window=window)
@@ -569,9 +577,7 @@ class Binder:
         head = found.alias if self.source.joined else self.source.population
         if not isinstance(head, str):
             raise self.unknown(written, name=names[-1].name, names=names)
-        quoted = (False, *(n.quoted for n in found.rest))
-        passed = DottedRef(parts=(head, *(n.name for n in found.rest)), evaluated=node.evaluated,
-                           quoted_parts=quoted if any(quoted) else ())
+        passed = names_ref(heads=(head,), names=found.rest, evaluated=node.evaluated)
         return self._passed(passed, written=written, use=use, enclosing=enclosing, window=window, names=names,
                             qualified=True)
 
@@ -643,7 +649,7 @@ class Binder:
                                   also=self._also(), lenient=True)
         if path.relation is None or path.relation.alias is None:
             return None
-        return DottedRef(parts=(path.relation.alias, *(n.name for n in path.rest)))
+        return names_ref(heads=(path.relation.alias,), names=path.rest)
 
     @staticmethod
     def _outer(column: Column, *, depth: int, written: str, use: Use) -> OuterRef:
@@ -703,11 +709,11 @@ class Binder:
             return node
         own = None if self.source.joined else qualifier_of(self.source, names)
         if own is not None and isinstance(self.source.population, str):
-            return DottedRef(parts=(self.source.population, *node.parts[len(own):]))
+            return names_ref(heads=(self.source.population,), names=names[len(own):])
         qualifier = relation_qualifier(self.source, names) if self.source.joined else None
         alias = next((c.alias for c in own_columns(self.source, names) or [] if c.alias and not c.outer), None)
         if qualifier is not None and alias is not None:
-            return DottedRef(parts=(alias, *node.parts[len(qualifier):]))
+            return names_ref(heads=(alias,), names=names[len(qualifier):])
         refuse_hidden(self.source, names, written=written)
         if self.source.composed:
             raise self.unknown(written)
@@ -725,9 +731,9 @@ class Binder:
         if self.own is not None and alias == self.own:
             raise self.unknown(written, name=name.name)
         self.reading(written, self.clause, "a select alias is read here only under the slayer conformance", None)
-        ref = Ref(name=native)
+        ref = Ref(name=native, quoted=not is_regular_name(native))
         if aggregate is None:
-            use.asked.append(Asked(text=native, written=written, node=ref, outside=enclosing is None or window,
+            use.asked.append(Asked(text=text_of(ref), written=written, node=ref, outside=enclosing is None or window,
                                    window=window, alias=True))
         elif aggregate and enclosing is None:
             use.aggregate = True
