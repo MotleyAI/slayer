@@ -237,10 +237,8 @@ def parsed(sql: str) -> exp.Expr:
 
 
 def agg_calls(sql: str) -> list[exp.Expr]:
-    """The ``AGG(…)`` calls of BigQuery ``sql``, in either sqlglot shape."""
-    agg = getattr(exp, "Agg", None)
-    return [n for n in parsed(sql).find_all(exp.Func)
-            if (agg is not None and isinstance(n, agg)) or (isinstance(n, exp.Anonymous) and n.name.upper() == "AGG")]
+    """The ``AGG(…)`` calls of BigQuery ``sql``."""
+    return list(parsed(sql).find_all(exp.Agg))
 
 
 def agg_columns(sql: str) -> list[str]:

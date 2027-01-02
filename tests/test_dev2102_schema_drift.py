@@ -5,7 +5,7 @@ from __future__ import annotations
 from slayer.core.enums import DataType, JoinType
 from slayer.core.models import DatasetField, DatasetRelationship, DatasetMetric, SlayerDataset
 from slayer.core.query import DatasetExtension, SlayerQuery
-from slayer.live_schema.schema_drift import WholeDatasetDelete, field_dependents
+from slayer.live_schema.schema_drift import EditDatasetDelete, WholeDatasetDelete, field_dependents
 
 
 def _orders() -> SlayerDataset:
@@ -192,3 +192,26 @@ class TestExtensionDefinitionFrames:
 def test_a_computed_dimension_over_an_expression_depends_on_what_it_reads() -> None:
     qb = _qb(dimensions=[{"field": "(orders.amount - orders.tax) + 1", "alias": "net1"}], metrics=[{"metric": "count(orders.*)"}])
     assert _whole_dropped(qb=qb, dataset=_orders(), field="tax") == {"qb"}
+
+
+def _declaring_qb() -> SlayerDataset:
+    """``qb`` with its output columns and the declared fields ``double`` and ``shout``."""
+    return _qb(dimensions=["orders.status"], metrics=[{"metric": "sum(orders.amount)"}]).model_copy(update={"fields": [
+        DatasetField(name="status", datatype=DataType.STRING),
+        DatasetField(name="amount_sum", datatype=DataType.FLOAT),
+        DatasetField(name="double", expression="amount_sum * 2", datatype=DataType.FLOAT),
+        DatasetField(name="shout", expression="UPPER(status)", datatype=DataType.STRING),
+    ]})
+
+
+class TestQueryBackedDeclaredFields:
+    def test_a_removed_output_column_takes_the_declared_field_that_reads_it(self) -> None:
+        qb = _declaring_qb()
+        [entry] = field_dependents(datasets=[_orders(), _customers(), qb], dataset=qb, field="amount_sum")
+        assert isinstance(entry, EditDatasetDelete)
+        assert (entry.dataset_name, entry.remove.fields) == ("qb", ["amount_sum", "double"])
+
+    def test_a_dropped_base_column_whole_drops_the_dataset_with_its_declared_fields(self) -> None:
+        qb = _declaring_qb()
+        assert _whole_dropped(qb=qb, dataset=_orders(), field="amount") == {"qb"}
+        assert _whole_dropped(qb=qb, dataset=_orders(), field="tax") == set()

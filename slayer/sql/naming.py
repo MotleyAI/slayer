@@ -61,10 +61,13 @@ from slayer.core.keys import (
     unmasked,
 )
 from slayer.core.minting import mint
+from slayer.core.statement_memo import memoised
 from slayer.sql.minted_columns import record_minted
 from slayer.core.models import (
     DatasetField, FieldRole, JoinedColumns, SlayerDataset, aggregation_definition, declared_columns, denoted_column,
 )
+from slayer.core.field_expression import Expression as FieldExpression
+from slayer.core.field_expression import ExpressionObject
 from slayer.core.names import is_regular_name, match_name, qualified_reference, quoted_name
 from slayer.core.syntax import (
     SUBQUERY_NODES,
@@ -364,14 +367,23 @@ def joined_columns(alias: str, fields: Sequence[str], *, taken: set[str]) -> Joi
 def windowed_column(field: str, *, dataset: SlayerDataset) -> str:
     """The column a windowed field is materialised as in ``dataset``'s relation: distinct from its fields' columns
     and from each other's."""
+    names, taken = memoised(("windowed_columns", id(dataset)), holds=(dataset,), build=lambda: _windowed_columns(dataset))
+    name = names.get(field)
+    if name is None:
+        name = memoised(("windowed_column", id(dataset), field), holds=(dataset,),
+                        build=lambda: _windowed_name(field, taken=set(taken)))
+    return record_minted(name)
+
+
+def _windowed_columns(dataset: SlayerDataset) -> tuple[dict[str, str], frozenset[str]]:
+    """Each windowed field's column, in field order, and every column then taken."""
     taken = declared_columns(dataset)
+    names: dict[str, str] = {}
     for f in dataset.fields:
         if f.windowed:
-            name = _windowed_name(f.name, taken=taken)
-            if f.name == field:
-                return record_minted(name)
+            names[f.name] = name = _windowed_name(f.name, taken=taken)
             taken.add(name)
-    return record_minted(_windowed_name(field, taken=taken))
+    return names, frozenset(taken)
 
 
 def _windowed_name(field: str, *, taken: set[str]) -> str:
@@ -1258,6 +1270,14 @@ def column_spelling(name: str, *, dialect: SqlDialect | None) -> str:
     if is_regular_name(name) and name.lower() not in SLAYER_RESERVED_KEYWORDS:
         return name
     return quoted_name(denoted_column(name, dialect=dialect))
+
+
+def is_own_column(expression: FieldExpression | None, *, name: str, dialect: SqlDialect | None) -> bool:
+    """Whether ``expression`` is field ``name``'s own column on ``dialect``: the name as written or its Ossie
+    spelling, as a string or as portable ``sql`` with no dialect entry."""
+    if isinstance(expression, ExpressionObject):
+        expression = None if expression.nonportable_dialects else expression.sql
+    return expression is not None and expression in (name, column_spelling(name, dialect=dialect))
 
 
 def render_table_name(*, parts: Sequence[str], dialect: SqlDialect) -> str:

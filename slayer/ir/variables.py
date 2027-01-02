@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from slayer.core.date_only import date_comparisons
 from slayer.core.errors import VariableError
-from slayer.core.field_expression import token
+from slayer.core.field_expression import portable_text, token
 from slayer.core.models import DatasetField, DatasetMetric, SlayerDataset
 from slayer.core.names import match_name
 from slayer.core.syntax import bind_variables, has_bindings, variable_names
@@ -28,6 +28,7 @@ from slayer.core.query import (
     OrderItem,
     QueryDimension,
     QueryMetric,
+    ReplacedName,
     SlayerQuery,
     TimeDimension,
     _contains_block_delimiter,
@@ -67,12 +68,20 @@ def _substituted_metric(m: QueryMetric, variables: Dict[str, Any], *, statement:
     return m.substituted(bind_variables(m.metric, variables, statement=statement), variables=variables)
 
 
+def _substituted_replaced(entry: QueryDimension | TimeDimension, variables: Dict[str, Any], *,
+                          statement: bool) -> Tuple[ReplacedName, ...]:
+    """The names a step before binding replaced in ``entry``, each read as its substituted text."""
+    return tuple(r.model_copy(update={"text": bind_variables(r.text, variables, statement=statement)})
+                 for r in entry.replaced)
+
+
 def _substituted_dimension(d: QueryDimension, variables: Dict[str, Any], *, statement: bool) -> QueryDimension:
     text = bind_variables(d.field, variables, statement=statement)
     if text == d.field:
         return d
     bound = d.model_copy(update={"field": text})
     bound._template = d.template
+    bound._replaced = _substituted_replaced(d, variables, statement=statement)
     return bound
 
 
@@ -116,6 +125,7 @@ def _substituted_time_dimension(td: TimeDimension, variables: Dict[str, Any], *,
     bound._template = td.template
     bound._written = td._written
     bound._fill = td.fill
+    bound._replaced = _substituted_replaced(td, variables, statement=statement)
     return bound
 
 
@@ -257,9 +267,17 @@ def metric_placeholder_names(metric: DatasetMetric) -> set:
     return set(variable_names(metric.template))
 
 
+def portable_placeholder_names(dataset: SlayerDataset) -> set:
+    """Every ``{var}`` the portable field expressions of ``dataset`` read."""
+    texts = [portable_text(f.expression) for f in dataset.fields if f.expression is not None and not f.resolved]
+    return {name for text in texts if text for name in variable_names(text)}
+
+
 def dataset_placeholder_names(dataset: SlayerDataset, *, metrics: bool = True) -> set:
-    """Every ``{var}`` a dataset's Mode-A surfaces read, and with ``metrics`` its saved metric expressions."""
+    """Every ``{var}`` a dataset's Mode-A surfaces and portable field expressions read, and with ``metrics`` its
+    saved metric expressions."""
     out: set = {name for m in dataset.metrics for name in metric_placeholder_names(m)} if metrics else set()
+    out |= portable_placeholder_names(dataset)
     for text in _mode_a_surfaces(dataset):
         if text:
             bare, blocked = extract_variable_refs(text)
@@ -272,14 +290,13 @@ ModeABind = Callable[..., str]
 
 
 def substitute_dataset_sql_surfaces(
-    *, dataset: SlayerDataset, variables: Dict[str, Any], bind_mode_a: ModeABind, strict_mode_b: bool = True,
-    runs: Optional[str] = None,
+    *, dataset: SlayerDataset, variables: Dict[str, Any], bind_mode_a: ModeABind, runs: Optional[str] = None,
 ) -> SlayerDataset:
     """Copy of ``dataset`` with ``{var}`` bound as literals into its Mode-A surfaces by ``bind_mode_a`` and, when
-    needed, into its Mode-B texts (portable field expressions, saved metrics). A Mode-A surface or a saved metric
-    lacking a value keeps its template and carries the error (``binding_error``: the dataset's for
-    ``sql``/``filters``, else the field's or metric's; a dialect entry's only when its dialect is ``runs``, or ``runs``
-    is ``None``); a portable field expression lacking one raises, or without ``strict_mode_b`` stays unbound."""
+    needed, into its saved metrics. A Mode-A surface or a saved metric lacking a value keeps its template and
+    carries the error (``binding_error``: the dataset's for ``sql``/``filters``, else the field's or metric's; a
+    dialect entry's only when its dialect is ``runs``, or ``runs`` is ``None``). A portable field expression keeps
+    its placeholders: they are bound where it is resolved."""
     mode_b = bool(variables) or dataset_needs_substitution_pass(dataset)
     if not mode_b and not any(s and binds_anything(s) for s in _mode_a_surfaces(dataset)):
         return dataset
@@ -290,10 +307,7 @@ def substitute_dataset_sql_surfaces(
     def bind(text: str, field: str) -> str:
         return bind_mode_a(text, variables, field=field)
 
-    def portable(text: Optional[str]) -> Optional[str]:
-        return _mode_b_bound(text, variables, strict=strict_mode_b) if mode_b else text
-
-    update: Dict[str, Any] = {"fields": _substituted_fields(dataset.fields, bind, portable, runs=runs)}
+    update: Dict[str, Any] = {"fields": _substituted_fields(dataset.fields, bind, runs=runs)}
     rows = _Binder(bind=bind)
     if (query := dataset.source_query()) is not None:
         update["source"] = rows(query, f"Dataset {dataset.name!r} source")
@@ -302,18 +316,6 @@ def substitute_dataset_sql_surfaces(
     if dataset.metrics and mode_b:
         update["metrics"] = _substituted_metrics(dataset.metrics, variables)
     return dataset.model_copy(update=update).with_binding_error(rows.error)
-
-
-def _mode_b_bound(text: Optional[str], variables: Dict[str, Any], *, strict: bool) -> Optional[str]:
-    """``text`` bound as Mode B; lacking a value it raises, or without ``strict`` stays unbound."""
-    if not text or not has_bindings(text):
-        return text
-    try:
-        return bind_variables(text, variables)
-    except VariableError:
-        if strict:
-            raise
-        return text
 
 
 class _Binder:
@@ -331,32 +333,26 @@ class _Binder:
             return text
 
 
-def _substituted_expression(
-    col: DatasetField, sub: _Binder, portable: Callable[[Optional[str]], Optional[str]], *, runs: Optional[str],
-) -> Any:
-    """``col``'s expression with portable text bound by ``portable`` and each dialect entry as native SQL; only the
-    entry ``runs`` reads records its error in ``sub``."""
+def _substituted_expression(col: DatasetField, sub: _Binder, *, runs: Optional[str]) -> Any:
+    """``col``'s expression with each dialect entry bound as native SQL, its portable text kept; only the entry
+    ``runs`` reads records its error in ``sub``."""
     expression = col.expression
     label = f"Field {col.name!r} expression"
-    if isinstance(expression, str):
-        return portable(expression)
-    if expression is None:
-        return None
+    if expression is None or isinstance(expression, str):
+        return expression
     entries = [e.model_copy(update={"expression": (sub if runs is None or token(e.dialect) == token(runs)
                                                    else _Binder(bind=sub.bind))(e.expression, label)})
                for e in expression.nonportable_dialects or []]
-    return expression.model_copy(update={"sql": portable(expression.sql),
-                                         "nonportable_dialects": entries or expression.nonportable_dialects})
+    return expression.model_copy(update={"nonportable_dialects": entries or expression.nonportable_dialects})
 
 
 def _substituted_fields(
-    fields: List[DatasetField], bind: Callable[[str, str], str], portable: Callable[[Optional[str]], Optional[str]],
-    *, runs: Optional[str],
+    fields: List[DatasetField], bind: Callable[[str, str], str], *, runs: Optional[str],
 ) -> List[DatasetField]:
     out = []
     for col in fields:
         sub = _Binder(bind=bind)
-        updates: Dict[str, Any] = {"expression": _substituted_expression(col, sub, portable, runs=runs)}
+        updates: Dict[str, Any] = {"expression": _substituted_expression(col, sub, runs=runs)}
         if col.sql is not None:
             updates["sql"] = sub(col.sql, f"Field {col.name!r} sql")
         if col.filter is not None:
@@ -413,6 +409,7 @@ __all__ = [
     "metric_placeholder_names",
     "bind_dataset_metrics",
     "bind_extension_metrics",
+    "portable_placeholder_names",
     "substitute_dataset_sql_surfaces",
     "extract_placeholder_names",
     "merge_query_variables",

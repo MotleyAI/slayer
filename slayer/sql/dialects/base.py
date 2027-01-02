@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import math
 import re
@@ -23,7 +24,7 @@ from sqlglot.expressions.datatypes import DType
 from sqlglot.expressions.core import Expr, Expression
 from sqlglot.dialects.dialect import Dialect as _SqlglotDialect
 from sqlglot.errors import SqlglotError
-from sqlglot.generator import Generator as _SqlglotGenerator
+from sqlglot.generator import _DISPATCH_CACHE, Generator as _SqlglotGenerator
 
 from slayer.core.deprecation import outside_stacklevel, warn_deprecated
 from slayer.core.enums import DataType, DatePart, StrEnum, SUB_DAY_GRANULARITIES, TimeGranularity, TypeKind, kind_of
@@ -193,6 +194,194 @@ MathFn = Literal["div", "pi", "sin", "cos", "tan", "asin", "acos", "atan", "atan
 ExtremumFn = Literal["greatest", "least"]
 AngleFn = Literal["radians", "degrees"]
 
+#: ``(generator, node, sqlglot's own rendering) → SQL``.
+GeneratorPin = Callable[[_SqlglotGenerator, Expr, Callable[[_SqlglotGenerator, Expr], str]], str]
+#: A call sqlglot's parser built → the node every release builds (in place, or a replacement).
+BuilderPin = Callable[[Expr], Expr]
+#: ``(text, sqlglot's own parse) → statements``: what every release's parser reads ``text`` as.
+ParsePin = Callable[[str, Callable[[str], list[Expr | None]]], list[Expr | None]]
+
+
+def _filter_folded(gen: _SqlglotGenerator, *, agg: Expr, arg: Expr | None, cond: Expr) -> str | None:
+    """``COUNT_IF`` for a count, else ``None`` once each value under ``arg`` reads ``IF(cond, value, NULL)``."""
+    if isinstance(agg, exp.CountIf) and not isinstance(arg, exp.Distinct):
+        return gen.sql(exp.CountIf(this=exp.and_(cond, arg)))
+    if isinstance(agg, exp.Count) and (arg is None or arg.is_star):
+        return gen.sql(exp.CountIf(this=cond))
+    if isinstance(arg, exp.Order):
+        arg = arg.this
+    for target in arg.expressions if isinstance(arg, exp.Distinct) else [arg]:
+        if target is not None:
+            target.replace(exp.If(this=cond.copy(), true=target.copy(), false=exp.null()))
+    return None
+
+
+def _aggregate_argument(agg: Expr) -> Expr | None:
+    if isinstance(agg, exp.Anonymous):
+        return agg.expressions[0] if agg.expressions else None
+    return agg.this
+
+
+def _filtered_within_group(gen: _SqlglotGenerator, *, filtered: Expr, agg: Expr, cond: Expr) -> str | None:
+    """An ordered-set aggregate's ``FILTER``, conditioning its order key; ``None`` for one taking its values as
+    arguments, whose argument the caller conditions."""
+    arg = _aggregate_argument(agg)
+    if isinstance(arg, (exp.Mode, *getattr(exp, "PERCENTILES", ()))):
+        for ordered in agg.expression.expressions:
+            ordered.this.replace(exp.If(this=cond.copy(), true=ordered.this.copy(), false=exp.null()))
+        return gen.sql(filtered.this)
+    if not isinstance(arg, (exp.ArrayAgg, exp.GroupConcat)):
+        gen.unsupported("Unable to rewrite FILTER into the aggregate's arguments")
+        return gen.sql(filtered.this)
+    return None
+
+
+def conditional_aggregates() -> GeneratorPin:
+    """A pin writing ``AGG(x) FILTER (WHERE p)`` as ``AGG(IF(p, x, NULL))`` (a count as ``COUNT_IF``)."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        filtered = expression.copy()
+        agg = filtered.this.this if isinstance(filtered.this, exp.IgnoreNulls) else filtered.this
+        cond = filtered.expression.this
+        arg = _aggregate_argument(agg)
+        if isinstance(agg, exp.WithinGroup):
+            ordered_set = _filtered_within_group(gen, filtered=filtered, agg=agg, cond=cond)
+            if ordered_set is not None:
+                return ordered_set
+            arg = arg.this if arg is not None else None
+        folded = _filter_folded(gen, agg=agg, arg=arg, cond=cond)
+        return folded if folded is not None else _conditioned_sql(gen, filtered=filtered, agg=agg)
+    return pin
+
+
+def _conditioned_sql(gen: _SqlglotGenerator, *, filtered: Expr, agg: Expr) -> str:
+    """The conditioned aggregate; a database whose ARRAY_AGG keeps NULLs drops the rows the condition rejects."""
+    if isinstance(agg, exp.ArrayAgg) and getattr(gen.dialect, "ARRAY_AGG_INCLUDES_NULLS", True):
+        agg.set("nulls_excluded", None)
+        if agg is filtered.this:
+            return gen.sql(exp.IgnoreNulls(this=agg))
+    return gen.sql(filtered.this)
+
+
+def _wrapped(node: Expr, *, kind: type[Expr]) -> Expr:
+    return exp.Paren(this=node) if isinstance(node, kind) else node
+
+
+def binop(klass: type[exp.Binary], *, left: Expr, right: Expr) -> exp.Binary:
+    """``left <klass> right`` over copies, an operand parenthesised as it must be (sqlglot's operators differ by
+    release)."""
+    left, right = _wrapped(left.copy(), kind=exp.Not), _wrapped(right.copy(), kind=exp.Not)
+    if not isinstance(left, klass) or isinstance(left, exp.Predicate):
+        left = _wrapped(left, kind=exp.Binary)
+    return klass(this=left, expression=_wrapped(right, kind=exp.Binary))
+
+
+def integer_division(*, operator: str | None = None, cast_rounds: bool = False) -> GeneratorPin:
+    """A pin writing ``x // n`` with the database's integer-division ``operator``, else as ``CAST(x / n AS BIGINT)``,
+    through ``TRUNC`` where that cast rounds."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        if operator is None:
+            quotient: Expr = binop(exp.Div, left=expression.this, right=expression.expression)
+            quotient = exp.Trunc(this=quotient) if cast_rounds else quotient
+            return gen.sql(exp.Cast(this=quotient, to=exp.DataType(this=exp.DType.BIGINT)))
+        # Integer division binds like %, so those operators chain on its left without parentheses.
+        this = expression.this
+        left = this if isinstance(this, _PRODUCT_NODES) else _wrapped(this.copy(), kind=exp.Binary)
+        sql = f"{gen.sql(left)} {operator} {gen.sql(_wrapped(expression.expression.copy(), kind=exp.Binary))}"
+        parent = expression.parent
+        if isinstance(parent, (exp.Neg, exp.BitwiseNot)) or (
+                isinstance(parent, _PRODUCT_NODES) and parent.expression is expression):
+            return f"({sql})"
+        return sql
+    return pin
+
+
+_PRODUCT_NODES = (exp.Mul, exp.Div, exp.IntDiv, exp.Mod)
+
+
+def _name_keys(dialect: _SqlglotDialect) -> tuple[str, ...]:
+    """Where sqlglot keeps a call's written name: ``name`` on some releases, a per-dialect key on others."""
+    key = getattr(dialect, "ORIGINAL_NAME_META_KEY", None)
+    return ("name", *([key] if key else []))
+
+
+def renamed(name: str) -> GeneratorPin:
+    """A pin writing a one-argument aggregate as its kept spelling, else as ``name(x)``."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        kept = next((expression.meta[k] for k in _name_keys(gen.dialect) if expression.meta.get(k)), None)
+        return gen.func(kept or name, expression.this)
+    return pin
+
+
+def binary_date_delta(gen: _SqlglotGenerator, *, expression: Expr, binary: Expr) -> str:
+    """``binary`` standing in for date arithmetic ``expression``, parenthesised where it is an operand."""
+    parent = expression.parent
+    if isinstance(parent, (exp.Binary, exp.Unary, exp.AtTimeZone)) and not (
+        isinstance(parent, exp.Paren) or (isinstance(parent, (exp.Add, exp.Sub)) and parent.this is expression)
+    ):
+        return gen.sql(exp.paren(binary, copy=False))
+    return gen.sql(binary)
+
+
+def type_preserving_trunc() -> BuilderPin:
+    """A builder pin marking a ``DATE_TRUNC`` / ``TRUNC`` of a date or time as keeping its input's type."""
+    def pin(node: Expr) -> Expr:
+        if isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
+            node.set("input_type_preserved", True)
+        return node
+    return pin
+
+#: The control characters: 0x00–0x1F and DEL.
+_CONTROL_CHARACTERS = (*map(chr, range(0x20)), "\x7f")
+
+
+def hex_escape(code: int) -> str:
+    return f"\\x{code:02x}"
+
+
+def octal_escape(code: int) -> str:
+    return f"\\{code:03o}"
+
+
+#: The control characters a backslash and a letter (or ``0``) can spell.
+_LETTERED = {"0": "\x00", "a": "\x07", "b": "\b", "t": "\t", "n": "\n", "v": "\x0b", "f": "\x0c", "r": "\r",
+             "Z": "\x1a", "e": "\x1b"}
+
+
+def string_escapes(*, letters: str, numeric: Callable[[int], str] | None = None) -> dict[str, str]:
+    """A string literal's escapes: a backslash doubled, each control character as ``\\<letter>`` for ``letters``,
+    else ``numeric`` (else raw)."""
+    spelled = {c: numeric(ord(c)) for c in _CONTROL_CHARACTERS} if numeric is not None else {}
+    return {"\\": "\\\\", **spelled, **{_LETTERED[letter]: f"\\{letter}" for letter in letters}}
+
+
+def escaped_identifiers(escapes: Mapping[str, str], *, end: str) -> GeneratorPin:
+    """A pin spelling each character of a quoted name by ``escapes``, its closing quote as ``end``."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, _original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        assert isinstance(expression, exp.Identifier)
+        text, quoted = expression.name, expression.quoted
+        lower = text.lower()
+        text = lower if gen.normalize and not quoted else text
+        text = "".join(escapes.get(ch, ch) for ch in text)
+        closing = gen.dialect.IDENTIFIER_END
+        text = text.replace(closing, end)
+        if (quoted or gen.dialect.can_quote(expression, gen.identify) or lower in gen.RESERVED_KEYWORDS
+                or (not gen.dialect.IDENTIFIERS_CAN_START_WITH_DIGIT and text[:1].isdigit())):
+            text = f"{gen.dialect.IDENTIFIER_START}{gen._replace_line_breaks(text)}{closing}"  # noqa: SLF001 — sqlglot's own
+        return text
+    return pin
+
+
+def escaped_strings(escapes: Mapping[str, str]) -> GeneratorPin:
+    """A pin spelling each character of a string literal by ``escapes``."""
+    def pin(gen: _SqlglotGenerator, expression: Expr, original: Callable[[_SqlglotGenerator, Expr], str]) -> str:
+        if not (isinstance(expression, exp.Literal) and expression.is_string):
+            return original(gen, expression)
+        text = "".join(escapes.get(ch, ch) for ch in expression.this or "")
+        quote = gen.dialect.QUOTE_END
+        body = gen._replace_line_breaks(text).replace(quote, gen._escaped_quote_end)  # noqa: SLF001 — sqlglot's own escaping
+        return f"{gen.dialect.QUOTE_START}{body}{quote}"
+    return pin
+
 
 #: Functions a database may declare native (``native_functions``), spelled as named.
 NativeFn = Literal[
@@ -272,7 +461,7 @@ def set_statement(*, name: str, value: int, kind: str | None = None) -> exp.Set:
     return exp.Set(expressions=[item])
 
 
-def anon(name: str, *args: Expression) -> exp.Anonymous:
+def anon(name: str, *args: Expr) -> exp.Anonymous:
     """``NAME(args)`` emitted as written on every dialect (no transpilation)."""
     return exp.Anonymous(this=name, expressions=[a.copy() for a in args])
 
@@ -281,66 +470,115 @@ def case(*branches: tuple[Expression, Expression], default: Optional[Expression]
     return exp.Case(ifs=[exp.If(this=c, true=v) for c, v in branches], default=default)
 
 
-#: Zeros a shift pads with at most: past it the value overflows, or rounds to zero, at any DECIMAL precision.
+#: Zeros padding each side of a shift's digits: past them the value overflows, or rounds to zero, at any precision.
 _SHIFT_PAD_LIMIT = 40
+_SHIFT_PAD = "0" * _SHIFT_PAD_LIMIT
+#: An exponent's magnitude at most: any larger one shifts past the pad all the same.
+_EXPONENT_LIMIT = 999_999_999
 #: Rounding a finite double past this many digits keeps it; this far left of the point it is 0.
 _DOUBLE_DECIMAL_EXPONENT = 308
 
 
-def _exponent_shifted(text: Expression, *, convert: Callable[[Expression, exp.DataType], Expression],
-                      repeat: Callable[[Expression, Expression], Expression]) -> Expression:
-    """Upper-case exponent-form numeric text (``-1.2345E1``) as plain decimal text (``-12.345``), digit for digit."""
-    def sub(of: Expression, start: Expression, length: Expression) -> Expression:
-        return exp.Substring(this=of.copy(), start=start, length=length)
+def bind_name(*within: Expr) -> exp.Column:
+    """A minted column name for ``SqlDialect.bind``, spelled by no identifier of ``within``."""
+    return exp.column(fresh_name("v", *within))
 
-    def at(of: Expression, char: str) -> Expression:
-        return exp.StrPosition(this=of.copy(), substr=lit(char))
 
-    def length(of: Expression) -> Expression:
-        return exp.Length(this=of.copy())
+class ShiftedDigits(BaseModel):
+    """Exponent text's digits between two runs of ``_SHIFT_PAD_LIMIT`` zeros, and where its point falls in them."""
 
-    def plus(a: Expression, b: Expression) -> Expression:
-        return exp.Add(this=a, expression=b)
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    def minus(a: Expression, b: Expression) -> Expression:
-        return exp.Sub(this=a, expression=b)
+    #: The upper-case text itself.
+    text: Expression
+    negative: Expression
+    #: The digits, padded both sides.
+    padded: Expression
+    #: How many characters of ``padded`` precede the point: at least 1, at most all but 1.
+    point: Expression
+    #: The length of ``padded``.
+    width: Expression
+    #: Not exponent text: no digits, a second point, or no integer exponent.
+    malformed: Expression
 
-    def zeros(count: Expression) -> Expression:
-        # Clamped both ways: a branch not taken may still be folded.
-        capped = case((exp.LT(this=count.copy(), expression=lit(0)), lit(0)),
-                      (exp.GT(this=count.copy(), expression=lit(_SHIFT_PAD_LIMIT)), lit(_SHIFT_PAD_LIMIT)),
-                      default=count.copy())
-        return repeat(lit("0"), capped)
 
-    def concat(*parts: Expression) -> Expression:
-        return exp.Concat(expressions=[p.copy() for p in parts])
+def _at(of: Expression, *, char: str) -> Expression:
+    return exp.StrPosition(this=of.copy(), substr=lit(char))
 
-    mark = at(text, "E")
-    mantissa = sub(text, lit(1), minus(mark.copy(), lit(1)))
-    exponent = sub(text, plus(mark.copy(), lit(1)), length(text))
-    power = convert(exponent, exp.DataType.build("INT"))
-    head = sub(mantissa, lit(1), lit(1))
-    signed = exp.In(this=head.copy(), expressions=[lit("-"), lit("+")])
-    sign = case((exp.EQ(this=head.copy(), expression=lit("-")), lit("-")), default=lit(""))
-    body = case((signed, sub(mantissa, lit(2), length(mantissa))), default=mantissa.copy())
-    dot = at(body, ".")
-    no_dot = exp.EQ(this=dot.copy(), expression=lit(0))
-    whole = case((no_dot, body.copy()), default=sub(body, lit(1), minus(dot.copy(), lit(1))))
-    fraction = case((no_dot.copy(), lit("")), default=sub(body, plus(dot.copy(), lit(1)), length(body)))
-    digits = concat(whole, fraction)
-    point = plus(length(whole), power)
-    shifted = case(
-        (exp.LTE(this=point.copy(), expression=lit(0)), concat(lit("0."), zeros(exp.Neg(this=exp.Paren(this=point.copy()))), digits)),
-        (exp.GTE(this=point.copy(), expression=length(digits)), concat(digits, zeros(minus(point.copy(), length(digits))))),
-        default=concat(sub(digits, lit(1), point.copy()), lit("."), sub(digits, plus(point.copy(), lit(1)), length(digits))),
-    )
-    # No digits (``E1``, ``.E1``), a second point or sign, or no exponent digits (``1E``, ``1E-``: SQL Server reads
-    # them as 0): the text as is, which the cast refuses.
-    malformed = either(exp.EQ(this=length(digits), expression=lit(0)),
-                       *(exp.GT(this=at(digits, c), expression=lit(0)) for c in ".+-"),
-                       exp.In(this=exponent.copy(), expressions=[lit(""), lit("+"), lit("-")]),
-                       exp.GT(this=at(exponent, " "), expression=lit(0)))
-    return case((malformed, text.copy()), default=concat(sign, shifted))
+
+def _sub(of: Expression, *, start: Expression, length: Expression) -> Expression:
+    return exp.Substring(this=of.copy(), start=start, length=length)
+
+
+def _plus(value: Expression, *, n: int) -> Expression:
+    return exp.Add(this=value.copy(), expression=lit(n)) if n >= 0 else exp.Sub(this=value.copy(), expression=lit(-n))
+
+
+class BoundStep(BaseModel):
+    """One step of ``SqlDialect.bind_steps``: ``value``, read as the column ``name`` by later steps and the body."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: exp.Column
+    value: Expression
+
+
+def with_shifted_digits(dialect: SqlDialect, *, text: Expression,
+                        body: Callable[[ShiftedDigits], Expression]) -> Expression:
+    """``body`` over upper-case exponent text's ``ShiftedDigits`` (``-1.2345E1``: ``-``, 12345 at point 2), its steps
+    bound through ``dialect.bind_steps``; each step is total, so a branch not taken may be folded."""
+    steps: list[BoundStep] = []
+
+    def let(value: Expression) -> exp.Column:
+        name = bind_name(text, value, *(s.name for s in steps))
+        steps.append(BoundStep(name=name, value=value))
+        return name
+
+    def first(of: Expression) -> Expression:
+        return _sub(of, start=lit(1), length=lit(1))
+
+    upper = let(text.copy())
+    mark = let(_at(exp.Concat(expressions=[upper.copy(), lit("E")]), char="E"))
+    mantissa = let(_sub(upper, start=lit(1), length=_plus(mark, n=-1)))
+    power_text = let(_sub(upper, start=_plus(mark, n=1), length=exp.Length(this=upper.copy())))
+    signed = exp.In(this=first(mantissa), expressions=[lit("+"), lit("-")])
+    unsigned = let(_sub(mantissa, start=case((signed, lit(2)), default=lit(1)),
+                        length=exp.Length(this=mantissa.copy())))
+    dot = let(_at(exp.Concat(expressions=[unsigned.copy(), lit(".")]), char="."))
+    digits = let(anon("REPLACE", unsigned, lit("."), lit("")))
+    count = let(exp.Length(this=digits.copy()))
+    # The exponent as INT, its magnitude clamped to ``_EXPONENT_LIMIT``: read as text, never through a float.
+    places = len(str(_EXPONENT_LIMIT))
+    power_digits = let(anon("REPLACE", anon("REPLACE", power_text, lit("+"), lit("")), lit("-"), lit("")))
+    size = exp.Length(this=power_digits.copy())
+    padded_power = exp.Concat(expressions=[lit("0" * places), power_digits.copy()])
+    beyond = exp.NEQ(this=anon("REPLACE", _sub(padded_power, start=lit(1), length=size), lit("0"), lit("")),
+                     expression=lit(""))
+    low = dialect.build_try_cast(_sub(padded_power, start=_plus(size, n=1), length=lit(places)),
+                                 exp.DataType.build("INT"))
+    magnitude = let(case((beyond, lit(_EXPONENT_LIMIT)), default=low))
+    power = exp.Mul(this=magnitude.copy(), expression=case(
+        (exp.EQ(this=first(power_text), expression=lit("-")), lit(-1)), default=lit(1)))
+    padded = let(exp.Concat(expressions=[lit(_SHIFT_PAD), digits.copy(), lit(_SHIFT_PAD)]))
+    unclamped = let(exp.Add(this=_plus(dot, n=_SHIFT_PAD_LIMIT - 1), expression=power))
+    point = let(dialect.clamp(unclamped, low=lit(1), high=_plus(count, n=2 * _SHIFT_PAD_LIMIT - 1)))
+    malformed = either(exp.EQ(this=count.copy(), expression=lit(0)),
+                       exp.GT(this=exp.Sub(this=exp.Length(this=unsigned.copy()), expression=count.copy()),
+                              expression=lit(1)),
+                       exp.Not(this=exp.Paren(this=dialect.integer_text(power_text))),
+                       exp.GT(this=_at(power_text, char=" "), expression=lit(0)))
+    shifted = ShiftedDigits(text=upper, negative=exp.EQ(this=first(mantissa), expression=lit("-")), padded=padded,
+                            point=point, width=_plus(count, n=2 * _SHIFT_PAD_LIMIT), malformed=malformed)
+    return dialect.bind_steps(steps, body(shifted))
+
+
+def _plain_decimal_text(digits: ShiftedDigits) -> Expression:
+    """``digits`` as plain decimal text; malformed text as is."""
+    sign = case((digits.negative, lit("-")), default=lit(""))
+    whole = _sub(digits.padded, start=lit(1), length=digits.point)
+    fraction = _sub(digits.padded, start=_plus(digits.point, n=1), length=digits.width)
+    return case((digits.malformed, digits.text.copy()),
+                default=exp.Concat(expressions=[sign, whole, lit("."), fraction]))
 
 
 @lru_cache(maxsize=None)
@@ -1018,18 +1256,29 @@ class DriverFacts(BaseModel):
 #: Meta flag on an ``exp.Ordered`` whose ``NULLS FIRST`` / ``NULLS LAST`` is always written, whatever the dialect's
 #: assumed default: a session can change that default.
 EXPLICIT_NULLS = "slayer_explicit_nulls"
-_ordered_sql = _SqlglotGenerator.ordered_sql
+_STATES_NULLS = "_slayer_states_nulls"
 
 
-def _explicit_ordered_sql(self: _SqlglotGenerator, expression: exp.Ordered) -> str:
-    if not expression.meta.get(EXPLICIT_NULLS) or self.NULL_ORDERING_SUPPORTED is None:
-        return _ordered_sql(self, expression)
-    desc = " DESC" if expression.args.get("desc") else " ASC"
-    return f"{self.sql(expression, 'this')}{desc} NULLS {'FIRST' if expression.args.get('nulls_first') else 'LAST'}"
+def _explicit_ordered(ordered_sql: Callable[[_SqlglotGenerator, Expr], str]) -> Callable[[_SqlglotGenerator, Expr], str]:
+    @functools.wraps(ordered_sql)
+    def wrapper(self: _SqlglotGenerator, expression: Expr) -> str:
+        if not expression.meta.get(EXPLICIT_NULLS) or self.NULL_ORDERING_SUPPORTED is None:
+            return ordered_sql(self, expression)
+        desc = " DESC" if expression.args.get("desc") else " ASC"
+        return f"{self.sql(expression, 'this')}{desc} NULLS {'FIRST' if expression.args.get('nulls_first') else 'LAST'}"
+
+    setattr(wrapper, _STATES_NULLS, True)
+    return wrapper
 
 
-# sqlglot writes a placement only where it differs from its assumed default; a flagged item always states it.
-_SqlglotGenerator.ordered_sql = _explicit_ordered_sql  # type: ignore[method-assign]
+def install_explicit_nulls(generators: Iterable[type[_SqlglotGenerator]]) -> None:
+    """Make each generator write a flagged order item's NULL placement, whatever it assumes; idempotent."""
+    # sqlglot writes a placement only where it differs from its assumed default.
+    for gen in generators:
+        ordered_sql = gen.TRANSFORMS.get(exp.Ordered) or gen.ordered_sql
+        if not getattr(ordered_sql, _STATES_NULLS, False):
+            gen.TRANSFORMS = {**gen.TRANSFORMS, exp.Ordered: _explicit_ordered(ordered_sql)}
+            _DISPATCH_CACHE.pop(gen, None)
 
 
 def stating_nulls(tree: Expression, *, dialect: "SqlDialect") -> Expression:
@@ -1217,6 +1466,15 @@ class SqlDialect(BaseModel):
 
     # Whether a ``SELECT`` needs a ``FROM``; one without reads the one-row ``dual``.
     select_needs_from: ClassVar[bool] = False
+
+    # Node → how this dialect's sqlglot generator renders it on every sqlglot release, given sqlglot's own rendering.
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {}
+    # Function name → how this dialect's sqlglot parser builds that call on every release.
+    builder_pins: ClassVar[dict[str, BuilderPin]] = {}
+    # Marks, after this dialect's sqlglot parse, what only some releases' parser records.
+    parse_pin: ClassVar[ParsePin | None] = None
+    # Escapes inside a quoted name this dialect's sqlglot tokenizer reads on every release.
+    identifier_escapes: ClassVar[tuple[str, ...]] = ()
 
     # How the database compares names, where no server or session setting decides it.
     name_equality: ClassVar[NameEquality] = NameEquality()
@@ -1733,16 +1991,41 @@ class SqlDialect(BaseModel):
         ``TRY_CAST``: NULL past ``precision``."""
         convert = self.build_try_cast if try_ else self.build_cast
         if source is None and not self.decimal_text_exponent:
-            text = exp.Trim(this=value.copy())
-            exponent = self.build_ilike(text, lit("%e%"))
-            shifted = convert(_exponent_shifted(exp.Upper(this=text.copy()), convert=convert, repeat=self.text_repeat), to)
-            return case((exponent, shifted), default=convert(text.copy(), to))
+            text = exp.Trim(this=self.decimal_cast_text(value))
+            name = bind_name(text)
+            shifted = with_shifted_digits(self, text=exp.Upper(this=name.copy()), body=_plain_decimal_text)
+            body = case((self.build_ilike(name, lit("%e%")), convert(shifted, to.copy())),
+                        default=convert(name.copy(), to.copy()))
+            return self.bind(text, body, name=name)
         if source is DataType.FLOAT and not self.number_cast_rounds:
             value = self.round_half_away(value, scale)
         return convert(value, to)
 
     #: Whether the database's own cast of text to a DECIMAL type reads an exponent (``1.2345e1``).
     decimal_text_exponent: ClassVar[bool] = True
+
+    def decimal_cast_text(self, value: Expression) -> Expression:
+        """The text a cast to DECIMAL reads, where the database reads no exponent."""
+        return value.copy()
+
+    def bind(self, value: Expression, body: Expression, *, name: exp.Column) -> Expression:
+        """``body`` reading ``value`` as the column ``name`` (from ``bind_name``): here a copy of ``value`` at each
+        read."""
+        atom = isinstance(value, (exp.Column, exp.Literal, exp.Func, exp.Paren, exp.Null, exp.Boolean))
+
+        def read(node: Expression) -> Expression:
+            if isinstance(node, exp.Column) and not node.table and node.name == name.name:
+                return value.copy() if atom else exp.Paren(this=value.copy())
+            return node
+
+        return body.transform(read)
+
+    def bind_steps(self, steps: Sequence[BoundStep], body: Expression) -> Expression:
+        """``body`` reading each step's value as its name, each step reading earlier ones: ``bind`` nested in
+        order."""
+        for step in reversed(steps):
+            body = self.bind(step.value, body, name=step.name)
+        return body
 
     def integer_text(self, text: Expression) -> Expression:
         """Whether ``text`` is integer text: an optional sign and digits, surrounding spaces ignored."""
@@ -1981,6 +2264,10 @@ class SqlDialect(BaseModel):
     def extremum_call(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
         """The engine's own ``GREATEST`` / ``LEAST`` call."""
         return self.native(_EXTREMUM_NAMES[fn], *args)
+
+    def clamp(self, value: Expression, *, low: Expression, high: Expression) -> Expression:
+        """Non-NULL ``value`` held within ``low`` ≤ ``high``; default: ``GREATEST(LEAST(value, high), low)``."""
+        return self.native("GREATEST", self.native("LEAST", value.copy(), high.copy()), low.copy())
 
     def build_modulo(self, left: Expression, right: Expression, integer: bool) -> Expression:  # NOSONAR(S1172) — hook parameter read by dialect overrides
         """``left % right`` truncated (the result takes the dividend's sign); ``integer``: both are integers."""
@@ -2879,7 +3166,8 @@ class SqlDialect(BaseModel):
         name = agg_name.upper()
         node = exp.func(name, *(a.copy() for a in args), dialect=self.sqlglot_name)
         assert isinstance(node, Expression)  # concrete Func classes and Anonymous all are
-        node.meta["name"] = name
+        for meta_key in _name_keys(_SqlglotDialect.get_or_raise(self.sqlglot_name)):
+            node.meta[meta_key] = name
         return node
 
     def should_use_native_log(self, base: int) -> bool:

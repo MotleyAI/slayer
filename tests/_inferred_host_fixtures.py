@@ -25,6 +25,7 @@ from slayer.ir.planned import PlannedQuery
 from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2212_fixtures import DS, orders_dataset, seed_datasets, seed_engine
 from tests._engine_helpers import seeded_exec_engine
+from tests._slayer_sql_harvest import harvesting_now
 import tests.test_dev2212_home_routing as home_routing
 
 
@@ -57,21 +58,25 @@ def observing(monkeypatch: pytest.MonkeyPatch) -> Generator[Planning]:
     rows, stages = row_supply.row_plan, query_engine.plan_stages
 
     def counted_bind(*args: Any, **kwargs: Any) -> Any:
-        seen.binds += 1
+        if not harvesting_now():
+            seen.binds += 1
         return bind(*args, **kwargs)
 
     def counted_attempt(self: Any, *args: Any, **kwargs: Any) -> Any:
-        seen.attempts += 1
+        if not harvesting_now():
+            seen.attempts += 1
         return attempt(self, *args, **kwargs)
 
     def recorded_rows(*args: Any, **kwargs: Any) -> Any:
         out = rows(*args, **kwargs)
-        seen.row_plans.append(out)
+        if not harvesting_now():
+            seen.row_plans.append(out)
         return out
 
     def recorded_stages(*args: Any, **kwargs: Any) -> Any:
         out = stages(*args, **kwargs)
-        seen.stages = list(out)
+        if not harvesting_now():
+            seen.stages = list(out)
         return out
 
     monkeypatch.setattr(elaborate, "bind_query_inputs", counted_bind)

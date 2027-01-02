@@ -8,7 +8,7 @@ the Postgres catalog queries duckdb-engine inherits.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -18,7 +18,10 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.datatypes import DType
 from sqlglot.errors import SqlglotError
-from sqlglot.expressions.core import Expression
+from sqlglot.expressions.core import Expr, Expression
+from sqlglot.dialects.dialect import unit_to_var
+from sqlglot.generator import Generator
+from sqlglot.tokenizer_core import TokenType
 from sqlalchemy.engine.url import URL
 
 from slayer.core.keys import WindowKey
@@ -26,6 +29,7 @@ from slayer.core.json_path import JsonPath
 from slayer.core.regex_pattern import RegexPattern, RegexReplacement
 from slayer.core.enums import DataType
 from slayer.sql.dialects.base import (
+    GeneratorPin, ParsePin, binary_date_delta, binop,
     CorrelatedReads,
     QUOTIENT_GUARD_DIGITS,
     ArrayAggOrder,
@@ -156,7 +160,93 @@ def _plain_index_columns(sql: str | None) -> list[str] | None:
     return [m.name for m in members]
 
 
+_Render = Callable[[Generator, Expr], str]
+_QUOTED_TOKENS = frozenset({TokenType.STRING, TokenType.IDENTIFIER})
+
+
+def _mark_keyword_lambdas(sql: str, parse: Callable[[str], list[Expr | None]]) -> list[Expr | None]:
+    """``sql`` parsed, each lambda it writes ``LAMBDA x : …`` marked: the keyword is the token before its first
+    parameter (comments are no tokens)."""
+    statements = parse(sql)
+    lambdas = [node for statement in statements if statement is not None for node in statement.find_all(exp.Lambda)]
+    if lambdas:
+        _mark_written_keywords(sql, lambdas=lambdas)
+    return statements
+
+
+def _mark_written_keywords(sql: str, *, lambdas: list[exp.Lambda]) -> None:
+    tokens = sqlglot.tokenize(sql, read="duckdb")
+    after_keyword = {token.start for keyword, token in zip(tokens, tokens[1:])
+                     if keyword.text.upper() == "LAMBDA" and keyword.token_type not in _QUOTED_TOKENS}
+    for node in lambdas:
+        first = node.expressions[0] if node.expressions else None
+        if first is not None and first.meta.get("start") in after_keyword:
+            node.args["colon"] = True  # an arg releases from 30.22 do not declare
+
+
+
+def _written_lambda(gen: Generator, expression: Expr, _original: _Render) -> str:
+    """``LAMBDA x : …`` where so written (DuckDB 1.3 on), else ``x -> …`` (DuckDB before 2)."""
+    assert isinstance(expression, exp.Lambda)
+    params = ", ".join(gen.sql(e) for e in expression.expressions)
+    if expression.args.get("colon"):
+        return f"LAMBDA {params} : {gen.sql(expression, 'this')}"
+    params = params if len(expression.expressions) == 1 else f"({params})"
+    return f"{params} -> {gen.sql(expression, 'this')}"
+
+
+def _kept_type_trunc(gen: Generator, expression: Expr, original: _Render) -> str:
+    """A truncation its reader keeps the input's type of (Snowflake, Presto), cast back to that type."""
+    operand = expression.this
+    zoned = isinstance(expression, exp.TimestampTrunc) and expression.args.get("zone") is not None
+    if not expression.args.get("input_type_preserved") or zoned or operand.is_type(DType.TIME, DType.TIMETZ):
+        return original(gen, expression)
+    bare = expression.copy()
+    bare.set("input_type_preserved", None)
+    if not operand.is_type(*exp.DataType.TEMPORAL_TYPES):
+        return original(gen, bare)
+    return gen.sql(exp.Cast(this=bare, to=operand.type.copy()))
+
+
+def _interval_added(gen: Generator, expression: Expr, original: _Render) -> str:
+    """``x + INTERVAL (n) <unit>``, a fractional ``n`` rounded, parenthesised as an operand."""
+    unit = expression.args.get("unit")
+    if unit is not None and unit.name.upper().startswith("NANO"):
+        return original(gen, expression)
+    this = exp.cast(expression.this, DType.DATE) if expression.this.is_string else expression.this.copy()
+    amount = expression.expression.copy()
+    if not isinstance(amount, exp.Interval) and amount.is_type(*exp.DataType.REAL_TYPES):
+        amount = exp.cast(exp.func("ROUND", amount), "INT")
+    interval = amount if isinstance(amount, exp.Interval) else exp.Interval(this=amount, unit=unit_to_var(expression))
+    return binary_date_delta(gen, expression=expression, binary=binop(exp.Add, left=this, right=interval))
+
+
+_BOUNDED_TYPES = (DType.DATE, DType.DATETIME, DType.TIMESTAMP)
+
+
+def _whole_intervals(gen: Generator, expression: Expr, original: _Render) -> str:
+    """``DATE_SUB``, which counts whole intervals (a day as 24 hours); BigQuery's diff of dates counts boundaries."""
+    unit = expression.args.get("unit")
+    unit_name = unit.name.upper() if isinstance(unit, (exp.Var, exp.Literal)) else ""
+    if unit_name.startswith("NANO"):
+        return original(gen, expression)
+    this, other = expression.this, expression.expression
+    boundary = expression.args.get("boundary_for_date") or expression.meta.get("boundary_for_date")
+    if boundary and this.is_type(*_BOUNDED_TYPES) and other.is_type(*_BOUNDED_TYPES):
+        return gen.sql(exp.DateDiff(this=this, expression=other, unit=unit, date_part_boundary=True))
+    # Untyped operands (a NULL, a string) as TIMESTAMPTZ, so DuckDB resolves the overload.
+    this, other = (exp.cast(e, DType.TIMESTAMPTZ) if isinstance(e, (exp.Null, exp.Literal)) else e for e in (this, other))
+    if unit_name == "DAY":
+        hours = exp.Anonymous(this="DATE_SUB", expressions=[exp.Literal.string("HOUR"), other, this])
+        return binary_date_delta(gen, expression=expression, binary=exp.IntDiv(this=hours, expression=exp.Literal.number(24)))
+    return gen.func("DATE_SUB", exp.Literal.string(unit_name), other, this)
+
+
 class DuckdbDialect(SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {
+        exp.Lambda: _written_lambda, exp.TimestampTrunc: _kept_type_trunc, exp.DateTrunc: _kept_type_trunc,
+        exp.TimestampDiff: _whole_intervals, exp.DateAdd: _interval_added}
+    parse_pin: ClassVar[ParsePin | None] = _mark_keyword_lambdas
     correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "DATE 'infinity'"
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"

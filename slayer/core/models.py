@@ -58,9 +58,10 @@ from slayer.core.errors import AIContextError, AmbiguousAggregationError, Slayer
 from slayer.core.env_references import ENV_REFERENCE, holds_reference, is_whole_reference
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference, quoted_name,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
+from slayer.core.statement_memo import memoised
 from slayer.core import vocabulary
 from slayer.core.stored_rewrites import stored_input_rewritten
 from slayer.core.vocabulary import SOURCE_ORIGIN_KEYS, Spellings, attribute_used, converted_document, converted_input, method_twin, name_twins, old_keywords, renamed_input, same_ignoring_deprecations
@@ -91,6 +92,7 @@ from slayer.storage.migrations import CURRENT_VERSIONS, in_stored_document, migr
 
 if TYPE_CHECKING:
     from slayer.core.query import SetQuery, SlayerQuery
+    from slayer.core.stage_keys import KeyBasis
 
     _SourceQueries = Sequence[SlayerQuery | SetQuery] | None
 else:
@@ -380,6 +382,35 @@ def listed(member: Any) -> bool:
     """Whether a field or metric appears in listings: it is not ``hidden``. Hidden is never access control; a hidden
     member stays queryable and referable."""
     return not member.hidden
+
+
+#: What an annotation of a query-backed dataset's output column may set: what SLayer never generates for one.
+AUTHORED_ATTRIBUTES = ("meta", "ai_context", "group_labels", "default_aggregation", "default_time_granularity",
+                       "allowed_aggregations", "not_null", "nonportable_extensions")
+#: What SLayer generates for a query-backed dataset's output column.
+GENERATED_ATTRIBUTES = ("datatype", "element_type", "dimension", "granularity", "time_zone", "label", "description",
+                        "format", "hidden")
+
+
+def authored(field: "DatasetField") -> dict[str, Any]:
+    """The authored attributes ``field`` sets to other than their default."""
+    return {a: getattr(field, a) for a in AUTHORED_ATTRIBUTES
+            if getattr(field, a) != DatasetField.model_fields[a].default}
+
+
+def _derived(field: "DatasetField") -> bool:
+    """Whether a query-backed dataset's ``field`` is a derived field: it carries an expression or a ``filter``."""
+    return field.expression is not None or field.sql is not None or field.filter is not None
+
+
+def set_generated(field: "DatasetField") -> list[str]:
+    """The generated attributes ``field`` sets, default values included."""
+    return [a for a in GENERATED_ATTRIBUTES if a in field.model_fields_set]
+
+
+def _typed_column(field: "DatasetField") -> bool:
+    """Whether output column ``field`` is typed: an annotation is typed once its save merges it into the column."""
+    return not authored(field) or "datatype" in field.model_fields_set
 
 
 _VOCABULARIES: dict[str, tuple[str, ...]] = {
@@ -887,7 +918,9 @@ class FieldRole(BaseModel, frozen=True):
 
 def declared_columns(dataset: "SlayerDataset") -> set[str]:
     """Every name ``dataset``'s fields take: their names, and each base field's physical column."""
-    return {n for f in dataset.fields for n in (f.name, *([f.physical_name] if f.is_base else []))}
+    return set(memoised(("declared_columns", id(dataset)), holds=(dataset,), build=lambda: frozenset(
+        n for f in dataset.fields
+        for n in (f.name, *([physical_column_sql(sql=f.definition_sql, name=f.name)] if f.is_base else [])))))
 
 
 def is_source_qualifier(name: str, *, dataset: "SlayerDataset") -> bool:
@@ -1366,7 +1399,7 @@ class EmptyList(BaseModel):
     element_type: DataType | None = None
 
 
-EmptyValue = int | EmptyList | None
+EmptyValue = int | float | EmptyList | None
 
 
 class JoinedColumns(BaseModel):
@@ -1399,6 +1432,35 @@ class RowRepetition(BaseModel):
     aliases: tuple[str, ...]
     rules: tuple[tuple[str, frozenset[str]], ...] = ()
     joins: dict[str, str] = {}
+    #: The rules resting only on keys enforced by the database or unique by construction.
+    trusted_rules: tuple[tuple[str, frozenset[str]], ...] = ()
+    #: Each outer join's ``(kept, padded)`` aliases: a row of a kept alias may survive with the padded ones NULL.
+    padding: tuple[tuple[frozenset[str], frozenset[str]], ...] = ()
+    #: Each alias's cell keys, each with whether it is trusted.
+    keys: dict[str, tuple[tuple[tuple[str, ...], bool], ...]] = {}
+
+    def identifies(self, read: frozenset[str], *, trusted: bool = False) -> bool:
+        """Whether ``read`` holds at most one row of the relation per combination of their rows, NULL one value: they
+        pin every alias by rules no join defeats by keeping the pinned alias's row with a pinning one padded."""
+        reached = set(read)
+        grew = True
+        while grew:
+            grew = False
+            for alias, by in self.trusted_rules if trusted else self.rules:
+                if alias not in reached and by <= reached and not any(
+                        alias in kept and by & padded for kept, padded in self.padding):
+                    reached.add(alias)
+                    grew = True
+        return reached >= set(self.aliases)
+
+    def kept_past(self, read: frozenset[str]) -> RepeatedRows | None:
+        """The outer join that keeps rows of an alias outside ``read`` while padding one of ``read``."""
+        for kept, padded in self.padding:
+            outside = next((a for a in self.aliases if a in kept and a not in read), None)
+            inside = next((a for a in self.aliases if a in padded and a in read), None)
+            if outside is not None and inside is not None:
+                return RepeatedRows(alias=inside, joined=outside, condition=self.joins.get(outside, ""))
+        return None
 
     def closure(self, read: frozenset[str]) -> frozenset[str]:
         """The aliases ``read`` pin, themselves included: each matched at most once per combination of their rows."""
@@ -2204,6 +2266,10 @@ class SlayerDataset(DatasetPart):
     _alias_key: str | None = PrivateAttr(default=None)
     # Runtime-only: key sets unique by construction (a stage's grain, a per-query row number).
     _constructed_keys: tuple[tuple[str, ...], ...] = PrivateAttr(default=())
+    # Runtime-only: a raw-row stage's derived keys, each a cell key, with whether it is trusted.
+    _derived_keys: tuple[tuple[tuple[str, ...], bool], ...] = PrivateAttr(default=())
+    # Runtime-only: what a raw-row stage's keys rest on, to name what stops a key a later stage reads through it.
+    _key_basis: "KeyBasis | None" = PrivateAttr(default=None)
     _singleton: bool = PrivateAttr(default=False)
     # Runtime-only: why the dataset's ``source`` query or ``filters`` could not bind; reading its rows raises it.
     _binding_error: VariableError | None = PrivateAttr(default=None)
@@ -2256,6 +2322,30 @@ class SlayerDataset(DatasetPart):
         out = self.model_copy()
         out._constructed_keys = tuple(tuple(k) for k in keys if k)
         return out
+
+    @property
+    def derived_keys(self) -> list[list[str]]:
+        """A raw-row stage's derived keys: cell keys NULL counts as one value in."""
+        return [list(k) for k, _ in self._derived_keys]
+
+    def with_derived_keys(self, keys: Sequence[tuple[Sequence[str], bool]], *,
+                          basis: "KeyBasis | None" = None) -> "SlayerDataset":
+        """A copy whose derived ``keys`` are ``(fields, trusted)``, resting on ``basis``."""
+        out = self.model_copy()
+        out._derived_keys = tuple((tuple(k), trusted) for k, trusted in keys if k)
+        out._key_basis = basis
+        return out
+
+    @property
+    def key_basis(self) -> "KeyBasis | None":
+        """What a raw-row stage's keys rest on; ``None`` for any other dataset."""
+        return self._key_basis
+
+    @property
+    def trusted_keys(self) -> list[list[str]]:
+        """The key sets a hop may be lowered on: enforced, unique by construction, or derived and trusted."""
+        return [*(list(k) for k in self.enforced_keys), *self.constructed_keys,
+                *(list(k) for k, trusted in self._derived_keys if trusted)]
 
     @field_validator("filters")
     @classmethod
@@ -2321,12 +2411,29 @@ class SlayerDataset(DatasetPart):
             self.fields[i] = c.model_copy(update={"element_type": DataType.OPAQUE})
         return self
 
+    def _awaits_type(self, field: DatasetField) -> bool:
+        """Whether ``field`` may annotate an output column whose type this query-backed dataset's save generates: its
+        expression the name, or it quoted as written or folded as a dialect folds it (the save reads its dialect)."""
+        expression = field.expression
+        if isinstance(expression, ExpressionObject):
+            expression = None if expression.nonportable_dialects else expression.sql or None
+        name = field.name
+        spelled = expression in (name, *(quoted_name(n) for n in (name, name.upper(), name.lower())))
+        return (bool(self.source_queries) and "datatype" not in field.model_fields_set and field.filter is None
+                and field.sql is None and (field.expression is None or spelled))
+
     @model_validator(mode="after")
     def _validate_allowed_aggregations(self) -> "SlayerDataset":
-        """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set."""
+        self.check_allowed_aggregations()
+        return self
+
+    def check_allowed_aggregations(self, *, deferring: bool = True) -> None:
+        """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set;
+        ``deferring``: skip a field whose type its save generates."""
         custom_agg_names = {a.name for a in self.aggregations}
         valid_names = BUILTIN_AGGREGATIONS | custom_agg_names
-        for c in self.fields:
+        checked = [c for c in self.fields if not (deferring and self._awaits_type(c))]
+        for c in checked:
             if c.allowed_aggregations is None:
                 continue
             if c.datatype is not None and c.datatype.is_opaque:
@@ -2349,7 +2456,6 @@ class SlayerDataset(DatasetPart):
                     field=c, agg_name=agg_name, identifier=identifier,
                     custom_agg_names=custom_agg_names, valid_names=valid_names,
                 )
-        return self
 
     @model_validator(mode="after")
     def _validate_source_mode_exclusivity(self) -> "SlayerDataset":
@@ -2462,12 +2568,14 @@ class SlayerDataset(DatasetPart):
 
     @property
     def cell_keys(self) -> list[list[str]]:
-        """The keys no cell holds two rows of: the primary key, each constructed key, and each unique key whose
-        members all have non-null evidence or which holds the whole primary key."""
+        """The keys no cell holds two rows of: the primary key, each constructed key, each derived key, and each unique
+        key whose members all have non-null evidence or which holds the whole primary key."""
         primary = set(self.primary_key)
         unique = [list(k) for k in self.unique_keys
                   if (primary and primary <= set(k)) or all(self.has_non_null_evidence(n) for n in k)]
-        return [*([list(self.primary_key)] if self.primary_key else []), *self.constructed_keys, *unique]
+        found = [*([list(self.primary_key)] if self.primary_key else []), *self.constructed_keys, *self.derived_keys,
+                 *unique]
+        return [list(k) for k in dict.fromkeys(tuple(k) for k in found)]
 
     def has_non_null_evidence(self, name: str) -> bool:
         """Field ``name`` declares ``not_null`` or is listed in ``enforced_not_null``."""
@@ -2779,14 +2887,44 @@ class SlayerDataset(DatasetPart):
 
     @property
     def awaits_fields(self) -> bool:
-        """Query-backed with its output fields not yet populated."""
-        return bool(self.source_queries) and not self.fields
+        """Query-backed, holding no typed output column yet."""
+        return bool(self.source_queries) and not any(_typed_column(f) for f in self.output_columns)
+
+    @property
+    def output_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns: its fields with no expression and no ``filter``."""
+        return [f for f in self.fields if not _derived(f)] if self.source_queries else []
+
+    @property
+    def generated_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns carrying no authored attribute."""
+        return [f for f in self.output_columns if not authored(f)]
+
+    @property
+    def annotated_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns carrying an authored attribute."""
+        return [f for f in self.output_columns if authored(f)]
+
+    @property
+    def declared_fields(self) -> list[DatasetField]:
+        """A query-backed dataset's derived fields: its fields carrying an expression or a ``filter``."""
+        return [f for f in self.fields if _derived(f)] if self.source_queries else []
+
+    @property
+    def own_fields(self) -> list[DatasetField]:
+        """What a save of a query-backed dataset is given back: its derived fields, and each annotation as what its
+        author set."""
+        return [f if _derived(f) else DatasetField.model_validate({"name": f.name, **authored(f)})
+                for f in self.fields if _derived(f) or authored(f)] if self.source_queries else []
 
     @property
     def effective_default_time_dimension(self) -> str | None:
         """The declared ``default_time_dimension``, else the dataset's only axis candidate."""
         if self.default_time_dimension:
             return self.default_time_dimension
+        return memoised(("only_axis_candidate", id(self)), holds=(self,), build=self._only_axis_candidate)
+
+    def _only_axis_candidate(self) -> str | None:
         candidates = [c.name for c in self.fields if c.axis_candidate]
         return candidates[0] if len(candidates) == 1 else None
 

@@ -1,5 +1,5 @@
 """Spec: lang/extensions › settings, item metadata, ``WITH EXTEND``, ``NULLS DEFAULT``, root-less statements,
-``native_names``, value literals, and where a ``WITH (…)`` attaches."""
+the deprecated, inert key ``native_names``, value literals, and where a ``WITH (…)`` attaches."""
 
 from __future__ import annotations
 
@@ -548,54 +548,31 @@ def test_malformed_parentheses_are_syntax_errors(name: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# native_names reads a SELECT as a native query
+# A select alias and a stage column are read by name
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
-async def test_a_bare_alias_reads_as_the_native_query_reads_it(scott: SlayerQueryEngine, backend: str) -> None:
-    text = ("SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1 "
-            "WITH (native_names = TRUE)")
+async def test_a_bare_alias_is_read(scott: SlayerQueryEngine, backend: str) -> None:
+    text = "SELECT emp.deptno, sum(emp.sal) AS total FROM scott_model.emp GROUP BY 1 HAVING total > 9000 ORDER BY 1"
     native = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.sal)", "alias": "total"}],
               "filters": ["total > 9000"], "order": [{"field": "emp.deptno"}]}
     assert_rows(await run(scott, text), [(20, 10875), (30, 9400)], backend=backend)
     assert_rows(await run(scott, text), await _rows(scott, native), backend=backend)
 
 
-@pytest.mark.parametrize(("where", "filters"), [
-    ("CASE WHEN emp.job = 'CLERK' AND emp.sal > 1000 THEN 1 ELSE 0 END = 1 AND emp.deptno > 0",
-     ["CASE WHEN emp.job = 'CLERK' AND emp.sal > 1000 THEN 1 ELSE 0 END = 1", "emp.deptno > 0"]),
-    ("emp.job = 'CLERK' OR emp.sal > 1000 AND emp.deptno > 0",
-     ["emp.job = 'CLERK' OR emp.sal > 1000 AND emp.deptno > 0"]),
-    ("emp.sal BETWEEN 1000 AND 2000 AND emp.deptno > 0", ["emp.sal BETWEEN 1000 AND 2000", "emp.deptno > 0"]),
-], ids=["case", "or", "between"])
 @MODULE_LOOP
-async def test_native_names_keeps_each_written_conjunct(scott: SlayerQueryEngine, where: str,
-                                                        filters: list[str]) -> None:
-    [query] = await converted(scott, f"SELECT emp.deptno, count(emp.*) AS n FROM emp WHERE {where} GROUP BY 1 "
-                                     "WITH (native_names = TRUE)")
-    assert query["filters"] == filters
-
-
-@MODULE_LOOP
-async def test_a_bare_name_colliding_with_a_field_reads_as_native(scott: SlayerQueryEngine, backend: str) -> None:
-    text = ("SELECT emp.deptno, sum(emp.comm) AS sal FROM scott_model.emp GROUP BY 1 ORDER BY sal DESC "
-            "WITH (native_names = TRUE)")
+async def test_an_alias_equal_to_a_field_name_orders_by_the_alias(scott: SlayerQueryEngine, backend: str) -> None:
+    # The alias ties on NULL for two departments; the second key settles them.
+    text = "SELECT emp.deptno, sum(emp.comm) AS sal FROM scott_model.emp GROUP BY 1 ORDER BY sal DESC, 1"
     native = {"population": "emp", "dimensions": ["emp.deptno"], "metrics": [{"metric": "sum(emp.comm)", "alias": "sal"}],
               "order": [{"field": "sal", "direction": "desc"}]}
     assert_rows(await run(scott, text), await _rows(scott, native), backend=backend)
 
 
 @MODULE_LOOP
-async def test_a_stage_column_by_its_native_name(scott: SlayerQueryEngine, backend: str) -> None:
-    text = ("WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1 WITH (native_names = TRUE)) "
-            "SELECT max(s.sal_sum) AS m FROM s WITH (native_names = TRUE)")
+async def test_a_stage_column_by_the_name_a_later_stage_reads_it_by(scott: SlayerQueryEngine, backend: str) -> None:
+    text = ("WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1) "
+            "SELECT max(s.sal_sum) AS m FROM s")
     assert_rows(await run(scott, text), [(10875,)], backend=backend)
-
-
-@MODULE_LOOP
-async def test_a_measure_carried_through_a_cte_is_refused_under_native_names(scott: SlayerQueryEngine) -> None:
-    text = ("WITH s AS (SELECT deptno, sum_sal FROM scott_model.emp) SELECT s.deptno, AGG(s.sum_sal) AS t FROM s "
-            "GROUP BY 1 WITH (native_names = TRUE)")
-    assert "sum_sal" in await _key_refusal(scott, text)
 
 
 # --------------------------------------------------------------------------- #

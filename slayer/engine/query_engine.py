@@ -5,6 +5,7 @@ Flow: SlayerQuery → plan_query() → PlannedQuery → SQLGenerator → SQL →
 
 import asyncio
 import concurrent.futures
+import functools
 import threading
 import contextlib
 import copy
@@ -29,10 +30,12 @@ from pydantic import (
     model_validator,
 )
 
+from slayer.sql.bound_source import bound_source
 from slayer.sql.minted_columns import minted_in
 from slayer.async_utils import run_sync
 from slayer.core import probes
 from slayer.core.deprecation import outside_stacklevel
+from slayer.core.granularity import CustomGranularity
 from slayer.core.enums import (
     DEFAULT_AGGREGATIONS_BY_TYPE, RANKED_AGGREGATIONS, Conformance, DataType, RelationshipCardinality, ResultBinding,
     TimeGranularity,
@@ -43,6 +46,7 @@ from slayer.core.composite import (
 )
 from slayer.core.errors import (
     CompositeBoundaryError,
+    CompositeDatasetInvalidError,
     DatasetKeyError,
     RelationshipConditionError,
     NonCellKey,
@@ -93,6 +97,8 @@ from slayer.core.models import (
     _check_relationship_keys,
     relationship_key_error,
     builtin_case_warnings,
+    authored,
+    set_generated,
 )
 from slayer.core.query import (
     JoinedRelation,
@@ -104,7 +110,6 @@ from slayer.core.query import (
     broadcast_deprecations,
     dataset_order_text,
     deprecated_inputs_of,
-    extract_variable_refs,
     query_list_entry,
     query_stages,
     mode_a_texts,
@@ -114,7 +119,7 @@ from slayer.core.query import (
 )
 from slayer.core.relationship_search import blocking_pairs, shortest_routes, unreachable_target
 from slayer.core.relationship_walker import relationship_graph_memo
-from slayer.engine.definitions import needs_live_types, resolved_dataset
+from slayer.engine.definitions import Reading, needs_live_types, resolved_dataset
 from slayer.engine.source_measures import check_measure_reads, read_measure_relations
 from slayer.engine.field_dependency import (
     check_definition_ambiguity, check_definition_reach, check_dataset_filters, refuse_filter_cycle,
@@ -139,6 +144,7 @@ from slayer.core.time_points import host_clock
 from slayer.core.names import name_taken
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine_query, reads_spine, respell_spine, spine_variant_warnings
 from slayer.core.scope import StageDisplay, StageSchema, collect_stale_spellings, peek_dataset_member
+from slayer.core.stage_keys import KeyBasis, KeyLoss
 from slayer.core.legacy_spellings import collect_legacy_spellings, emit_deprecations
 from slayer.core.vocabulary import method_twin, one_document
 from slayer.core.warnings import (
@@ -189,7 +195,7 @@ from slayer.core.recommend import (
 from slayer.core.semantic_model import ModelScopedMetric
 from slayer.core.syntax import (
     AggCall, Ref, StarSource, entity_segments, metric_dependency_problems, name_segments, parse_expr,
-    split_entity_agg_ref,
+    split_entity_agg_ref, variable_names,
 )
 from slayer.engine.cache import (
     CacheConfig,
@@ -216,6 +222,7 @@ from slayer.engine.population.anchors import anchor_route, unknown_metric, unqua
 from slayer.engine.population.home_reading import collect_read_notices
 from slayer.core.names import qualified_reference, spelled_name
 from slayer.core.keys import PathToken, display_token, KeyPath, AggregateKey, CastKey, FieldKey, FieldSqlKey, ListSetKey, Phase, TimeTruncKey, ValueKey
+from slayer.ir.prebound import PreboundQuery
 from slayer.ir.planned import (
     PlannedQuery,
     _walk_regroup_attaches,
@@ -261,11 +268,13 @@ from slayer.engine.binding import check_relative_keys_bind, collect_bind_records
 from slayer.engine.elaborate_env import (
     check_result_has_a_column, check_result_names_case, check_stage_flatten_collision, saved_date_only_notices,
 )
-from slayer.engine.composite_checks import complete_member_findings, with_composite_dependents
-from slayer.engine.composite_queries import CompositeReadView, respelled
+from slayer.engine.composite_checks import (
+    complete_member_findings, stated_string_problems, with_composite_dependents,
+)
+from slayer.engine.composite_queries import CompositeReadView, checked
 from slayer.engine.concept_queries import read_dataset, rewritten
 from slayer.engine.extensions import with_own_extension
-from slayer.engine.plan import bind_dataset, bind_read_datasets, plan_stages
+from slayer.engine.plan import bind_dataset, bind_read_datasets, bind_root, plan_stages
 from slayer.ir.variables import (
     apply_variables_to_query,
     bind_extension_metrics,
@@ -297,7 +306,7 @@ from slayer.sql.mode_a_variables import bind_mode_a, check_mode_a_placeholders, 
 from slayer.sql.dialects.base import ServerProfile
 from slayer.sql.render.clock import reads_clock
 from slayer.sql.render.library import check_library_support
-from slayer.sql.naming import as_sql_dialect
+from slayer.sql.naming import as_sql_dialect, is_own_column
 from slayer.sql.render.parse import parse_table
 from slayer.sql.sql_template import SqlTemplateError, sql_template
 from slayer.sql.dialects.reflection import SchemaLocation, TableLocation
@@ -598,16 +607,51 @@ def _check_view_metrics(dataset: SlayerDataset, *, fields: List[str]) -> None:
                                          fields=fields)
 
 
-def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]]) -> None:
-    """A ``DatasetKeyError`` for a key of query-backed ``dataset`` that its backing query does not determine."""
+def _refuse_generated_annotations(dataset: SlayerDataset) -> None:
+    """Refuse an annotation of query-backed ``dataset`` setting what its save generates, naming field and attributes."""
+    for field in dataset.annotated_columns:
+        if generated := set_generated(field):
+            raise ValueError(
+                f"Dataset '{dataset.name}': field '{field.name}' annotates an output column, whose "
+                f"{', '.join(generated)} the backing query generates; remove {', '.join(generated)}, or declare a "
+                f"field under another name.")
+
+
+def _refuse_unmatched_annotations(dataset: SlayerDataset, *, columns: Iterable[str]) -> None:
+    """Refuse an annotation of query-backed ``dataset`` naming no output column among ``columns``."""
+    missing = [f.name for f in dataset.annotated_columns if f.name not in set(columns)]
+    if missing:
+        raise ValueError(f"Dataset '{dataset.name}': {', '.join(repr(n) for n in missing)} annotate(s) no output "
+                         f"column of its backing query.")
+
+
+def _refuse_undetermined_keys(dataset: SlayerDataset, *, determined: List[List[str]],
+                              basis: Optional[KeyBasis] = None) -> None:
+    """A ``DatasetKeyError`` for a key of query-backed ``dataset`` that its backing query does not determine, naming
+    what stops it: a member a declared field takes the name of, else what its last stage's key ``basis`` tells."""
+    taken = {f.name for f in dataset.declared_fields}
     keys = {frozenset(k) for k in determined}
     given = [("primary_key", list(dataset.primary_key))] if dataset.primary_key else []
     given += [(f"unique_keys[{i}]", list(k)) for i, k in enumerate(dataset.unique_keys)]
     for label, members in given:
         if frozenset(members) not in keys:
+            loss, text = _key_cause(members, taken=taken, basis=basis)
+            reason = "its backing query does not determine it"
             raise DatasetKeyError(dataset=dataset.name, key=label, members=members,
-                                  reason="its backing query does not determine it",
-                                  suggestion="declare only a key the backing query determines, or none")
+                                  reason=reason if text is None else f"{reason}: {text}",
+                                  suggestion="declare only a key the backing query determines, or none",
+                                  **(loss.model_dump(exclude_none=True) if loss is not None else {}))
+
+
+def _key_cause(members: List[str], *, taken: Set[str], basis: Optional[KeyBasis],
+               ) -> Tuple[Optional[KeyLoss], Optional[str]]:
+    """What stops ``members`` being a key, and its text: a member a declared field takes (``taken``) the name of, else
+    what ``basis`` tells."""
+    rewritten = next((m for m in members if m in taken), None)
+    if rewritten is not None:
+        return KeyLoss(member=rewritten), f"a declared field takes member {rewritten!r}'s name"
+    loss = basis.loss(members) if basis is not None else None
+    return loss, loss.text if loss is not None else None
 
 
 def _stored_rows(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
@@ -1214,6 +1258,20 @@ def _display_value(value: Any, fmt: Optional[NumberFormat]) -> Any:
     return value
 
 
+class _StatementDatasources:
+    """A statement's datasources, each pinned at its first lookup, so all its reads of one share one reading."""
+
+    def __init__(self, storage: StorageBackend, *, pinned: Optional[DatasourceConfig] = None) -> None:
+        self._storage = storage
+        self._found: Dict[str, Optional[DatasourceConfig]] = {} if pinned is None else {pinned.name: pinned}
+
+    async def get(self, name: str) -> Optional[DatasourceConfig]:
+        if name not in self._found:
+            found = await self._storage.get_datasource(name)
+            self._found[name] = found.pinned() if found is not None else None
+        return self._found[name]
+
+
 class _Prepared(BaseModel):
     """DB-free product of ``_prepare_pipeline``; ``sql`` is the final rewritten SQL, ds-fingerprint computed lazily."""
 
@@ -1283,6 +1341,25 @@ class _Rendered(BaseModel):
         return self.built.statement
 
 
+class _PreparedStatement(BaseModel):
+    """One statement as planning takes it: its final ``query`` and ``named`` stages (``sets`` its set queries), the
+    bundle they bind against (``unresolved``: before its types were resolved), and what preparing it found."""
+
+    model_config = PydanticConfigDict(arbitrary_types_allowed=True)
+
+    query: InstanceOf[SlayerQuery]
+    named: Dict[str, InstanceOf[SlayerQuery]]
+    sets: Dict[Optional[str], Any]
+    unresolved: ResolvedSourceBundle
+    bundle: ResolvedSourceBundle
+    datasource: DatasourceConfig
+    dialect: str
+    warnings: List[Any] = PydanticField(default_factory=list)
+    inference: Any = None
+    stage_displays: Dict[str, Any] = PydanticField(default_factory=dict)
+    dataset: InstanceOf[SlayerDataset]
+
+
 class _StageInference(BaseModel):
     """One stage planned from its population; ``supply`` set when its rows are inferred (semantics 12.4)."""
 
@@ -1321,6 +1398,8 @@ class _QueryBackedExpansion(BaseModel):
     stage_schema: StageSchema
     #: Canonical field name → its length-fitted alias.
     fit_map: Dict[str, str]
+    #: The names its declared fields take, which no key it reads as may use.
+    declared: FrozenSet[str] = frozenset()
 
     def virtual_dataset(self, *, sql: Optional[str] = None) -> SlayerDataset:
         """The virtual dataset over the root stage, reading ``sql`` (else the stage relation)."""
@@ -1333,6 +1412,7 @@ class _QueryBackedExpansion(BaseModel):
             sql=sql,
             field_sql={c.name: self.fit_map.get(c.name, c.name) for c in self.stage_schema.fields},
             default_time_dimension=source.effective_default_time_dimension,
+            declared_names=self.declared,
         )
 
 
@@ -1432,11 +1512,16 @@ class SlayerQueryEngine:
         # Called after each dataset save; empty unless a surface registers one.
         self.save_warning_providers: List[SaveWarningProvider] = []
 
-    async def _resolve_unknown_types(self, dataset: SlayerDataset) -> SlayerDataset:
+    async def _resolve_unknown_types(
+        self, dataset: SlayerDataset, *, datasources: _StatementDatasources,
+    ) -> SlayerDataset:
         """``dataset`` as a query reads it: only the samples its caller may see, its concept queries rewritten, its
-        unknown field types resolved."""
+        unknown field types resolved over ``datasources``."""
         dataset = await self._read_dataset(profiling.visible_samples(dataset, engine=self))
-        return await self._unknown_types.resolve(dataset, storage=self.storage, client_for=self.client_for)
+        return await self._unknown_types.resolve(
+            dataset, storage=self.storage, datasource_for=datasources.get, client_for=self.client_for,
+            identity_of=lambda ds: "|".join(self._client_identity(ds)),
+        )
 
     async def _read_dataset(self, dataset: SlayerDataset) -> SlayerDataset:
         """A stored query-backed ``dataset`` as a query reads it: its concept queries rewritten, then pinned as a saved
@@ -1529,12 +1614,18 @@ class SlayerQueryEngine:
 
     async def _resolved(
         self, dataset: SlayerDataset, *, datasource: DatasourceConfig, datasets: Sequence[SlayerDataset],
+        layers: Optional[Mapping[str, Any]] = None, now: Optional[datetime] = None,
+        units: Optional[Mapping[str, CustomGranularity]] = None,
     ) -> SlayerDataset:
-        """``dataset`` as it runs on ``datasource`` (each field carrying its native SQL)."""
+        """``dataset`` as it runs on ``datasource`` (each field carrying its native SQL); with ``layers``, the query's
+        variable layers, a portable expression's ``{var}`` is bound under them over the dataset's own defaults; a
+        relative time point reads ``now`` (``None``: the engine's clock) in the custom granularities ``units``."""
         if dataset.source_queries:
             return dataset
         live = await self._live_column_types(datasource=datasource, dataset=dataset)
-        return resolved_dataset(dataset, ds_type=datasource.type, datasets=datasets, live=live)
+        variables = None if layers is None else {**(dataset.query_variables or {}), **layers}
+        return resolved_dataset(dataset, ds_type=datasource.type, datasets=datasets, live=live, reading=Reading(
+            variables=variables, now=now or self._clock(), units=units or {}))
 
     async def resolved_datasets(
         self, datasets: Sequence[SlayerDataset], *, datasource: DatasourceConfig,
@@ -1543,7 +1634,8 @@ class SlayerQueryEngine:
         out: dict[str, SlayerDataset | Exception] = {}
         for dataset in datasets:
             try:
-                out[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=datasets)
+                out[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=datasets,
+                                                         units=datasource.granularity_definitions)
             except Exception as exc:  # noqa: BLE001 — reported by the caller per dataset
                 out[dataset.name] = exc
         return out
@@ -1551,19 +1643,25 @@ class SlayerQueryEngine:
     async def _resolved_bundle(
         self, bundle: ResolvedSourceBundle, *, datasource: DatasourceConfig,
     ) -> ResolvedSourceBundle:
-        """``bundle`` with every dataset's row definitions resolved for ``datasource``."""
-        peers = list(bundle.referenced_datasets)
+        """``bundle`` with every dataset's row definitions resolved for ``datasource``; a definition reading a
+        query-backed dataset binds against its stored output columns."""
+        held = {d.name for d in bundle.referenced_datasets}
+        peers = [*bundle.referenced_datasets, *(d for n, d in bundle.query_backed.items() if n not in held)]
         done: Dict[str, SlayerDataset] = {}
 
         async def one(dataset: SlayerDataset) -> SlayerDataset:
             if dataset.name not in done:
-                done[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=peers)
+                done[dataset.name] = await self._resolved(dataset, datasource=datasource, datasets=peers,
+                                                          layers=bundle.variable_layers, now=bundle.now,
+                                                          units=bundle.granularities)
             return done[dataset.name]
 
         population = await one(bundle.population) if bundle.population is not None else None
         referenced = [population if population is not None and d.name == population.name else await one(d)
                       for d in bundle.referenced_datasets]
-        stages = {name: await self._resolved(d, datasource=datasource, datasets=peers)
+        stages = {name: await self._resolved(d, datasource=datasource, datasets=peers,
+                                             layers=bundle.stage_variable_layers.get(name, bundle.variable_layers),
+                                             now=bundle.now, units=bundle.granularities)
                   for name, d in bundle.stage_source_datasets.items()}
         # A stage rebinding a dataset from its stored definition resolves it with the same live types.
         live = {d.name: await self._live_column_types(datasource=datasource, dataset=d)
@@ -1865,7 +1963,7 @@ class SlayerQueryEngine:
         """``execute`` under ``conformance="slayer"``, its advisory Python warnings left to the caller."""
         runtime_kwarg = variables or {}
         deprecations: List[DeprecatedInputWarning] = []
-        with collect_legacy_spellings() as legacy, announced_by_caller(), one_upgrade_pass():
+        with collect_legacy_spellings() as legacy, announced_by_caller(), one_upgrade_pass(), relationship_graph_memo():
             run_input = _validated_run_input(resolve_run_input(query, refine))
             _check_fresh_result_names(run_input)
             main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(
@@ -1929,7 +2027,7 @@ class SlayerQueryEngine:
             queries, prefer_data_source = await rewritten(queries, storage=self.storage,
                                                           data_source=prefer_data_source)
             queries = await qualified_input(queries, storage=self._reads, data_source=prefer_data_source, deprecations_out=out)
-            queries = await respelled(queries, storage=self.storage, data_source=prefer_data_source)
+            queries = await checked(queries, storage=self.storage, data_source=prefer_data_source)
             # Reorder so each stage follows the siblings it references (last stays
             # the entry point); validates names / dups / self-refs / cycles.
             queries = self._topologically_order_queries(queries)
@@ -1938,7 +2036,7 @@ class SlayerQueryEngine:
         else:
             out.extend(deprecated_inputs_of([query] if isinstance(query, SlayerQuery) else []))
             [main_query] = await qualified_input([query], storage=self._reads, data_source=prefer_data_source, deprecations_out=out)
-            [main_query] = await respelled([main_query], storage=self.storage, data_source=prefer_data_source)
+            [main_query] = await checked([main_query], storage=self.storage, data_source=prefer_data_source)
             named_queries = {}
 
         # Merge ``variables=`` kwarg into query.variables (runtime wins); a set query's stages layer it themselves.
@@ -2017,16 +2115,11 @@ class SlayerQueryEngine:
         return self._stages_of_dataset(dataset=await self._read_stored(dataset), runtime_kwarg=runtime_kwarg)
 
     async def _read_stored(self, dataset: SlayerDataset) -> SlayerDataset:
-        """A stored query-backed ``dataset`` with its concept queries rewritten and its reads through composites
-        respelled."""
+        """A stored query-backed ``dataset`` with its concept queries rewritten, its reads through composites checked
+        against their boundaries."""
         read = await read_dataset(dataset, storage=self.storage)
-        stages = list(read.source_queries or [])
-        if not stages:
-            return read
-        respelled_stages = await respelled(stages, storage=self.storage, data_source=read.data_source or None)
-        if all(a is b for a, b in zip(respelled_stages, stages)):
-            return read
-        return read.model_copy(update={"source_queries": respelled_stages})
+        await checked(list(read.source_queries or []), storage=self.storage, data_source=read.data_source or None)
+        return read
 
     @staticmethod
     def _stages_of_dataset(
@@ -2161,131 +2254,26 @@ class SlayerQueryEngine:
         result_order: bool = False,
         type_probe: bool = False,
         definition: bool = False,
+        datasources: Optional[_StatementDatasources] = None,
     ) -> _Rendered:
         """Plan one statement and compose its tree, splicing the stored query-backed datasets
         it reads; warnings come from the stages the statement emits. ``result_order`` marks a
         request's result (default-ordered); ``type_probe`` bounds it as a type probe; ``definition``, a query-backed
-        dataset's definition, whose root is a stage."""
-        # Stage names are query-local: mint identities before anything resolves a name.
-        entries, stage_displays = localize_stages([*named_queries.values(), query],
-                                                  taken=await self._stage_taken(named_queries.values())
-                                                  | set(splice_chain))
-        # A set query is planned from its inputs' schemas; until then a stand-in resolves its population.
-        localized, sets = set_stand_ins(entries)
-        localized, respelled_spine = await self._respell_spine(
-            queries=localized, stage_names={d.name for d in stage_displays.values()}, data_source=prefer_data_source,
-        )
-        scope = await model_scope(self._reads, localized, data_source=prefer_data_source)
-        localized = [expand_model_scoped(q, scope=scope) for q in localized]
-        query = localized[-1]
-        named_queries = {q.name: q for q in localized[:-1] if q.name}
-        # Infer the population of any rootless stage (main + each named
-        # stage independently) BEFORE prefix-strip, so the chosen dataset flows
-        # through the untouched pipeline byte-identically to its explicit twin.
-        inference = await self._infer_populations(
-            query=query,
-            named_queries=named_queries,
-            prefer_data_source=prefer_data_source,
-            stage_displays=stage_displays,
-            sets=sets,
-        )
-        query, named_queries = inference.query, inference.named_queries
-        population, population_inferred = inference.population, inference.population_inferred
-        inferred_data_source = inference.data_source
-        # Pin bundle resolution to the inferred datasource (anchor voting already
-        # fixed exactly one), so the winning bare dataset name can't re-resolve to a
-        # same-named dataset in another datasource.
-        if inferred_data_source is not None:
-            prefer_data_source = inferred_data_source
-
-        # Build the resolved bundle once — the only storage consult; the binder
-        # then reads from the bundle purely.
-        failures = DocumentLoadFailures()
-        bundle = await slayer.engine.bundle_builder.build_resolved_source_bundle(
-            query=query,
-            storage=self._reads,
-            data_source=prefer_data_source,
-            runtime_variables=runtime_kwarg,
-            named_queries=named_queries,
-            stage_displays=stage_displays,
-            splice_chain=splice_chain,
-            now=self._clock(),
-            resolve_types=self._resolve_unknown_types,
-            failures=failures,
-            respelled_spine=respelled_spine,
-        )
-        # Plan the stages as the bundle resolved them (extension dataset names respelled).
-        query, named_queries = bundle.query or query, bundle.named_queries
-        if inference.supplies:
-            bundle = bundle.model_copy(update={"row_supplies": inference.supplies, "stage_anchors": inference.anchors})
-        # ``build_resolved_source_bundle`` raises if unresolved, so it's populated.
-        dataset = bundle.population
-        assert dataset is not None
-
-        # ``override_datasource`` pins the connection identity (refresh re-exec):
-        # re-run against the exact datasource the entry was cached under, so a
-        # same-name repoint can't migrate the entry. Resolved here (before Mode-A
-        # substitution) because escaping is dialect-aware; safe since substitution
-        # never touches ``dataset.data_source``.
-        datasource = override_datasource.pinned() if override_datasource else await self._resolve_datasource(dataset=dataset)
-        dialect = self._dialect_for_type(datasource.type)
-        bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
-
-        # Every dataset the statement reads binds its Mode-A surfaces before anything parses them.
-        bundle = bind_read_datasets(bundle, layers=bundle.variable_layers)
-        dataset = bundle.population
-        assert dataset is not None
-
-        # Slack-normalization: rewrite slack-but-unambiguous input (func-style
-        # aggs, misplaced metrics) to canonical form, each stage against its
-        # own resolved dataset.
-        sibling_names = set(named_queries)
-        query, _norm_warnings = self._normalize_stage(
-            query=query, bundle=bundle, sibling_names=sibling_names,
-        )
-        warnings: List[AnySlayerWarning] = [*failures.warnings, *_norm_warnings]
-        normed_named: Dict[str, SlayerQuery] = {}
-        for nm, nq in named_queries.items():
-            nq2, nq_warnings = self._normalize_stage(
-                query=nq, bundle=bundle, sibling_names=sibling_names,
-            )
-            normed_named[nm] = nq2
-            warnings.extend(nq_warnings)
-
-        # Substitute variables into every Mode-B surface. Root uses the bundle's
-        # merged variables; each sibling re-merges its own stage layer.
-        query = bind_extension_metrics(
-            query=apply_variables_to_query(query=query, variables=bundle.query_variables),
-            variables=bundle.query_variables,
-        )
-        root_vars = query.variables
-        # Sibling-sourced stages fall back to the root dataset's defaults (a
-        # query-backed root's own defaults layer only its spliced stages).
-        fallback_vars = {} if dataset.source_queries else dataset.query_variables
-        stage_sources = dict(bundle.stage_source_datasets)
-        stage_layers: Dict[str, Dict[str, Any]] = {}
-        for nm, nq in list(normed_named.items()):
-            source = stage_sources.get(nm)
-            layers = stage_layers[nm] = {**(root_vars or {}), **(nq.variables or {}), **(runtime_kwarg or {})}
-            # The stage's text reads its own source-dataset defaults as the lowest layer.
-            stage_vars = {**nq.definition_variables,
-                          **((source.query_variables if source is not None else fallback_vars) or {}), **layers}
-            normed_named[nm] = bind_extension_metrics(
-                query=apply_variables_to_query(query=nq, variables=stage_vars), variables=stage_vars,
-            )
-            if source is not None:
-                stage_sources[nm] = bind_dataset(source, layers=layers, bundle=bundle)
-        unresolved = bundle.model_copy(update={
-            "stage_source_datasets": stage_sources, "stage_variable_layers": stage_layers})
-        bundle = await self._resolved_bundle(unresolved, datasource=datasource)
-
+        dataset's definition, whose root is a stage; ``datasources``, the caller's lookups to share."""
+        prepared = await self._prepared_statement(
+            query=query, named_queries=named_queries, runtime_kwarg=runtime_kwarg,
+            prefer_data_source=prefer_data_source, override_datasource=override_datasource,
+            splice_chain=splice_chain, datasources=datasources)
+        query, bundle, datasource, dialect = prepared.query, prepared.bundle, prepared.datasource, prepared.dialect
+        warnings, inference, stage_displays = list(prepared.warnings), prepared.inference, prepared.stage_displays
+        dataset, population, population_inferred = prepared.dataset, inference.population, inference.population_inferred
         if result_order:
             query = _with_default_order(query)
 
         # Plan the DAG (root last) and compose the whole chain as one statement.
-        queries = with_sets([*normed_named.values(), query], sets)
+        queries = with_sets([*prepared.named.values(), query], prepared.sets)
         planned_list, bundle = await self._measure_planned(
-            queries=queries, unresolved=unresolved, bundle=bundle, datasource=datasource)
+            queries=queries, unresolved=prepared.unresolved, bundle=bundle, datasource=datasource)
         # Only dataset dimensions (``D.*`` or a bare ``D``) leave a dimensioned query without a column.
         check_result_has_a_column(
             has_column=definition or bool(planned_list[-1].projection) or not query.dimensions)
@@ -2353,6 +2341,154 @@ class SlayerQueryEngine:
             row_sources=_row_sources(inference, planned=planned_list[-1], displays=stage_displays,
                                      root=query.name or ROOT_STAGE),
         )
+
+    async def bound_query(
+        self, query: "SlayerQuery | dict | list[SlayerQuery | dict]", *, data_source: Optional[str] = None,
+    ) -> Optional[PreboundQuery]:
+        """The final query of ``query`` bound over its stages, unchecked and unplanned; ``None`` for a set query.
+        Reads no database."""
+        with collect_legacy_spellings(), announced_by_caller(), one_upgrade_pass():
+            run_input = _validated_run_input(resolve_run_input(query, None))
+            main_query, named_queries, prefer_data_source, splice_chain = await self._normalize_input(
+                run_input, runtime_kwarg={}, prefer_data_source=data_source)
+            with collect_bind_records(), collect_read_notices(), relationship_graph_memo():
+                prepared = await self._prepared_statement(
+                    query=main_query, named_queries=named_queries, runtime_kwarg={},
+                    prefer_data_source=prefer_data_source, splice_chain=splice_chain)
+                queries = with_sets([*prepared.named.values(), prepared.query], prepared.sets)
+                return bind_root(queries=queries, bundle=prepared.bundle)
+
+    async def _prepared_statement(  # NOSONAR S3776 — linear pipeline (localize→infer→bundle→normalize→variables); splitting hides the order of operations
+        self,
+        *,
+        query: SlayerQuery,
+        named_queries: Dict[str, SlayerQuery],
+        runtime_kwarg: Dict[str, Any],
+        prefer_data_source: Optional[str],
+        override_datasource: Optional[DatasourceConfig] = None,
+        splice_chain: Tuple[str, ...] = (),
+        datasources: Optional[_StatementDatasources] = None,
+    ) -> "_PreparedStatement":
+        """One statement as planning takes it: its stages localized, their populations inferred, the bundle they
+        bind against resolved, and each stage normalized with its variables substituted."""
+        pinned_override = override_datasource.pinned() if override_datasource is not None else None
+        if datasources is None:
+            datasources = _StatementDatasources(self.storage, pinned=pinned_override)
+        # Stage names are query-local: mint identities before anything resolves a name.
+        entries, stage_displays = localize_stages([*named_queries.values(), query],
+                                                  taken=await self._stage_taken(named_queries.values())
+                                                  | set(splice_chain))
+        # A set query is planned from its inputs' schemas; until then a stand-in resolves its population.
+        localized, sets = set_stand_ins(entries)
+        localized, respelled_spine = await self._respell_spine(
+            queries=localized, stage_names={d.name for d in stage_displays.values()}, data_source=prefer_data_source,
+        )
+        scope = await model_scope(self._reads, localized, data_source=prefer_data_source)
+        localized = [expand_model_scoped(q, scope=scope) for q in localized]
+        query = localized[-1]
+        named_queries = {q.name: q for q in localized[:-1] if q.name}
+        # Infer the population of any rootless stage (main + each named
+        # stage independently) BEFORE prefix-strip, so the chosen dataset flows
+        # through the untouched pipeline byte-identically to its explicit twin.
+        inference = await self._infer_populations(
+            query=query,
+            named_queries=named_queries,
+            prefer_data_source=prefer_data_source,
+            stage_displays=stage_displays,
+            sets=sets,
+        )
+        query, named_queries = inference.query, inference.named_queries
+        inferred_data_source = inference.data_source
+        # Pin bundle resolution to the inferred datasource (anchor voting already
+        # fixed exactly one), so the winning bare dataset name can't re-resolve to a
+        # same-named dataset in another datasource.
+        if inferred_data_source is not None:
+            prefer_data_source = inferred_data_source
+
+        # Build the resolved bundle once — the only storage consult; the binder
+        # then reads from the bundle purely.
+        failures = DocumentLoadFailures()
+        bundle = await slayer.engine.bundle_builder.build_resolved_source_bundle(
+            query=query,
+            storage=self._reads,
+            data_source=prefer_data_source,
+            runtime_variables=runtime_kwarg,
+            named_queries=named_queries,
+            stage_displays=stage_displays,
+            splice_chain=splice_chain,
+            now=self._clock(),
+            resolve_types=functools.partial(self._resolve_unknown_types, datasources=datasources),
+            failures=failures,
+            respelled_spine=respelled_spine,
+        )
+        # Plan the stages as the bundle resolved them (extension dataset names respelled).
+        query, named_queries = bundle.query or query, bundle.named_queries
+        if inference.supplies:
+            bundle = bundle.model_copy(update={"row_supplies": inference.supplies, "stage_anchors": inference.anchors})
+        # ``build_resolved_source_bundle`` raises if unresolved, so it's populated.
+        dataset = bundle.population
+        assert dataset is not None
+
+        # ``override_datasource`` pins the connection identity (refresh re-exec):
+        # re-run against the exact datasource the entry was cached under, so a
+        # same-name repoint can't migrate the entry. Resolved here (before Mode-A
+        # substitution) because escaping is dialect-aware; safe since substitution
+        # never touches ``dataset.data_source``.
+        datasource = pinned_override or await self._resolve_datasource(dataset=dataset, datasources=datasources)
+        dialect = self._dialect_for_type(datasource.type)
+        bundle = bundle.model_copy(update={"dialect": dialect, "datasource_type": datasource.type})
+
+        # Every dataset the statement reads binds its Mode-A surfaces before anything parses them.
+        bundle = bind_read_datasets(bundle, layers=bundle.variable_layers)
+        dataset = bundle.population
+        assert dataset is not None
+
+        # Slack-normalization: rewrite slack-but-unambiguous input (func-style
+        # aggs, misplaced metrics) to canonical form, each stage against its
+        # own resolved dataset.
+        sibling_names = set(named_queries)
+        query, _norm_warnings = self._normalize_stage(
+            query=query, bundle=bundle, sibling_names=sibling_names,
+        )
+        warnings: List[AnySlayerWarning] = [*failures.warnings, *_norm_warnings]
+        normed_named: Dict[str, SlayerQuery] = {}
+        for nm, nq in named_queries.items():
+            nq2, nq_warnings = self._normalize_stage(
+                query=nq, bundle=bundle, sibling_names=sibling_names,
+            )
+            normed_named[nm] = nq2
+            warnings.extend(nq_warnings)
+
+        # Substitute variables into every Mode-B surface. Root uses the bundle's
+        # merged variables; each sibling re-merges its own stage layer.
+        query = bind_extension_metrics(
+            query=apply_variables_to_query(query=query, variables=bundle.query_variables),
+            variables=bundle.query_variables,
+        )
+        root_vars = query.variables
+        # Sibling-sourced stages fall back to the root dataset's defaults (a
+        # query-backed root's own defaults layer only its spliced stages).
+        fallback_vars = {} if dataset.source_queries else dataset.query_variables
+        stage_sources = dict(bundle.stage_source_datasets)
+        stage_layers: Dict[str, Dict[str, Any]] = {}
+        for nm, nq in list(normed_named.items()):
+            source = stage_sources.get(nm)
+            layers = stage_layers[nm] = {**(root_vars or {}), **(nq.variables or {}), **(runtime_kwarg or {})}
+            # The stage's text reads its own source-dataset defaults as the lowest layer.
+            stage_vars = {**((source.query_variables if source is not None else fallback_vars) or {}), **layers}
+            normed_named[nm] = bind_extension_metrics(
+                query=apply_variables_to_query(query=nq, variables=stage_vars), variables=stage_vars,
+            )
+            if source is not None:
+                stage_sources[nm] = bind_dataset(source, layers=layers, bundle=bundle)
+        unresolved = bundle.model_copy(update={
+            "stage_source_datasets": stage_sources, "stage_variable_layers": stage_layers})
+        bundle = await self._resolved_bundle(unresolved, datasource=datasource)
+
+        return _PreparedStatement(
+            query=query, named=normed_named, sets=dict(sets), unresolved=unresolved, bundle=bundle,
+            datasource=datasource, dialect=dialect, warnings=warnings, inference=inference,
+            stage_displays=stage_displays, dataset=dataset)
 
     async def _respell_spine(
         self, *, queries: List[SlayerQuery], stage_names: Set[str], data_source: Optional[str],
@@ -3157,6 +3293,7 @@ class SlayerQueryEngine:
 
     async def _plan_type_probe(
         self, *, stored: SlayerDataset, dataset: SlayerDataset, datasource: DatasourceConfig,
+        datasources: _StatementDatasources,
     ) -> "tuple[PlannedStatement, str, PlannedQuery]":
         """The type probe of ``dataset`` as a statement tree, its dialect and root plan. A query-backed
         ``stored`` dataset is probed by one more stage over its own stages, as run-by-name splices them."""
@@ -3167,7 +3304,7 @@ class SlayerQueryEngine:
             rendered = await self._plan_and_render(
                 query=self._build_type_probe_query(dataset=dataset, population=root_name),
                 named_queries={**named_queries, root_name: main_query.model_copy(update={"name": root_name})},
-                runtime_kwarg={}, prefer_data_source=None, type_probe=True,
+                runtime_kwarg={}, prefer_data_source=None, type_probe=True, datasources=datasources,
             )
             return rendered.built, rendered.dialect, rendered.planned_list[-1]
         # Render a template dataset's Mode-A {var} surfaces from its own
@@ -3180,7 +3317,7 @@ class SlayerQueryEngine:
             runtime_variables={},
             named_queries={},
             now=self._clock(),
-            resolve_types=self._resolve_unknown_types,
+            resolve_types=functools.partial(self._resolve_unknown_types, datasources=datasources),
         )
         dialect = self._dialect_for_type(datasource.type)
         bundle = await self._resolved_bundle(bundle.model_copy(update={
@@ -3214,10 +3351,11 @@ class SlayerQueryEngine:
         # data_source + inner fields) drives datasource + probeable-fields, not
         # a stale stored value.
         dataset = stored
+        datasources = _StatementDatasources(self.storage)
         if stored.source_queries:
             try:
                 # No caller variables here; an undefaulted {var} degrades to {} below.
-                dataset = (await self._query_backed_expansion(dataset=stored)).virtual_dataset()
+                dataset = (await self._query_backed_expansion(dataset=stored, datasources=datasources)).virtual_dataset()
             except QueryBackedCycleError:
                 raise
             except Exception:
@@ -3235,7 +3373,7 @@ class SlayerQueryEngine:
             return {}
 
         try:
-            datasource = await self._resolve_datasource(dataset=dataset)
+            datasource = await self._resolve_datasource(dataset=dataset, datasources=datasources)
         except ValueError:
             return {}
 
@@ -3243,7 +3381,7 @@ class SlayerQueryEngine:
 
         try:
             built, dialect, root = await self._plan_type_probe(
-                stored=stored, dataset=dataset, datasource=datasource,
+                stored=stored, dataset=dataset, datasource=datasource, datasources=datasources,
             )
             # Type probing honours the forced-filter policy too; a policy failure
             # degrades to {} rather than leaking an unscoped probe.
@@ -4246,8 +4384,10 @@ class SlayerQueryEngine:
             return []
         datasets, unloadable = await self.storage.load_datasets(data_source=data_source)
         retypes: List[schema_drift.RetypeFinding | schema_drift.UntypedFinding] = []
+        not_checked: List[schema_drift.SourceNotCheckedFinding] = []
         entries = await schema_drift.validate_datasource(
             datasource=ds, datasets=datasets, client=self.client_for(ds), findings_out=retypes,
+            not_checked_out=not_checked,
         )
         findings = [
             schema_drift.NarrowedAccessFinding(dataset_name=name, data_source=ds_name, narrowed_by=[f"{d}.{n}" for d, n in by])
@@ -4257,8 +4397,8 @@ class SlayerQueryEngine:
         entries = with_composite_dependents(entries, datasets=datasets)
         complete = await complete_member_findings(datasets, data_source=data_source,
                                                   execute=lambda q: self._rows_of(q, data_source=data_source))
-        return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes, *findings,
-                *complete, *await self._ontology_findings(data_source),
+        return [*entries, *(schema_drift.unloadable_dataset_delete(error=e) for e in unloadable), *retypes,
+                *not_checked, *findings, *complete, *await self._ontology_findings(data_source),
                 *await self._range_key_findings(ds, datasets=datasets)]
 
     async def _rows_of(self, queries: List[Dict[str, Any]], *, data_source: str) -> List[Dict[str, Any]]:
@@ -4357,15 +4497,18 @@ class SlayerQueryEngine:
         dataset: SlayerDataset,
         runtime_kwarg: Optional[Dict[str, Any]] = None,
         prefer_data_source: Optional[str] = None,
+        datasources: Optional[_StatementDatasources] = None,
     ) -> "_QueryBackedExpansion":
         """Plan a query-backed ``dataset``'s stages as a run-by-name statement tree, read as a
-        virtual dataset over its root stage. An undefaulted variable raises, exactly as execution does."""
+        virtual dataset over its root stage; ``datasources``, the caller's lookups to share. An undefaulted variable
+        raises, exactly as execution does."""
         main_query, named_queries = await self._read_stages(dataset, runtime_kwarg=runtime_kwarg or {})
         # No hint by default, so inner resolution uses the priority list — letting
         # ``get_result_column_types`` recover from a stale persisted ``data_source``.
         rendered = await self._plan_and_render(
             query=main_query, named_queries=named_queries, runtime_kwarg=runtime_kwarg or {},
             prefer_data_source=prefer_data_source, splice_chain=(dataset.name,), definition=True,
+            datasources=datasources,
         )
         schema = rendered.planned_list[-1].stage_schema
         assert schema is not None
@@ -4374,7 +4517,8 @@ class SlayerQueryEngine:
             check_stage_flatten_collision(flat_name=flat, collides=True, entries=(first, second))
         # ``DatasetField.sql`` carries the length-fitted alias; ``DatasetField.name`` stays canonical.
         fit_map = get_dialect(rendered.dialect).alias_rewrite_map([c.name for c in schema.fields])
-        return _QueryBackedExpansion(name=dataset.name, rendered=rendered, stage_schema=schema, fit_map=fit_map)
+        return _QueryBackedExpansion(name=dataset.name, rendered=rendered, stage_schema=schema, fit_map=fit_map,
+                                     declared=frozenset(f.name for f in dataset.declared_fields))
 
     async def _expand_query_backed_dataset(
         self,
@@ -4383,12 +4527,16 @@ class SlayerQueryEngine:
         runtime_kwarg: Optional[Dict[str, Any]] = None,
         prefer_data_source: Optional[str] = None,
         notices_out: Optional[List[DateOnlyMidnightWarning]] = None,
+        schema_out: Optional[List[StageSchema]] = None,
     ) -> SlayerDataset:
         """Render a query-backed ``dataset`` as a virtual ``sql``-mode dataset (save-time cache): its
-        stages, wrapped in a flat-rename SELECT, rendered once through the statement validators."""
+        stages, wrapped in a flat-rename SELECT, rendered once through the statement validators; its final stage's
+        schema to ``schema_out``."""
         expansion = await self._query_backed_expansion(
             dataset=dataset, runtime_kwarg=runtime_kwarg, prefer_data_source=prefer_data_source,
         )
+        if schema_out is not None:
+            schema_out.append(expansion.stage_schema)
         rendered = expansion.rendered
         if notices_out is not None:
             notices_out.extend(w for w in rendered.warnings if isinstance(w, DateOnlyMidnightWarning))
@@ -4470,7 +4618,7 @@ class SlayerQueryEngine:
         })
         if save:
             return await self.save_dataset(dataset, warnings_out=warnings_out)
-        return await self._validate_and_populate_cache(dataset)
+        return await self._validate_and_populate_cache(await self._own_fields_checked(dataset))
 
     @method_twin("save_dataset", arguments={"model": "dataset"})
     @deprecated("save_model is deprecated; use save_dataset", category=None)
@@ -4570,23 +4718,20 @@ class SlayerQueryEngine:
         if dataset.composite is not None:
             return await self._save_composite(dataset, warnings_out=warnings_out)
         notices: List[DateOnlyMidnightWarning] = []
+        columns: Dict[str, DataType] = {}
         # Save preserves the author's expression spelling — no slack
         # rewriting; both aggregation spellings are first-class parser input.
+        if dataset.source_queries:
+            dataset = await self._own_fields_checked(dataset)
         prior_data_source = await self._prior_data_source(dataset)
         # Fail fast before any trial run / expansion; storage re-checks in the saved dialect.
         _reject_expressions_unparseable_everywhere(dataset)
         if dataset.source_queries:
-            if dataset.fields:
-                raise ValueError(
-                    f"Dataset '{dataset.name}' is query-backed; fields are "
-                    f"auto-generated and must not be supplied "
-                    f"(got {len(dataset.fields)} fields)."
-                )
-            dataset = await self._validate_and_populate_cache(dataset, notices_out=notices)
+            dataset = await self._validate_and_populate_cache(dataset, notices_out=notices, columns_out=columns)
         failures = DocumentLoadFailures()
         loaded = await self._preload_relationship_targets(dataset, failures=failures)
         ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
-        dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded)
+        dataset, resolved = await self._resolved_for_save(dataset, datasource=ds, loaded=loaded, columns=columns)
         notices.extend(saved_date_only_notices(dataset, datasets_by_name=loaded))
         _validate_relationship_keys(dataset=resolved, loaded=loaded)
         check_relative_keys_bind(resolved, datasets=[d for d in loaded.values() if d is not None],
@@ -4608,6 +4753,29 @@ class SlayerQueryEngine:
             await self.storage.delete_dataset(dataset.name, data_source=moved_from)
         await self._report_save(dataset, prior=prior, notices=notices, warnings_out=warnings_out)
         return dataset
+
+    async def _own_fields_checked(self, dataset: SlayerDataset) -> SlayerDataset:
+        """Query-backed ``dataset``'s own fields as its cache reads them; refuses a supplied output column and an
+        annotation setting what the backing query generates."""
+        dataset = await self._with_own_columns_unset(dataset)
+        _refuse_generated_annotations(dataset)
+        supplied = [f.name for f in dataset.generated_columns]
+        if supplied:
+            raise ValueError(
+                f"Dataset '{dataset.name}' is query-backed; its output columns are "
+                f"auto-generated and must not be supplied "
+                f"(got {supplied}, each a field with no expression)."
+            )
+        return dataset
+
+    async def _with_own_columns_unset(self, dataset: SlayerDataset) -> SlayerDataset:
+        """Query-backed ``dataset`` with each expression that is its field's own output column unset, as a load reads
+        it; a field with a ``filter`` stays derived."""
+        ds = await self.storage.get_datasource(dataset.data_source) if dataset.data_source else None
+        dialect = dialect_for_ds_type(ds.type) if ds is not None else None
+        fields = [f.model_copy(update={"expression": None})
+                  if is_own_column(f.expression, name=f.name, dialect=dialect) else f for f in dataset.fields]
+        return dataset if fields == dataset.fields else dataset.model_copy(update={"fields": fields})
 
     async def _report_save(
         self, dataset: SlayerDataset, *, prior: Optional[SlayerDataset], notices: List[DateOnlyMidnightWarning],
@@ -4638,9 +4806,15 @@ class SlayerQueryEngine:
         try:
             fields = [f.name for f in (await self._composite_resolution(dataset.name,
                                                                         data_source=dataset.data_source)).fields]
-            await self.execute({"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
-                                "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True,
-                               data_source=dataset.data_source)
+            # A variable with no default has no value until a query gives one: the plan takes a stand-in.
+            texts = [t for f in dataset.fields if (t := portable_text(f.expression))] + list(dataset.filters)
+            unset = {n: 0 for t in texts for n in variable_names(t) if n not in dataset.query_variables}
+            read = await self.execute(
+                {"population": dataset.name, "metrics": [f"count({spelled_name(dataset.name)}.*)"],
+                 "dimensions": [qualified_reference(dataset.name, f) for f in fields]}, dry_run=True,
+                data_source=dataset.data_source, variables=unset or None)
+            if problems := stated_string_problems(dataset, types=read.column_types, unset=unset):
+                raise CompositeDatasetInvalidError(dataset=dataset.name, reasons=problems)
         except Exception:
             if await self.storage.get_dataset(dataset.name, data_source=dataset.data_source) == trial:
                 if prior is None:
@@ -4675,16 +4849,23 @@ class SlayerQueryEngine:
 
     async def _resolved_for_save(
         self, dataset: SlayerDataset, *, datasource: Optional[DatasourceConfig],
-        loaded: Dict[str, Optional[SlayerDataset]],
+        loaded: Dict[str, Optional[SlayerDataset]], columns: Mapping[str, DataType],
     ) -> Tuple[SlayerDataset, SlayerDataset]:
         """``(dataset with its sql converted, dataset resolved)`` for its datasource; raises the first field whose
-        definition cannot be resolved."""
-        if datasource is None or dataset.source_queries:
+        definition cannot be resolved. A query-backed dataset's declared fields resolve over ``columns``, its output
+        columns' types."""
+        if datasource is None or (dataset.source_queries and not dataset.declared_fields):
             return dataset, dataset
         check_forms(dataset, ds_type=datasource.type)  # the dataset tools refuse a field only a load's translation runs
         dataset = with_converted_sql(dataset, ds_type=datasource.type)
-        resolved = await self._resolved(dataset, datasource=datasource,
-                                        datasets=[d for d in loaded.values() if d is not None])
+        peers = [d for d in loaded.values() if d is not None]
+        if dataset.source_queries:
+            resolved = resolved_dataset(dataset, ds_type=datasource.type, datasets=peers, live=columns,
+                                        reading=Reading(closed=True, now=self._clock(),
+                                                        units=datasource.granularity_definitions))
+        else:
+            resolved = await self._resolved(dataset, datasource=datasource, datasets=peers,
+                                            units=datasource.granularity_definitions)
         unresolved = next((f.binding_error for f in resolved.fields
                            if f.binding_error is not None and not isinstance(f.binding_error, VariableError)), None)
         if unresolved is not None:
@@ -4731,23 +4912,20 @@ class SlayerQueryEngine:
         return identity[0] if identity is not None else None
 
     async def validate_sql_dataset_source(self, dataset: SlayerDataset) -> None:
-        """Statically classify a raw-``sql`` source, then trial-execute it: a placeholder outside a literal
-        position, a non-read-only or an unparseable source is rejected with no DB call; a reachable backend's
-        rejection also blocks. Parameterized SQL is classified with its placeholders as literals, not trial-run."""
+        """Statically classify a raw-``sql`` source, then trial-execute it bound without variables: a placeholder
+        outside a literal position, a non-read-only or an unparseable source is rejected with no DB call; a reachable
+        backend's rejection also blocks. A source that cannot be bound is classified but not trial-run."""
         ds = (
             await self.storage.get_datasource(dataset.data_source)
             if dataset.data_source and dataset.source is not None
             else None
         )
-        query = dataset.source_query(dialect_for_ds_type(ds.type) if ds else None)
+        dialect = dialect_for_ds_type(ds.type if ds else None)
+        query = dataset.source_query(dialect if ds else None)
         if query is None:
             return
-        sqlglot_name = dialect_for_ds_type(ds.type).sqlglot_name if ds else None
-        bare, blocked = extract_variable_refs(query)
-        parameterized = bool(bare or blocked)
-        check_mode_a_placeholders(
-            query, dialect=dialect_for_ds_type(ds.type if ds else None), field=f"Dataset {dataset.name!r} source",
-        )
+        sqlglot_name = dialect.sqlglot_name if ds else None
+        check_mode_a_placeholders(query, dialect=dialect, field=f"Dataset {dataset.name!r} source")
         # render_probe_text is SLayer's canonical Mode-A probe render (blocks → (1=1), {var} → 0).
         safety = classify_dataset_sql(render_probe_text(query), dialect=sqlglot_name)
         reject_reason = _sql_safety_reject_reason(safety)
@@ -4758,12 +4936,9 @@ class SlayerQueryEngine:
                 ds_type=ds.type if ds else None,
                 reason=reject_reason,
             )
-        if parameterized:
-            logger.info(
-                "Skipping save-time SQL trial-execute for dataset %r: its source query "
-                "carries %d placeholder(s), which cannot be trial-filled.",
-                dataset.name, len(bare | blocked),
-            )
+        bound = bound_source(dataset=dataset, dialect=dialect)
+        if bound.sql is None:
+            logger.info("Skipping save-time SQL trial-execute for dataset %r: %s", dataset.name, bound.reason)
             return
         if ds is None:
             logger.warning(
@@ -4771,14 +4946,12 @@ class SlayerQueryEngine:
                 "%r is unset or not configured.", dataset.name, dataset.data_source,
             )
             return
-        await self._trial_execute_sql_source(dataset, ds)
+        await self._trial_execute_sql_source(dataset, ds, query=bound.sql)
 
-    async def _trial_execute_sql_source(self, dataset: SlayerDataset, ds: DatasourceConfig) -> None:
-        """Trial-execute ``dataset``'s read-only source query against ``ds``: raise on a
+    async def _trial_execute_sql_source(self, dataset: SlayerDataset, ds: DatasourceConfig, *, query: str) -> None:
+        """Trial-execute ``dataset``'s read-only bound source ``query`` against ``ds``: raise on a
         reachable rejection, warn-and-return on an inconclusive verdict."""
         dialect = dialect_for_ds_type(ds.type)
-        query = dataset.source_query(dialect)
-        assert query is not None
         try:
             if self._measure_relation(dataset, datasource=ds) is not None:
                 # A measure relation returns no measure: its trial projects none, and needs no column types.
@@ -4859,18 +5032,32 @@ class SlayerQueryEngine:
 
     async def _validate_and_populate_cache(
         self, dataset: SlayerDataset, *, notices_out: Optional[List[DateOnlyMidnightWarning]] = None,
+        columns_out: Optional[Dict[str, DataType]] = None,
     ) -> SlayerDataset:
-        """Dry-run-validate a query-backed dataset → copy with cache fields populated (an undefaulted ``{var}`` refuses);
-        its date-only notices go to ``notices_out``."""
+        """Dry-run-validate a query-backed dataset → copy with its output columns generated and its declared fields
+        kept (an undefaulted ``{var}`` its stages read refuses); its date-only notices go to ``notices_out``, each
+        output column's type to ``columns_out``."""
         if not (dataset.source_queries or []):
             return dataset
         _refuse_view_source_measures(dataset)
         await self._refuse_stage_filter_cycle(dataset)
-        virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out)
-        _check_view_metrics(dataset, fields=[c.name for c in virtual.fields])
-        _refuse_undetermined_keys(dataset, determined=virtual.key_sets)
+        schemas: List[StageSchema] = []
+        virtual = await self._expand_query_backed_dataset(dataset=dataset, notices_out=notices_out,
+                                                          schema_out=schemas)
+        declared = {f.name for f in dataset.declared_fields}
+        if columns_out is not None:
+            columns_out.update({c.name: c.datatype or DataType.OPAQUE for c in virtual.fields})
+        columns = [c for c in virtual.fields if c.name not in declared]
+        _refuse_unmatched_annotations(dataset, columns=[c.name for c in columns])
+        annotations = {f.name: authored(f) for f in dataset.annotated_columns}
+        fields = [*(c.model_copy(update=annotations.get(c.name, {})) for c in columns), *dataset.declared_fields]
+        _check_view_metrics(dataset, fields=[c.name for c in fields])
+        _refuse_undetermined_keys(dataset, determined=virtual.key_sets,
+                                  basis=schemas[0].key_basis if schemas else None)
+        merged = dataset.model_copy(update={"fields": fields})
+        merged.check_allowed_aggregations(deferring=False)  # an annotation's, against its column's type
         return dataset.model_copy(update={
-            "fields": list(virtual.fields),
+            "fields": fields,
             "primary_key": list(virtual.primary_key),
             "unique_keys": [list(k) for k in virtual.unique_keys],
             # Refreshed from the resolved virtual dataset: the backing query may now
@@ -4909,6 +5096,17 @@ class SlayerQueryEngine:
         qualified = await qualified_input(list(stages), storage=self.storage, data_source=data_source,
                                           deprecations_out=out)
         return await self._pinned_stages(qualified, name=name, prefer_data_source=None)
+
+    async def lent_stages(
+        self, stages: "Sequence[SlayerQuery | SetQuery]", *, data_source: Optional[str],
+    ) -> "List[SlayerQuery | SetQuery]":
+        """``stages`` (final last), each root-less one under the population planning lends it (``_pinned_stages``); as
+        written where inference refuses."""
+        name = mint("lent", taken={s.name for s in stages if s.name})
+        try:
+            return await self._pinned_stages(list(stages), name=name, prefer_data_source=data_source)
+        except ValueError:  # a SlayerError included: refused where the statement plans
+            return list(stages)
 
     async def _pinned_stages(
         self, stages: "List[SlayerQuery | SetQuery]", *, name: str, prefer_data_source: Optional[str],
@@ -4951,17 +5149,21 @@ class SlayerQueryEngine:
             pinned.append(stage)
         return pinned
 
-    async def _resolve_datasource(self, dataset: SlayerDataset) -> DatasourceConfig:
+    async def _resolve_datasource(
+        self, dataset: SlayerDataset, *, datasources: Optional[_StatementDatasources] = None,
+    ) -> DatasourceConfig:
+        """``dataset``'s datasource as ``datasources`` (else a fresh lookup) pinned it for the statement."""
+        datasources = datasources or _StatementDatasources(self.storage)
         ds_name = dataset.data_source
         if not ds_name:
             raise ValueError(
                 f"Dataset '{dataset.name}' has no data_source configured. "
                 f"Set data_source on the dataset or ensure the source dataset has one."
             )
-        ds = await self.storage.get_datasource(ds_name)
+        ds = await datasources.get(ds_name)
         if ds is None:
             raise ValueError(f"Datasource '{ds_name}' not found for dataset '{dataset.name}'")
-        return ds.pinned()  # one statement reads the environment once
+        return ds
 
     @staticmethod
     def _dialect_for_type(ds_type: Optional[str]) -> str:

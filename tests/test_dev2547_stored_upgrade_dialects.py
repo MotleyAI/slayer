@@ -1,7 +1,7 @@
 """A store written by 2.1.0 spells an expression's dialect entries ``dialects``; it loads as ``nonportable_dialects``.
 
 Specs: models/stored-upgrade › Stored dialects keys are renamed; models/semantic-model-documents › Only Ossie's current
-document shape is accepted natively (The earlier dialects key still loads), › The native validity check agrees with
+document shape is accepted natively (The earlier dialects key still loads), › SLayer's validity check agrees with
 upstream's validator (A released document with a tightened construct is unloadable).
 """
 

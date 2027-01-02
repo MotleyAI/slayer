@@ -32,6 +32,7 @@ from slayer.core.errors import TimeZoneError, WindowFunctionError
 from slayer.sql.dialects._conditions import in_condition_position, is_predicate, predicate_number
 from slayer.sql.dialects._windows_zones import WINDOWS_ZONES
 from slayer.sql.dialects.base import (
+    GeneratorPin, integer_division,
     CorrelatedReads,
     AngleFn,
     PORTABLE_LIBRARY,
@@ -359,6 +360,7 @@ def _nth_value(key: WindowKey) -> ValueKey:
 
 
 class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
+    generator_pins: ClassVar[dict[type[Expr], GeneratorPin]] = {exp.IntDiv: integer_division()}
     correlated_reads: CorrelatedReads = CorrelatedReads.DERIVED_TABLE
     greatest_date_sql: ClassVar[str] = "CAST('9999-12-31' AS DATE)"
     greatest_timestamp_sql: ClassVar[str] = "CAST('9999-12-31 23:59:59.9999999' AS DATETIME2)"
@@ -612,6 +614,11 @@ class TsqlDialect(DottedAliasManglingMixin, SqlDialect):
     def build_extremum(self, fn: ExtremumFn, args: tuple[Expression, ...]) -> Expression:
         self.require_version(minimum=_SQL_SERVER_2022, what=f"{fn}()", release="SQL Server 2022")
         return super().build_extremum(fn, args)
+
+    def clamp(self, value: Expression, *, low: Expression, high: Expression) -> Expression:
+        """``CASE``: ``GREATEST`` / ``LEAST`` need SQL Server 2022."""
+        return case((exp.LT(this=value.copy(), expression=low.copy()), low.copy()),
+                    (exp.GT(this=value.copy(), expression=high.copy()), high.copy()), default=value.copy())
 
     def build_regexp_like(self, value: Expression, pattern: RegexPattern, case_insensitive: bool) -> Expression:
         """``REGEXP_INSTR(…) > 0``: ``REGEXP_LIKE`` needs compatibility level 170, this does not."""

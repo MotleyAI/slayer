@@ -42,6 +42,7 @@ from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset,
 from slayer.core.relationship_condition import IntervalHop, condition_reading, in_condition_binding, interval_hop
 from slayer.core.names import match_name
 from slayer.core.ossie_steps import ossie_step_directions
+from slayer.core.statement_memo import memoised, statement_memo
 from slayer.core.time_spine import (
     PRODUCT_JOIN_TYPE, TIME_SPINE_DATASET, axis_field, axis_relationship, is_spine, spine_relationships,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "product_token",
     "list_child",
     "list_child_name",
+    "list_universe",
     "with_list_children",
     "dataset_field_element",
     "edge_interval",
@@ -205,38 +207,16 @@ def observe_enumerated(names: Iterable[str]) -> None:
     _observe(names, strict=False)
 
 
-#: Join-graph structure memoised by (kind, dataset identity, universe identity); each entry holds its key objects.
-_graph_memo: ContextVar[Optional[dict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]]]] = ContextVar(
-    "slayer_relationship_graph_memo", default=None,
-)
-
-
-@contextmanager
-def relationship_graph_memo() -> Generator[None, None, None]:
-    """Memoise join-graph structure inside the block (a nested block shares the open memo). Output-only: a hit
-    replays its traversal record."""
-    if _graph_memo.get() is not None:
-        yield
-        return
-    token = _graph_memo.set({})
-    try:
-        yield
-    finally:
-        _graph_memo.reset(token)
+#: The statement memo (``slayer.core.statement_memo``): join-graph structure and other derived facts.
+relationship_graph_memo = statement_memo
 
 
 def graph_memoised(
     kind: str, *, dataset: SlayerDataset | None, datasets_by_name: Mapping[str, SlayerDataset], build: Callable[[], T],
 ) -> T:
     """``build()``, memoised inside a ``relationship_graph_memo`` block by ``kind``, ``dataset`` and the ordered universe."""
-    memo = _graph_memo.get()
-    if memo is None:
-        return build()
-    key = (kind, id(dataset), tuple((n, id(m)) for n, m in datasets_by_name.items()))
-    hit = memo.get(key)
-    if hit is None:
-        hit = memo[key] = (build(), (dataset, *datasets_by_name.values()))
-    return hit[0]
+    key = ("graph", kind, id(dataset), tuple((n, id(m)) for n, m in datasets_by_name.items()))
+    return memoised(key, holds=(dataset, *datasets_by_name.values()), build=build)
 
 
 def canonical_token(edge: OrientedRelationship) -> PathToken:
@@ -405,8 +385,8 @@ def provably_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> boo
 
 def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool:
     """Is ``edge`` a provably to-one hop that may be lowered assuming its arity: its relationship trusted, its target
-    keys covering an enforced key, or a target key unique by construction (spine instant, stage grain, row number, a
-    list child's own parent row)?"""
+    keys covering an enforced key, or a target key unique by construction (spine instant, stage grain, a trusted derived
+    key, row number, a list child's own parent row)?"""
     if not provably_to_one(edge=edge, target_dataset=target_dataset):
         return False
     if edge.trusted or is_spine(target_dataset):
@@ -417,8 +397,7 @@ def trusted_to_one(*, edge: OrientedLike, target_dataset: SlayerDataset) -> bool
     if isinstance(edge, OrientedRelationship) and edge.lateral is not None:
         return True
     keys = [p[1] for p in edge.column_pairs]
-    return is_key_set_unique(key_fields=keys, unique_key_sets=[*target_dataset.enforced_keys,
-                                                               *target_dataset.constructed_keys])
+    return is_key_set_unique(key_fields=keys, unique_key_sets=target_dataset.trusted_keys)
 
 
 def ossie_step(*, edge: OrientedRelationship, datasets_by_name: dict[str, SlayerDataset]) -> bool:
@@ -514,8 +493,27 @@ LIST_ELEMENT_FIELD = "value"
 def list_child_name(*, parent: str, field: str, datasets_by_name: Mapping[str, SlayerDataset]) -> str:
     """The identity of ``parent``'s ``field`` child among ``datasets_by_name``: the child it holds, else one minted
     against its names (the length prefix keeps ``__`` in names unambiguous)."""
-    held = next((n for n, d in datasets_by_name.items() if d.list_of == (parent, field)), None)
-    return held or mint(f"list__{len(parent)}_{parent}__{field}", taken=datasets_by_name)
+    held = memoised(_universe_key(kind="list_children_held", datasets_by_name=datasets_by_name),
+                    holds=tuple(datasets_by_name.values()), build=lambda: _held_children(datasets_by_name))
+    return _child_name(parent=parent, field=field, held=held, taken=datasets_by_name)
+
+
+def _child_name(*, parent: str, field: str, held: Mapping[tuple[str, str], str],
+                taken: Mapping[str, SlayerDataset]) -> str:
+    return held.get((parent, field)) or mint(f"list__{len(parent)}_{parent}__{field}", taken=taken)
+
+
+def _held_children(datasets_by_name: Mapping[str, SlayerDataset]) -> dict[tuple[str, str], str]:
+    """Each ``(parent, list field)`` a dataset of ``datasets_by_name`` is the element child of: its first such."""
+    out: dict[tuple[str, str], str] = {}
+    for n, d in datasets_by_name.items():
+        if (of := d.list_of) is not None:
+            out.setdefault(of, n)
+    return out
+
+
+def _universe_key(*, kind: str, datasets_by_name: Mapping[str, SlayerDataset]) -> tuple[Any, ...]:
+    return (kind, tuple((n, id(m)) for n, m in datasets_by_name.items()))
 
 
 def list_child(*, parent: SlayerDataset, field: DatasetField, datasets_by_name: Mapping[str, SlayerDataset],
@@ -524,6 +522,11 @@ def list_child(*, parent: SlayerDataset, field: DatasetField, datasets_by_name: 
     value ``value``. Cached on ``parent`` under everything the child is built from and its identity, so a copied or
     edited parent never reuses a stale one."""
     name = list_child_name(parent=parent.name, field=field.name, datasets_by_name=datasets_by_name)
+    return _list_child(parent=parent, field=field, name=name, datasets_by_name=datasets_by_name)
+
+
+def _list_child(*, parent: SlayerDataset, field: DatasetField, name: str,
+                datasets_by_name: Mapping[str, SlayerDataset]) -> SlayerDataset:
     held = datasets_by_name.get(name)
     if held is not None and held.list_of == (parent.name, field.name):
         return held
@@ -543,11 +546,21 @@ def list_child(*, parent: SlayerDataset, field: DatasetField, datasets_by_name: 
 def with_list_children(datasets_by_name: Dict[str, SlayerDataset]) -> Dict[str, SlayerDataset]:
     """``datasets_by_name`` plus the element child of every list field."""
     out = dict(datasets_by_name)
+    held = _held_children(out)  # kept current as children are added, so the growing map is scanned once
     for dataset in datasets_by_name.values():
         for field in dataset.list_fields():
-            child = list_child(parent=dataset, field=field, datasets_by_name=out)
-            out.setdefault(child.name, child)
+            name = _child_name(parent=dataset.name, field=field.name, held=held, taken=out)
+            child = _list_child(parent=dataset, field=field, name=name, datasets_by_name=out)
+            if child.name not in out:
+                out[child.name] = child
+                held.setdefault((dataset.name, field.name), child.name)
     return out
+
+
+def list_universe(datasets_by_name: Mapping[str, SlayerDataset]) -> Dict[str, SlayerDataset]:
+    """``with_list_children`` of ``datasets_by_name``, built once per universe in a memo scope (a fresh dict)."""
+    return dict(memoised(_universe_key(kind="list_universe", datasets_by_name=datasets_by_name),
+                         holds=tuple(datasets_by_name.values()), build=lambda: with_list_children(dict(datasets_by_name))))
 
 
 def _lateral_edge(*, parent: SlayerDataset, field: str, forward: bool, child: str) -> OrientedRelationship:
@@ -988,7 +1001,7 @@ def walk_terminal(
     via: Sequence[PathToken] = (),
 ) -> tuple[SlayerDataset, tuple[PathToken, ...]] | None:
     """``(terminal dataset, canonical path)`` of :func:`walk`, ``None`` where it misses; raises as it does."""
-    datasets = with_list_children({**datasets_by_name, root.name: datasets_by_name.get(root.name, root)})
+    datasets = list_universe({**datasets_by_name, root.name: datasets_by_name.get(root.name, root)})
     chain = walk(root=root, path=path, datasets_by_name=datasets, judge_revisits=judge_revisits, quoted=quoted,
                  via=via)
     if chain is None:
@@ -1029,7 +1042,7 @@ def _owner_stack(
         return None
     if chain is None:
         return None
-    datasets = with_list_children(datasets_by_name)
+    datasets = list_universe(datasets_by_name)
     return [root, *(datasets[e.to] for e in chain)]
 
 
@@ -1101,7 +1114,7 @@ def _cancelling_walk(
 ) -> tuple[tuple[PathToken, ...] | None, tuple[str, str, str] | None]:
     datasets = dict(datasets_by_name)
     datasets.setdefault(root.name, root)
-    datasets = with_list_children(datasets)
+    datasets = list_universe(datasets)
     stack = _owner_stack(root=root, owner_path=owner_path, datasets_by_name=datasets)
     if stack is None:
         return None, None
@@ -1132,7 +1145,7 @@ def _terminal(
 ) -> SlayerDataset | None:
     datasets = dict(datasets_by_name)
     datasets.setdefault(root.name, root)
-    datasets = with_list_children(datasets)
+    datasets = list_universe(datasets)
     try:
         chain, _miss = _walk(root=root, path=path, datasets_by_name=datasets, resolved=resolved, judge=not resolved)
     except (AmbiguousRelationshipPathError, CircularRelationshipPathError):

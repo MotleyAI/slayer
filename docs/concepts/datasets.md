@@ -526,10 +526,53 @@ Fields are named after the query's columns, with `__` for dots:
 
 You can also run it by name: `slayer query monthly_revenue`.
 
+You can add your own fields to a query-backed dataset. Each has an `expression` over the query's columns:
+
+```yaml
+name: monthly_revenue
+source_queries:
+  - {population: orders, dimensions: [orders.customer_id], metrics: ["sum(orders.amount)"]}
+fields:
+  - {name: double, expression: "amount_sum * 2", datatype: Decimal}
+```
+
+A bare name such as `amount_sum` reads a column of the query. A path reads a field across a relationship.
+
+SLayer keeps your fields as written. It works out the query's columns again on every save.
+
+To add notes to one of the query's columns, list a field under the column's name with no `expression`:
+
+```yaml
+fields:
+  - {name: customer_id, meta: {provenance: copied}}
+```
+
+The column keeps its type, description, place and keys. You can set `meta`, `ai_context`, `group_labels`,
+`default_aggregation`, `default_time_granularity`, `allowed_aggregations`, `not_null` and `nonportable_extensions`.
+The query sets the rest, such as `datatype`, `label`, `description` and `hidden`, so a save that sets them is refused.
+
+SLayer also works out its keys, so other datasets can join to it:
+
+| Last stage | Key |
+|------------|-----|
+| Groups, as `dimensions` with metrics do | The grouped columns. |
+| Returns raw rows of one dataset | Each key of that dataset whose columns it returns unchanged. |
+| Returns raw rows of a join | The keys of the aliases that tell its rows apart. A to-one join keeps the first alias's key. |
+
+A key you declare must be one of these. A cast or other expression over a column drops each key that uses it, and so
+does a field of your own that changes the column. Notes on a column keep its keys. A join that can repeat rows drops each key that does not tell
+its rows apart. The save then says which column or join
+stops a declared key, and in which stage.
+
 ### Variables in dataset SQL
 
-A `{name}` in a dataset's SQL is filled in when a query runs. It works in a `source` query, `filters`, a field's
-`filter` and a metric's `expression`.
+A `{name}` in a dataset's SQL is filled in when a query runs. It works in:
+
+- a `source` query and `filters`
+- a field's `expression` and `filter`
+- a metric's `expression`
+
+A field whose variable has no value fails only the queries that read it.
 
 | Form | What it does |
 |------|--------------|

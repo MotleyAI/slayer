@@ -104,6 +104,7 @@ class TestKernelSynthesis:
             filters=["orders.ordered_at >= '2024-02-01'"],
         ))
         (attach,) = _combined_attaches(planned)
+        assert isinstance(attach.kernel, TrailingWindowProducerKernel)
         assert attach.kernel.src_where_filter_ids == []
 
     def test_cross_model_windowed_attach_carries_trailing_window_kernel(self) -> None:
