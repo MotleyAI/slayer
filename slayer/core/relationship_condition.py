@@ -96,26 +96,33 @@ class ConditionReading(BaseModel):
     parsed: Any = None
     conjuncts: tuple[Any, ...] = ()
     refs: tuple[ConditionRef, ...] = ()
-    uses_as_of: bool = False
+    #: Each index its ``as_of(n)`` calls read, ``as_of()`` reading 1.
+    as_of: frozenset[int] = frozenset()
     #: The clock functions the condition calls.
     clock: frozenset[str] = frozenset()
     #: Why the condition cannot be read as a row-level expression over its two datasets; ``None`` when it can.
     problem: Optional[str] = None
 
+    @property
+    def uses_as_of(self) -> bool:
+        return bool(self.as_of)
+
 
 class IntervalHop(BaseModel):
-    """A condition testing one value of the source row, its instant, for membership in a range key of the target."""
+    """A condition testing one point of the source row, its instant, against the bounds of a range key of the target
+    or their prefixes."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     range_key: RangeKey
-    instant: Any
+    #: The instant's values, in order.
+    instant: tuple[Any, ...]
     #: Positions of the lower and upper tests among the condition's top-level conjuncts.
     lower: int
     upper: int
     #: The upper test is guarded by ``end is null or``.
     guarded: bool
-    #: The instant is the left operand of the lower and of the upper test.
+    #: The instant's first value is the left operand of the first comparison of the lower and of the upper test.
     lower_instant_left: bool
     upper_instant_left: bool
     #: The end is by definition the next start of the same key.
@@ -124,6 +131,21 @@ class IntervalHop(BaseModel):
     constant: bool
     #: The condition is exactly the two tests.
     pure: bool
+
+    @property
+    def start_fields(self) -> tuple[str, ...]:
+        """The start fields the instant is tested against: as many as it has values."""
+        return self.range_key.start_fields[:len(self.instant)]
+
+    @property
+    def end_fields(self) -> tuple[str, ...]:
+        """The end fields the instant is tested against: as many as it has values."""
+        return self.range_key.end_fields[:len(self.instant)]
+
+    @property
+    def whole(self) -> bool:
+        """The instant has as many values as the bounds have fields."""
+        return len(self.instant) == len(self.range_key.start_fields)
 
 
 def condition_qualifier(relationship: DatasetRelationship) -> str:
@@ -174,7 +196,7 @@ def _reading(text: str, declaring: Optional[str], qualifier: str) -> ConditionRe
         first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
         return ConditionReading(problem=f"does not parse: {first}")
     refs: list[ConditionRef] = []
-    uses_as_of = False
+    as_of: set[int] = set()
     clock: set[str] = set()
     for node in walk_parsed(parsed):
         problem = _row_level_problem(node)
@@ -186,11 +208,11 @@ def _reading(text: str, declaring: Optional[str], qualifier: str) -> ConditionRe
                 return ConditionReading(parsed=parsed, problem=side)
             refs.append(side)
         elif isinstance(node, AsOf):
-            uses_as_of = True
+            as_of.add(node.position)
         elif isinstance(node, ScalarCall) and node.name in CLOCK_FUNCTIONS:
             clock.add(node.name)
     return ConditionReading(parsed=parsed, conjuncts=tuple(_flatten(parsed)), refs=tuple(dict.fromkeys(refs)),
-                            uses_as_of=uses_as_of, clock=frozenset(clock))
+                            as_of=frozenset(as_of), clock=frozenset(clock))
 
 
 def condition_reading(*, condition: Expression | None, declaring: Optional[str], qualifier: str) -> ConditionReading | None:
@@ -214,73 +236,137 @@ def _reads_target(node: Any, *, declaring: Optional[str], qualifier: str) -> boo
 
 
 class _Test(BaseModel):
+    """A lower or an upper test of a point against target fields, one per value."""
+
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     index: int
-    instant: Any
+    instant: tuple[Any, ...]
     #: ``instant`` with each read of the source row spelled one way, so two spellings of one value compare equal.
-    canonical: Any
-    field: str
+    canonical: tuple[Any, ...]
+    fields: tuple[str, ...]
     instant_left: bool
     inclusive: bool = False
     guarded: bool = False
+    #: Pairs of written target fields that must name one field: each tie and the guard with its comparison.
+    same: tuple[tuple[str, str], ...] = ()
 
 
-_FLIPPED = {">=": "<=", "<=": ">=", "<": ">", ">": "<"}
+#: One comparison of a point test: the value, the target field, and whether the value is the left operand.
+_Part = tuple[Any, str, bool]
+_FLIPPED = {">=": "<=", "<=": ">=", "<": ">", ">": "<", "==": "=="}
+_LOWER, _UPPER = (">", {">=": True}), ("<", {"<": False, "<=": True})
 
 
 def _comparison(node: Any, *, ops: Mapping[str, bool], declaring: Optional[str], qualifier: str,
                 ) -> Optional[tuple[Any, str, bool, bool]]:
-    """``(instant, target field, instant on the left, inclusive)`` when ``node`` compares an instant reading no target
-    field with a target field by one of ``ops`` (``op`` → inclusive, written with the instant on the left)."""
+    """``(value, target field, value on the left, inclusive)`` when ``node`` compares a value reading no target field
+    with a target field by one of ``ops`` (``op`` → inclusive, written with the value on the left)."""
     if not isinstance(node, Cmp):
         return None
-    for instant, other, op, left in ((node.left, node.right, node.op, True),
-                                     (node.right, node.left, _FLIPPED.get(node.op, ""), False)):
+    for value, other, op, left in ((node.left, node.right, node.op, True),
+                                   (node.right, node.left, _FLIPPED.get(node.op, ""), False)):
         field = _target_field(other, declaring=declaring, qualifier=qualifier)
-        if op in ops and field is not None and not _reads_target(instant, declaring=declaring, qualifier=qualifier):
-            return instant, field, left, ops[op]
+        if op in ops and field is not None and not _reads_target(value, declaring=declaring, qualifier=qualifier):
+            return value, field, left, ops[op]
     return None
 
 
-def _is_null_test(node: Any, *, field: str, declaring: Optional[str], qualifier: str) -> bool:
-    return (isinstance(node, Cmp) and node.op == "is" and isinstance(node.right, LiteralNode)
-            and node.right.value is None and _target_field(node.left, declaring=declaring, qualifier=qualifier) == field)
+def _branches(node: Any, *, op: str) -> list[Any]:
+    """``node``'s operands under ``op``, nested ones of the same ``op`` flattened."""
+    if isinstance(node, BoolOp) and node.op == op:
+        return [b for operand in node.operands for b in _branches(operand, op=op)]
+    return [node]
+
+
+class _Point(BaseModel):
+    """An expanded lexicographic comparison: its parts, whether its last one is inclusive, and the written target
+    fields that must name one field."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    parts: tuple[_Part, ...]
+    inclusive: bool
+    same: tuple[tuple[str, str], ...] = ()
+
+
+def _point(branches: Sequence[Any], *, strict: str, last: Mapping[str, bool], declaring: Optional[str],
+           qualifier: str) -> Optional[_Point]:
+    """The expanded lexicographic comparison the ``or`` of ``branches`` spells: one comparison by ``last``, or
+    ``a <strict> x or (a = x and <the comparison of the rest>)`` with operands and branches in either order."""
+    sides = {"declaring": declaring, "qualifier": qualifier}
+    if len(branches) == 1:
+        single = _comparison(branches[0], ops=last, **sides)
+        return None if single is None else _Point(parts=(single[:3],), inclusive=single[3])
+    if len(branches) != 2:
+        return None
+    for head, tail in (branches, reversed(branches)):
+        first = _comparison(head, ops={strict: False}, **sides)
+        tied = None if first is None else _tied_rest(node=tail, first=first, **sides)
+        found = None if tied is None else _point(_branches(tied[0], op="or"), strict=strict, last=last, **sides)
+        if first is not None and tied is not None and found is not None:
+            return _Point(parts=(first[:3], *found.parts), inclusive=found.inclusive,
+                          same=((first[1], tied[1]), *found.same))
+    return None
+
+
+def _tied_rest(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Optional[str],
+               qualifier: str) -> Optional[tuple[Any, str]]:
+    """The other operand of ``node``, an ``and`` of two, one of which equates ``first``'s value with a target field;
+    with that field as written."""
+    ties = _branches(node, op="and")
+    if len(ties) != 2:
+        return None
+    return next(((rest, field) for tie, rest in (ties, reversed(ties))
+                 if (field := _tie(node=tie, first=first, declaring=declaring, qualifier=qualifier)) is not None), None)
+
+
+def _tie(node: Any, first: tuple[Any, str, bool, bool], *, declaring: Optional[str], qualifier: str) -> Optional[str]:
+    """The target field ``node`` equates with the value ``first`` compares, as written."""
+    equal = _comparison(node, ops={"==": True}, declaring=declaring, qualifier=qualifier)
+    if equal is None or _canonical(equal[0], declaring=declaring, qualifier=qualifier) != _canonical(
+            first[0], declaring=declaring, qualifier=qualifier):
+        return None
+    return equal[1]
+
+
+def _is_null_test(node: Any, *, declaring: Optional[str], qualifier: str) -> Optional[str]:
+    """The target field ``node`` tests for NULL."""
+    if isinstance(node, Cmp) and node.op == "is" and isinstance(node.right, LiteralNode) and node.right.value is None:
+        return _target_field(node.left, declaring=declaring, qualifier=qualifier)
+    return None
+
+
+def _test(node: Any, *, index: int, bound: tuple[str, Mapping[str, bool]], declaring: Optional[str],
+          qualifier: str) -> Optional[_Test]:
+    """``node`` as a point test by ``bound``; an upper test may hold an ``<its first field> is null`` guard as one
+    more branch of its ``or``."""
+    sides = {"declaring": declaring, "qualifier": qualifier}
+    branches = _branches(node, op="or")
+    guards = [b for b in branches if _is_null_test(b, **sides) is not None] if bound is _UPPER else []
+    if len(guards) > 1:
+        return None
+    found = _point([b for b in branches if b not in guards], strict=bound[0], last=bound[1], **sides)
+    if found is None:
+        return None
+    parts = found.parts
+    guard = _is_null_test(guards[0], **sides) if guards else None
+    same = found.same if guard is None else ((guard, parts[0][1]), *found.same)
+    return _Test(index=index, instant=tuple(p[0] for p in parts), fields=tuple(p[1] for p in parts),
+                 canonical=tuple(_canonical(p[0], **sides) for p in parts), instant_left=parts[0][2],
+                 inclusive=found.inclusive, guarded=bool(guards), same=same)
 
 
 @lru_cache(maxsize=2048)
 def _tests(text: str, declaring: Optional[str], qualifier: str) -> tuple[tuple[_Test, ...], tuple[_Test, ...]]:
     """The condition's candidate lower and upper tests."""
     reading = _reading(text, declaring, qualifier)
-    lowers: list[_Test] = []
-    uppers: list[_Test] = []
     if reading.problem is not None:
         return (), ()
-    for i, conjunct in enumerate(reading.conjuncts):
-        lower = _comparison(conjunct, ops={">=": True}, declaring=declaring, qualifier=qualifier)
-        if lower is not None:
-            lowers.append(_Test(index=i, instant=lower[0], field=lower[1], instant_left=lower[2],
-                                canonical=_canonical(lower[0], declaring=declaring, qualifier=qualifier)))
-        upper = _upper(conjunct, index=i, declaring=declaring, qualifier=qualifier)
-        if upper is not None:
-            uppers.append(upper)
-    return tuple(lowers), tuple(uppers)
-
-
-def _upper(node: Any, *, index: int, declaring: Optional[str], qualifier: str) -> Optional[_Test]:
-    ops = {"<": False, "<=": True}
-    found = _comparison(node, ops=ops, declaring=declaring, qualifier=qualifier)
-    if found is not None:
-        return _Test(index=index, instant=found[0], field=found[1], instant_left=found[2], inclusive=found[3],
-                     canonical=_canonical(found[0], declaring=declaring, qualifier=qualifier))
-    if not (isinstance(node, BoolOp) and node.op == "or" and len(node.operands) == 2):
-        return None
-    for guard, test in (node.operands, tuple(reversed(node.operands))):
-        found = _comparison(test, ops=ops, declaring=declaring, qualifier=qualifier)
-        if found is not None and _is_null_test(guard, field=found[1], declaring=declaring, qualifier=qualifier):
-            return _Test(index=index, instant=found[0], field=found[1], instant_left=found[2], inclusive=found[3],
-                         guarded=True, canonical=_canonical(found[0], declaring=declaring, qualifier=qualifier))
-    return None
+    found = [[t for i, c in enumerate(reading.conjuncts)
+              if (t := _test(c, index=i, bound=bound, declaring=declaring, qualifier=qualifier)) is not None]
+             for bound in (_LOWER, _UPPER)]
+    return tuple(found[0]), tuple(found[1])
 
 
 def _canonical(instant: Any, *, declaring: Optional[str], qualifier: str) -> Any:
@@ -294,7 +380,7 @@ def _canonical(instant: Any, *, declaring: Optional[str], qualifier: str) -> Any
     return map_refs(instant, spelled)
 
 
-def _field_of(written: str, fields: Sequence[str]) -> Optional[str]:
+def _field_of(*, written: str, fields: Sequence[str]) -> Optional[str]:
     """The field of ``fields`` that ``written`` names; ``None`` when none or several do."""
     try:
         return match_name(name=written, declared=fields, quoted=False)
@@ -302,14 +388,21 @@ def _field_of(written: str, fields: Sequence[str]) -> Optional[str]:
         return None
 
 
-def _same_field(written: str, declared: str, fields: Sequence[str]) -> bool:
-    found = _field_of(written, fields)
-    return found is not None and found == _field_of(declared, fields)
+def _one_field(*, a: str, b: str, fields: Sequence[str]) -> bool:
+    return (found := _field_of(written=a, fields=fields)) is not None and found == _field_of(written=b, fields=fields)
 
 
-def _reads_row(instant: Any) -> bool:
-    return any(isinstance(n, (Ref, DottedRef, AsOf))
-               for n in walk_parsed(instant))
+def _same_fields(*, written: Sequence[str], declared: Sequence[str], fields: Sequence[str]) -> bool:
+    """``written`` names, in order, the leading fields of ``declared``."""
+    return len(written) <= len(declared) and all(_one_field(a=w, b=d, fields=fields) for w, d in zip(written, declared))
+
+
+def _agrees(test: _Test, *, fields: Sequence[str]) -> bool:
+    return all(_one_field(a=a, b=b, fields=fields) for a, b in test.same)
+
+
+def _reads_row(instant: Sequence[Any]) -> bool:
+    return any(isinstance(n, (Ref, DottedRef, AsOf)) for value in instant for n in walk_parsed(value))
 
 
 def interval_hop(
@@ -322,15 +415,18 @@ def interval_hop(
     if text is None or not target.range_keys:
         return None
     lowers, uppers = _tests(text, declaring, qualifier)
+    fields = [f.name for f in target.fields]
+    lowers = [t for t in lowers if _agrees(t, fields=fields)]
+    uppers = [t for t in uppers if _agrees(t, fields=fields)]
     if not lowers or not uppers:
         return None
-    fields = [f.name for f in target.fields]
-    covered = {_field_of(k, fields) for k in target_keys} - {None}
+    covered = {_field_of(written=k, fields=fields) for k in target_keys} - {None}
     for entry in target.range_keys:
-        if not {_field_of(k, fields) for k in entry.key} <= covered:
+        if not {_field_of(written=k, fields=fields) for k in entry.key} <= covered:
             continue
-        matched = next(((lo, up) for lo in lowers if _same_field(lo.field, entry.start, fields) for up in uppers
-                        if _bounds(lo, up, entry, fields)), None)
+        matched = next(((lo, up) for lo in lowers
+                        if _same_fields(written=lo.fields, declared=entry.start_fields, fields=fields)
+                        for up in uppers if _bounds(lower=lo, upper=up, entry=entry, fields=fields)), None)
         if matched is not None:
             lower, upper = matched
             conjuncts = _reading(text, declaring, qualifier).conjuncts
@@ -342,10 +438,27 @@ def interval_hop(
     return None
 
 
-def _bounds(lower: Any, upper: Any, entry: RangeKey, fields: Sequence[str]) -> bool:
-    """``upper`` tests ``lower``'s instant against ``entry``'s end, inclusively only on an inclusive end."""
-    return (upper.canonical == lower.canonical and _same_field(upper.field, entry.end, fields)
-            and (entry.end_inclusive or not upper.inclusive))
+def _bounds(*, lower: _Test, upper: _Test, entry: RangeKey, fields: Sequence[str]) -> bool:
+    """``upper`` tests ``lower``'s instant against ``entry``'s end: inclusively only on an inclusive end, and never
+    when the instant is shorter than the bounds, whose prefix ranges share their boundaries."""
+    whole = len(lower.fields) == len(entry.end_fields)
+    return (upper.canonical == lower.canonical and len(upper.fields) == len(lower.fields)
+            and _same_fields(written=upper.fields, declared=entry.end_fields, fields=fields)
+            and ((entry.end_inclusive and whole) or not upper.inclusive))
+
+
+def pairs_are_key(interval: IntervalHop, *, target_keys: Sequence[str], target: SlayerDataset) -> bool:
+    """The hop's pairs name exactly its range key's key fields."""
+    fields = [f.name for f in target.fields]
+    return ({_field_of(written=k, fields=fields) for k in target_keys}
+            == {_field_of(written=k, fields=fields) for k in interval.range_key.key})
+
+
+def later_starts_not_null(interval: IntervalHop, *, target: SlayerDataset) -> bool:
+    """Each start field the instant is tested against after the first is declared not NULL."""
+    fields = [f.name for f in target.fields]
+    found = [_field_of(written=f, fields=fields) for f in interval.start_fields[1:]]
+    return all(f is not None and target.has_non_null_evidence(f) for f in found)
 
 
 # --------------------------------------------------------------------------- #

@@ -8,6 +8,7 @@ Tables are the ``tests/_conditioned_fixtures.py`` seed, prefixed ``pit_``, plus:
         version is open-ended.
     parity_orders / parity_changes: orders exactly at a change, before the first version, with a key that has no
         versions, with a NULL instant, and a change with a NULL start.
+    levels / steps / price: the ``tests/_point_fixtures.py`` seed.
 """
 
 from __future__ import annotations
@@ -39,6 +40,19 @@ from tests._conditioned_fixtures import (
     tier_now,
 )
 from tests._dev1737_fixtures import SERVER_TYPES, SPARK_TABLE, TableSpec, seed_statements
+from tests._point_fixtures import (
+    AT,
+    PRICE,
+    STEP_FEES,
+    STEP_TIERS,
+    levels_dataset,
+    levels_table,
+    per_step,
+    price_dataset,
+    step_queries,
+    steps_dataset,
+    steps_table,
+)
 from tests._multi_row_insert import insert_rows
 
 TABLE_PREFIX = "pit_"
@@ -82,7 +96,7 @@ _EDGE_HISTORY = [(7, "silver", "2023-01-01", "2025-01-01"), (7, "gold", "2025-01
 def suite_tables() -> list[TableSpec]:
     return [ORDERS, tier_history_table(), tier_changes_table(), _EDGE,
             TableSpec(name="edge_history", columns=tier_history_table().columns, rows=_EDGE_HISTORY),
-            PARITY_ORDERS, PARITY_CHANGES]
+            PARITY_ORDERS, PARITY_CHANGES, levels_table(), steps_table(), PRICE]
 
 
 def server_statements(dialect: str, *, prefix: str = "") -> list[str]:
@@ -126,6 +140,10 @@ def suite_datasets(*, data_source: str, prefix: str = "") -> list[SlayerDataset]
         (parity.model_copy(update={"name": "parity_orders"}), "parity_orders"),
         (native, "parity_changes"),
         (generic, "parity_changes"),
+        (levels_dataset(relationships=[rel("price", pairs=[("product", "product"), ("tier", "tier")], condition=AT,
+                                           name="at")]), "levels"),
+        (steps_dataset(), "steps"),
+        (price_dataset(), "price"),
     ]
     return [_homed(m, data_source=data_source, prefix=prefix, table=t) for m, t in models]
 
@@ -153,6 +171,14 @@ async def check_tiers(engine: SlayerQueryEngine) -> None:
 async def check_boundary(engine: SlayerQueryEngine) -> None:
     """An order at the greatest date joins no open-ended version; one a day before does."""
     assert await _revenue(engine, "edge_orders", "tier_at_sale.tier") == EDGE_REVENUE
+
+
+async def check_points(engine: SlayerQueryEngine) -> None:
+    """The level in effect at each step's ``(day, seq)`` and the price in effect on its day."""
+    tiers = await engine.execute(step_queries("k.cur.tier"))
+    assert per_step(tiers, "k.cur.tier") == STEP_TIERS
+    fees = await engine.execute(step_queries("k.cur.at.fee"))
+    assert per_step(fees, "k.cur.at.fee") == STEP_FEES
 
 
 def _asof_joins(sql: str | None, *, read: str) -> int:

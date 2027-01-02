@@ -130,6 +130,17 @@ async def test_filters_on_another_alias_restrict_jointly(scott: SlayerQueryEngin
 
 
 @MODULE_LOOP
+@pytest.mark.parametrize(("on", "condition", "count"), [("e.mgr = m.empno", "m.job = 'CLERK'", 0),
+                                                        (SMITH, "m.sal > 1000", 1)],
+                         ids=["no clerk manages", "only SMITH's manager is reached"])
+async def test_a_filter_on_the_aliass_own_field_keeps_only_the_rows_it_reaches(
+        scott: SlayerQueryEngine, backend: str, on: str, condition: str, count: int) -> None:
+    """Departments 10, 20 and 30 each have a clerk and an employee paid over 1000."""
+    response = await _run(scott, {"population": _self(on), "metrics": BOTH, "filters": [condition]})
+    assert_rows(response, [(count, count)], backend=backend)
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("filters", "row"), [(["d.dname = 'SALES'"], (1, 1)), ([], (3, 4))],
                          ids=["filtered", "unfiltered"])
 async def test_a_plain_stages_relationship_past_its_alias(scott: SlayerQueryEngine, backend: str, filters: list[str],

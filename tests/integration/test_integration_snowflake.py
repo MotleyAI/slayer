@@ -95,6 +95,7 @@ from tests.integration._conditioned_suite import (
     TABLE_PREFIX as CONDITIONED_PREFIX,
     check_boundary,
     check_parity,
+    check_points,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1948,6 +1949,10 @@ def test_conditioned_tiers(sf_conditioned: SlayerQueryEngine) -> None:
 
 def test_conditioned_boundary_instant(sf_conditioned: SlayerQueryEngine) -> None:
     run_sync(check_boundary(sf_conditioned))
+
+
+def test_conditioned_points(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_points(sf_conditioned))
 
 
 def test_conditioned_native_and_generic_as_of_parity(sf_conditioned: SlayerQueryEngine) -> None:
