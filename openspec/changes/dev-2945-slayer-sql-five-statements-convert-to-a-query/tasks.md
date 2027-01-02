@@ -47,9 +47,11 @@ Notes for every stage:
 
 - [x] 3.1 Run the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` and
   `poetry run la-arch-check`. Verify: all pass; re-bless any golden pinning a minted alias label.
-- [ ] 3.2 Run the harvest over the tests the issue names. This change merges after DEV-2841: if `origin/main` holds
+- [x] 3.2 Run the harvest over the tests the issue names. This change merges after DEV-2841: if `origin/main` holds
   DEV-2841, merge it first, and verify the harvest reports no problem at all over those tests. If it does not yet,
   verify against 1.7 that no problem from the six causes is left and none is new, and repeat this task after the
   merge that brings DEV-2841 in, before the PR is declared ready.
+  Done after merging DEV-2841: only the two `set_query` cases of `tests/test_law_stage_dataset_parity.py` fail, as a
+  set query cannot be printed yet (DEV-2570, exempt under `lang/printer`).
 - [x] 3.3 Check `docs/interfaces/slayer-sql.md` and `slayer/help/content/sql/` for text the six changes make wrong
   (aliases, `OFFSET`, grouping). Verify: each is updated or confirmed untouched.

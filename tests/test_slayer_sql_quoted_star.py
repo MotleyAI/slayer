@@ -11,8 +11,11 @@ from collections.abc import AsyncIterator
 import pytest
 
 from slayer.core.enums import DataType, RelationshipCardinality
+from slayer.core.errors import DistinctDimensionValuesError
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset
+from slayer.core.syntax import DottedRef, parse_expr
 from slayer.engine.query_engine import SlayerQueryEngine
+from slayer.sql.naming import NameField, NameStar, parsed_tree
 from tests._dev1737_fixtures import TableSpec
 from tests._dev2457_fixtures import BACKENDS, window_engine
 from tests._slayer_sql_fixtures import result_rows
@@ -55,7 +58,9 @@ async def test_an_aggregate_of_the_field_named_star(engine: SlayerQueryEngine) -
 async def test_past_a_relationship(engine: SlayerQueryEngine) -> None:
     native = await engine.execute({"population": "orders",
                                    "metrics": [{"metric": 'min(orders.stars."*")', "alias": "m"}]})
-    assert await _one(engine, 'SELECT min(orders.stars."*") AS m FROM orders') == int(native.data[0]["m"]) == 2
+    assert await _one(engine, 'SELECT AGG(min(orders.stars."*")) AS m FROM orders') == int(native.data[0]["m"]) == 2
+    with pytest.raises(DistinctDimensionValuesError, match=r'no value of orders\.stars\."\*"'):
+        await engine.execute_slayer_sql('SELECT min(orders.stars."*") AS m FROM orders')
 
 
 async def test_over_a_join(engine: SlayerQueryEngine) -> None:
@@ -79,3 +84,8 @@ async def test_a_stage_column_named_star_stays_a_name(engine: SlayerQueryEngine,
 async def test_a_field_named_star_round_trips(engine: SlayerQueryEngine) -> None:
     with strict_round_trip(rows=True):
         await engine.execute({"population": "stars", "metrics": [{"metric": 'min(stars."*")', "alias": "m"}]})
+
+
+def test_the_name_tree_of_a_quoted_star_is_a_field() -> None:
+    assert parsed_tree(parse_expr('stars."*"')) == NameField(parts=("stars", "*"))
+    assert parsed_tree(DottedRef(parts=("stars", "*"))) == NameStar(path=("stars",))

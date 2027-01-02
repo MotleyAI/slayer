@@ -111,11 +111,15 @@ PRINTED: dict[str, Any] = {
         {"name": "s", "population": "orders", "dimensions": ["orders.status"],
          "metrics": [{"metric": "sum(orders.amount)", "alias": "Grand Total"}]},
         {"population": "s", "metrics": [{"metric": 'max(s."Grand Total")', "alias": "top"}]}],
+    "a metric reading a metric aliased Grand Total": {
+        "population": "orders", "metrics": [{"metric": "sum(orders.amount)", "alias": "Grand Total"},
+                                            {"metric": '"Grand Total" * 2', "alias": "Twice"}]},
 }
 #: Each printed query's aliases: at its final query, and at its first stage when it has stages.
 PRINTED_ALIASES = {"a dimension aliased a\"b": ['a"b'], "a metric aliased Grand Total": [None, "Grand Total"],
                    "a metric aliased a.b% named by an order entry": [None, "a.b%"],
-                   "a later stage reading a column aliased Grand Total": [None, "Grand Total"]}
+                   "a later stage reading a column aliased Grand Total": [None, "Grand Total"],
+                   "a metric reading a metric aliased Grand Total": ["Grand Total", "Twice"]}
 
 
 @pytest.mark.parametrize("name", list(PRINTED))
@@ -123,6 +127,6 @@ async def test_aliases_that_are_no_identifiers_round_trip(engine: SlayerQueryEng
     query = PRINTED[name]
     back = await converted(engine, to_slayer_sql(query))
     assert _aliases(back[:1]) == PRINTED_ALIASES[name], back
-    aliases = [a for a in PRINTED_ALIASES[name] if a is not None]
+    aliases = [a for a in PRINTED_ALIASES[name] if a is not None and _minted(a) != a]
     assert not [a for a in aliases if _minted(a) in json.dumps(back)], back
     assert await round_trip_problem(engine, query) is None

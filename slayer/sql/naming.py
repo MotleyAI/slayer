@@ -101,7 +101,7 @@ from slayer.core.syntax import (
 )
 from slayer.core.relationship_walker import walk_terminal
 from slayer.core.syntax import Literal as SyntaxLiteral
-from slayer.core.syntax import FillKey, RankSortKeys, RelativeGrain, is_sort_item, order_by_items
+from slayer.core.syntax import FillKey, RankSortKeys, RelativeGrain, is_sort_item, order_by_items, wildcard_ref
 from slayer.sql._identifier_fit import fit_identifier
 from slayer.sql.dialects import SQLGLOT_NAMES, SqlDialect, get_dialect
 from slayer.sql.dialects.base import LIST_POSITION
@@ -1006,7 +1006,7 @@ def parsed_tree(  # NOSONAR(S3776) — explicit dispatch over every parsed kind,
     if isinstance(parsed, Ref):
         return NameField(parts=(parsed.name,))
     if isinstance(parsed, DottedRef):
-        if parsed.parts[-1] == "*":
+        if wildcard_ref(parsed):
             return NameStar(path=parsed.parts[:-1])
         return NameField(parts=parsed.parts)
     if isinstance(parsed, StarSource):

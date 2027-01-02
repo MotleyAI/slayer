@@ -10,5 +10,5 @@ be the row wildcard.
 - **THEN** it returns the least value of that field, as the native metric `min(stars."*")` does, while `SELECT count(stars.*) FROM stars` counts the rows
 
 #### Scenario: Past a relationship and over a join
-- **WHEN** `SELECT min(orders.stars."*") AS m FROM orders`, `orders` reaching `stars` by a relationship, and `SELECT min(s."*") AS m FROM orders o JOIN stars s ON o.star_id = s.id` run
-- **THEN** each returns the least value of the field named `*` among the rows it reads
+- **WHEN** `SELECT AGG(min(orders.stars."*")) AS m FROM orders`, `orders` reaching `stars` by a relationship, and `SELECT min(s."*") AS m FROM orders o JOIN stars s ON o.star_id = s.id` run
+- **THEN** each returns the least value of the field named `*` among the rows it reads, and `SELECT min(orders.stars."*") AS m FROM orders` fails as a plain aggregate over a path (`lang/measures` › A plain aggregate over a path is refused), naming `orders.stars."*"`

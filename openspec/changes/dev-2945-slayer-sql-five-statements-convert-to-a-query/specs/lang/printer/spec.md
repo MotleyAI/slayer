@@ -1,11 +1,14 @@
 ## MODIFIED Requirements
 
 ### Requirement: A printed query converts back to an equivalent query
-For every valid query or stage list `q`, the statement `to_slayer_sql(q)` SHALL convert, under the `slayer`
-conformance against the catalog `q` runs on, to a query whose generated SQL equals the generated SQL of `q` on the same
+For every valid query or stage list `q`, the statement `to_slayer_sql(q)`, printed with the catalog `q` runs on,
+SHALL convert, under the `slayer`
+conformance against that catalog, to a query whose generated SQL equals the generated SQL of `q` on the same
 engine, both compared as parse trees in which every chain of `AND` or of `OR` is flattened, stripped of the
-parentheses that only group it, and its operands sorted. Nothing else SHALL differ: result names, stage structure,
-filters, NULL placement and every setting SHALL generate the same SQL.
+parentheses that only group it, and its operands sorted. Nothing else SHALL differ: stage structure,
+filters, NULL placement and every setting SHALL generate the same SQL; the names of projected columns are not
+compared, and the statement's result names are those of `lang/result-names`. A query that carries state its JSON form does
+not hold SHALL be compared as its JSON form reloaded.
 
 #### Scenario: Filter shape and order
 - **WHEN** queries whose filters are `"emp.job = 'CLERK' and emp.sal > 1000"`, `["emp.job = 'CLERK'", "emp.sal > 1000"]` and `["emp.sal > 1000", "emp.job = 'CLERK'"]` are each printed and converted back
@@ -18,11 +21,16 @@ filters, NULL placement and every setting SHALL generate the same SQL.
 #### Scenario: Every query the tests and the docs run
 - **WHEN** each query that a test or a documented example runs successfully is printed and converted back on that test's engine
 - **THEN** each converted query's generated SQL equals its original's under the comparison above, save a query of a
-  family DEV-2570, DEV-2571 or DEV-2573 tracks
+  family DEV-2570, DEV-2961 or DEV-2967 tracks, and an entry with a declared type that another entry reads,
+  which returns the same rows
 
 #### Scenario: Joined populations, unnest operands and window filters
 - **WHEN** each query of `queries/joined-relations`' scenarios, and the two queries of the window-filter printing scenario, are printed and converted back
 - **THEN** each converted query's generated SQL equals its original's under the comparison above
+
+#### Scenario: No printed statement carries the deprecated setting
+- **WHEN** every query of the scenarios above is printed
+- **THEN** no statement holds `native_names`
 
 #### Scenario: A window dimension beside a measure filter
 - **WHEN** `{"population": "orders", "dimensions": [{"field": "ROW_NUMBER() OVER (PARTITION BY orders.region ORDER BY orders.ordered_at)", "alias": "d"}], "metrics": [{"metric": "sum(orders.amount)", "alias": "m"}], "filters": ["sum(orders.amount) > 80"]}` is printed and converted back, on SQLite and on DuckDB

@@ -13,6 +13,7 @@ from slayer.core.errors import (
     MeasureTypeError, MisplacedConstructError, OssieL2RefusalError, SlayerSqlColumnError, UnknownFunctionError, UnknownReferenceError,
     UnresolvableDimensionRelationshipError, UnsupportedSlayerSqlError,
 )
+from slayer.core.names import is_regular_name
 from slayer.core.spine_names import TIME_SPINE_DATASET, TIME_SPINE_FIELD
 from slayer.core.syntax import (
     SUBQUERY_NODES, AggCall, AggOf, Cast, DateTrunc, DottedRef, FillKey, Literal, NamedArg, PerKey, Placeholder, Ref,
@@ -730,9 +731,9 @@ class Binder:
         if self.own is not None and alias == self.own:
             raise self.unknown(written, name=name.name)
         self.reading(written, self.clause, "a select alias is read here only under the slayer conformance", None)
-        ref = Ref(name=native)
+        ref = Ref(name=native, quoted=not is_regular_name(native))
         if aggregate is None:
-            use.asked.append(Asked(text=native, written=written, node=ref, outside=enclosing is None or window,
+            use.asked.append(Asked(text=text_of(ref), written=written, node=ref, outside=enclosing is None or window,
                                    window=window, alias=True))
         elif aggregate and enclosing is None:
             use.aggregate = True
