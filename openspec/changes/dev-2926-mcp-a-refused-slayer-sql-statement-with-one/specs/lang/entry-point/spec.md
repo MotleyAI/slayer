@@ -4,7 +4,8 @@
 The engine SHALL offer `execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False,
 data_source=None, conformance="slayer", row_cap=None, forgiving=False)` and a synchronous twin, returning the response
 type `execute` returns. `forgiving`, when true, SHALL make the readings `lang/readings` › A forgiving run reads the
-statement requires; when false, the default, a statement SHALL be refused exactly as before. `variables`, `dry_run`, `explain` and `data_source` SHALL mean what they mean on `execute`:
+statement requires; when false, the default, a statement SHALL be refused exactly as before. `variables`, `dry_run`,
+`explain` and `data_source` SHALL mean what they mean on `execute`:
 placeholder values, the generated SQL without running it, the database's plan, and the datasource names
 resolve in. `parameters` SHALL be the values of the statement's positional placeholders, in order
 (`lang/statements`); giving more values than the statement has placeholders SHALL be refused with a typed error
@@ -17,8 +18,8 @@ detected without reading the rest, and a response cut short SHALL carry a trunca
 `LIMIT` to the statement. Whether the outermost query sets a row limit SHALL be judged from the converted statement,
 never from its text: a limit inside a subquery, a CTE or a set operation's input does not count, and an `OFFSET`
 alone sets none. A statement answered without a database (`DESCRIBE`, a select list of constants) SHALL be cut to
-`row_cap` rows the same way. A dry run SHALL never carry the truncation warning; an explain plan SHALL be cut like
-rows. The Postgres wire and Flight SQL SHALL run their data statements through this entry point
+`row_cap` rows the same way. A dry run and an explain plan SHALL never be cut nor carry the truncation warning.
+The Postgres wire and Flight SQL SHALL run their data statements through this entry point
 (`facade/statements`), and so SHALL MCP, REST, the CLI and the Python client (`lang/surfaces`).
 
 #### Scenario: A statement runs
@@ -65,7 +66,6 @@ rows. The Postgres wire and Flight SQL SHALL run their data statements through t
 - **WHEN** `DESCRIBE scott_model.emp` runs with `row_cap=3`
 - **THEN** it returns the first 3 of its rows and a truncation warning
 
-
 #### Scenario: Forgiving is off unless asked for
-- **WHEN** `SELECT ename AS limit FROM scott_model.emp` runs through `execute_slayer_sql` and its synchronous twin, with no `forgiving`, and with `forgiving=True`
-- **THEN** the first two fail with the typed syntax error, and the last returns the fourteen names in a column `limit` with one `read_as` warning
+- **WHEN** over the list model of `lang/readings`, `SELECT tier, SUM(orders.amount) AS s FROM customers GROUP BY 1 ORDER BY 1` runs through `execute_slayer_sql` and its synchronous twin, with no `forgiving`, and with `forgiving=True`
+- **THEN** the first two fail with `DistinctDimensionValuesError` whose fix names `AGG(SUM(orders.amount))`, and the last returns `(gold, 10.0)`, `(silver, 20.0)` with one `read_as` warning
