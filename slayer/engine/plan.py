@@ -50,6 +50,7 @@ from slayer.engine.joined import (
     joined_population,
 )
 from slayer.engine.normalization import normalize_query
+from slayer.engine.relationship_conditions import resolved_conditions
 from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, set_repeated
 from slayer.engine.cardinality.unrelated import stamp_unrelated
 from slayer.engine.stage_ordering import (
@@ -771,14 +772,14 @@ class _StagePlanner:
         if single:
             if stage_dataset is not None:
                 base = _hosted(base, stage_dataset)
-            return _framed(query=query, bundle=apply_query_extensions(query=query, bundle=base),
-                           placeholders=self._placeholders())
-        return _stage_bundle(
+            return resolved_conditions(_framed(query=query, bundle=apply_query_extensions(query=query, bundle=base),
+                                               placeholders=self._placeholders()))
+        return resolved_conditions(_stage_bundle(
             query=query, bundle=base, stage_schemas=self.state.schemas,
             data_source=self.data_source,
             stage_dataset=stage_dataset or self.bundle.population,
             placeholders=self._placeholders(), reads=self.sibling_reads(query),
-        )
+        ))
 
     def _placeholders(self) -> List[SlayerDataset]:
         return [

@@ -20,16 +20,17 @@ from slayer.core.models import DatasetRelationship, SlayerDataset, relationship_
 from slayer.core.names import match_name
 from slayer.core.range_keys import range_key_text
 from slayer.core.refs import key_display
-from slayer.core.relationship_condition import ConditionResolver, condition_binding, relationship_problem
+from slayer.core.relationship_condition import condition_binding, relationship_problem
 from slayer.core.relationship_walker import dataset_field_element, dataset_field_type, edge_interval, unobserved
 from slayer.core.scope import DatasetScope
+from slayer.core.statement_memo import memoised
 from slayer.core.syntax import parse_expr
 from slayer.engine.binding import bind_expr
 from slayer.ir.source_bundle import ResolvedSourceBundle
 from slayer.sql.dialects import dialect_for_ds_type, ossie_token
 from slayer.sql.render.row_expr import render_row_expression
 
-__all__ = ["bound_condition", "check_relationship_conditions", "condition_resolver_for", "resolved_relationships"]
+__all__ = ["bound_condition", "check_relationship_conditions", "resolved_conditions"]
 
 FieldType = Callable[[ValueKey], Optional[DataType]]
 
@@ -187,25 +188,61 @@ def _first_line(exc: BaseException) -> str:
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
 
-def condition_resolver_for(*, ds_type: Optional[str]) -> ConditionResolver:
-    """A resolver binding each condition met while a statement renders, once per relationship and its datasets."""
-    memo: dict[tuple[int, int, str, str | None, str], DatasetRelationship] = {}
-
-    def resolve(relationship: DatasetRelationship, declaring: SlayerDataset, target: SlayerDataset) -> DatasetRelationship:
-        key = (id(declaring), id(target), relationship.to, relationship.name, repr(relationship.condition))
-        if key not in memo:
-            memo[key] = _resolved(relationship, declaring=declaring, peers=[target], ds_type=ds_type)
-        return memo[key]
-
-    return resolve
+#: A resolution's outcome: the native condition, the native instant, and the error refusing it.
+_Resolution = tuple[Optional[str], Optional[tuple[str, ...]], Optional[Exception]]
 
 
-def resolved_relationships(
-    dataset: SlayerDataset, *, peers: Sequence[SlayerDataset], ds_type: Optional[str],
-) -> list[DatasetRelationship]:
-    """``dataset``'s relationships, each conditioned one carrying its condition as the datasource's own SQL."""
-    return [_resolved(r, declaring=dataset, peers=peers, ds_type=ds_type) if r.condition is not None else r
-            for r in dataset.relationships]
+def _content(dataset: SlayerDataset) -> str:
+    return memoised(("condition_content", id(dataset)), holds=(dataset,), build=dataset.model_dump_json)
+
+
+def _resolution(relationship: DatasetRelationship, *, declaring: SlayerDataset, target: SlayerDataset,
+                ds_type: Optional[str]) -> _Resolution:
+    """``relationship``'s condition resolved against ``target``, once per statement for the same datasets' content."""
+    key = ("condition_resolution", ds_type, relationship.model_dump_json(), _content(declaring), _content(target))
+
+    def build() -> _Resolution:
+        out = _resolved(relationship, declaring=declaring, peers=[target], ds_type=ds_type)
+        return out.native_condition, out.native_instant, out.condition_error
+
+    return memoised(key, holds=(), build=build)
+
+
+def _pending(relationship: DatasetRelationship, *, declaring: SlayerDataset,
+             datasets: Mapping[str, SlayerDataset]) -> Optional[SlayerDataset]:
+    """The target of ``relationship`` to resolve its condition against: ``None`` when it has none to resolve, is
+    resolved, or either end is still a stored query-backed definition."""
+    if relationship.condition is None or relationship.native_condition is not None \
+            or relationship.condition_error is not None or declaring.source_queries:
+        return None
+    target = declaring if relationship.to == declaring.name else datasets.get(relationship.to)
+    return None if target is None or target.source_queries else target
+
+
+def resolved_conditions(bundle: ResolvedSourceBundle) -> ResolvedSourceBundle:
+    """``bundle`` with each conditioned relationship of its datasets resolved against its target as ``bundle`` reads
+    it (engine 3)."""
+    datasets = bundle.datasets_by_name
+    done: dict[str, SlayerDataset] = {}
+    for dataset in (bundle.population, *bundle.referenced_datasets):
+        if dataset is None or dataset.name in done:
+            continue
+        relationships, changed = list(dataset.relationships), False
+        for i, relationship in enumerate(relationships):
+            target = _pending(relationship, declaring=dataset, datasets=datasets)
+            if target is not None:
+                text, instant, error = _resolution(relationship, declaring=dataset, target=target,
+                                                   ds_type=bundle.datasource_type)
+                relationships[i] = relationship.with_native_condition(text, instant=instant, error=error)
+                changed = True
+        if changed:
+            done[dataset.name] = dataset.model_copy(update={"relationships": relationships})
+    if not done:
+        return bundle
+    population = bundle.population
+    return bundle.model_copy(update={
+        "population": None if population is None else done.get(population.name, population),
+        "referenced_datasets": [done.get(d.name, d) for d in bundle.referenced_datasets]})
 
 
 def check_relationship_conditions(
