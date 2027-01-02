@@ -52,6 +52,7 @@ from tests._dev2120_fixtures import (
 from tests._dev2137_fixtures import as_list, assignments_dataset, assignments_statements, check_lists, num
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_points,
     check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
@@ -1158,6 +1159,10 @@ async def test_a_joined_alias_hop_into_a_query_backed_dataset(bq_conditioned) ->
 
 async def test_conditioned_boundary_instant(bq_conditioned) -> None:
     await check_boundary(SlayerQueryEngine(storage=bq_conditioned))
+
+
+async def test_conditioned_points(bq_conditioned) -> None:
+    await check_points(SlayerQueryEngine(storage=bq_conditioned))
 
 # ---------------------------------------------------------------------------
 # A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many

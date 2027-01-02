@@ -102,6 +102,7 @@ from tests._dev2137_fixtures import assignments_dataset, assignments_statements,
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_points,
     check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
@@ -2217,6 +2218,9 @@ class TestSparkConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, _spark_conditioned_storage: YAMLStorage) -> None:
         await check_boundary(SlayerQueryEngine(storage=_spark_conditioned_storage))
+
+    async def test_the_level_in_effect_at_a_step(self, _spark_conditioned_storage: YAMLStorage) -> None:
+        await check_points(SlayerQueryEngine(storage=_spark_conditioned_storage))
 
     @pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles", "Asia/Tokyo"])
     def test_the_greatest_timestamps_read_in_every_session_zone(self, spark_server: Server, zone: str) -> None:

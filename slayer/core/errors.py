@@ -2420,7 +2420,17 @@ class RangeKeyError(_SummaryError):
 
 
 class MissingInstantError(_SummaryError):
-    """A path crossing a relationship whose condition reads ``as_of()`` with no earlier interval hop binding one."""
+    """A path crossing a relationship whose condition reads ``as_of()`` with no earlier interval hop binding one, or
+    ``as_of(n)`` beyond the values of the instant it binds."""
+
+
+def index_beyond_instant(*, relationship: str, index: int, values: int) -> MissingInstantError:
+    """The refusal of ``relationship`` reading ``as_of(index)`` on a path whose instant has ``values`` values."""
+    return MissingInstantError(
+        summary=f"relationship {relationship!r} reads as_of({index}), but the instant its path carries has "
+                f"{values} value(s); the index counts from 1",
+        suggestion=f"read as_of(1) to as_of({values}), or reach the relationship through an interval hop whose "
+                   f"instant has {index} values")
 
 
 class AsOfOutsideConditionError(_SummaryError):

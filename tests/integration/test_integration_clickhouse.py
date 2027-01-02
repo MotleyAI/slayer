@@ -105,6 +105,7 @@ from tests._dev2457_fixtures import server_statements as window_statements, wind
 from tests.integration._conditioned_suite import (
     check_boundary,
     check_parity,
+    check_points,
     check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
@@ -3021,6 +3022,9 @@ class TestClickHouseConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, _clickhouse_conditioned_storage) -> None:
         await check_boundary(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
+
+    async def test_the_level_in_effect_at_a_step(self, _clickhouse_conditioned_storage) -> None:
+        await check_points(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
 
     async def test_native_and_generic_as_of_return_the_same_rows(self, _clickhouse_conditioned_storage) -> None:
         await check_parity(SlayerQueryEngine(storage=_clickhouse_conditioned_storage), read="clickhouse")

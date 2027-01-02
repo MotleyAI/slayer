@@ -40,6 +40,7 @@ from tests.integration._consecutive_periods_calendar import (
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_points,
     check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
@@ -1758,6 +1759,9 @@ class TestPostgresConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, pg_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(pg_conditioned)
+
+    async def test_the_level_in_effect_at_a_step(self, pg_conditioned: SlayerQueryEngine) -> None:
+        await check_points(pg_conditioned)
 
 # ---------------------------------------------------------------------------
 # A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many

@@ -33,6 +33,7 @@ from tests.integration._tier2_smoke import assert_fails_cleanly
 from tests.integration._conditioned_suite import (
     check_boundary,
     check_parity,
+    check_points,
     check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
@@ -210,6 +211,10 @@ async def test_a_joined_alias_hop_into_a_query_backed_dataset(md_conditioned: YA
 
 async def test_conditioned_boundary_instant(md_conditioned: YAMLStorage) -> None:
     await check_boundary(SlayerQueryEngine(storage=md_conditioned))
+
+
+async def test_conditioned_points(md_conditioned: YAMLStorage) -> None:
+    await check_points(SlayerQueryEngine(storage=md_conditioned))
 
 
 async def test_conditioned_native_and_generic_as_of_parity(md_conditioned: YAMLStorage) -> None:

@@ -127,6 +127,7 @@ from tests._dev2015_fixtures import m as spine_metric, spine_query
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_points,
     check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
@@ -3036,6 +3037,9 @@ class TestMySQLConditionedRelationships:
 
     async def test_the_boundary_instant_joins_no_version(self, mysql_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(mysql_conditioned)
+
+    async def test_the_level_in_effect_at_a_step(self, mysql_conditioned: SlayerQueryEngine) -> None:
+        await check_points(mysql_conditioned)
 
 # ---------------------------------------------------------------------------
 # A restriction across a to-many relationship (spec: sql/statement-assembly › A restriction across a to-many
