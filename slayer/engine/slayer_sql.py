@@ -573,7 +573,7 @@ def _renamed_alike(held: List[Dict[str, Any]], fresh: List[Dict[str, Any]]) -> b
     if not all(_one_to_one(m) for m in (stages, *columns.values())):
         return False
     renaming = _Renaming(stages=stages, columns=columns)
-    return all(_alike(h, f, renaming=renaming, query=f, path=()) for h, f in zip(held, fresh))
+    return all(_alike(held=h, fresh=f, renaming=renaming, query=f, path=()) for h, f in zip(held, fresh))
 
 
 def _aliased(entry: Any) -> bool:
@@ -593,10 +593,10 @@ def _alike(held: Any, fresh: Any, *, renaming: _Renaming, query: Dict[str, Any],
     """Whether ``held``, at ``path`` of a query that becomes ``query``, becomes ``fresh`` under ``renaming``."""
     if isinstance(held, dict) and isinstance(fresh, dict):
         return held.keys() == fresh.keys() and all(
-            _alike(held[k], fresh[k], renaming=renaming, query=query, path=(*path, k)) for k in held)
+            _alike(held=held[k], fresh=fresh[k], renaming=renaming, query=query, path=(*path, k)) for k in held)
     if isinstance(held, list) and isinstance(fresh, list):
         return len(held) == len(fresh) and all(
-            _alike(h, f, renaming=renaming, query=query, path=path) for h, f in zip(held, fresh))
+            _alike(held=h, fresh=f, renaming=renaming, query=query, path=path) for h, f in zip(held, fresh))
     if not isinstance(held, str) or not isinstance(fresh, str) or path[:1] == ("variables",):
         return held == fresh
     if path[-1:] in (("name",), ("inputs",), ("dataset",)) or path == ("population",):
@@ -604,7 +604,7 @@ def _alike(held: Any, fresh: Any, *, renaming: _Renaming, query: Dict[str, Any],
     if path[-1:] == ("alias",) and path[0] in _ENTRY_LISTS and query.get("name"):
         return renaming.column(relation=query["name"], name=held) == fresh
     if path[-1:] and path[-1] in _EXPRESSION_KEYS:
-        return _expression_alike(held, fresh, renaming=renaming, query=query)
+        return _expression_alike(held=held, fresh=fresh, renaming=renaming, query=query)
     return held == fresh
 
 
