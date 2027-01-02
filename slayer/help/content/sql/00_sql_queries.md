@@ -6,19 +6,20 @@ writer cannot assume; the rest is SQL.
 
 ## Paths and joins
 
-Reach a related dataset's field by its path, with no join: `customers.regions.name` in a statement
-`FROM orders`. An aggregate over a path counts each row of its own dataset once.
+Reach a related dataset's field by its path, with no join: `customers.regions.name` in a statement `FROM orders`.
 
 ```sql
 SELECT customers.regions.name AS region, SUM(orders.amount) AS amount, COUNT(*) AS orders
 FROM orders GROUP BY 1 ORDER BY 2 DESC
 ```
 
-When you write a `JOIN`, put every aggregate inside `AGG`: `AGG(SUM(o.amount))`,
-`AGG(SUM(o.amount) / COUNT(c.id))`. Inside `AGG`, each row of the tables the aggregate reads counts once,
-however often the join repeats it; the join only decides which rows are read. Outside `AGG` an aggregate counts
-the joined rows, as in SQL, and the reply warns when the join may have repeated them. Here each order has one or
-more items: `amount` is 490, `amount_per_item` 600, with a warning on it.
+An aggregate that reads another dataset, by a path or a `JOIN`, goes inside `AGG`: each row of the datasets it reads
+then counts once. Outside `AGG` a path is refused (unnest it to read its rows as rows, last example), and a join's
+rows count as in SQL, warned when the join may repeat them: below, `amount` is 490, `amount_per_item` 600.
+
+```sql
+SELECT customers.name, AGG(SUM(orders.amount)) AS amount FROM customers GROUP BY 1
+```
 
 ```sql
 SELECT AGG(SUM(o.amount)) AS amount, SUM(o.amount) AS amount_per_item
@@ -26,8 +27,7 @@ FROM orders o JOIN order_items i ON i.order_id = o.id
 ```
 
 ```sql
-SELECT o.status, AGG(SUM(o.amount)) AS amount, AGG(SUM(o.amount) / COUNT(o.id)) AS per_order
-FROM orders o JOIN order_items i ON i.order_id = o.id GROUP BY 1
+SELECT c.name, SUM(o.amount) AS amount FROM customers c CROSS JOIN UNNEST(c.orders) AS o GROUP BY 1
 ```
 
 Every join form works (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`; `ON`, `USING`, `NATURAL`), as do subqueries,

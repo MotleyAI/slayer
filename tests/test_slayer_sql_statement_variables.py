@@ -181,12 +181,16 @@ async def test_a_saved_query_backed_datasets_own_placeholder(backend: Backend, t
 
 
 @MODULE_LOOP
-async def test_native_names_reads_placeholders_as_a_native_query(scott: SlayerQueryEngine, backend: str) -> None:
-    text = ("SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp WHERE emp.job = '{j}' GROUP BY 1 ORDER BY 1 "
-            "WITH (native_names = TRUE)")
-    response = await run(scott, text, variables={"j": "CLERK"})
-    assert_rows(response, [(10, 1300), (20, 1900), (30, 950)], backend=backend)
-    assert _look_alikes(response) == []
+async def test_a_quoted_placeholder_stays_text_under_native_names(scott: SlayerQueryEngine, backend: str) -> None:
+    text = "SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp WHERE emp.job = {j} GROUP BY 1 ORDER BY 1"
+    flagged = ("SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp WHERE emp.job = '{j}' GROUP BY 1 ORDER BY 1 "
+               "WITH (native_names = TRUE)")
+    bound = await run(scott, text, variables={"j": "CLERK"})
+    assert_rows(bound, [(10, 1300), (20, 1900), (30, 950)], backend=backend)
+    with pytest.warns(UserWarning, match=r"\{j\}"):
+        quoted = await run(scott, flagged, variables={"j": "CLERK"})
+    assert_rows(quoted, [], backend=backend)
+    assert len(_look_alikes(quoted)) == 1
 
 
 @MODULE_LOOP

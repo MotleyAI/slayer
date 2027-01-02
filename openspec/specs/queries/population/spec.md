@@ -1549,3 +1549,11 @@ A dimension written `fill(k, V)` or `fill(k)` (`fill(k)` ≡ `fill(k, k)`), in `
 #### Scenario: Refused filled dimensions
 - **WHEN** a query lists `fill(transitions.region)` with `distinct_dimension_values: false`; another lists both `transitions.region` and `fill(transitions.region)`; another lists `fill(count(transitions.*, partition_by=[transitions.region]))`; another `fill(1)`; and another `fill(orders.customer_id, calendar.date)`
 - **THEN** each fails before any SQL runs with its typed error, the last naming both types
+
+#### Scenario: A filled time dimension reads a dimension's alias
+- **WHEN** a query whose population is `orders` aliased `o` `inner`-joined to `customers` aliased `c` on `c.id = o.customer_id` has the dimension `o.created_at` aliased `status`, the time dimension `fill(status)` at month, and measures `sum(o.discount)` aliased `amount`
+- **THEN** it returns the rows of the same query with `fill(o.created_at)` in place of `fill(status)` — the unfilled query's rows plus each filled month — keyed `status`, `o.created_at` and `amount`
+
+#### Scenario: A dimension alias spelled like a filled time dimension's field
+- **WHEN** a query with `population: "orders"` has the dimension `orders.status` aliased `created_at`, the time dimension `fill(orders.created_at)` at month, and measures `sum(orders.discount)` aliased `amount`
+- **THEN** it returns `R ∪ F × π(R)`: every status of `R` in every month with an order, keyed `created_at`, `orders.created_at` and `amount`

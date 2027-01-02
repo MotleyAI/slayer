@@ -28,7 +28,7 @@ from slayer.core.semantic_model import (
 )
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import NormalizationWarning, SlayerNormalizationWarning
-from slayer.sql.naming import as_sql_dialect, column_spelling
+from slayer.sql.naming import as_sql_dialect, column_spelling, is_own_column
 from slayer.sql.ossie_dialects import expression_digest, field_translation, source_digest
 from slayer.sql.ossie_source import ossie_source, parse_source, source_table, structured_source, table_identifier
 from slayer.storage.document_extensions import restored_relationship
@@ -276,7 +276,7 @@ def _own_column(name: str, *, target: str) -> str:
 def named_as_unset(expression: Expression | None, *, name: str, target: str) -> Expression | None:
     """``expression``, unset when it is the field's own column: Ossie's spelling of it on ``target``, or the field's
     name as written."""
-    return None if expression in (name, _own_column(name, target=target)) else expression
+    return None if is_own_column(expression, name=name, dialect=as_sql_dialect(target.lower())) else expression
 
 
 def core_field_expression(core: OssieExpression, *, name: str,
