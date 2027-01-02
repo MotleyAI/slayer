@@ -93,6 +93,12 @@ See proposal.md for the symptoms. What shapes the approach, verified on `main` a
     plan attempts read it. A count-based test at small size pins it.
 14. **Dialect entries are tested into a query-backed target.** (codex) A plain and an interval condition carrying an
     entry for the datasource's dialect.
+15. **The metric reader into a keyless query-backed target waits on DEV-2986.** (user) Its associated aggregation
+    drops rows holding a NULL grain value, with or without a condition. Options were a strict xfail against DEV-2986,
+    fixing it here, or declaring a key on the target.
+16. **The engine save's key check reads a fieldless query-backed target from its backing query.** (user) It refused a
+    relationship into one with or without a condition. Options were in scope, a strict xfail against DEV-2980, or
+    testing the storage door only.
 
 ## Risks / Trade-offs
 

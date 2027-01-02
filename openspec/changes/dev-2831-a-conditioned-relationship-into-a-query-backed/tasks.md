@@ -26,6 +26,10 @@ another name for its own (`plan_in_effect`).
 - [ ] 1.9 Each condition is resolved once per statement across several stages and plan attempts (count-based, small).
 - [ ] 1.10 No condition resolver context variable remains: extend the existing law test on engine principle 3 if one
   fits, else a test that `slayer.core.relationship_condition` exports no resolver.
+- [ ] 1.11 Calibration: the metric reader across an interval hop into `tier_qb` hits DEV-2986 (an associated
+  aggregation over a keyless query-backed dataset drops its rows holding a NULL grain value); those cases are strict
+  xfails against it. After section 3, keep the xfail only on the cases that still fail (every case without a range
+  key; a range-keyed case only if its to-one hop still reads by association).
 
 ## 2. One resolution, in the plan
 
@@ -49,6 +53,9 @@ another name for its own (`plan_in_effect`).
   query columns and declared fields; verify 1.6 and 1.4.
 - [ ] 4.2 In storage save validation, check a query-backed dataset's own range keys against its backing query columns
   and declared fields when it holds no output column; verify 1.6.
+- [ ] 4.3 In the engine save's relationship key check (`_validate_relationship_keys`, `slayer/engine/query_engine.py`),
+  read a fieldless query-backed target's key columns from its backing query columns and declared fields, as 4.1 does;
+  verify 1.6's engine-door cases.
 
 ## 5. Docs and gates
 
