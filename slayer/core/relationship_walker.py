@@ -36,7 +36,7 @@ from slayer.core.keys import (
     SPINE_TOKEN, FieldElementFn, FieldKey, FieldSqlKey, FieldTypeFn, Hop, PathToken, ValueKey, anchor_token,
     display_token, source_anchor_path, token_anchor,
 )
-from slayer.core.errors import MissingInstantError
+from slayer.core.errors import MissingInstantError, index_beyond_instant
 from slayer.core.field_expression import Expression
 from slayer.core.models import DatasetField, DatasetRelationship, SlayerDataset, is_key_set_unique, relationship_key_error
 from slayer.core.relationship_condition import IntervalHop, condition_reading, in_condition_binding, interval_hop
@@ -148,7 +148,7 @@ class OrientedRelationship(BaseModel):
     forward: bool = True
     # The condition and an interval hop's instant as the datasource's SQL once resolved, or why it cannot run there.
     native_condition: str | None = None
-    native_instant: str | None = None
+    native_instant: tuple[str, ...] | None = None
     condition_error: InstanceOf[Exception] | None = None
 
     @cached_property
@@ -924,34 +924,47 @@ def _check_instants(
         instant_sources(chain=chain, root=root, datasets_by_name=datasets_by_name)
 
 
-def _reads_as_of(edge: OrientedRelationship) -> bool:
+def _as_of_read(edge: OrientedRelationship) -> frozenset[int]:
+    """Each index ``edge``'s condition reads of the carried instant."""
     if edge.condition is None:
-        return False
+        return frozenset()
     reading = condition_reading(condition=edge.condition, declaring=edge.declaring_dataset,
                                 qualifier=edge.name or (edge.to if edge.forward else edge.source_dataset))
-    return reading is not None and reading.uses_as_of
+    return reading.as_of if reading is not None else frozenset()
+
+
+def _require_instant(edge: OrientedRelationship, *, index: int, values: int | None, source: SlayerDataset) -> None:
+    """Refuse ``edge`` reading ``as_of(index)`` on a path from ``source`` carrying no instant (``values`` ``None``),
+    or one of fewer ``values``."""
+    if values is None:
+        raise MissingInstantError(
+            summary=f"relationship {(edge.name or edge.to)!r} reads as_of(), but its path from "
+                    f"{source.name!r} carries no instant: no earlier hop on it is an interval hop "
+                    f"traversed in its declared direction",
+            suggestion="reach it through an interval hop, whose instant as_of() then reads")
+    if index > values:
+        raise index_beyond_instant(relationship=edge.name or edge.to, index=index, values=values)
 
 
 def instant_sources(
     *, chain: Sequence[OrientedRelationship], root: SlayerDataset, datasets_by_name: Mapping[str, SlayerDataset],
 ) -> list[int | None]:
-    """Per hop of ``chain``, the position of the nearest earlier interval hop whose instant its ``as_of()`` reads
-    (``None`` for a hop reading none); raises ``MissingInstantError`` for a hop reading one on a path that has none."""
+    """Per hop of ``chain``, the position of the nearest earlier interval hop whose instant its ``as_of(n)`` reads
+    (``None`` for a hop reading none); raises ``MissingInstantError`` for a hop reading one on a path that has none,
+    or a value beyond those the instant has."""
     out: list[int | None] = []
     nearest: int | None = None
+    values = 0
     for i, edge in enumerate(chain):
-        reads = _reads_as_of(edge)
-        if reads and nearest is None:
-            source = datasets_by_name.get(chain[0].source_dataset) if chain else None
-            raise MissingInstantError(
-                summary=f"relationship {(edge.name or edge.to)!r} reads as_of(), but its path from "
-                        f"{(source or root).name!r} carries no instant: no earlier hop on it is an interval hop "
-                        f"traversed in its declared direction",
-                suggestion="reach it through an interval hop, whose instant as_of() then reads")
+        reads = _as_of_read(edge)
+        if reads:
+            _require_instant(edge, index=max(reads), values=values if nearest is not None else None,
+                             source=datasets_by_name.get(chain[0].source_dataset) or root)
         out.append(nearest if reads else None)
         target = datasets_by_name.get(edge.to)
-        if target is not None and edge_interval(edge=edge, target_dataset=target) is not None:
-            nearest = i
+        interval = edge_interval(edge=edge, target_dataset=target) if target is not None else None
+        if interval is not None:
+            nearest, values = i, len(interval.instant)
     return out
 
 
