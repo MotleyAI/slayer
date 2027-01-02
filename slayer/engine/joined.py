@@ -356,7 +356,7 @@ def _conditions(relation: JoinedRelation, out: Dict[str, str]) -> Dict[str, str]
     """Each alias's ``ON`` expression, as written, a nested relation's own aliases by their own joins."""
     for step in relation.joins:
         if step.relation is not None:
-            _conditions(step.relation, out)
+            _conditions(relation=step.relation, out=out)
         for alias in step.aliases():
             if step.on is not None:
                 out.setdefault(alias, step.on)
@@ -387,7 +387,7 @@ def _repetition(tree: JoinedTree, *, relation: JoinedRelation, operands: Mapping
     return RowRepetition(aliases=tuple(columns), rules=plain, joins=_written_steps(relation, {}),
                          trusted_rules=tuple(dict.fromkeys((a, by) for a, by, t in rules if t)),
                          padding=tuple(_padding(tree)), keys={a: cell_keys(operands[a]) for a in columns},
-                         conditions=_conditions(relation, {}))
+                         conditions=_conditions(relation=relation, out={}))
 
 
 def _keyed_by(operand: SlayerDataset, *, fields: Mapping[str, List[FrozenSet[str]]]) -> List[Tuple[FrozenSet[str], bool]]:

@@ -20,7 +20,7 @@ from slayer.client.slayer_client import SlayerClient
 from slayer.core.enums import McpFlavor
 from slayer.core.models import DatasourceConfig, SlayerDataset
 from slayer.engine.query_engine import SlayerQueryEngine
-from slayer.engine.slayer_sql import printed_statement, statement_warning
+from slayer.engine.slayer_sql import _renamed_alike, printed_statement, statement_warning
 from slayer.inspect.service import InspectService
 from slayer.osi.exporter import export_osi
 from slayer.osi.importer import import_osi
@@ -413,6 +413,45 @@ async def test_edited_numbered_stages_saved_back_with_their_text_are_refused(bas
     outcome = await save_back("rest", base, monkeypatch, read)
     assert not outcome.ok, outcome.text
     assert stages(await stored(base)) == stages(before)
+
+
+def _joined_held(stage_dimensions: list[Any]) -> list[dict[str, Any]]:
+    """``JOINED``'s stages, its stage's dimensions ``stage_dimensions``."""
+    return [
+        {"name": "sql_stage_1", "population": "emp", "distinct_dimension_values": False,
+         "dimensions": stage_dimensions},
+        {"population": {"dataset": "dept", "alias": "d", "joins": [
+            {"type": "inner", "dataset": "sql_stage_1", "alias": "e", "on": "e.deptno = d.deptno"}]},
+         "dimensions": ["d.dname", "e.job"], "metrics": [{"metric": "max(e.sal)", "alias": "x"}]}]
+
+
+#: Stored stages that ``JOINED`` does not convert to.
+MISMATCHED = {
+    # ``e.job`` reads ``emp.sal`` here, ``emp.job`` in the text.
+    "swapped column names": _joined_held([{"field": "emp.deptno", "alias": "deptno"},
+                                          {"field": "emp.job", "alias": "sal"},
+                                          {"field": "emp.sal", "alias": "job"}]),
+    "an unaliased stage column": _joined_held([{"field": "emp.deptno", "alias": "deptno"}, "emp.job",
+                                               {"field": "emp.sal", "alias": "sal"}]),
+}
+
+
+@pytest.mark.parametrize("name", MISMATCHED)
+async def test_stages_the_text_does_not_convert_to_are_shown_with_a_warning(base: Path, name: str) -> None:
+    await statement_dataset(base, JOINED)
+    dataset = await stored(base)
+    fresh = dataset.model_dump(mode="json", exclude_none=True, exclude={"fields", "primary_key"})
+    held = SlayerDataset.model_validate({**fresh, "source_queries": MISMATCHED[name]})
+    await open_store(base).save_dataset(held, _validate=False)
+    _, payload = await inspect_dataset(base)
+    assert statement_warnings(payload["warnings"]) != []
+
+
+def test_a_variable_value_is_compared_as_written() -> None:
+    def stages(column: str) -> list[dict[str, Any]]:
+        return [{"name": "s", "population": "emp", "dimensions": [{"field": "emp.job", "alias": column}]},
+                {"population": "s", "dimensions": [f"s.{column}"], "variables": {"v": column}}]
+    assert not _renamed_alike(held=stages("_1"), fresh=stages("job"))
 
 
 async def test_a_text_alone_is_saved_as_its_statement(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:

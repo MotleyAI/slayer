@@ -6,10 +6,11 @@ measure` where `T` is the metric's type; a query-backed dataset is such a relati
 fields the columns of its final stage and its measure columns the metrics it declares
 (`queries/query-backed-inline`). A model-scoped metric SHALL NOT be a column of any relation. A
 subquery or CTE SHALL have one column per select item, named as `lang/result-names` names it; a select item
-that carries or defines a measure SHALL be a measure column, and every other item a field. A CTE whose own query
-carries `native_names = TRUE` SHALL instead have the columns of its stage's native result, named as a later native
-stage reads them (`lang/extensions`). Two columns of one subquery with the same name SHALL make a reference to that
-name fail as ambiguous.
+that carries or defines a measure SHALL be a measure column, and every other item a field. Under `slayer`, a column
+of a CTE SHALL also be read by the name a later stage of a JSON query reads it by (`queries/references`), where the
+CTE has no column of that name. Under `slayer`, unaliased select items of a CTE that share a column name SHALL each
+be named as a later stage of a JSON query reads it (`queries/references`), so no two share a name. Otherwise, two
+columns of one subquery with the same name SHALL make a reference to that name fail as ambiguous.
 A stage the statement converts a subquery, a CTE or a set operation to SHALL name each column the statement names by
 that name: a select item's by its `lang/result-names` name, a set operation's by its first input's
 (`lang/set-operations`). Only a column whose name cannot be a stage column's SHALL take a generated name: one of two
@@ -32,8 +33,12 @@ rank, a hidden sort key) is outside this rule. Naming a column SHALL change no r
 - **THEN** it returns `(10, 1300.00)`, `(20, 1900.00)`, `(30, 950.00)`
 
 #### Scenario: A native-named CTE column
-- **WHEN** `WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1 WITH (native_names = TRUE)) SELECT s.deptno, s.sal_sum FROM s ORDER BY 1` runs under `slayer`
+- **WHEN** `WITH s AS (SELECT emp.deptno, sum(emp.sal) FROM scott_model.emp GROUP BY 1) SELECT s.deptno, s.sal_sum FROM s ORDER BY 1` runs under `slayer`, with no setting
 - **THEN** it returns `(10, 8750.00)`, `(20, 10875.00)`, `(30, 9400.00)`
+
+#### Scenario: Unaliased CTE items sharing a column name
+- **WHEN** `orders` relates many-to-one to `customers`, and `WITH s AS (SELECT orders.id, customers.id FROM orders GROUP BY 1, 2) SELECT s.id, s.customers__id FROM s ORDER BY 1` runs under `slayer`
+- **THEN** it returns the rows of the JSON stage list whose stage `s` has dimensions `orders.id` and `customers.id` and whose final query reads `s.id` and `s.customers__id`
 
 #### Scenario: A joined subquery's stage keeps its column names
 - **WHEN** `SELECT d.dname, e.job, sum(e.sal) AS x FROM scott_model.dept d JOIN (SELECT deptno, job, sal FROM scott_model.emp) e ON e.deptno = d.deptno GROUP BY 1, 2` is converted

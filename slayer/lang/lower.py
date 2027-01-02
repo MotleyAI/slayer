@@ -1699,9 +1699,13 @@ class _SelectLowering:
         out: Dict[str, str] = {}
         for alias in dict.fromkeys(aliases):
             clash = alias.casefold() in {n.casefold() for n in out.values()}
-            out[alias] = alias if is_regular_name(alias) and not clash else _alias_from(alias, taken=taken)
+            out[alias] = alias if self.keeps_alias(alias) and not clash else _alias_from(alias, taken=taken)
             taken.add(out[alias].casefold())
         return out
+
+    def keeps_alias(self, alias: str) -> bool:
+        """Whether select alias ``alias`` can name its native entry: a stage's column keeps any name but a dotted one."""
+        return is_regular_name(alias) or (not self.top and "." not in alias)
 
     async def settle_items(self) -> None:
         """Each select item read as the engine reads the names and calls it was asked about."""
@@ -1734,8 +1738,7 @@ class _SelectLowering:
         for item in self.items:
             if item.alias is None:
                 continue
-            valid = is_regular_name(item.alias) or (not self.top and "." not in item.alias)
-            item.generated = not valid or item.alias.casefold() in held
+            item.generated = not self.keeps_alias(item.alias) or item.alias.casefold() in held
             item.native = _alias_from(item.alias, taken=taken) if item.generated else item.alias
             taken.add(item.native.casefold())
             held.add(item.native.casefold())

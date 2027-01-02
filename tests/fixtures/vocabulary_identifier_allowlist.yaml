@@ -428,6 +428,7 @@ carve_outs:
   - {name: stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
   - {name: _stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
   - {name: _named_stage_columns, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
+  - {name: column, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's relation column"}
   - {name: measure_types, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
   - {name: measures, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
   - {name: measure, file: slayer/engine/slayer_sql.py, reason: "Ossie Layer 2's measure column"}
@@ -543,6 +544,7 @@ carve_outs:
   - {name: is_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: _measure_reads, file: slayer/lang/lower.py, reason: "Ossie Layer 2's measure column"}
   - {name: cached_models, file: slayer/lang/lower.py, reason: "Ossie's semantic model (the document)"}
+  - {name: written_column, file: slayer/lang/lower.py, reason: "Ossie Layer 2's relation column"}
   - {name: _reads_a_column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/staged_joins.py, reason: "Ossie Layer 2's relation column"}
@@ -558,6 +560,8 @@ carve_outs:
   - {name: model_metrics, file: slayer/lang/printer.py, reason: "Ossie's semantic model (the document)"}
   - {name: _correlation_columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
   - {name: columns, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _added_column, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
+  - {name: _generated_column, file: slayer/lang/remedies.py, reason: "Ossie Layer 2's relation column"}
   - {name: IsColumn, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: _column_name, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}
   - {name: column, file: slayer/lang/staging.py, reason: "Ossie Layer 2's relation column"}

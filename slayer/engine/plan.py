@@ -36,7 +36,7 @@ from slayer.core.syntax import DottedRef, canonical_metric_text, text_paths
 from slayer.core.time_spine import is_spine_query, query_host
 from slayer.core.time_zones import wall_clock
 from slayer.core.scope import (
-    StageDisplay, StageSchema, collect_metric_reads, collect_stale_spellings, stale_spelling_stage,
+    StageDisplay, StageField, StageSchema, collect_metric_reads, collect_stale_spellings, stale_spelling_stage,
 )
 from slayer.engine.compile import compile_query, row_supply
 from slayer.engine.compile import stages as compile_stages
@@ -210,6 +210,11 @@ def _declarations_resolved(
     return bundle.model_copy(update={
         "population": None if population is None else done.get(population.name, population),
         "referenced_datasets": [done.get(d.name, d) for d in bundle.referenced_datasets]})
+
+
+def _unjoined_written_names(fields: Sequence[StageField]) -> Dict[str, str]:
+    """Each field written with no alias, by its written name."""
+    return {f.name: f.written[1] for f in fields if f.written is not None and f.written[0] is None}
 
 
 def _has_hops(query: SlayerQuery) -> bool:
@@ -497,7 +502,7 @@ class _StagePlanner:
                                        alias=f.name) for f in fields],
             order=query.order, limit=query.limit, offset=query.offset,
         ).model_copy(update={"name": query.name})  # a minted identity bypasses the name validator
-        wrapper.written_names.update({f.name: f.written[1] for f in fields if f.written is not None and f.written[0] is None})
+        wrapper.written_names.update(_unjoined_written_names(fields))
         self.plan_stage(wrapper, chain=chain, stage_dataset=None, owner=owner)
         set_relation = PlannedSetRelation(
             name=relation, operation=query.operation, all=query.all, columns=[f.name for f in fields], types=types,

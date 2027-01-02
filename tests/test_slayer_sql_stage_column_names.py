@@ -187,7 +187,8 @@ def _golden() -> dict[str, Any]:
 @pytest.mark.parametrize("name", STATEMENTS)
 async def test_a_statement_returns_the_rows_and_names_it_returned(scott: SlayerQueryEngine, name: str) -> None:
     response = await run(scott, STATEMENTS[name])
-    assert {"columns": list(response.columns), "rows": plain_rows(response)} == _golden()[name]
+    got = {"columns": list(response.columns), "rows": plain_rows(response)}
+    assert got == _golden()[name]
 
 
 @MODULE_LOOP
@@ -207,8 +208,27 @@ async def test_an_operand_ordered_by_a_quoted_name_reads_as_any_other(scott: Sla
     assert plain_rows(await run(scott, ORDERED.format(name))) == plain_rows(await run(scott, ORDERED.format("s")))
 
 
+#: A stage column's alias ``{0}`` read again: by its own select, by ``WHERE``, by ``HAVING``, inside a joined subquery.
+ALIAS_READ = {
+    "in its select": ("WITH c AS (SELECT sal AS {0}, {0} + 1 AS adjusted FROM scott_model.emp) "
+                      "SELECT c.adjusted FROM c ORDER BY 1"),
+    "in WHERE": "WITH c AS (SELECT empno, sal AS {0} FROM scott_model.emp WHERE {0} > 2900) SELECT c.empno FROM c ORDER BY 1",
+    "in HAVING": ("WITH c AS (SELECT job, sum(sal) AS {0} FROM scott_model.emp GROUP BY 1 HAVING {0} > 6000) "
+                  "SELECT c.job FROM c ORDER BY 1"),
+    "a joined subquery": ("SELECT d.dname, e.{0} FROM scott_model.dept d JOIN (SELECT deptno, sal AS {0} "
+                          "FROM scott_model.emp WHERE {0} > 2900) e ON e.deptno = d.deptno ORDER BY 1, 2"),
+}
+
+
 @MODULE_LOOP
-@pytest.mark.parametrize("held", [HELD, HELD_BESIDE_ITS_NAME], ids=["alone", "beside a column of its name"])
+@pytest.mark.parametrize("name", ALIAS_READ)
+async def test_an_alias_with_a_space_is_read_as_any_other(scott: SlayerQueryEngine, name: str) -> None:
+    got = plain_rows(await run(scott, ALIAS_READ[name].format('"base pay"')))
+    assert got == plain_rows(await run(scott, ALIAS_READ[name].format("base_pay")))
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("held",[HELD, HELD_BESIDE_ITS_NAME], ids=["alone", "beside a column of its name"])
 async def test_a_carried_measure_counts_its_rows(scott: SlayerQueryEngine, held: str) -> None:
     assert plain_rows(await run(scott, held)) == [["ACCOUNTING", 8750.0], ["RESEARCH", 10875.0], ["SALES", 9400.0]]
 

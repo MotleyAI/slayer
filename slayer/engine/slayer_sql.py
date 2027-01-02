@@ -533,7 +533,7 @@ async def statement_mismatch(engine: "SlayerQueryEngine", text: str, stored: Seq
         held = await as_stored(engine, stored, dataset=dataset, data_source=data_source)
     except (ValueError, LookupError):
         held = [query_list_entry(q) for q in stored]
-    return None if _renamed_alike(_dumped(held), _dumped(fresh)) else "converts to a different query"
+    return None if _renamed_alike(held=_dumped(held), fresh=_dumped(fresh)) else "converts to a different query"
 
 
 #: A native query's entry lists, each entry naming one column of its stage.
@@ -569,15 +569,24 @@ def _renamed_alike(held: List[Dict[str, Any]], fresh: List[Dict[str, Any]]) -> b
             continue
         columns[f["name"]] = {he["alias"]: fe["alias"] for listed in _ENTRY_LISTS
                               for he, fe in zip(h.get(listed) or [], f.get(listed) or [])
-                              if he.get("alias") is not None and fe.get("alias") is not None}
+                              if _aliased(he) and _aliased(fe)}
     if not all(_one_to_one(m) for m in (stages, *columns.values())):
         return False
     renaming = _Renaming(stages=stages, columns=columns)
     return all(_alike(h, f, renaming=renaming, query=f, path=()) for h, f in zip(held, fresh))
 
 
+def _aliased(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("alias") is not None
+
+
 def _one_to_one(mapping: Mapping[str, str]) -> bool:
     return len(set(mapping.values())) == len(mapping)
+
+
+#: The keys whose string values are native expressions, which may name a stage or a stage column.
+_EXPRESSION_KEYS = frozenset({*_ENTRY_LISTS, "field", "metric", "filters", "main_time_dimension", "raw_expression",
+                              "on", "unnest", "using", "order"})
 
 
 def _alike(held: Any, fresh: Any, *, renaming: _Renaming, query: Dict[str, Any], path: tuple[str, ...]) -> bool:
@@ -588,13 +597,15 @@ def _alike(held: Any, fresh: Any, *, renaming: _Renaming, query: Dict[str, Any],
     if isinstance(held, list) and isinstance(fresh, list):
         return len(held) == len(fresh) and all(
             _alike(h, f, renaming=renaming, query=query, path=path) for h, f in zip(held, fresh))
-    if held == fresh or not isinstance(held, str) or not isinstance(fresh, str):
+    if not isinstance(held, str) or not isinstance(fresh, str) or path[:1] == ("variables",):
         return held == fresh
     if path[-1:] in (("name",), ("inputs",), ("dataset",)) or path == ("population",):
-        return renaming.stages.get(held) == fresh
+        return renaming.stage(held) == fresh
     if path[-1:] == ("alias",) and path[0] in _ENTRY_LISTS and query.get("name"):
-        return renaming.column(query["name"], held) == fresh
-    return _expression_alike(held, fresh, renaming=renaming, query=query)
+        return renaming.column(relation=query["name"], name=held) == fresh
+    if path[-1:] and path[-1] in _EXPRESSION_KEYS:
+        return _expression_alike(held, fresh, renaming=renaming, query=query)
+    return held == fresh
 
 
 def _expression_alike(held: str, fresh: str, *, renaming: _Renaming, query: Dict[str, Any]) -> bool:
@@ -602,19 +613,19 @@ def _expression_alike(held: str, fresh: str, *, renaming: _Renaming, query: Dict
     try:
         held_tree, fresh_tree = parse_expr(held), parse_expr(fresh)
     except ValueError:
-        return False
+        return held == fresh
     relations = _relations(query.get("population"), into={})
     own = _own_relation(query)
 
     def renamed(ref: Any) -> Any:
         if isinstance(ref, Ref):
-            return ref.model_copy(update={"name": renaming.column(own, ref.name)})
+            return ref.model_copy(update={"name": renaming.column(relation=own, name=ref.name)})
         head = renaming.stage(ref.parts[0])
         if len(ref.parts) != 2:
             return ref.model_copy(update={"parts": (head, *ref.parts[1:])})
-        leaf = renaming.column(relations[head] if head in relations else head, ref.parts[1])
+        leaf = renaming.column(relation=relations[head] if head in relations else head, name=ref.parts[1])
         return ref.model_copy(update={"parts": (head, leaf), "quoted_parts": (ref.quoted_at(0), False)})
-    return canonical_metric_text(map_refs(held_tree, renamed)) == canonical_metric_text(fresh_tree)
+    return canonical_metric_text(map_refs(node=held_tree, fn=renamed)) == canonical_metric_text(fresh_tree)
 
 
 def _own_relation(query: Dict[str, Any]) -> Optional[str]:
