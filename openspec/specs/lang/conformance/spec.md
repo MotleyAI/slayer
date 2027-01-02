@@ -33,7 +33,8 @@ that is a model-scoped metric SHALL be read as a native query reads it.
 
 ### Requirement: The default conformance groups by what the select list leaves ungrouped
 Under `slayer`, in an aggregated statement, a select item that holds no aggregate, `AGG` call or measure, reads a
-column, and is not a grouping key SHALL become a grouping key, after the keys `GROUP BY` names. A top-level
+column, and is neither a grouping key nor covered by the grouping keys (`A select item covered by the grouping keys
+is one value per group`) SHALL become a grouping key, after the keys `GROUP BY` names. A top-level
 statement with no `GROUP BY` that returns a measure SHALL therefore be aggregated and grouped by its other select
 items. A select item that reads no column SHALL be a constant in every row and never a grouping key
 (`lang/measures`).
@@ -177,8 +178,9 @@ database is read:
 - a measure column as an operand of a scalar operator or function, in `WHERE`, in `HAVING` or in `ORDER BY`
   (R1), with the hint to write `AGG(m)`;
 - a bare measure in the select list of an aggregated statement (§7.2), with the hint to write `AGG(m)`;
-- a select item of an aggregated statement that holds no aggregate, reads a column and is not a grouping key, with
-  the hint to add it to `GROUP BY`;
+- a select item of an aggregated statement that reads, outside every aggregate, a column the grouping keys do not
+  cover (`A select item covered by the grouping keys is one value per group`), with the hint to add it to
+  `GROUP BY`;
 - an aggregate or `AGG` call in `WHERE` (§7.3), with the hint to use `HAVING`;
 - an unevaluated measure returned by the outermost statement, `*` over a relation with measures
   included (§13.1);
@@ -268,3 +270,26 @@ Under `slayer`, a `GROUP BY` key written `<relation>.*`, `<relation>` a relation
 #### Scenario: ossie refuses the key
 - **WHEN** the statement of "A statement groups by a relation's rows" runs under `ossie`
 - **THEN** it fails with a typed error naming the `<relation>.*` grouping key and the `GROUP BY` clause
+
+### Requirement: A select item covered by the grouping keys is one value per group
+In a `SELECT` with a `GROUP BY`, a column read outside every aggregate SHALL be covered when it sits inside an
+expression equal to a grouping key, the key itself included; two expressions are equal when they read the same
+columns through the same operators and functions, as bound. A select item all of whose columns outside its
+aggregates are covered SHALL be one value per group under every conformance: it SHALL add no grouping key and SHALL
+be refused by none. A key naming a relation's rows (`<relation>.*`) SHALL cover only itself.
+
+#### Scenario: A scalar over a grouping expression
+- **WHEN** `SELECT upper(orders.status), count(*) AS n, coalesce(upper(orders.status), upper(orders.status)) AS r FROM orders GROUP BY 1` runs under `slayer` and under `ossie`
+- **THEN** under both it returns one row per `upper(orders.status)`, and it converts to a query whose one dimension is `upper(orders.status)` and whose metrics are `n` and `r`
+
+#### Scenario: A covered field beside an aggregate
+- **WHEN** `SELECT upper(orders.status), sum(orders.amount) + length(upper(orders.status)) AS t FROM orders GROUP BY 1` runs under `ossie`
+- **THEN** it returns the rows it returns under `slayer`
+
+#### Scenario: A date_trunc key and a filled key
+- **WHEN** `SELECT date_trunc('month', orders.ordered_at) AS m, count(*) AS n, coalesce(date_trunc('month', orders.ordered_at), date_trunc('month', orders.ordered_at)) AS r FROM orders GROUP BY 1` runs under `slayer` and under `ossie`, and `SELECT orders.status, count(orders.*) AS n, upper(orders.status) AS u FROM orders GROUP BY orders.status WITH FILL` under `slayer`
+- **THEN** each returns one row per key, `r` and `u` being metrics of the converted query
+
+#### Scenario: A column outside every key
+- **WHEN** `SELECT upper(orders.status), lower(orders.status) AS l, count(*) AS n FROM orders GROUP BY 1` runs under `slayer` and under `ossie`, and `SELECT count(orders.*) AS n, orders.status AS s FROM orders GROUP BY orders.*` under `slayer`
+- **THEN** under `slayer` `l` and `s` become grouping keys, and under `ossie` the first fails naming `lower(orders.status)` with the hint to add it to `GROUP BY`
