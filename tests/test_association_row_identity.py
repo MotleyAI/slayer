@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from slayer.core.errors import UnresolvableDimensionRelationshipError
+from slayer.core.errors import AmbiguousRelationshipPathError
 from slayer.core.models import SlayerDataset
 from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine, SlayerResponse
@@ -188,19 +188,22 @@ async def test_an_alias_whose_operand_is_the_stage(backend: str) -> None:
     assert got == {"Ann": (2, 2), "Bob": (1, 1)}
 
 
-@pytest.mark.xfail(strict=True, raises=UnresolvableDimensionRelationshipError,
-                   reason="DEV-2985: a hop from an alias into a query-backed dataset does not resolve")
-async def test_a_hop_from_an_alias_into_a_query_backed_dataset(backend: str) -> None:
-    def through(edge: str) -> dict[str, Any]:
-        return {"population": joined("customers", "c", join("inner", "orders", "o", on="o.customer_id = c.id")),
-                "dimensions": ["c.name"],
-                "metrics": [_m(f"count(o.{edge}.tier)", "n"), _m(f"count(o.{edge}.*)", "rows")]}
+def _through(edge: str) -> dict[str, Any]:
+    return {"population": joined("customers", "c", join("inner", "orders", "o", on="o.customer_id = c.id")),
+            "dimensions": ["c.name"],
+            "metrics": [_m(f"count(o.{edge}.tier)", "n"), _m(f"count(o.{edge}.*)", "rows")]}
 
+
+async def test_a_hop_from_an_alias_into_a_query_backed_dataset(backend: str) -> None:
     async with _engine(backend) as eng:
-        over_qb = await _counts(eng, through("tiers_qb"), "c.name")
-        over_table = await _counts(eng, through("tiers"), "c.name")
-    assert over_qb == COUNTS
-    assert over_table == COUNTS
+        assert await _counts(eng, _through("tiers_qb"), "c.name") == COUNTS
+
+
+@pytest.mark.xfail(strict=True, raises=AmbiguousRelationshipPathError,
+                   reason="DEV-2847: the hop back into alias o cannot name one of orders' three edges to tier_history")
+async def test_a_hop_from_an_alias_over_one_of_parallel_edges(backend: str) -> None:
+    async with _engine(backend) as eng:
+        assert await _counts(eng, _through("tiers"), "c.name") == COUNTS
 
 
 # --------------------------------------------------------------------------- #

@@ -60,7 +60,7 @@ last two on `customer_id`.
 #### Scenario: A hop from an alias into a query-backed dataset
 - **WHEN** `customers c` is `inner`-joined to `orders o` on `o.customer_id = c.id`, selecting
   `count(o.tiers_qb.tier)` and `count(o.tiers_qb.*)` by `c.name`
-- **THEN** it returns Ann 2, 2; Bob 1, 1; Cy 0, 0 — the values of the same query over `o.tiers`
+- **THEN** it returns Ann 2, 2; Bob 1, 1; Cy 0, 0
 
 #### Scenario: A windowed association over a grain holding NULLs
 - **WHEN** a query over `orders` selects `count(orders.tiers_qb.*, window='2y')` by `orders.customer.name` and the

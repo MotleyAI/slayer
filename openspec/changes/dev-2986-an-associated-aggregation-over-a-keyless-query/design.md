@@ -26,8 +26,9 @@ Probes on `main` at `f9d54794a` (DuckDB and SQLite, seed `tests/_conditioned_fix
   orders, dimensions: [orders.account_id], metrics: [count(orders.customer.s.*)]}]` returns 1, 1, 0 for 2, 3, 1.
 - An alias whose operand is `tier_qb` or the stage already returns Ann 2, Bob 1 (a joined alias is numbered by a
   `DENSE_RANK` over its identity).
-- A hop from an alias into a query-backed dataset (`o.tiers_qb.tier`, `o` an alias of `orders`) is refused on `main`
-  with `UnresolvableDimensionRelationshipError` ("hop ... does not resolve from dataset 'o'"): DEV-2985.
+- A hop from an alias into a query-backed dataset (`o.tiers_qb.tier`, `o` an alias of `orders`) resolves since DEV-2985
+  and returns the short counts on `main`. The same hop over one of `orders`' three parallel edges to `tier_history`
+  (`o.tiers`) is refused as ambiguous: DEV-2847.
 - A single-field grain's NULL row cannot be reached over an equality relationship on that field (NULL never joins), so
   the single-field scenario pins the values and the absence of numbering, not a NULL row.
 
@@ -45,7 +46,7 @@ engine P5 (stages compose only through schemas); system P4 (SQL built as AST).
 
 - How a stage declares its grain: unchanged.
 - Joined aliases' identity and the windowed association path: unchanged.
-- The alias hop into a query-backed dataset: DEV-2985's, verified here only by a strict xfail.
+- A hop from an alias over one of several parallel edges: DEV-2847's, verified here only by a strict xfail.
 - Rows sharing one declared key (data violating the declaration): they merge as they do today for a non-NULL key.
 
 ## Decisions
@@ -59,8 +60,9 @@ engine P5 (stages compose only through schemas); system P4 (SQL built as AST).
    per-query row number, so single-field and composite grains behave alike and a single-field-grain stage is no longer
    numbered. Alternative: leave single-field grains numbered and only remove the filters — correct values, two routes
    for no semantic reason. `(user)`
-4. **The alias-hop scenario is a strict xfail against DEV-2985**, and the alias shapes writable today are ordinary
-   passing tests. Alternatives: narrow the scenario to the writable shapes only; treat DEV-2985 as in scope. `(user)`
+4. **The alias-hop scenario asserts its values over `o.tiers_qb`; the same hop over `o.tiers` is a strict xfail
+   against DEV-2847**, and the other alias shapes are ordinary passing tests. Alternatives: treat DEV-2847 as in scope;
+   compare against a single-edge table (`o.tiers_pk`). `(user)`
 5. **Axiom 8 wording:** "associate (the default: per-cell aggregation over the distinct associated home rows, told
    apart by the home's row identity (Axiom 5), a keyless home's by a per-query row number)", with the added tag
    `[enforced: test:tests/test_association_row_identity.py]`. `(user, approved wording)`

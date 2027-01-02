@@ -10,8 +10,9 @@
   scenario with its stated values. Verify the test returns 1, 1, 0 on `main`.
 - [x] 1.3 The single-field scenario asserts the values and that the emitted SQL numbers no rows (no `ROW_NUMBER`);
   verify it fails on `main` on the numbering.
-- [x] 1.4 The alias-hop scenario is `xfail(strict=True, raises=UnresolvableDimensionRelationshipError)` with the
-  forward pointer to DEV-2985 in its reason; verify it xfails.
+- [x] 1.4 The alias-hop scenario asserts its values over `o.tiers_qb`; the `o.tiers` twin is
+  `xfail(strict=True, raises=AmbiguousRelationshipPathError)` with the forward pointer to DEV-2847 in its reason;
+  verify it xfails.
 - [x] 1.5 The empty-list scenario reuses the contractors seed of `tests/test_dev2367_list_elements_across_joins.py`;
   verify it passes on `main`.
 
