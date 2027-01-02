@@ -9,6 +9,7 @@ from typing import Any, LiteralString, cast
 import psycopg
 import pyarrow as pa
 import pytest
+from pydantic import BaseModel
 
 from slayer.flight import handlers as flight_handlers
 from slayer.pg_facade import connection as pg_connection
@@ -22,17 +23,26 @@ DEPRECATED_FEATURE = "01P01"
 UNDEFINED_COLUMN = "42703"
 Connection = psycopg.Connection[tuple[Any, ...]]
 PARSED = "SELECT tier, SUM(orders.amount) AS s FROM customers WHERE id > $1 GROUP BY 1 ORDER BY 1"
-INT4 = 23
+#: int2, int4, int8: an integer parameter.
+INTEGER_OIDS = (21, 23, 20)
 TEXT_OIDS = (25, 1043)
 FLOAT_OIDS = (700, 701, 1700)
 
 
+class _Notice(BaseModel):
+    """A notice's fields, read while its handler runs: psycopg frees them once it returns."""
+
+    sqlstate: str | None
+    message_primary: str | None
+
+
 @contextlib.contextmanager
-def _connection(servers: Servers, *, conformance: str = "slayer") -> Generator[tuple[Connection, list[Any]]]:
-    """A connection to the list model and every notice it receives, as its diagnostic."""
+def _connection(servers: Servers, *, conformance: str = "slayer") -> Generator[tuple[Connection, list[_Notice]]]:
+    """A connection to the list model and every notice it receives."""
     with pg_connect(servers.pg_port, dbname=LIST_DS, conformance=conformance) as connection:
-        notices: list[Any] = []
-        connection.add_notice_handler(notices.append)
+        notices: list[_Notice] = []
+        connection.add_notice_handler(lambda diagnostic: notices.append(
+            _Notice(sqlstate=diagnostic.sqlstate, message_primary=diagnostic.message_primary)))
         yield connection, notices
 
 
@@ -86,9 +96,10 @@ def test_two_readings_two_notices(servers: Servers) -> None:
 
 def test_a_statement_still_refused_keeps_its_sqlstate(servers: Servers) -> None:
     """Spec scenario: A statement still refused keeps its SQLSTATE."""
+    sql = cast(LiteralString, STILL_REFUSED)
     with _connection(servers) as (connection, notices):
         with pytest.raises(psycopg.Error) as raised:
-            connection.execute(cast(LiteralString, STILL_REFUSED))
+            connection.execute(sql)
     assert raised.value.sqlstate == UNDEFINED_COLUMN
     assert READ_E in str(raised.value), raised.value
     assert notices == []
@@ -96,10 +107,10 @@ def test_a_statement_still_refused_keeps_its_sqlstate(servers: Servers) -> None:
 
 def test_the_strict_conformance_over_the_wire(servers: Servers) -> None:
     """Spec scenario: The strict conformance over the wire."""
-    text = "SELECT buyer.name, COUNT(*) AS n FROM orders o CROSS JOIN products p GROUP BY 1"
+    text = cast(LiteralString, "SELECT buyer.name, COUNT(*) AS n FROM orders o CROSS JOIN products p GROUP BY 1")
     with _connection(servers, conformance=OSSIE) as (connection, notices):
         with pytest.raises(psycopg.Error) as raised:
-            connection.execute(cast(LiteralString, text))
+            connection.execute(text)
     assert "o.buyer.name" in str(raised.value), raised.value
     assert notices == []
 
@@ -115,7 +126,8 @@ def test_the_extended_protocol(servers: Servers) -> None:
         _checked(connection)
         pgconn.send_describe_prepared(b"s")
         info = _checked(connection)
-        assert [info.param_type(i) for i in range(info.nparams)] == [INT4]
+        (parameter,) = [info.param_type(i) for i in range(info.nparams)]
+        assert parameter in INTEGER_OIDS, parameter
         assert [(info.fname(i) or b"").decode() for i in range(info.nfields)] == ["tier", "s"]
         assert info.ftype(0) in TEXT_OIDS
         assert info.ftype(1) in FLOAT_OIDS

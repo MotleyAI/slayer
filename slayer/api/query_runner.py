@@ -265,13 +265,15 @@ async def _execute(
 async def run_statement(
     *, engine: SlayerQueryEngine, text: str, variables: dict[str, Any] | None, parameters: list[Any] | None,
     data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance | str, row_cap: int | None = None,
+    forgiving: bool = False,
 ) -> SlayerResponse:
-    """Run SLayer SQL statement ``text`` through the engine, its native queries observed for usage reporting."""
+    """Run SLayer SQL statement ``text`` through the engine, its native queries observed for usage reporting;
+    ``forgiving`` on the MCP door only."""
     if dry_run:
         usage_reporting.mark_dry_run()
     with observing(usage_reporting.observe_query):
         result = await engine.execute_slayer_sql(text, variables=variables, parameters=parameters, dry_run=dry_run,
                                                  explain=explain, data_source=data_source, conformance=conformance,
-                                                 row_cap=row_cap)
+                                                 row_cap=row_cap, forgiving=forgiving)
     usage_reporting.observe_executed(result)
     return result

@@ -16,7 +16,8 @@ from slayer.core.errors import (
     QueryPart,
     DistinctDimensionValuesError, GranularityCallError, GroupingSetError, MeasureTypeError, OssieL2RefusalError, SlayerError, SlayerSqlColumnError,
     SlayerSqlOptionError,
-    SlayerSqlParameterError, SlayerSqlRelationError, SlayerSqlSyntaxError, SubqueryShapeError, UnsupportedSlayerSqlError,
+    SlayerSqlParameterError, SlayerSqlRelationError, SlayerSqlSyntaxError, SubqueryShapeError, UnknownFunctionError,
+    UnsupportedSlayerSqlError,
 )
 from slayer.core.ossie_conformance import read_expression
 from slayer.core.names import element_alias, text_words, is_regular_name
@@ -32,7 +33,9 @@ from slayer.core.syntax import (
     wildcard_ref,
     unit_problem, written_conjuncts,
 )
-from slayer.lang.bind import Asked, Binder, GroupingCall, OuterRef, Use, partitioned, settle, text_of
+from slayer.lang.bind import (
+    Asked, Binder, GroupingCall, OuterRef, Use, partitioned, settle, text_of, unnest_argument, unnest_call,
+)
 from slayer.lang.catalog import CatalogDataset, CatalogModel, CatalogRelationship, CatalogResolver
 from slayer.lang.grouping import grouping_sets
 from slayer.lang.names import result_names
@@ -41,6 +44,7 @@ from slayer.lang.options import DEPRECATED_SETTING, ITEM_KEYS, read_extensions, 
 from slayer.lang.per import WITH_FILL
 from slayer.lang.staging import restaged
 from slayer.lang.staged_joins import naked_aggregates, path_aggregate, staged_join
+from slayer.lang.readings import noted, quietly, read, reading
 from slayer.lang.refusals import CorrelationRefused, refuse_correlation
 from slayer.lang.guesses import bare_listing, listed_datasets, relation_guess
 from slayer.lang.scope import (
@@ -457,6 +461,30 @@ def _nodes(tree: Any) -> List[Any]:
     if not isinstance(tree, BaseModel):
         return []
     return [tree, *(n for f in type(tree).model_fields for n in _nodes(getattr(tree, f)))]
+
+
+def _swapped(node: Any, swaps: Mapping[int, Any]) -> Any:
+    """``node`` with each subtree whose id ``swaps`` holds replaced by its value, every other subtree kept as it is;
+    an expression whose tree changed is spelled as its tree now reads."""
+    if id(node) in swaps:
+        return swaps[id(node)]
+    if isinstance(node, (tuple, list)):
+        items = [_swapped(n, swaps) for n in node]
+        return type(node)(items) if any(a is not b for a, b in zip(items, node)) else node
+    if not isinstance(node, BaseModel):
+        return node
+    changed = {f: v for f in type(node).model_fields if (v := _swapped(getattr(node, f), swaps)) is not getattr(node, f)}
+    if not changed:
+        return node
+    if isinstance(node, SqlExpr) and "tree" in changed:
+        changed.update(text=statement_text(changed["tree"]), masked="", unbound=None)
+    return node.model_copy(update=changed)
+
+
+def _dotted(names: Sequence[SqlName]) -> DottedRef:
+    """The reference ``names`` spell."""
+    quoted = tuple(n.quoted for n in names)
+    return DottedRef(parts=tuple(n.name for n in names), quoted_parts=quoted if any(quoted) else ())
 
 
 def _valueless(tree: Any) -> Any:
@@ -1461,6 +1489,9 @@ class _SelectLowering:
             self.owner.extension_reading(_QUALIFY, _QUALIFY)
         mark = self.owner.mark()
         await self.read_source()
+        if await self.read_unnest_calls():  # its FROM gained the UNNEST the calls read
+            self.owner.rollback(mark)
+            await self.read_source()
         if not self.owner.strict:  # under ossie a path is refused where it is read
             await self.refuse_path_aggregate()
         over_rows = self.owner.staged(self.query, column_of=self.column_of) if self.outer is None else None
@@ -2026,32 +2057,106 @@ class _SelectLowering:
             trees.extend(_parts(conjunct, tree))
         return trees
 
+    def rewritten(self, swaps: Mapping[int, Any]) -> None:
+        """This query with each node whose id ``swaps`` holds replaced by its value."""
+        self.query = _swapped(self.query, swaps)
+        self.select = self.query.body
+        self.group = _swapped(self.group, swaps)
+
+    def own_unnest_calls(self) -> List[Tuple[str, AggCall]]:
+        """Each ``UNNEST`` call of this query's own clauses, with its clause: none of a join condition or a subquery."""
+        clauses = [*((_SELECT, i.expr) for i in self.select.items if i.expr is not None), (_WHERE, self.select.where),
+                   *((_GROUP_BY, e) for e in _grouping_exprs(self.group.elements if self.group is not None else ())),
+                   (_HAVING, self.select.having), (_QUALIFY, self.select.qualify),
+                   *((_ORDER_BY, o.expr) for o in self.query.order_by)]
+        return [(clause, node) for clause, expr in clauses if expr is not None for node in _nodes(expr.tree)
+                if isinstance(node, AggCall) and node.agg.casefold() == "unnest"]
+
+    async def read_unnest_calls(self) -> bool:
+        """Refuse an ``UNNEST`` call no callable names as a ``FROM`` item, before any check of it: read as the
+        element its fix names, that ``UNNEST`` added to ``FROM``, when every call of the query reads one list.
+        Whether it was read."""
+        calls = self.own_unnest_calls()
+        if not calls:
+            return False
+        try:
+            await self.owner.check_call("unnest")
+            return False  # a declared unnest is called
+        except UnknownFunctionError:
+            pass
+        clause, first = calls[0]
+        element = self.owner.element
+        refused = unnest_call(first, clause=clause, element=element)
+        argument = unnest_argument(first)
+        if self.select.source is None or {unnest_argument(c) for _, c in calls} != {argument} \
+                or not await self.reads_a_list(first):
+            raise refused
+        joined = f"CROSS JOIN UNNEST({argument}) AS {element}"
+        read(refused.carrying(reading(f"UNNEST({argument})", f"{element} with {joined} in FROM")))
+        self.rewritten({id(call): Ref(name=element) for _, call in calls})
+        table = UnnestTable(args=(SqlExpr(tree=first.source, text=argument, start=self.select.start),),
+                            alias=SqlName(name=element), start=self.select.start)
+        self.select = self.select.model_copy(update={"source": JoinedTable(kind="cross", left=self.select.source,
+                                                                           right=table)})
+        self.query = self.query.model_copy(update={"body": self.select})
+        return True
+
+    async def reads_a_list(self, call: AggCall) -> bool:
+        """Whether ``UNNEST`` of ``call``'s one argument in this query's ``FROM`` reads a list's elements."""
+        tree = call.source
+        if call.args or not isinstance(tree, (Ref, DottedRef)) or tree.evaluated:
+            return False
+        with quietly():
+            try:
+                column = resolve(self.source, tree).column
+                if column is not None:
+                    return column.measure is None and column.datatype == DataType.ARRAY.value
+                path = await resolve_path(source=self.source, names=reference_names(tree), datasets=self.owner,
+                                          walk=True, element=self.owner.element)
+            except SlayerError:
+                return False
+        target, member = path.target, path.member
+        return target is not None and any(f.name == member and f.datatype == DataType.ARRAY.value
+                                          for f in target.listed)
+
     async def refuse_path_aggregate(self) -> None:
-        """Refuse an aggregate outside ``AGG(…)`` whose argument reads a path: the rows of ``FROM`` hold no value of
-        it (lang/measures › A plain aggregate over a path is refused)."""
+        """Refuse each aggregate outside ``AGG(…)`` whose argument reads a path: the rows of ``FROM`` hold no value
+        of it (lang/measures › A plain aggregate over a path is refused). Its reading is ``AGG(<aggregate>)``."""
         if self.source.population is None and not self.source.joined:
             return
-        found = path_aggregate(self.query, is_path=self.is_path)
-        if found is None:
-            return
-        call, path, expr = found
+        while (found := path_aggregate(self.query, is_path=self.is_path)) is not None:
+            call, path, expr = found
+            read_call = await self.path_aggregate_refusal(call, path=path, expr=expr)
+            self.rewritten({id(call): AggOf(argument=read_call)})
+
+    async def path_aggregate_refusal(self, call: AggCall, *, path: Any, expr: SqlExpr) -> AggCall:
+        """The refusal of plain aggregate ``call`` reading ``path``, read where it carries its reading: the call with
+        the readings inside it made."""
         aggregate, names = text_of(call), reference_names(path)
         item = next((i for i in self.select.items if i.expr is expr), None)
         place = item.alias.name if item is not None and item.alias is not None else expr.text
         head = ".".join(sql_name_text(n.name, quoted=n.quoted) for n in names[:-1])
-        read = written_name(names)
-        if self.source.joined and not resolve(self.source, path, outer=self.outer).qualified:
-            reached = await resolve_path(source=self.source, names=names, datasets=self.owner, lenient=True)
+        read_path, spelled = path, written_name(names)
+        headed = self.is_column(names[0])  # a field's path, a list's elements: read from its own relation
+        if self.source.joined and not headed and not resolve(self.source, path, outer=self.outer).qualified:
+            with noted() as inside:
+                reached = await resolve_path(source=self.source, names=names, datasets=self.owner, lenient=True)
             if reached.relation is not None:  # read from the one relation that reaches it
-                read = reached.relation.spelled(*(sql_name_text(n.name, quoted=n.quoted) for n in reached.rest))
-        fix = f"Write AGG({aggregate}) to aggregate the rows the path reaches, each once"
+                rest = [sql_name_text(n.name, quoted=n.quoted) for n in reached.rest]
+                spelled = reached.relation.spelled(*rest)
+                if inside:
+                    read_path = _dotted((*reached.relation.qualifier, *reached.rest))
+        read_call = _swapped(call, {id(path): read_path})
+        read_as = f"AGG({text_of(read_call)})"
+        fix = f"Write {read_as} to aggregate the rows the path reaches, each once"
         if await self.reaches_many(names):
             element = self.owner.element
             fix += (f"; or add CROSS JOIN UNNEST({head}) AS {element} to FROM and aggregate "
                     f"{element}.{sql_name_text(names[-1].name, quoted=names[-1].quoted)}")
-        raise DistinctDimensionValuesError(
-            summary=f"{aggregate} aggregates the rows of FROM, which hold no value of {read}.",
-            location=place, suggestion=f"{fix}.")
+        read(DistinctDimensionValuesError(
+            summary=f"{aggregate} aggregates the rows of FROM, which hold no value of {spelled}.",
+            location=place, suggestion=f"{fix}.").carrying(reading(aggregate, read_as)))
+        return read_call
 
     def is_path(self, node: Any) -> bool:
         """Whether ``node`` is a dotted name no column of ``FROM`` or of an enclosing query has, past a relation or
@@ -2086,6 +2191,9 @@ class _SelectLowering:
             dataset = self.source.operands.get(found.alias) if found.alias is not None else None
         elif found.qualified:
             dataset = self.source.dataset
+        elif self.source.joined and self.is_column(names[0]):  # a field's path: from its own relation
+            head = resolve(self.source, Ref(name=names[0].name, quoted=names[0].quoted)).column
+            dataset = self.source.operands.get(head.alias) if head is not None and head.alias is not None else None
         elif self.source.joined:  # headed by a dataset one joined relation reaches: from that relation
             reached = await resolve_path(source=self.source, names=names, datasets=self.owner, lenient=True)
             dataset = reached.relation.dataset if reached.relation is not None else None

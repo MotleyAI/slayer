@@ -24,7 +24,8 @@ from slayer.core.models import DatasetField, SlayerDataset
 from slayer.core.ossie_conformance import parse_sql_conformance
 from slayer.core.deprecation import outside_stacklevel
 from slayer.core.warnings import (
-    AbsentValueWarning, ResponseTruncationWarning, SlayerAbsentValueWarning, SlayerWholeListWarning, WholeListWarning,
+    AbsentValueWarning, ReadAsWarning, ResponseTruncationWarning, SlayerAbsentValueWarning, SlayerReadAsWarning,
+    SlayerWholeListWarning, WholeListWarning,
 )
 from slayer.core.query import DatasetExtension, SlayerQuery, query_list_entry
 from slayer.core.relationship_walker import incident_dataset_names, neighbors, unobserved
@@ -44,7 +45,7 @@ from slayer.sql.dialects.base import LIBRARY_FUNCTIONS
 from slayer.storage.document_loading import DocumentLoadFailures
 from slayer.lang import (
     CatalogDataset, CatalogField, CatalogMeasure, CatalogModel, CatalogRelationship, CatalogResolver, Conversion,
-    ADDED_NAMES_KEY, STATEMENT_VALUES_KEY, OutputColumn, convert_statement, in_sql, respelled,
+    ADDED_NAMES_KEY, STATEMENT_VALUES_KEY, OutputColumn, Readings, convert_statement, in_sql, respelled,
     suggested_syntax_error, to_slayer_sql, warning_in_sql, with_defaults,
 )
 
@@ -436,22 +437,32 @@ async def _read(text: str, defaults: Mapping[str, str], *, resolver: CatalogReso
 async def convert(engine: "SlayerQueryEngine", text: str, *, conformance: Any, data_source: Optional[str],
                   parameters: Optional[Sequence[Any]] = None, unbound: bool = False,
                   catalog: Optional[CatalogResolver] = None, defaults: Optional[Mapping[str, str]] = None,
-                  variables: Optional[Mapping[str, Any]] = None) -> Conversion:
+                  variables: Optional[Mapping[str, Any]] = None, forgiving: bool = False) -> Conversion:
     """``text`` read, its positional placeholders bound to ``parameters`` (read as NULL when ``unbound``) and
     lowered under ``conformance`` and the session ``defaults``, its names resolved in ``catalog`` (the engine's
     storage when none is given); refused with a ``SlayerSqlError`` before any database is read. A deprecated
-    conformance spelling adds its warning to the conversion's."""
+    conformance spelling adds its warning to the conversion's; with ``forgiving``, so does each reading made."""
     chosen = parse_sql_conformance(conformance)
     deprecated = chosen.warnings()  # emitted before the statement is read, so a refused statement reports it too
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
     statement = await _read(text, defaults or {}, resolver=resolver, data_source=data_source)
     statement = unbound_positionals(statement) if unbound else bind_positionals(statement, parameters)
+    readings = Readings() if forgiving else None
     with _typed_values():
         conversion = await convert_statement(statement, resolver=resolver, conformance=chosen.conformance,
-                                             data_source=data_source, variables=dict(variables or {}))
-    if not deprecated:
+                                             data_source=data_source, variables=dict(variables or {}),
+                                             readings=readings)
+    made = readings.made() if readings is not None else []
+    for reading in made:
+        _python_warnings.warn(SlayerReadAsWarning(reading), stacklevel=outside_stacklevel())
+    if not deprecated and not made:
         return conversion
-    return conversion.model_copy(update={"warnings": [*conversion.warnings, *deprecated]})
+    return conversion.model_copy(update={"warnings": [*conversion.warnings, *made, *deprecated]})
+
+
+def _read_any(conversion: Conversion) -> bool:
+    """Whether ``conversion`` made a reading."""
+    return any(isinstance(w, ReadAsWarning) for w in conversion.warnings)
 
 
 class StoredStatement(BaseModel):
@@ -604,36 +615,49 @@ async def _typed(engine: "SlayerQueryEngine", conversion: Conversion, *, data_so
 async def describe_slayer_sql(engine: "SlayerQueryEngine", text: str, *, data_source: Optional[str],
                               conformance: Any, catalog: Optional[CatalogResolver] = None,
                               parameter_types: Sequence[Optional[DataType]] = (),
-                              defaults: Optional[Mapping[str, str]] = None) -> List[OutputColumn]:
+                              defaults: Optional[Mapping[str, str]] = None,
+                              forgiving: bool = False) -> List[OutputColumn]:
     """Statement ``text``'s result columns, typed; no database is read and no part of the statement runs. An unbound
     positional placeholder is read as a NULL of its type: the one in ``parameter_types``, else the one the
-    statement gives it, else text."""
+    statement gives it, else text. With ``forgiving``, the columns of the statement as read."""
     chosen = parse_sql_conformance(conformance).conformance
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
     statement = await _read(text, defaults or {}, resolver=resolver, data_source=data_source)
-    inferred = await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source)
+    inferred = await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source,
+                                      forgiving=forgiving)
     types = [given or found or DataType.STRING for given, found in zip(
         [*parameter_types, *[None] * len(inferred)], inferred)]
+    unbound = unbound_positionals(statement, [CAST_TYPES.get(t) for t in types])
+    readings = Readings() if forgiving else None
     with _typed_values():
-        conversion = await convert_statement(
-            unbound_positionals(statement, [CAST_TYPES.get(t) for t in types]), resolver=resolver, conformance=chosen,
-            data_source=data_source)
-    return await _typed(engine, conversion, data_source=data_source)
+        conversion = await convert_statement(unbound, resolver=resolver, conformance=chosen, data_source=data_source,
+                                             readings=readings)
+    try:
+        return await _typed(engine, conversion, data_source=data_source)
+    except SlayerError:
+        if readings is None or not readings.made():
+            raise
+        with _typed_values():  # the statement as written is refused at a reading, or before it
+            await convert_statement(unbound, resolver=resolver, conformance=chosen, data_source=data_source)
+        raise
 
 
 async def describe_slayer_sql_parameters(engine: "SlayerQueryEngine", text: str, *, data_source: Optional[str],
                                          conformance: Any, catalog: Optional[CatalogResolver] = None,
-                                         defaults: Optional[Mapping[str, str]] = None) -> List[Optional[DataType]]:
+                                         defaults: Optional[Mapping[str, str]] = None,
+                                         forgiving: bool = False) -> List[Optional[DataType]]:
     """The datatype of each positional placeholder of ``text``, in order: an integer for a row count, else the type
-    of the value it is compared or combined with; ``None`` where the statement gives it none."""
+    of the value it is compared or combined with; ``None`` where the statement gives it none. With ``forgiving``, of
+    the statement as read."""
     chosen = parse_sql_conformance(conformance).conformance
     resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
     statement = await _read(text, defaults or {}, resolver=resolver, data_source=data_source)
-    return await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source)
+    return await _parameter_types(engine, statement, resolver=resolver, conformance=chosen, data_source=data_source,
+                                  forgiving=forgiving)
 
 
 async def _parameter_types(engine: "SlayerQueryEngine", statement: Any, *, resolver: CatalogResolver, conformance: Any,
-                           data_source: Optional[str]) -> List[Optional[DataType]]:
+                           data_source: Optional[str], forgiving: bool) -> List[Optional[DataType]]:
     chosen = conformance
     uses = positional_uses(statement)
     types: List[Optional[DataType]] = [None] * max((u.number for u in uses), default=0)
@@ -648,7 +672,7 @@ async def _parameter_types(engine: "SlayerQueryEngine", statement: Any, *, resol
             continue
         try:
             conversion = await convert_statement(unbound_positionals(probe), resolver=resolver, conformance=chosen,
-                                                 data_source=data_source)
+                                                 data_source=data_source, readings=Readings() if forgiving else None)
             types[use.number - 1] = (await _typed(engine, conversion, data_source=data_source))[0].datatype
         except ValueError:  # SlayerError included: the operand does not stand alone, the placeholder stays untyped
             continue
@@ -697,12 +721,31 @@ async def execute_slayer_sql(engine: "SlayerQueryEngine", text: str, *, variable
                              data_source: Optional[str], conformance: Any,
                              catalog: Optional[CatalogResolver] = None,
                              observe: Optional[Observer] = None, defaults: Optional[Mapping[str, str]] = None,
-                             row_cap: Optional[int] = None) -> "SlayerResponse":
+                             row_cap: Optional[int] = None, forgiving: bool = False) -> "SlayerResponse":
     """Run statement ``text`` as its native query; the response carries the statement's result columns. Its names
     resolve in ``catalog`` (the engine's storage when none is given), ``observe`` (else the ``observing`` one) is
-    handed the native queries before they run, and ``row_cap`` bounds the rows of a statement whose final query sets no row limit."""
-    conversion = await convert(engine, text, conformance=conformance, data_source=data_source, parameters=parameters,
-                               catalog=catalog, defaults=defaults, variables=variables)
+    handed the native queries before they run, and ``row_cap`` bounds the rows of a statement whose final query sets
+    no row limit. With ``forgiving`` a refusal carrying a reading is read (``lang/readings``)."""
+    resolver = catalog if catalog is not None else StorageCatalog(engine.storage, engine=engine)
+
+    async def converted(*, forgive: bool) -> Conversion:
+        return await convert(engine, text, conformance=conformance, data_source=data_source, parameters=parameters,
+                             catalog=resolver, defaults=defaults, variables=variables, forgiving=forgive)
+
+    conversion = await converted(forgive=forgiving)
+    try:
+        return await _executed(engine, conversion, variables=variables, dry_run=dry_run, explain=explain,
+                               data_source=data_source, observe=observe, row_cap=row_cap)
+    except SlayerError:
+        if not _read_any(conversion):
+            raise
+        await converted(forgive=False)  # the statement as written is refused at a reading, or before it
+        raise
+
+
+async def _executed(engine: "SlayerQueryEngine", conversion: Conversion, *, variables: Optional[Dict[str, Any]],
+                    dry_run: bool, explain: bool, data_source: Optional[str], observe: Optional[Observer],
+                    row_cap: Optional[int]) -> "SlayerResponse":
     cap = _capped(conversion, row_cap)
     if conversion.rows is not None:
         answered = engine.rows_response(conversion.rows, columns={

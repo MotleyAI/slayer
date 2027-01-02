@@ -29,37 +29,37 @@
 
 ## 3. Core
 
-- [ ] 3.1 The reading and the `read_as` warning payload in `slayer/core/warnings.py`, in `AnySlayerWarning`, with its
+- [x] 3.1 The reading and the `read_as` warning payload in `slayer/core/warnings.py`, in `AnySlayerWarning`, with its
       Python warning class; 2.7 passes
-- [ ] 3.2 A statement refusal carries an optional reading (`slayer/core/errors.py`), its fix stating the rewrite
+- [x] 3.2 A statement refusal carries an optional reading (`slayer/core/errors.py`), its fix stating the rewrite
 
 ## 4. Lowering
 
-- [ ] 4.1 One function forks between refusing and reading: given an error and its reading, it records the reading and
+- [x] 4.1 One function forks between refusing and reading: given an error and its reading, it records the reading and
       returns what the caller goes on with under `forgiving`, else raises; no refusal site tests `forgiving` itself
-- [ ] 4.2 The `UNNEST` call is refused as a call, its argument as written, before the query is restated over a join's
+- [x] 4.2 The `UNNEST` call is refused as a call, its argument as written, before the query is restated over a join's
       raw rows and before the plain-aggregate refusal; 2.8 passes
-- [ ] 4.3 `.value` off a list `UNNEST` operand's alias builds its reading (`<alias>` or `<alias>.<column>`)
-- [ ] 4.4 A query's `UNNEST` calls over one list argument build their reading, the alias in place of each call and one
+- [x] 4.3 `.value` off a list `UNNEST` operand's alias builds its reading (`<alias>` or `<alias>.<column>`)
+- [x] 4.4 A query's `UNNEST` calls over one list argument build their reading, the alias in place of each call and one
       `CROSS JOIN UNNEST(<x>) AS <alias>` added to its `FROM` before the `FROM` is lowered; the alias is the fix's
-- [ ] 4.5 The relationship-name head's refusal builds its reading from its fix; one whose fix names more than one path
+- [x] 4.5 The relationship-name head's refusal builds its reading from its fix; one whose fix names more than one path
       builds none
-- [ ] 4.6 The plain aggregate over a path builds its reading `AGG(<aggregate>)`, `written` as the author wrote it
-- [ ] 4.7 `Conversion` carries the readings made, one per distinct pair; the `lang/readings` scenarios pass
+- [x] 4.6 The plain aggregate over a path builds its reading `AGG(<aggregate>)`, `written` as the author wrote it
+- [x] 4.7 `Conversion` carries the readings made, one per distinct pair; the `lang/readings` scenarios pass
 
 ## 5. Entry point and doors
 
-- [ ] 5.1 `forgiving` on `execute_slayer_sql`, its synchronous twin, `convert`, `describe_slayer_sql` and
+- [x] 5.1 `forgiving` on `execute_slayer_sql`, its synchronous twin, `convert`, `describe_slayer_sql` and
       `describe_slayer_sql_parameters`; ignored under `ossie`; a forgiving run that recorded a reading and ends in a
       typed error of the statement converts again strictly and raises that refusal; 2.3 and 2.4 pass
-- [ ] 5.2 `run_statement` passes `forgiving=True` for the MCP `query` tool only; `stored_queries` never does; 2.5 and
+- [x] 5.2 `run_statement` passes `forgiving=True` for the MCP `query` tool only; `stored_queries` never does; 2.5 and
       2.6 pass
-- [ ] 5.3 The Postgres wire runs and describes with `forgiving=True` and writes one NOTICE per `read_as` warning on
+- [x] 5.3 The Postgres wire runs and describes with `forgiving=True` and writes one NOTICE per `read_as` warning on
       the run; Flight SQL is unchanged; 2.9 passes
 
 ## 6. Docs and gates
 
-- [ ] 6.1 `docs/concepts/queries.md`: `read_as` where the warning kinds are listed, in one sentence;
+- [x] 6.1 `docs/concepts/queries.md`: `read_as` where the warning kinds are listed, in one sentence;
       `docs/interfaces/slayer-sql.md` and `docs/interfaces/pg-facade.md`: which doors read a refused statement, in one
       sentence each
 - [ ] 6.2 Local test scope (`la-affected-tests --base main`), `poetry run ruff check slayer/ tests/`,

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -68,8 +69,14 @@ def _json_sentences(reply: str) -> list[str]:
     return [w["message"] for w in found if w.get("kind") == READ_AS]
 
 
+#: A plan's timings: no two runs of ``EXPLAIN ANALYZE`` share them.
+_TIMING = re.compile(r"\d+\.\d+s")
+
+
 def _without_readings(reply: str, *, fmt: str, sentences: list[str]) -> Any:
-    """``reply`` with its ``read_as`` warnings taken out, as the reply of a statement that made no reading."""
+    """``reply`` with its ``read_as`` warnings and its plan's timings taken out, as the reply of a statement that
+    made no reading."""
+    reply = _TIMING.sub("<time>", reply)
     if fmt == "json":
         head, marker, _ = reply.rpartition("Query Plan:\n")
         payload = _json_part(reply)

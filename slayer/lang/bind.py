@@ -22,7 +22,7 @@ from slayer.core.syntax import (
 from slayer.lang.per import EXCLUDING, PER, WITH_FILL, metric_definition, with_grain
 from slayer.lang.refusals import refuse_correlation
 from slayer.lang.scope import (
-    Column, Datasets, Measure, OuterScope, Resolved, Source, field_member, own_columns, qualifier_of, reference_names,
+    ELEMENTS, Column, Datasets, Measure, OuterScope, Resolved, Source, field_member, own_columns, qualifier_of, reference_names,
     refuse_hidden, relation_qualifier, resolve, resolve_outer, resolve_path, same_name, unknown_column, written_name,
 )
 
@@ -36,8 +36,6 @@ _EXTENSION = "a SLayer SQL extension is read only under the slayer conformance"
 _PATH_READING = "a relationship path is read only under the slayer conformance"
 _SLAYER_READ = "is read only under the slayer conformance"
 _SCOPED_READING = "a model-scoped metric is read only under the slayer conformance"
-#: The member of a list field naming its elements.
-_ELEMENTS = "value"
 #: Calls that aggregate nothing of their own.
 _NOT_AGGREGATIONS = frozenset({"METRIC", "GROUPING"})
 
@@ -407,11 +405,7 @@ class Binder:
                 if not unnest:
                     raise unknown.placed(self.clause) from None
         if unnest:
-            argument = ", ".join(text_of(a) for a in (node.source, *node.args) if a is not None)
-            raise MisplacedConstructError(construct=f"UNNEST({argument})", clause=self.clause,
-                                          reason="UNNEST is a FROM item, not a function",
-                                          hint=f"Add CROSS JOIN UNNEST({argument}) AS {self.element} to FROM and read "
-                                          f"{self.element}")
+            raise unnest_call(node, clause=self.clause, element=self.element)
 
     def nested(self, enclosing: str) -> None:
         """An aggregate over aggregates: the native nested aggregation, under ``slayer`` only."""
@@ -751,7 +745,7 @@ class Binder:
                        enclosing: Optional[str]) -> Optional[DottedRef]:
         """``<list>.value``, the list an unqualified column of the relation: the native path to its elements, as the
         relation-qualified name reads it."""
-        if len(names) != 2 or not same_name(names[1], _ELEMENTS) or any(same_name(names[0], a) for a in self.aliases):
+        if len(names) != 2 or not same_name(names[1], ELEMENTS) or any(same_name(names[0], a) for a in self.aliases):
             return None
         try:
             column = resolve(self.source, Ref(name=names[0].name, quoted=names[0].quoted)).column
@@ -768,7 +762,7 @@ class Binder:
         if reading is None or not isinstance(column.value, DottedRef):
             return None
         self.reading(written, self.clause, reading, None)
-        path = DottedRef(parts=(*column.value.parts, _ELEMENTS))
+        path = DottedRef(parts=(*column.value.parts, ELEMENTS))
         if enclosing is None:
             use.fields.append((written, path))
         return path
@@ -808,6 +802,19 @@ class Binder:
         if member is not None:
             return member
         return unknown_column(self.source, written, name=name, also=self._also())
+
+
+def unnest_argument(node: AggCall) -> str:
+    """The argument of an ``UNNEST`` call, as written."""
+    return ", ".join(text_of(a) for a in (node.source, *node.args) if a is not None)
+
+
+def unnest_call(node: AggCall, *, clause: str, element: str) -> MisplacedConstructError:
+    """``UNNEST`` called as a function: a ``FROM`` item, its element read as ``element``."""
+    argument = unnest_argument(node)
+    return MisplacedConstructError(construct=f"UNNEST({argument})", clause=clause,
+                                   reason="UNNEST is a FROM item, not a function",
+                                   hint=f"Add CROSS JOIN UNNEST({argument}) AS {element} to FROM and read {element}")
 
 
 def _concatenated(node: Any) -> Optional[List[Any]]:

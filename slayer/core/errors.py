@@ -16,7 +16,7 @@ from slayer.core.enums import StrEnum, TimeGranularity
 
 if TYPE_CHECKING:
     from slayer.core.relationship_walker import OrientedRelationship  # noqa: F401
-    from slayer.core.warnings import AssociatedWarningPayload, BroadcastGrainWarningPayload
+    from slayer.core.warnings import AssociatedWarningPayload, BroadcastGrainWarningPayload, ReadAsWarning
     from slayer.live_schema.schema_drift import ToDeleteEntry
 
 
@@ -26,6 +26,14 @@ class SlayerError(ValueError):
     slayer failure is caught by ``except ValueError`` / REST-400 call sites and by
     tests that pin a mode/typing refusal as a ``ValueError`` — the per-error
     ``(SlayerError, ValueError)`` classes remain valid (redundant but harmless)."""
+
+    #: A statement refusal's one reading: the rewrite its fix states first.
+    reading: "ReadAsWarning | None" = None
+
+    def carrying(self, reading: "ReadAsWarning") -> Self:
+        """This refusal carrying ``reading``."""
+        self.reading = reading
+        return self
 
 
 class AmbiguousDatasetError(SlayerError):

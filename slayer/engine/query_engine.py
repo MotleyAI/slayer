@@ -3466,13 +3466,15 @@ class SlayerQueryEngine:
         data_source: Optional[str] = None,
         conformance: "Conformance | str" = Conformance.SLAYER,
         row_cap: Optional[int] = None,
+        forgiving: bool = False,
     ) -> SlayerResponse:
         """Run SLayer SQL statement ``text`` (``conformance`` ``slayer`` or ``ossie``) as the native query it
         converts to, ``parameters`` bound to its positional placeholders; result columns follow its select list.
-        ``row_cap`` bounds the rows of a statement that sets no row limit of its own."""
+        ``row_cap`` bounds the rows of a statement that sets no row limit of its own; ``forgiving`` reads a refusal
+        that carries a reading."""
         return await execute_slayer_sql(self, text, variables=variables, parameters=parameters, dry_run=dry_run,
                                         explain=explain, data_source=data_source, conformance=conformance,
-                                        row_cap=row_cap)
+                                        row_cap=row_cap, forgiving=forgiving)
 
     def execute_slayer_sql_sync(
         self,
@@ -3485,11 +3487,12 @@ class SlayerQueryEngine:
         data_source: Optional[str] = None,
         conformance: "Conformance | str" = Conformance.SLAYER,
         row_cap: Optional[int] = None,
+        forgiving: bool = False,
     ) -> SlayerResponse:
         """Synchronous wrapper for execute_slayer_sql(), run through ``run_sync``."""
         return self.run_sync(self.execute_slayer_sql(
             text, variables=variables, parameters=parameters, dry_run=dry_run, explain=explain,
-            data_source=data_source, conformance=conformance, row_cap=row_cap,
+            data_source=data_source, conformance=conformance, row_cap=row_cap, forgiving=forgiving,
         ))
 
     async def describe_slayer_sql(

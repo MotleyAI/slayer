@@ -155,8 +155,9 @@ async def test_the_first_refusal_is_the_one_of_the_statement_as_written(model: S
 @MODULE_LOOP
 async def test_a_databases_own_error_is_raised_as_it_is(model: SlayerQueryEngine) -> None:
     text = "SELECT CAST(e.value AS INT) AS t FROM customers CROSS JOIN UNNEST(tags) AS e"
+    read_by_hand = text.replace("e.value", "e")
     with pytest.raises(Exception) as strict:  # noqa: PT011 — whatever the database raises, compared below
-        await run(model, text.replace("e.value", "e"))
+        await run(model, read_by_hand)
     with pytest.raises(Exception) as read:  # noqa: PT011
         await forgiving(model, text)
     assert type(read.value) is type(strict.value)
