@@ -95,6 +95,7 @@ from tests.integration._conditioned_suite import (
     TABLE_PREFIX as CONDITIONED_PREFIX,
     check_boundary,
     check_parity,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1937,13 +1938,17 @@ def sf_conditioned(_sf_conditioned_tables, sf_datasource: DatasourceConfig, tmp_
     storage = YAMLStorage(base_dir=str(tmp_path))
     run_sync(storage.save_datasource(sf_datasource))
     for base in conditioned_datasets(data_source="sf_test"):
-        run_sync(storage.save_dataset(base.model_copy(update={"fields": [
+        run_sync(storage.save_dataset(base if base.source_queries else base.model_copy(update={"fields": [
             c if c.expression is not None else c.model_copy(update={"expression": c.name}) for c in base.fields]})))
     return SlayerQueryEngine(storage=storage)
 
 
 def test_conditioned_tiers(sf_conditioned: SlayerQueryEngine) -> None:
     run_sync(check_tiers(sf_conditioned))
+
+
+def test_a_joined_alias_hop_into_a_query_backed_dataset(sf_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_query_backed_hop(sf_conditioned))
 
 
 def test_conditioned_boundary_instant(sf_conditioned: SlayerQueryEngine) -> None:

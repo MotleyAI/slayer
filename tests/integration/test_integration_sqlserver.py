@@ -147,6 +147,7 @@ from tests._ossie_gate_fixtures import Placement, seed_statements as gate_seed_s
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -2418,6 +2419,9 @@ def sqlserver_conditioned(_sqlserver_conditioned_storage) -> SlayerQueryEngine:
 class TestSQLServerConditionedRelationships:
     async def test_tier_at_sale_tier_now_and_as_of(self, sqlserver_conditioned: SlayerQueryEngine) -> None:
         await check_tiers(sqlserver_conditioned)
+
+    async def test_a_joined_alias_hop_into_a_query_backed_dataset(self, sqlserver_conditioned: SlayerQueryEngine) -> None:
+        await check_query_backed_hop(sqlserver_conditioned)
 
     async def test_the_boundary_instant_joins_no_version(self, sqlserver_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(sqlserver_conditioned)

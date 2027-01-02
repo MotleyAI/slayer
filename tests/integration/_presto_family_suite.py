@@ -107,6 +107,7 @@ from tests._dev2137_fixtures import assignments_dataset, assignments_statements,
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1629,6 +1630,9 @@ def conditioned_storage(server: Server, tmp_path_factory) -> Iterator[YAMLStorag
 class ConditionedRelationshipsChecks:
     async def test_tier_at_sale_tier_now_and_as_of(self, conditioned_storage) -> None:
         await check_tiers(SlayerQueryEngine(storage=conditioned_storage))
+
+    async def test_a_joined_alias_hop_into_a_query_backed_dataset(self, conditioned_storage) -> None:
+        await check_query_backed_hop(SlayerQueryEngine(storage=conditioned_storage))
 
     async def test_the_boundary_instant_joins_no_version(self, conditioned_storage) -> None:
         await check_boundary(SlayerQueryEngine(storage=conditioned_storage))

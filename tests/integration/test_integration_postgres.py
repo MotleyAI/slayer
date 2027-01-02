@@ -40,6 +40,7 @@ from tests.integration._consecutive_periods_calendar import (
 from tests.integration import _dev2458_matrix as dev2458
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1751,6 +1752,9 @@ async def pg_conditioned(_pg_conditioned_storage) -> AsyncIterator[SlayerQueryEn
 class TestPostgresConditionedRelationships:
     async def test_tier_at_sale_tier_now_and_as_of(self, pg_conditioned: SlayerQueryEngine) -> None:
         await check_tiers(pg_conditioned)
+
+    async def test_a_joined_alias_hop_into_a_query_backed_dataset(self, pg_conditioned: SlayerQueryEngine) -> None:
+        await check_query_backed_hop(pg_conditioned)
 
     async def test_the_boundary_instant_joins_no_version(self, pg_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(pg_conditioned)

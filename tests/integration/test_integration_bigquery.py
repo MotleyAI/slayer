@@ -52,6 +52,7 @@ from tests._dev2120_fixtures import (
 from tests._dev2137_fixtures import as_list, assignments_dataset, assignments_statements, check_lists, num
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1149,6 +1150,10 @@ def bq_conditioned(bq_dataset, tmp_path_factory) -> YAMLStorage:
 
 async def test_conditioned_tiers(bq_conditioned) -> None:
     await check_tiers(SlayerQueryEngine(storage=bq_conditioned))
+
+
+async def test_a_joined_alias_hop_into_a_query_backed_dataset(bq_conditioned) -> None:
+    await check_query_backed_hop(SlayerQueryEngine(storage=bq_conditioned))
 
 
 async def test_conditioned_boundary_instant(bq_conditioned) -> None:

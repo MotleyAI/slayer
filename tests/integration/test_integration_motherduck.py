@@ -33,6 +33,7 @@ from tests.integration._tier2_smoke import assert_fails_cleanly
 from tests.integration._conditioned_suite import (
     check_boundary,
     check_parity,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -201,6 +202,10 @@ def md_conditioned(family: MotherDuckFamily, tmp_path_factory: pytest.TempPathFa
 
 async def test_conditioned_tiers(md_conditioned: YAMLStorage) -> None:
     await check_tiers(SlayerQueryEngine(storage=md_conditioned))
+
+
+async def test_a_joined_alias_hop_into_a_query_backed_dataset(md_conditioned: YAMLStorage) -> None:
+    await check_query_backed_hop(SlayerQueryEngine(storage=md_conditioned))
 
 
 async def test_conditioned_boundary_instant(md_conditioned: YAMLStorage) -> None:

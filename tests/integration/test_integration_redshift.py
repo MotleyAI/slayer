@@ -79,6 +79,7 @@ from tests._dev2457_fixtures import server_statements as window_statements
 from tests._dev2457_fixtures import window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -1421,6 +1422,10 @@ def rs_conditioned(rs_schema: str, tmp_path_factory: pytest.TempPathFactory) -> 
 def test_conditioned_tiers(rs_conditioned: SlayerQueryEngine) -> None:
     """Spec: sql/conditioned-joins › Every Tier 1 database returns the same rows."""
     run_sync(check_tiers(rs_conditioned))
+
+
+def test_a_joined_alias_hop_into_a_query_backed_dataset(rs_conditioned: SlayerQueryEngine) -> None:
+    run_sync(check_query_backed_hop(rs_conditioned))
 
 
 def test_conditioned_boundary_instant(rs_conditioned: SlayerQueryEngine) -> None:

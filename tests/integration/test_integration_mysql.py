@@ -127,6 +127,7 @@ from tests._dev2015_fixtures import m as spine_metric, spine_query
 from tests._dev2457_fixtures import server_statements as window_statements, window_datasets
 from tests.integration._conditioned_suite import (
     check_boundary,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -3029,6 +3030,9 @@ def mysql_conditioned(_mysql_conditioned_storage) -> SlayerQueryEngine:
 class TestMySQLConditionedRelationships:
     async def test_tier_at_sale_tier_now_and_as_of(self, mysql_conditioned: SlayerQueryEngine) -> None:
         await check_tiers(mysql_conditioned)
+
+    async def test_a_joined_alias_hop_into_a_query_backed_dataset(self, mysql_conditioned: SlayerQueryEngine) -> None:
+        await check_query_backed_hop(mysql_conditioned)
 
     async def test_the_boundary_instant_joins_no_version(self, mysql_conditioned: SlayerQueryEngine) -> None:
         await check_boundary(mysql_conditioned)
