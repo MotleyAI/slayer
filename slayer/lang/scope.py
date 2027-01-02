@@ -228,15 +228,22 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
                                           "of that name")
     if not found:
-        element = next((c for c in own if c.element is not None), None)
-        if element is not None:
-            refused = element_member(source, names, column=element)
-            if not same_name(names[-1], ELEMENTS) or element.element is None:
-                raise refused
-            read(refused.carrying(reading(".".join(_spelled(names)), element.element)))
-            return Resolved(column=element)
-        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
+        return _unfound_member(source, names, own=own, rest=rest)
     return Resolved(column=found[0])
+
+
+def _unfound_member(source: Source, names: Tuple[SqlName, ...], *, own: List[Column],
+                    rest: Tuple[SqlName, ...]) -> Resolved:
+    """A member no column of the relation names: a list element's ``value`` is read as the element, any other
+    member of an element refused, else an unresolved rest."""
+    element = next((c for c in own if c.element is not None), None)
+    if element is None:
+        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
+    refused = element_member(source, names, column=element)
+    if element.element is None or not same_name(names[-1], ELEMENTS):
+        raise refused
+    read(refused.carrying(reading(".".join(_spelled(names)), element.element)))
+    return Resolved(column=element)
 
 
 def relation_qualifier(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
