@@ -26,14 +26,14 @@ query returns them when `tier_at_sale` reaches the table `tier_history`.
 
 ## 2. Implementation (pr-implement)
 
-- [ ] 2.1 `joined_population` and `_Builder` take the build's universe and read every operand, `unnest` hop and alias
+- [x] 2.1 `joined_population` and `_Builder` take the build's universe and read every operand, `unnest` hop and alias
   edge from it (design decision 5); verify by 1.1 and 1.4.
-- [ ] 2.2 `_StagePlanner`: the joined relation is built inside each attempt, observed, attempt-local, and committed
+- [x] 2.2 `_StagePlanner`: the joined relation is built inside each attempt, observed, attempt-local, and committed
   on convergence; `_carry` re-plans through the same path (decisions 3, 4, 6); verify by 1.1, 1.2, 1.5 and the
   existing joined-relation suites.
-- [ ] 2.3 The unresolvable-hop refusal names the alias (decision 7); verify by 1.3 and
+- [x] 2.3 The unresolvable-hop refusal names the alias (decision 7); verify by 1.3 and
   `tests/test_joined_refusal_wording.py`.
-- [ ] 2.4 Docs: `docs/concepts/cross-dataset-queries.md` › *Past an alias of a joined population*, one sentence that
+- [x] 2.4 Docs: `docs/concepts/cross-dataset-queries.md` › *Past an alias of a joined population*, one sentence that
   the path may cross a query-backed dataset; verify the page builds and is in the `zensical.toml` nav already.
-- [ ] 2.5 Gates: the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the
+- [x] 2.5 Gates: the local test scope, `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` against the
   baseline, `poetry run la-arch-check`.

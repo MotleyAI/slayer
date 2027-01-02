@@ -21,7 +21,7 @@ from slayer.core.errors import (
     QueryBackedCycleError, UnresolvableDimensionRelationshipError, UnsafeRelationshipInputError, staged_refusals,
 )
 from slayer.core.names import match_name
-from slayer.core.relationship_walker import observe_traversals
+from slayer.core.relationship_walker import observe_traversals, unobserved
 from slayer.core.statement_memo import memoised
 from slayer.core.models import DatasetMetric, SlayerDataset
 from slayer.core.enums import DataType, TypeKind
@@ -46,7 +46,8 @@ from slayer.engine.extensions import apply_query_extensions, query_reference_par
 from slayer.engine.field_dependency import row_read_closure
 from slayer.engine.key_metadata import bundle_dialect
 from slayer.engine.joined import (
-    carried_aliases, carried_fields, carried_stages, free_name, host_field, joint_alias_sets, joined_population,
+    JoinedPopulation, carried_aliases, carried_fields, carried_stages, free_name, host_field, joint_alias_sets,
+    joined_population,
 )
 from slayer.engine.normalization import normalize_query
 from slayer.engine.repeated_rows import refuse_or_warn, repeated_reads, set_repeated
@@ -294,6 +295,8 @@ class _StagePlanner:
         )
         # Each joined stage's relation and alias stages, read beside what the stage names.
         self.joined_reads: Dict[str, List[str]] = {}
+        # Each joined stage's committed build, with the planner's bundle before it.
+        self._joined_builds: Dict[str, Tuple[JoinedPopulation, ResolvedSourceBundle]] = {}
         # Each planned stage's dataset, by its schema.
         self._stage_datasets: Dict[int, Tuple[StageSchema, SlayerDataset]] = {}
 
@@ -337,8 +340,6 @@ class _StagePlanner:
         zoned = zoned_bundle(statement, zone=query.time_zone or self.time_zone)
         self.bundle = zoned if variables is None else bind_read_datasets(zoned, layers=variables)
         try:
-            if isinstance(query.population, JoinedRelation):
-                query, stage_dataset = self._joined(query, chain=chain)
             rows = _Rows(supply=row_supply, anchor=anchor)
             self._plan_stage(query, chain=chain, stage_dataset=stage_dataset, single=single, owner=owner, rows=rows)
             index = len(self.state.planned) - 1
@@ -391,6 +392,7 @@ class _StagePlanner:
             presence = free_name(PRESENCE, taken={*taken, *carried.names})
         self.state.planned.pop()
         self.state.schemas.pop(query.name or "", None)
+        self._discard_joined(query.name or "")
         dimensions = [*(query.dimensions or []), *carried.dimensions]
         if presence is not None:
             dimensions.append(QueryDimension(field="1", alias="_p").model_copy(update={"alias": presence}))
@@ -410,28 +412,21 @@ class _StagePlanner:
         self.state.schemas[relation] = schema
         self.state.planned.extend(carried_stages(aliases, relation=relation, bundle=planned.stage_bundle))
 
-    def _joined(self, query: SlayerQuery, *, chain: Tuple[str, ...]) -> Tuple[SlayerQuery, SlayerDataset]:
-        """A stage whose population is a joined relation, hosted at that relation's dataset: its relation and alias
-        stages are planned first, and its universe holds them and its operands."""
+    def _build_joined(self, query: SlayerQuery) -> Tuple[SlayerQuery, JoinedPopulation]:
+        """``query``'s joined relation built over the attempt's universe, changing no planner state: the stage hosted
+        at it, and the build."""
         relation = query.population
         assert isinstance(relation, JoinedRelation)
-        for name in population_operands(relation):
-            if name in self.bundle.query_backed:
-                self.ensure(name, chain=chain, explicit=True)
-        extended = apply_query_extensions(query=query, bundle=self.bundle)
+        datasets, stages = self._known_datasets()
+        spliced = [d for n, d in datasets.items() if n in self.bundle.query_backed]
+        extended = apply_query_extensions(query=query, bundle=self.bundle.model_copy(update={
+            "referenced_datasets": [*self.bundle.referenced_datasets, *spliced]}))
+        universe = {**{p.name: p for p in self._placeholders()}, **extended.datasets_by_name}
         index = sum(1 for p in self.state.planned if p.relation is not None and p.relation.kind == "joined")
         taken = {*self.bundle.datasets_by_name, *self.bundle.query_backed, *self.state.schemas, *self.state.displays,
                  *relation.aliases()}
         name = mint(f"joined_{index}", taken=taken)
         taken.add(name)
-
-        def lookup(operand: str) -> Optional[SlayerDataset]:
-            if operand in self.state.schemas:
-                schema = self.state.schemas[operand]
-                built = dataset_from_stage_schema(name=operand, schema=schema, data_source=self.data_source,
-                                                  saved=self.bundle.query_backed.get(operand))
-                return read_query_backed(built, schema=schema, bundle=self.bundle)
-            return extended.datasets_by_name.get(operand)
 
         def alias_name(alias: str) -> str:
             minted = mint(f"joined_{index}__{alias}", taken=taken)
@@ -440,17 +435,34 @@ class _StagePlanner:
 
         joined = joined_population(
             relation=relation, name=name, alias_names=alias_name,
-            lookup=lookup,
-            sibling=lambda operand: operand in self.state.schemas, bundle=extended, data_source=self.data_source,
-            variables=query.bound_variables, joints=joint_alias_sets(query),
+            lookup=lambda operand: stages.get(operand) or universe.get(operand),
+            sibling=lambda operand: operand in self.state.schemas, bundle=extended, universe=universe,
+            data_source=self.data_source, variables=query.bound_variables, joints=joint_alias_sets(query),
         )
-        self.state.planned.extend(joined.planned)
+        return query.model_copy(update={"population": name}), joined
+
+    def _with_joined(self, joined: JoinedPopulation) -> ResolvedSourceBundle:
+        """The planner's bundle holding ``joined``'s relation and alias datasets."""
         known = {m.name for m in self.bundle.referenced_datasets}
-        self.bundle = self.bundle.model_copy(update={"referenced_datasets": [
+        return self.bundle.model_copy(update={"referenced_datasets": [
             *self.bundle.referenced_datasets, *(m for m in [joined.dataset, *joined.aliases] if m.name not in known)]})
-        hosted = query.model_copy(update={"population": name})
-        self.joined_reads[query.name or ""] = [*joined.reads, *(p.source_relation for p in joined.planned)]
-        return hosted, joined.dataset
+
+    def _commit_joined(self, joined: JoinedPopulation, *, key: str, before: ResolvedSourceBundle) -> None:
+        """``joined``'s relation stages planned ahead of the stage ``key`` it hosts, read beside what it names."""
+        self.state.planned.extend(joined.planned)
+        self.joined_reads[key] = [*joined.reads, *(p.source_relation for p in joined.planned)]
+        self._joined_builds[key] = (joined, before)
+
+    def _discard_joined(self, key: str) -> None:
+        """Undo the committed build of stage ``key``'s joined relation, so a re-plan rebuilds it under its names."""
+        found = self._joined_builds.pop(key, None)
+        if found is None:
+            return
+        joined, before = found
+        stale = {id(p) for p in joined.planned}
+        self.state.planned = [p for p in self.state.planned if id(p) not in stale]
+        self.joined_reads.pop(key, None)
+        self.bundle = before
 
     def plan_set(self, query: SetQuery, *, chain: Tuple[str, ...], owner: Optional[str] = None) -> None:
         """Plan set query ``query``: its inputs' rows combined as a typed set relation, read whole by a raw-row stage
@@ -527,11 +539,14 @@ class _StagePlanner:
             self.ensure(name, chain=chain, explicit=True)
         for name in self._spine_demands(query):
             self.ensure(name, chain=chain, explicit=False)
+        base = self.bundle
         while True:
+            self.bundle = base
             with collect_metric_reads() as metrics:
-                planned, failure, seen, stamped, hosted = self._attempt(
+                planned, failure, seen, stamped, hosted, joined = self._attempt(
                     query, stage_dataset=stage_dataset, single=single and not self.state.schemas, rows=rows,
                 )
+            built, self.bundle = self.bundle, base
             seen = self._row_closed(seen, stamped=stamped)
             if self._splice_demand(seen, chain=chain):
                 continue
@@ -540,6 +555,9 @@ class _StagePlanner:
             if failure is not None:
                 self._raise_failure(failure, on_chain=on_chain, unspliceable=unspliceable, chain=chain)
             assert planned is not None
+            self.bundle = built
+            if joined is not None:
+                self._commit_joined(joined, key=query.name or "", before=base)
             if owner in self.state.spliced:
                 self.state.spliced[owner].footprint |= self._read_placeholders(seen, planned=planned, metrics=metrics)
             self._record(hosted, planned=planned, stamped=stamped, seen=seen, chain=chain,
@@ -548,23 +566,34 @@ class _StagePlanner:
 
     def _attempt(
         self, query: SlayerQuery, *, stage_dataset: Optional[SlayerDataset], single: bool, rows: "_Rows",
-    ) -> "Tuple[Optional[PlannedQuery], Optional[Exception], Dict[str, bool], ResolvedSourceBundle, SlayerQuery]":
-        """One planning attempt over the placeholders: its result or failure, what it traversed, and the stage as
-        hosted. An inferred stage whose metrics plan its rows is bound once under its host; its statement is emitted
-        from the base its row plan picks (semantics Law 6)."""
+    ) -> "Tuple[Optional[PlannedQuery], Optional[Exception], Dict[str, bool], ResolvedSourceBundle, SlayerQuery, Optional[JoinedPopulation]]":
+        """One planning attempt over the placeholders: its result or failure, what it traversed, the stage as
+        hosted, and its joined relation's build (left in ``self.bundle``). An inferred stage whose metrics plan its
+        rows is bound once under its host; its statement is emitted from the base its row plan picks (semantics
+        Law 6)."""
         failure: Optional[Exception] = None
         planned: Optional[PlannedQuery] = None
-        stamped = self._universe(query, stage_dataset=stage_dataset, single=single)
+        joined: Optional[JoinedPopulation] = None
+        stamped: Optional[ResolvedSourceBundle] = None
+        universe = None if isinstance(query.population, JoinedRelation) else self._universe(
+            query, stage_dataset=stage_dataset, single=single)
         with observe_traversals() as seen:
             try:
-                stamped = stamped.model_copy(update={"row_supply": rows.supply, "stage_anchor": rows.anchor})
+                if universe is None:
+                    query, joined = self._build_joined(query)
+                    self.bundle = self._with_joined(joined)
+                    with unobserved():
+                        universe = self._universe(query, stage_dataset=joined.dataset, single=single)
+                stamped = universe.model_copy(update={"row_supply": rows.supply, "stage_anchor": rows.anchor})
                 if rows.anchor is None:
                     planned = self._plan_once(query, bundle=self._with_placeholders(stamped), single=single)
                 else:
                     stamped, planned = self._plan_inferred(query, bundle=stamped, single=single, rows=rows)
             except Exception as exc:  # noqa: BLE001 — a miss may be a missing splice; retried by the caller
                 failure = exc
-        return planned, failure, seen, stamped, query
+        if stamped is None:  # the joined relation failed to build
+            stamped = self.bundle.model_copy(update={"population": None})
+        return planned, failure, seen, stamped, query, joined
 
     def _plan_inferred(
         self, query: SlayerQuery, *, bundle: ResolvedSourceBundle, single: bool, rows: "_Rows",
