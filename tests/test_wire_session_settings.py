@@ -124,7 +124,7 @@ def test_refused_values_and_names(servers: Servers, statement: str) -> None:
         refusal = _error(connection, statement)
         assert refusal.sqlstate == INVALID_VALUE
         for setting in SETTINGS:
-            assert setting in str(refusal), str(refusal)
+            assert (setting in str(refusal)) == (setting != "native_names"), str(refusal)
         assert (_shown(connection, "whole_periods_only"), _shown(connection, "variables")) == ("on", "d = 10")
 
 

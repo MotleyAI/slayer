@@ -129,7 +129,7 @@ class TestSqlFrontEnd:
         "SELECT status FROM orders GROUP BY status HAVING COUNT(*) > 1",
         "SELECT status, COUNT(*) FROM orders GROUP BY status HAVING COUNT(*) >= 5",
         "SELECT status, SUM(revenue) FROM orders GROUP BY status ORDER BY SUM(revenue) DESC",
-        "SELECT status, COUNT(customers.*), COUNT(customers.region) FROM orders GROUP BY status",
+        "SELECT status, COUNT(customers.*), AGG(COUNT(customers.region)) FROM orders GROUP BY status",
         _joined_having('COUNT(*) > 1'),
         _joined_having('COUNT("Stores"."name") > 1'),
         _joined_having('AVG("Stores"."tax_rate") > 1'),

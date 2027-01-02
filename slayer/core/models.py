@@ -1399,7 +1399,7 @@ class EmptyList(BaseModel):
     element_type: DataType | None = None
 
 
-EmptyValue = int | EmptyList | None
+EmptyValue = int | float | EmptyList | None
 
 
 class JoinedColumns(BaseModel):

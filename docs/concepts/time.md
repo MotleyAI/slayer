@@ -71,7 +71,7 @@ A pair runs from the start of the first period to the end of the second. Either 
 
 ### Leave out the current period
 
-A range that ends `this month` includes the current month, which is not over yet. `whole_periods_only` leaves it out.
+The range ends in the current month, which is not over yet. `whole_periods_only` leaves it out.
 
 ```json
 {
