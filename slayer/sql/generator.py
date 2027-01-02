@@ -3563,8 +3563,6 @@ class SQLGenerator:
         )
         value_type = aggregation_source_type(local_key.source, field_type=ranked_scope.field_type)
         if association is not None:
-            for e in entity_exprs:
-                inner = inner.where(exp.Not(this=exp.Is(this=e.copy(), expression=exp.Null())))
             inner, value_ref = self._ranked_entity_rows(
                 inner=inner, plan=plan, grain=grain, entity_refs=entity_refs, value_ref=value_ref,
                 value_type=value_type, passing=bool(passing_first),
@@ -3745,8 +3743,8 @@ class SQLGenerator:
         return body
 
     def _association_level_one_from_host(
-        self, *, inner_cols: List[Expr], planned_query: PlannedQuery, scope: ScopeFrame, bundle, kernel,
-        source_dataset, source_relation, entity_exprs: List[Expression], regroup_join_specs, regroup_env=None,
+        self, *, inner_cols: List[Expr], planned_query: PlannedQuery, scope: ScopeFrame, bundle,
+        source_dataset, source_relation, regroup_join_specs, regroup_env=None,
     ) -> exp.Select:
         """Level 1 of an association producer over its root's rows, every row attach joined on its grain."""
         self._resolve_where_filter_relationships_via_scope(
@@ -3774,14 +3772,6 @@ class SQLGenerator:
                 )
         if where is not None:
             inner = inner.where(where)
-        # A host row with no associated entity (a NULL key from the LEFT JOIN) is
-        # not a distinct entity — exclude it so ``count(*)`` never counts it. A
-        # null-safe re-aggregation keeps a NULL grain cell as its own
-        # cell instead.
-        if not getattr(kernel, "null_safe", False):
-            for eexpr in entity_exprs:
-                inner = inner.where(
-                    exp.Not(this=exp.Is(this=eexpr, expression=exp.Null())))
         inner = self._semi_join_restricted(
             inner, planned_query=planned_query, source_dataset=source_dataset,
             source_relation=source_relation, bundle=bundle,
@@ -3825,13 +3815,10 @@ class SQLGenerator:
             expr = render_value_key(key=slot.key, ctx=ctx)
             inner_cols.append(self._grouped_display(expr, key=slot.key).as_(exp.to_identifier(alias, quoted=True)))
             group.append(self._grain_key(expr.copy(), key=slot.key))
-        entity_exprs: List[Expression] = []
         for idx, ekey in enumerate(kernel.entity_keys):
             eexpr = render_value_key(key=ekey, ctx=ctx)
-            ek_alias = f"_ek{idx}"
-            inner_cols.append(eexpr.copy().as_(exp.to_identifier(ek_alias)))
-            group.append(eexpr.copy())
-            entity_exprs.append(eexpr.copy())
+            inner_cols.append(eexpr.copy().as_(exp.to_identifier(f"_ek{idx}")))
+            group.append(eexpr)
 
         # Level 1 picks each input once per entity (MAX is arbitrary-but-correct:
         # the input is root-determined, constant per entity); ``count(*)`` keeps no
@@ -3957,9 +3944,8 @@ class SQLGenerator:
             inner = exp.Select().select(*inner_cols).from_(_cte_table(driving))
         else:
             inner = self._association_level_one_from_host(
-                inner_cols=inner_cols, planned_query=planned_query, scope=scope, bundle=bundle, kernel=kernel,
-                source_dataset=source_dataset, source_relation=source_relation, entity_exprs=entity_exprs,
-                regroup_join_specs=regroup_join_specs, regroup_env=regroup_env,
+                inner_cols=inner_cols, planned_query=planned_query, scope=scope, bundle=bundle,
+                source_dataset=source_dataset, source_relation=source_relation, regroup_join_specs=regroup_join_specs, regroup_env=regroup_env,
             )
         if restriction is not None:
             inner = inner.where(restriction)
