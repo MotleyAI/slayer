@@ -227,6 +227,24 @@ async def test_an_alias_with_a_space_is_read_as_any_other(scott: SlayerQueryEngi
     assert got == plain_rows(await run(scott, ALIAS_READ[name].format("base_pay")))
 
 
+#: A select whose alias ``{0}`` stands beside ``a__b``, which ``"a.b"`` flattens onto.
+TWINS = {
+    "no join": "SELECT e.job AS {0}, e.ename AS a__b, sum(e.sal) AS x FROM scott_model.emp e GROUP BY 1, 2 ORDER BY 1, 2",
+    "a join": ("SELECT e.job AS {0}, e.ename AS a__b FROM scott_model.dept d "
+               "JOIN scott_model.emp e ON e.deptno = d.deptno ORDER BY 1, 2"),
+    "a plain aggregate over a join": ("SELECT e.job AS {0}, e.ename AS a__b, sum(e.sal) AS x FROM scott_model.dept d "
+                                      "JOIN scott_model.emp e ON e.deptno = d.deptno GROUP BY 1, 2 ORDER BY 1, 2"),
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", TWINS)
+async def test_aliases_that_flatten_onto_each_other_keep_their_names(scott: SlayerQueryEngine, name: str) -> None:
+    response = await run(scott, TWINS[name].format('"a.b"'))
+    assert list(response.columns)[:2] == ["a.b", "a__b"]
+    assert plain_rows(response) == plain_rows(await run(scott, TWINS[name].format("j")))
+
+
 @MODULE_LOOP
 @pytest.mark.parametrize("held",[HELD, HELD_BESIDE_ITS_NAME], ids=["alone", "beside a column of its name"])
 async def test_a_carried_measure_counts_its_rows(scott: SlayerQueryEngine, held: str) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Collection, Mapping
 from decimal import Decimal
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -613,6 +613,14 @@ def _alias_from(name: str, *, taken: Set[str]) -> str:
 def _path_like(alias: str) -> bool:
     """Whether a stage column ``alias`` reads as a dotted path, which a stage column cannot carry (until DEV-2962)."""
     return len(name_segments(alias)) > 1
+
+
+def _flattened_twins(aliases: Iterable[str]) -> Set[str]:
+    """The path-like ``aliases`` (casefolded) that flatten onto another of them, as ``a.b`` onto ``a__b``."""
+    flat: Dict[str, List[str]] = {}
+    for alias in dict.fromkeys(aliases):
+        flat.setdefault("__".join(name_segments(alias)).casefold(), []).append(alias)
+    return {a.casefold() for same in flat.values() if len(same) > 1 for a in same if _path_like(a)}
 
 
 class Lowering:
@@ -1721,13 +1729,17 @@ class _SelectLowering:
         if self.keyed_entries:
             return {alias: self.owner.key() for alias in dict.fromkeys(aliases)}
         taken = {a.casefold() for a in aliases}
+        twins = _flattened_twins(aliases)
         out: Dict[str, str] = {}
         for alias in dict.fromkeys(aliases):
-            clash = alias.casefold() in {n.casefold() for n in out.values()} or (
-                not self.outermost and _path_like(alias))
+            clash = alias.casefold() in {n.casefold() for n in out.values()} or self.uncarried(alias, twins=twins)
             out[alias] = _alias_from(alias, taken=taken) if clash else alias
             taken.add(out[alias].casefold())
         return out
+
+    def uncarried(self, alias: str, *, twins: Set[str]) -> bool:
+        """Whether a path-like ``alias`` cannot name its native entry: in a stage, or flattening onto one of ``twins``."""
+        return _path_like(alias) and (not self.outermost or alias.casefold() in twins)
 
     async def settle_items(self) -> None:
         """Each select item read as the engine reads the names and calls it was asked about."""
@@ -1756,11 +1768,12 @@ class _SelectLowering:
         """Each aliased item's native alias: its SQL alias unless an earlier item's alias takes it or a stage column
         cannot carry it, else a fresh one."""
         taken = {i.alias.casefold() for i in self.items if i.alias is not None}
+        twins = _flattened_twins(i.alias for i in self.items if i.alias is not None)
         held: Set[str] = set()
         for item in self.items:
             if item.alias is None:
                 continue
-            item.generated = item.alias.casefold() in held or (not self.outermost and _path_like(item.alias))
+            item.generated = item.alias.casefold() in held or self.uncarried(item.alias, twins=twins)
             item.native = _alias_from(item.alias, taken=taken) if item.generated else item.alias
             taken.add(item.native.casefold())
             held.add(item.native.casefold())
