@@ -69,6 +69,7 @@ class StorageCatalog:
         #: Every datasource's datasets read so far (the first's on a clash): a subquery's columns are read over them.
         self.datasets: Dict[str, SlayerDataset] = {}
         self._stage_columns: Dict[str, List[str]] = {}
+        self._naming_datasets: Dict[str, Dict[str, SlayerDataset]] = {}
 
     async def models(self) -> List[CatalogModel]:
         """Each document with its datasets, plus per datasource an implicit model named like it holding the datasets no
@@ -225,12 +226,20 @@ class StorageCatalog:
         entries = [*(query_list_entry(s) for s in stages), SlayerQuery.model_validate(query)]
         if self.engine is not None:
             entries = await self.engine.lent_stages(entries, data_source=data_source)
-        loaded = await stage_naming_datasets(self.storage, [e for e in entries if isinstance(e, SlayerQuery)],
-                                             data_source=data_source)
+        loaded = await self._naming(entries, data_source=data_source)
         *among, stage = entries
         assert isinstance(stage, SlayerQuery)
         # Its populations' own datasets win over a same-named one another datasource's read cached first.
         return list(stage_names(stage, among=among, datasets={**self.datasets, **loaded}, data_source=None).outputs)
+
+    async def _naming(self, entries: Sequence[Any], *, data_source: Optional[str]) -> Dict[str, SlayerDataset]:
+        """The datasets ``entries``' names are read over, loaded once per set of populations."""
+        queries = [e for e in entries if isinstance(e, SlayerQuery)]
+        key = json.dumps([[q.population for q in queries], sorted(q.name for q in queries if q.name), data_source],
+                         sort_keys=True, default=str)
+        if key not in self._naming_datasets:
+            self._naming_datasets[key] = await stage_naming_datasets(self.storage, queries, data_source=data_source)
+        return self._naming_datasets[key]
 
     async def bare_data_source(self, name: str) -> Optional[str]:
         try:
