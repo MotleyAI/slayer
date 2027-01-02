@@ -1072,7 +1072,7 @@ def create_mcp_server(  # NOSONAR(S3776) — MCPServer tool-registration factory
                 argument="result_binding", reason="a result binding applies only to a native query under 'ossie'"))
         return await run_statement(engine=engine, text=sql, variables=variables, parameters=values,
                                    data_source=data_source, dry_run=dry_run, explain=explain, conformance=conformance,
-                                   row_cap=_MCP_ROW_CAP)
+                                   row_cap=_MCP_ROW_CAP, forgiving=True)
 
     async def _run_query(submitted: _SubmittedQuery, *, variables: dict[str, Any] | None, parameters: list[Any] | None,
                          data_source: str | None, dry_run: bool, explain: bool, conformance: Conformance,

@@ -30,6 +30,7 @@ from slayer import otel, usage_reporting
 from slayer.core import probes as core_probes
 from slayer.core import timing
 from slayer.core.enums import DataType
+from slayer.core.warnings import ReadAsWarning
 from slayer.engine.query_engine import ClientFactory, SlayerQueryEngine
 from slayer.engine.slayer_sql import describe_slayer_sql, describe_slayer_sql_parameters, execute_slayer_sql
 from slayer.lang import deprecated_setting
@@ -723,7 +724,7 @@ class PgConnection:
         if routed.data:
             types = await describe_slayer_sql_parameters(
                 cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
-                catalog=self._snapshot, defaults=self._defaults())
+                catalog=self._snapshot, defaults=self._defaults(), forgiving=True)
         else:
             types = [None] * routed.parameters
         arrays = {} if routed.data else _array_parameter_oids(routed.parsed)
@@ -854,7 +855,7 @@ class PgConnection:
             columns = await describe_slayer_sql(
                 cast(SlayerQueryEngine, self._engine), stmt.sql, data_source=None, conformance=self._conformance,
                 catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids],
-                defaults=self._defaults())
+                defaults=self._defaults(), forgiving=True)
             stmt.columns = [(c.name, c.datatype) for c in columns]
         return stmt.columns
 
@@ -867,7 +868,7 @@ class PgConnection:
             columns = await describe_slayer_sql(
                 cast(SlayerQueryEngine, self._engine), routed.sql, data_source=None, conformance=self._conformance,
                 catalog=self._snapshot, parameter_types=[oid_to_datatype(oid) for oid in oids],
-                defaults=self._defaults())
+                defaults=self._defaults(), forgiving=True)
             return _fields([(c.name, c.datatype) for c in columns], result_formats)
         # Describe is pure: a session-setting change the statement asks for waits for Execute.
         self._in_describe = True
@@ -1071,7 +1072,7 @@ class PgConnection:
                 response = await execute_slayer_sql(
                     cast(SlayerQueryEngine, self._engine), sql, variables=None, parameters=values, dry_run=False,
                     explain=False, data_source=None, conformance=self._conformance, catalog=self._snapshot,
-                    observe=usage_reporting.observe_query, defaults=self._defaults())
+                    observe=usage_reporting.observe_query, defaults=self._defaults(), forgiving=True)
             usage_reporting.observe_executed(response)
         except Exception as exc:  # noqa: BLE001 — surface any engine error to the client
             core_probes.current().set({"error.type": type(exc).__qualname__})  # the request failed though handled
@@ -1084,7 +1085,7 @@ class PgConnection:
             self._fail_tx()
             return False
         for warning in response.warnings:
-            if deprecated_setting(warning):
+            if deprecated_setting(warning) or isinstance(warning, ReadAsWarning):
                 self._writer.write(proto.encode_notice_response(code=SQLSTATE_DEPRECATED_FEATURE,
                                                                 message=warning.human_message()))
         if send_row_description:

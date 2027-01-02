@@ -8,8 +8,10 @@ database, and what it shares with a native query run.
 
 ### Requirement: The engine runs a SLayer SQL statement
 The engine SHALL offer `execute_slayer_sql(text, variables=None, *, parameters=None, dry_run=False, explain=False,
-data_source=None, conformance="slayer", row_cap=None)` and a synchronous twin, returning the response type `execute`
-returns. `variables`, `dry_run`, `explain` and `data_source` SHALL mean what they mean on `execute`:
+data_source=None, conformance="slayer", row_cap=None, forgiving=False)` and a synchronous twin, returning the response
+type `execute` returns. `forgiving`, when true, SHALL make the readings `lang/readings` › A forgiving run reads the
+statement requires; when false, the default, a statement SHALL be refused exactly as before. `variables`, `dry_run`,
+`explain` and `data_source` SHALL mean what they mean on `execute`:
 placeholder values, the generated SQL without running it, the database's plan, and the datasource names
 resolve in. `parameters` SHALL be the values of the statement's positional placeholders, in order
 (`lang/statements`); giving more values than the statement has placeholders SHALL be refused with a typed error
@@ -69,6 +71,10 @@ The Postgres wire and Flight SQL SHALL run their data statements through this en
 #### Scenario: A statement answered without a database is cut too
 - **WHEN** `DESCRIBE scott_model.emp` runs with `row_cap=3`
 - **THEN** it returns the first 3 of its rows and a truncation warning
+
+#### Scenario: Forgiving is off unless asked for
+- **WHEN** over the list model of `lang/readings`, `SELECT tier, SUM(orders.amount) AS s FROM customers GROUP BY 1 ORDER BY 1` runs through `execute_slayer_sql` and its synchronous twin, with no `forgiving`, and with `forgiving=True`
+- **THEN** the first two fail with `DistinctDimensionValuesError` whose fix names `AGG(SUM(orders.amount))`, and the last returns `(gold, 10.0)`, `(silver, 20.0)` with one `read_as` warning
 
 ### Requirement: A statement runs as a native query
 Every statement SHALL be converted to a native query, or to a list of native query stages, and SHALL reach a

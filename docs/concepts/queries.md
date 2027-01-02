@@ -367,6 +367,7 @@ The warnings you are most likely to see:
 | `repeated_rows` | A sum, count or average ran over rows that a join may have repeated. It names the join and the fix. |
 | `normalization` | SLayer rewrote a loosely written part of the query. |
 | `deprecated_input` | An old spelling was converted. It names the new one. |
+| `read_as` | MCP ran a refused SLayer SQL statement as the one thing it can mean. It names what was written and what it was read as. The SQL API sends this as a [NOTICE](../interfaces/pg-facade.md#statements). |
 | `truncated` | MCP or GraphQL returned only the first rows. It says how to get more. |
 | `time_zone_undeclared` | A timestamp has no known time zone, so it was read as stored. |
 | `whole_periods_non_nesting` | `whole_periods_only` was used with periods that do not fit inside each other, such as weeks and months. |

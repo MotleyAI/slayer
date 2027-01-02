@@ -576,6 +576,17 @@ class DeprecatedInputWarning(SlayerWarning):
         return f"{self.old} is deprecated and will be removed in SLayer {self.removal}; use {self.new} instead"
 
 
+class ReadAsWarning(SlayerWarning):
+    """A refused SLayer SQL fragment ``written`` run as ``read_as``, the one reading its refusal names."""
+
+    kind: Literal["read_as"] = "read_as"
+    written: str
+    read_as: str
+
+    def human_message(self) -> str:
+        return f"{self.written} was read as {self.read_as}; a saved statement needs {self.read_as}"
+
+
 class IgnoredArgumentWarning(SlayerWarning):
     """A call's ``argument`` that does not apply to it, ignored; ``reason`` says why."""
 
@@ -937,6 +948,7 @@ AnySlayerWarning = Annotated[
         UntypedFieldsWarning,
         DeprecatedInputWarning,
         DeprecatedSpellingWarning,
+        ReadAsWarning,
         IgnoredArgumentWarning,
         NameCollisionWarning,
         GraphQLNameWarning,
@@ -1085,6 +1097,17 @@ class SlayerVariableInStringWarning(UserWarning):
     """Carrier ``UserWarning`` for a ``VariableInStringWarning`` payload — one wording on both channels."""
 
     def __init__(self, payload: VariableInStringWarning) -> None:
+        super().__init__(payload)
+        self.payload = payload
+
+    def __str__(self) -> str:
+        return self.payload.human_message()
+
+
+class SlayerReadAsWarning(UserWarning):
+    """Carrier ``UserWarning`` for a ``ReadAsWarning`` payload — one wording on both channels."""
+
+    def __init__(self, payload: ReadAsWarning) -> None:
         super().__init__(payload)
         self.payload = payload
 

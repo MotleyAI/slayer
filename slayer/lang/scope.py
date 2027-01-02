@@ -13,6 +13,10 @@ from slayer.core.spine_names import TIME_SPINE_DATASET
 from slayer.core.syntax import DottedRef, Ref, SqlName, sql_name_text
 from slayer.lang.catalog import CatalogDataset, CatalogRelationship
 from slayer.lang.guesses import guess_text
+from slayer.lang.readings import read, reading
+
+#: The member of a list field naming its elements.
+ELEMENTS = "value"
 
 
 class Measure(BaseModel):
@@ -225,11 +229,22 @@ def _resolve_qualified(source: Source, names: Tuple[SqlName, ...], *, qualifier:
                                    reason=f"the column {written!r} is ambiguous: the relation has {len(found)} "
                                           "of that name")
     if not found:
-        element = next((c for c in own if c.element is not None), None)
-        if element is not None:
-            raise element_member(source, names, column=element)
-        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
+        return _unfound_member(source=source, names=names, own=own, rest=rest)
     return Resolved(column=found[0])
+
+
+def _unfound_member(source: Source, names: Tuple[SqlName, ...], *, own: List[Column],
+                    rest: Tuple[SqlName, ...]) -> Resolved:
+    """A member no column of the relation names: a list element's ``value`` is read as the element, any other
+    member of an element refused, else an unresolved rest."""
+    element = next((c for c in own if c.element is not None), None)
+    if element is None:
+        return Resolved(rest=tuple(rest), alias=own[0].alias if own else None, qualified=True)
+    refused = element_member(source=source, names=names, column=element)
+    if not same_name(names[-1], ELEMENTS) or element.element is None:
+        raise refused
+    read(refused.carrying(reading(written=".".join(_spelled(names)), read_as=element.element)))
+    return Resolved(column=element)
 
 
 def relation_qualifier(source: Source, names: Sequence[SqlName]) -> Optional[Tuple[SqlName, ...]]:
@@ -335,7 +350,7 @@ def field_member(*, source: Source, names: Tuple[SqlName, ...], element: str = "
     if column is None or column.measure is not None or not lists and column.datatype == DataType.ARRAY.value:
         return None
     if column.element is not None:
-        return element_member(source, names, column=column)
+        return element_member(source=source, names=names, column=column)
     field, member = written_name(names[:-1]), names[-1].name
     kind = {DataType.ARRAY.value: "a list", DataType.DATE.value: "a date"}.get(column.datatype or "") or (
         "a timestamp" if column.datatype in _TIMESTAMPS else None)
@@ -499,9 +514,13 @@ async def _reaching(source: Source, names: Tuple[SqlName, ...], *, datasets: Dat
     owners = [r for r in scope if any(same_name(head, e.name) for e in r.dataset.relationships)]
     if owners:
         fixes = [r.spelled(*_spelled(names)) for r in owners]
-        raise SlayerSqlColumnError(name=written, candidates=listed,
-                                   reason=f"{head.name!r} is a relationship, read from its relation",
-                                   suggestion=f"Write {' or '.join(fixes)}.")
+        refused = SlayerSqlColumnError(name=written, candidates=listed,
+                                       reason=f"{head.name!r} is a relationship, read from its relation",
+                                       suggestion=f"Write {' or '.join(fixes)}.")
+        if len(owners) > 1:
+            raise refused
+        read(refused.carrying(reading(written=".".join(_spelled(names)), read_as=fixes[0])))
+        return owners[0]
     if lenient:
         return None
     raise unknown_column(source, written, name=names[-1].name, also=also)

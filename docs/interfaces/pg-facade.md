@@ -183,6 +183,9 @@ A statement is SLayer SQL, unless the server answers it itself. It answers these
 Every other statement runs as [SLayer SQL](slayer-sql.md). Joins, subqueries, CTEs, set operators, grouping sets and
 SLayer SQL's own extensions all work. A message with several statements runs them one by one.
 
+A refused statement that can mean only one thing runs as its fix, and each fix made arrives as a NOTICE with SQLSTATE
+`01P01`.
+
 A table name can be `<model>.<dataset>`, or a bare `<dataset>` when only one dataset has that name. One statement
 reads datasets from one datasource.
 

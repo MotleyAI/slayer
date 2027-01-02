@@ -40,10 +40,10 @@ def test_the_signature() -> None:
     for name in ("execute_slayer_sql", "execute_slayer_sql_sync"):
         parameters = inspect.signature(getattr(SlayerQueryEngine, name)).parameters
         assert list(parameters) == ["self", "text", "variables", "parameters", "dry_run", "explain", "data_source",
-                                    "conformance", "row_cap"]
+                                    "conformance", "row_cap", "forgiving"]
         assert {p: parameters[p].default for p in list(parameters)[2:]} == {
             "variables": None, "parameters": None, "dry_run": False, "explain": False, "data_source": None,
-            "conformance": "slayer", "row_cap": None}
+            "conformance": "slayer", "row_cap": None, "forgiving": False}
         assert all(parameters[p].kind is inspect.Parameter.KEYWORD_ONLY for p in list(parameters)[3:])
 
 
