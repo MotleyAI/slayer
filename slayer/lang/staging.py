@@ -43,10 +43,37 @@ def _several_sets(group: Optional[GroupBy]) -> bool:
     return group is not None and not group.all and not group.plain and len(grouping_sets(group.elements)) > 1
 
 
+def _key_trees(select: SqlSelect, *, is_column: IsColumn) -> List[Any]:
+    """The trees of the select items ``GROUP BY`` names, by ordinal, alias or expression; none under ``GROUP BY ALL``."""
+    group = select.group_by
+    if group is None or group.all:
+        return []
+    out: List[Any] = []
+    for key in (e.tree for s in grouping_sets(group.elements) for e in s):
+        item = _named_item(select, key=key, is_column=is_column)
+        if item is not None and item.expr is not None and not any(item.expr.tree == t for t in out):
+            out.append(item.expr.tree)
+    return out
+
+
+def _named_item(select: SqlSelect, *, key: Any, is_column: IsColumn) -> Optional[SelectItem]:
+    """The select item grouping key ``key`` names, by ordinal, alias or expression."""
+    number = _ordinal(key)
+    if number is not None:
+        return select.items[number - 1] if 1 <= number <= len(select.items) else None
+    items = [i for i in select.items if i.expr is not None]
+    if isinstance(key, Ref) and not key.evaluated and not is_column(SqlName(name=key.name, quoted=key.quoted)):
+        name = SqlName(name=key.name, quoted=key.quoted)
+        return next((i for i in items if i.alias is not None and _same(name=name, other=i.alias)), None)
+    return next((i for i in items if i.expr is not None and i.expr.tree == key), None)
+
+
 def restaged(query: SqlQuery, *, is_column: IsColumn) -> Optional[SqlQuery]:
     """``query`` restaged when its windows or ``QUALIFY`` read rows no one native query has; else ``None``."""
     select: SqlSelect = query.body
-    exprs = [*(i.expr for i in select.items if i.expr is not None), *(o.expr for o in query.order_by)]
+    keys = _key_trees(select, is_column=is_column)
+    exprs = [*(i.expr for i in select.items if i.expr is not None and not any(i.expr.tree == k for k in keys)),
+             *(o.expr for o in query.order_by)]
     windowed = any(_windowed(e.tree) for e in exprs) or (select.qualify is not None and _windowed(select.qualify.tree))
     if select.having is not None or _several_sets(select.group_by):
         if not windowed and select.qualify is None:
@@ -101,6 +128,7 @@ class _Restaging:
         self.is_column = is_column
         self.taken = set(text_words(query.model_dump_json()))
         self.leaves: List[_Leaf] = []
+        self.keys = _key_trees(self.select, is_column=is_column)
 
     def fresh(self, base: str) -> str:
         name = mint(base, taken=self.taken)
@@ -137,7 +165,7 @@ class _Restaging:
             name = SqlName(name=tree.name, quoted=tree.quoted)
             if not self.is_column(name):
                 item = next((i for i in self.select.items if i.expr is not None and i.alias is not None
-                             and _same(name, i.alias)), None)
+                             and _same(name=name, other=i.alias)), None)
                 if item is not None:
                     assert item.expr is not None
                     if item.expr.subqueries:
@@ -154,7 +182,9 @@ class _Restaging:
     # ---- the grouped rows -------------------------------------------------------------
     def split(self, tree: Any, *, like: SqlExpr) -> Any:
         """``tree`` over the grouped rows: each aggregate and column it reads outside a window's own structure a
-        leaf, evaluated over the groups."""
+        leaf, evaluated over the groups; so is a subtree equal to a grouping key."""
+        if any(tree == k for k in self.keys):
+            return self.ref(self.leaf(tree, like=like))
         if isinstance(tree, WindowCall):
             function = tree.function
             if isinstance(function, AggCall):
@@ -254,14 +284,14 @@ class _Restaging:
         return self.expr(self.split(tree, like=like) if groups else tree, like=like)
 
     def item_windows(self, names: List[str], *, groups: bool) -> Tuple[List[SelectItem], List[Tuple[SelectItem, str]]]:
-        """Each select item where the windows run, named by ``names``; and, under ``groups``, those holding no window,
-        evaluated with the groups."""
+        """Each select item where the windows run, named by ``names``; and, under ``groups``, those holding no window or
+        a grouping key, evaluated with the groups."""
         window_items: List[SelectItem] = []
         held: List[Tuple[SelectItem, str]] = []
         for item, name in zip(self.select.items, names):
             assert item.expr is not None
             alias = SqlName(name=name, quoted=True)
-            if groups and not _windowed(item.expr.tree):
+            if groups and (not _windowed(item.expr.tree) or any(item.expr.tree == k for k in self.keys)):
                 held.append((item, name))
                 column = item.alias.name if item.alias is not None else name
                 expr = self.expr(self.ref(column), like=item.expr)
@@ -321,8 +351,8 @@ class _Restaging:
             return False
         name = SqlName(name=tree.name, quoted=tree.quoted)
         named = [n for n in (self.item_name(i) for i in self.select.items) if n is not None]
-        return any(_same(name, n) for n in named) and (not self.is_column(name) or any(
-            i.alias is not None and _same(name, i.alias) for i in self.select.items))
+        return any(_same(name=name, other=n) for n in named) and (not self.is_column(name) or any(
+            i.alias is not None and _same(name=name, other=i.alias) for i in self.select.items))
 
 
 def _same_key(key: Any, other: Any) -> bool:
@@ -331,8 +361,8 @@ def _same_key(key: Any, other: Any) -> bool:
     if a is None or b is None:
         return key == other
     (qualifier, name), (other_qualifier, other_name) = a, b
-    return _same(name, other_name) and (qualifier is None or other_qualifier is None
-                                        or _same(qualifier, other_qualifier))
+    return _same(name=name, other=other_name) and (qualifier is None or other_qualifier is None
+                                                   or _same(name=qualifier, other=other_qualifier))
 
 
 def _column_name(tree: Any) -> Optional[Tuple[Optional[SqlName], SqlName]]:
@@ -344,7 +374,7 @@ def _column_name(tree: Any) -> Optional[Tuple[Optional[SqlName], SqlName]]:
     return None
 
 
-def _same(name: SqlName, other: SqlName) -> bool:
+def _same(*, name: SqlName, other: SqlName) -> bool:
     if name.quoted or other.quoted:
         return name.name == other.name
     return name.name.casefold() == other.name.casefold()

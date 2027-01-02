@@ -129,7 +129,8 @@ def reference_names(node: Ref | DottedRef) -> Tuple[SqlName, ...]:
 
 
 def written_name(names: Sequence[SqlName]) -> str:
-    return ".".join(n.name for n in names)
+    """``names`` joined; a quoted ``*`` stays quoted, so it never reads as the row wildcard."""
+    return ".".join(sql_name_text(n.name, quoted=True) if n.quoted and n.name == "*" else n.name for n in names)
 
 
 def _prefixed(names: Sequence[SqlName], qualifier: Sequence[SqlName]) -> bool:

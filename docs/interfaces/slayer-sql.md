@@ -290,7 +290,7 @@ Flight SQL with a header. The shortcuts under `slayer`:
 | Shortcut | Read as |
 |----------|---------|
 | A bare measure, such as `SELECT status, total_revenue … GROUP BY status` | `AGG(total_revenue)`. |
-| A select item missing from `GROUP BY` | A grouping key. |
+| A select item reading a column outside the `GROUP BY` keys | A grouping key. |
 | `GROUP BY customers.*` | Groups by each customer's row, its primary key, and shows no column. |
 | `SELECT *` | The fields, then the measures. |
 | `DISTINCT` over measures | The measures are computed first. |
