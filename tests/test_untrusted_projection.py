@@ -53,7 +53,8 @@ def _projected(sql: str, *marked: str) -> exp.Select:
 
 def _hop(statement: exp.Expr, alias: str) -> exp.Subquery:
     hops = [j.this for j in statement.find_all(exp.Join) if j.this.alias_or_name == alias]
-    assert len(hops) == 1 and isinstance(hops[0], exp.Subquery), f"{alias} is not read through a projection"
+    assert len(hops) == 1, f"{alias} is joined {len(hops)} times"
+    assert isinstance(hops[0], exp.Subquery), f"{alias} is not read through a projection"
     return hops[0]
 
 

@@ -18,17 +18,17 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 In `slayer/sql/untrusted_projection.py`, `_project_select` and `_Projection` take a declared grouping and
+- [x] 2.1 In `slayer/sql/untrusted_projection.py`, `_project_select` and `_Projection` take a declared grouping and
   `_grouping_parts` adds it; verify 1.4–1.6 pass
-- [ ] 2.2 `_inner` projects every marked join of the body it builds before wrapping it, passing the live `PARTITION BY`
+- [x] 2.2 `_inner` projects every marked join of the body it builds before wrapping it, passing the live `PARTITION BY`
   nodes of its rank window, or the select list of a `DISTINCT` body; verify 1.1–1.3 pass
-- [ ] 2.3 Update the module and function docstrings, concisely; fix the `_hops_projected` docstring only if it is no
+- [x] 2.3 Update the module and function docstrings, concisely; fix the `_hops_projected` docstring only if it is no
   longer true
 
 ## 3. Verification
 
-- [ ] 3.1 The affected tests pass unchanged: `tests/test_untrusted_projection*.py`,
+- [x] 3.1 The affected tests pass unchanged: `tests/test_untrusted_projection*.py`,
   `tests/test_dev2437_trusted_cardinality.py`, `tests/test_sharing_after_hop_projection.py`,
   `tests/test_dev1748_golden_sql.py`, `tests/test_dev1868_golden_sql.py`, plus `la-affected-tests --base main`
-- [ ] 3.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors) and `poetry run la-arch-check`
+- [x] 3.2 `poetry run ruff check slayer/ tests/`, `poetry run basedpyright` (no new errors) and `poetry run la-arch-check`
   are clean
