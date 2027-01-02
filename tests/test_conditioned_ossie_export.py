@@ -3,6 +3,7 @@ Conditioned relationships and range keys export only in the SLAYER extension).""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from tests._osi_export_helpers import (
     stored,
     validate,
 )
+from tests._point_fixtures import spans_dataset
 
 DDL = [
     "CREATE TABLE orders (id INTEGER, customer_id INTEGER, account_id INTEGER, order_date DATE, amount DOUBLE)",
@@ -99,6 +101,29 @@ async def test_export_without_extensions_omits_both_and_reports_each(env: Env) -
     assert mentions(result, "tier_at_sale", severity="dropped")
     assert any("order_date" in e.message for e in mentions(result, "tier_at_sale")), result.entries
     assert range_key_entries(result), result.entries
+
+
+SPAN_KEY = {"key": ["k"], "start": ["d", "s"], "end": ["e", "es"]}
+
+
+@pytest.fixture
+async def spans_env(tmp_path: Path) -> Env:
+    return await make_env(tmp_path, statements=["CREATE TABLE spans (k INTEGER, d DATE, s INTEGER, e DATE, es INTEGER)"])
+
+
+async def test_a_list_bound_exports_in_the_slayer_entry(spans_env: Env) -> None:
+    result = await export_datasets(spans_env, spans_dataset(), extensions=True)
+    validate(result.document)
+    assert range_key_of(payload(dataset(result.document, "spans"))) == [SPAN_KEY]
+    imported, _ = await reimport(spans_env, result.document)
+    assert range_key_of((await stored(imported, "spans")).model_dump(mode="json")) == [SPAN_KEY]
+
+
+async def test_a_list_bound_left_out_of_core_is_reported_naming_its_fields(spans_env: Env) -> None:
+    result = await export_datasets(spans_env, spans_dataset(), extensions=False)
+    validate(result.document)
+    assert [e for e in result.entries
+            if all(re.search(rf"\b{name}\b", e.message) for name in ("d", "s", "e", "es"))], result.entries
 
 
 THROUGH_CONDITION = [{"name": "mixed", "expression": "sum(amount) + count(tier_at_sale.tier)"},
