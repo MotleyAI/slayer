@@ -14,13 +14,14 @@ from typing import Any
 
 import pytest
 
+from slayer.core import probes
 from slayer.core.enums import Conformance
 from slayer.core.ossie_conformance import parse_conformance
 from slayer.core.query import SlayerQuery, query_list_entry
 from slayer.core.warnings import NormalizationWarning
 from slayer.engine.query_engine import SlayerQueryEngine
 from tests._emitted_reparse_law import outside_execution
-from tests._slayer_sql_roundtrip import round_trip_problem, to_slayer_sql
+from tests._slayer_sql_roundtrip import printed_with_catalog, round_trip_problem
 
 ENV = "SLAYER_SQL_HARVEST"
 _inside: ContextVar[bool] = ContextVar("slayer_sql_harvest_inside", default=False)
@@ -35,9 +36,13 @@ def harvesting_now() -> bool:
 
 
 def _harvestable(arguments: dict[str, Any]) -> bool:
-    """A run of query objects, not a saved query, refinement, plan or strict run."""
-    return (not isinstance(arguments["query"], str) and arguments["refine"] is None and not arguments["explain"]
-            and parse_conformance(arguments["conformance"]).conformance is Conformance.SLAYER)
+    """A run of query objects, not a saved query, refinement, plan or strict run, carrying no runtime-only row
+    filters and no statement's typed placeholders (no JSON query holds either)."""
+    query = arguments["query"]
+    entries = query if isinstance(query, list) else [query]
+    return (not isinstance(query, str) and arguments["refine"] is None and not arguments["explain"]
+            and parse_conformance(arguments["conformance"]).conformance is Conformance.SLAYER
+            and not any(isinstance(e, SlayerQuery) and (e.row_filters or e.statement_values) for e in entries))
 
 
 def _selects(query: Any) -> bool:
@@ -82,7 +87,7 @@ def _row_key(row: Any) -> str:
 
 async def _rows_problem(engine: SlayerQueryEngine, query: Any, response: Any, arguments: dict[str, Any]) -> str | None:
     """Why the printed statement of ``query`` returns other rows than ``response``; ``None`` when it does not."""
-    printed = await engine.execute_slayer_sql(to_slayer_sql(query), arguments["variables"],
+    printed = await engine.execute_slayer_sql(await printed_with_catalog(engine, query), arguments["variables"],
                                               data_source=arguments["data_source"])
     want = [tuple(r[c] for c in response.columns) for r in response.data]
     got = [tuple(r[c] for c in printed.columns) for r in printed.data]
@@ -114,7 +119,9 @@ def _harvested(original: Callable[..., Any]) -> Callable[..., Any]:
             return response
         token = _inside.set(True)
         try:
-            with outside_execution(), warnings.catch_warnings():  # the test's warning records stay its own
+            # The test's warning records and telemetry stay its own.
+            with outside_execution(), warnings.catch_warnings(), pytest.MonkeyPatch.context() as quiet:
+                quiet.setattr(probes, "_listeners", ())
                 warnings.simplefilter("ignore")
                 # The wrapped execute itself: a test's spy on the engine sees only the test's own queries.
                 problem = await round_trip_problem(self, arguments["query"], variables=arguments["variables"],

@@ -47,11 +47,17 @@ async def test_filter_shapes_compare_equal(scott: SlayerQueryEngine, other: int)
 
 
 @MODULE_LOOP
+async def test_an_added_alias_compares_equal(scott: SlayerQueryEngine) -> None:
+    """Projected columns' names are set aside (lang/printer › A printed query converts back to an equivalent query)."""
+    assert await sql_difference(scott, {**BASE, "dimensions": ["emp.deptno"]},
+                                {**BASE, "dimensions": [{"field": "emp.deptno", "alias": "d"}]}) is None
+
+
+@MODULE_LOOP
 @pytest.mark.parametrize(("original", "converted"), [
-    ({**BASE, "dimensions": ["emp.deptno"]}, {**BASE, "dimensions": [{"field": "emp.deptno", "alias": "d"}]}),
     ({**BASE, "order": [{"field": "s", "direction": "desc", "nulls": "first"}]},
      {**BASE, "order": [{"field": "s", "direction": "desc", "nulls": "last"}]}),
     (_staged("a"), _staged("b")),
-], ids=["an added alias", "a different nulls placement", "a different stage name"])
+], ids=["a different nulls placement", "a different stage name"])
 async def test_other_differences_compare_unequal(scott: SlayerQueryEngine, original: Any, converted: Any) -> None:
     assert await sql_difference(scott, original, converted) is not None

@@ -32,7 +32,10 @@ async def _rows(engine: SlayerQueryEngine, text: str, want: Sequence[Sequence[An
 # --------------------------------------------------------------------------- #
 @MODULE_LOOP
 async def test_the_control_query(shop: SlayerQueryEngine) -> None:
-    await _rows(shop, "SELECT tier, SUM(orders.amount) AS s FROM customers GROUP BY 1 ORDER BY 1",
+    fix = fix_text(await _refusal(shop, "SELECT tier, SUM(orders.amount) AS s FROM customers GROUP BY 1 ORDER BY 1"))
+    assert "AGG(SUM(orders.amount))" in fix, fix
+    assert "CROSS JOIN UNNEST(orders)" in fix, fix
+    await _rows(shop, "SELECT tier, AGG(SUM(orders.amount)) AS s FROM customers GROUP BY 1 ORDER BY 1",
                 [("gold", 15.0), ("silver", 20.0)])
 
 
