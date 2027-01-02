@@ -259,7 +259,8 @@ async def _valid(engine: SlayerQueryEngine, query: Any) -> bool:
 
 #: Fixed examples in CI, so a PR fails only on what it changes; local and nightly runs explore new ones.
 DERANDOMIZE = bool(os.environ.get("CI")) and os.environ.get("GITHUB_EVENT_NAME") != "schedule"
-GENERATED = settings(max_examples=150, deadline=None, derandomize=DERANDOMIZE,
+#: A PR's fixed set stays well inside the per-test timeout; local and nightly runs explore more.
+GENERATED = settings(max_examples=60 if DERANDOMIZE else 150, deadline=None, derandomize=DERANDOMIZE,
                      suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much])
 
 
