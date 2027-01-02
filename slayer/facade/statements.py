@@ -15,7 +15,7 @@ from slayer.core.errors import (
 )
 from slayer.core.ossie_conformance import ConformanceChoice, parse_sql_conformance
 from slayer.facade.errors import TranslationError
-from slayer.lang import SESSION_SETTINGS, session_option
+from slayer.lang import DEPRECATED_SETTING, SESSION_SETTINGS, session_option
 
 #: The session setting, and the Flight SQL call header, that select a connection's conformance.
 CONFORMANCE_SETTING = "slayer.conformance"
@@ -96,8 +96,12 @@ def check_session_default(name: str, value: str) -> None:
 
 def session_defaults(settings: Mapping[str, str]) -> dict[str, str]:
     """Each query setting ``settings`` set a default for, with its text."""
-    return {name.lower().removeprefix(SESSION_PREFIX): value for name, value in settings.items()
-            if is_session_default(name) and value != ""}
+    out = {name.lower().removeprefix(SESSION_PREFIX): value for name, value in settings.items()
+           if is_session_default(name) and value != ""}
+    # The deprecated setting reads nothing: a statement carries it only while it is on, to be warned of it.
+    if DEPRECATED_SETTING in out and session_option(DEPRECATED_SETTING, out[DEPRECATED_SETTING]).value is not True:
+        del out[DEPRECATED_SETTING]
+    return out
 
 
 def _option_words(options: str) -> list[str]:

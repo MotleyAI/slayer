@@ -58,7 +58,12 @@ async def test_in_where(lists: SlayerQueryEngine) -> None:
 
 @MODULE_LOOP
 async def test_in_an_aggregate(lists: SlayerQueryEngine) -> None:
-    assert await _read(lists, "SELECT COUNT({v}) AS n FROM customers") == [(5,)]
+    plain = "SELECT COUNT({v}) AS n FROM customers"
+    fix = fix_text(await refusal(lists, plain.format(v=SHORT), errors.DistinctDimensionValuesError))
+    assert "AGG(COUNT(tags.value))" in fix, fix
+    assert "CROSS JOIN UNNEST(tags)" in fix, fix
+    await refusal(lists, plain.format(v=QUALIFIED), errors.DistinctDimensionValuesError)
+    assert await _read(lists, "SELECT AGG(COUNT({v})) AS n FROM customers") == [(5,)]
 
 
 #: Statement → its rows, one per clause the qualified path is read in.
@@ -69,8 +74,8 @@ CLAUSES = {
     "SELECT tier, COUNT(*) AS n FROM customers WHERE {v} = 'b' GROUP BY 1 ORDER BY 1": [("gold", 1), ("silver", 1)],
     "SELECT name FROM customers WHERE {v} IN ('a', 'c') ORDER BY 1": [("Ann",), ("Cy",)],
     "SELECT name FROM customers WHERE {v} = 'b' AND tier = 'gold' ORDER BY 1": [("Ann",)],
-    "SELECT COUNT(DISTINCT {v}) AS n FROM customers": [(3,)],
-    "SELECT MAX({v}) AS m FROM customers": [("c",)],
+    "SELECT AGG(COUNT(DISTINCT {v})) AS n FROM customers": [(3,)],
+    "SELECT AGG(MAX({v})) AS m FROM customers": [("c",)],
     "SELECT upper({v}) AS tag, COUNT(*) AS n FROM customers GROUP BY 1 ORDER BY 1": [("A", 1), ("B", 2), ("C", 1)],
     "SELECT DISTINCT {v} AS tag FROM customers ORDER BY 1": [("a",), ("b",), ("c",)],
 }

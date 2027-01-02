@@ -36,8 +36,10 @@ PAYLOAD_VERSION = 6
 KEYED_VERSION = 4
 #: The version a payload holding a composite, a condition or a range key, and no statement text, is written in.
 CONDITIONED_VERSION = 5
+#: The version a payload holding a range key one of whose bounds is a list is written in.
+POINT_VERSION = 7
 #: Every payload version ``decode`` reads.
-KNOWN_VERSIONS = (1, 2, 3, KEYED_VERSION, CONDITIONED_VERSION, PAYLOAD_VERSION)
+KNOWN_VERSIONS = (1, 2, 3, KEYED_VERSION, CONDITIONED_VERSION, PAYLOAD_VERSION, POINT_VERSION)
 #: Fingerprint version 1 (2.x) hashes the payload as written; version 2 its minimal form.
 _FINGERPRINT_VERSION = 2
 #: The keys every payload holds, whatever its content.
@@ -47,7 +49,7 @@ COMMON_KEYS = ("version", "entity", "kind")
 class _Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[4, 5, 6] = KEYED_VERSION
+    version: Literal[4, 5, 6, 7] = KEYED_VERSION
     #: The name of the Ossie entity the payload was written for.
     entity: str
     fingerprint: str = ""
@@ -252,6 +254,8 @@ class DatasetPayload(_Payload):
                 or any(r.get("condition") is not None for r in queried))
 
     def least_version(self) -> int:
+        if any(key.listed for key in self.range_keys):
+            return POINT_VERSION
         return PAYLOAD_VERSION if self.source.source_statement is not None else super().least_version()
 
 

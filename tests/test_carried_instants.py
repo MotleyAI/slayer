@@ -5,12 +5,14 @@ Seeds: ``tests/_conditioned_fixtures.py``.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
 
 from slayer.core.enums import DataType
-from slayer.core.errors import SlayerError
+from slayer.core.errors import AsOfOutsideConditionError, MissingInstantError, SlayerError
+from slayer.core.relationship_condition import condition_over_aliases
 from slayer.storage.yaml_storage import YAMLStorage
 
 from tests._conditioned_fixtures import (
@@ -28,6 +30,7 @@ from tests._conditioned_fixtures import (
     all_datasets,
     dataset as _dataset,
     engine,
+    interval_test,
     norm,
     orders_dataset,
     plan_history_dataset,
@@ -39,6 +42,15 @@ from tests._conditioned_fixtures import (
     tier_at_sale,
     tier_history_dataset,
     to_customer,
+)
+from tests._point_fixtures import (
+    OTHER,
+    STEP_BANDS,
+    STEP_FEES,
+    STEP_NOTES,
+    per_step,
+    point_engine,
+    step_queries,
 )
 
 YEAR = {"field": "orders.order_date", "granularity": "year"}
@@ -160,6 +172,103 @@ class TestNoInstant:
             with pytest.raises(SlayerError) as raised:
                 await eng.execute(query)
         assert "as_of" in refusal(raised.value)
+
+
+# --------------------------------------------------------------------------- #
+# as_of(n) reads one value of the instant
+# --------------------------------------------------------------------------- #
+def _second_value(index: str = "2") -> Any:
+    """``tier_history.second`` to ``region_history``, testing ``as_of(<index>)``."""
+    return rel("region_history", pairs=[("customer_id", "customer_id")], name="second",
+               condition=interval_test(f"as_of({index})", via="second"))
+
+
+class TestIndexed:
+    async def test_as_of_reads_the_first_value_of_a_point_instant(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            resp = await eng.execute(step_queries("k.cur.at.fee"))
+        assert per_step(resp, "k.cur.at.fee") == STEP_FEES
+
+    async def test_as_of_and_as_of_1_are_one_value(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            bare = await eng.execute(step_queries("k.cur.at.fee"))
+            indexed = await eng.execute(step_queries("k.cur.at1.fee"))
+        assert per_step(indexed, "k.cur.at1.fee") == per_step(bare, "k.cur.at.fee") == STEP_FEES
+
+    async def test_the_second_value(self, backend: str) -> None:
+        async with point_engine(backend) as eng:
+            notes = await eng.execute(step_queries("k.cur.other.note"))
+            bands = await eng.execute(step_queries("k.cur.other.seq_band.label"))
+        assert per_step(notes, "k.cur.other.note") == STEP_NOTES
+        assert per_step(bands, "k.cur.other.seq_band.label") == STEP_BANDS
+
+    async def test_as_of_1_after_a_single_value_instant(self, backend: str) -> None:
+        history = tier_history_dataset(relationships=[_second_value("1")])
+        async with engine(backend, all_datasets(tier_history=history)) as eng:
+            assert await revenue_by(eng, "orders.tier_at_sale.second.region") == REGION_AT_SALE_REVENUE
+
+    async def test_an_index_beyond_the_instant_is_refused(self, backend: str) -> None:
+        history = tier_history_dataset(relationships=[_second_value()])
+        query = q(dimensions=["orders.tier_at_sale.second.region"], metrics=[REVENUE])
+        async with engine(backend, all_datasets(tier_history=history)) as eng:
+            with pytest.raises(MissingInstantError) as raised:
+                await eng.execute(query)
+        text = refusal(raised.value)
+        assert all(word in text for word in ("second", "as_of(2)", "from 1")), text
+        assert re.search(r"\b(1|one)\b", text.replace("from 1", "")), text
+
+    async def test_a_shorter_instant_carries_fewer_values(self, backend: str) -> None:
+        query = q(population="periods", distinct_dimension_values=False,
+                  dimensions=["periods.last_day", "periods.level_at.other.note"])
+        async with point_engine(backend) as eng:
+            with pytest.raises(MissingInstantError) as raised:
+                await eng.execute(query)
+        text = refusal(raised.value)
+        assert all(word in text for word in ("other", "as_of(2)", "from 1")), text
+
+    @pytest.mark.parametrize("index", ["0", "-1", "1.5", "'2'"], ids=["zero", "negative", "fractional", "text"])
+    async def test_an_index_that_is_no_positive_integer_is_refused_at_save(self, tmp_path, index: str) -> None:
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        history = tier_history_dataset(relationships=[_second_value(index)])
+        with pytest.raises(ValueError) as raised:
+            await storage.save_dataset(history)
+        text = refusal(raised.value)
+        assert "second" in text, text
+        assert "from 1" in text, text
+
+    async def test_an_index_that_is_not_a_literal_is_refused_at_save(self, tmp_path) -> None:
+        fields = [*tier_history_dataset().fields, _f("n_versions", DataType.INTEGER)]
+        history = tier_history_dataset(fields=fields, relationships=[_second_value("n_versions")])
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        with pytest.raises(ValueError) as raised:
+            await storage.save_dataset(history)
+        text = refusal(raised.value)
+        assert "second" in text, text
+        assert "from 1" in text, text
+
+    async def test_as_of_n_outside_a_relationship_condition_is_refused(self, tmp_path) -> None:
+        bad = orders_dataset(relationships=[], fields=[_f("as_of_seq", DataType.INTEGER, expression="as_of(2)")])
+        storage = YAMLStorage(base_dir=str(tmp_path))
+        with pytest.raises(AsOfOutsideConditionError) as raised:
+            await storage.save_dataset(bad)
+        assert "as_of_seq" in refusal(raised.value), refusal(raised.value)
+
+    async def test_as_of_n_in_a_query_is_refused(self, backend: str) -> None:
+        query = q(metrics=[REVENUE], filters=["as_of(2) > orders.id"])
+        async with engine(backend) as eng:
+            with pytest.raises(SlayerError) as raised:
+                await eng.execute(query)
+        assert "as_of" in refusal(raised.value)
+
+    def test_a_condition_keeps_each_index_as_written(self) -> None:
+        respelled = condition_over_aliases(condition=OTHER, declaring="levels", qualifier="other", source="l",
+                                           target="o")
+        assert respelled is not None
+        assert (respelled.count("as_of(1)"), respelled.count("as_of(2)"), respelled.count("as_of()")) == (4, 2, 0)
+        bare = condition_over_aliases(condition=PLAN, declaring="plan_history", qualifier="plan", source="h",
+                                      target="p")
+        assert bare is not None
+        assert (bare.count("as_of()"), bare.count("as_of(1)")) == (2, 0)
 
 
 # --------------------------------------------------------------------------- #

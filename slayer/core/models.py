@@ -58,7 +58,7 @@ from slayer.core.errors import AIContextError, AmbiguousAggregationError, Slayer
 from slayer.core.env_references import ENV_REFERENCE, holds_reference, is_whole_reference
 from slayer.core.time_zones import check_zone
 from slayer.core.names import (
-    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference,
+    NAME_PATTERN, check_name, folded_collisions, is_regular_name, match_name, qualified_reference, quoted_name,
 )
 from slayer.core.source_names import looks_like_query, ossie_spelling, slayer_spelling
 from slayer.core.statement_memo import memoised
@@ -382,6 +382,35 @@ def listed(member: Any) -> bool:
     """Whether a field or metric appears in listings: it is not ``hidden``. Hidden is never access control; a hidden
     member stays queryable and referable."""
     return not member.hidden
+
+
+#: What an annotation of a query-backed dataset's output column may set: what SLayer never generates for one.
+AUTHORED_ATTRIBUTES = ("meta", "ai_context", "group_labels", "default_aggregation", "default_time_granularity",
+                       "allowed_aggregations", "not_null", "nonportable_extensions")
+#: What SLayer generates for a query-backed dataset's output column.
+GENERATED_ATTRIBUTES = ("datatype", "element_type", "dimension", "granularity", "time_zone", "label", "description",
+                        "format", "hidden")
+
+
+def authored(field: "DatasetField") -> dict[str, Any]:
+    """The authored attributes ``field`` sets to other than their default."""
+    return {a: getattr(field, a) for a in AUTHORED_ATTRIBUTES
+            if getattr(field, a) != DatasetField.model_fields[a].default}
+
+
+def _derived(field: "DatasetField") -> bool:
+    """Whether a query-backed dataset's ``field`` is a derived field: it carries an expression or a ``filter``."""
+    return field.expression is not None or field.sql is not None or field.filter is not None
+
+
+def set_generated(field: "DatasetField") -> list[str]:
+    """The generated attributes ``field`` sets, default values included."""
+    return [a for a in GENERATED_ATTRIBUTES if a in field.model_fields_set]
+
+
+def _typed_column(field: "DatasetField") -> bool:
+    """Whether output column ``field`` is typed: an annotation is typed once its save merges it into the column."""
+    return not authored(field) or "datatype" in field.model_fields_set
 
 
 _VOCABULARIES: dict[str, tuple[str, ...]] = {
@@ -1370,7 +1399,7 @@ class EmptyList(BaseModel):
     element_type: DataType | None = None
 
 
-EmptyValue = int | EmptyList | None
+EmptyValue = int | float | EmptyList | None
 
 
 class JoinedColumns(BaseModel):
@@ -1644,7 +1673,7 @@ class DatasetRelationship(DatasetPart):
     _lost_name: str | None = PrivateAttr(default=None)
     # Runtime-only: the condition as the datasource's own SQL once resolved, or why it cannot run there.
     _native_condition: str | None = PrivateAttr(default=None)
-    _native_instant: str | None = PrivateAttr(default=None)
+    _native_instant: tuple[str, ...] | None = PrivateAttr(default=None)
     _condition_error: Exception | None = PrivateAttr(default=None)
 
     @model_validator(mode="wrap")
@@ -1690,8 +1719,8 @@ class DatasetRelationship(DatasetPart):
         return self._native_condition
 
     @property
-    def native_instant(self) -> str | None:
-        """An interval hop's instant as the datasource's own SQL, once resolved for it."""
+    def native_instant(self) -> tuple[str, ...] | None:
+        """An interval hop's instant, each value as the datasource's own SQL, once resolved for it."""
         return self._native_instant
 
     @property
@@ -1699,7 +1728,7 @@ class DatasetRelationship(DatasetPart):
         """Why the condition cannot run on the datasource it was resolved for."""
         return self._condition_error
 
-    def with_native_condition(self, text: str | None, *, instant: str | None = None,
+    def with_native_condition(self, text: str | None, *, instant: tuple[str, ...] | None = None,
                               error: Exception | None = None) -> "DatasetRelationship":
         out = self.model_copy()
         out._native_condition, out._native_instant, out._condition_error = text, instant, error
@@ -1823,34 +1852,47 @@ def check_range_keys(dataset: "SlayerDataset") -> None:
     """Refuse a range key of ``dataset`` naming what it may not (``RangeKeyError``)."""
     if not dataset.awaits_fields:
         for entry in dataset.range_keys:
-            _check_range_key(dataset, entry)
+            _check_range_key(dataset=dataset, entry=entry)
 
 
 def _check_range_key(dataset: "SlayerDataset", entry: RangeKey) -> None:
-    """``entry`` names declared fields, distinct bounds of one orderable type, and is no inclusive as-of key."""
+    """``entry`` names declared fields, bounds of one length whose fields are distinct, orderable and of one type per
+    position, and is no inclusive as-of key."""
     label = f"dataset {dataset.name!r}: {range_key_text(entry)}"
-    for name in (*entry.key, entry.start, entry.end):
+    for name in (*entry.key, *entry.start_fields, *entry.end_fields):
         if dataset.get_field(name) is None:
             raise RangeKeyError(summary=f"{label} names {name!r}, no field of the dataset",
                                 suggestion="name declared fields")
-    start, end = dataset.get_field(entry.start), dataset.get_field(entry.end)
-    assert start is not None and end is not None
-    if start.name == end.name:
-        raise RangeKeyError(summary=f"{label}: start and end are one field, {start.name!r}",
-                            suggestion="name the start and the end fields")
-    if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
-        raise RangeKeyError(summary=f"{label}: start {entry.start!r} ({start.datatype}) and end {entry.end!r} "
-                                    f"({end.datatype}) are of different types",
-                            suggestion="give the bounds one type")
-    unordered = next((f for f in (start, end) if not orderable(f.datatype)), None)
+    starts = [_declared_field(dataset=dataset, name=n) for n in entry.start_fields]
+    ends = [_declared_field(dataset=dataset, name=n) for n in entry.end_fields]
+    if len(starts) != len(ends):
+        raise RangeKeyError(summary=f"{label}: start has {len(starts)} field(s) and end has {len(ends)}",
+                            suggestion="give the start and the end as many fields each")
+    names = [f.name for f in (*starts, *ends)]
+    twice = next((n for n in names if names.count(n) > 1), None)
+    if twice is not None:
+        raise RangeKeyError(summary=f"{label} names {twice!r} twice among its start and end fields",
+                            suggestion="name each bound field once")
+    for start, end in zip(starts, ends):
+        if start.datatype is not None and end.datatype is not None and start.datatype is not end.datatype:
+            raise RangeKeyError(summary=f"{label}: start {start.name!r} ({start.datatype}) and end {end.name!r} "
+                                        f"({end.datatype}) are of different types",
+                                suggestion="give the bounds one type at each position")
+    unordered = next((f for f in (*starts, *ends) if not orderable(f.datatype)), None)
     if unordered is not None:
         raise RangeKeyError(summary=f"{label}: {unordered.name!r} is {unordered.datatype}, a type with no order",
                             suggestion="bound a range by ordered values")
     if entry.end_inclusive and dataset.as_of_key(entry):
         raise RangeKeyError(
-            summary=f"{label}: end {entry.end!r} is the next {entry.start!r} of its key, so an inclusive end would "
-                    f"hold the next row's start",
+            summary=f"{label}: its end is the next start of its key, so an inclusive end would hold the next row's "
+                    f"start",
             suggestion="drop end_inclusive")
+
+
+def _declared_field(dataset: "SlayerDataset", name: str) -> DatasetField:
+    field = dataset.get_field(name)
+    assert field is not None
+    return field
 
 
 def _check_field_metric_namespace(
@@ -2352,13 +2394,18 @@ class SlayerDataset(DatasetPart):
         return self
 
     def as_of_key(self, entry: RangeKey) -> bool:
-        """Whether ``entry``'s end is by definition the next start of the same key, comparing what each name reads."""
-        end, start = self.get_field(entry.end), self.get_field(entry.start)
+        """Whether each of ``entry``'s end fields is by definition the next start of the same key, comparing what
+        each name reads."""
+        ends = [self.get_field(n) for n in entry.end_fields]
+        starts = [self.get_field(n) for n in entry.start_fields]
         keys = [self.get_field(k) for k in entry.key]
-        if end is None or start is None or any(k is None for k in keys):
+        if len(ends) != len(starts) or any(f is None for f in (*ends, *starts, *keys)):
             return False
-        return is_as_of_end(expression=end.expression, start=_field_read(start),
-                            key=[_field_read(k) for k in keys if k is not None], reads=self._definition_read)
+        order = [_field_read(s) for s in starts if s is not None]
+        partition = [_field_read(k) for k in keys if k is not None]
+        return all(is_as_of_end(expression=end.expression, start=start, order=order, key=partition,
+                                reads=self._definition_read)
+                   for end, start in zip(ends, order) if end is not None)
 
     def _definition_read(self, node: Any) -> Optional[tuple[str, str]]:
         """What a reference in one of this dataset's field definitions reads: a bare name its source column, a name
@@ -2382,12 +2429,29 @@ class SlayerDataset(DatasetPart):
             self.fields[i] = c.model_copy(update={"element_type": DataType.OPAQUE})
         return self
 
+    def _awaits_type(self, field: DatasetField) -> bool:
+        """Whether ``field`` may annotate an output column whose type this query-backed dataset's save generates: its
+        expression the name, or it quoted as written or folded as a dialect folds it (the save reads its dialect)."""
+        expression = field.expression
+        if isinstance(expression, ExpressionObject):
+            expression = None if expression.nonportable_dialects else expression.sql or None
+        name = field.name
+        spelled = expression in (name, *(quoted_name(n) for n in (name, name.upper(), name.lower())))
+        return (bool(self.source_queries) and "datatype" not in field.model_fields_set and field.filter is None
+                and field.sql is None and (field.expression is None or spelled))
+
     @model_validator(mode="after")
     def _validate_allowed_aggregations(self) -> "SlayerDataset":
-        """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set."""
+        self.check_allowed_aggregations()
+        return self
+
+    def check_allowed_aggregations(self, *, deferring: bool = True) -> None:
+        """Enforce that ``DatasetField.allowed_aggregations`` is a subset of the type/PK eligibility set;
+        ``deferring``: skip a field whose type its save generates."""
         custom_agg_names = {a.name for a in self.aggregations}
         valid_names = BUILTIN_AGGREGATIONS | custom_agg_names
-        for c in self.fields:
+        checked = [c for c in self.fields if not (deferring and self._awaits_type(c))]
+        for c in checked:
             if c.allowed_aggregations is None:
                 continue
             if c.datatype is not None and c.datatype.is_opaque:
@@ -2410,7 +2474,6 @@ class SlayerDataset(DatasetPart):
                     field=c, agg_name=agg_name, identifier=identifier,
                     custom_agg_names=custom_agg_names, valid_names=valid_names,
                 )
-        return self
 
     @model_validator(mode="after")
     def _validate_source_mode_exclusivity(self) -> "SlayerDataset":
@@ -2842,18 +2905,35 @@ class SlayerDataset(DatasetPart):
 
     @property
     def awaits_fields(self) -> bool:
-        """Query-backed, holding no generated output column yet."""
-        return bool(self.source_queries) and not self.output_columns
+        """Query-backed, holding no typed output column yet."""
+        return bool(self.source_queries) and not any(_typed_column(f) for f in self.output_columns)
 
     @property
     def output_columns(self) -> list[DatasetField]:
-        """A query-backed dataset's generated output columns: its fields with no expression."""
-        return [f for f in self.fields if f.expression is None and f.sql is None] if self.source_queries else []
+        """A query-backed dataset's output columns: its fields with no expression and no ``filter``."""
+        return [f for f in self.fields if not _derived(f)] if self.source_queries else []
+
+    @property
+    def generated_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns carrying no authored attribute."""
+        return [f for f in self.output_columns if not authored(f)]
+
+    @property
+    def annotated_columns(self) -> list[DatasetField]:
+        """A query-backed dataset's output columns carrying an authored attribute."""
+        return [f for f in self.output_columns if authored(f)]
 
     @property
     def declared_fields(self) -> list[DatasetField]:
-        """A query-backed dataset's declared derived fields: its fields carrying an expression."""
-        return [f for f in self.fields if f.expression is not None or f.sql is not None] if self.source_queries else []
+        """A query-backed dataset's derived fields: its fields carrying an expression or a ``filter``."""
+        return [f for f in self.fields if _derived(f)] if self.source_queries else []
+
+    @property
+    def own_fields(self) -> list[DatasetField]:
+        """What a save of a query-backed dataset is given back: its derived fields, and each annotation as what its
+        author set."""
+        return [f if _derived(f) else DatasetField.model_validate({"name": f.name, **authored(f)})
+                for f in self.fields if _derived(f) or authored(f)] if self.source_queries else []
 
     @property
     def effective_default_time_dimension(self) -> str | None:
