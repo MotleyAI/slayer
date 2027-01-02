@@ -39,7 +39,7 @@ from slayer.core.deprecation import scheduled_notice
 from slayer.core.errors import AmbiguousRelationshipPathError, UnresolvableDimensionRelationshipError
 from slayer.core.models import SlayerDataset
 from slayer.core.relationship_search import Route, one_path
-from slayer.core.relationship_walker import OrientedRelationship, follow, provably_to_one, neighbors, reaches_spine, reverse_token
+from slayer.core.relationship_walker import OrientedRelationship, follow, neighbors, reaches_spine, reverse_token
 from slayer.core.time_spine import TIME_SPINE_DATASET, is_spine
 from slayer.core.warnings import ReadPathChangedWarning
 from slayer.engine.cardinality.relationship_safety import home_spine_route, lower_axis_hops
@@ -237,22 +237,14 @@ def _back_then_forward(
     datasets_by_name: Dict[str, SlayerDataset],
 ) -> Tuple[KeyPath, int]:
     """The path from the home (reached from ``reader`` by ``back``) to what ``reader`` reaches by ``forward``, and how
-    many of its hops walk back: the home row when ``forward`` passes through the home, else back to the last shared
-    relationship (in orientation) whose reverse is provably to-one, then forward (``a.b.a ≡ a``)."""
+    many of its hops walk back: the home row when ``forward`` passes through the home, else back past the whole shared
+    prefix (in orientation), whatever its reverse cardinality, then forward (``a.b.a ≡ a``)."""
     ahead = follow(root=reader, path=forward, datasets_by_name=datasets_by_name)
     shared = 0
     if ahead is not None and len(ahead) == len(forward):
         while shared < min(len(back), len(ahead)) and back[shared] == ahead[shared]:
             shared += 1
-        if shared < len(back):
-            shared = next((i for i in range(shared) if not _back_to_one(back[i], datasets_by_name)), shared)
     return (*(reverse_token(e) for e in reversed(back[shared:])), *forward[shared:]), len(back) - shared
-
-
-def _back_to_one(edge: OrientedRelationship, datasets_by_name: Dict[str, SlayerDataset]) -> bool:
-    """``edge`` walked backwards is provably to-one, so cancelling it drops no row behind it."""
-    rev = follow(root=datasets_by_name[edge.to], path=(reverse_token(edge),), datasets_by_name=datasets_by_name)
-    return bool(rev) and provably_to_one(edge=rev[0], target_dataset=datasets_by_name[rev[0].to])
 
 
 def _announce(
