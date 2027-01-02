@@ -6260,6 +6260,20 @@ def sql_name_text(name: str, *, quoted: bool = False) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def query_words_quoted(text: str) -> str:
+    """``text`` with each bare name spelled ``SELECT`` or ``WITH`` double-quoted, which a statement would read as a
+    query."""
+    try:
+        tree, spans = reference_spans(text)
+    except ValueError:
+        return text
+    edits = [(spans[id(n)], n.name) for n in walk_parsed(tree)
+             if isinstance(n, Ref) and not n.quoted and id(n) in spans and n.name.lower() in _QUERY_START]
+    for (start, end), name in sorted(edits, reverse=True):
+        text = f"{text[:start]}{sql_name_text(name, quoted=True)}{text[end:]}"
+    return text
+
+
 def _name(name: SqlName) -> str:
     return sql_name_text(name.name, quoted=name.quoted)
 

@@ -90,6 +90,9 @@ set-query exception and the `mcp/flavours` fallback.
     rules (a bare name `FROM` would capture, a dataset an alias hides) apply to `V`. `(codex)`
 14. **A `V` starting `(SELECT …` being misread as a fill query.** `rejected (codex)`: `SlayerQuery` refuses such a
     `V` as unparseable, so the printer never writes one.
+15. **A bare name spelled SELECT or WITH prints double-quoted**, in every text the printer writes, as a statement
+    writes any keyword name; parentheses cannot save it, since a ( before it opens a query. Found while implementing.
+    `(user)`
 
 ## Risks / Trade-offs
 

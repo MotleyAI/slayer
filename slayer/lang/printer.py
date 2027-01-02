@@ -15,7 +15,8 @@ from slayer.core.syntax import (
     ITEM_OPTION_KEYS, SETTING_KEYS, BoolOp, Cte, DateTrunc, DottedRef, Extend, ExtendMetric, ExtendRelationship, GroupBy,
     GroupingElement, JoinedTable, Ref, SelectItem, SqlExpr, SqlName, SqlOption, SqlOptions, SqlOrderItem,
     SqlQuery, SqlSelect, TableName, TransformCall, UnnestTable, WindowCall, AggCall, AggOf, canonical_metric_text,
-    Cast, Literal, ScalarCall, call_spans, parse_expr, reference_spans, render_statement, statement_expression,
+    Cast, Literal, ScalarCall, call_spans, parse_expr, query_words_quoted, reference_spans, render_statement,
+    sql_name_text, statement_expression,
     statement_parameters, walk_parsed, text_variable_names, value_text,
 )
 from slayer.lang.bind import partitioned
@@ -101,8 +102,11 @@ class _Reading(BaseModel):
     results: Dict[str, str] = {}
 
     def written_out(self, text: str, *, own: Optional[str] = None, entry: bool = False) -> str:
-        """``text``, of an entry when ``entry``, with each such name written out; ``own`` is the entry's own name,
-        which it never reads."""
+        """``text``, of an entry when ``entry``, with each such name written out and each name a statement reads as a
+        query quoted; ``own`` is the entry's own name, which it never reads."""
+        return query_words_quoted(self._named(text, own=own, entry=entry))
+
+    def _named(self, text: str, *, own: Optional[str], entry: bool) -> str:
         if not self.names and not self.hidden and not self.results:
             return text
         try:
@@ -167,7 +171,7 @@ async def _reading(dump: Dict[str, Any], *, stages: List[Dict[str, Any]], catalo
     derived = [(n, t) for n, t, aliased in typed if not aliased and n.casefold() not in columns]
     if not columns and not hidden and not derived:
         return _Reading()
-    qualified = {c: f"{population}.{c}" for c in columns} if isinstance(population, str) else {}
+    qualified = {c: f"{sql_name_text(population)}.{c}" for c in columns} if isinstance(population, str) else {}
     names: Dict[str, str] = {}
     captured = [(n, t) for n, t in [*declared, *relation.scoped.items()] if n.casefold() in columns]
     for name, text in [*captured, *derived]:
@@ -515,7 +519,7 @@ class _Printed:
             if folded in self.reading.columns and not self.reading.reads_own(tree, entry=False) \
                     and any(n.casefold() == folded for n in self.reading.names):
                 return self.reading.written_out(field)  # a declared name, read before the population's measure
-            return self.reading.columns.get(folded, field)
+            return query_words_quoted(self.reading.columns.get(folded, field))
         return self.reading.written_out(field)
 
     def field_or_position(self, tree: Ref) -> Optional[str]:

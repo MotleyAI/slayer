@@ -23,6 +23,7 @@ from tests._dev2696_fixtures import (
     non_null, ordered_rows, quoted, rows,
 )
 from tests._module_engines import MODULE_LOOP, checked
+from tests._slayer_sql_roundtrip import round_trip_problem
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", params=BACKENDS)
@@ -215,6 +216,30 @@ async def test_a_keyword_name_is_read_unquoted_where_the_grammar_allows_it(engin
     """Spec scenario: A keyword name is read unquoted where the grammar allows it."""
     response = await engine.execute({"dimensions": [{"field": ref, "alias": "v"}]})
     assert _values(response, "v") == _expected(["f1", "f2", "f3", "f4"])
+
+
+#: A bare field named ``select`` in each position a printed statement reads it.
+QUERY_WORD_QUERIES: dict[str, dict[str, Any]] = {
+    "a dimension": {"population": "My Orders", "dimensions": ["select"], "metrics": ["count(*)"]},
+    "a fill's values": {"population": "My Orders", "dimensions": ["fill(order_id, select)"], "metrics": ["count(*)"]},
+    "a filter": {"population": "My Orders", "dimensions": ["order_id"], "filters": ["select = 'k1'"]},
+}
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("name", sorted(QUERY_WORD_QUERIES))
+async def test_a_field_named_like_a_query_start_prints_and_converts_back(engine: SlayerQueryEngine, name: str) -> None:
+    query = QUERY_WORD_QUERIES[name]
+    assert (await engine.execute(query)).data
+    assert await round_trip_problem(engine, query) is None
+
+
+@MODULE_LOOP
+@pytest.mark.parametrize("key", ["order_id", "select"])
+async def test_an_order_key_over_a_quoted_population_converts_back(engine: SlayerQueryEngine, key: str) -> None:
+    query = {"population": "My Orders", "dimensions": [key], "order": [{"field": key, "direction": "desc"}]}
+    assert (await engine.execute(query)).data
+    assert await round_trip_problem(engine, query) is None
 
 
 # --------------------------------------------------------------------------- #

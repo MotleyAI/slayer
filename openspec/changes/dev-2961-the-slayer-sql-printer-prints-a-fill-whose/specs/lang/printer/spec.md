@@ -25,6 +25,10 @@ SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is D
 - **WHEN** a query naming datasets that exist nowhere is printed with no catalog
 - **THEN** it prints, and no storage or database is read
 
+#### Scenario: A name spelled like a query start prints quoted
+- **WHEN** queries reading a bare name `select` or `with` as a dimension, an operand, a fill's values, a filter, an order key and a metric argument are printed
+- **THEN** each statement writes the name double-quoted, `"select"` or `"with"`, and parses; over a dataset with a field named `select`, each of the dimension, fill and filter queries converts back to its query's SQL
+
 #### Scenario: The catalog changes the text only where FROM would capture a name
 - **WHEN** a query whose every bare name is no column of its population is printed with a catalog and with none
 - **THEN** both give the same statement

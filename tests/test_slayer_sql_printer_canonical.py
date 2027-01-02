@@ -154,6 +154,26 @@ def test_a_fill_of_written_values_is_refused(monkeypatch: pytest.MonkeyPatch, va
     assert isinstance(parse_statement(text), SqlQuery)
 
 
+#: A bare name a statement would read as a query, per position → (query fields, what the statement holds).
+QUERY_WORD_NAMES: dict[str, tuple[dict[str, Any], str]] = {
+    "a dimension": ({"dimensions": ["select"]}, 'SELECT "select"'),
+    "an operand": ({"dimensions": ["SELECT + 1"]}, 'SELECT "SELECT" + 1'),
+    "a fill's values": ({"dimensions": ["fill(emp.deptno, with)"]}, 'WITH FILL FROM "with"'),
+    "a filter": ({"dimensions": ["emp.deptno"], "filters": ["select = 1"]}, 'WHERE "select" = 1'),
+    "an order key": ({"dimensions": ["emp.deptno"], "order": [{"field": "with", "direction": "desc"}]},
+                     'ORDER BY "with" DESC'),
+    "a metric argument": ({"metrics": ["sum(select)"]}, 'sum("select")'),
+}
+
+
+@pytest.mark.parametrize("name", sorted(QUERY_WORD_NAMES))
+def test_a_name_spelled_like_a_query_start_prints_quoted(name: str) -> None:
+    fields, held = QUERY_WORD_NAMES[name]
+    text = printed({"population": "emp", "metrics": ["count(*)"], **fields})
+    assert holds(text, held), text
+    assert isinstance(parse_statement(text), SqlQuery)
+
+
 def test_a_fills_values_print_without_their_comments() -> None:
     text = printed({"population": "emp", "dimensions": ["fill(emp.deptno, dept.deptno /* c */)"],
                     "metrics": ["count(*)"]})
