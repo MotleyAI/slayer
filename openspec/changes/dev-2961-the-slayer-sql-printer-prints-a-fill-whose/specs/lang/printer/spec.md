@@ -27,7 +27,7 @@ SHALL be refused with an `UnsupportedSlayerSqlError` naming it (printing it is D
 
 #### Scenario: A name spelled like a query start prints quoted
 - **WHEN** queries reading a bare name `select` or `with` as a dimension, an operand, a fill's values, a filter, an order key and a metric argument are printed
-- **THEN** each statement writes the name double-quoted, `"select"` or `"with"`, and parses; over a dataset with a field named `select`, each of the dimension, fill and filter queries converts back to its query's SQL
+- **THEN** each statement writes the name double-quoted, `"select"` or `"with"`, and parses; over a dataset with a field named `select`, each of the dimension, fill and filter queries, and a metric argument, filter and fill's values spelling it `SELECT` or `SeLeCt`, prints it `"select"` when printed with its catalog and converts back to its query's SQL
 
 #### Scenario: The catalog changes the text only where FROM would capture a name
 - **WHEN** a query whose every bare name is no column of its population is printed with a catalog and with none

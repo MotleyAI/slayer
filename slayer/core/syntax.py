@@ -6260,9 +6260,9 @@ def sql_name_text(name: str, *, quoted: bool = False) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def query_words_quoted(text: str) -> str:
-    """``text`` with each bare name spelled ``SELECT`` or ``WITH`` double-quoted, which a statement would read as a
-    query."""
+def query_words_quoted(text: str, *, spellings: Optional[Mapping[str, str]] = None) -> str:
+    """``text`` with each bare name spelled ``SELECT`` or ``WITH``, which a statement would read as a query,
+    double-quoted in its declared spelling from ``spellings`` (folded name → spelling), else as written."""
     try:
         tree, spans = reference_spans(text)
     except ValueError:
@@ -6270,7 +6270,8 @@ def query_words_quoted(text: str) -> str:
     edits = [(spans[id(n)], n.name) for n in walk_parsed(tree)
              if isinstance(n, Ref) and not n.quoted and id(n) in spans and n.name.lower() in _QUERY_START]
     for (start, end), name in sorted(edits, reverse=True):
-        text = f"{text[:start]}{sql_name_text(name, quoted=True)}{text[end:]}"
+        spelled = (spellings or {}).get(name.casefold(), name)
+        text = f"{text[:start]}{sql_name_text(spelled, quoted=True)}{text[end:]}"
     return text
 
 

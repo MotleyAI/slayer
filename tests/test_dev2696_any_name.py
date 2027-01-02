@@ -223,6 +223,11 @@ QUERY_WORD_QUERIES: dict[str, dict[str, Any]] = {
     "a dimension": {"population": "My Orders", "dimensions": ["select"], "metrics": ["count(*)"]},
     "a fill's values": {"population": "My Orders", "dimensions": ["fill(order_id, select)"], "metrics": ["count(*)"]},
     "a filter": {"population": "My Orders", "dimensions": ["order_id"], "filters": ["select = 'k1'"]},
+    "a metric argument in another case": {"population": "My Orders", "dimensions": ["order_id"],
+                                          "metrics": ["count(SELECT)"]},
+    "a filter in another case": {"population": "My Orders", "dimensions": ["order_id"], "filters": ["SeLeCt = 'k1'"]},
+    "a fill's values in another case": {"population": "My Orders", "dimensions": ["fill(order_id, SELECT)"],
+                                        "metrics": ["count(*)"]},
 }
 
 

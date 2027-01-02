@@ -95,6 +95,9 @@ set-query exception and the `mcp/flavours` fallback.
     `(user)`
 16. **An order key the printer qualifies writes its population's name as a statement writes any name**,
     double-quoted when it needs quotes. Found while implementing. `(user)`
+17. **A quoted SELECT or WITH name takes its declared spelling when the printer has a catalog**, as written
+    otherwise: a statement matches a quoted name exactly, so `count(SELECT)` over a field `select` prints
+    `count("select")`. Quoting the written spelling breaks the round trip for another case. `(default)`
 
 ## Risks / Trade-offs
 
