@@ -44,7 +44,7 @@ SELECT customers.name, AGG(orders.revenue) AS revenue FROM orders GROUP BY 1
 
 ## Grouping and time
 
-A select item missing from `GROUP BY` is a grouping key; `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`
+A select item reading a column outside the `GROUP BY` keys is a grouping key; `GROUP BY ALL`, `ROLLUP`, `CUBE` and `GROUPING SETS`
 work. The time axis is a `date_trunc` grouping key: `date_trunc('month', orders.order_date)`. `date_part` gives a
 number (the month of the year), never an axis.
 
