@@ -58,8 +58,10 @@ def _hop(statement: exp.Expr, alias: str) -> exp.Subquery:
     return hops[0]
 
 
-def _reads(node: exp.Expr) -> set[tuple[str, str]]:
-    return {(c.table, c.name) for c in node.find_all(exp.Column)}
+def _reads(node: exp.Expr, *nested: exp.Subquery) -> set[tuple[str, str]]:
+    """The columns ``node`` reads outside the projections ``nested`` in it."""
+    inner = {id(c) for n in nested for c in n.find_all(exp.Column)}
+    return {(c.table, c.name) for c in node.find_all(exp.Column) if id(c) not in inner}
 
 
 def _own_window(hop: exp.Subquery, *nested: exp.Subquery) -> exp.Window:
@@ -120,7 +122,7 @@ def test_a_nested_projection_under_a_distinct_body_groups_its_select_list() -> N
     nested = _hop(outer, "s")
     assert nested.this.args.get("distinct") is not None
     assert ("st", "status") in set().union(*(_reads(e) for e in nested.this.expressions))
-    assert not {t for t, _ in _reads(outer.this) - _reads(nested)} & {"st"}
+    assert not {t for t, _ in _reads(outer.this, nested)} & {"st"}
 
 
 def test_sibling_nested_projections_both_inherit_the_grouping() -> None:
