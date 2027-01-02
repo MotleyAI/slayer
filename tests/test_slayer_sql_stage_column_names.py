@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from slayer.core.query import SlayerQuery
 from slayer.engine.query_engine import SlayerQueryEngine
 from slayer.engine.slayer_sql import stored_queries
 from tests._slayer_sql_fixtures import MODULE_LOOP, run, scott_fixtures
@@ -236,6 +237,13 @@ async def test_the_converted_queries_round_trip_through_the_printer(scott: Slaye
 @MODULE_LOOP
 async def test_a_stored_query_with_numbered_stage_columns_round_trips(scott: SlayerQueryEngine) -> None:
     assert await round_trip_problem(scott, list(STORED)) is None
+
+
+def test_a_copy_marked_as_a_statements_query_keeps_its_written_names() -> None:
+    source = SlayerQuery.model_validate(STORED[0])
+    source.written_names.update({"a_b_1": "a.b"})
+    copy = SlayerQuery.model_validate(STORED[0]).with_statement_marks(source)
+    assert copy.written_names == {"a_b_1": "a.b"}
 
 
 #: Every key path a stored statement's queries hold.

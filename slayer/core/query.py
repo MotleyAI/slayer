@@ -2169,10 +2169,11 @@ class SlayerQuery(QueryInput):
         return self._row_filters
 
     def with_statement_marks(self, source: "SlayerQuery") -> "SlayerQuery":
-        """A copy marked as ``source`` is as a SLayer SQL statement's query: how its placeholders bind, and whether its
-        column names were added."""
+        """A copy marked as ``source`` is as a SLayer SQL statement's query: how its placeholders bind, whether its
+        column names were added, and the written name of each column given a generated one."""
         out = self.model_copy()
         out._statement_values, out._added_names = source._statement_values, source._added_names
+        out._written_names = dict(source._written_names)
         return out
 
     def with_row_filters(self, filters: Mapping[str, Sequence[str]]) -> "SlayerQuery":
