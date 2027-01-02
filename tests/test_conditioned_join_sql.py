@@ -50,10 +50,24 @@ from tests._dev1737_fixtures import TableSpec, seed_backend
 from tests._dev2120_fixtures import patch_profile
 from tests._engine_helpers import owned_query_engine, seeded_exec_engine
 from tests._ossie_gate import TIER1_DIALECTS, sqlglot_name
+from tests._point_fixtures import (
+    CUR,
+    LEVEL_PAIRS,
+    STEP_TIERS,
+    generic_levels_dataset,
+    levels_dataset,
+    per_step,
+    point_datasets,
+    point_engine,
+    point_test,
+    step,
+    step_queries,
+)
 from tests._tier2_connect import minimal_fields
 from tests.integration._conditioned_suite import (
     TABLE_PREFIX,
     check_parity,
+    check_points,
     check_tiers,
     suite_datasets,
     suite_tables,
@@ -355,6 +369,177 @@ async def test_an_extra_conjunct_filters_before_the_pick() -> None:
 async def test_every_statement_parses_in_its_dialect(dialect: str) -> None:
     for body in (TIER_QUERY, ASOF_QUERY, {"dimensions": ["orders.plan_at_sale.plan.name"], "metrics": [REVENUE]}):
         assert isinstance(await emitted(dialect, body), exp.Query)
+
+
+# --------------------------------------------------------------------------- #
+# A test on date and sequence (seed: ``tests/_point_fixtures.py``)
+# --------------------------------------------------------------------------- #
+PERIOD_QUERY = {"population": "periods", "distinct_dimension_values": False,
+                "dimensions": ["periods.last_day", "periods.level_at.tier"]}
+NATIVE_POINT_ASOF = ("duckdb", "motherduck")
+
+
+async def emitted_steps(dialect: str, condition: str = CUR, *, to: str = "levels",
+                        datasets: Optional[list[SlayerDataset]] = None) -> exp.Expr:
+    """The dry-run statement of the step query on ``dialect``, parsed in that dialect."""
+    async with emission_engine(dialect, datasets if datasets is not None else point_datasets()) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier", condition=condition, to=to), dry_run=True)
+    assert resp.sql is not None
+    return sqlglot.parse_one(resp.sql, read=sqlglot_name(dialect))
+
+
+@pytest.mark.usefixtures("clickhouse_profile")
+@pytest.mark.parametrize("dialect", [d for d in EMITTED if d not in NATIVE_POINT_ASOF])
+async def test_a_test_on_date_and_sequence_keeps_its_test(dialect: str) -> None:
+    join = join_of(await emitted_steps(dialect), "levels")
+    on = join.args["on"]
+    assert not is_asof(join)
+    assert leads(join)
+    assert compares(on, "account", "account", (exp.EQ,))
+    assert compares(on, "day", "changed_on", (exp.GT, exp.LT))
+    assert compares(on, "seq", "seq", (exp.GTE, exp.LTE))
+    assert list(on.find_all(exp.Or))
+    assert not list(on.find_all(exp.Coalesce))
+    assert _not_null_tests(on) == {"seq"}
+
+
+def _not_null_tests(on: exp.Expr) -> set[str]:
+    """The columns ``on`` tests for not being NULL."""
+    tests = [n.this.unnest() for n in on.find_all(exp.Not)]  # ClickHouse writes ``NOT (x IS NULL)``
+    return {name for t in tests if isinstance(t, exp.Is) and isinstance(t.expression, exp.Null)
+            for name in column_names(t.this)}
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+async def test_a_date_against_a_date_and_sequence_range_key_is_bounded_with_no_or(dialect: str) -> None:
+    join = join_of(await emitted(dialect, PERIOD_QUERY, point_datasets()), "levels")
+    on = join.args["on"]
+    assert not is_asof(join)
+    assert compares(on, "last_day", "changed_on", (exp.GTE, exp.LTE))
+    assert GREATEST_DATE[dialect] in " ".join(c.sql(dialect=sqlglot_name(dialect)).lower()
+                                              for c in on.find_all(exp.Coalesce))
+    assert not list(on.find_all(exp.Or))
+
+
+async def test_an_unguarded_test_on_date_and_sequence_is_kept_as_written() -> None:
+    on = join_of(await emitted_steps("postgres", point_test("cur", guarded=False)), "levels").args["on"]
+    assert list(on.find_all(exp.Or))
+    assert not list(on.find_all(exp.Coalesce))
+    assert all(isinstance(test.parent, exp.Not) for test in on.find_all(exp.Is))
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+async def test_an_unguarded_test_on_date_and_sequence_matches_no_open_row(backend: str) -> None:
+    async with point_engine(backend) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier", condition=point_test("cur", guarded=False)))
+    assert per_step(resp, "k.cur.tier") == {
+        **STEP_TIERS, step("2026-03-05", 4): None, step("2026-03-01", 1, "B"): None}
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+async def test_date_and_sequence_join_natively_on_duckdb(dialect: str) -> None:
+    join = join_of(await emitted_steps(dialect), "levels")
+    assert is_asof(join)
+    assert str(join.args.get("side") or "").upper() == "LEFT"
+    on = join.args["on"]
+    assert compares(on, "account", "account", (exp.EQ,))
+    assert compares(on, "day", "changed_on", (exp.GTE, exp.LTE))
+    assert compares(on, "seq", "seq", (exp.GTE, exp.LTE))
+    assert not leads(join)
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+@pytest.mark.parametrize("condition", [
+    f"{CUR} and cur.tier <> 'gold'", point_test("cur", day="date '2026-03-03'", seq="1")],
+    ids=["an extra conjunct", "a constant instant"])
+async def test_an_impure_point_hop_takes_the_generic_form(dialect: str, condition: str) -> None:
+    join = join_of(await emitted_steps(dialect, condition), "levels")
+    assert not is_asof(join)
+    assert leads(join)
+
+
+#: One key of ``levels`` whose first row, product ``A``, is ended by a row of product ``X``, and a step after both.
+BEYOND_KEY_LEVELS = [("A", 1, "2026-03-01", 1, "A", "bronze"), ("A", 1, "2026-03-02", 1, "X", "silver")]
+BEYOND_KEY_PAIRS = [*LEVEL_PAIRS, ("account", "product")]
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+async def test_a_pair_beyond_the_key_takes_the_generic_form(dialect: str) -> None:
+    async with emission_engine(dialect, point_datasets()) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier", pairs=BEYOND_KEY_PAIRS), dry_run=True)
+    assert resp.sql is not None
+    join = join_of(sqlglot.parse_one(resp.sql, read=sqlglot_name(dialect)), "levels")
+    assert not is_asof(join)
+    assert leads(join)
+
+
+async def test_a_pair_beyond_the_key_joins_no_superseded_row() -> None:
+    async with point_engine("duckdb", level_rows=BEYOND_KEY_LEVELS, step_rows=[("A", 1, "2026-03-03", 1)]) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier", pairs=BEYOND_KEY_PAIRS))
+    assert per_step(resp, "k.cur.tier") == {step("2026-03-03", 1): None}
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+async def test_a_nullable_later_start_field_takes_the_generic_form(dialect: str) -> None:
+    datasets = point_datasets(levels=levels_dataset(seq_not_null=False))
+    join = join_of(await emitted_steps(dialect, datasets=datasets), "levels")
+    assert not is_asof(join)
+    assert leads(join)
+
+
+async def test_a_null_later_start_after_a_start_of_its_date_ends_that_row() -> None:
+    datasets = point_datasets(levels=levels_dataset(seq_not_null=False))
+    level_rows = [("A", 1, "2026-03-01", 1, "P", "bronze"), ("A", 1, "2026-03-01", None, "P", "no seq")]
+    async with point_engine("duckdb", datasets, level_rows=level_rows,
+                            step_rows=[("A", 1, "2026-03-01", 2)]) as eng:
+        resp = await eng.execute(step_queries("k.cur.tier"))
+    assert per_step(resp, "k.cur.tier") == {step("2026-03-01", 2): None}
+
+
+@pytest.mark.parametrize("dialect", NATIVE_POINT_ASOF)
+async def test_a_shorter_instant_takes_the_generic_form(dialect: str) -> None:
+    join = join_of(await emitted(dialect, PERIOD_QUERY, point_datasets()), "levels")
+    assert not is_asof(join)
+    assert leads(join)
+
+
+#: A key with no rows, a step before the first row, at a start, between two rows of one date, with a NULL ``day`` and
+#: with a NULL ``seq`` (on a row's date, and between two dates); a row with a NULL ``date``.
+PARITY_LEVEL_ROWS = [
+    ("A", 1, "2026-03-01", 1, "P", "bronze"), ("A", 1, "2026-03-01", 5, "P", "silver"),
+    ("A", 1, "2026-03-05", 1, "P", "gold"), ("C", 1, None, 1, "P", "no date"),
+    ("D", 1, "2026-03-02", 1, "P", "later")]
+PARITY_STEP_ROWS = [
+    ("Z", 1, "2026-03-01", 1), ("A", 1, "2026-02-01", 9), ("A", 1, "2026-03-01", 5), ("A", 1, "2026-03-01", 3),
+    ("A", 1, None, 1), ("A", 1, "2026-03-01", None), ("A", 1, "2026-03-03", None), ("C", 1, "2026-03-01", 1),
+    ("D", 1, "2026-03-01", 7), ("D", 1, "2026-03-03", 1)]
+PARITY_STEP_TIERS = {
+    step("2026-03-01", 1, "Z"): None, step("2026-02-01", 9): None, step("2026-03-01", 5): "silver",
+    step("2026-03-01", 3): "bronze", ("A", None, 1.0): None, step("2026-03-01", None): None,
+    step("2026-03-03", None): None, step("2026-03-01", 1, "C"): None, step("2026-03-01", 7, "D"): None,
+    step("2026-03-03", 1, "D"): "later"}
+
+
+async def test_native_and_generic_forms_return_the_same_rows_on_date_and_sequence() -> None:
+    datasets = point_datasets(levels_generic=generic_levels_dataset("levels_generic"))
+    found = {}
+    async with point_engine("duckdb", datasets, level_rows=PARITY_LEVEL_ROWS, step_rows=PARITY_STEP_ROWS) as eng:
+        for form, to in (("native", "levels"), ("generic", "levels_generic")):
+            resp = await eng.execute(step_queries("k.cur.tier", to=to))
+            assert resp.sql is not None
+            joins = sqlglot.parse_one(resp.sql, read="duckdb").find_all(exp.Join)
+            found[form] = (per_step(resp, "k.cur.tier"), sum(1 for j in joins if is_asof(j)))
+    assert found["native"][1] == 1, found
+    assert found["generic"][1] == 0, found
+    assert found["native"][0] == found["generic"][0] == PARITY_STEP_TIERS
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+async def test_the_live_point_checks_hold_in_process(backend: str) -> None:
+    seeded = _in_process_tables()
+    async with seeded_exec_engine(dialect=backend, seed=lambda p: seed_backend(backend, p, seeded),
+                                  datasets=suite_datasets(data_source=DS), cache=False) as (eng, _):
+        await check_points(eng)
 
 
 # --------------------------------------------------------------------------- #

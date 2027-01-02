@@ -15,7 +15,7 @@ from slayer.core.query import SlayerQuery
 
 __all__ = ["RangeKeyCheck", "RangeKeyFinding", "RangeKeyKind", "range_key_check", "rows_query"]
 
-RangeKeyKind = Literal["overlap", "duplicate_start", "inverted", "gap", "not_checked"]
+RangeKeyKind = Literal["overlap", "duplicate_start", "inverted", "gap", "partial_end", "not_checked"]
 
 #: How many violating keys a finding samples.
 SAMPLES = 5
@@ -50,12 +50,25 @@ def _key(i: int) -> str:
 
 
 _START, _END = "s", "e"
+#: 1 on a row whose end has a non-NULL first field and a NULL later one.
+_PARTIAL = "partial_end"
+_RANK = "r"
+
+
+def _part(*, bound: str, i: int) -> str:
+    return f"{bound}{i}"
+
+
+def _bound_reads(*, fields: Sequence[str], bound: str, scalar: bool) -> list[tuple[str, str]]:
+    return [(fields[0], bound)] if scalar else [(f, _part(bound=bound, i=i)) for i, f in enumerate(fields)]
 
 
 def rows_query(*, dataset: str, entry: RangeKey, as_of_key: bool) -> SlayerQuery:
-    """The query listing each row's key fields, start and (unless an as-of key) end, one row per dataset row."""
-    reads = [*((k, _key(i)) for i, k in enumerate(entry.key)), (entry.start, _START),
-             *([] if as_of_key else [(entry.end, _END)])]
+    """The query listing each row's key fields, start and (unless an as-of key) end, one row per dataset row; a bound
+    of several fields as one column per field."""
+    reads = [*((k, _key(i)) for i, k in enumerate(entry.key)),
+             *_bound_reads(fields=entry.start_fields, bound=_START, scalar=entry.scalar),
+             *([] if as_of_key else _bound_reads(fields=entry.end_fields, bound=_END, scalar=entry.scalar))]
     return SlayerQuery.model_validate({
         "population": dataset, "distinct_dimension_values": False,
         "dimensions": [{"field": qualified_reference(dataset, field), "alias": alias} for field, alias in reads]})
@@ -70,8 +83,49 @@ class RangeKeyCheck(BaseModel):
     samples: dict[RangeKeyKind, exp.Select]
 
 
-def _col(name: str) -> exp.Column:
-    return exp.column(exp.to_identifier(name, quoted=True))
+def _col(name: str, *, table: Optional[str] = None) -> exp.Column:
+    return exp.column(exp.to_identifier(name, quoted=True), table=exp.to_identifier(table) if table else None)
+
+
+def _aliased(*, query: Expr, alias: str) -> exp.Subquery:
+    return exp.Subquery(this=query, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+
+
+def _present(reads: Sequence[exp.Column]) -> Expr:
+    return exp.and_(*(exp.Not(this=exp.Is(this=c.copy(), expression=exp.Null())) for c in reads))
+
+
+def _ranked(rows: Expr, *, entry: RangeKey, as_of_key: bool) -> exp.Select:
+    """``rows`` with each start and end point replaced by its rank among the dataset's distinct points, so points
+    compare as scalars: ``s``, and unless an as-of key ``e`` (NULL for an open end) and the partial-end flag."""
+    n = len(entry.start_fields)
+    bounds = [_START] if as_of_key else [_START, _END]
+
+    def points(bound: str) -> exp.Select:
+        parts = [_col(_part(bound=bound, i=i)) for i in range(n)]
+        named = (c.as_(exp.to_identifier(_part(bound="p", i=i), quoted=True)) for i, c in enumerate(parts))
+        return exp.select(*named).from_(_aliased(query=rows.copy(), alias="_rows")).where(_present(parts))
+
+    distinct = points(_START).distinct() if as_of_key else exp.union(points(_START), points(_END), distinct=True)
+    order = exp.Order(expressions=[exp.Ordered(this=_col(_part(bound="p", i=i))) for i in range(n)])
+    ranks = exp.select(*(_col(_part(bound="p", i=i)) for i in range(n)), exp.Window(
+        this=exp.DenseRank(), order=order).as_(exp.to_identifier(_RANK, quoted=True))).from_(
+        _aliased(query=distinct, alias="_points"))
+    out = exp.select(*(_col(_key(i), table="_rows") for i in range(len(entry.key))),
+                     *(_col(_part(bound=_START, i=i), table="_rows") for i in range(n))).from_(
+        _aliased(query=rows.copy(), alias="_rows"))
+    for bound in bounds:
+        at = f"_{bound}"
+        parts = [_col(_part(bound=bound, i=i), table="_rows") for i in range(n)]
+        out = out.join(_aliased(query=ranks.copy(), alias=at), join_type="left", on=exp.and_(*(
+            exp.EQ(this=c.copy(), expression=_col(_part(bound="p", i=i), table=at)) for i, c in enumerate(parts))))
+        out = out.select(exp.Case(ifs=[exp.If(this=_present(parts), true=_col(_RANK, table=at))]).as_(
+            exp.to_identifier(bound, quoted=True)))
+    if not as_of_key:
+        first, *later = [_col(_part(bound=_END, i=i), table="_rows") for i in range(n)]
+        out = out.select(_flag(exp.and_(_present([first]), exp.Not(this=exp.Paren(this=_present(later))))).as_(
+            exp.to_identifier(_PARTIAL, quoted=True)))
+    return out
 
 
 def _window(fn: Expression, *, partition: Sequence[Expression], order: bool = True,
@@ -96,6 +150,9 @@ def _flags(entry: RangeKey, *, as_of_key: bool) -> dict[RangeKeyKind, Expression
     """Each kind's per-row flag over the rows' columns, 1 on a violating row; an as-of key's end cannot overlap,
     invert or leave a gap, so it is checked for duplicate starts only."""
     keys = [_col(_key(i)) for i in range(len(entry.key))]
+    if not entry.scalar and not as_of_key:
+        # A partly NULL end compares with nothing: its own partition keeps its row out of every other row's windows.
+        keys.append(_col(_PARTIAL))
     start, end = _col(_START), _col(_END)
     duplicate = exp.GT(this=_window(exp.Count(this=exp.Star()), partition=[*keys, start], order=False),
                        expression=exp.Literal.number(1))
@@ -128,14 +185,32 @@ def _flags(entry: RangeKey, *, as_of_key: bool) -> dict[RangeKeyKind, Expression
     return out
 
 
+def _whole_ends(flags: dict[RangeKeyKind, Expression]) -> dict[RangeKeyKind, Expression]:
+    """``flags`` counting no row with a partly NULL end, and the flag counting those rows."""
+    partial = exp.EQ(this=_col(_PARTIAL), expression=exp.Literal.number(1))
+    out: dict[RangeKeyKind, Expression] = {k: exp.Case(ifs=[exp.If(this=partial.copy(), true=exp.Literal.number(0))],
+                                                       default=f) for k, f in flags.items()}
+    out["partial_end"] = _col(_PARTIAL)
+    return out
+
+
 def range_key_check(*, rows: Expr, entry: RangeKey, as_of_key: bool) -> RangeKeyCheck:
-    """The statements over ``rows`` (``rows_query``'s statement) counting and sampling each kind's violations."""
+    """The statements over ``rows`` (``rows_query``'s statement) counting and sampling each kind's violations; bounds
+    of several fields are ranked to scalars first."""
     flags = _flags(entry, as_of_key=as_of_key)
-    keys = [_col(_key(i)) for i in range(len(entry.key))] or [_col(_START)]
+    starts = [_col(_START)]
+    counted: Expr = exp.Not(this=exp.Is(this=_col(_START), expression=exp.Null()))
+    if not entry.scalar:
+        rows = _ranked(rows, entry=entry, as_of_key=as_of_key)
+        starts = [_col(_part(bound=_START, i=i)) for i in range(len(entry.start_fields))]
+        if not as_of_key:
+            flags = _whole_ends(flags)
+            # A partly NULL end is reported whatever its start holds.
+            counted = exp.or_(counted, exp.EQ(this=_col(_PARTIAL), expression=exp.Literal.number(1)))
+    keys = [_col(_key(i)) for i in range(len(entry.key))] or starts
     flagged = exp.select(*(c.copy() for c in keys), *(f.as_(exp.to_identifier(k, quoted=True))
                                                       for k, f in flags.items())).from_(
-        exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier("_rows")))).where(
-        exp.Not(this=exp.Is(this=_col(_START), expression=exp.Null())))
+        exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier("_rows")))).where(counted)
 
     def over_flags() -> exp.Subquery:
         return exp.Subquery(this=flagged.copy(), alias=exp.TableAlias(this=exp.to_identifier("_flags")))

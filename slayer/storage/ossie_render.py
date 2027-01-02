@@ -431,6 +431,12 @@ class OssieRenderer:
             self._report(f"{message}; not exported.", severity="dropped", category="slayer_only",
                          suggestion=_WITH_EXTENSIONS, dataset=dataset, metric=metric, field=field)
 
+    def _report_range_keys(self, dataset: SlayerDataset) -> None:
+        """Report each range key of ``dataset`` an export without extensions leaves out."""
+        if not self.extensions:
+            for entry in dataset.range_keys:
+                self._slayer_only(f"The {range_key_text(entry)} of {dataset.name!r}", dataset=dataset.name)
+
     def _lossy(self, message: str, *, dataset: str, metric: str | None = None) -> None:
         if not self.extensions:
             self._report(message, severity="info", category="lossy", suggestion=_LOSSY, dataset=dataset, metric=metric)
@@ -1155,9 +1161,7 @@ class OssieRenderer:
             document_index=self._exported_document_index(ds),
             relationships=list(ds.slayer_relationships), range_keys=list(dataset.range_keys),
         )
-        if not self.extensions:
-            for entry in dataset.range_keys:
-                self._slayer_only(f"The {range_key_text(entry)} of {dataset.name!r}", dataset=dataset.name)
+        self._report_range_keys(dataset)
         self._extensions(entity, dataset.nonportable_extensions, payload=payload, dataset=dataset.name,
                          ossie=source_digest(ds.source, reader=self.target))
         return entity
