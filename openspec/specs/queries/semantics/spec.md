@@ -1655,6 +1655,21 @@ declared cardinality, results SHALL be identical whether the hops are trusted or
   `orders`, and `sum(orders.amount)` with an aggregate filter on `orders`
 - **THEN** each value equals the same query over the de-duplicated seed
 
+#### Scenario: A to-many dataset beneath nested untrusted hops is read row by row
+- **WHEN** `statuses`, `plans` and `charges` each relate to `subscriptions` on (`customer`, `month`), `charges` also
+  relates to `plans`, every relationship untrusted; one subscription has an `active` status row that is eligible and a
+  `churned` one that is not, one plan and one cancel charge of -60; and a query with `population: "subscriptions"`
+  filters `subscriptions.statuses.status = 'active'`, groups by `subscriptions.statuses.eligible` and selects
+  `count(subscriptions.*)` and `sum(subscriptions.plans.charges.amount)` with an aggregate filter on the charge kind
+- **THEN** the only row is eligible, count 1, sum -60, whichever status row is stored first, on SQLite and DuckDB
+
+#### Scenario: Nested untrusted hops return what trusted ones return on clean data
+- **WHEN** on that model, with data satisfying every declared cardinality, in either stored order of the status rows,
+  a query reads `statuses` fields beneath two or three nested untrusted to-one hops — as a dimension alone, under a
+  filter that rejects NULL, or under one that does not — with a subscription that has no status row, a charge with no
+  plan and a plan with no subscription present
+- **THEN** each query returns the rows it returns with every relationship trusted
+
 ### Requirement: An aggregate input across an untrusted hop counts its home row once
 An aggregation whose input, parameter, ranking key or aggregate-filter operand reads a
 field across an untrusted provably to-one hop SHALL count each home row once, reading one
