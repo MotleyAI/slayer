@@ -106,6 +106,7 @@ from tests.integration._conditioned_suite import (
     check_boundary,
     check_parity,
     check_points,
+    check_query_backed_hop,
     check_tiers,
     server_statements as conditioned_statements,
     suite_datasets as conditioned_datasets,
@@ -3015,6 +3016,9 @@ def _old_clickhouse_conditioned_storage(clickhouse_container, tmp_path_factory):
 class TestClickHouseConditionedRelationships:
     async def test_tier_at_sale_tier_now_and_as_of(self, _clickhouse_conditioned_storage) -> None:
         await check_tiers(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
+
+    async def test_a_joined_alias_hop_into_a_query_backed_dataset(self, _clickhouse_conditioned_storage) -> None:
+        await check_query_backed_hop(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
 
     async def test_the_boundary_instant_joins_no_version(self, _clickhouse_conditioned_storage) -> None:
         await check_boundary(SlayerQueryEngine(storage=_clickhouse_conditioned_storage))
