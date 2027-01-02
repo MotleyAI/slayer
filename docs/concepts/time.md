@@ -71,13 +71,13 @@ A pair runs from the start of the first period to the end of the second. Either 
 
 ### Leave out the current period
 
-`this year` includes the current month, which is not over yet. `whole_periods_only` leaves it out.
+A range ending `this month` includes the current month, which is not over yet. `whole_periods_only` leaves it out.
 
 ```json
 {
   "metrics": ["count(orders.*)"],
   "time_dimensions": [
-    {"field": "orders.ordered_at", "granularity": "month", "date_range": "this year"}
+    {"field": "orders.ordered_at", "granularity": "month", "date_range": ["last 6 months", "this month"]}
   ],
   "whole_periods_only": true
 }
