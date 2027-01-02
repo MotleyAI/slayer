@@ -51,6 +51,23 @@ def bound_condition(
         return _typed_instant(key, field_type=dataset_field_type(dataset=declaring, datasets_by_name=universe))
 
 
+def _bound_instant(
+    *, condition: ValueKey, relationship: DatasetRelationship, declaring: SlayerDataset,
+    universe: Mapping[str, SlayerDataset], target: Optional[SlayerDataset], ds_type: Optional[str],
+) -> Optional[tuple[ValueKey, ...]]:
+    """An interval hop's instant, each value bound as bound ``condition`` reads it."""
+    interval = edge_interval(edge=relationship, target_dataset=target) if target is not None else None
+    if interval is None:
+        return None
+    bundle = ResolvedSourceBundle(dialect=dialect_for_ds_type(ds_type).sqlglot_name, datasource_type=ds_type,
+                                  population=declaring, referenced_datasets=list(universe.values()))
+    typed: dict[ValueKey, ValueKey] = {AsOfKey(index=k.index): k for k in walk_value_keys(condition)
+                                       if isinstance(k, AsOfKey)}
+    scope = DatasetScope(population=declaring)
+    return tuple(substitute_value_keys(bind_expr(value, scope=scope, bundle=bundle).value_key, typed)
+                 for value in interval.instant)
+
+
 def _comparisons(key: ValueKey) -> Iterator[tuple[ValueKey, ValueKey]]:
     """Each comparison's two operands, both ways round."""
     for node in walk_value_keys(key):
@@ -64,20 +81,23 @@ def _reads_as_of(key: ValueKey) -> bool:
 
 
 def _typed_instant(key: ValueKey, *, field_type: FieldType) -> ValueKey:
-    if not _reads_as_of(key):
-        return key
+    """``key`` with each ``as_of(n)`` typed as the first value it alone is compared with."""
+    typed: dict[ValueKey, ValueKey] = {}
     for side, other in _comparisons(key):
-        if _reads_as_of(side) and not _reads_as_of(other):
-            datatype = value_type(other, field_type=field_type)
-            if datatype is not None:
-                return substitute_value_keys(key, {AsOfKey(): AsOfKey(datatype=datatype)})
-    return key
+        read = {k for k in walk_value_keys(side) if isinstance(k, AsOfKey)}
+        if len(read) != 1 or _reads_as_of(other):
+            continue
+        (as_of,) = read
+        datatype = value_type(other, field_type=field_type)
+        if datatype is not None and as_of not in typed:
+            typed[as_of] = AsOfKey(datatype=datatype, index=as_of.index)
+    return substitute_value_keys(key, typed) if typed else key
 
 
 def _column(ref: ValueKey) -> Expression:
     """A bound condition's leaf as native SQL: a declaring field bare, a target field under the hop's token."""
     if isinstance(ref, AsOfKey):
-        return exp.Anonymous(this=AS_OF.upper())
+        return exp.Anonymous(this=AS_OF.upper(), expressions=[exp.Literal.number(ref.index)])
     if isinstance(ref, (FieldKey, FieldSqlKey)):
         leaf = ref.leaf if isinstance(ref, FieldKey) else ref.field_name
         table = exp.to_identifier(str(ref.path[0]), quoted=True) if ref.path else None
@@ -113,7 +133,8 @@ def _problem(key: ValueKey, *, target: Optional[SlayerDataset], field_type: Fiel
     datatype = value_type(key, field_type=field_type)
     if datatype is not None and datatype is not DataType.BOOLEAN:
         return f"condition is not boolean (it is {datatype})"
-    bounds = [(n, e) for e in (target.range_keys if target is not None else []) for n in (e.start, e.end)]
+    bounds = [(n, e) for e in (target.range_keys if target is not None else [])
+              for n in (*e.start_fields, *e.end_fields)]
     for side, other in _comparisons(key):
         if not isinstance(side, (FieldKey, FieldSqlKey)) or not side.path or _reads_target(other):
             continue
@@ -125,28 +146,6 @@ def _problem(key: ValueKey, *, target: Optional[SlayerDataset], field_type: Fiel
             return (f"condition compares {key_display(other)!r} ({instant}) with {leaf!r} ({bound}) of "
                     f"{target.name!r}'s {range_key_text(entry)}, which cannot be compared")
     return None
-
-
-def _instant(key: ValueKey, *, relationship: DatasetRelationship, target: Optional[SlayerDataset]) -> Optional[ValueKey]:
-    """An interval hop's instant: the side of its lower test reading no field of the target."""
-    interval = edge_interval(edge=relationship, target_dataset=target) if target is not None else None
-    if interval is None:
-        return None
-    conjuncts = list(_conjuncts(key))
-    if interval.lower >= len(conjuncts):
-        return None
-    lower = conjuncts[interval.lower]
-    if not isinstance(lower, ArithmeticKey) or len(lower.operands) != 2:
-        return None
-    return next((o for o in lower.operands if not _reads_target(o)), None)
-
-
-def _conjuncts(key: ValueKey) -> Iterator[ValueKey]:
-    if isinstance(key, ArithmeticKey) and key.op == "and":
-        for operand in key.operands:
-            yield from _conjuncts(operand)
-    else:
-        yield key
 
 
 def _resolved(relationship: DatasetRelationship, *, declaring: SlayerDataset, peers: Sequence[SlayerDataset],
@@ -177,10 +176,11 @@ def _resolved(relationship: DatasetRelationship, *, declaring: SlayerDataset, pe
         if problem is not None:
             return relationship.with_native_condition(None, error=RelationshipConditionError(
                 summary=f"dataset {declaring.name!r}: {label} {problem}"))
-        instant = _instant(key, relationship=relationship, target=target)
+        instant = _bound_instant(condition=key, relationship=relationship, declaring=declaring, universe=universe,
+                                 target=target, ds_type=ds_type)
         native = form.text if form.native else _native(key, universe=universe, declaring=declaring, ds_type=ds_type)
-        return relationship.with_native_condition(native, instant=_native(
-            instant, universe=universe, declaring=declaring, ds_type=ds_type) if instant is not None else None)
+        return relationship.with_native_condition(native, instant=None if instant is None else tuple(
+            _native(value, universe=universe, declaring=declaring, ds_type=ds_type) for value in instant))
 
 
 def _first_line(exc: BaseException) -> str:

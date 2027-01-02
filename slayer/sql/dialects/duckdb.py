@@ -252,6 +252,19 @@ class DuckdbDialect(SqlDialect):
     greatest_timestamp_sql: ClassVar[str] = "TIMESTAMP 'infinity'"
     greatest_timestamp_tz_sql: ClassVar[Optional[str]] = "TIMESTAMPTZ 'infinity'"
     native_asof: ClassVar[Optional[Literal["join_type", "match_condition"]]] = "join_type"
+
+    def asof_point_on(self, *, pairs: Sequence[Expr], instant: Sequence[Expr],
+                      start: Sequence[Expr]) -> Optional[Expr]:
+        """A row-value inequality; DuckDB orders a NULL as the greatest value, so an instant holding one has its
+        first equality read NULL, which matches no row."""
+        if not pairs:
+            return None
+        missing = exp.or_(*(exp.Is(this=value.copy(), expression=exp.Null()) for value in instant))
+        first = pairs[0].copy()
+        first.set("this", exp.Case(ifs=[exp.If(this=missing, true=exp.Null())], default=first.this.copy()))
+        match = exp.GTE(this=exp.Tuple(expressions=[v.copy() for v in instant]),
+                        expression=exp.Tuple(expressions=[s.copy() for s in start]))
+        return exp.and_(first, *(p.copy() for p in pairs[1:]), match)
     enforces_unique_keys: ClassVar[bool] = True
     windowed_holistic: ClassVar[frozenset[str]] = frozenset({"count_distinct", "median", "percentile_cont"})
     sqlglot_name: str = "duckdb"

@@ -343,7 +343,16 @@ class FillKey(_BaseNode):
 
 
 class AsOf(_BaseNode):
-    """``as_of()``: the instant an earlier interval hop binds; read only in a relationship's condition."""
+    """``as_of()`` or ``as_of(n)``: the n-th value, counting from 1, of the instant an earlier interval hop binds;
+    read only in a relationship's condition."""
+
+    #: The index as written; ``None`` for ``as_of()``, which reads the first value.
+    index: Optional[int] = None
+
+    @property
+    def position(self) -> int:
+        """Which value of the instant this reads, counting from 1."""
+        return self.index or 1
 
 
 #: The relative partition spellings.
@@ -3325,13 +3334,23 @@ def _with_partition_values(node: Any) -> Any:
     return node.model_copy(update={"args": args, "kwargs": kwargs})
 
 
+def _as_of(*, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...]) -> AsOf:
+    if not args and not kwargs:
+        return AsOf()
+    index = args[0].value if len(args) == 1 and not kwargs and isinstance(args[0], Literal) else None
+    if not isinstance(index, Decimal) or index.as_tuple().exponent != 0 or index < 1:
+        raise ValueError(f"{AS_OF}(n) takes one positive integer literal: the index counts from 1, so {AS_OF}(1) "
+                         f"(or {AS_OF}()) is the instant's first value")
+    return AsOf(index=int(index))
+
+
 def _dispatch_call(
     func_name: str, *, args: Tuple[Any, ...], kwargs: Tuple[Tuple[str, Any], ...], original: str,
 ) -> ParsedExpr:
     if func_name.lower() in RELATIVE_OPS and not args and not kwargs:
         return RelativeGrain(op=func_name.lower())
-    if func_name.lower() == AS_OF and not args and not kwargs:
-        return AsOf()
+    if func_name.lower() == AS_OF:
+        return _as_of(args=args, kwargs=kwargs)
     return _with_partition_values(_dispatched_call(func_name, args=args, kwargs=kwargs, original=original))
 
 
@@ -4563,7 +4582,7 @@ def _render(parsed: Any, *, style: _Style) -> str:  # NOSONAR(S3776) — flat pe
     if isinstance(parsed, RelativeGrain):
         return f"{parsed.op}({', '.join(_argument_text(k, style=style) for k in parsed.keys)})"
     if isinstance(parsed, AsOf):
-        return f"{AS_OF}()"
+        return f"{AS_OF}({'' if parsed.index is None else parsed.index})"
     if isinstance(parsed, FillKey):
         values = "" if parsed.values is None else f", {_argument_text(parsed.values, style=style)}"
         return f"fill({_argument_text(parsed.key, style=style)}{values})"
